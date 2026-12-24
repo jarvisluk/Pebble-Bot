@@ -39,7 +39,7 @@ internal data class ApkDownloadCandidate(
     val allowHttp: Boolean,
 )
 
-private data class DownloadedApk(
+internal data class DownloadedApk(
     val sha256: String,
     val headerSha256: String,
     val source: String,
@@ -244,6 +244,31 @@ object ApkSelfUpdater {
         return if (cleanVer.isNotEmpty()) File(updatesDir, "$cleanVer.apk") else File(updatesDir, "pebble-update.apk")
     }
 
+    internal fun partApkFile(updatesDir: File, version: String): File =
+        File(updatesDir, "${stagedApkFile(updatesDir, version).name}.part")
+
+    internal fun cleanupOldUpdates(updatesDir: File, keepVersion: String) {
+        val keepApkName = stagedApkFile(updatesDir, keepVersion).name
+        val keepPartName = "$keepApkName.part"
+        val entries = updatesDir.listFiles() ?: return
+        for (file in entries) {
+            if (!file.isFile) continue
+            val name = file.name
+            if (name == keepApkName || name == keepPartName) continue
+            if (name.endsWith(".apk") || name.endsWith(".part") || name.endsWith(".tmp")) {
+                file.delete()
+            }
+        }
+    }
+
+    internal fun parseContentRangeTotal(contentRange: String?): Long? {
+        if (contentRange.isNullOrBlank()) return null
+        val slash = contentRange.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= contentRange.length) return null
+        val totalStr = contentRange.substring(slash + 1).trim()
+        return if (totalStr == "*") null else totalStr.toLongOrNull()?.takeIf { it > 0L }
+    }
+
     internal fun findVerifiedStagedApk(updatesDir: File, version: String, expectedSha256: String?): Pair<File, String>? {
         val wantSha = normalizeSha256(expectedSha256)
         if (wantSha.isEmpty()) return null
@@ -264,6 +289,7 @@ object ApkSelfUpdater {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val cleanVer = normalizeVersion(version)
         val wantExpectedSha = normalizeSha256(expectedSha256)
+        cleanupOldUpdates(updatesDir, cleanVer)
         val targetFile = stagedApkFile(updatesDir, cleanVer)
 
         // Fast cache hit: if <version>.apk is already staged on disk and matches expectedSha256,
@@ -287,12 +313,12 @@ object ApkSelfUpdater {
             cachedFile.delete()
         }
 
-        val tmpFile = File(updatesDir, "pebble-update-${System.currentTimeMillis()}.apk.tmp")
+        val partFile = partApkFile(updatesDir, cleanVer)
 
         return try {
             val downloaded = downloadFile(
                 startUrl = candidate.url,
-                dest = tmpFile,
+                dest = partFile,
                 authToken = if (candidate.attachAuth) authToken else "",
                 allowHttp = candidate.allowHttp,
                 defaultSource = candidate.source,
@@ -303,11 +329,11 @@ object ApkSelfUpdater {
             )
             val wantSha = wantExpectedSha.ifEmpty { downloaded.headerSha256 }
             if (wantSha.isNotEmpty() && downloaded.sha256 != wantSha) {
-                tmpFile.delete()
+                partFile.delete()
                 return ApkUpdateResult.Error("checksum_mismatch", "SHA-256 mismatch (got ${downloaded.sha256}).")
             }
 
-            val apkToVerify = if (downloaded.source == "cache" && targetFile.isFile) targetFile else tmpFile
+            val apkToVerify = if (downloaded.source == "cache" && targetFile.isFile) targetFile else partFile
             val installedSigs = signingCertFingerprints(context.packageManager, context.packageName)
             val archiveSigs = archiveSigningCertFingerprints(context.packageManager, apkToVerify.absolutePath)
             if (installedSigs.isEmpty() || archiveSigs.isEmpty() || installedSigs.intersect(archiveSigs).isEmpty()) {
@@ -320,9 +346,9 @@ object ApkSelfUpdater {
 
             if (apkToVerify != targetFile) {
                 if (targetFile.exists()) targetFile.delete()
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
                 }
             }
 
@@ -337,12 +363,12 @@ object ApkSelfUpdater {
                 version = downloaded.version,
             )
         } catch (t: Throwable) {
-            tmpFile.delete()
+            // Preserve .part file on transient network errors so the next attempt can resume via HTTP Range.
             ApkUpdateResult.Error("download_failed", t.message ?: "APK download failed.")
         }
     }
 
-    private fun downloadFile(
+    internal fun downloadFile(
         startUrl: String,
         dest: File,
         authToken: String,
@@ -356,6 +382,8 @@ object ApkSelfUpdater {
         var currentUrl = startUrl
         var redirects = 0
         var attachAuth = authToken.isNotBlank()
+        var rangeOffset = if (dest.isFile && dest.length() > 0L) dest.length() else 0L
+        var retriedRange416 = false
         while (true) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
@@ -365,8 +393,14 @@ object ApkSelfUpdater {
                 if (attachAuth) {
                     setRequestProperty("Authorization", "Bearer ${authToken.trim()}")
                 }
-                if (ifNoneMatchSha.isNotEmpty()) {
+                if (ifNoneMatchSha.isNotEmpty() && rangeOffset <= 0L) {
                     setRequestProperty("If-None-Match", "\"$ifNoneMatchSha\"")
+                }
+                if (rangeOffset > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeOffset-")
+                    if (ifNoneMatchSha.isNotEmpty()) {
+                        setRequestProperty("If-Range", "\"$ifNoneMatchSha\"")
+                    }
                 }
             }
             try {
@@ -379,6 +413,12 @@ object ApkSelfUpdater {
                         source = "cache",
                         version = defaultVersion,
                     )
+                }
+                if (code == 416 && rangeOffset > 0L && !retriedRange416) {
+                    dest.delete()
+                    rangeOffset = 0L
+                    retriedRange416 = true
+                    continue
                 }
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: error("Redirect missing Location header")
@@ -402,16 +442,23 @@ object ApkSelfUpdater {
                 val headerSha256 = normalizeSha256(conn.getHeaderField("X-Pebble-Update-SHA256"))
                 val headerSource = conn.getHeaderField("X-Pebble-Update-Source")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultSource
                 val headerVersion = conn.getHeaderField("X-Pebble-Update-Version")?.trim()?.let { normalizeVersion(it) }?.takeIf { it.isNotEmpty() } ?: defaultVersion
-                val total = conn.contentLengthLong
-                val digest = MessageDigest.getInstance("SHA-256")
-                var written = 0L
+                val isPartial = code == HttpURLConnection.HTTP_PARTIAL && rangeOffset > 0L
+                val total = if (isPartial) {
+                    parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+                        ?: conn.contentLengthLong.takeIf { it > 0L }?.let { it + rangeOffset }
+                        ?: -1L
+                } else {
+                    conn.contentLengthLong
+                }
+                var written = if (isPartial) rangeOffset else 0L
+                val digest = if (!isPartial) MessageDigest.getInstance("SHA-256") else null
                 val buf = ByteArray(STREAM_BUFFER_BYTES)
                 conn.inputStream.use { input ->
-                    FileOutputStream(dest).use { out ->
+                    FileOutputStream(dest, isPartial).use { out ->
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
-                            digest.update(buf, 0, n)
+                            digest?.update(buf, 0, n)
                             out.write(buf, 0, n)
                             written += n
                             if (total > 0 && onProgress != null) {
@@ -420,8 +467,9 @@ object ApkSelfUpdater {
                         }
                     }
                 }
+                val finalSha = if (digest != null) bytesToHex(digest.digest()) else sha256OfFile(dest)
                 return DownloadedApk(
-                    sha256 = bytesToHex(digest.digest()),
+                    sha256 = finalSha,
                     headerSha256 = headerSha256,
                     source = headerSource,
                     version = headerVersion,

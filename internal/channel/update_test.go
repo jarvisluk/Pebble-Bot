@@ -159,3 +159,48 @@ func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
 	s.srv.Handler.ServeHTTP(cancelRec, cancelReq)
 	tbLazyF(t, cancelRec.Code != http.StatusOK, "expected 200 on cancel, got %d %s", func() []any { return []any{cancelRec.Code, cancelRec.Body.String()} })
 }
+
+func TestClusterUpdateOfferDedupAndPayloadLimit(t *testing.T) {
+	t.Parallel()
+	s := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", APIToken: "tok-1"})
+	defer s.Shutdown(t.Context())
+
+	sendOffer := func(body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/cluster/update-offer", bytes.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer tok-1")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// First offer is accepted.
+	offer1 := []byte(`{"hostId":"peer-a","version":"0.9.1","os":"darwin","arch":"arm64"}`)
+	rec1 := sendOffer(offer1)
+	tbLazyF(t, rec1.Code != http.StatusAccepted, "first offer status = %d body=%s", func() []any { return []any{rec1.Code, rec1.Body.String()} })
+	var resp1 map[string]any
+	_ = json.Unmarshal(rec1.Body.Bytes(), &resp1)
+	tbFailIf(t, resp1["deduped"] == true, "expected first offer not to be deduped: %+v", resp1)
+
+	// Duplicate (hostId, version) within cooldown is deduped.
+	rec2 := sendOffer(offer1)
+	tbLazyF(t, rec2.Code != http.StatusAccepted, "duplicate offer status = %d body=%s", func() []any { return []any{rec2.Code, rec2.Body.String()} })
+	var resp2 map[string]any
+	_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
+	tbFailIf(t, resp2["deduped"] != true, "expected duplicate offer to be deduped: %+v", resp2)
+
+	// Different version from the same host is accepted normally.
+	offerV2 := []byte(`{"hostId":"peer-a","version":"0.9.2","os":"darwin","arch":"arm64"}`)
+	rec3 := sendOffer(offerV2)
+	tbLazyF(t, rec3.Code != http.StatusAccepted, "new version offer status = %d body=%s", func() []any { return []any{rec3.Code, rec3.Body.String()} })
+	var resp3 map[string]any
+	_ = json.Unmarshal(rec3.Body.Bytes(), &resp3)
+	tbFailIf(t, resp3["deduped"] == true, "expected new version offer not to be deduped: %+v", resp3)
+
+	// Oversized payload (>16 KiB) is rejected with 413 Request Entity Too Large.
+	big := append([]byte(`{"hostId":"peer-a","version":"0.9.3","commit":"`), bytes.Repeat([]byte("a"), 17*1024)...)
+	big = append(big, []byte(`"}`)...)
+	recBig := sendOffer(big)
+	tbFailIf(t, recBig.Code != http.StatusRequestEntityTooLarge, "expected 413 for oversized offer payload, got %d", recBig.Code)
+}

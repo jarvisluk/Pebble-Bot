@@ -90,6 +90,8 @@ type HTTPServer struct {
 	fleetRt                                             *cluster.FleetRuntime
 	fleetObsMu                                          sync.Mutex
 	fleetPeerObs                                        map[string]cluster.PeerObservation
+	fleetOfferDedupMu                                   sync.Mutex
+	fleetOfferLastAt                                    map[string]time.Time
 	fleetWakeMu                                         sync.Mutex
 	fleetWakeCh                                         chan struct{}
 	fleetLastWake                                       time.Time

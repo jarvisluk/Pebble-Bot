@@ -161,7 +161,7 @@ type Manager struct {
 	bundleMu                                  sync.RWMutex
 	bundleCache                               map[string]cachedSelfBundle
 	bundleInflight                            map[string]*inflightSelfBundle
-	relayMu                                   sync.Mutex
+	relayMu                                   sync.RWMutex
 	relayInflight                             map[string]*inflightRelay
 	relayCacheMaxBytes                        int64
 	relayIdx                                  *relayCacheIndex

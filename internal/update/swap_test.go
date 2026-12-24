@@ -1,11 +1,13 @@
 package update
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestUpdateHelperProcessExit(t *testing.T) {
@@ -55,4 +57,62 @@ cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  pebble_0.5.0_l
 	if runtime.GOOS == "windows" {
 		tbFailNowIf(t, replaceCurrentProcess(winBin, nil, nil) == nil, "expected replaceCurrentProcess to return error on windows")
 	}
+}
+
+func TestApplyWindowsSwapHelperRetryAndRollback(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "pebble.exe")
+	staged := filepath.Join(dir, "pebble-staged.exe")
+	tbMust(t, os.WriteFile(target, []byte("old-binary"), 0o755))
+	tbMust(t, os.WriteFile(staged, []byte("new-binary"), 0o755))
+
+	origRename := windowsSwapRenameFn
+	origDelay := windowsSwapRenameRetryWait
+	origRelaunch := relaunchWindowsTargetFn
+	defer func() {
+		windowsSwapRenameFn = origRename
+		windowsSwapRenameRetryWait = origDelay
+		relaunchWindowsTargetFn = origRelaunch
+	}()
+	windowsSwapRenameRetryWait = time.Millisecond
+
+	attempts := 0
+	windowsSwapRenameFn = func(oldpath, newpath string) error {
+		if oldpath == staged && newpath == target {
+			attempts++
+			if attempts <= 3 {
+				return errors.New("sharing violation (simulated AV lock)")
+			}
+		}
+		return os.Rename(oldpath, newpath)
+	}
+	err := ApplyWindowsSwapHelper(WindowsSwapHelperOptions{
+		TargetPath: target,
+		StagedPath: staged,
+		Relaunch:   false,
+	})
+	tbMust(t, err)
+	tbFailIf(t, attempts != 4, "expected 4 rename attempts (3 retries + success), got %d", attempts)
+	got, err := os.ReadFile(target)
+	tbMust(t, err)
+	tbGotEq(t, string(got), "new-binary", "target content = %q, want %q")
+
+	// Now verify rollback on relaunch failure.
+	tbMust(t, os.WriteFile(target, []byte("old-binary-v2"), 0o755))
+	tbMust(t, os.WriteFile(staged, []byte("bad-binary-v3"), 0o755))
+	windowsSwapRenameFn = os.Rename
+	relaunchWindowsTargetFn = func(string, bool) error {
+		return errors.New("simulated relaunch failure")
+	}
+	err = ApplyWindowsSwapHelper(WindowsSwapHelperOptions{
+		TargetPath: target,
+		StagedPath: staged,
+		Relaunch:   true,
+	})
+	if err == nil {
+		t.Fatalf("expected relaunch failure error")
+	}
+	gotAfterRollback, err := os.ReadFile(target)
+	tbMust(t, err)
+	tbGotEq(t, string(gotAfterRollback), "old-binary-v2", "rolled back target = %q, want %q")
 }

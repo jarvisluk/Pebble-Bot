@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"bot-hub/internal/fetchutil"
@@ -18,10 +19,12 @@ import (
 
 const (
 	// DefaultRelayCacheMaxBytes caps the disk LRU cache for relayed release artifacts at 512 MiB.
-	DefaultRelayCacheMaxBytes int64 = 512 << 20
-	relayCacheDirName               = "update-relay-cache"
-	relayCacheIndexFile             = "index.json"
-	sha256SumsCacheTTL              = 10 * time.Minute
+	DefaultRelayCacheMaxBytes   int64 = 512 << 20
+	relayCacheDirName                 = "update-relay-cache"
+	relayCacheIndexFile               = "index.json"
+	sha256SumsCacheTTL                = 10 * time.Minute
+	relayArtifactFetchTimeout         = 5 * time.Minute
+	relaySHA256SumsFetchTimeout       = 20 * time.Second
 )
 
 type relayCacheEntry struct {
@@ -31,10 +34,12 @@ type relayCacheEntry struct {
 	Size       int64      `json:"size"`
 	MTimeNano  int64      `json:"mtimeNano,omitempty"`
 	LastAccess int64      `json:"lastAccess"`
+
+	lastAccess atomic.Int64
 }
 
 type relayCacheIndex struct {
-	Entries map[string]relayCacheEntry `json:"entries"`
+	Entries map[string]*relayCacheEntry `json:"entries"`
 }
 
 type cachedSHA256Sums struct {
@@ -111,8 +116,8 @@ func (m *Manager) relayCacheDir() string {
 }
 
 func (m *Manager) effectiveRelayCacheMaxBytes() int64 {
-	m.relayMu.Lock()
-	defer m.relayMu.Unlock()
+	m.relayMu.RLock()
+	defer m.relayMu.RUnlock()
 	if m.relayCacheMaxBytes > 0 {
 		return m.relayCacheMaxBytes
 	}
@@ -222,9 +227,11 @@ func (m *Manager) PrepareReleaseArtifact(ctx context.Context, version, wantOS, w
 	m.relayInflight[cacheKey] = call
 	m.relayMu.Unlock()
 
+	parentCtx := context.WithoutCancel(ctx)
 	go func() {
-		// Use a background context bounded by timeout so one caller disconnecting doesn't kill shared downloads.
-		dlCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		// Detach from caller cancellation with a bounded timeout so one peer disconnecting
+		// does not abort shared singleflight downloads for other peers.
+		dlCtx, cancel := context.WithTimeout(parentCtx, relayArtifactFetchTimeout)
 		b, err := m.fetchAndCacheRelayArtifact(dlCtx, cacheDir, cacheKey, targetVer, targetTag, osReq, archReq, kindReq)
 		cancel()
 
@@ -249,6 +256,9 @@ func (m *Manager) ensureRelayIndexLocked(cacheDir string) *relayCacheIndex {
 	if m.relayIdx != nil && m.relayIdxDir == cacheDir {
 		return m.relayIdx
 	}
+	if len(m.relayInflight) == 0 {
+		cleanupOrphanRelayTempFiles(cacheDir)
+	}
 	idx := loadRelayCacheIndex(cacheDir)
 	m.relayIdx = &idx
 	m.relayIdxDir = cacheDir
@@ -256,10 +266,34 @@ func (m *Manager) ensureRelayIndexLocked(cacheDir string) *relayCacheIndex {
 }
 
 func (m *Manager) lookupRelayCache(cacheDir, cacheKey string) (SelfBundle, bool) {
+	// Fast lock-free warm hit path under RLock: never acquires an exclusive write lock.
+	m.relayMu.RLock()
+	if m.relayIdx != nil && m.relayIdxDir == cacheDir {
+		entry, ok := m.relayIdx.Entries[cacheKey]
+		if !ok || entry == nil || entry.FileName == "" || entry.Size <= 0 {
+			m.relayMu.RUnlock()
+			return SelfBundle{}, false
+		}
+		fullPath := filepath.Join(cacheDir, filepath.Base(entry.FileName))
+		info, err := os.Stat(fullPath)
+		if err == nil && info.Mode().IsRegular() && info.Size() == entry.Size {
+			mtimeNano := info.ModTime().UnixNano()
+			if entry.MTimeNano != 0 && entry.MTimeNano == mtimeNano {
+				entry.lastAccess.Store(time.Now().UnixNano())
+				meta := entry.Meta
+				m.relayMu.RUnlock()
+				meta.Source = BundleSourceRelayCache
+				return SelfBundle{Meta: meta, FilePath: fullPath, ModTime: info.ModTime()}, true
+			}
+		}
+	}
+	m.relayMu.RUnlock()
+
+	// Slow path: cold index load, missing/resized file eviction, or SHA-256 verification.
 	m.relayMu.Lock()
 	idx := m.ensureRelayIndexLocked(cacheDir)
 	entry, ok := idx.Entries[cacheKey]
-	if !ok || entry.FileName == "" || entry.Size <= 0 {
+	if !ok || entry == nil || entry.FileName == "" || entry.Size <= 0 {
 		m.relayMu.Unlock()
 		return SelfBundle{}, false
 	}
@@ -276,8 +310,8 @@ func (m *Manager) lookupRelayCache(cacheDir, cacheKey string) (SelfBundle, bool)
 	expectedSHA := entry.Meta.SHA256
 	meta := entry.Meta
 	if !needVerify {
-		entry.LastAccess = time.Now().UnixNano()
-		idx.Entries[cacheKey] = entry
+		nowNano := time.Now().UnixNano()
+		entry.lastAccess.Store(nowNano)
 		m.relayMu.Unlock()
 		meta.Source = BundleSourceRelayCache
 		return SelfBundle{Meta: meta, FilePath: fullPath, ModTime: info.ModTime()}, true
@@ -296,10 +330,11 @@ func (m *Manager) lookupRelayCache(cacheDir, cacheKey string) (SelfBundle, bool)
 	}
 	m.relayMu.Lock()
 	idx = m.ensureRelayIndexLocked(cacheDir)
-	if cur, exists := idx.Entries[cacheKey]; exists {
+	if cur, exists := idx.Entries[cacheKey]; exists && cur != nil {
+		nowNano := time.Now().UnixNano()
 		cur.MTimeNano = mtimeNano
-		cur.LastAccess = time.Now().UnixNano()
-		idx.Entries[cacheKey] = cur
+		cur.LastAccess = nowNano
+		cur.lastAccess.Store(nowNano)
 		_ = saveRelayCacheIndex(cacheDir, *idx)
 	}
 	m.relayMu.Unlock()
@@ -336,8 +371,9 @@ func (m *Manager) FetchSHA256SumsCached(ctx context.Context, client *http.Client
 	m.sumsInflight[key] = call
 	m.sumsMu.Unlock()
 
+	parentCtx := context.WithoutCancel(ctx)
 	go func() {
-		dlCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		dlCtx, cancel := context.WithTimeout(parentCtx, relaySHA256SumsFetchTimeout)
 		raw, err := m.checker.fetchReleaseAssetBytes(dlCtx, client, repo, targetTag, "SHA256SUMS.txt", maxSumsBytes, fallbackURLs...)
 		cancel()
 		var parsed map[string]string
@@ -431,14 +467,17 @@ func (m *Manager) fetchAndCacheRelayArtifact(ctx context.Context, cacheDir, cach
 	maxBytes := m.effectiveRelayCacheMaxBytes()
 	m.relayMu.Lock()
 	idx := m.ensureRelayIndexLocked(cacheDir)
-	idx.Entries[cacheKey] = relayCacheEntry{
+	nowNano := time.Now().UnixNano()
+	entry := &relayCacheEntry{
 		Key:        cacheKey,
 		FileName:   safeName,
 		Meta:       meta,
 		Size:       info.Size(),
 		MTimeNano:  info.ModTime().UnixNano(),
-		LastAccess: time.Now().UnixNano(),
+		LastAccess: nowNano,
 	}
+	entry.lastAccess.Store(nowNano)
+	idx.Entries[cacheKey] = entry
 	evictRelayCacheLRU(cacheDir, idx, maxBytes, cacheKey)
 	_ = saveRelayCacheIndex(cacheDir, *idx)
 	m.relayMu.Unlock()
@@ -477,20 +516,55 @@ func sanitizeFilePart(s string) string {
 	return b.String()
 }
 
+func cleanupOrphanRelayTempFiles(cacheDir string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	for _, de := range entries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".part") {
+			_ = os.Remove(filepath.Join(cacheDir, name))
+		}
+	}
+}
+
 func loadRelayCacheIndex(cacheDir string) relayCacheIndex {
-	idx := relayCacheIndex{Entries: make(map[string]relayCacheEntry)}
-	raw, err := os.ReadFile(filepath.Join(cacheDir, relayCacheIndexFile))
+	idx := relayCacheIndex{Entries: make(map[string]*relayCacheEntry)}
+	idxPath := filepath.Join(cacheDir, relayCacheIndexFile)
+	raw, err := os.ReadFile(idxPath)
 	if err != nil {
 		return idx
 	}
-	_ = json.Unmarshal(raw, &idx)
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		// Corrupt index.json: remove and rebuild cleanly from scratch.
+		_ = os.Remove(idxPath)
+		return relayCacheIndex{Entries: make(map[string]*relayCacheEntry)}
+	}
 	if idx.Entries == nil {
-		idx.Entries = make(map[string]relayCacheEntry)
+		idx.Entries = make(map[string]*relayCacheEntry)
+	}
+	for k, e := range idx.Entries {
+		if e == nil {
+			delete(idx.Entries, k)
+			continue
+		}
+		e.lastAccess.Store(e.LastAccess)
 	}
 	return idx
 }
 
 func saveRelayCacheIndex(cacheDir string, idx relayCacheIndex) error {
+	for _, e := range idx.Entries {
+		if e != nil {
+			if la := e.lastAccess.Load(); la > e.LastAccess {
+				e.LastAccess = la
+			}
+		}
+	}
 	raw, err := json.MarshalIndent(idx, "", "  ")
 	if err != nil {
 		return err
@@ -522,8 +596,14 @@ func evictRelayCacheLRU(cacheDir string, idx *relayCacheIndex, maxBytes int64, k
 		return
 	}
 	var total int64
-	entries := make([]relayCacheEntry, 0, len(idx.Entries))
+	entries := make([]*relayCacheEntry, 0, len(idx.Entries))
 	for _, e := range idx.Entries {
+		if e == nil {
+			continue
+		}
+		if la := e.lastAccess.Load(); la > e.LastAccess {
+			e.LastAccess = la
+		}
 		total += e.Size
 		entries = append(entries, e)
 	}

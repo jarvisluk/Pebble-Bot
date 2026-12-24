@@ -600,6 +600,121 @@ func BenchmarkPrepareReleaseArtifactCacheHit(b *testing.B) {
 	}
 }
 
+func BenchmarkPrepareReleaseArtifactCacheHitParallel(b *testing.B) {
+	payload, sha := makeBenchPayload(4 << 20)
+	assetName := "Pebble_0.9.0_android_arm64-v8a.apk"
+	sumsTxt := fmt.Sprintf("%s  %s\n", sha, assetName)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v0.9.0/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumsTxt))
+		case "/owner/repo/releases/download/v0.9.0/" + assetName:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		StateDir:          b.TempDir(),
+		CurrentVersion:    "0.8.0",
+		Repo:              "owner/repo",
+		WebBase:           srv.URL,
+		AllowPrivateHosts: true,
+	})
+	ctx := context.Background()
+	if _, err := mgr.PrepareReleaseArtifact(ctx, "0.9.0", "android", "arm64", "apk"); err != nil {
+		b.Fatalf("warm cache: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if _, err := mgr.PrepareReleaseArtifact(ctx, "0.9.0", "android", "arm64", "apk"); err != nil {
+				b.Errorf("cache hit: %v", err)
+				return
+			}
+		}
+	})
+}
+
+func BenchmarkServeReleaseArtifact304(b *testing.B) {
+	payload, sha := makeBenchPayload(4 << 20)
+	assetName := "Pebble_0.9.0_android_arm64-v8a.apk"
+	sumsTxt := fmt.Sprintf("%s  %s\n", sha, assetName)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v0.9.0/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumsTxt))
+		case "/owner/repo/releases/download/v0.9.0/" + assetName:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	mgr := NewManager(Options{
+		StateDir:          b.TempDir(),
+		CurrentVersion:    "0.8.0",
+		Repo:              "owner/repo",
+		WebBase:           upstream.URL,
+		AllowPrivateHosts: true,
+	})
+	ctx := context.Background()
+	if _, err := mgr.PrepareReleaseArtifact(ctx, "0.9.0", "android", "arm64", "apk"); err != nil {
+		b.Fatalf("warm cache: %v", err)
+	}
+
+	etag := `"` + sha + `"`
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bundle, err := mgr.PrepareReleaseArtifact(r.Context(), "0.9.0", "android", "arm64", "apk")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		gotETag := `"` + bundle.Meta.SHA256 + `"`
+		w.Header().Set("ETag", gotETag)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Header().Set(HeaderBundleVersion, bundle.Meta.Version)
+		w.Header().Set(HeaderBundleKind, bundle.Meta.Kind)
+		w.Header().Set(HeaderBundleFormat, bundle.Meta.Format)
+		w.Header().Set(HeaderBundleSHA256, bundle.Meta.SHA256)
+		if r.Header.Get("If-None-Match") == gotETag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		http.Error(w, "expected 304", http.StatusInternalServerError)
+	}))
+	defer relaySrv.Close()
+
+	client := relaySrv.Client()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		req, err := http.NewRequest(http.MethodGet, relaySrv.URL+"/api/update/release-artifact?version=0.9.0&os=android&arch=arm64&kind=apk", nil)
+		if err != nil {
+			b.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("If-None-Match", etag)
+		resp, err := client.Do(req)
+		if err != nil {
+			b.Fatalf("GET 304: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotModified {
+			b.Fatalf("status = %d, want 304", resp.StatusCode)
+		}
+	}
+}
+
 func BenchmarkPrepareReleaseArtifactColdFetch(b *testing.B) {
 	payload, sha := makeBenchPayload(4 << 20)
 	assetName := "Pebble_0.9.0_android_arm64-v8a.apk"

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func sha256HexBytes(b []byte) string {
@@ -159,4 +160,119 @@ func TestPrepareReleaseArtifactSingleflightAndLRUCache(t *testing.T) {
 	tbMust(t, err)
 	tbGotEq(t, winB.Meta.Format, BundleFormatZip, "windows format = %q, want %q")
 	tbFailIf(t, mgr.RelayCacheSize() > int64(len(winPayload))+4, "expected LRU eviction to cap cache size, got %d", mgr.RelayCacheSize())
+}
+
+func TestPrepareReleaseArtifactSingleflightCallerCancelIsolated(t *testing.T) {
+	t.Parallel()
+	payload := []byte("isolated-singleflight-apk-v0.6.0")
+	sha := sha256HexBytes(payload)
+
+	startedCh := make(chan struct{}, 1)
+	releaseCh := make(chan struct{})
+	var hits atomic.Int64
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v0.6.0/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  Pebble_0.6.0_android_arm64-v8a.apk\n", sha)
+		case "/owner/repo/releases/download/v0.6.0/Pebble_0.6.0_android_arm64-v8a.apk":
+			hits.Add(1)
+			select {
+			case startedCh <- struct{}{}:
+			default:
+			}
+			<-releaseCh
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		StateDir:          filepath.Join(t.TempDir(), "state"),
+		CurrentVersion:    "0.5.0",
+		Repo:              "owner/repo",
+		WebBase:           srv.URL,
+		AllowPrivateHosts: true,
+	})
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errChA := make(chan error, 1)
+	go func() {
+		_, err := mgr.PrepareReleaseArtifact(ctxA, "0.6.0", "android", "arm64", "apk")
+		errChA <- err
+	}()
+
+	<-startedCh
+
+	type resultB struct {
+		bundle SelfBundle
+		err    error
+	}
+	resChB := make(chan resultB, 1)
+	go func() {
+		b, err := mgr.PrepareReleaseArtifact(context.Background(), "0.6.0", "android", "arm64", "apk")
+		resChB <- resultB{bundle: b, err: err}
+	}()
+
+	// Give Caller B a brief moment to join the singleflight, then cancel Caller A.
+	time.Sleep(20 * time.Millisecond)
+	cancelA()
+
+	if errA := <-errChA; errA != context.Canceled {
+		t.Fatalf("expected Caller A to fail with context.Canceled, got %v", errA)
+	}
+	close(releaseCh)
+
+	resB := <-resChB
+	tbMust(t, resB.err)
+	tbGotEq(t, resB.bundle.Meta.SHA256, sha, "Caller B sha = %q, want %q")
+	tbFailIf(t, hits.Load() != 1, "expected 1 upstream download, got %d", hits.Load())
+}
+
+func TestRelayCacheOrphanCleanupAndCorruptIndex(t *testing.T) {
+	t.Parallel()
+	payload := []byte("fresh-apk-after-corrupt-index-v0.7.0")
+	sha := sha256HexBytes(payload)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v0.7.0/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  Pebble_0.7.0_android_arm64-v8a.apk\n", sha)
+		case "/owner/repo/releases/download/v0.7.0/Pebble_0.7.0_android_arm64-v8a.apk":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	mgr := NewManager(Options{
+		StateDir:          stateDir,
+		CurrentVersion:    "0.6.0",
+		Repo:              "owner/repo",
+		WebBase:           srv.URL,
+		AllowPrivateHosts: true,
+	})
+
+	cacheDir := mgr.relayCacheDir()
+	tbMust(t, os.MkdirAll(cacheDir, 0o755))
+	orphanTmp := filepath.Join(cacheDir, "crashed-download.tmp")
+	orphanPart := filepath.Join(cacheDir, "interrupted-download.part")
+	tbMust(t, os.WriteFile(orphanTmp, []byte("junk"), 0o644))
+	tbMust(t, os.WriteFile(orphanPart, []byte("partial"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(cacheDir, relayCacheIndexFile), []byte("{corrupt json"), 0o644))
+
+	bundle, err := mgr.PrepareReleaseArtifact(context.Background(), "0.7.0", "android", "arm64", "apk")
+	tbMust(t, err)
+	tbGotEq(t, bundle.Meta.SHA256, sha, "rebuilt cache sha = %q, want %q")
+
+	if _, err := os.Stat(orphanTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan .tmp file to be cleaned up")
+	}
+	if _, err := os.Stat(orphanPart); !os.IsNotExist(err) {
+		t.Fatalf("expected orphan .part file to be cleaned up")
+	}
 }

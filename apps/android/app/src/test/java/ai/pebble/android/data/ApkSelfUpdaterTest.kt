@@ -1,7 +1,11 @@
 package ai.pebble.android.data
 
+import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.net.InetSocketAddress
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -109,6 +113,125 @@ class ApkSelfUpdaterTest {
             assertNull(ApkSelfUpdater.findVerifiedStagedApk(tmpDir, "0.5.0", ""))
             assertNull(ApkSelfUpdater.findVerifiedStagedApk(tmpDir, "0.9.9", expectedSha))
         } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cleanupOldUpdatesRemovesStaleApksAndTempFiles() {
+        val tmpDir = kotlin.io.path.createTempDirectory("pebble-apk-cleanup-test").toFile()
+        try {
+            val oldApk = File(tmpDir, "0.4.0.apk").apply { writeText("old") }
+            val oldPart = File(tmpDir, "0.4.0.apk.part").apply { writeText("old-part") }
+            val staleTmp = File(tmpDir, "pebble-update-123.apk.tmp").apply { writeText("tmp") }
+            val keepApk = File(tmpDir, "0.5.0.apk").apply { writeText("keep") }
+            val keepPart = File(tmpDir, "0.5.0.apk.part").apply { writeText("keep-part") }
+
+            ApkSelfUpdater.cleanupOldUpdates(tmpDir, "v0.5.0")
+
+            assertFalse(oldApk.exists())
+            assertFalse(oldPart.exists())
+            assertFalse(staleTmp.exists())
+            assertTrue(keepApk.exists())
+            assertTrue(keepPart.exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFileResumesPartialContentAndHandles200And416() {
+        val tmpDir = kotlin.io.path.createTempDirectory("pebble-apk-resume-test").toFile()
+        val fullPayload = "0123456789abcdefghijklmnopqrstuvwxyz".toByteArray()
+        val fullSha = ApkSelfUpdater.bytesToHex(MessageDigest.getInstance("SHA-256").digest(fullPayload))
+        val lastRange = AtomicReference<String?>(null)
+        val requests = AtomicInteger(0)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/resume.apk") { exchange ->
+            requests.incrementAndGet()
+            val range = exchange.requestHeaders.getFirst("Range")
+            lastRange.set(range)
+            if (range != null && range.startsWith("bytes=")) {
+                val start = range.removePrefix("bytes=").substringBefore("-").toInt()
+                val slice = fullPayload.copyOfRange(start, fullPayload.size)
+                exchange.responseHeaders.add("Content-Range", "bytes $start-${fullPayload.size - 1}/${fullPayload.size}")
+                exchange.sendResponseHeaders(206, slice.size.toLong())
+                exchange.responseBody.use { it.write(slice) }
+            } else {
+                exchange.sendResponseHeaders(200, fullPayload.size.toLong())
+                exchange.responseBody.use { it.write(fullPayload) }
+            }
+        }
+        server.createContext("/full200.apk") { exchange ->
+            exchange.sendResponseHeaders(200, fullPayload.size.toLong())
+            exchange.responseBody.use { it.write(fullPayload) }
+        }
+        val hits416 = AtomicInteger(0)
+        server.createContext("/range416.apk") { exchange ->
+            val n = hits416.incrementAndGet()
+            if (n == 1) {
+                exchange.sendResponseHeaders(416, -1)
+                exchange.close()
+            } else {
+                exchange.sendResponseHeaders(200, fullPayload.size.toLong())
+                exchange.responseBody.use { it.write(fullPayload) }
+            }
+        }
+        server.start()
+
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+
+            // 1. 206 Partial Content resume appends and verifies full SHA-256.
+            val part206 = ApkSelfUpdater.partApkFile(tmpDir, "0.5.0")
+            part206.writeBytes(fullPayload.copyOfRange(0, 10))
+            val res206 = ApkSelfUpdater.downloadFile(
+                startUrl = "$base/resume.apk",
+                dest = part206,
+                authToken = "",
+                allowHttp = true,
+                defaultSource = "mesh",
+                defaultVersion = "0.5.0",
+                ifNoneMatchSha = fullSha,
+                onProgress = null,
+            )
+            assertEquals("bytes=10-", lastRange.get())
+            assertEquals(fullSha, res206.sha256)
+            assertEquals(String(fullPayload), part206.readText())
+
+            // 2. 200 OK cleanly truncates existing .part and writes from byte 0.
+            val part200 = ApkSelfUpdater.partApkFile(tmpDir, "0.6.0")
+            part200.writeText("stale-partial-garbage")
+            val res200 = ApkSelfUpdater.downloadFile(
+                startUrl = "$base/full200.apk",
+                dest = part200,
+                authToken = "",
+                allowHttp = true,
+                defaultSource = "mesh",
+                defaultVersion = "0.6.0",
+                onProgress = null,
+            )
+            assertEquals(fullSha, res200.sha256)
+            assertEquals(String(fullPayload), part200.readText())
+
+            // 3. 416 Range Not Satisfiable truncates and retries from byte 0.
+            val part416 = ApkSelfUpdater.partApkFile(tmpDir, "0.7.0")
+            part416.writeBytes(ByteArray(fullPayload.size + 50))
+            val res416 = ApkSelfUpdater.downloadFile(
+                startUrl = "$base/range416.apk",
+                dest = part416,
+                authToken = "",
+                allowHttp = true,
+                defaultSource = "mesh",
+                defaultVersion = "0.7.0",
+                onProgress = null,
+            )
+            assertEquals(2, hits416.get())
+            assertEquals(fullSha, res416.sha256)
+            assertEquals(String(fullPayload), part416.readText())
+        } finally {
+            server.stop(0)
             tmpDir.deleteRecursively()
         }
     }

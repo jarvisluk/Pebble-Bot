@@ -231,7 +231,30 @@ type WindowsSwapHelperOptions struct {
 	WaitTimeout     time.Duration
 }
 
-var relaunchWindowsTargetFn = defaultRelaunchWindowsTarget
+var (
+	relaunchWindowsTargetFn    = defaultRelaunchWindowsTarget
+	windowsSwapRenameRetries   = 20
+	windowsSwapRenameRetryWait = 250 * time.Millisecond
+	windowsSwapRenameFn        = os.Rename
+)
+
+func renameWithRetry(src, dst string, retries int, delay time.Duration) error {
+	if retries <= 0 {
+		retries = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < retries; attempt++ {
+		if err := windowsSwapRenameFn(src, dst); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt+1 < retries && delay > 0 {
+			time.Sleep(delay)
+		}
+	}
+	return lastErr
+}
 
 func defaultRelaunchWindowsTarget(targetPath string, hadWaitPIDs bool) error {
 	zzIf(hadWaitPIDs, func() { time.Sleep(50 * time.Millisecond) })
@@ -288,6 +311,14 @@ func ApplyWindowsSwapHelper(opts WindowsSwapHelperOptions) error {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	for _, pid := range opts.WaitPIDs {
+		if pid <= 1 || pid == os.Getpid() {
+			continue
+		}
+		if isProcessAlive(pid) {
+			return fmt.Errorf("process %d is still running; refusing to swap windows target", pid)
+		}
+	}
 	backupPath := targetPath + ".prev"
 	if err := os.RemoveAll(backupPath); err != nil {
 		return fmt.Errorf("remove stale backup failed: %w", err)
@@ -295,12 +326,14 @@ func ApplyWindowsSwapHelper(opts WindowsSwapHelperOptions) error {
 	hadTarget := false
 	if _, err := os.Lstat(targetPath); err == nil {
 		hadTarget = true
-		if err := os.Rename(targetPath, backupPath); err != nil {
+		if err := renameWithRetry(targetPath, backupPath, windowsSwapRenameRetries, windowsSwapRenameRetryWait); err != nil {
 			return fmt.Errorf("backup existing windows target failed: %w", err)
 		}
 	}
-	if err := os.Rename(stagedPath, targetPath); err != nil {
-		zzIf(hadTarget, func() { _ = os.Rename(backupPath, targetPath) })
+	if err := renameWithRetry(stagedPath, targetPath, windowsSwapRenameRetries, windowsSwapRenameRetryWait); err != nil {
+		zzIf(hadTarget, func() {
+			_ = renameWithRetry(backupPath, targetPath, windowsSwapRenameRetries, windowsSwapRenameRetryWait)
+		})
 		return fmt.Errorf("replace windows target failed: %w", err)
 	}
 	if hadTarget && strings.TrimSpace(opts.StateDir) != "" {
@@ -316,8 +349,8 @@ func ApplyWindowsSwapHelper(opts WindowsSwapHelperOptions) error {
 	if opts.Relaunch {
 		if err := relaunchWindowsTargetFn(targetPath, len(opts.WaitPIDs) > 0); err != nil {
 			if hadTarget {
-				_ = os.Rename(targetPath, stagedPath)
-				_ = os.Rename(backupPath, targetPath)
+				_ = renameWithRetry(targetPath, stagedPath, windowsSwapRenameRetries, windowsSwapRenameRetryWait)
+				_ = renameWithRetry(backupPath, targetPath, windowsSwapRenameRetries, windowsSwapRenameRetryWait)
 			}
 			return err
 		}

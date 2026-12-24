@@ -385,12 +385,62 @@ type clusterUpdateOfferPayload struct {
 	ArtifactRelaySupported bool   `json:"artifactRelaySupported,omitempty"`
 }
 
+const (
+	clusterUpdateOfferMaxBodyBytes = 16 * 1024
+	clusterUpdateOfferCooldown     = 30 * time.Second
+	clusterUpdateOfferMaxEntries   = 1024
+)
+
+func (s *HTTPServer) shouldAcceptClusterOffer(hostID, normVersion string, now time.Time) bool {
+	key := hostID + "\x00" + normVersion
+	s.fleetOfferDedupMu.Lock()
+	defer s.fleetOfferDedupMu.Unlock()
+	if s.fleetOfferLastAt == nil {
+		s.fleetOfferLastAt = make(map[string]time.Time)
+	}
+	if last, ok := s.fleetOfferLastAt[key]; ok && now.Sub(last) < clusterUpdateOfferCooldown {
+		return false
+	}
+	if len(s.fleetOfferLastAt) >= clusterUpdateOfferMaxEntries {
+		for k, ts := range s.fleetOfferLastAt {
+			if now.Sub(ts) >= clusterUpdateOfferCooldown {
+				delete(s.fleetOfferLastAt, k)
+			}
+		}
+		if len(s.fleetOfferLastAt) >= clusterUpdateOfferMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, ts := range s.fleetOfferLastAt {
+				if oldestKey == "" || ts.Before(oldestTime) {
+					oldestKey, oldestTime = k, ts
+				}
+			}
+			if oldestKey != "" {
+				delete(s.fleetOfferLastAt, oldestKey)
+			}
+		}
+	}
+	s.fleetOfferLastAt[key] = now
+	return true
+}
+
 func (s *HTTPServer) handleClusterUpdateOffer(w http.ResponseWriter, r *http.Request) {
 	var offer clusterUpdateOfferPayload
 	if r.Body != nil {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&offer); err != nil && !errors.Is(err, io.EOF) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		raw, err := io.ReadAll(io.LimitReader(r.Body, clusterUpdateOfferMaxBodyBytes+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read request body"})
 			return
+		}
+		if len(raw) > clusterUpdateOfferMaxBodyBytes {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large"})
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &offer); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+				return
+			}
 		}
 	}
 	ver := strings.TrimSpace(offer.Version)
@@ -398,13 +448,19 @@ func (s *HTTPServer) handleClusterUpdateOffer(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "version is required"})
 		return
 	}
-	if _, ok := update.ParseVersion(ver); !ok {
+	parsedVer, ok := update.ParseVersion(ver)
+	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid version %q", ver)})
 		return
 	}
 	hostID := strings.TrimSpace(offer.HostID)
 	if hostID == "" {
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "ignored": true})
+		return
+	}
+	now := time.Now()
+	if !s.shouldAcceptClusterOffer(hostID, parsedVer.Normalized, now) {
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "deduped": true})
 		return
 	}
 	var peers []config.SyncPeerConfig
@@ -433,7 +489,7 @@ func (s *HTTPServer) handleClusterUpdateOffer(w http.ResponseWriter, r *http.Req
 	}
 	obs.SelfBundleSupported = offer.SelfBundleSupported
 	obs.ArtifactRelaySupported = offer.ArtifactRelaySupported
-	obs.LastSeenAt = time.Now()
+	obs.LastSeenAt = now
 	s.fleetPeerObs[hostID] = obs
 	obsCopy := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
 	for k, v := range s.fleetPeerObs {
