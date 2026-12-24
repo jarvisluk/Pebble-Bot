@@ -1,0 +1,213 @@
+import { useCallback, useSyncExternalStore } from 'react';
+import type { LiveTurnMap, LiveTurnState } from './liveTurn';
+
+export type SidebarLiveTurnSummary = Pick<LiveTurnState, 'lastTool' | 'interimKind'>;
+export type SidebarLiveTurnsMap = Record<string, SidebarLiveTurnSummary>;
+
+type Listener = () => void;
+
+const EMPTY_SIDEBAR_LIVE_TURNS: SidebarLiveTurnsMap = {};
+const EMPTY_LIVE_TURN_MAP: LiveTurnMap = {};
+
+function notifySet(set: Set<Listener> | undefined): void {
+  if (!set || set.size === 0) return;
+  for (const listener of set) {
+    listener();
+  }
+}
+
+export class LiveTurnStore {
+  private map: LiveTurnMap = EMPTY_LIVE_TURN_MAP;
+  private sidebarSnapshot: SidebarLiveTurnsMap = EMPTY_SIDEBAR_LIVE_TURNS;
+  private readonly botListeners = new Map<string, Set<Listener>>();
+  private readonly sidebarListeners = new Set<Listener>();
+  private readonly globalListeners = new Set<Listener>();
+
+  getSnapshot = (): LiveTurnMap => this.map;
+
+  getLiveTurn = (botId?: string | null): LiveTurnState | undefined => {
+    if (!botId) return undefined;
+    return this.map[botId];
+  };
+
+  getSidebarSnapshot = (): SidebarLiveTurnsMap => this.sidebarSnapshot;
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.globalListeners.add(listener);
+    return () => {
+      this.globalListeners.delete(listener);
+    };
+  };
+
+  subscribeBot = (botId: string | null | undefined, listener: Listener): (() => void) => {
+    const key = botId || '';
+    if (!key) return () => {};
+    let set = this.botListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.botListeners.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.botListeners.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.botListeners.delete(key);
+      }
+    };
+  };
+
+  subscribeSidebar = (listener: Listener): (() => void) => {
+    this.sidebarListeners.add(listener);
+    return () => {
+      this.sidebarListeners.delete(listener);
+    };
+  };
+
+  update = (updater: (prev: LiveTurnMap) => LiveTurnMap): void => {
+    const prev = this.map;
+    const next = updater(prev);
+    if (next === prev) return;
+    this.commit(prev, next);
+  };
+
+  replaceAll = (next: LiveTurnMap): void => {
+    const prev = this.map;
+    if (next === prev) return;
+    this.commit(prev, next);
+  };
+
+  setBot = (botId: string, state: LiveTurnState | undefined): void => {
+    if (!botId) return;
+    const prev = this.map;
+    const cur = prev[botId];
+    if (cur === state) return;
+    if (state === undefined) {
+      if (!(botId in prev)) return;
+      const next: LiveTurnMap = { ...prev };
+      delete next[botId];
+      this.commit(prev, Object.keys(next).length === 0 ? EMPTY_LIVE_TURN_MAP : next);
+      return;
+    }
+    const next: LiveTurnMap = { ...prev, [botId]: state };
+    this.commit(prev, next);
+  };
+
+  updateBot = (
+    botId: string,
+    updater: (prev: LiveTurnState | undefined) => LiveTurnState | undefined,
+  ): void => {
+    if (!botId) return;
+    const nextState = updater(this.map[botId]);
+    this.setBot(botId, nextState);
+  };
+
+  clearBot = (botId: string): void => {
+    if (!botId) return;
+    this.setBot(botId, undefined);
+  };
+
+  clearAll = (): void => {
+    const prev = this.map;
+    if (Object.keys(prev).length === 0) return;
+    this.commit(prev, EMPTY_LIVE_TURN_MAP);
+  };
+
+  private commit(prev: LiveTurnMap, next: LiveTurnMap): void {
+    const changedBots: string[] = [];
+    const nextKeys = Object.keys(next);
+
+    for (let i = 0; i < nextKeys.length; i += 1) {
+      const k = nextKeys[i];
+      if (prev[k] !== next[k]) {
+        changedBots.push(k);
+      }
+    }
+    for (const k in prev) {
+      if (!(k in next)) {
+        changedBots.push(k);
+      }
+    }
+
+    if (changedBots.length === 0) {
+      this.map = next;
+      return;
+    }
+
+    const prevSidebar = this.sidebarSnapshot;
+    const prevSidebarKeys = Object.keys(prevSidebar);
+    let sidebarChanged = nextKeys.length !== prevSidebarKeys.length;
+    if (!sidebarChanged) {
+      for (let i = 0; i < nextKeys.length; i += 1) {
+        const k = nextKeys[i];
+        const cur = next[k];
+        const old = prevSidebar[k];
+        if (!old || old.lastTool !== cur.lastTool || old.interimKind !== cur.interimKind) {
+          sidebarChanged = true;
+          break;
+        }
+      }
+    }
+
+    if (sidebarChanged) {
+      if (nextKeys.length === 0) {
+        this.sidebarSnapshot = EMPTY_SIDEBAR_LIVE_TURNS;
+      } else {
+        const nextSidebar: SidebarLiveTurnsMap = {};
+        for (let i = 0; i < nextKeys.length; i += 1) {
+          const k = nextKeys[i];
+          const cur = next[k];
+          const old = prevSidebar[k];
+          nextSidebar[k] =
+            old && old.lastTool === cur.lastTool && old.interimKind === cur.interimKind
+              ? old
+              : { lastTool: cur.lastTool, interimKind: cur.interimKind };
+        }
+        this.sidebarSnapshot = nextSidebar;
+      }
+    }
+
+    this.map = next;
+
+    for (let i = 0; i < changedBots.length; i += 1) {
+      notifySet(this.botListeners.get(changedBots[i]));
+    }
+    if (sidebarChanged) {
+      notifySet(this.sidebarListeners);
+    }
+    notifySet(this.globalListeners);
+  }
+}
+
+export const liveTurnStore = new LiveTurnStore();
+
+export function getSnapshot(): LiveTurnMap {
+  return liveTurnStore.getSnapshot();
+}
+
+export function getLiveTurn(botId?: string | null): LiveTurnState | undefined {
+  return liveTurnStore.getLiveTurn(botId);
+}
+
+export function useLiveTurn(botId?: string | null): LiveTurnState | undefined {
+  const key = botId || null;
+  const subscribe = useCallback(
+    (listener: Listener) => liveTurnStore.subscribeBot(key, listener),
+    [key],
+  );
+  const getBotSnapshot = useCallback(
+    () => liveTurnStore.getLiveTurn(key),
+    [key],
+  );
+  return useSyncExternalStore(subscribe, getBotSnapshot, getBotSnapshot);
+}
+
+const subscribeSidebar = (listener: Listener): (() => void) =>
+  liveTurnStore.subscribeSidebar(listener);
+const getSidebarSnapshot = (): SidebarLiveTurnsMap =>
+  liveTurnStore.getSidebarSnapshot();
+
+export function useSidebarLiveTurns(): SidebarLiveTurnsMap {
+  return useSyncExternalStore(subscribeSidebar, getSidebarSnapshot, getSidebarSnapshot);
+}
