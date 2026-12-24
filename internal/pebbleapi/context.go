@@ -65,9 +65,13 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	if out.RippleAlias == "" {
 		out.RippleAlias = config.LookupEnv("PEBBLE_RIPPLE_ALIAS", "")
 	}
+	hasBotOrScopedIdentity := out.BotID != "" || out.Token != "" || out.TokenFile != "" || out.TaskID != "" || out.Role != ""
+	skipWorkspaceBotCreds := !hasBotOrScopedIdentity && (strings.TrimSpace(explicit.ConfigPath) != "" || isHumanAdminOperatorEnv())
 	if (out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || (out.Token == "" && out.TokenFile == "")) && strings.TrimSpace(cwd) != "" {
 		ws := DiscoverWorkspaceContext(cwd)
-		if strings.EqualFold(out.Role, RoleComputerUse) {
+		if skipWorkspaceBotCreds {
+			ws.BotID, ws.Token, ws.TokenFile = "", "", ""
+		} else if strings.EqualFold(out.Role, RoleComputerUse) {
 			ws.Token, ws.TokenFile, ws.ConfigPath = "", "", ""
 		} else if out.TaskID != "" {
 			ws.Token, ws.TokenFile = "", ""
@@ -76,6 +80,20 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	}
 	out.HubURL = cmp.Or(out.HubURL, paths.DefaultLocalPebbleURL)
 	return out
+}
+
+var isEffectiveRootFunc = func() bool {
+	return os.Geteuid() == 0
+}
+
+func isHumanAdminOperatorEnv() bool {
+	if strings.TrimSpace(config.LookupEnv("PEBBLE_STAGE_TERMINAL", "")) == "1" {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv("SUDO_USER")) != "" && isEffectiveRootFunc() {
+		return true
+	}
+	return false
 }
 func DiscoverWorkspaceContext(cwd string) Options {
 	var out Options

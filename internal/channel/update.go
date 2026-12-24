@@ -219,6 +219,22 @@ func isLoopbackDirectRequest(r *http.Request) bool {
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
+func writeUpdateApplyError(w http.ResponseWriter, err error) {
+	code, httpStatus := update.ErrorCodeOf(err), http.StatusBadRequest
+	switch code {
+	case update.ErrCodeSelfUpdateUnsupported:
+		httpStatus = http.StatusNotImplemented
+	case update.ErrCodeNotWritable, update.ErrCodeLocalUpdateForbidden:
+		httpStatus = http.StatusForbidden
+	case update.ErrCodeBusy, update.ErrCodeChecksumMismatch:
+		httpStatus = http.StatusConflict
+	case update.ErrCodeNetwork, update.ErrCodeRateLimited:
+		httpStatus = http.StatusBadGateway
+	}
+	payload := map[string]any{"error": err.Error()}
+	zzIf(code != "", func() { payload["code"] = code })
+	writeJSON(w, httpStatus, payload)
+}
 func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Version         string `json:"version"`
@@ -244,19 +260,29 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "idleSeconds must be >= 0"})
 		return
 	}
-	if strings.TrimSpace(body.LocalPath) != "" && !isLoopbackDirectRequest(r) {
+	if ch := strings.ToLower(strings.TrimSpace(body.Channel)); ch != "" && ch != update.ChannelStable && ch != update.ChannelPrerelease {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid update channel (expected stable or prerelease)"})
+		return
+	}
+	if _, err := update.ValidateProxyURL(body.Proxy); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	localPath := strings.TrimSpace(body.LocalPath)
+	if localPath != "" && !isLoopbackDirectRequest(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "localPath self-update is restricted to loopback requests", "code": update.ErrCodeLocalUpdateForbidden})
 		return
 	}
-	var st update.Status
-	var err error
-	if fromPeer := strings.TrimSpace(body.FromPeer); fromPeer != "" {
-		peer, ok := s.findPeerHost(fromPeer)
-		if !ok {
+	fromPeer := strings.TrimSpace(body.FromPeer)
+	var peer config.SyncPeerConfig
+	var targetVer string
+	if fromPeer != "" {
+		var ok bool
+		if peer, ok = s.findPeerHost(fromPeer); !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("peer host %q not found", fromPeer)})
 			return
 		}
-		targetVer := strings.TrimSpace(body.Version)
+		targetVer = strings.TrimSpace(body.Version)
 		if targetVer == "" {
 			probe := s.probePeerClusterStatus(r.Context(), peer)
 			if !probe.online {
@@ -269,25 +295,106 @@ func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("peer host %q did not advertise a version", peer.ID), "code": update.ErrCodeInvalidResponse})
 			return
 		}
+	}
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped || (p.IsChief && p.BotID != "") {
+		if s.hub == nil || strings.TrimSpace(p.BotID) == "" {
+			writeForbidden(w, "update_approval_unavailable", "update apply requires human approval, but hub approval service is unavailable")
+			return
+		}
+		mgr := s.updateManager()
+		curStatus := mgr.Status()
+		var inspected update.LocalArtifactInfo
+		approvalReq := hub.UpdateApprovalRequest{
+			CallerBotID:     p.BotID,
+			TaskID:          p.TaskID,
+			DeviceID:        p.DeviceID,
+			LocalPath:       localPath,
+			FromPeer:        fromPeer,
+			FromPeerName:    strings.TrimSpace(peer.Label),
+			Channel:         strings.TrimSpace(body.Channel),
+			Proxy:           strings.TrimSpace(body.Proxy),
+			CurrentVersion:  strings.TrimSpace(curStatus.CurrentVersion),
+			TargetVersion:   strings.TrimSpace(body.Version),
+			IdleSeconds:     body.IdleSeconds,
+			DrainTimeoutSec: body.DrainTimeoutSec,
+			Force:           body.Force,
+			HostID:          strings.TrimSpace(s.selfHostID()),
+			HostName:        strings.TrimSpace(s.localDeviceDisplayName()),
+			InstallKind:     strings.TrimSpace(curStatus.InstallKind),
+		}
+		if localPath != "" {
+			var inspectErr error
+			if inspected, inspectErr = mgr.InspectLocalArtifact(r.Context(), localPath); inspectErr != nil {
+				writeUpdateApplyError(w, inspectErr)
+				return
+			}
+			approvalReq.Source = "local"
+			approvalReq.LocalPath = inspected.Path
+			approvalReq.TargetVersion = inspected.Version
+			approvalReq.SHA256 = inspected.SHA256
+			approvalReq.InstallKind = inspected.InstallKind
+			approvalReq.InstallPath = inspected.TargetPath
+		} else {
+			target := mgr.InstallTarget()
+			if !target.Supported {
+				code, msg := update.ErrCodeSelfUpdateUnsupported, fmt.Sprintf("in-place self-update is not supported for this installation (%s)", target.Reason)
+				if target.Reason == update.ReasonNotWritable {
+					code, msg = update.ErrCodeNotWritable, fmt.Sprintf("installation path %s is not writable", target.Path)
+				}
+				writeUpdateApplyError(w, &update.CheckError{Code: code, Message: msg})
+				return
+			}
+			approvalReq.InstallKind = target.Kind
+			approvalReq.InstallPath = target.Path
+			if fromPeer != "" {
+				approvalReq.Source = "peer"
+				approvalReq.TargetVersion = targetVer
+			} else {
+				approvalReq.Source = "release"
+				if approvalReq.Channel == "" {
+					approvalReq.Channel = strings.TrimSpace(curStatus.Config.Channel)
+				}
+				if approvalReq.TargetVersion == "" && curStatus.Latest != nil {
+					approvalReq.TargetVersion = strings.TrimSpace(curStatus.Latest.Version)
+				}
+			}
+		}
+		if err := s.hub.RequestUpdateApproval(r.Context(), approvalReq); err != nil {
+			switch {
+			case errors.Is(err, hub.ErrUpdateApprovalTimeout):
+				writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error(), "code": "update_approval_timeout"})
+			case errors.Is(err, hub.ErrUpdateApprovalCancelled):
+				writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "update_approval_cancelled"})
+			default:
+				writeForbidden(w, "update_approval_denied", err.Error())
+			}
+			return
+		}
+		if localPath != "" {
+			recheck, recheckErr := mgr.InspectLocalArtifact(r.Context(), inspected.Path)
+			if recheckErr != nil {
+				writeUpdateApplyError(w, recheckErr)
+				return
+			}
+			if recheck.SHA256 != inspected.SHA256 {
+				writeUpdateApplyError(w, &update.CheckError{
+					Code:    update.ErrCodeChecksumMismatch,
+					Message: "local update artifact changed while awaiting approval; please request approval again",
+				})
+				return
+			}
+		}
+	}
+	var st update.Status
+	var err error
+	if fromPeer != "" {
 		st, err = s.startApplyFromPeerHost(r.Context(), peer, targetVer, body.IdleSeconds, 0, body.DrainTimeoutSec, body.Force, false)
 	} else {
-		st, err = s.updateManager().StartApply(r.Context(), update.ApplyOptions{Version: body.Version, Channel: body.Channel, Proxy: body.Proxy, LocalPath: body.LocalPath, IdleSeconds: body.IdleSeconds, DrainTimeoutSec: body.DrainTimeoutSec, Force: body.Force})
+		st, err = s.updateManager().StartApply(r.Context(), update.ApplyOptions{Version: body.Version, Channel: body.Channel, Proxy: body.Proxy, LocalPath: localPath, IdleSeconds: body.IdleSeconds, DrainTimeoutSec: body.DrainTimeoutSec, Force: body.Force})
 	}
 	if err != nil {
-		code, httpStatus := update.ErrorCodeOf(err), http.StatusBadRequest
-		switch code {
-		case update.ErrCodeSelfUpdateUnsupported:
-			httpStatus = http.StatusNotImplemented
-		case update.ErrCodeNotWritable, update.ErrCodeLocalUpdateForbidden:
-			httpStatus = http.StatusForbidden
-		case update.ErrCodeBusy:
-			httpStatus = http.StatusConflict
-		case update.ErrCodeNetwork, update.ErrCodeRateLimited:
-			httpStatus = http.StatusBadGateway
-		}
-		payload := map[string]any{"error": err.Error()}
-		zzIf(code != "", func() { payload["code"] = code })
-		writeJSON(w, httpStatus, payload)
+		writeUpdateApplyError(w, err)
 		return
 	}
 	if update.IsApplyingState(st.State) {

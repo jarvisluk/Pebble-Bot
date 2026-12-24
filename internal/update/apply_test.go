@@ -665,3 +665,45 @@ func TestAuthHeaderNotLeakedCrossHostOrToUntrustedAPI(t *testing.T) {
 	tbLazyF(t, evilHits.Load() != 0 || evilAuth != "", "cross-host evil server must never receive request or Authorization, hits=%d auth=%q", func() []any { return []any{evilHits.Load(), evilAuth} })
 	tbFailIf(t, apiAuth != "Bearer explicit-test-token", "expected explicit token on apiSrv lookup, got %q", apiAuth)
 }
+
+func TestInspectLocalArtifactReadOnlyValidation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell stub test")
+	}
+	tmp := t.TempDir()
+	targetDir := filepath.Join(tmp, "bin")
+	tbMust(t, os.MkdirAll(targetDir, 0o755))
+	targetBin := filepath.Join(targetDir, "pebble")
+	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.0\",\"commit\":\"old111\"}'\n"), 0o755))
+	stagedBin := filepath.Join(tmp, "staged-pebble")
+	stagedBody := []byte("#!/bin/sh\necho '{\"version\":\"0.4.1\",\"commit\":\"new222\"}'\n")
+	tbMust(t, os.WriteFile(stagedBin, stagedBody, 0o755))
+	emptyBin := filepath.Join(tmp, "empty-pebble")
+	tbMust(t, os.WriteFile(emptyBin, nil, 0o755))
+	badBin := filepath.Join(tmp, "bad-pebble")
+	tbMust(t, os.WriteFile(badBin, []byte("#!/bin/sh\necho not-json\n"), 0o755))
+
+	mgr := NewManager(Options{StateDir: filepath.Join(tmp, "state"), CurrentVersion: "0.4.0", InstallTargetPath: targetBin})
+	info, err := mgr.InspectLocalArtifact(context.Background(), stagedBin)
+	tbFailIf(t, err != nil, "InspectLocalArtifact valid binary failed: %v", err)
+	wantSHA := sha256.Sum256(stagedBody)
+	tbFailIf(t, info.Version != "0.4.1+new222" || info.SHA256 != hex.EncodeToString(wantSHA[:]) || info.InstallKind != InstallKindBinary || info.TargetPath != targetBin, "unexpected inspected artifact: %+v", info)
+
+	// Target directory must remain completely untouched (read-only inspection).
+	entries, err := os.ReadDir(targetDir)
+	tbMust(t, err)
+	tbFailIf(t, len(entries) != 1 || entries[0].Name() != "pebble", "InspectLocalArtifact mutated target dir: %v", entries)
+
+	if _, err := mgr.InspectLocalArtifact(context.Background(), "relative/pebble"); err == nil || ErrorCodeOf(err) != ErrCodeInvalidLocalArtifact {
+		t.Fatalf("expected invalid_local_artifact for relative path, got %v", err)
+	}
+	if _, err := mgr.InspectLocalArtifact(context.Background(), targetBin); err == nil || ErrorCodeOf(err) != ErrCodeInvalidLocalArtifact {
+		t.Fatalf("expected invalid_local_artifact for same-as-target path, got %v", err)
+	}
+	if _, err := mgr.InspectLocalArtifact(context.Background(), emptyBin); err == nil || ErrorCodeOf(err) != ErrCodeInvalidLocalArtifact {
+		t.Fatalf("expected invalid_local_artifact for empty binary, got %v", err)
+	}
+	if _, err := mgr.InspectLocalArtifact(context.Background(), badBin); err == nil || ErrorCodeOf(err) != ErrCodeVerifyFailed {
+		t.Fatalf("expected verify_failed for invalid binary, got %v", err)
+	}
+}

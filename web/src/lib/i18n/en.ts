@@ -1548,6 +1548,7 @@ export const en: Record<string, string> = {
   permKind_other: 'Tool',
   permKind_read: 'Read',
   permKind_shell: 'Shell',
+  permKind_update: 'Update',
   permKind_write: 'Write',
   permMode: 'Permission mode',
   permModeUnsupported: 'Current harness only supports {mode} mode',

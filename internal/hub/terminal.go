@@ -201,7 +201,12 @@ func (h *Hub) CreateTerminal(botID string, req CreateTerminalRequest) (terminal.
 		if selfID := strings.TrimSpace(h.HostID()); selfID != "" {
 			canonicalTarget = "host:" + selfID
 		}
-		sess, err := h.Terminals().Create(terminal.CreateOptions{BotID: botID, TaskID: strings.TrimSpace(req.TaskID), Title: strings.TrimSpace(req.Title), Target: canonicalTarget, TargetName: h.localTerminalHostName(), Cwd: cwd, Cols: req.Cols, Rows: req.Rows, InitialCommand: req.InitialCommand})
+		var hubURL, cfgPath string
+		if cfg := h.Config(); cfg != nil {
+			hubURL = strings.TrimRight(strings.TrimSpace(cfg.HTTP.BaseURL()), "/")
+			cfgPath = strings.TrimSpace(cfg.ConfigPath)
+		}
+		sess, err := h.Terminals().Create(terminal.CreateOptions{BotID: botID, TaskID: strings.TrimSpace(req.TaskID), Title: strings.TrimSpace(req.Title), Target: canonicalTarget, TargetName: h.localTerminalHostName(), Cwd: cwd, HubURL: hubURL, ConfigPath: cfgPath, Cols: req.Cols, Rows: req.Rows, InitialCommand: req.InitialCommand})
 		if err != nil {
 			return terminal.SessionInfo{}, err
 		}

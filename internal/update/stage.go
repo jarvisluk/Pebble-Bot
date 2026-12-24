@@ -763,3 +763,110 @@ func stageAndVerifyLocalArtifact(ctx context.Context, localPath string, target I
 		return "", "", "", &CheckError{Code: ErrCodeSelfUpdateUnsupported, Message: "unsupported install target kind"}
 	}
 }
+
+type LocalArtifactInfo struct {
+	Path        string `json:"path"`
+	TargetPath  string `json:"targetPath"`
+	InstallKind string `json:"installKind"`
+	Version     string `json:"version"`
+	SHA256      string `json:"sha256"`
+	Size        int64  `json:"size,omitempty"`
+}
+
+func (m *Manager) InspectLocalArtifact(ctx context.Context, localPath string) (LocalArtifactInfo, error) {
+	target := DetectInstallTarget(m.installTargetPath)
+	if !target.Supported {
+		code, msg := ErrCodeSelfUpdateUnsupported, fmt.Sprintf("in-place self-update is not supported for this installation (%s)", target.Reason)
+		if target.Reason == ReasonNotWritable {
+			code, msg = ErrCodeNotWritable, fmt.Sprintf("installation path %s is not writable", target.Path)
+		}
+		return LocalArtifactInfo{}, &CheckError{Code: code, Message: msg}
+	}
+	cleaned := strings.TrimSpace(localPath)
+	if cleaned == "" || !filepath.IsAbs(cleaned) {
+		return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local artifact path must be an absolute path"}
+	}
+	cleaned = filepath.Clean(cleaned)
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local update artifact not found: %v", err), Err: err}
+	}
+	if samePathOrFile(cleaned, target.Path) {
+		return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local update artifact path must differ from the running installation; build to a separate staging path first"}
+	}
+	res := LocalArtifactInfo{
+		Path:        cleaned,
+		TargetPath:  target.Path,
+		InstallKind: target.Kind,
+	}
+	switch target.Kind {
+	case InstallKindBinary:
+		if info.IsDir() || !info.Mode().IsRegular() {
+			return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local binary %s must be a regular file", cleaned)}
+		}
+		if info.Size() <= 0 {
+			return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local binary is empty"}
+		}
+		sha, err := hashFileSHA256(cleaned)
+		if err != nil {
+			return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash local binary: %v", err), Err: err}
+		}
+		ver, err := verifyPebbleBinary(ctx, cleaned, "")
+		if err != nil {
+			return LocalArtifactInfo{}, err
+		}
+		res.Version, res.SHA256, res.Size = ver, sha, info.Size()
+		return res, nil
+	case InstallKindMacOSApp:
+		if !info.IsDir() || !strings.HasSuffix(cleaned, ".app") {
+			return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local artifact %s must be a .app bundle directory", cleaned)}
+		}
+		bundledBin := filepath.Join(cleaned, "Contents", "Resources", "bin", "pebble")
+		binfo, berr := os.Stat(bundledBin)
+		if berr != nil || binfo.IsDir() {
+			return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local app bundle is missing Contents/Resources/bin/pebble"}
+		}
+		sha, err := hashFileSHA256(bundledBin)
+		if err != nil {
+			return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash bundled binary: %v", err), Err: err}
+		}
+		ver, err := verifyPebbleBinary(ctx, bundledBin, "")
+		if err != nil {
+			return LocalArtifactInfo{}, err
+		}
+		res.Version, res.SHA256, res.Size = ver, sha, binfo.Size()
+		return res, nil
+	case InstallKindWindowsApp:
+		if info.IsDir() {
+			binPath := findWindowsAppBinary(cleaned)
+			if binPath == "" {
+				return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local Windows app directory is missing Pebble.exe"}
+			}
+			binfo, berr := os.Stat(binPath)
+			if berr != nil || binfo.IsDir() {
+				return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("stat local Windows app binary: %v", berr), Err: berr}
+			}
+			sha, err := hashFileSHA256(binPath)
+			if err != nil {
+				return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash local Windows app binary: %v", err), Err: err}
+			}
+			ver, err := verifyPebbleBinary(ctx, binPath, "")
+			if err != nil {
+				return LocalArtifactInfo{}, err
+			}
+			res.Version, res.SHA256, res.Size = ver, sha, binfo.Size()
+			return res, nil
+		}
+		if info.Mode().IsRegular() && isZipFile(cleaned) {
+			sha, err := hashFileSHA256(cleaned)
+			if err != nil {
+				return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("hash local Windows app archive: %v", err), Err: err}
+			}
+			res.SHA256, res.Size = sha, info.Size()
+			return res, nil
+		}
+		return LocalArtifactInfo{}, &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("local artifact %s must be a Windows app directory or .zip archive", cleaned)}
+	default:
+		return LocalArtifactInfo{}, &CheckError{Code: ErrCodeSelfUpdateUnsupported, Message: "unsupported install target kind"}
+	}
+}

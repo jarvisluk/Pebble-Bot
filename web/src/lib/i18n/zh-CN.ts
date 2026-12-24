@@ -1548,6 +1548,7 @@ export const zhCN: Record<string, string> = {
   permKind_other: '工具',
   permKind_read: '只读',
   permKind_shell: 'Shell',
+  permKind_update: '更新',
   permKind_write: '写入',
   permMode: '权限模式',
   permModeUnsupported: '当前引擎仅支持 {mode} 模式',

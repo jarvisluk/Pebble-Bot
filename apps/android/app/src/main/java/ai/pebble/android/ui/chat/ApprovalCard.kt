@@ -8,7 +8,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose
 fun ApprovalCardView(store: PebbleStore, approval: PendingApproval, pal: BotAccent) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val haptic = LocalHapticFeedback.current; var reason by remember(approval.id) { mutableStateOf("") }; var showRaw by remember(approval.id) { mutableStateOf(false) }; var submitting by remember(approval.id) { mutableStateOf(false) }; var err by remember(approval.id) { mutableStateOf("") }; val kind = approval.kind.orEmpty().ifEmpty { "other" }; val kindKey = "permKind_$kind"; val kindTranslated = store.t(kindKey); val kindLabel = if (kindTranslated == kindKey) kind else kindTranslated
     val (kindBg, kindFg) = when (kind) {
-        "shell" -> p.pink to p.pinkInk; "write" -> p.lilac to p.lilacInk
+        "shell", "update" -> p.pink to p.pinkInk; "write" -> p.lilac to p.lilacInk
         "read" -> p.sage to p.sageInk
         else -> p.s1 to p.text2
     }

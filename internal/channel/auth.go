@@ -1180,6 +1180,8 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 		return method == http.MethodGet
 	case "/api/desktop/task", "/api/desktop/takeover/request", "/api/desktop/window/borrow", "/api/desktop/window/return":
 		return method == http.MethodPost
+	case "/api/update/apply":
+		return method == http.MethodPost && !isWatchProbe && p.BotID != ""
 	}
 	return false
 }

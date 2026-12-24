@@ -162,3 +162,86 @@ func TestExternalAgentVaultTokenScopedToVaultAndHealthEndpoints(t *testing.T) {
 		t.Fatalf("health request auth = %q, want Bearer vault token", seen[2].auth)
 	}
 }
+
+func TestStageTerminalAndSudoAdminIsolationVsBotSubprocess(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config", "bots.json")
+	tbMust(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"http":{"apiToken":"master-admin-tok"}}`), 0o600))
+
+	var lastAuth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastAuth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	ws := filepath.Join(dir, "workspaces", "ops")
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".pebble"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".pebble", "context.json"), []byte(`{"version":1,"hubUrl":"`+srv.URL+`","botId":"ops","configPath":"`+filepath.ToSlash(cfgPath)+`"}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(ws, "opencode.json"), []byte(`{"mcp":{"servers":{"pebble":{"type":"local","command":["pebble","mcp","--hub-url","`+srv.URL+`","--bot-id","ops"],"environment":{"PEBBLE_API_TOKEN":"pbl_s_bot_scoped_tok"}}}}}`), 0o600))
+
+	clearEnv := func() {
+		for _, k := range []string{"PEBBLE_URL", "BOT_HUB_URL", "PEBBLE_BOT_ID", "BOT_HUB_BOT_ID", "PEBBLE_CONFIG", "BOT_HUB_CONFIG", "PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_API_TOKEN_FILE", "BOT_HUB_API_TOKEN_FILE", "PEBBLE_MCP_ROLE", "BOT_HUB_MCP_ROLE", "PEBBLE_TASK_ID", "PEBBLE_STAGE_TERMINAL", "SUDO_USER"} {
+			t.Setenv(k, "")
+		}
+	}
+
+	// 1. Human in Stage Terminal inside bot workspace -> admin identity, ignores workspace scoped token.
+	clearEnv()
+	t.Setenv("PEBBLE_STAGE_TERMINAL", "1")
+	t.Setenv("PEBBLE_URL", srv.URL)
+	t.Setenv("PEBBLE_CONFIG", cfgPath)
+	stageClient := NewClientFromWorkspace(Options{}, ws)
+	tbFailIf(t, stageClient.Policy().ScopedToken || stageClient.SelfBotID() != "" || !stageClient.Policy().CanApproveTasks(), "Stage Terminal client misclassified as scoped bot: policy=%+v botID=%q", stageClient.Policy(), stageClient.SelfBotID())
+	tbMust(t, tbDrop1(stageClient.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)))
+	if got, _ := lastAuth.Load().(string); got != "Bearer master-admin-tok" {
+		t.Fatalf("Stage Terminal expected master admin token from bots.json, got %q", got)
+	}
+
+	// 2. Human running sudo inside bot workspace (PEBBLE_* stripped, SUDO_USER set, euid=0).
+	clearEnv()
+	t.Setenv("SUDO_USER", "junrong")
+	origRoot := isEffectiveRootFunc
+	isEffectiveRootFunc = func() bool { return true }
+	defer func() { isEffectiveRootFunc = origRoot }()
+	sudoClient := NewClientFromWorkspace(Options{}, ws)
+	tbFailIf(t, sudoClient.Policy().ScopedToken || sudoClient.SelfBotID() != "" || sudoClient.ConfigPath() != filepath.ToSlash(cfgPath) || sudoClient.HubURL() != srv.URL, "sudo client in bot workspace misclassified: policy=%+v bot=%q cfg=%q url=%q", sudoClient.Policy(), sudoClient.SelfBotID(), sudoClient.ConfigPath(), sudoClient.HubURL())
+	tbMust(t, tbDrop1(sudoClient.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)))
+	if got, _ := lastAuth.Load().(string); got != "Bearer master-admin-tok" {
+		t.Fatalf("sudo client expected master admin token from bots.json, got %q", got)
+	}
+	isEffectiveRootFunc = origRoot
+
+	// 3. Explicit --config flag inside bot workspace ignores workspace opencode.json scoped token.
+	clearEnv()
+	explicitCfgClient := NewClientFromWorkspace(Options{ConfigPath: cfgPath}, ws)
+	tbFailIf(t, explicitCfgClient.Policy().ScopedToken || explicitCfgClient.SelfBotID() != "", "explicit --config client misclassified as scoped bot: policy=%+v bot=%q", explicitCfgClient.Policy(), explicitCfgClient.SelfBotID())
+
+	// 4. Bot subprocess with PEBBLE_API_TOKEN=pbl_s_* remains strictly scoped even if PEBBLE_STAGE_TERMINAL=1 is set.
+	clearEnv()
+	t.Setenv("PEBBLE_STAGE_TERMINAL", "1")
+	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_bot_subprocess")
+	t.Setenv("PEBBLE_BOT_ID", "ops")
+	t.Setenv("PEBBLE_CONFIG", cfgPath)
+	botClient := NewClientFromWorkspace(Options{}, ws)
+	tbFailIf(t, !botClient.Policy().ScopedToken || botClient.SelfBotID() != "ops", "bot subprocess bypassed scoped token guard: policy=%+v bot=%q", botClient.Policy(), botClient.SelfBotID())
+	tbMust(t, tbDrop1(botClient.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)))
+	if got, _ := lastAuth.Load().(string); got != "Bearer pbl_s_bot_subprocess" {
+		t.Fatalf("bot subprocess leaked admin token: got %q", got)
+	}
+
+	// 5. Sub-task worker with PEBBLE_TASK_ID remains strictly scoped even if PEBBLE_STAGE_TERMINAL=1 is set.
+	clearEnv()
+	t.Setenv("PEBBLE_STAGE_TERMINAL", "1")
+	t.Setenv("PEBBLE_TASK_ID", "tsk_worker_9")
+	t.Setenv("PEBBLE_CONFIG", cfgPath)
+	workerClient := NewClientFromWorkspace(Options{}, ws)
+	tbFailIf(t, !workerClient.Policy().ScopedToken, "task worker bypassed scoped token guard: policy=%+v", workerClient.Policy())
+
+	// 6. Ordinary bot workspace without Stage Terminal or sudo still discovers workspace scoped token.
+	clearEnv()
+	wsBotClient := NewClientFromWorkspace(Options{}, ws)
+	tbFailIf(t, !wsBotClient.Policy().ScopedToken || wsBotClient.SelfBotID() != "ops", "workspace scoped bot discovery regressed: policy=%+v bot=%q", wsBotClient.Policy(), wsBotClient.SelfBotID())
+}

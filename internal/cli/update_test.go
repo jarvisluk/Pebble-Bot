@@ -2,7 +2,12 @@ package cli
 
 import (
 	"archive/tar"
+	"bot-hub/internal/channel"
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"bot-hub/internal/update"
 	"bytes"
 	"compress/gzip"
@@ -10,13 +15,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCLIUpdateCommands(t *testing.T) {
@@ -211,7 +221,10 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 	}
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_bot_scoped_token")
 	t.Setenv("PEBBLE_URL", "http://127.0.0.1:1")
-	for _, cmdArgs := range [][]string{{"update", "apply", "--from", stagedBin}, {"update", "auto", "off"}, {"update", "channel", "prerelease"}, {"update", "proxy", "http://127.0.0.1:8080"}, {"update", "check"}, {"update", "status"}} {
+	if _, errOut, code := run("update", "apply", "--from", stagedBin); code == 0 || !strings.Contains(strings.ToLower(errOut), "human approval") || !strings.Contains(strings.ToLower(errOut), "offline fallback is disabled") {
+		t.Fatalf("expected scoped token update apply without running hub to fail cleanly without offline fallback, got code=%d err=%s", code, errOut)
+	}
+	for _, cmdArgs := range [][]string{{"update", "auto", "off"}, {"update", "channel", "prerelease"}, {"update", "proxy", "http://127.0.0.1:8080"}, {"update", "check"}, {"update", "status"}} {
 		if _, errOut, code := run(cmdArgs...); code == 0 || !strings.Contains(strings.ToLower(errOut), "admin") {
 			t.Fatalf("expected scoped token %v to fail with admin error, got code=%d err=%s", cmdArgs, code, errOut)
 		}
@@ -219,4 +232,184 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 	if raw, err := os.ReadFile(targetBin); err != nil || string(raw) != origTarget {
 		t.Fatalf("scoped token modified target binary offline: err=%v body=%q", err, string(raw))
 	}
+}
+
+func TestCLIUpdateApplyBotApprovalAndStageTerminalAdminEndToEnd(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell stub test")
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+
+	wsOps := filepath.Join(tmp, "workspaces", "ops")
+	cfgPath := filepath.Join(tmp, "config", "bots.json")
+	tbMust(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
+	tbMust(t, os.MkdirAll(wsOps, 0o755))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+
+	cfg := &config.HubConfig{
+		ConfigPath:  cfgPath,
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", Port: port, APIToken: "master-admin-secret"},
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: wsOps, Harness: "opencode"}},
+	}
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"http":{"host":"127.0.0.1","port":`+fmt.Sprintf("%d", port)+`,"apiToken":"master-admin-secret"}}`), 0o600))
+
+	h := hub.New(cfg, store, nil, harness.NewRegistry())
+	defer h.Close()
+
+	targetBin := filepath.Join(tmp, "pebble")
+	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\",\"commit\":\"old000\"}'\n"), 0o755))
+	stagedBin := filepath.Join(tmp, "staged-pebble")
+	tbMust(t, os.WriteFile(stagedBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.6\",\"commit\":\"new999\"}'\n"), 0o755))
+
+	mgr := update.NewManager(update.Options{
+		StateDir:          filepath.Join(tmp, "state"),
+		CurrentVersion:    "0.4.5",
+		InstallTargetPath: targetBin,
+		Drain: &update.DrainHooks{
+			WaitIdle: func(ctx context.Context, _ time.Duration, _ func(update.DrainStatus)) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			BeginDrain: func(string) update.DrainStatus { return update.DrainStatus{} },
+		},
+	})
+	httpSrv := channel.NewHTTPServer(h, cfg.HTTP)
+	httpSrv.SetUpdater(mgr)
+	startErr := make(chan error, 1)
+	go func() { startErr <- httpSrv.Start() }()
+	defer func() {
+		_ = httpSrv.Shutdown(context.Background())
+		<-startErr
+	}()
+	ready := false
+	readyTimer := time.NewTimer(5 * time.Second)
+	readyTick := time.NewTicker(10 * time.Millisecond)
+	for !ready {
+		if resp, gerr := http.Get(baseURL + "/healthz"); gerr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				ready = true
+				break
+			}
+		}
+		select {
+		case <-readyTimer.C:
+			readyTimer.Stop()
+			readyTick.Stop()
+			t.Fatalf("HTTPServer did not become ready on %s", baseURL)
+		case <-readyTick.C:
+		}
+	}
+	readyTimer.Stop()
+	readyTick.Stop()
+
+	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(opsTok)
+	opsBot := cfg.Bots[0]
+	tbMust(t, config.EnsureWorkspaceWithToken(&opsBot, cfg, "", opsTok))
+
+	clearEnv := func() {
+		for _, k := range []string{"PEBBLE_URL", "BOT_HUB_URL", "PEBBLE_BOT_ID", "BOT_HUB_BOT_ID", "PEBBLE_CONFIG", "BOT_HUB_CONFIG", "PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_API_TOKEN_FILE", "PEBBLE_TASK_ID", "PEBBLE_MCP_ROLE", "PEBBLE_STAGE_TERMINAL", "PEBBLE_UPDATE_STATE_DIR", "SUDO_USER"} {
+			t.Setenv(k, "")
+		}
+	}
+
+	// 1. Bot subprocess invokes `pebble update apply --from <staged> --when-idle 30s --json` -> approval card -> human approves -> exit 0.
+	clearEnv()
+	t.Setenv("PEBBLE_URL", baseURL)
+	t.Setenv("PEBBLE_BOT_ID", "ops")
+	t.Setenv("PEBBLE_API_TOKEN", opsTok)
+	type cliRes struct {
+		out, errOut string
+		code        int
+	}
+	done := make(chan cliRes, 1)
+	go func() {
+		var out, errBuf bytes.Buffer
+		code := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin, "--when-idle", "30s", "--json"}, wsOps, &out, &errBuf)
+		done <- cliRes{out: out.String(), errOut: errBuf.String(), code: code}
+	}()
+	waitApproval := func() hub.PendingApproval {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if items := h.ListApprovals("ops"); len(items) > 0 {
+				return items[0]
+			}
+			select {
+			case <-timer.C:
+				t.Fatalf("timed out waiting for pending update approval")
+				return hub.PendingApproval{}
+			case <-tick.C:
+			}
+		}
+	}
+	ap := waitApproval()
+	tbFailIf(t, ap.ID == "" || ap.ToolName != hub.UpdateApprovalToolName, "expected pending update approval card, got %+v", ap)
+	_, err = h.ReplyApproval(ap.ID, "allow_once", "", "")
+	tbMust(t, err)
+	res := <-done
+	tbFailIf(t, res.code != 0, "bot update apply after approval failed: code=%d out=%s err=%s", res.code, res.out, res.errOut)
+	var st update.Status
+	tbMust(t, json.Unmarshal([]byte(res.out), &st))
+	tbFailIf(t, st.State != update.StateWaitingIdle || st.TargetVersion != "0.4.6+new999", "unexpected bot apply JSON: %+v", st)
+	_, err = mgr.CancelApply()
+	tbMust(t, err)
+
+	// 2. Bot subprocess invokes `pebble update apply` -> human rejects -> exit 1 with clear denial message.
+	done2 := make(chan cliRes, 1)
+	go func() {
+		var out, errBuf bytes.Buffer
+		code := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin}, wsOps, &out, &errBuf)
+		done2 <- cliRes{out: out.String(), errOut: errBuf.String(), code: code}
+	}()
+	ap2 := waitApproval()
+	tbFailIf(t, ap2.ID == "", "expected second pending update approval")
+	_, err = h.ReplyApproval(ap2.ID, "reject", "", "hold off")
+	tbMust(t, err)
+	res2 := <-done2
+	tbFailIf(t, res2.code == 0 || !strings.Contains(res2.errOut, "hold off"), "expected rejection error with reason, got code=%d err=%s", res2.code, res2.errOut)
+
+	// 3. Human in Stage Terminal inside bot workspace (with opencode.json holding pbl_s_*) runs `pebble update apply` directly as admin (no approval card, no scoped token error).
+	clearEnv()
+	t.Setenv("PEBBLE_STAGE_TERMINAL", "1")
+	t.Setenv("PEBBLE_URL", baseURL)
+	t.Setenv("PEBBLE_CONFIG", cfgPath)
+	var stageOut, stageErr bytes.Buffer
+	stageCode := runCommand(context.Background(), []string{"update", "apply", "--from", stagedBin, "--when-idle", "30s", "--no-wait", "--json"}, wsOps, &stageOut, &stageErr)
+	tbFailIf(t, stageCode != 0, "Stage Terminal update apply failed: code=%d out=%s err=%s", stageCode, stageOut.String(), stageErr.String())
+	tbFailIf(t, len(h.ListApprovals("")) != 0, "Stage Terminal human admin update apply must not create approval card")
+	_, err = mgr.CancelApply()
+	tbMust(t, err)
+
+	// 4. Human in Stage Terminal runs `pebble update status` and `pebble desktop setup --node local` as admin.
+	stageOut.Reset()
+	stageErr.Reset()
+	statusCode := runCommand(context.Background(), []string{"update", "status", "--json"}, wsOps, &stageOut, &stageErr)
+	tbFailIf(t, statusCode != 0 || !strings.Contains(stageOut.String(), `"currentVersion"`), "Stage Terminal update status failed: code=%d out=%s err=%s", statusCode, stageOut.String(), stageErr.String())
+
+	var localDesktopCalls atomic.Int32
+	origDesktopSetup := runLocalDesktopSetup
+	runLocalDesktopSetup = func(ctx context.Context, stdout io.Writer) error {
+		localDesktopCalls.Add(1)
+		return writeJSONOut(stdout, []byte(`{"ok":true,"mode":"local"}`))
+	}
+	t.Cleanup(func() { runLocalDesktopSetup = origDesktopSetup })
+	stageOut.Reset()
+	stageErr.Reset()
+	deskCode := runCommand(context.Background(), []string{"desktop", "setup", "--node", "local"}, wsOps, &stageOut, &stageErr)
+	tbFailIf(t, deskCode != 0 || localDesktopCalls.Load() != 1, "Stage Terminal desktop setup failed: code=%d calls=%d out=%s err=%s", deskCode, localDesktopCalls.Load(), stageOut.String(), stageErr.String())
 }

@@ -84,6 +84,7 @@ type SessionInfo struct {
 }
 type CreateOptions struct {
 	BotID, TaskID, Title, Target, TargetName, Cwd, Shell string
+	HubURL, ConfigPath                                   string
 	Cols, Rows                                           uint16
 	InitialCommand                                       string
 	RemoteOpener                                         RemoteOpener
@@ -197,7 +198,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		if shellPath = strings.TrimSpace(opts.Shell); shellPath == "" {
 			shellPath = defaultShellBinary()
 		}
-		env := buildShellEnv(botID, opts.TaskID)
+		env := buildShellEnv(opts)
 		cmd, ptmx, err := startShellPTY(shellPath, cwd, env, cols, rows)
 		if err != nil {
 			return nil, err
@@ -1005,14 +1006,50 @@ func countLines(s string) int {
 	}
 	return strings.Count(s, "\n") + 1
 }
-func buildShellEnv(botID, taskID string) []string {
-	env := append([]string(nil), os.Environ()...)
-	env = setEnvVar(env, "TERM", "xterm-256color")
-	if env = setEnvVar(env, "COLORTERM", "truecolor"); botID != "" {
-		env = setEnvVar(env, "PEBBLE_BOT_ID", botID)
+var stageTerminalStrippedEnvKeys = map[string]bool{
+	"PEBBLE_BOT_ID":                 true,
+	"BOT_HUB_BOT_ID":                true,
+	"PEBBLE_TASK_ID":                true,
+	"PEBBLE_TASK_KIND":              true,
+	"PEBBLE_API_TOKEN":              true,
+	"BOT_HUB_API_TOKEN":             true,
+	"PEBBLE_API_TOKEN_FILE":         true,
+	"BOT_HUB_API_TOKEN_FILE":        true,
+	"PEBBLE_MCP_ROLE":               true,
+	"BOT_HUB_MCP_ROLE":              true,
+	"PEBBLE_MCP_TOOLSET":            true,
+	"PEBBLE_HOP":                    true,
+	"BOT_HUB_HOP":                   true,
+	"PEBBLE_DEVICE_ID":              true,
+	"PEBBLE_RIPPLE_ID":              true,
+	"PEBBLE_RIPPLE_ALIAS":           true,
+	"PEBBLE_RIPPLE_ROLE":            true,
+	"PEBBLE_COORDINATOR_CAN_APPROVE": true,
+}
+
+func buildShellEnv(opts CreateOptions) []string {
+	rawEnv := os.Environ()
+	env := make([]string, 0, len(rawEnv)+8)
+	for _, item := range rawEnv {
+		if k, _, ok := strings.Cut(item, "="); ok && stageTerminalStrippedEnvKeys[k] {
+			continue
+		}
+		env = append(env, item)
 	}
-	if taskID != "" {
-		env = setEnvVar(env, "PEBBLE_TASK_ID", taskID)
+	env = setEnvVar(env, "TERM", "xterm-256color")
+	env = setEnvVar(env, "COLORTERM", "truecolor")
+	env = setEnvVar(env, "PEBBLE_STAGE_TERMINAL", "1")
+	if botID := strings.TrimSpace(opts.BotID); botID != "" {
+		env = setEnvVar(env, "PEBBLE_STAGE_BOT_ID", botID)
+	}
+	if taskID := strings.TrimSpace(opts.TaskID); taskID != "" {
+		env = setEnvVar(env, "PEBBLE_STAGE_TASK_ID", taskID)
+	}
+	if hubURL := strings.TrimRight(strings.TrimSpace(opts.HubURL), "/"); hubURL != "" {
+		env = setEnvVar(env, "PEBBLE_URL", hubURL)
+	}
+	if cfgPath := strings.TrimSpace(opts.ConfigPath); cfgPath != "" {
+		env = setEnvVar(env, "PEBBLE_CONFIG", cfgPath)
 	}
 	return env
 }
