@@ -541,3 +541,51 @@ func TestFix10_DshDoesNotDuplicatePlatformInstructionsOrDoctrine(t *testing.T) {
 	tbFailIf(t, strings.Contains(seedPrompt, platMarker), "dsh cross-harness seed prompt must NOT duplicate PEBBLE.md:\n%s", seedPrompt)
 	tbFailIf(t, strings.Contains(seedPrompt, pebbleCompactionSystemDoctrine), "dsh cross-harness seed prompt must NOT duplicate pebbleCompactionSystemDoctrine:\n%s", seedPrompt)
 }
+
+func TestSetSharedUserMDInvalidatesTimersAndColdReasonOnlyOnChange(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, nil)
+	defer h.Close()
+
+	tbMust(t, h.SetSharedUserMD("Initial user prefs"))
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	h.lanesMu.RLock()
+	lane := h.lanes["coder"]
+	h.lanesMu.RUnlock()
+
+	lane.preExpiryMu.Lock()
+	lane.preExpiryTimer = &ucFakeTimer{}
+	lane.preExpirySessionID = sess.ID
+	lane.preExpiryMu.Unlock()
+	lane.idleCompactMu.Lock()
+	lane.idleCompactTimer = &ucFakeTimer{}
+	lane.idleCompactSessionID = sess.ID
+	lane.idleCompactMu.Unlock()
+
+	// 1. Unchanged content (modulo trailing whitespace) must be a no-op.
+	tbMust(t, h.SetSharedUserMD("Initial user prefs   \n\n"))
+	lane.preExpiryMu.Lock()
+	stillHasPre := lane.preExpiryTimer != nil
+	lane.preExpiryMu.Unlock()
+	lane.idleCompactMu.Lock()
+	stillHasIdle := lane.idleCompactTimer != nil
+	lane.idleCompactMu.Unlock()
+	tbFailIf(t, !stillHasPre || !stillHasIdle, "unchanged USER.md must not cancel timers")
+	prNoop, _ := h.store.ConsumePendingColdReason("coder", sess.ID)
+	tbFailIf(t, prNoop != state.ColdReasonNone, "unchanged USER.md must not set PendingColdReason, got %q", prNoop)
+
+	// 2. Changed content must cancel both timers and mark ColdReasonInstructionsUpdated.
+	tbMust(t, h.SetSharedUserMD("Updated short-chat prefs"))
+	lane.preExpiryMu.Lock()
+	hasPreAfter := lane.preExpiryTimer != nil
+	lane.preExpiryMu.Unlock()
+	lane.idleCompactMu.Lock()
+	hasIdleAfter := lane.idleCompactTimer != nil
+	lane.idleCompactMu.Unlock()
+	tbFailIf(t, hasPreAfter || hasIdleAfter, "changed USER.md must cancel both preExpiryWarmTimer and idleCompactTimer")
+	prChanged, err := h.store.ConsumePendingColdReason("coder", sess.ID)
+	tbMust(t, err)
+	tbFailIf(t, prChanged != state.ColdReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", state.ColdReasonInstructionsUpdated, prChanged)
+}

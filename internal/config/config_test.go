@@ -569,7 +569,8 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	tbFailIf(t, !strings.Contains(agentsStr, "use your available tools across domains") || !strings.Contains(agentsStr, "Pebble's interactive tools"), "default AGENTS.md missing cross-domain escalation rule:\n%s", agentsStr)
 	plat := PlatformInstructionsText()
 	tbFailIf(t, !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "Resolve blockers or propose concrete options") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`"), "PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
-	tbFailIf(t, !strings.Contains(plat, "IM Reply Style") || !strings.Contains(plat, "plain-language outcome") || !strings.Contains(plat, "Omit internal IDs") || !strings.Contains(plat, "sparingly"), "PlatformInstructionsText missing human-readable IM reply style guidance:\n%s", plat)
+	tbFailIf(t, !strings.Contains(plat, "IM Reply Style") || !strings.Contains(plat, "plain-language outcome") || !strings.Contains(plat, "2-4 short conversational lines") || !strings.Contains(plat, "Omit internal IDs") || !strings.Contains(plat, "sparingly"), "PlatformInstructionsText missing human-readable IM reply style guidance:\n%s", plat)
+	tbFailIf(t, len(plat) > 1600, "PlatformInstructionsText exceeded 1600-byte slim budget: got %d bytes", len(plat))
 }
 func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {
 	root := t.TempDir()

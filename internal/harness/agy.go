@@ -369,19 +369,39 @@ func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 	h.acpProbeMu.Unlock()
 }
 func writeAgyRulesFile(agentsDir string, opts RunOptions) error {
-	if raw := readPlatformInstructions(opts.PlatformInstructionsPath); raw != "" {
-		rulesDir := filepath.Join(agentsDir, "rules")
+	rulesDir := filepath.Join(agentsDir, "rules")
+	writeRule := func(filename, header, raw string) error {
 		if err := os.MkdirAll(rulesDir, 0o755); err != nil {
 			return err
 		}
-		const header = "---\ntrigger: always_on\ndescription: \"Pebble workspace, MCP, and session management guide\"\n---\n\n"
-		content, rulePath := header+raw+"\n", filepath.Join(rulesDir, "pebble.md")
+		content, rulePath := header+raw+"\n", filepath.Join(rulesDir, filename)
 		if cur, err := os.ReadFile(rulePath); err != nil || string(cur) != content {
 			if err := os.WriteFile(rulePath, []byte(content), 0o644); err != nil {
 				return err
 			}
 		}
+		return nil
+	}
+	if raw := readPlatformInstructions(opts.PlatformInstructionsPath); raw != "" {
+		const header = "---\ntrigger: always_on\ndescription: \"Pebble workspace, MCP, and session management guide\"\n---\n\n"
+		if err := writeRule("pebble.md", header, raw); err != nil {
+			return err
+		}
 		_ = os.Remove(filepath.Join(rulesDir, "bot-hub.md"))
+	}
+	if opts.PlatformInstructionsPath != "" {
+		userMDPath := filepath.Join(filepath.Dir(opts.PlatformInstructionsPath), "USER.md")
+		userRulePath := filepath.Join(rulesDir, "user-prefs.md")
+		if raw := readPlatformInstructions(userMDPath); raw != "" {
+			const header = "---\ntrigger: always_on\ndescription: \"Shared user preferences and reply style (_shared/USER.md)\"\n---\n\n"
+			if err := writeRule("user-prefs.md", header, raw); err != nil {
+				return err
+			}
+		} else {
+			if err := os.Remove(userRulePath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 	}
 	return nil
 }
