@@ -225,7 +225,9 @@ extension MarkdownText {
                     }
                 }
                 let firstByte = buf[ls]
-                if fenceLen == 0 && !inMath && !inDetails && firstByte < 0x80 && firstByte != 0x60 && firstByte != 0x7E && firstByte != 0x24 && firstByte != 0x3C {
+                if fenceLen == 0 && !inMath && !inDetails
+                    && firstByte != 0x60 && firstByte != 0x7E && firstByte != 0x24 && firstByte != 0x3C
+                    && (firstByte < 0x80 || (firstByte != 0xC2 && firstByte != 0xE1 && firstByte != 0xE2 && firstByte != 0xE3)) {
                     pos = nextPos
                     continue
                 }

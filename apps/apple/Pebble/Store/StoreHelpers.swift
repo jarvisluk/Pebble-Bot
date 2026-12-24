@@ -1148,44 +1148,101 @@ func plainPreviewUncached(_ s: String) -> String {
     if !hasFence && !hasLink, let fast = plainPreviewFastNoSpecials(s) {
         return fast
     }
-    var out = ""
-    out.reserveCapacity(min(s.utf8.count, 512))
+    var outBytes: [UInt8] = []
+    outBytes.reserveCapacity(min(s.utf8.count, 512))
     var pendingSpace = false
-    let end = s.endIndex
-    var i = s.startIndex
-    while i < end {
-        let ch = s[i]
-        if hasFence && ch == "`",
-           let i1 = s.index(i, offsetBy: 1, limitedBy: end), i1 < end, s[i1] == "`",
-           let i2 = s.index(i, offsetBy: 2, limitedBy: end), i2 < end, s[i2] == "`" {
-            let searchStart = s.index(after: i2)
-            if let closeRange = s.range(of: "```", range: searchStart..<end) {
-                let tag = L.t("codeTag")
-                appendCleanedPreview(tag[...], to: &out, pendingSpace: &pendingSpace)
-                i = closeRange.upperBound
-                continue
+    let u = s.utf8
+    let end = u.endIndex
+    var i = u.startIndex
+    @inline(__always) func appendCleanedBytes(_ sub: Substring) {
+        let su = sub.utf8
+        var si = su.startIndex
+        let send = su.endIndex
+        while si < send {
+            let b = su[si]
+            if b < 0x80 {
+                if isPreviewStrippedASCII(b) { si = su.index(after: si); continue }
+                if isPreviewASCIIWS(b) {
+                    if !outBytes.isEmpty { pendingSpace = true }
+                    si = su.index(after: si)
+                    continue
+                }
+                if pendingSpace { outBytes.append(0x20); pendingSpace = false }
+                outBytes.append(b)
+                si = su.index(after: si)
+            } else {
+                let nextSi = su.index(after: si)
+                if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+                    let chEnd = sub.index(after: si)
+                    var isWS = false
+                    for sc in sub[si..<chEnd].unicodeScalars where sc.properties.isWhitespace { isWS = true; break }
+                    if isWS {
+                        if !outBytes.isEmpty { pendingSpace = true }
+                    } else {
+                        if pendingSpace { outBytes.append(0x20); pendingSpace = false }
+                        outBytes.append(contentsOf: sub[si..<chEnd].utf8)
+                    }
+                    si = chEnd
+                } else {
+                    if pendingSpace { outBytes.append(0x20); pendingSpace = false }
+                    outBytes.append(b)
+                    si = nextSi
+                }
             }
         }
-        if hasLink && ch == "[", let matched = matchPreviewMarkdownLink(in: s, from: i) {
-            appendCleanedPreview(matched.label, to: &out, pendingSpace: &pendingSpace)
-            i = matched.nextIndex
-            continue
-        }
-        for sc in ch.unicodeScalars {
-            if isPreviewStrippedScalar(sc) { continue }
-            if sc.properties.isWhitespace {
-                if !out.isEmpty { pendingSpace = true }
-                continue
-            }
-            if pendingSpace {
-                out.append(" ")
-                pendingSpace = false
-            }
-            out.unicodeScalars.append(sc)
-        }
-        i = s.index(after: i)
     }
-    return out
+    while i < end {
+        let b = u[i]
+        if b < 0x80 {
+            if hasFence && b == 0x60 /* ` */ {
+                let i1 = u.index(after: i)
+                if i1 < end && u[i1] == 0x60 {
+                    let i2 = u.index(after: i1)
+                    if i2 < end && u[i2] == 0x60 {
+                        let searchStart = u.index(after: i2)
+                        if let closeRange = s.range(of: "```", range: searchStart..<end) {
+                            let tag = L.t("codeTag")
+                            appendCleanedBytes(tag[...])
+                            i = closeRange.upperBound
+                            continue
+                        }
+                    }
+                }
+            }
+            if hasLink && b == 0x5B /* [ */, let matched = matchPreviewMarkdownLink(in: s, from: i) {
+                appendCleanedBytes(matched.label)
+                i = matched.nextIndex
+                continue
+            }
+            if isPreviewStrippedASCII(b) { i = u.index(after: i); continue }
+            if isPreviewASCIIWS(b) {
+                if !outBytes.isEmpty { pendingSpace = true }
+                i = u.index(after: i)
+                continue
+            }
+            if pendingSpace { outBytes.append(0x20); pendingSpace = false }
+            outBytes.append(b)
+            i = u.index(after: i)
+        } else {
+            if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+                let chEnd = s.index(after: i)
+                var isWS = false
+                for sc in s[i..<chEnd].unicodeScalars where sc.properties.isWhitespace { isWS = true; break }
+                if isWS {
+                    if !outBytes.isEmpty { pendingSpace = true }
+                } else {
+                    if pendingSpace { outBytes.append(0x20); pendingSpace = false }
+                    outBytes.append(contentsOf: s[i..<chEnd].utf8)
+                }
+                i = chEnd
+            } else {
+                if pendingSpace { outBytes.append(0x20); pendingSpace = false }
+                outBytes.append(b)
+                i = u.index(after: i)
+            }
+        }
+    }
+    return String(decoding: outBytes, as: UTF8.self)
 }
 func fastBoundedAppend(_ existing: String, chunk: String, maxChars: Int) -> String {
     guard !chunk.isEmpty else { return existing }

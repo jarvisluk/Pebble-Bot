@@ -483,6 +483,20 @@ extension MarkdownText {
             }
         }
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) {
+            if hasNoInlineSyntax(sub) {
+                var a = AttributedString(sub)
+                a.foregroundColor = strike ? palette.text2 : baseColor
+                if bold || italic {
+                    var intent: InlinePresentationIntent = []
+                    if bold { intent.insert(.stronglyEmphasized) }
+                    if italic { intent.insert(.emphasized) }
+                    a.inlinePresentationIntent = intent
+                }
+                if strike { a.strikethroughStyle = .single }
+                if underline { a.underlineStyle = .single }
+                result.append(a)
+                return
+            }
             var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
             for run in inner.runs {
                 if bold { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized) }
