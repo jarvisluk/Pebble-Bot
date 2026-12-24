@@ -17,9 +17,9 @@
 - Consume via stdin or `pebble secret exec --env NAME="$file" --revoke <id> -- <cmd>`, then `revoke` after use.
 - Vault discovery: `list_vault_items`, `pebble vault`. Keep secrets, tokens, and `.pebble/context.json` private.
 
-## Self-Update (`pebble update`, Admin-Only)
+## Self-Update (`pebble update`)
 
-- Apply host runtime updates via `pebble update apply --from <staging-path> --when-idle 30s` (host-only scope with signed manifest verification, anti-downgrade checks, rollback guard, and optional idle `autoApply`; client apps update via their respective platform channels) so the running binary updates safely at an idle boundary.
+- Apply host runtime updates via `pebble update apply --from <staging-path> --when-idle 30s` (host-only scope with signed manifest verification, anti-downgrade checks, rollback guard, Mesh artifact relay, Windows self-update, and optional idle `autoApply`; client apps update via their respective platform channels) so the running binary updates safely at an idle boundary. Bot-initiated `pebble update apply` routes through a human approval card (admin tokens apply directly; sub-bots leave update mutations to `@coordinator`).
 - Use `pebble health --only-issues` and `pebble mesh` / `pebble ssh` for fleet checks and node connectivity.
 
 ## External Memory Boundary
