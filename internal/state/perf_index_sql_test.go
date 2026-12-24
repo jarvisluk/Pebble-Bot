@@ -134,6 +134,49 @@ func TestLatestBotExecutionHostAndOutboxIndexPlans(t *testing.T) {
 	tbFailIf(t, strings.Contains(strings.ToUpper(planOutbox), "SCAN TURN_OUTBOX"), "PruneTurnOutboxByAge performed full table scan: %s", planOutbox)
 }
 
+func TestStorageIOIndexPlans(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	st, err := NewStore(dbPath)
+	tbMust(t, err)
+	_ = st.Close()
+
+	st2, err := NewStore(dbPath)
+	tbMust(t, err)
+	defer st2.Close()
+
+	explain := func(name, query string, args ...any) string {
+		t.Helper()
+		rows, qErr := st2.reader().Query("EXPLAIN QUERY PLAN "+query, args...)
+		tbFailIf(t, qErr != nil, "%s explain: %v", name, qErr)
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			tbMust(t, rows.Scan(&id, &parent, &notused, &detail))
+			lines = append(lines, detail)
+		}
+		plan := strings.Join(lines, " | ")
+		t.Logf("EQP[%s]: %s", name, plan)
+		return plan
+	}
+
+	planDeliv := explain("DeliveriesInFlight", `SELECT id FROM agent_deliveries WHERE status = 'in_flight'`)
+	tbFailIf(t, !strings.Contains(planDeliv, "idx_agent_deliveries_in_flight"), "DeliveriesInFlight plan did not use idx_agent_deliveries_in_flight: %s", planDeliv)
+
+	planWakeups := explain("WakeupsByStatusCreated", `SELECT id FROM deferred_wakeups WHERE status = 'pending' ORDER BY created_at ASC, id ASC`)
+	tbFailIf(t, !strings.Contains(planWakeups, "idx_deferred_wakeups_status_created"), "WakeupsByStatusCreated plan did not use idx_deferred_wakeups_status_created: %s", planWakeups)
+	tbFailIf(t, strings.Contains(strings.ToUpper(planWakeups), "USE TEMP B-TREE FOR ORDER BY"), "WakeupsByStatusCreated used TEMP B-TREE FOR ORDER BY: %s", planWakeups)
+
+	planInflight := explain("InflightRunsBySessionStatus", `SELECT run_id FROM inflight_runs WHERE session_id = ? AND status = ?`, "s1", "running")
+	tbFailIf(t, !strings.Contains(planInflight, "idx_inflight_runs_session_status"), "InflightRunsBySessionStatus plan did not use idx_inflight_runs_session_status: %s", planInflight)
+
+	planAtt := explain("AttachmentsBySHA256Created", `SELECT id FROM attachments WHERE sha256 = ? AND status != ? ORDER BY created_at DESC LIMIT 1`, "abc", "deleted")
+	tbFailIf(t, !strings.Contains(planAtt, "idx_attachments_sha256_created"), "AttachmentsBySHA256Created plan did not use idx_attachments_sha256_created: %s", planAtt)
+	tbFailIf(t, strings.Contains(strings.ToUpper(planAtt), "USE TEMP B-TREE FOR ORDER BY"), "AttachmentsBySHA256Created used TEMP B-TREE FOR ORDER BY: %s", planAtt)
+}
+
 func BenchmarkLatestBotExecutionHost(b *testing.B) {
 	st, err := NewStore(filepath.Join(b.TempDir(), "hub.db"))
 	tbMust(b, err)

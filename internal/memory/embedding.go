@@ -733,16 +733,21 @@ func (s *Store) commitEmbeddingBatch(ctx context.Context, expectedClient *Embedd
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT OR REPLACE INTO memory_embeddings(chunk_id, model, dim, vec, updated_at)
+		SELECT ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM memory_chunks WHERE chunk_id = ? AND sha256 = ?)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
 	written := 0
 	for i, vec := range vecs {
 		if i >= len(batch) || len(vec) == 0 {
 			continue
 		}
-		res, execErr := tx.ExecContext(ctx, `
-			INSERT OR REPLACE INTO memory_embeddings(chunk_id, model, dim, vec, updated_at)
-			SELECT ?, ?, ?, ?, ?
-			WHERE EXISTS (SELECT 1 FROM memory_chunks WHERE chunk_id = ? AND sha256 = ?)
-		`, batch[i].chunkID, model, len(vec), EncodeFloat32s(vec), nowISO, batch[i].chunkID, batch[i].sha256)
+		res, execErr := stmt.ExecContext(ctx, batch[i].chunkID, model, len(vec), EncodeFloat32s(vec), nowISO, batch[i].chunkID, batch[i].sha256)
 		if execErr != nil {
 			return 0, execErr
 		}

@@ -69,7 +69,7 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 	if rawToks := extractSearchTokens(query); len(rawToks) > 0 {
 		lowerQueryTokens = make([]string, len(rawToks))
 		for i, t := range rawToks {
-			lowerQueryTokens[i] = strings.ToLower(t)
+			lowerQueryTokens[i] = toLowerFastASCII(t)
 		}
 	}
 	hitIDs, items := make([]string, 0, len(ranked)), make([]Item, 0, len(ranked))

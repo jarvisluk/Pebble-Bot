@@ -324,24 +324,34 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 		toDelete = append(toDelete, prev.docID)
 	}
 	if len(toTouch) > 0 || len(toUpsert) > 0 || len(toDelete) > 0 {
+		existingDocIDs := make(map[string]struct{}, len(existing))
+		for _, prev := range existing {
+			existingDocIDs[prev.docID] = struct{}{}
+		}
 		preserved := s.loadPreservedEmbeddingsBatch(ctx, toUpsert)
 		tx, txErr := s.db.BeginTx(ctx, nil)
 		if txErr != nil {
 			return stats, txErr
 		}
 		defer func() { _ = tx.Rollback() }()
+		w := newMemoryDocWriter(tx)
+		defer w.close()
 		for _, tc := range toTouch {
-			if _, err := tx.ExecContext(ctx, `UPDATE memory_docs SET mtime_unix = ?, size = ? WHERE doc_id = ?`, tc.mtime, tc.size, tc.docID); err != nil {
+			if err := w.touch(ctx, tc.docID, tc.mtime, tc.size); err != nil {
 				return stats, err
 			}
 		}
 		for _, doc := range toUpsert {
-			if err := upsertParsedDocTx(ctx, tx, doc, preserved, true); err != nil {
+			_, pathExists := existing[doc.relPath]
+			_, idExists := existingDocIDs[doc.docID]
+			replaceDoc := pathExists || idExists
+			if err := w.upsert(ctx, doc, preserved, replaceDoc); err != nil {
 				if errors.Is(err, ErrDocIDCollision) {
 					continue
 				}
 				return stats, err
 			}
+			existingDocIDs[doc.docID] = struct{}{}
 			stats.Indexed++
 			stats.Chunks += len(doc.chunks)
 		}
@@ -472,11 +482,13 @@ func (s *Store) reindexAtomicLocked(ctx context.Context) (SyncStats, error) {
 			return SyncStats{}, err
 		}
 	}
+	w := newMemoryDocWriter(tx)
+	defer w.close()
 	for _, doc := range docs {
 		if err := ctx.Err(); err != nil {
 			return SyncStats{}, err
 		}
-		if err := upsertParsedDocTx(ctx, tx, doc, preserved, false); err != nil {
+		if err := w.upsert(ctx, doc, preserved, false); err != nil {
 			return SyncStats{}, err
 		}
 	}

@@ -298,38 +298,45 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 			zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 			return indexed, err
 		}
+		insStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO session_turn_embeddings(
+				msg_uid, session_id, bot_id, turn, model, content_hash,
+				excerpt, dims, vector, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(msg_uid, model) DO UPDATE SET
+				session_id   = excluded.session_id,
+				bot_id       = excluded.bot_id,
+				turn         = excluded.turn,
+				content_hash = excluded.content_hash,
+				excerpt      = excluded.excerpt,
+				dims         = excluded.dims,
+				vector       = excluded.vector,
+				created_at   = excluded.created_at,
+				updated_at   = excluded.updated_at
+		`)
+		if err != nil {
+			_ = tx.Rollback()
+			zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
+			return indexed, err
+		}
 		batchWritten := 0
 		for i, item := range batch {
 			if i >= len(vecs) || len(vecs[i]) == 0 {
 				continue
 			}
 			rawVec := EncodeFloat32s(vecs[i])
-			if _, err := tx.ExecContext(
+			if _, err := insStmt.ExecContext(
 				ctx,
-				`
-				INSERT INTO session_turn_embeddings(
-					msg_uid, session_id, bot_id, turn, model, content_hash,
-					excerpt, dims, vector, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(msg_uid, model) DO UPDATE SET
-					session_id   = excluded.session_id,
-					bot_id       = excluded.bot_id,
-					turn         = excluded.turn,
-					content_hash = excluded.content_hash,
-					excerpt      = excluded.excerpt,
-					dims         = excluded.dims,
-					vector       = excluded.vector,
-					created_at   = excluded.created_at,
-					updated_at   = excluded.updated_at
-			`,
 				item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(vecs[i]), rawVec, item.createdAt, nowStr,
 			); err != nil {
+				_ = insStmt.Close()
 				_ = tx.Rollback()
 				zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 				return indexed, err
 			}
 			batchWritten++
 		}
+		_ = insStmt.Close()
 		if err := tx.Commit(); err != nil {
 			zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 			return indexed, err

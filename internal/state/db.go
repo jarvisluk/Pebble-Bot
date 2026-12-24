@@ -583,6 +583,7 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_dispatch ON agent_deliveries(target_kind, target_id, status, dispatch_seq);
+CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight';
 CREATE TABLE IF NOT EXISTS attachments (
   id            TEXT PRIMARY KEY,
   bot_id        TEXT NOT NULL,
@@ -605,6 +606,7 @@ CREATE TABLE IF NOT EXISTS attachments (
 CREATE INDEX IF NOT EXISTS idx_attachments_bot_status ON attachments(bot_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(bot_id, session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
 CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
 CREATE TABLE IF NOT EXISTS trashed_bots (
@@ -648,6 +650,7 @@ CREATE TABLE IF NOT EXISTS inflight_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_inflight_runs_status ON inflight_runs(status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_inflight_runs_owner  ON inflight_runs(owner_kind, owner_id, status);
+CREATE INDEX IF NOT EXISTS idx_inflight_runs_session_status ON inflight_runs(session_id, status);
 CREATE TABLE IF NOT EXISTS vault_items (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, subkind TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', hosts_json TEXT NOT NULL DEFAULT '[]', username TEXT NOT NULL DEFAULT '', env_keys_json TEXT NOT NULL DEFAULT '[]', ssh_public_key TEXT NOT NULL DEFAULT '', ssh_fingerprint TEXT NOT NULL DEFAULT '', ssh_algorithm TEXT NOT NULL DEFAULT '', ssh_host TEXT NOT NULL DEFAULT '', ssh_port INTEGER NOT NULL DEFAULT 0, target_node_id TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', auto_approve INTEGER NOT NULL DEFAULT 1, allowed_bots_json TEXT NOT NULL DEFAULT '[]', has_totp INTEGER NOT NULL DEFAULT 0, has_note INTEGER NOT NULL DEFAULT 0, key_id TEXT NOT NULL, salt_hex TEXT NOT NULL, nonce_hex TEXT NOT NULL, ciphertext_b64 TEXT NOT NULL, origin_host TEXT NOT NULL DEFAULT '', origin_peer_id TEXT NOT NULL DEFAULT '', pq_sig_json TEXT NOT NULL DEFAULT '', last_used_at TEXT NOT NULL DEFAULT '', last_used_by TEXT NOT NULL DEFAULT '', usage_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT ''
 );
@@ -701,6 +704,7 @@ CREATE TABLE IF NOT EXISTS deferred_wakeups (
 );
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_target_status ON deferred_wakeups(target_kind, target_id, status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_fire ON deferred_wakeups(status, fire_at ASC);
+CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC);
 CREATE TABLE IF NOT EXISTS quota_alert_state (
   account_key           TEXT NOT NULL,
   harness_id            TEXT NOT NULL,
@@ -1391,7 +1395,10 @@ var schemaMigrations = []struct {
 	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC)`}},
 	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id ON cache_window_observations(profile_key, created_at DESC, id DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
 	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
-	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending'`}},
+	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending'`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight'`}},
+	{table: "attachments", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC)`}},
+	{table: "inflight_runs", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_inflight_runs_session_status ON inflight_runs(session_id, status)`}},
+	{table: "deferred_wakeups", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC)`}},
 	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
 	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "turn_outbox", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at)`}},

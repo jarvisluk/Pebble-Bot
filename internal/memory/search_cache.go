@@ -917,7 +917,7 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 	var longTokens []string
 	for _, t := range extractSearchTokens(query) {
 		if utf8.RuneCountInString(t) >= 3 {
-			longTokens = append(longTokens, strings.ToLower(t))
+			longTokens = append(longTokens, toLowerFastASCII(t))
 		}
 	}
 	if len(longTokens) == 0 || snap.totalChunks == 0 {
@@ -1032,7 +1032,7 @@ func (snap *searchCacheSnapshot) searchLike(query string, matcher *docFilterMatc
 	}
 	lowTokens := make([]string, len(rawTokens))
 	for i, t := range rawTokens {
-		lowTokens[i] = strings.ToLower(t)
+		lowTokens[i] = toLowerFastASCII(t)
 	}
 	found := 0
 	for i := range snap.docs {
