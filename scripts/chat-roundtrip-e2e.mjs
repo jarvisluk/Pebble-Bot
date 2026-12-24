@@ -14,6 +14,8 @@
  *     --min-fps <n>         Minimum effective FPS for TC-03 (default: 24)
  *     --headed              Launch browser with visible window instead of --headless=new
  *     --json                Emit final report JSON to stdout
+ *     --telemetry-out <p>   Export frame & longtask samples as pebble.streamlab.v1 JSONL
+ *     --perf-only           Use layout-read-free rAF probe mode (no forced sync layout)
  */
 
 import fs from 'node:fs';
@@ -48,6 +50,8 @@ function parseArgs(argv) {
     headed: false,
     json: false,
     strictThoughtCollapse: false,
+    telemetryOut: '',
+    perfOnly: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -67,6 +71,9 @@ function parseArgs(argv) {
     else if (a === '--headed') opts.headed = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--strict-thought-collapse') opts.strictThoughtCollapse = true;
+    else if (a === '--telemetry-out' && argv[i + 1]) opts.telemetryOut = path.resolve(argv[++i]);
+    else if (a.startsWith('--telemetry-out=')) opts.telemetryOut = path.resolve(a.slice(16));
+    else if (a === '--perf-only') opts.perfOnly = true;
     else if (a === '-h' || a === '--help') {
       console.log(`Usage: node scripts/chat-roundtrip-e2e.mjs [options]
   --bin <path>          Path to pebble binary (default: bin/pebble)
@@ -77,7 +84,9 @@ function parseArgs(argv) {
   --cases <csv>         Comma-separated subset (default: ${ALL_CASES.join(',')})
   --min-fps <n>         Minimum effective FPS for TC-03 (default: 24)
   --headed              Launch browser with visible window
-  --json                Emit final report JSON to stdout`);
+  --json                Emit final report JSON to stdout
+  --telemetry-out <p>   Export frame & longtask samples as pebble.streamlab.v1 JSONL
+  --perf-only           Use layout-read-free rAF probe mode (no forced sync layout)`);
       process.exit(0);
     }
   }
@@ -683,15 +692,101 @@ async function waitForLiveProseChars(cdp, minChars, timeoutMs = 10000) {
   }))()`))}`);
 }
 
-async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoMarker = null } = {}) {
+let activeTelemetryConfig = {
+  runId: '',
+  telemetryOut: '',
+  perfOnly: false,
+  scenario: '',
+};
+
+function appendTelemetryJsonl(filePath, records) {
+  if (!filePath || !Array.isArray(records) || records.length === 0) return;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const content = records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+  fs.appendFileSync(filePath, content, 'utf8');
+}
+
+function buildStreamlabRecords(raw, { platform = 'web', scenario = '', runId = '' } = {}) {
+  const records = [];
+  const frameSamples = Array.isArray(raw.frameSamples) ? raw.frameSamples : [];
+  for (const f of frameSamples) {
+    records.push({
+      schema: 'pebble.streamlab.v1',
+      platform,
+      scenario,
+      runId,
+      tsMonoMs: round2(f.tsMonoMs),
+      kind: 'frame',
+      frameDeltaMs: round2(f.frameDeltaMs),
+      liveChars: Number(f.liveChars) || 0,
+      liveCharGain: Number(f.liveCharGain) || 0,
+      liveBubbleHeightPx: round2(f.liveBubbleHeightPx || 0),
+      anchorId: String(f.anchorId || ''),
+      anchorTopPx: round2(f.anchorTopPx || 0),
+      anchorDriftPx: round2(f.anchorDriftPx || 0),
+      duplicate: Boolean(f.duplicate),
+      blankAfterLive: Boolean(f.blankAfterLive),
+      longTaskMs: 0,
+      meta: {},
+    });
+  }
+  const longTasks = Array.isArray(raw.longTasks) ? raw.longTasks : [];
+  for (const lt of longTasks) {
+    records.push({
+      schema: 'pebble.streamlab.v1',
+      platform,
+      scenario,
+      runId,
+      tsMonoMs: round2(lt.startTime),
+      kind: 'longtask',
+      frameDeltaMs: 0,
+      liveChars: 0,
+      liveCharGain: 0,
+      liveBubbleHeightPx: 0,
+      anchorId: '',
+      anchorTopPx: 0,
+      anchorDriftPx: 0,
+      duplicate: false,
+      blankAfterLive: false,
+      longTaskMs: round2(lt.duration),
+      meta: lt.name ? { name: String(lt.name) } : {},
+    });
+  }
+  return records;
+}
+
+async function startProbe(cdp, {
+  trackUserId = null,
+  trackAnchorId = null,
+  echoMarker = null,
+  perfOnly = activeTelemetryConfig.perfOnly,
+  recordSamples = Boolean(activeTelemetryConfig.telemetryOut),
+  scenario = activeTelemetryConfig.scenario,
+  runId = activeTelemetryConfig.runId,
+} = {}) {
   await cdp.eval(`(() => {
     if (window.__rtProbeRaf) cancelAnimationFrame(window.__rtProbeRaf);
+    if (window.__rtProbeLongTaskObserver) {
+      try { window.__rtProbeLongTaskObserver.disconnect(); } catch {}
+      window.__rtProbeLongTaskObserver = null;
+    }
+    const perfOnly = ${JSON.stringify(Boolean(perfOnly))};
+    const recordSamples = ${JSON.stringify(Boolean(recordSamples))};
     const s = {
       running: true,
+      perfOnly,
+      recordSamples,
+      scenario: ${JSON.stringify(String(scenario || ''))},
+      runId: ${JSON.stringify(String(runId || ''))},
       startTs: 0,
       lastTs: 0,
       totalFrames: 0,
       frameDeltas: [],
+      frameSamples: [],
+      longTaskSupported: false,
+      longTaskCount: 0,
+      maxLongTaskMs: 0,
+      longTasks: [],
       textProgressFrames: 0,
       lastLiveTextLen: -1,
       maxSingleFrameCharGain: 0,
@@ -719,12 +814,56 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
     const echoMarker = ${JSON.stringify(echoMarker)};
     window.__rtProbeState = s;
 
+    if (typeof PerformanceObserver === 'function') {
+      try {
+        const obs = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            const dur = Number(entry.duration) || 0;
+            s.longTaskCount += 1;
+            if (dur > s.maxLongTaskMs) s.maxLongTaskMs = dur;
+            if (s.recordSamples) {
+              s.longTasks.push({
+                startTime: Number(entry.startTime) || 0,
+                duration: dur,
+                name: entry.name || '',
+              });
+            }
+          }
+        });
+        obs.observe({ type: 'longtask', buffered: true });
+        s.longTaskSupported = true;
+        window.__rtProbeLongTaskObserver = obs;
+      } catch {
+        s.longTaskSupported = false;
+      }
+    }
+
     const step = (ts) => {
       if (!s.running) return;
       if (s.startTs === 0) s.startTs = ts;
-      if (s.lastTs > 0) s.frameDeltas.push(ts - s.lastTs);
+      const frameDelta = s.lastTs > 0 ? ts - s.lastTs : 0;
+      if (s.lastTs > 0) s.frameDeltas.push(frameDelta);
       s.lastTs = ts;
       s.totalFrames += 1;
+
+      if (s.perfOnly) {
+        if (s.recordSamples && frameDelta > 0) {
+          s.frameSamples.push({
+            tsMonoMs: ts,
+            frameDeltaMs: frameDelta,
+            liveChars: 0,
+            liveCharGain: 0,
+            liveBubbleHeightPx: 0,
+            anchorId: '',
+            anchorTopPx: 0,
+            anchorDriftPx: 0,
+            duplicate: false,
+            blankAfterLive: false,
+          });
+        }
+        window.__rtProbeRaf = requestAnimationFrame(step);
+        return;
+      }
 
       const liveRow = document.querySelector('.live-turn-row');
       const liveBodies = Array.from(document.querySelectorAll('.live-tl-prose-bubble .live-prose-body'));
@@ -734,12 +873,20 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
       const persistedEls = Array.from(document.querySelectorAll('.msg.bot[data-msg-role="assistant"]'));
       const persistedTexts = persistedEls.map((el) => (el.textContent || '').trim());
 
+      let frameCharGain = 0;
+      let frameDuplicate = false;
+      let frameBlankAfterLive = false;
+      let frameBubbleHeightPx = 0;
+      let frameAnchorTopPx = 0;
+      let frameAnchorDriftPx = 0;
+
       if (liveLen > 0) {
         s.sawLiveProse = true;
         if (s.lastLiveTextLen >= 0) {
           if (liveLen > s.lastLiveTextLen) {
             s.textProgressFrames += 1;
             const gain = liveLen - s.lastLiveTextLen;
+            frameCharGain = gain;
             if (gain > s.maxSingleFrameCharGain) s.maxSingleFrameCharGain = gain;
           } else if (liveLen < s.lastLiveTextLen) {
             // Only flag regression if we didn't split to a new live bubble
@@ -757,14 +904,21 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
         const inLive = liveText.includes(echoMarker);
         const inPersisted = persistedTexts.some((t) => t.includes(echoMarker));
         if (inLive) s.sawEchoInLive = true;
-        if (inLive && inPersisted) s.duplicateFrames += 1;
-        if (s.sawEchoInLive && !inLive && !inPersisted) s.blankAfterLiveFrames += 1;
+        if (inLive && inPersisted) {
+          s.duplicateFrames += 1;
+          frameDuplicate = true;
+        }
+        if (s.sawEchoInLive && !inLive && !inPersisted) {
+          s.blankAfterLiveFrames += 1;
+          frameBlankAfterLive = true;
+        }
       }
 
       const activeBubble = document.querySelector('.live-tl-prose-bubble.is-active')
         || document.querySelector('.live-tl-prose-bubble');
       if (activeBubble) {
         const h = activeBubble.getBoundingClientRect().height;
+        frameBubbleHeightPx = h;
         if (s.lastActiveHeight >= 0 && h > s.lastActiveHeight) {
           const jump = h - s.lastActiveHeight;
           if (jump > s.maxHeightJumpPx) s.maxHeightJumpPx = jump;
@@ -813,8 +967,10 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
         const aEl = document.querySelector('[data-mid="' + CSS.escape(trackAnchorId) + '"]');
         if (aEl) {
           const top = aEl.getBoundingClientRect().top;
+          frameAnchorTopPx = top;
           if (s.anchorInitialTop === null) s.anchorInitialTop = top;
           const drift = Math.abs(top - s.anchorInitialTop);
+          frameAnchorDriftPx = drift;
           if (drift > s.anchorDriftMaxPx) s.anchorDriftMaxPx = drift;
         }
       }
@@ -850,13 +1006,32 @@ async function startProbe(cdp, { trackUserId = null, trackAnchorId = null, echoM
         }
       }
 
+      if (s.recordSamples && frameDelta > 0) {
+        s.frameSamples.push({
+          tsMonoMs: ts,
+          frameDeltaMs: frameDelta,
+          liveChars: liveLen,
+          liveCharGain: frameCharGain,
+          liveBubbleHeightPx: frameBubbleHeightPx,
+          anchorId: trackAnchorId || '',
+          anchorTopPx: frameAnchorTopPx,
+          anchorDriftPx: frameAnchorDriftPx,
+          duplicate: frameDuplicate,
+          blankAfterLive: frameBlankAfterLive,
+        });
+      }
+
       window.__rtProbeRaf = requestAnimationFrame(step);
     };
     window.__rtProbeRaf = requestAnimationFrame(step);
   })()`);
 }
 
-async function stopProbe(cdp) {
+async function stopProbe(cdp, {
+  scenario = '',
+  runId = '',
+  telemetryOut = activeTelemetryConfig.telemetryOut,
+} = {}) {
   const raw = await cdp.eval(`(() => {
     const s = window.__rtProbeState;
     if (s) s.running = false;
@@ -864,9 +1039,40 @@ async function stopProbe(cdp) {
       cancelAnimationFrame(window.__rtProbeRaf);
       window.__rtProbeRaf = 0;
     }
+    if (window.__rtProbeLongTaskObserver) {
+      try {
+        const pending = window.__rtProbeLongTaskObserver.takeRecords ? window.__rtProbeLongTaskObserver.takeRecords() : [];
+        if (s && Array.isArray(pending)) {
+          for (const entry of pending) {
+            const dur = Number(entry.duration) || 0;
+            s.longTaskCount += 1;
+            if (dur > s.maxLongTaskMs) s.maxLongTaskMs = dur;
+            if (s.recordSamples) {
+              s.longTasks.push({
+                startTime: Number(entry.startTime) || 0,
+                duration: dur,
+                name: entry.name || '',
+              });
+            }
+          }
+        }
+      } catch {}
+      try { window.__rtProbeLongTaskObserver.disconnect(); } catch {}
+      window.__rtProbeLongTaskObserver = null;
+    }
     return s || null;
   })()`);
   if (!raw) return null;
+  const resolvedScenario = scenario || raw.scenario || activeTelemetryConfig.scenario || '';
+  const resolvedRunId = runId || raw.runId || activeTelemetryConfig.runId || '';
+  if (telemetryOut && raw.recordSamples) {
+    const records = buildStreamlabRecords(raw, {
+      platform: 'web',
+      scenario: resolvedScenario,
+      runId: resolvedRunId,
+    });
+    appendTelemetryJsonl(telemetryOut, records);
+  }
   const durationMs = Math.max(0, raw.lastTs - raw.startTs);
   const frameDeltas = Array.isArray(raw.frameDeltas) ? raw.frameDeltas : [];
   const effectiveFps = durationMs > 0 ? raw.totalFrames / (durationMs / 1000) : 0;
@@ -877,6 +1083,10 @@ async function stopProbe(cdp) {
     p95FrameMs: round2(percentile(frameDeltas, 95)),
     maxFrameMs: round2(frameDeltas.length ? Math.max(...frameDeltas) : 0),
     droppedFrames: frameDeltas.filter((d) => d > 50).length,
+    longTaskCount: Number(raw.longTaskCount) || 0,
+    maxLongTaskMs: round2(raw.maxLongTaskMs || 0),
+    longTaskSupported: Boolean(raw.longTaskSupported),
+    perfOnly: Boolean(raw.perfOnly),
     textProgressFrames: raw.textProgressFrames,
     maxSingleFrameCharGain: raw.maxSingleFrameCharGain,
     maxLiveTextLen: raw.maxLiveTextLen,
@@ -1569,6 +1779,17 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const selected = new Set(opts.cases || ALL_CASES);
   const browserBin = findBrowser(opts.browser);
+  const runId = `web-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  activeTelemetryConfig = {
+    runId,
+    telemetryOut: opts.telemetryOut || '',
+    perfOnly: Boolean(opts.perfOnly),
+    scenario: '',
+  };
+  if (opts.telemetryOut) {
+    fs.mkdirSync(path.dirname(opts.telemetryOut), { recursive: true });
+    fs.writeFileSync(opts.telemetryOut, '', 'utf8');
+  }
 
   const sandbox = await startPebbleSandbox(opts);
   const browser = await launchBrowser(browserBin, opts.headed);
@@ -1600,14 +1821,14 @@ async function main() {
     await setViewport(cdp, 1440, 900, false);
     await loginAndOpenBot(cdp, sandbox.baseUrl, sandbox.token);
 
-    if (selected.has('TC-01')) results.push(await runCaseTC01(cdp, sandbox.baseUrl, opts));
-    if (selected.has('TC-02')) results.push(await runCaseTC02(cdp, opts));
-    if (selected.has('TC-03')) results.push(await runCaseTC03(cdp, opts));
-    if (selected.has('TC-04')) results.push(await runCaseTC04(cdp, opts));
-    if (selected.has('TC-05')) results.push(await runCaseTC05(cdp, opts));
-    if (selected.has('TC-06')) results.push(await runCaseTC06(cdp, opts));
-    if (selected.has('TC-07')) results.push(await runCaseTC07(cdp, sandbox.baseUrl, opts));
-    if (selected.has('TC-08')) results.push(await runCaseTC08(cdp, sandbox.baseUrl, opts));
+    if (selected.has('TC-01')) { activeTelemetryConfig.scenario = 'TC-01'; results.push(await runCaseTC01(cdp, sandbox.baseUrl, opts)); }
+    if (selected.has('TC-02')) { activeTelemetryConfig.scenario = 'TC-02'; results.push(await runCaseTC02(cdp, opts)); }
+    if (selected.has('TC-03')) { activeTelemetryConfig.scenario = 'TC-03'; results.push(await runCaseTC03(cdp, opts)); }
+    if (selected.has('TC-04')) { activeTelemetryConfig.scenario = 'TC-04'; results.push(await runCaseTC04(cdp, opts)); }
+    if (selected.has('TC-05')) { activeTelemetryConfig.scenario = 'TC-05'; results.push(await runCaseTC05(cdp, opts)); }
+    if (selected.has('TC-06')) { activeTelemetryConfig.scenario = 'TC-06'; results.push(await runCaseTC06(cdp, opts)); }
+    if (selected.has('TC-07')) { activeTelemetryConfig.scenario = 'TC-07'; results.push(await runCaseTC07(cdp, sandbox.baseUrl, opts)); }
+    if (selected.has('TC-08')) { activeTelemetryConfig.scenario = 'TC-08'; results.push(await runCaseTC08(cdp, sandbox.baseUrl, opts)); }
   } finally {
     cleanAll();
   }

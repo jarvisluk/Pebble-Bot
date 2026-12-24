@@ -4,6 +4,7 @@ import ai.pebble.android.data.LiveTimelineItem
 import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.LiveTurnPlan
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.StreamTelemetryProbe
 import ai.pebble.android.data.aggregateToolChips
 import ai.pebble.android.data.buildLiveTurnStaticTimeline
 import ai.pebble.android.data.formatDurationMs
@@ -563,8 +564,16 @@ private fun ProseTimelineBubble(
             if (step <= 0) continue
             val nextLen = StreamDripPacer.snapToCodePointBoundary(target, (displayedLen + step).coerceAtMost(target.length))
             if (nextLen > displayedLen) {
+                val charGain = nextLen - displayedLen
                 displayedLen = nextLen
                 displayedText = if (nextLen == target.length) target else target.substring(0, nextLen)
+                if (StreamTelemetryProbe.isEnabled) {
+                    StreamTelemetryProbe.recordFrame(
+                        frameDeltaMs = dtMs.toDouble(),
+                        liveChars = displayedLen,
+                        liveCharGain = charGain,
+                    )
+                }
             }
         }
     }

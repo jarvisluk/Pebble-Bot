@@ -108,6 +108,170 @@ def render_grid_collage(items: list[GridItem], out_path: Path, *, title: str = "
             draw.rectangle((img_x, img_y, img_x + img.size[0] - 1, img_y + img.size[1] - 1), outline=palette["border"], width=1); cursor_x += card_w + gap
         cursor_y += card_h + gap
     out_path.parent.mkdir(parents=True, exist_ok=True); canvas.save(out_path, format="PNG", optimize=True); return {"path": str(out_path.resolve()), "width": canvas_w, "height": canvas_h, "estTokens": estimate_image_tokens(canvas_w, canvas_h), "count": len(loaded), "title": title, "subtitle": subtitle, "items": [{"label": item.label, "path": str(item.path.resolve())} for item, _, _ in loaded]}
+def _parse_highlight_indices(raw: str | None) -> set[int]:
+    if not raw: return set()
+    indices: set[int] = set()
+    for part in str(raw).split(","):
+        s = part.strip()
+        if not s: continue
+        indices.add(int(s))
+    return indices
+def render_burst_strip(
+    image_paths: list[str | Path],
+    out_path: str | Path,
+    *,
+    title: str = "",
+    subtitle: str = "",
+    labels: list[str] | None = None,
+    interval_ms: float = 150.0,
+    highlight_indices: set[int] | list[int] | tuple[int, ...] | None = None,
+    frame_height: int = 360,
+    max_frame_width: int = 520,
+    bg_mode: str = "auto",
+) -> dict[str, Any]:
+    require_pillow()
+    paths = [Path(p) for p in image_paths]
+    if not paths:
+        raise ValueError("at least one image path is required for burst strip")
+    out_p = Path(out_path)
+    hi_set = {int(i) for i in (highlight_indices or [])}
+    loaded: list[tuple[int, Path, Any, tuple[int, int], str]] = []
+    for idx, p in enumerate(paths):
+        raw = open_rgb(p)
+        orig_size = raw.size
+        fitted = fit_image(raw, max_frame_width, frame_height)
+        if labels and idx < len(labels) and labels[idx]:
+            lbl = str(labels[idx])
+        else:
+            ts_ms = idx * float(interval_ms)
+            ts_text = f"+{int(round(ts_ms))}ms" if abs(ts_ms - round(ts_ms)) < 1e-6 else f"+{ts_ms:.1f}ms"
+            lbl = f"#{idx} · {ts_text}"
+        loaded.append((idx, p, fitted, orig_size, lbl))
+
+    palette = estimate_palette([img for _, _, img, _, _ in loaded], bg_mode)
+    alert_red = (239, 68, 68)
+    alert_bg = (153, 27, 27)
+    alert_fg = (254, 226, 226)
+    outer_pad = 14
+    gap = 12
+    card_pad = 6
+    card_header_h = 30
+    sprocket_h = 10
+    header_h = (30 + (20 if subtitle else 0) + 10) if title else 0
+
+    title_font = load_font(19)
+    subtitle_font = load_font(13)
+    label_font = load_font(13)
+    badge_font = load_font(11)
+
+    max_img_h = max(img.size[1] for _, _, img, _, _ in loaded)
+    card_widths = [max(160, img.size[0]) + card_pad * 2 for _, _, img, _, _ in loaded]
+    card_h = max_img_h + card_header_h + card_pad * 2
+    canvas_w = outer_pad * 2 + sum(card_widths) + gap * max(0, len(loaded) - 1)
+    canvas_h = outer_pad * 2 + header_h + sprocket_h * 2 + card_h + 12
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), palette["bg"])
+    draw = ImageDraw.Draw(canvas)
+    cursor_y = outer_pad
+
+    if title:
+        hi_count = sum(1 for idx, *_ in loaded if idx in hi_set)
+        badge_text = f"{len(loaded)} 帧" + (f" · 异常 {hi_count}" if hi_count > 0 else "")
+        bw, _ = text_size(draw, badge_text, badge_font)
+        tw_limit = canvas_w - outer_pad * 2 - bw - 28
+        draw_text_baseline(draw, outer_pad, cursor_y, truncate_text(draw, title, title_font, tw_limit), title_font, palette["text"])
+        draw_badge(
+            draw,
+            canvas_w - outer_pad - (bw + 16),
+            cursor_y,
+            badge_text,
+            badge_font,
+            alert_bg if hi_count > 0 else palette["surface_alt"],
+            alert_fg if hi_count > 0 else palette["muted"],
+            pad_x=8,
+            pad_y=3,
+        )
+        if subtitle:
+            draw_text_baseline(draw, outer_pad, cursor_y + 26, truncate_text(draw, subtitle, subtitle_font, canvas_w - outer_pad * 2), subtitle_font, palette["muted"])
+        cursor_y += header_h
+
+    # Filmstrip sprocket bars top & bottom
+    strip_top = cursor_y
+    strip_bottom = strip_top + sprocket_h + 6 + card_h + 6 + sprocket_h
+    draw.rectangle((outer_pad - 4, strip_top, canvas_w - outer_pad + 4, strip_bottom), fill=palette["surface_alt"], outline=palette["border"], width=1)
+    hole_w, hole_h, hole_step = 18, 6, 34
+    for hx in range(outer_pad + 4, canvas_w - outer_pad - hole_w, hole_step):
+        draw.rounded_rectangle((hx, strip_top + 2, hx + hole_w, strip_top + 2 + hole_h), radius=2, fill=palette["bg"])
+        draw.rounded_rectangle((hx, strip_bottom - 2 - hole_h, hx + hole_w, strip_bottom - 2), radius=2, fill=palette["bg"])
+
+    card_y0 = strip_top + sprocket_h + 6
+    cursor_x = outer_pad
+    frame_summaries: list[dict[str, Any]] = []
+    for idx, p, img, orig_size, lbl in loaded:
+        is_hi = idx in hi_set
+        cw = card_widths[idx]
+        x0, y0 = cursor_x, card_y0
+        x1, y1 = x0 + cw, y0 + card_h
+        border_color = alert_red if is_hi else palette["border"]
+        border_width = 4 if is_hi else 1
+        draw.rounded_rectangle((x0, y0, x1, y1), radius=7, fill=palette["surface"], outline=border_color, width=border_width)
+
+        right_offset = 0
+        if is_hi:
+            ab_text = "异常帧"
+            abw, _ = text_size(draw, ab_text, badge_font)
+            draw_badge(draw, x1 - card_pad - abw - 14, y0 + 6, ab_text, badge_font, alert_bg, alert_fg, pad_x=7, pad_y=2, radius=4)
+            right_offset = abw + 20
+
+        label_limit = max(40, cw - card_pad * 2 - right_offset - 8)
+        draw_text_baseline(
+            draw,
+            x0 + card_pad + 4,
+            y0 + 8,
+            truncate_text(draw, lbl, label_font, label_limit),
+            label_font,
+            alert_red if is_hi else palette["text"],
+        )
+        draw.line((x0 + border_width, y0 + card_header_h, x1 - border_width, y0 + card_header_h), fill=border_color, width=1)
+
+        img_x = x0 + (cw - img.size[0]) // 2
+        img_y = y0 + card_header_h + card_pad + (max_img_h - img.size[1]) // 2
+        canvas.paste(img, (img_x, img_y))
+        if is_hi:
+            draw.rectangle((img_x - 2, img_y - 2, img_x + img.size[0] + 1, img_y + img.size[1] + 1), outline=alert_red, width=3)
+        else:
+            draw.rectangle((img_x, img_y, img_x + img.size[0] - 1, img_y + img.size[1] - 1), outline=palette["border"], width=1)
+
+        if idx < len(loaded) - 1:
+            ax = x1 + gap // 2
+            ay = y0 + card_h // 2
+            draw.line((x1 + 2, ay, x1 + gap - 2, ay), fill=palette["muted"], width=2)
+            draw.polygon([(x1 + gap - 2, ay), (x1 + gap - 6, ay - 4), (x1 + gap - 6, ay + 4)], fill=palette["muted"])
+
+        frame_summaries.append({
+            "index": idx,
+            "label": lbl,
+            "path": str(p.resolve()),
+            "size": f"{orig_size[0]}x{orig_size[1]}",
+            "highlighted": is_hi,
+        })
+        cursor_x += cw + gap
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_p, format="PNG", optimize=True)
+    return {
+        "path": str(out_p.resolve()),
+        "width": canvas_w,
+        "height": canvas_h,
+        "estTokens": estimate_image_tokens(canvas_w, canvas_h),
+        "count": len(loaded),
+        "title": title,
+        "subtitle": subtitle,
+        "intervalMs": float(interval_ms),
+        "highlightedIndices": sorted(i for i in hi_set if 0 <= i < len(loaded)),
+        "labels": [lbl for _, _, _, _, lbl in loaded],
+        "frames": frame_summaries,
+    }
 def render_placeholder_panel(width: int, height: int, message: str, palette: dict[str, tuple[int, int, int]]) -> Any: require_pillow(); panel = Image.new("RGB", (width, height), palette["placeholder_bg"]); draw = ImageDraw.Draw(panel); font = load_font(16); text = truncate_text(draw, message, font, max(80, width - 32)); tw, th = text_size(draw, text, font); draw_text_baseline(draw, max(12, (width - tw) // 2), max(12, (height - th) // 2), text, font, palette["muted"]); return panel
 def render_compare_collage(pairs: list[ComparePair], out_path: Path, *, title: str = "改前 vs 改后 视觉对比", subtitle: str = "", tile_width: int = 740, tile_height: int = 640, bg_mode: str = "auto", diff_panel: bool = False, diff_threshold: int = 8) -> dict[str, Any]:
     require_pillow()
@@ -307,7 +471,20 @@ def main(argv: list[str] | None = None) -> int:
     p_grid.add_argument("items", nargs="+", help="Image paths or 'Label=path.png'"); p_cmp = sub.add_parser("compare", help="Create side-by-side Before vs After comparison sheet(s)"); p_cmp.add_argument("--before", default="", help="Single Before PNG path"); p_cmp.add_argument("--after", default="", help="Single After PNG path"); p_cmp.add_argument("--label", default="", help="Row label for --before/--after"); p_cmp.add_argument("--pair", action="append", default=[], help="Repeatable '[label=]before.png|after.png' (or '::' separator)"); p_cmp.add_argument("--before-dir", default="", help="Baseline directory or run_meta.json"); p_cmp.add_argument("--after-dir", default="", help="Current directory or run_meta.json"); p_cmp.add_argument("--out", default="", help="Output PNG path (single-sheet mode)")
     p_cmp.add_argument("--out-dir", default="", help="Output directory (paginated/directory mode)"); p_cmp.add_argument("--title", default="改前 vs 改后 视觉对比"); p_cmp.add_argument("--subtitle", default=""); p_cmp.add_argument("--max-rows", type=int, default=4, help="Max Before/After rows per sheet in --out-dir mode"); p_cmp.add_argument("--tile-width", type=int, default=740); p_cmp.add_argument("--tile-height", type=int, default=640); p_cmp.add_argument("--bg", default="auto", choices=("auto", "dark", "light")); p_cmp.add_argument("--diff-panel", action="store_true", help="Include a 3rd pixel-diff highlight panel"); p_cmp.add_argument("--only-changed", action="store_true", help="Skip rows with 0.00%% pixel diff"); p_cmp.add_argument("--json", action="store_true", help="Print JSON summary"); p_comp = sub.add_parser("compose", help="Generate full collage suite from ui-regress run_meta.json")
     p_comp.add_argument("--meta", required=True, help="Current run_meta.json path"); p_comp.add_argument("--out-dir", required=True, help="Output directory for collage PNGs"); p_comp.add_argument("--baseline", default="", help="Optional baseline directory or run_meta.json"); p_comp.add_argument("--manifest", default="", help="Optional output path for collage_manifest.json"); p_comp.add_argument("--diff-panel", action="store_true", help="Include pixel-diff panel in Before/After comparisons"); p_comp.add_argument("--only-changed", action="store_true", help="Omit 0.00%% unchanged pairs from comparison images"); p_comp.add_argument("--with-cross", action="store_true", help="Also emit cross-platform sheets in baseline mode"); p_comp.add_argument("--max-rows", type=int, default=4); p_comp.add_argument("--max-grid-tiles", type=int, default=6)
-    p_comp.add_argument("--tile-width", type=int, default=760); p_comp.add_argument("--bg", default="auto", choices=("auto", "dark", "light")); args = parser.parse_args(argv); require_pillow()
+    p_comp.add_argument("--tile-width", type=int, default=760); p_comp.add_argument("--bg", default="auto", choices=("auto", "dark", "light"))
+    p_burst = sub.add_parser("burst", help="Stitch sequential streaming screenshots into a horizontal filmstrip")
+    p_burst.add_argument("--images", nargs="+", required=True, help="Ordered frame PNG paths")
+    p_burst.add_argument("--out", required=True, help="Output PNG path")
+    p_burst.add_argument("--title", default="", help="Filmstrip title")
+    p_burst.add_argument("--subtitle", default="", help="Optional subtitle")
+    p_burst.add_argument("--interval-ms", type=float, default=150.0, help="Interval between frames in ms (default: 150)")
+    p_burst.add_argument("--labels", default="", help="Optional comma-separated custom frame labels")
+    p_burst.add_argument("--highlight-frames", default="", help="Comma-separated 0-based frame indices to highlight with red border")
+    p_burst.add_argument("--frame-height", type=int, default=360, help="Max frame height in px")
+    p_burst.add_argument("--max-frame-width", type=int, default=520, help="Max frame width in px")
+    p_burst.add_argument("--bg", default="auto", choices=("auto", "dark", "light"))
+    p_burst.add_argument("--json", action="store_true", help="Print JSON summary")
+    args = parser.parse_args(argv); require_pillow()
     if args.cmd == "grid": items = [parse_grid_arg(raw) for raw in args.items]; summary = render_grid_collage(items, Path(args.out), title=args.title, subtitle=args.subtitle, cols=args.cols, tile_width=args.tile_width, tile_height=args.tile_height, bg_mode=args.bg); print(json.dumps(summary, ensure_ascii=False)); return 0
     if args.cmd == "compare":
         pairs: list[ComparePair] = []
@@ -340,5 +517,23 @@ def main(argv: list[str] | None = None) -> int:
         meta_data = json.loads(Path(args.meta).read_text(encoding="utf-8")); baseline_path = Path(args.baseline) if args.baseline else None; manifest = compose_from_meta(meta_data, Path(args.out_dir), baseline=baseline_path, diff_panel=bool(args.diff_panel), only_changed=bool(args.only_changed), with_cross=bool(args.with_cross), max_rows=args.max_rows, max_grid_tiles=args.max_grid_tiles, tile_width=args.tile_width, bg_mode=args.bg)
         if args.manifest: mpath = Path(args.manifest); mpath.parent.mkdir(parents=True, exist_ok=True); mpath.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(json.dumps(manifest, ensure_ascii=False)); return 0
+    if args.cmd == "burst":
+        custom_labels = [s.strip() for s in args.labels.split(",")] if args.labels else None
+        hi_indices = _parse_highlight_indices(args.highlight_frames)
+        summary = render_burst_strip(
+            args.images,
+            Path(args.out),
+            title=args.title,
+            subtitle=args.subtitle,
+            labels=custom_labels,
+            interval_ms=args.interval_ms,
+            highlight_indices=hi_indices,
+            frame_height=args.frame_height,
+            max_frame_width=args.max_frame_width,
+            bg_mode=args.bg,
+        )
+        if args.json: print(json.dumps(summary, ensure_ascii=False))
+        else: print(summary["path"])
+        return 0
     return 2
 if __name__ == "__main__": raise SystemExit(main())

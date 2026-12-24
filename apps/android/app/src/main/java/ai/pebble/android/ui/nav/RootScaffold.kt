@@ -1,4 +1,7 @@
 package ai.pebble.android.ui.nav
+import ai.pebble.android.BuildConfig
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.util.Locale
 import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.core.FastOutSlowInEasing; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.core.tween; import androidx.compose.animation.expandHorizontally; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.scaleIn; import androidx.compose.animation.scaleOut; import androidx.compose.animation.shrinkHorizontally; import androidx.compose.animation.slideInHorizontally; import androidx.compose.animation.slideInVertically; import androidx.compose.animation.slideOutHorizontally; import androidx.compose.animation.slideOutVertically; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.SideEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.StageTab; import ai.pebble.android.ui.desktop.BotStageState; import ai.pebble.android.ui.desktop.DesktopStreamHub; import ai.pebble.android.ui.desktop.StageStateOps; import androidx.compose.ui.Alignment; import androidx.compose.ui.ExperimentalComposeUiApi; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.drawWithContent; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.platform.LocalConfiguration; import androidx.compose.ui.semantics.clearAndSetSemantics; import androidx.compose.ui.semantics.hideFromAccessibility; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.testTagsAsResourceId; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp
@@ -76,6 +79,20 @@ internal fun resolveQuickDesktopDestination(takeovers: List<TakeoverRequest>, ta
         .ifEmpty { "local" }
     return QuickDesktopDestination(target = fallback, gridMode = false)
 }
+internal fun isDebugLoopbackRegressionConnect(action: DeepLinkAction.Connect, isDebug: Boolean = BuildConfig.DEBUG): Boolean {
+    if (!isDebug || !action.ephemeral) return false
+    val withoutFragment = action.link.trim().substringBefore('#')
+    val parsed = withoutFragment.toHttpUrlOrNull() ?: return false
+    if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+    val host = parsed.host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+    if (host != "127.0.0.1" && host != "localhost" && host != "::1") return false
+    val reg = parsed.queryParameter("regression")?.trim()?.lowercase(Locale.ROOT)
+    return reg == "1" || reg == "true"
+}
+internal fun stripRegressionQueryParam(rawUrl: String): String {
+    val parsed = rawUrl.trim().substringBefore('#').toHttpUrlOrNull() ?: return rawUrl
+    return parsed.newBuilder().removeAllQueryParameters("regression").build().toString()
+}
 internal fun routeIncomingDeepLink(route: DeepLinkRoute, isConnected: Boolean, router: PebbleRouter, applyAppearance: (theme: String?, lang: String?) -> Unit, dispatchConnected: (DeepLinkAction) -> Unit) {
     when (val action = route.action) {
         is DeepLinkAction.Connect -> { router.requestConnectConfirmation(action, theme = route.theme, lang = route.lang) }; is DeepLinkAction.Interrupt -> { if (isConnected) { router.clearPendingDeepLink(); router.requestInterruptConfirmation(action, theme = route.theme, lang = route.lang) } else { router.queuePendingDeepLink(action, theme = route.theme, lang = route.lang) } }
@@ -115,6 +132,15 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
     LaunchedEffect(store.connState, store.bots, router.pendingBotId) { if (store.connState == ConnState.CONNECTED) { router.consumePendingBotIfAvailable(store.bots) } }
     LaunchedEffect(store.bots) { val sel = router.selectedBotId; if (sel != null && store.bots.isNotEmpty() && store.bots.none { it.id == sel }) { router.closeBot() } }
     LaunchedEffect(store.isConnected, showGate, router.pendingDeepLink) { if (!store.isConnected || showGate) return@LaunchedEffect; val pending = router.pendingDeepLink ?: return@LaunchedEffect; val appearance = router.pendingDeepLinkAppearance; router.clearPendingDeepLink(); dispatchConnectedDeepLink(pending, store, router, appearance) }
+    LaunchedEffect(router.pendingConnect) {
+        val pending = router.pendingConnect ?: return@LaunchedEffect
+        if (!isDebugLoopbackRegressionConnect(pending)) return@LaunchedEffect
+        val (confirmed, appearance) = router.confirmPendingConnectWithAppearance() ?: return@LaunchedEffect
+        val persistAppearance = shouldPersistDeepLinkAppearance(action = confirmed, isEphemeralSession = store.isEphemeralSession)
+        applyDeepLinkAppearance(appearance, store, persist = persistAppearance)
+        val connectAddress = stripRegressionQueryParam(confirmed.link)
+        store.scope.launch { runCatching { store.addAndConnectServer(label = "", address = connectAddress, token = confirmed.token, ephemeral = confirmed.ephemeral) } }
+    }
     Box(modifier = Modifier .fillMaxSize() .semantics { testTagsAsResourceId = true } .background(p.page)) { Unit;
         val desktopOpen = router.desktop != null; val mainLayerStarted = parentStarted && !desktopOpen
         BackHandler(enabled = !showGate && (desktopOpen || router.sheet != null || router.botInfoBotId != null || router.detailOpen || router.inSettings || (compact && router.selectedBotId != null))) { when { router.desktop != null -> router.desktop = null; router.sheet != null -> router.sheet = null; router.botInfoBotId != null -> router.closeBotInfo(); router.detailOpen -> router.detailOpen = false; router.inSettings -> router.requestSettingsBack(compact); compact && router.selectedBotId != null -> router.closeBot() } }
@@ -221,7 +247,7 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
             null -> Unit
         }
         router.desktop?.let { pres -> DesktopScreen(store = store, router = router, initialTarget = pres.target, initialBotId = if (pres.standalone) null else (pres.botId ?: router.selectedBotId), standalone = pres.standalone, initialGridMode = pres.gridMode, onClose = { router.desktop = null }) }
-        router.pendingConnect?.let { pending -> val displayTarget = DeepLinkRoute.sanitizedConnectDisplayTarget(pending.link).ifEmpty { stripLinkFragment(pending.link).ifEmpty { normalizeAddress(pending.link).cleanAddress.ifEmpty { pending.link } } }
+        router.pendingConnect?.takeUnless { isDebugLoopbackRegressionConnect(it) }?.let { pending -> val displayTarget = DeepLinkRoute.sanitizedConnectDisplayTarget(pending.link).ifEmpty { stripLinkFragment(pending.link).ifEmpty { normalizeAddress(pending.link).cleanAddress.ifEmpty { pending.link } } }
             AlertDialog(
                 onDismissRequest = { router.dismissPendingConnect() },
                 containerColor = p.card,

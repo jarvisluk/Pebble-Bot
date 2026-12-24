@@ -529,3 +529,11 @@ release-ios-ipa:
 
 release-checksums:
 	./scripts/release/checksums.sh
+
+.PHONY: test-stream-lab test-stream-lab-fast
+test-stream-lab:
+	python3 scripts/streamlab/run.py $(STREAMLAB_ARGS)
+
+test-stream-lab-fast:
+	python3 scripts/streamlab/run.py --self-test
+	python3 scripts/streamlab/run.py --targets web,macos --mode dual --dry-run $(STREAMLAB_FAST_ARGS)
