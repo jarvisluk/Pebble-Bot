@@ -10,7 +10,7 @@ struct ChatView: View {
     @State private var flashEntryId: String?
     @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
-    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false
+    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var expandedBubbleIds: Set<String> = []; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
@@ -448,7 +448,8 @@ struct ChatView: View {
                 .environment(\.runCodeBlock, runCodeAction)
                 .hubSplitThreadMotion()
             .padding(.horizontal, hPad)
-            .padding(.vertical, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
             .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)
             .frame(maxWidth: .infinity)
         }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubSmoothScrollToBottom(trigger: jumpToBottomSeq, controller: scrollCtl, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: "bottom", fallbackProxy: proxy).hubChatScrollObserver(
@@ -564,7 +565,15 @@ struct ChatView: View {
             Group {
                 switch row.entry {
                 case let .collab(_, peerId, items, _): CollabPillRow(botId: botId, peerId: peerId, items: items)
-                case let .message(m): MessageBubble(msg: m, soft: pal.soft, botId: botId, botName: name, accentColor: pal.accent, inSidebar: inDesktopSidebar, hasLaterTurn: m.id != latestTurnMsgId, isBotBusy: hasLiveTurnSection, inferredRead: m.role == "user" && readUserMsgIds.contains(m.id), suppressedTaskFooterIds: suppressedTaskIds, onPreviewMedia: { previewMedia = $0 }, onReply: { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }, onSelectText: { target in selectTextMessage = target }, onJumpToMessage: { targetId in jumpToMessageById(targetId) })
+                case let .message(m): MessageBubble(msg: m, soft: pal.soft, botId: botId, botName: name, accentColor: pal.accent, inSidebar: inDesktopSidebar, hasLaterTurn: m.id != latestTurnMsgId, isBotBusy: hasLiveTurnSection, inferredRead: m.role == "user" && readUserMsgIds.contains(m.id), isExpanded: expandedBubbleIds.contains(m.id), suppressedTaskFooterIds: suppressedTaskIds, onPreviewMedia: { previewMedia = $0 }, onReply: { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }, onSelectText: { target in selectTextMessage = target }, onJumpToMessage: { targetId in jumpToMessageById(targetId) }, onToggleExpand: {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        if expandedBubbleIds.contains(m.id) {
+                            expandedBubbleIds.remove(m.id)
+                        } else {
+                            expandedBubbleIds.insert(m.id)
+                        }
+                    }
+                })
                 }
             }.padding(.top, row.switchedSide ? 6 : 0)
             .background {
