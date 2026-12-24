@@ -150,11 +150,17 @@ if [ "$BUNDLE" = "1" ]; then
     fi
   done
   for required_exec in \
-    "$TMP_APP/Contents/MacOS/bot-hub-desktop" \
-    "$TMP_APP/Contents/Resources/bin/agent-desktop" \
-    "$TMP_APP/Contents/Resources/bin/agent-browser"; do
+    "$TMP_APP/Contents/MacOS/bot-hub-desktop"; do
     if [ ! -x "$required_exec" ]; then
       echo "ERROR: missing or non-executable bundle binary: $required_exec" >&2
+      exit 1
+    fi
+  done
+  for legacy_bin in \
+    "$TMP_APP/Contents/Resources/bin/agent-desktop" \
+    "$TMP_APP/Contents/Resources/bin/agent-browser"; do
+    if [ -e "$legacy_bin" ]; then
+      echo "ERROR: unexpected legacy helper bundled in Resources/bin (native pebble gui/browser are built-in): $legacy_bin" >&2
       exit 1
     fi
   done

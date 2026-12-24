@@ -191,7 +191,7 @@ desktop:
 	$(_PEBBLE_L1_HELPERS); \
 	l1_file="build/.stamps/go-desktop-$(_DESKTOP_BIN_SLUG).stamp.l1"; \
 	go_bin="$$(command -v go 2>/dev/null || true)"; \
-	if [ "$(FORCE_REBUILD)" != "1" ] && [ "$${PEBBLE_NO_BUILD_CACHE:-0}" != "1" ] && [ "$${PEBBLE_DISABLE_L1_FASTPATH:-0}" != "1" ] && [ -f "$$l1_file" ] && [ -f "$(DESKTOP_BIN)" ] && _l1_git_head; then \
+	if [ "$(FORCE_REBUILD)" != "1" ] && [ "$${PEBBLE_NO_BUILD_CACHE:-0}" != "1" ] && [ "$${PEBBLE_DISABLE_L1_FASTPATH:-0}" != "1" ] && [ -f "$$l1_file" ] && [ -f "$(DESKTOP_BIN)" ] && [ -f internal/web/dist/index.html ] && _l1_git_head; then \
 		. "$$l1_file"; \
 		_s="$$(_l1_stat3 "$$go_bin" "$(DESKTOP_BIN)" "$$_GIT_IDX_PATH")"; \
 		set -- $$_s; \
@@ -208,6 +208,17 @@ desktop:
 
 _desktop-slow:
 	@set -e; \
+	if [ ! -f internal/web/dist/index.html ]; then \
+		echo "ERROR: internal/web/dist/index.html is missing; run 'make web' before 'make desktop'." >&2; \
+		exit 1; \
+	fi; \
+	tags="$(GO_TAGS)"; \
+	if [ "$$(uname -s)" = "Linux" ] && [ "$$(go env GOOS)" = "linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
+		case ",$$tags," in \
+			*,purego,*) ;; \
+			*) tags="$${tags:+$${tags},}purego" ;; \
+		esac; \
+	fi; \
 	mkdir -p "$(dir $(DESKTOP_BIN))"; \
 	go_meta=$$(go env GOVERSION GOOS GOARCH CGO_ENABLED | tr '\n' '|'); \
 	stamp="build/.stamps/go-desktop-$(_DESKTOP_BIN_SLUG).stamp"; \
@@ -215,15 +226,15 @@ _desktop-slow:
 	if ! FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace go-desktop \
 		--git-path cmd/bot-hub-desktop --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
 		--extra-path internal/web/dist \
-		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
+		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$$tags" --salt "ldflags=$(GO_LDFLAGS)" \
 		--output "$(DESKTOP_BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_DESKTOP_L1_ENV_SIG)"; then \
-		$(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
+		$(PEBBLE_GO_NICE) go build $(GO_JOBS_FLAG) -trimpath $${tags:+-tags="$$tags"} -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-desktop \
 			$${key:+--key "$$key"} \
 			--git-path cmd/bot-hub-desktop --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
 			--extra-path internal/web/dist \
-			--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
+			--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$$tags" --salt "ldflags=$(GO_LDFLAGS)" \
 			--output "$(DESKTOP_BIN)" --stamp "$$stamp" --max-entries 3 --l1-env-sig "$(_DESKTOP_L1_ENV_SIG)"; \
 	fi
 
@@ -314,6 +325,7 @@ app-wails: desktop
 	else \
 		rm -f "$(RES_BIN)/bot-host"; \
 	fi
+	rm -f "$(RES_BIN)/agent-desktop" "$(RES_BIN)/agent-browser"
 	@set -e; \
 	IDENTITY="$(CODESIGN_IDENTITY)"; \
 	if [ -z "$$IDENTITY" ]; then \

@@ -101,6 +101,9 @@ type desktop struct {
 	menu             *application.Menu
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
 	quitApp          func()
+	warmupCaches     func()
+	startLocalFn     func(desktophost.Prefs)
+	startJoinMesh    func(desktophost.JoinMeshRequest)
 	restartMu        sync.Mutex
 	pendingRestart   *update.RestartRequest
 }
@@ -256,16 +259,58 @@ func (d *desktop) run() {
 	d.menu = menu
 	d.trayMu.Unlock()
 	tray.SetMenu(menu)
-	if p := d.host.Prefs(); p.Mode == "local" {
-		go d.host.Start(p)
-	} else {
-		go d.host.WarmupCaches()
-	}
+	d.startInitialTasks()
 	if err := d.app.Run(); err != nil {
 		log.Fatal(err)
 	}
 	if err := d.execPendingRestart(); err != nil {
 		log.Fatalf("[update] restart failed: %v", err)
+	}
+}
+
+func (d *desktop) startInitialTasks() {
+	warmup := d.warmupCaches
+	if warmup == nil {
+		warmup = d.host.WarmupCaches
+	}
+	go warmup()
+	if p := d.host.Prefs(); p.Mode == "local" {
+		start := d.startLocalFn
+		if start == nil {
+			start = d.host.Start
+		}
+		go start(p)
+	} else if strings.TrimSpace(p.LegacyRemoteLink) != "" {
+		join := d.startJoinMesh
+		if join == nil {
+			join = d.host.StartJoinMesh
+		}
+		go join(desktophost.JoinMeshRequest{
+			Link:          p.LegacyRemoteLink,
+			Token:         p.LegacyRemoteToken,
+			DeviceName:    p.DeviceName,
+			PriorityTier:  p.PriorityTier,
+			LegacyMigrate: true,
+		})
+	}
+}
+
+func desktopStatusPayload(snap desktophost.Snapshot) map[string]any {
+	return map[string]any{
+		"mode":               snap.Mode,
+		"status":             snap.Status,
+		"statusState":        snap.StatusState,
+		"statusError":        snap.StatusError,
+		"dataDir":            snap.DataDir,
+		"hostId":             snap.HostID,
+		"deviceName":         snap.DeviceName,
+		"priorityTier":       snap.PriorityTier,
+		"legacyRemoteLink":   snap.LegacyRemoteLink,
+		"pendingLanJoin":     snap.PendingLANJoin,
+		"localSiblingMesh":   snap.LocalSiblingMesh,
+		"daemonProtocol":     snap.DaemonProtocol,
+		"joinCompat":         snap.JoinCompat,
+		"initialSyncWarning": snap.InitialSyncWarning,
 	}
 }
 
@@ -282,7 +327,7 @@ func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/desktop" && r.Method == http.MethodGet:
 		setSetupSecurityHeaders(w, false)
 		snap := d.host.Snapshot()
-		desktophost.WriteJSON(w, map[string]any{"mode": snap.Mode, "status": snap.Status, "statusState": snap.StatusState, "statusError": snap.StatusError, "dataDir": snap.DataDir, "deviceName": snap.DeviceName, "priorityTier": snap.PriorityTier, "legacyRemoteLink": snap.LegacyRemoteLink, "pendingLanJoin": snap.PendingLANJoin, "localSiblingMesh": snap.LocalSiblingMesh})
+		desktophost.WriteJSON(w, desktopStatusPayload(snap))
 	case r.URL.Path == "/api/desktop/link-local-sibling" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
 		var req struct {
