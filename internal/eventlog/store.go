@@ -411,20 +411,20 @@ func (s *logReadStmts) close() {
 }
 
 type Log struct {
-	db          *sql.DB
-	readDB      *sql.DB
-	readStmts   logReadStmts
-	dbPath      string
-	blobDir     string
-	privKey     ed25519.PrivateKey
-	peerID      [32]byte
-	clock       *Clock
-	maxBlobSize int64
-	memBlobMu   sync.RWMutex
-	memBlobs    map[[32]byte][]byte
-	subMu       sync.RWMutex
-	nextID      uint64
-	subs        map[uint64]*subscriber
+	db             *sql.DB
+	readDB         *sql.DB
+	readStmts      logReadStmts
+	dbPath         string
+	blobDir        string
+	privKey        ed25519.PrivateKey
+	peerID         [32]byte
+	clock          *Clock
+	maxBlobSize    int64
+	memBlobMu      sync.RWMutex
+	memBlobs       map[[32]byte][]byte
+	subMu          sync.RWMutex
+	nextID         uint64
+	subs           map[uint64]*subscriber
 	closeMu        sync.Mutex
 	closed         bool
 	eventCount     atomic.Int64
@@ -1044,6 +1044,27 @@ func scanEventRow(scanner interface{ Scan(...any) error }) (Event, error) {
 	ev.HLC.Peer = ev.AuthorPeer
 	return ev, nil
 }
+
+// scanEventRows scans from an active *sql.Rows cursor using caller-owned RawBytes
+// buffers so event_id and author_peer do not allocate per row.
+// Must NOT be used with *sql.Row (Row.Scan rejects sql.RawBytes).
+func scanEventRows(rows *sql.Rows, idBytes, peerBytes *sql.RawBytes) (Event, error) {
+	var (
+		ev     Event
+		hlcSeq int64
+	)
+	if err := rows.Scan(idBytes, &ev.StreamID, &ev.HLC.PhysicalMs, &hlcSeq, peerBytes, &ev.Kind, &ev.Payload, &ev.Sig); err != nil {
+		return Event{}, err
+	}
+	if len(*idBytes) != 32 || len(*peerBytes) != 32 {
+		return Event{}, fmt.Errorf("corrupt event key lengths: id=%d peer=%d", len(*idBytes), len(*peerBytes))
+	}
+	copy(ev.ID[:], *idBytes)
+	copy(ev.AuthorPeer[:], *peerBytes)
+	ev.HLC.Logical = uint32(hlcSeq)
+	ev.HLC.Peer = ev.AuthorPeer
+	return ev, nil
+}
 func (l *Log) GetEvent(ctx context.Context, id [32]byte) (Event, bool, error) {
 	if err := l.ensureOpen(); err != nil {
 		return Event{}, false, err
@@ -1095,8 +1116,9 @@ func (l *Log) queryEvents(ctx context.Context, stmt, stmtLim *sql.Stmt, fallback
 		initCap = 256
 	}
 	out := make([]Event, 0, initCap)
+	var idBytes, peerBytes sql.RawBytes
 	for rows.Next() {
-		ev, err := scanEventRow(rows)
+		ev, err := scanEventRows(rows, &idBytes, &peerBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -1172,8 +1194,9 @@ func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, erro
 		if err != nil {
 			return nil, err
 		}
+		var idBytes, peerBytes sql.RawBytes
 		for rows.Next() {
-			ev, serr := scanEventRow(rows)
+			ev, serr := scanEventRows(rows, &idBytes, &peerBytes)
 			if serr != nil {
 				_ = rows.Close()
 				return nil, serr
@@ -1201,8 +1224,8 @@ func (l *Log) loadAllEventIDsFromDB(ctx context.Context) ([][32]byte, error) {
 	}
 	defer rows.Close()
 	var ids [][32]byte
+	var b sql.RawBytes
 	for rows.Next() {
-		var b []byte
 		if err := rows.Scan(&b); err != nil {
 			return nil, err
 		}

@@ -175,6 +175,9 @@ func TestStorageIOIndexPlans(t *testing.T) {
 	planAtt := explain("AttachmentsBySHA256Created", `SELECT id FROM attachments WHERE sha256 = ? AND status != ? ORDER BY created_at DESC LIMIT 1`, "abc", "deleted")
 	tbFailIf(t, !strings.Contains(planAtt, "idx_attachments_sha256_created"), "AttachmentsBySHA256Created plan did not use idx_attachments_sha256_created: %s", planAtt)
 	tbFailIf(t, strings.Contains(strings.ToUpper(planAtt), "USE TEMP B-TREE FOR ORDER BY"), "AttachmentsBySHA256Created used TEMP B-TREE FOR ORDER BY: %s", planAtt)
+
+	planRot := explain("ContextRotationBackfill", `SELECT msg_uid, rotation_json FROM messages WHERE role = 'context_rotation' AND rotation_json != ''`)
+	tbFailIf(t, !strings.Contains(planRot, "idx_messages_context_rotation"), "ContextRotationBackfill plan did not use idx_messages_context_rotation: %s", planRot)
 }
 
 func BenchmarkLatestBotExecutionHost(b *testing.B) {
