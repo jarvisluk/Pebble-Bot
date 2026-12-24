@@ -828,6 +828,97 @@ export function isFatalDesktopV2CodeOrMessage(
   return false;
 }
 
+export interface DesktopV2ConnectStage {
+  stage: string;
+  traceId: string;
+  detail: string;
+  transport: string;
+  route: string;
+  peerAddr: string;
+  elapsedMs: number;
+  attempt: number;
+  warning: string;
+  errorCode: string;
+  errorMessage: string;
+  permissionRequired: boolean;
+  isFatal: boolean;
+  isStallWarning: boolean;
+  isDecodingPhase: boolean;
+}
+
+/**
+ * Canonical parser for ANY `connect_stage` JSON frame (progress, `stall_warning`, or `fatal_error`).
+ */
+export function parseDesktopV2ConnectStage(
+  raw: string
+): DesktopV2ConnectStage | null {
+  if (!raw || !raw.includes('"connect_stage"')) return null;
+  let obj: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const msgType = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+  if (msgType !== 'connect_stage') return null;
+  const pickStr = (...keys: string[]): string => {
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const stage = pickStr('stage').toLowerCase();
+  if (!stage) return null;
+  const errorCode = pickStr('errorCode', 'code').toLowerCase();
+  const errorMessage = pickStr('error', 'message', 'detail');
+  const isFatal = stage === 'fatal_error';
+  const permissionRequired =
+    obj.permissionRequired === true ||
+    (isFatal && isPermissionDeniedDesktopV2Error(errorCode, errorMessage));
+  return {
+    stage,
+    traceId: pickStr('traceId'),
+    detail: pickStr('detail'),
+    transport: pickStr('transport'),
+    route: pickStr('route'),
+    peerAddr: pickStr('peerAddr'),
+    elapsedMs: typeof obj.elapsedMs === 'number' && Number.isFinite(obj.elapsedMs) ? obj.elapsedMs : 0,
+    attempt: typeof obj.attempt === 'number' && Number.isFinite(obj.attempt) ? Math.trunc(obj.attempt) : 0,
+    warning: pickStr('warning'),
+    errorCode,
+    errorMessage,
+    permissionRequired,
+    isFatal,
+    isStallWarning: stage === 'stall_warning',
+    isDecodingPhase: stage === 'capture_starting' || stage === 'first_frame_proxied',
+  };
+}
+
+/**
+ * Returns a stable i18n message key for a canonical Desktop V2 error code.
+ */
+export function desktopV2ErrorMessageKey(code?: string | null): string {
+  switch ((code || '').trim().toLowerCase()) {
+    case 'screen_recording_denied': return 'desktop_err_screen_recording_denied';
+    case 'permission_denied': return 'desktop_err_permission_denied';
+    case 'unsupported_slot': return 'desktop_err_unsupported_slot';
+    case 'unauthorized':
+    case 'http_401': return 'desktop_err_unauthorized';
+    case 'forbidden':
+    case 'http_403': return 'desktop_err_forbidden';
+    case 'target_offline': return 'desktop_err_target_offline';
+    case 'too_many_viewers': return 'desktop_err_too_many_viewers';
+    case 'peer_view_disabled': return 'desktop_err_peer_view_disabled';
+    case 'self_control_blocked': return 'desktop_err_self_control_blocked';
+    case 'fatal_error': return 'desktop_err_fatal';
+    case 'policy_violation': return 'desktop_err_policy_violation';
+    default: return 'desktop_err_generic';
+  }
+}
+
 export function desktopV2HumanReadableError(
   rawMessage?: string | null,
   code?: string | null

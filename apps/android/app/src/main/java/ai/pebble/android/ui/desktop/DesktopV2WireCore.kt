@@ -285,6 +285,60 @@ object DesktopV2WireCore {
         return false
     }
 
+    // Canonical V2 connect_stage names emitted by DesktopV2 servers.
+    const val STAGE_MESH_RESOLVING = "mesh_resolving"
+    const val STAGE_MESH_DIALING = "mesh_dialing"
+    const val STAGE_MESH_STREAM_HANDSHAKE = "mesh_stream_handshake"
+    const val STAGE_MESH_FALLBACK_DATAGRAM = "mesh_fallback_datagram"
+    const val STAGE_MESH_FALLBACK_WS = "mesh_fallback_ws"
+    const val STAGE_CAPTURE_STARTING = "capture_starting"
+    const val STAGE_FIRST_FRAME_PROXIED = "first_frame_proxied"
+    const val STAGE_STALL_WARNING = "stall_warning"
+    const val STAGE_FATAL_ERROR = ERR_FATAL_ERROR
+
+    /**
+     * Structured payload parsed from any `connect_stage` JSON frame (both non-fatal progress,
+     * `stall_warning`, and `fatal_error`).
+     */
+    data class ParsedConnectStage(
+        val stage: String,
+        val traceId: String = "",
+        val detail: String = "",
+        val transport: String = "",
+        val route: String = "",
+        val peerAddr: String = "",
+        val elapsedMs: Long = 0L,
+        val attempt: Int = 0,
+        val warning: String = "",
+        val errorCode: String = "",
+        val errorMessage: String = "",
+        val permissionRequired: Boolean = false,
+    ) {
+        val isFatal: Boolean get() = stage == STAGE_FATAL_ERROR
+        val isStallWarning: Boolean get() = stage == STAGE_STALL_WARNING
+        val isDecodingPhase: Boolean
+            get() = stage == STAGE_CAPTURE_STARTING || stage == STAGE_FIRST_FRAME_PROXIED
+    }
+
+    /**
+     * Returns a stable i18n message key for a canonical Desktop V2 error code so UI layers
+     * can localize errors instead of displaying hardcoded English fallback text.
+     */
+    fun errorMessageKey(code: String): String = when (code.trim().lowercase()) {
+        ERR_SCREEN_RECORDING_DENIED -> "desktop_err_screen_recording_denied"
+        ERR_PERMISSION_DENIED -> "desktop_err_permission_denied"
+        ERR_UNSUPPORTED_SLOT -> "desktop_err_unsupported_slot"
+        ERR_UNAUTHORIZED, "http_401" -> "desktop_err_unauthorized"
+        ERR_FORBIDDEN, "http_403" -> "desktop_err_forbidden"
+        ERR_TARGET_OFFLINE -> "desktop_err_target_offline"
+        ERR_TOO_MANY_VIEWERS -> "desktop_err_too_many_viewers"
+        ERR_PEER_VIEW_DISABLED -> "desktop_err_peer_view_disabled"
+        ERR_SELF_CONTROL_BLOCKED -> "desktop_err_self_control_blocked"
+        ERR_FATAL_ERROR -> "desktop_err_fatal"
+        ERR_POLICY_VIOLATION -> "desktop_err_policy_violation"
+        else -> "desktop_err_generic"
+    }
+
     fun humanReadableError(rawMessage: String, code: String): String {
         val trimmedMsg = rawMessage.trim()
         val cleanCode = code.trim().lowercase()
@@ -308,33 +362,67 @@ object DesktopV2WireCore {
     }
 
     /**
-     * Canonical classifier for `connect_stage` JSON frames carrying `stage == "fatal_error"`.
+     * Canonical parser for ANY `connect_stage` JSON frame (progress, `stall_warning`, or `fatal_error`).
+     * Returns null when the message is not a valid `connect_stage` frame.
      */
-    fun parseConnectStageFatalFast(raw: String): ParsedVideoError? {
-        if (!raw.contains("\"connect_stage\"") || !raw.contains("fatal_error")) return null
+    fun parseConnectStageFast(raw: String): ParsedConnectStage? {
+        if (!raw.contains("\"connect_stage\"")) return null
         val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
         if (!type.equals("connect_stage", ignoreCase = true)) return null
-        val stage = parseAsciiStringFieldFast(raw, "\"stage\"")?.trim()?.lowercase() ?: return null
-        if (stage != ERR_FATAL_ERROR) return null
+        val stage = parseAsciiStringFieldFast(raw, "\"stage\"")?.trim()?.lowercase().orEmpty()
+        if (stage.isEmpty()) return null
         val rawCode = (parseAsciiStringFieldFast(raw, "\"errorCode\"")
-            ?: parseAsciiStringFieldFast(raw, "\"code\"")
-            ?: ERR_FATAL_ERROR)
-            .trim().lowercase()
+            ?: parseAsciiStringFieldFast(raw, "\"code\"")).orEmpty().trim().lowercase()
         val rawErr = (parseJsonStringFieldFast(raw, "\"error\"")
             ?: parseJsonStringFieldFast(raw, "\"message\"")
             ?: parseJsonStringFieldFast(raw, "\"detail\"")).orEmpty().trim()
         val permDenied = parseBooleanFieldFast(raw, "\"permissionRequired\"") == true ||
-            isPermissionDeniedError(rawCode, rawErr)
+            (stage == STAGE_FATAL_ERROR && isPermissionDeniedError(rawCode, rawErr))
+        return ParsedConnectStage(
+            stage = stage,
+            traceId = parseJsonStringFieldFast(raw, "\"traceId\"").orEmpty().trim(),
+            detail = parseJsonStringFieldFast(raw, "\"detail\"").orEmpty().trim(),
+            transport = parseJsonStringFieldFast(raw, "\"transport\"").orEmpty().trim(),
+            route = parseJsonStringFieldFast(raw, "\"route\"").orEmpty().trim(),
+            peerAddr = parseJsonStringFieldFast(raw, "\"peerAddr\"").orEmpty().trim(),
+            elapsedMs = parseLongFieldFast(raw, "\"elapsedMs\"") ?: 0L,
+            attempt = (parseLongFieldFast(raw, "\"attempt\"") ?: 0L).toInt(),
+            warning = parseJsonStringFieldFast(raw, "\"warning\"").orEmpty().trim(),
+            errorCode = rawCode,
+            errorMessage = rawErr,
+            permissionRequired = permDenied,
+        )
+    }
+
+    private fun parseLongFieldFast(raw: String, key: String): Long? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        val start = pos
+        if (pos < n && raw[pos] == '-') pos++
+        while (pos < n && raw[pos] in '0'..'9') pos++
+        if (pos == start || (pos == start + 1 && raw[start] == '-')) return null
+        return raw.substring(start, pos).toLongOrNull()
+    }
+
+    /**
+     * Canonical classifier for `connect_stage` JSON frames carrying `stage == "fatal_error"`.
+     */
+    fun parseConnectStageFatalFast(raw: String): ParsedVideoError? {
+        val ev = parseConnectStageFast(raw) ?: return null
+        if (!ev.isFatal) return null
         val effectiveCode = when {
-            rawCode.isNotEmpty() -> rawCode
-            permDenied -> ERR_SCREEN_RECORDING_DENIED
+            ev.errorCode.isNotEmpty() -> ev.errorCode
+            ev.permissionRequired -> ERR_SCREEN_RECORDING_DENIED
             else -> ERR_FATAL_ERROR
         }
         return ParsedVideoError(
             code = effectiveCode,
-            message = humanReadableError(rawErr, effectiveCode),
+            message = humanReadableError(ev.errorMessage, effectiveCode),
             isFatal = true,
-            isPermissionDenied = permDenied,
+            isPermissionDenied = ev.permissionRequired,
         )
     }
 

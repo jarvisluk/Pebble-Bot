@@ -941,6 +941,80 @@ public enum DesktopV2ErrorClassifier {
         )
     }
 
+    /// Canonical parsed payload for any `connect_stage` JSON frame (progress, `stall_warning`, or `fatal_error`).
+    public struct ParsedConnectStage: Equatable, Sendable {
+        public let stage: String
+        public let traceId: String
+        public let detail: String
+        public let transport: String
+        public let route: String
+        public let peerAddr: String
+        public let elapsedMs: Int
+        public let attempt: Int
+        public let warning: String
+        public let errorCode: String
+        public let errorMessage: String
+        public let permissionRequired: Bool
+
+        public var isFatal: Bool { stage == "fatal_error" }
+        public var isStallWarning: Bool { stage == "stall_warning" }
+        public var isDecodingPhase: Bool { stage == "capture_starting" || stage == "first_frame_proxied" }
+    }
+
+    /// Parses any `connect_stage` JSON text frame (non-fatal progress, `stall_warning`, or `fatal_error`).
+    public static func parseConnectStage(_ text: String) -> ParsedConnectStage? {
+        guard text.contains("\"connect_stage\""),
+              let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let msgType = (obj["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              msgType == "connect_stage" else {
+            return nil
+        }
+        let stage = ((obj["stage"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !stage.isEmpty else { return nil }
+        let rawCode = ((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let rawMessage = ((obj["error"] as? String) ?? (obj["message"] as? String) ?? (obj["detail"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let permDenied = (obj["permissionRequired"] as? Bool) == true
+            || (stage == "fatal_error" && isPermissionDenied(code: rawCode, message: rawMessage))
+        return ParsedConnectStage(
+            stage: stage,
+            traceId: ((obj["traceId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            detail: ((obj["detail"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            transport: ((obj["transport"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            route: ((obj["route"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            peerAddr: ((obj["peerAddr"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            elapsedMs: (obj["elapsedMs"] as? NSNumber)?.intValue ?? 0,
+            attempt: (obj["attempt"] as? NSNumber)?.intValue ?? 0,
+            warning: ((obj["warning"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            errorCode: rawCode,
+            errorMessage: rawMessage,
+            permissionRequired: permDenied
+        )
+    }
+
+    /// Returns a stable i18n message key for a canonical Desktop V2 error code.
+    public static func errorMessageKey(code: String) -> String {
+        switch code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "screen_recording_denied": return "desktop_err_screen_recording_denied"
+        case "permission_denied": return "desktop_err_permission_denied"
+        case "unsupported_slot": return "desktop_err_unsupported_slot"
+        case "unauthorized", "http_401": return "desktop_err_unauthorized"
+        case "forbidden", "http_403": return "desktop_err_forbidden"
+        case "target_offline": return "desktop_err_target_offline"
+        case "too_many_viewers": return "desktop_err_too_many_viewers"
+        case "peer_view_disabled": return "desktop_err_peer_view_disabled"
+        case "self_control_blocked": return "desktop_err_self_control_blocked"
+        case "fatal_error": return "desktop_err_fatal"
+        case "policy_violation": return "desktop_err_policy_violation"
+        default: return "desktop_err_generic"
+        }
+    }
+
     public static func humanReadableMessage(rawMessage: String, code: String) -> String {
         let trimmedMsg = rawMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
