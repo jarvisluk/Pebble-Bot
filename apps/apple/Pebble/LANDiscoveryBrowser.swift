@@ -429,6 +429,107 @@ public final class LANDiscoveryBrowser: NSObject {
         return exactMatches + meshMatches
     }
 
+    private nonisolated static func resolveMatchedPeerID(
+        _ peerId: String,
+        targetPeerIds: Set<String>
+    ) -> String? {
+        guard !peerId.isEmpty else { return nil }
+        if targetPeerIds.contains(peerId) { return peerId }
+        guard peerId.count >= 8 else { return nil }
+        for target in targetPeerIds {
+            if target.hasPrefix(peerId) { return target }
+            if target.count >= 8 && peerId.hasPrefix(target) { return peerId }
+        }
+        return nil
+    }
+
+    private nonisolated static func canonicalLANMeshLink(
+        for peer: LANDiscoveredPeer,
+        peerId: String
+    ) -> String? {
+        guard !peer.isRemoteDesktopService else { return nil }
+        let pid = peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let h = peer.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty, !h.isEmpty, peer.port > 0 else { return nil }
+        let primaryHost = (h.contains(":") && !h.hasPrefix("[")) ? "[\(h)]" : h
+        var addrs: [String] = ["\(primaryHost):\(peer.port)"]
+        for alt in peer.alternateURLs {
+            guard let comps = URLComponents(string: alt),
+                  let ah = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !ah.isEmpty else { continue }
+            let ap = comps.port ?? peer.port
+            guard ap > 0 else { continue }
+            let fmtHost = (ah.contains(":") && !ah.hasPrefix("[")) ? "[\(ah)]" : ah
+            let entry = "\(fmtHost):\(ap)"
+            if !addrs.contains(entry) { addrs.append(entry) }
+        }
+        if addrs.count == 1 {
+            return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(addrs[0])"
+        }
+        let extras = addrs.dropFirst().joined(separator: ",")
+        let encoded = extras.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? extras
+        return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(addrs[0])?a=\(encoded)"
+    }
+
+    /// Extracts peer IDs and hosts referenced by profile addresses and returns matching
+    /// canonical LAN `pebble://mesh/<peerID>@<host>:<port>` multi-addr links from `cachedPeers`
+    /// (excluding remote-desktop-only `_pebble-remote._tcp` / `_pebble-desktop._tcp` services).
+    /// Direct peer matches are prioritized before sibling peers sharing the same `meshId`.
+    public nonisolated static func matchingLANMeshLinks(
+        forProfileAddresses addresses: [String],
+        cachedPeers: [LANDiscoveredPeer]
+    ) -> [String] {
+        guard !cachedPeers.isEmpty else { return [] }
+        var targetPeerIds = Set<String>()
+        var targetMeshIds = Set<String>()
+        var targetHosts = Set<String>()
+
+        for raw in addresses {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let pid = PebbleMeshURL.extractPeerID(trimmed), !pid.isEmpty {
+                targetPeerIds.insert(pid)
+            } else if let u = URL(string: trimmed), let host = u.host?.lowercased(), !host.isEmpty {
+                targetHosts.insert(host)
+            }
+        }
+
+        for peer in cachedPeers {
+            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let host = peer.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let pidMatched = resolveMatchedPeerID(pid, targetPeerIds: targetPeerIds) != nil
+            if pidMatched || (!host.isEmpty && targetHosts.contains(host)) {
+                if let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mid.isEmpty {
+                    targetMeshIds.insert(mid)
+                }
+            }
+        }
+
+        var exactMatches: [String] = []
+        var meshMatches: [String] = []
+        var seen = Set<String>()
+
+        func appendLink(_ link: String?, to bucket: inout [String]) {
+            guard let clean = link?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return }
+            let key = clean.lowercased()
+            if seen.insert(key).inserted {
+                bucket.append(clean)
+            }
+        }
+
+        for peer in cachedPeers {
+            let pid = peer.peerId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if let resolvedPID = resolveMatchedPeerID(pid, targetPeerIds: targetPeerIds) {
+                appendLink(canonicalLANMeshLink(for: peer, peerId: resolvedPID), to: &exactMatches)
+            } else if !mid.isEmpty && targetMeshIds.contains(mid) && !pid.isEmpty {
+                appendLink(canonicalLANMeshLink(for: peer, peerId: pid), to: &meshMatches)
+            }
+        }
+
+        return exactMatches + meshMatches
+    }
+
     @ObservationIgnored public nonisolated static let defaultServiceTypes = [
         "_pebble._tcp",
         "_pebble-remote._tcp",
