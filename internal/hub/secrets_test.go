@@ -1133,3 +1133,67 @@ func TestSecretFieldPrefillPassthroughAndSensitiveStripping(t *testing.T) {
 	_, err = h.RespondSecret(context.Background(), resC.SecretID, SecretRespondParams{Action: "decline"})
 	tbMustf(t, err, "decline C: %v")
 }
+
+func TestHubPersonalInfoSecretSaveAndCheckout(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	trueVal := true
+
+	res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		Label:  "Passport Profile",
+		Reason: "Fill visa download form",
+		Preset: SecretPresetPersonalInfo,
+		Async:  true,
+		Fields: []SecretFieldInput{
+			{Name: "english_name", Label: "Full Name", Kind: "text"},
+			{Name: "passport_no", Label: "Passport No", Kind: "text"},
+			{Name: "birth_date", Label: "Birth Date", Kind: "text"},
+		},
+	})
+	tbMustf(t, err, "RequestSecret personal_info: %v")
+
+	pending := waitPendingSecretForTest(t, h, "ops", "Passport Profile")
+	tbFailIf(t, pending.Preset != SecretPresetPersonalInfo, "expected personal_info preset, got %q", pending.Preset)
+
+	_, err = h.RespondSecret(context.Background(), res.SecretID, SecretRespondParams{
+		Action:      "submit",
+		SaveToVault: &trueVal,
+		Values: map[string]string{
+			"english_name": "ZHANG SAN",
+			"passport_no":  "E12345678",
+			"birth_date":   "1995-06-15",
+		},
+	})
+	tbMustf(t, err, "RespondSecret personal_info: %v")
+
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+
+	items, err := svc.ListItems(vault.KindPersonalInfo, "", "")
+	tbMustf(t, err, "ListItems personal_info: %v")
+	if len(items) != 1 {
+		t.Fatalf("expected 1 personal_info vault item, got %d", len(items))
+	}
+	tbFailIf(t, items[0].Kind != vault.KindPersonalInfo, "expected kind personal_info, got %q", items[0].Kind)
+	tbFailIf(t, len(items[0].CustomFieldKeys) != 3, "expected 3 customFieldKeys, got %+v", items[0].CustomFieldKeys)
+
+	rev, err := svc.RevealItem(items[0].ID)
+	tbMustf(t, err, "RevealItem personal_info: %v")
+	tbFailIf(t, rev.Secret.CustomFields["Passport No"] != "E12345678", "unexpected passport custom field: %+v", rev.Secret.CustomFields)
+	tbFailIf(t, rev.Secret.CustomFields["Full Name"] != "ZHANG SAN", "unexpected full name custom field: %+v", rev.Secret.CustomFields)
+
+	// CheckoutVault should materialize custom fields to ephemeral files.
+	checkout, err := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{
+		ItemID: items[0].ID,
+		BotID:  "ops",
+	})
+	tbMustf(t, err, "CheckoutVault personal_info: %v")
+	tbFailIf(t, checkout.Status != SecretStatusSaved, "expected saved checkout, got %+v", checkout)
+	passportFile := checkout.Files["Passport No"]
+	if passportFile == "" {
+		t.Fatalf("expected Passport No file in checkout, got %+v", checkout.Files)
+	}
+	raw, err := os.ReadFile(passportFile)
+	tbMustf(t, err, "read checked out personal_info file: %v")
+	tbFailIf(t, string(raw) != "E12345678", "expected E12345678, got %q", string(raw))
+}

@@ -190,5 +190,38 @@ class VaultModelsTest {
         assertEquals(true, passkeyInputMap["generatePasskey"])
         assertEquals("github.com", passkeyInputMap["passkeyRpId"])
         assertEquals(-8, passkeyInputMap["passkeyAlgorithm"])
+
+        val personalStatus = HubJson.decodeFromString<VaultStatus>("""{"unlocked":true,"totalItems":5,"personalInfoCount":2}""")
+        assertEquals(2, personalStatus.personalInfoCount)
+        val personalRevealed = HubJson.decodeFromString<VaultRevealedItem>(
+            """
+            {
+              "item": {
+                "id": "vlt_pi1",
+                "kind": "personal_info",
+                "title": "Passport",
+                "subtitle": "Birth Date, Full Name, Passport No",
+                "customFieldKeys": ["Birth Date", "Full Name", "Passport No"]
+              },
+              "secret": {
+                "customFields": {
+                  "Full Name": "ZHANG SAN",
+                  "Passport No": "E12345678",
+                  "Birth Date": "1995-06-15"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals("personal_info", personalRevealed.item.kind)
+        assertEquals(listOf("Birth Date", "Full Name", "Passport No"), personalRevealed.item.customFieldKeys)
+        assertEquals("E12345678", personalRevealed.secret.customFields?.get("Passport No"))
+        val personalInputMap = VaultUpsertInput(
+            kind = "personal_info",
+            title = "Passport",
+            customFields = mapOf("Passport No" to "E12345678"),
+        ).toBodyMap()
+        assertEquals("personal_info", personalInputMap["kind"])
+        assertEquals(mapOf("Passport No" to "E12345678"), personalInputMap["customFields"])
     }
 }

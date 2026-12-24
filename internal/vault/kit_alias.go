@@ -34,6 +34,7 @@ const (
 	ImportFormatSSHKey          = kitvault.ImportFormatSSHKey
 	ImportFormatVault           = kitvault.ImportFormatVault
 	KindPasskey                 = kitvault.KindPasskey
+	KindPersonalInfo            = kitvault.KindPersonalInfo
 	KindSSHKey                  = kitvault.KindSSHKey
 	KindSystemKey               = kitvault.KindSystemKey
 	KindWebsiteLogin            = kitvault.KindWebsiteLogin

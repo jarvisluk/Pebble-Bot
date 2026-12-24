@@ -5,6 +5,7 @@ import androidx.compose.material3.OutlinedButton; import androidx.compose.materi
 import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
 internal enum class VaultFilter(val raw: String, val labelKey: String) {
     ALL("all", "vaultFilterAll"),
+    PERSONAL("personal_info", "vaultFilterPersonal"),
     SYSTEM("system_key", "vaultFilterSystem"),
     SSH("ssh_key", "vaultFilterSsh"),
     LOGIN("website_login", "vaultFilterLogin"),
@@ -29,7 +30,8 @@ internal fun filterVaultItems(items: List<VaultItemSummary>, filter: VaultFilter
                 containsIgnoreCaseAsciiFast(item.passkeyRpName, q) ||
                 containsIgnoreCaseAsciiFast(item.externalSource, q) ||
                 item.hosts.any { containsIgnoreCaseAsciiFast(it, q) } ||
-                item.envKeys.any { containsIgnoreCaseAsciiFast(it, q) }
+                item.envKeys.any { containsIgnoreCaseAsciiFast(it, q) } ||
+                item.customFieldKeys.any { containsIgnoreCaseAsciiFast(it, q) }
             if (!matched) continue
         }
         out.add(item)
@@ -38,11 +40,21 @@ internal fun filterVaultItems(items: List<VaultItemSummary>, filter: VaultFilter
 }
 private enum class VaultEditorCategory(val raw: String, val labelKey: String) {
     WEBSITE_LOGIN("website_login", "vaultKindWebsiteLogin"),
+    PERSONAL_INFO("personal_info", "vaultKindPersonalInfo"),
     PASSKEY("passkey", "vaultKindPasskey"),
     SSH_KEY("ssh_key", "vaultKindSshKey"),
     API_ENV("api_env", "vaultKindApiEnv"),
     OS_PASSWORD("os_password", "vaultKindOsPassword"),
 }
+private data class VaultCustomFieldDraft(val id: Int, val key: String, val value: String)
+private val VAULT_CUSTOM_FIELD_PRESET_KEYS = listOf(
+    "vaultCustomFieldPresetFullName",
+    "vaultCustomFieldPresetPhone",
+    "vaultCustomFieldPresetEmail",
+    "vaultCustomFieldPresetIdNumber",
+    "vaultCustomFieldPresetBirthDate",
+    "vaultCustomFieldPresetAddress",
+)
 internal fun parseVaultRecoveryCodes(text: String): List<String> {
     val n = text.length
     if (n == 0) return emptyList()
@@ -174,6 +186,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         "ssh_key" -> store.t("vaultKindSshKey")
         "website_login" -> store.t("vaultKindWebsiteLogin")
         "passkey" -> store.t("vaultKindPasskey")
+        "personal_info" -> store.t("vaultKindPersonalInfo")
         else -> if (item.subkind == "os_password") store.t("vaultKindOsPassword") else store.t("vaultKindApiEnv")
     }
     fun copyValue(text: String) { if (text.isEmpty()) return; copyToClipboard(context, text); onError(""); onSaved(store.t("copied")) }
@@ -281,6 +294,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                                 VaultFilter.SSH -> VaultEditorCategory.SSH_KEY
                                 VaultFilter.SYSTEM -> VaultEditorCategory.API_ENV
                                 VaultFilter.PASSKEY -> VaultEditorCategory.PASSKEY
+                                VaultFilter.PERSONAL -> VaultEditorCategory.PERSONAL_INFO
                                 else -> VaultEditorCategory.WEBSITE_LOGIN
                             }
                             showEditor = true
@@ -474,6 +488,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         revealed.item.passkeyCredentialId?.takeIf { it.isNotBlank() }?.let { credId -> VaultSecretRow(label = store.t("vaultPasskeyCredentialId"), value = credId, copyTitle = store.t("copy"), onCopy = { onCopy(credId) }) }
         revealed.secret.passkeyPrivateKey?.takeIf { it.isNotBlank() }?.let { pk -> val preview = remember(pk) { pk.lineSequence().take(2).joinToString(" ") + "…" }; VaultSecretRow(label = store.t("vaultFieldPasskeyPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(pk) }) }
         revealed.secret.env?.takeIf { it.isNotEmpty() }?.let { env -> val sortedKeys = remember(env) { env.keys.sorted() }; sortedKeys.forEach { key -> val v = env[key].orEmpty(); VaultSecretRow(label = key, value = v, copyTitle = store.t("copy"), onCopy = { onCopy(v) }) } }
+        revealed.secret.customFields?.takeIf { it.isNotEmpty() }?.let { fields -> val sortedKeys = remember(fields) { fields.keys.sorted() }; sortedKeys.forEach { key -> val v = fields[key].orEmpty(); VaultSecretRow(label = key, value = v, copyTitle = store.t("copy"), onCopy = { onCopy(v) }) } }
         revealed.item.sshPublicKey?.takeIf { it.isNotBlank() }?.let { pub -> VaultSecretRow(label = store.t("vaultPublicKey"), value = pub, copyTitle = store.t("copy"), onCopy = { onCopy(pub) }) }
         revealed.secret.privateKey?.takeIf { it.isNotBlank() }?.let { priv -> val preview = remember(priv) { priv.lineSequence().take(2).joinToString(" ") + "…" }; VaultSecretRow(label = store.t("vaultPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(priv) }) }
         revealed.secret.note?.takeIf { it.isNotBlank() }?.let { note -> Text(text = note, color = p.text2, fontSize = PebbleFont.caption) }
@@ -511,14 +526,15 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                 "ssh_key" -> VaultEditorCategory.SSH_KEY
                 "website_login" -> VaultEditorCategory.WEBSITE_LOGIN
                 "passkey" -> VaultEditorCategory.PASSKEY
+                "personal_info" -> VaultEditorCategory.PERSONAL_INFO
                 "system_key" -> if (editingItem.subkind == "os_password") VaultEditorCategory.OS_PASSWORD else VaultEditorCategory.API_ENV
                 else -> initialCategory
             },
         )
     }
-    var title by remember { mutableStateOf(editingItem?.title.orEmpty()) }; var url by remember { mutableStateOf(editingItem?.url.orEmpty()) }; var username by remember { mutableStateOf(editingItem?.username.orEmpty()) }; var password by remember { mutableStateOf("") }; var totpSecret by remember { mutableStateOf("") }; var otpType by remember { mutableStateOf(editingItem?.otpType?.takeIf { it.isNotBlank() } ?: "totp") }; var recoveryCodesText by remember { mutableStateOf("") }; var passkeyRpId by remember { mutableStateOf(editingItem?.passkeyRpId.orEmpty()) }; var passkeyRpName by remember { mutableStateOf(editingItem?.passkeyRpName.orEmpty()) }; var passkeyAlgorithm by remember { mutableStateOf(editingItem?.passkeyAlgorithm ?: -7) }; var generatePasskey by remember { mutableStateOf(editingItem == null) }; var passkeyPrivateKey by remember { mutableStateOf("") }; var envText by remember { mutableStateOf("") }; var sshGenerate by remember { mutableStateOf(editingItem == null) }; var privateKey by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var sshHost by remember { mutableStateOf(editingItem?.sshHost.orEmpty()) }; var sshPort by remember { mutableStateOf((editingItem?.sshPort ?: 22).toString()) }; var targetNodeId by remember { mutableStateOf(editingItem?.targetNodeId.orEmpty()) }; var note by remember { mutableStateOf("") }; var autoApprove by remember { mutableStateOf(editingItem?.autoApprove ?: true) }; var saving by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var categoryMenuOpen by remember { mutableStateOf(false) }; var nodeMenuOpen by remember { mutableStateOf(false) }
+    var title by remember { mutableStateOf(editingItem?.title.orEmpty()) }; var url by remember { mutableStateOf(editingItem?.url.orEmpty()) }; var username by remember { mutableStateOf(editingItem?.username.orEmpty()) }; var password by remember { mutableStateOf("") }; var totpSecret by remember { mutableStateOf("") }; var otpType by remember { mutableStateOf(editingItem?.otpType?.takeIf { it.isNotBlank() } ?: "totp") }; var recoveryCodesText by remember { mutableStateOf("") }; var passkeyRpId by remember { mutableStateOf(editingItem?.passkeyRpId.orEmpty()) }; var passkeyRpName by remember { mutableStateOf(editingItem?.passkeyRpName.orEmpty()) }; var passkeyAlgorithm by remember { mutableStateOf(editingItem?.passkeyAlgorithm ?: -7) }; var generatePasskey by remember { mutableStateOf(editingItem == null) }; var passkeyPrivateKey by remember { mutableStateOf("") }; var envText by remember { mutableStateOf("") }; var nextCustomFieldId by remember { mutableStateOf(2) }; var customFields by remember { mutableStateOf(listOf(VaultCustomFieldDraft(1, "", ""))) }; var sshGenerate by remember { mutableStateOf(editingItem == null) }; var privateKey by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var sshHost by remember { mutableStateOf(editingItem?.sshHost.orEmpty()) }; var sshPort by remember { mutableStateOf((editingItem?.sshPort ?: 22).toString()) }; var targetNodeId by remember { mutableStateOf(editingItem?.targetNodeId.orEmpty()) }; var note by remember { mutableStateOf("") }; var autoApprove by remember { mutableStateOf(editingItem?.autoApprove ?: true) }; var saving by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var categoryMenuOpen by remember { mutableStateOf(false) }; var nodeMenuOpen by remember { mutableStateOf(false) }
     val nodeOptions = remember(store.serverInfo?.hostId, store.nodes) { val list = ArrayList<Pair<String, String>>(); val seen = HashSet<String>(); store.serverInfo?.hostId?.takeIf { it.isNotBlank() }?.let { selfId -> seen.add(selfId); list.add(selfId to selfId) }; store.nodes.forEach { n -> if (seen.add(n.id)) { list.add(n.id to (n.name?.takeIf { it.isNotBlank() } ?: n.id)) } }; list }
-    LaunchedEffect(editingItem?.id) { val item = editingItem ?: return@LaunchedEffect; runCatching { store.revealVaultItem(item.id) }.getOrNull()?.let { rev -> password = rev.secret.password.orEmpty(); totpSecret = rev.secret.totpSecret.orEmpty(); otpType = rev.secret.otpType?.takeIf { it.isNotBlank() } ?: rev.item.otpType?.takeIf { it.isNotBlank() } ?: "totp"; recoveryCodesText = rev.secret.recoveryCodes?.joinToString("\n").orEmpty(); passkeyPrivateKey = rev.secret.passkeyPrivateKey.orEmpty(); envText = formatVaultEnvText(rev.secret.env); privateKey = rev.secret.privateKey.orEmpty(); passphrase = rev.secret.passphrase.orEmpty(); note = rev.secret.note.orEmpty() } }
+    LaunchedEffect(editingItem?.id) { val item = editingItem ?: return@LaunchedEffect; runCatching { store.revealVaultItem(item.id) }.getOrNull()?.let { rev -> password = rev.secret.password.orEmpty(); totpSecret = rev.secret.totpSecret.orEmpty(); otpType = rev.secret.otpType?.takeIf { it.isNotBlank() } ?: rev.item.otpType?.takeIf { it.isNotBlank() } ?: "totp"; recoveryCodesText = rev.secret.recoveryCodes?.joinToString("\n").orEmpty(); passkeyPrivateKey = rev.secret.passkeyPrivateKey.orEmpty(); envText = formatVaultEnvText(rev.secret.env); val cfMap = rev.secret.customFields; if (!cfMap.isNullOrEmpty()) { var seq = 1; customFields = cfMap.keys.sorted().map { k -> VaultCustomFieldDraft(seq++, k, cfMap[k].orEmpty()) }; nextCustomFieldId = seq }; privateKey = rev.secret.privateKey.orEmpty(); passphrase = rev.secret.passphrase.orEmpty(); note = rev.secret.note.orEmpty() } }
     ModalBottomSheet(onDismissRequest = { if (!saving) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .imePadding() .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             Text(text = store.t(if (editingItem != null) "vaultEdit" else "vaultAdd"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }
@@ -579,6 +595,67 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                     OutlinedTextField(value = passkeyPrivateKey, onValueChange = { passkeyPrivateKey = it }, minLines = 4, maxLines = 8, label = { Text(store.t("vaultFieldPasskeyPrivateKey"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldPasskeyPrivateKeyPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
                 }
             }
+            if (category == VaultEditorCategory.PERSONAL_INFO) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(store.t("vaultCustomFieldsLabel"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                    TextButton(onClick = { val id = nextCustomFieldId++; customFields = customFields + VaultCustomFieldDraft(id, "", "") }) {
+                        Text(store.t("vaultCustomFieldAdd"), fontSize = PebbleFont.caption, color = p.accent)
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    VAULT_CUSTOM_FIELD_PRESET_KEYS.forEach { presetKey ->
+                        val label = store.t(presetKey)
+                        FilterChip(
+                            selected = customFields.any { it.key.trim().equals(label, ignoreCase = true) },
+                            onClick = {
+                                if (customFields.none { it.key.trim().equals(label, ignoreCase = true) }) {
+                                    val emptyIdx = customFields.indexOfFirst { it.key.isBlank() && it.value.isBlank() }
+                                    customFields = if (emptyIdx >= 0) {
+                                        customFields.mapIndexed { idx, row -> if (idx == emptyIdx) row.copy(key = label) else row }
+                                    } else {
+                                        val id = nextCustomFieldId++
+                                        customFields + VaultCustomFieldDraft(id, label, "")
+                                    }
+                                }
+                            },
+                            label = { Text("+ $label", fontSize = PebbleFont.caption) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.sel, selectedLabelColor = p.text, labelColor = p.text2),
+                        )
+                    }
+                }
+                if (customFields.isEmpty()) {
+                    Text(store.t("vaultCustomFieldEmptyHint"), color = p.mute, fontSize = PebbleFont.caption)
+                } else {
+                    customFields.forEach { row ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = row.key,
+                                    onValueChange = { v -> customFields = customFields.map { if (it.id == row.id) it.copy(key = v) else it } },
+                                    singleLine = true,
+                                    placeholder = { Text(store.t("vaultCustomFieldNamePh"), fontSize = PebbleFont.caption, color = p.mute) },
+                                    textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
+                                    colors = pebbleFieldColors(),
+                                    modifier = Modifier.weight(0.9f),
+                                )
+                                OutlinedTextField(
+                                    value = row.value,
+                                    onValueChange = { v -> customFields = customFields.map { if (it.id == row.id) it.copy(value = v) else it } },
+                                    singleLine = true,
+                                    placeholder = { Text(store.t("vaultCustomFieldValuePh"), fontSize = PebbleFont.caption, color = p.mute) },
+                                    textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary),
+                                    colors = pebbleFieldColors(),
+                                    modifier = Modifier.weight(1.2f),
+                                )
+                                TextButton(onClick = { customFields = customFields.filterNot { it.id == row.id } }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                                    Text(store.t("vaultCustomFieldRemove"), fontSize = PebbleFont.caption, color = p.danger)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(store.t("vaultCustomFieldsHint"), color = p.mute, fontSize = PebbleFont.caption)
+            }
             if (category == VaultEditorCategory.OS_PASSWORD || category == VaultEditorCategory.API_ENV) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(store.t("vaultFieldTargetNode"), color = p.mute, fontSize = PebbleFont.caption)
@@ -607,6 +684,7 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                         saving = true; formError = ""
                         val kind = when (category) {
                             VaultEditorCategory.WEBSITE_LOGIN -> "website_login"
+                            VaultEditorCategory.PERSONAL_INFO -> "personal_info"
                             VaultEditorCategory.PASSKEY -> "passkey"
                             VaultEditorCategory.SSH_KEY -> "ssh_key"
                             else -> "system_key"
@@ -620,12 +698,22 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                         } else {
                             null
                         }
+                        val parsedCustomFields = if (category == VaultEditorCategory.PERSONAL_INFO) {
+                            buildMap<String, String> {
+                                customFields.forEach { row ->
+                                    val k = row.key.trim()
+                                    if (k.isNotEmpty()) put(k, row.value.trim())
+                                }
+                            }
+                        } else {
+                            null
+                        }
                         val input = VaultUpsertInput(
                             kind = kind,
                             subkind = subkind,
                             title = title.trim(),
                             url = if (category == VaultEditorCategory.WEBSITE_LOGIN) url.trim() else null,
-                            username = if (category != VaultEditorCategory.API_ENV) username.trim() else null,
+                            username = if (category != VaultEditorCategory.API_ENV && category != VaultEditorCategory.PERSONAL_INFO) username.trim() else null,
                             password = if ((category == VaultEditorCategory.WEBSITE_LOGIN || category == VaultEditorCategory.OS_PASSWORD) && (editingItem == null || password.isNotEmpty())) password else null,
                             totpSecret = if (category == VaultEditorCategory.WEBSITE_LOGIN) totpSecret.trim() else null,
                             otpType = if (category == VaultEditorCategory.WEBSITE_LOGIN) otpType else null,
@@ -636,6 +724,7 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                             passkeyAlgorithm = if (category == VaultEditorCategory.PASSKEY) passkeyAlgorithm else null,
                             passkeyPrivateKey = if (category == VaultEditorCategory.PASSKEY && (editingItem != null || !generatePasskey) && passkeyPrivateKey.isNotBlank()) passkeyPrivateKey else null,
                             env = if (category == VaultEditorCategory.API_ENV) parseVaultEnvText(envText) else null,
+                            customFields = parsedCustomFields,
                             generateSsh = if (category == VaultEditorCategory.SSH_KEY && editingItem == null && sshGenerate) true else null,
                             privateKey = if (category == VaultEditorCategory.SSH_KEY && (editingItem != null || !sshGenerate) && privateKey.isNotBlank()) privateKey else null,
                             passphrase = if (category == VaultEditorCategory.SSH_KEY && (editingItem != null || !sshGenerate)) passphrase else null,
