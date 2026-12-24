@@ -394,6 +394,104 @@ enum PebbleLiveActivityToolKind: String, Codable, Equatable, CaseIterable, Senda
 
         return nil
     }
+
+    static func localizedZhValue(_ key: String) -> String? {
+        zhStrings[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+enum PebbleLiveActivityText {
+    static func stripRunningPrefix(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.lowercased().hasPrefix("running ") {
+            return String(trimmed.dropFirst("running ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let zhRun = PebbleLiveActivityToolKind.localizedZhValue("la.status.running"), !zhRun.isEmpty {
+            let prefix = "\(zhRun) "
+            if trimmed.hasPrefix(prefix) {
+                return String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return trimmed
+    }
+
+    static func isRedundantGenericStatus(_ raw: String, hasSubBots: Bool) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        let lower = trimmed.lowercased()
+        var generic: Set<String> = [
+            "thinking…", "thinking...", "thinking",
+            "running", "queued"
+        ]
+        for key in ["la.status.thinking", "la.status.running", "la.status.queued"] {
+            if let val = PebbleLiveActivityToolKind.localizedZhValue(key)?.lowercased(), !val.isEmpty {
+                generic.insert(val)
+                let bare = val.trimmingCharacters(in: CharacterSet(charactersIn: ".…"))
+                if !bare.isEmpty {
+                    generic.insert(bare)
+                    generic.insert(bare + "...")
+                }
+            }
+        }
+        if generic.contains(lower) { return true }
+        if hasSubBots {
+            if lower.contains("sub-bot working") || lower.contains("sub-bots working") || lower.contains("sub-bots ·") {
+                return true
+            }
+            if let zhMany = PebbleLiveActivityToolKind.localizedZhValue("la.status.subBotMany") {
+                let suffix = zhMany.replacingOccurrences(of: "%d", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !suffix.isEmpty && trimmed.contains(suffix) { return true }
+            }
+            if let zhTask = PebbleLiveActivityToolKind.localizedZhValue("la.task.many") {
+                let mid = zhTask.replacingOccurrences(of: "%d", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !mid.isEmpty && trimmed.contains("\(mid) ·") { return true }
+            }
+        }
+        return false
+    }
+
+    static func compactActionTarget(_ raw: String) -> String {
+        let stripped = stripRunningPrefix(raw)
+        guard !stripped.isEmpty else { return "" }
+        let parts = stripped.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+        if parts.count == 2 {
+            let cmd = String(parts[0])
+            let arg = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Shorten deep filesystem paths to parent/file or file so the meaningful target is never truncated off
+            if arg.contains("/") && !arg.contains(" ") && arg.count > 26 {
+                let comps = arg.split(separator: "/").map(String.init)
+                if comps.count >= 2 {
+                    let tail = comps.suffix(2).joined(separator: "/")
+                    let shortTail = tail.count > 28 ? (comps.last ?? tail) : tail
+                    return "\(shortToolChipLabel(cmd)) · \(shortTail)"
+                }
+            }
+            return "\(shortToolChipLabel(cmd)) \(arg)"
+        }
+        return stripped
+    }
+
+    static func shortToolChipLabel(_ raw: String) -> String {
+        let cleaned = stripRunningPrefix(raw)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "`\"'")))
+        guard !cleaned.isEmpty else { return "" }
+        let first = cleaned.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? cleaned
+        var token = first.trimmingCharacters(in: CharacterSet(charactersIn: "`\"'(),;:"))
+        if token.contains("/") {
+            token = token.split(separator: "/").last.map(String.init) ?? token
+        }
+        if token.lowercased().hasPrefix("mcp__") {
+            let segs = token.split(separator: "_", omittingEmptySubsequences: true).map(String.init)
+            if let last = segs.last, !last.isEmpty { token = last }
+        } else if token.contains(":") {
+            token = token.split(separator: ":").last.map(String.init) ?? token
+        }
+        if token.count > 16 {
+            return String(token.prefix(15)) + "…"
+        }
+        return token
+    }
 }
 
 enum PebbleSharedStore {
