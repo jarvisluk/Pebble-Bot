@@ -100,6 +100,21 @@ class WebDriverTests(unittest.TestCase):
             self.assertEqual(res["status"], "UNAVAILABLE")
             self.assertEqual(res["reason"], "MISSING_WEB_DIST")
 
+    def test_resolve_web_dist_dir_supports_internal_and_legacy_layouts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pebble-web-dist-") as td:
+            root = Path(td)
+            internal_dist = root / "internal" / "web" / "dist"
+            internal_dist.mkdir(parents=True, exist_ok=True)
+            (internal_dist / "index.html").write_text("<html></html>", encoding="utf-8")
+            self.assertEqual(web_android_driver.resolve_web_dist_dir(root), internal_dist.resolve())
+            self.assertEqual(web_android_driver.resolve_web_dist_dir(internal_dist), internal_dist.resolve())
+
+            legacy_root = root / "legacy"
+            legacy_dist = legacy_root / "dist"
+            legacy_dist.mkdir(parents=True, exist_ok=True)
+            (legacy_dist / "index.html").write_text("<html></html>", encoding="utf-8")
+            self.assertEqual(web_android_driver.resolve_web_dist_dir(legacy_root), legacy_dist.resolve())
+
     def test_web_pass_perf_and_visual_burst_mocked(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pebble-web-mock-") as td:
             root = Path(td)
