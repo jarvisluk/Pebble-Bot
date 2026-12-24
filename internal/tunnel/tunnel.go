@@ -22,11 +22,11 @@ import (
 )
 
 const (
-	derpMapFetchTimeout           = 3 * time.Second
-	derpRegionProbeTimeout        = 2 * time.Second
-	derpHysteresisMaxPersistedRTT = 250 * time.Millisecond
-	derpHysteresisMinAbsGain      = 40 * time.Millisecond
-	derpHysteresisMinPctGain      = 30 // percent faster
+	derpMapFetchTimeout           = mesh.DERPMapFetchTimeout
+	derpRegionProbeTimeout        = mesh.DERPRegionProbeTimeout
+	derpHysteresisMaxPersistedRTT = mesh.DERPHysteresisMaxPersistedRTT
+	derpHysteresisMinAbsGain      = mesh.DERPHysteresisMinAbsGain
+	derpHysteresisMinPctGain      = mesh.DERPHysteresisMinPctGain
 )
 
 type derpMapFetcher func(ctx context.Context, derpMapURL string) (*tailcfg.DERPMap, error)
@@ -93,14 +93,7 @@ func derpRegionHost(reg *tailcfg.DERPRegion) string {
 }
 
 func shouldSwitchDERPRegion(persistedRTT, bestRTT time.Duration) bool {
-	if persistedRTT > derpHysteresisMaxPersistedRTT {
-		return true
-	}
-	if bestRTT >= persistedRTT {
-		return false
-	}
-	gain := persistedRTT - bestRTT
-	return gain >= derpHysteresisMinAbsGain && gain*100 >= persistedRTT*derpHysteresisMinPctGain
+	return mesh.ShouldSwitchDERPRegion(persistedRTT, bestRTT)
 }
 
 // selectDERPRegion picks the best region from dm using measured RTTs and hysteresis.
@@ -112,42 +105,36 @@ func selectDERPRegion(dm *tailcfg.DERPMap, persisted *tailcfg.DERPRegion, rtts m
 		}
 		return nil, 0, false
 	}
-	var bestReg *tailcfg.DERPRegion
-	var bestRTT time.Duration
+	candidates := make([]mesh.DERPRegionCandidate, 0, len(dm.Regions))
 	for rid, reg := range dm.Regions {
 		if reg == nil {
 			continue
 		}
-		rtt, ok := rtts[rid]
-		if !ok || rtt <= 0 {
-			continue
-		}
-		if bestReg == nil || rtt < bestRTT || (rtt == bestRTT && rid < bestReg.RegionID) {
-			bestReg = reg
-			bestRTT = rtt
-		}
+		candidates = append(candidates, mesh.DERPRegionCandidate{
+			ID:   int(rid),
+			Code: reg.RegionCode,
+			Host: derpRegionHost(reg),
+		})
 	}
-	if bestReg == nil {
-		if persisted != nil {
-			return persisted, 0, false
-		}
+	persistedID := 0
+	if persisted != nil {
+		persistedID = int(persisted.RegionID)
+	}
+	intRTTs := make(map[int]time.Duration, len(rtts))
+	for rid, d := range rtts {
+		intRTTs[int(rid)] = d
+	}
+	chosen, chosenRTT, switched, ok := mesh.SelectDERPRegion(candidates, persistedID, intRTTs)
+	if !ok {
 		return nil, 0, false
 	}
-	if persisted == nil {
-		return bestReg, bestRTT, true
+	if reg, found := dm.Regions[tailcfg.DERPRegionID(chosen.ID)]; found && reg != nil {
+		return reg, chosenRTT, switched
 	}
-	persistedReg, inMap := dm.Regions[persisted.RegionID]
-	persistedRTT, reachable := rtts[persisted.RegionID]
-	if !inMap || persistedReg == nil || !reachable || persistedRTT <= 0 {
-		return bestReg, bestRTT, true
+	if persisted != nil && int(persisted.RegionID) == chosen.ID {
+		return persisted, chosenRTT, switched
 	}
-	if bestReg.RegionID == persisted.RegionID {
-		return persistedReg, persistedRTT, false
-	}
-	if shouldSwitchDERPRegion(persistedRTT, bestRTT) {
-		return bestReg, bestRTT, true
-	}
-	return persistedReg, persistedRTT, false
+	return nil, 0, false
 }
 
 func autoSelectDERPRegion(ctx context.Context, derpMapURL string, persisted *tailcfg.DERPRegion, fetchFn derpMapFetcher, probeFn derpRegionProber) (*tailcfg.DERPRegion, time.Duration, string) {

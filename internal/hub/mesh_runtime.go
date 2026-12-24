@@ -628,10 +628,7 @@ func (h *Hub) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	return false
 }
 func shouldPersistMeshListenPort(explicitListenAddr string, boundPort int) bool {
-	if boundPort <= 0 || boundPort == 3789 {
-		return false
-	}
-	return strings.TrimSpace(explicitListenAddr) != "" || boundPort == mesh.DefaultListenPort
+	return mesh.ShouldPersistMeshListenPort(explicitListenAddr, boundPort)
 }
 
 func (h *Hub) StartMesh() error {
