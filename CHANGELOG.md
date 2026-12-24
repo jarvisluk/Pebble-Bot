@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.32] - 2026-12-24
+
+### Features
+- **stage**: add fullscreen preview toggle for document and file tabs across Apple, Android, and Web (`6c3779af`)
+- **settings**: add config snapshots timeline, diff preview, and rollback UI across Web, Apple, and Android (`2d91e97e`)
+- **config**: add sanitized Git config snapshot history and rollback (`9fef84f7`)
+
+### Bug Fixes
+- **harness**: run initial auth probe in goroutine in stale-inflight regression test (`477bbb43`)
+- **harness**: guard authCache against stale pre-invalidation inflight writes (`838da960`)
+- **a11y**: raise Android clickable min-heights to 48dp, sync PebbleHealthDock targets, and guard heightIn (`29821216`)
+- **state**: enforce closeMu -> stmtMu lock order in getLazyStmt to prevent AB-BA deadlock with Close (`597c28a5`)
+- **sync**: prevent passive bootstrap overwrite and preflight routine harness readiness (`bdd3827c`)
+- **cache**: scope empirical cold-start base and align missed-cold floor (`38e7b8d7`)
+- **apple**: await MainActor ClientDiagnosticsLogger calls inside iOS race closure (`8af2b542`)
+- **conn**: surface rejecting host on race 401 and log offline events locally (`7191a28c`)
+- **tunnel**: respect active demotion cooldown when stale direct mesh probe finishes (`502c9040`)
+- **opencode**: drop unsupported todo event types and fall back unfiltered on 400 (`7171a33f`)
+- **settings**: clarify host-only update scope and compare against host version (`f2f5e902`)
+- **test**: disable /api/health cache TTL in TestHealthCLIWorkspaceScopedTokenEndToEnd (`7a765a72`)
+
+### Performance
+- **android**: isolate liveTurns reads via derivedStateOf and defer trim in isLiveTurnAlreadyPersisted (`2403f6c4`)
+- **apple**: cache read user message IDs and replace string memo keys with structs (`f75e29ad`)
+- **web**: stabilize sidebar liveTurn props, lazy-render collapsed agent_reply, and trim R21 baseline burst (`21a4c324`)
+- **state**: fuse GetContextStats SQL scans and reuse cached cache_window_profiles snapshot (`e0936c04`)
+- **hub**: coalesce harness probes, memoize ListSessions lookups, and stat-cache workspace instructions digest (`6af02aee`)
+- **markdown**: eliminate O(N^2) rescans on unclosed brackets, footnotes, HTML tags, and details blocks (`8e045ae5`)
+- **web**: memoize ChatHeader, avoid per-chunk readUserMsgIds/syncSeamlessFinalId churn, and eliminate trim alloc in liveTurnHasOutput (`397125b1`)
+- **native**: coalesce Apple SSE chunk dispatch into single MainActor hop, reuse cache hashes, and avoid Android SSE seq String re-parse / regex recompile (`38f90c59`)
+- **web**: lazy-load SettingsView, BotInfoView, rare modals, and secondary stage panes; rebalance test shard weights (`60d47169`)
+- **hub**: eliminate O(k^2) task stream coalescing, O(t^2) tool formatting, and redundant liveText/liveTools copies (`f01b1f24`)
+- **state**: lazily prepare 89 internal SQLite statements on first use (`c9bc90fe`)
+- **harness**: speed up -race tests via shell sem sizing, RGBA/YCbCr resize fast paths, and deterministic channel sync (`8823573b`)
+- **android**: add Jetpack Baseline Profile (profileinstaller) and lazy SharedHttp OkHttp clients (`84c3e6de`)
+- **mobile**: defer non-critical cold-launch work (diagnostics, media prewarm, mDNS, keystore) and prioritize SSE/active chat (`dc48e598`)
+- **mobile**: prioritize active chat delta fetch on resume, start SSE immediately, and tighten retry/reconnect backoff for <=1s SLA (`9baca7b1`)
+- **mobile**: race LAN peers concurrently, prioritize RFC1918 over CGNAT, and coalesce resume (`1a5a2128`)
+- **harness**: pre-expand redact secrets per process/turn and cut expansion allocs in half (`74cd0982`)
+- **android**: add bounded mtime-validated read cache and 64KB IO buffer in ChatHistoryCache (`eb23f7f8`)
+- **ios**: guard and coalesce redundant requestScrollToBottom triggers (`c0ae26f3`)
+- **sync**: raise liveSyncMaxQueuedEvents to 512 and coalesce message notifyLocalSyncChange calls (`d988511a`)
+
+### Documentation
+- **prompt**: sync config snapshots/rollback CLI, federated MCP dedup, and host-only update scope (`d084b164`)
+
+### Maintenance
+- **release**: switch auto-release to direct-to-main without PR churn (`7856830d`)
+- **diaglog**: sync Apple session-prev reload from pebble-kit (`05ae63fd`)
+
 ## [v0.3.28] - 2026-12-23
 
 ### Features
