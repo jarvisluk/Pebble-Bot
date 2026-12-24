@@ -165,7 +165,7 @@ func TestCrossBotMemoryAndDryRunApprovalGuards(t *testing.T) {
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			for _, item := range h.ListApprovals("alpha") {
-				if strings.HasPrefix(item.ToolName, "cross_bot:bootstrap_bot:beta") {
+				if strings.HasPrefix(item.ToolName, "cross_bot:write_memory_index:beta") {
 					_, cErr := h.ReplyApprovalAsCoordinator("alpha", item.ID, "allow_once", "", "")
 					coordErrCh <- cErr
 					_, _ = h.ReplyApproval(item.ID, "reject", "", "human denied")
@@ -174,10 +174,10 @@ func TestCrossBotMemoryAndDryRunApprovalGuards(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		coordErrCh <- errors.New("timed out waiting for cross_bot:bootstrap_bot:beta approval")
+		coordErrCh <- errors.New("timed out waiting for cross_bot:write_memory_index:beta approval")
 	}()
-	if recB := doReq(http.MethodPost, "/api/bots/beta/bootstrap", taskTok, `{}`); recB.Code != http.StatusForbidden {
-		t.Fatalf("denied cross-bot bootstrap = %d %s, want 403", recB.Code, recB.Body.String())
+	if recB := doReq(http.MethodPut, "/api/memory/index", taskTok, `{"scope":"bot","botId":"beta","content":"# Beta\n"}`); recB.Code != http.StatusForbidden {
+		t.Fatalf("denied cross-bot memory index write = %d %s, want 403", recB.Code, recB.Body.String())
 	}
 	if cErr := <-coordErrCh; !errors.Is(cErr, hub.ErrForbidden) {
 		t.Fatalf("expected coordinator self-approval of cross-bot action to fail with ErrForbidden, got %v", cErr)
