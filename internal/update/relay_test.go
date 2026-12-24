@@ -217,7 +217,7 @@ func TestPrepareReleaseArtifactSingleflightCallerCancelIsolated(t *testing.T) {
 	}()
 
 	// Give Caller B a brief moment to join the singleflight, then cancel Caller A.
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(20 * time.Millisecond) // archcheck:allow - let Caller B join singleflight before canceling Caller A
 	cancelA()
 
 	if errA := <-errChA; errA != context.Canceled {
