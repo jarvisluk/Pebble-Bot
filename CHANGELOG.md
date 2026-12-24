@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.66] - 2026-12-24
+
+### Features
+- **mobile-remote**: Scheme A top micro-pill, 3-finger tap & free-pan viewport (`1618cf986`)
+- **voice**: add custom vocabulary dual-path injection and Voxt polish prompt (`d68131308`)
+- **context**: upgrade Pebble context, rules, memory dream, compaction, and inspector architecture (`a66123fc2`)
+- **voice**: add built-in voice input, dedicated voice polish agent, and cross-platform test framework (`bd3d86802`)
+
+### Bug Fixes
+- **ci**: include VoicePolishModels.swift for Apple tests using Models.swift (`e71008460`)
+- **ci**: handle voice download cancel race and widen Go -race test headroom (`3b497d566`)
+- **hub**: guard eventlog cursor caches with gen and hold trash cursor on active lane (`4c3b06e6c`)
+- **hub**: skip active in-memory batches during pending task wake recovery (`4dcfd3d78`)
+- **project**: invalidate local context cache when instruction or rule files change (`5cd55aae0`)
+
+### Performance
+- **macos**: tear down main window view tree and trim caches when closed to menu bar (`e4ecedf17`)
+- **android**: atomic SyntaxHighlighter style cache, incremental streaming markdown splitter, and memoized dismiss callback (`059df9ca7`)
+- **apple**: eliminate NO_REPLY CharacterSet allocs, CoW turnChunk batch copies, and fallback tail-hash gap (`fdf3e104c`)
+- **web**: split LiveTurnCard & WinWindowControls, gate highlighter subs, coalesce viewport resize (`4cd79ffbc`)
+- **storage**: index user exec-host lookup, slab-pack vec cache, tail-read durable leases (`36e7b6c6b`)
+
+### Maintenance
+- **deps**: bump pebble-kit to v0.10.0 (`dd1a327fa`)
+
 ## [v0.3.62] - 2026-12-24
 
 ### Features
