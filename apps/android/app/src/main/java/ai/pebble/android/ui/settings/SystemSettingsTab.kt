@@ -2,7 +2,7 @@ package ai.pebble.android.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.BuildConfig; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UpdateStatus; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
+import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.BuildConfig; import ai.pebble.android.data.ApkSelfUpdater; import ai.pebble.android.data.ClientApkUpdateState; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UpdateStatus; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.time.ZoneId; import java.time.format.DateTimeFormatter; import java.time.format.FormatStyle; import java.util.Locale
 
 @Composable
@@ -308,17 +308,100 @@ fun SystemSettingsTab(store: PebbleStore) {
                 Text(appVerDisplay, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
             }
             CardDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(PebbleDimens.rowShape)
-                    .clickable {
-                        ai.pebble.android.data.openExternalHttpUrl(context, "https://github.com/jarvisluk/Pebble-Bot/releases/latest")
+            val apkState = store.clientApkUpdateState
+            val latestClientVer = store.latestClientUpdateVersion
+            LaunchedEffect(latestClientVer, store.updateStatus?.config?.autoFollowPeers) {
+                store.maybeAutoDownloadClientApkUpdate(context)
+            }
+            when (apkState) {
+                is ClientApkUpdateState.Downloading -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.accent)
+                        Text(
+                            text = store.t("clientUpdateDownloading", mapOf("version" to apkState.version, "progress" to apkState.progress)),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                Icon(painterResource(PebbleIcons.ArrowOutward), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
+                }
+                is ClientApkUpdateState.ReadyToInstall -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { ApkSelfUpdater.launchInstall(context, apkState.apkFile) },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            shape = PebbleDimens.rowShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(store.t("clientUpdateInstallBtn", mapOf("version" to apkState.version)), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (apkState.source.contains("mesh", ignoreCase = true) || apkState.source.contains("peer", ignoreCase = true) || apkState.source.contains("local", ignoreCase = true)) {
+                            Text(store.t("clientUpdateViaMesh"), color = p.text2, fontSize = PebbleFont.caption)
+                        }
+                    }
+                }
+                is ClientApkUpdateState.PermissionRequired -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(store.t("clientUpdatePermissionNeeded"), color = p.text2, fontSize = PebbleFont.caption)
+                        Button(
+                            onClick = {
+                                store.refreshClientApkInstallPermission(context)
+                                if (store.clientApkUpdateState is ClientApkUpdateState.PermissionRequired) {
+                                    runCatching { context.startActivity(apkState.settingsIntent) }
+                                } else {
+                                    ApkSelfUpdater.launchInstall(context, apkState.apkFile)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            shape = PebbleDimens.rowShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(store.t("clientUpdateAllowInstallBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                is ClientApkUpdateState.Error -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(apkState.message, color = p.danger, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f))
+                        TextButton(
+                            onClick = { store.downloadClientApkUpdate(context, apkState.version) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(store.t("clientUpdateRetryBtn"), color = p.accent, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                is ClientApkUpdateState.Idle -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(PebbleDimens.rowShape)
+                            .clickable {
+                                if (latestClientVer.isNotEmpty()) {
+                                    store.downloadClientApkUpdate(context, latestClientVer)
+                                } else {
+                                    ai.pebble.android.data.openExternalHttpUrl(context, "https://github.com/jarvisluk/Pebble-Bot/releases/latest")
+                                }
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(store.t("clientUpdateDownloadBtn"), color = p.accent, fontSize = PebbleFont.body)
+                            if (latestClientVer.isNotEmpty()) {
+                                Text(store.t("clientUpdateNewerAvailable", mapOf("version" to latestClientVer)), color = p.text2, fontSize = PebbleFont.caption)
+                            }
+                        }
+                        Icon(painterResource(PebbleIcons.ArrowOutward), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
+                    }
+                }
             }
             if (showDev) {
                 CardDivider()

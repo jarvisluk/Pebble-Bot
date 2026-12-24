@@ -177,6 +177,11 @@ class PebbleStore(context: Context) {
         internal set
     var dismissedUpdateVersion by mutableStateOf(prefs.getString("pebble.dismissedUpdate", "").orEmpty())
         internal set
+    var clientApkUpdateState by mutableStateOf<ClientApkUpdateState>(ClientApkUpdateState.Idle)
+        internal set
+    internal var clientApkUpdateJob: Job? = null
+    var dismissedClientApkVersion by mutableStateOf(prefs.getString("pebble.dismissedClientApkUpdate", "").orEmpty())
+        internal set
     val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); val wakeups = KeyedStateMap<List<DeferredWakeup>>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
         internal set
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)
@@ -221,6 +226,47 @@ class PebbleStore(context: Context) {
     val showUpdateBanner: Boolean
         get() { if (isClientUpgradeRequired || !effectiveHasUpdate) return false; val ver = updateStatus?.latest?.version.orEmpty(); return ver.isNotEmpty() && dismissedUpdateVersion != ver }
     fun dismissUpdateBanner() { val ver = updateStatus?.latest?.version.orEmpty(); if (ver.isEmpty()) return; dismissedUpdateVersion = ver; if (!isEphemeralSession) { prefs.edit().putString("pebble.dismissedUpdate", ver).apply() } }
+    val latestClientUpdateVersion: String
+        get() {
+            val current = ai.pebble.android.BuildConfig.VERSION_NAME.trim()
+            val latestVer = updateStatus?.latest?.version?.trim().orEmpty()
+            if (latestVer.isNotEmpty() && current.isNotEmpty() && isSemVerNewer(latestVer, current)) {
+                return latestVer
+            }
+            val serverVer = serverInfo?.version?.trim().orEmpty()
+            if (serverVer.isNotEmpty() && current.isNotEmpty() && isSemVerNewer(serverVer, current)) {
+                return serverVer
+            }
+            return ""
+        }
+    val hasClientApkUpdate: Boolean
+        get() = latestClientUpdateVersion.isNotEmpty()
+    val showClientApkBanner: Boolean
+        get() {
+            if (showCompatBanner) return false
+            return when (clientApkUpdateState) {
+                is ClientApkUpdateState.Downloading,
+                is ClientApkUpdateState.ReadyToInstall,
+                is ClientApkUpdateState.PermissionRequired,
+                is ClientApkUpdateState.Error -> true
+                is ClientApkUpdateState.Idle -> {
+                    val ver = latestClientUpdateVersion
+                    ver.isNotEmpty() && dismissedClientApkVersion != ver
+                }
+            }
+        }
+    fun dismissClientApkBanner() {
+        val ver = latestClientUpdateVersion
+        if (ver.isNotEmpty()) {
+            dismissedClientApkVersion = ver
+            if (!isEphemeralSession) {
+                prefs.edit().putString("pebble.dismissedClientApkUpdate", ver).apply()
+            }
+        }
+        if (clientApkUpdateState is ClientApkUpdateState.Error) {
+            clientApkUpdateState = ClientApkUpdateState.Idle
+        }
+    }
     val effectiveSelfHostId: String
         get() = serverInfo?.hostId?.trim()?.takeIf { it.isNotEmpty() } ?: clusterStatus?.selfHostId?.trim()?.takeIf { it.isNotEmpty() } ?: clusterStatus?.activeHostId?.trim()?.takeIf { it.isNotEmpty() } ?: ""
     val effectiveSelfDeviceName: String
@@ -590,4 +636,7 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
     suspend fun fireWakeupNow(id: String, targetKind: String? = null, targetId: String? = null): DeferredWakeup = fireWakeupNowImpl(id, targetKind, targetId)
     suspend fun cancelWakeup(id: String, targetKind: String? = null, targetId: String? = null) = cancelWakeupImpl(id, targetKind, targetId)
     suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult = listWorkspaceFilesImpl(botId, path, showHidden); suspend fun readWorkspaceFile(botId: String, path: String): WorkspaceFileContent = readWorkspaceFileImpl(botId, path); suspend fun workspaceFileImageURL(botId: String, path: String) : String = workspaceFileImageURLImpl(botId, path); suspend fun downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) : java.io.File = downloadWorkspaceFileToTempImpl(botId, path, fileName); fun insertIntoChat(text: String, botId: String? = null) = insertIntoChatImpl(text, botId); fun consumePendingChatInsert(seq: Int) = consumePendingChatInsertImpl(seq); fun consumePendingStageOpen() = consumePendingStageOpenImpl(); suspend fun refreshUpdateStatus() = refreshUpdateStatusImpl(); suspend fun checkForUpdates() = checkForUpdatesImpl(); suspend fun applyUpdate(fromPeer: String? = null) = applyUpdateImpl(fromPeer); suspend fun cancelUpdate() = cancelUpdateImpl(); suspend fun saveUpdateConfig(autoCheck: Boolean? = null, autoApply: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) = saveUpdateConfigImpl(autoCheck, autoApply, autoFollowPeers, interval, channel)
+    fun downloadClientApkUpdate(context: android.content.Context, version: String = latestClientUpdateVersion, httpsFallbackUrl: String? = null, expectedSha256: String? = null) = downloadClientApkUpdateImpl(context, version, httpsFallbackUrl, expectedSha256)
+    fun maybeAutoDownloadClientApkUpdate(context: android.content.Context) = maybeAutoDownloadClientApkUpdateImpl(context)
+    fun refreshClientApkInstallPermission(context: android.content.Context) = refreshClientApkInstallPermissionImpl(context)
 }

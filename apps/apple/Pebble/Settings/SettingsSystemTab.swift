@@ -369,9 +369,20 @@ struct SettingsSystemTab: View {
 
     private var aboutSection: some View {
         let showDev = hub.resolvedUIMode.showDeveloperSettings
+        let clientTargetVer = hub.clientUpdateTargetVersion
+        let isHardGate = hub.isClientHardGatedByUpdate
         return Section {
             LabeledContent(hub.t("appVersionLbl")) {
                 Text(platformAppVersionString).foregroundStyle(p.text2).textSelection(.enabled)
+            }
+            if !clientTargetVer.isEmpty {
+                Label(
+                    hub.t(isHardGate ? "updateCompatHard" : "clientUpdateNewerAvailable", ["version": clientTargetVer]),
+                    systemImage: isHardGate ? "exclamationmark.triangle.fill" : "arrow.up.circle"
+                )
+                .font(AppFont.font(.caption))
+                .foregroundStyle(isHardGate ? p.danger : p.accent)
+                .fixedSize(horizontal: false, vertical: true)
             }
             Link(destination: platformClientUpdateURL) {
                 HStack {

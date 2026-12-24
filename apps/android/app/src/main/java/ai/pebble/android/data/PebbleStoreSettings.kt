@@ -160,6 +160,80 @@ internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {
 internal suspend fun PebbleStore.refreshUpdateStatusImpl() { if (baseURL.isEmpty() || !supports("update.check")) return; try { updateStatus = api.call<UpdateStatus>("/api/update") } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }; internal suspend fun PebbleStore.checkForUpdatesImpl() { if (baseURL.isEmpty()) return; updateChecking = true; try { updateStatus = api.call<UpdateStatus>("/api/update/check", method = "POST", body = emptyMap<String, Any?>()) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} finally { updateChecking = false } }; internal suspend fun PebbleStore.saveUpdateConfigImpl(autoCheck: Boolean? = null, autoApply: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (autoCheck != null) body["autoCheck"] = autoCheck; if (autoApply != null) body["autoApply"] = autoApply; if (autoFollowPeers != null) body["autoFollowPeers"] = autoFollowPeers; if (interval != null) body["interval"] = interval; if (channel != null) body["channel"] = channel; if (body.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/config", method = "PATCH", body = body) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }
 internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer; try { updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = body) } catch (err: HubException) { if (err.code != "self_update_unsupported" && err.isUnsupportedCapability) { markUnsupported("update.apply"); return }; val cur = updateStatus; if (cur != null) { updateStatus = cur.copy(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" }) } } catch (_: Throwable) {} }; internal suspend fun PebbleStore.cancelUpdateImpl() { if (baseURL.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/cancel", method = "POST", body = emptyMap<String, Any?>()) } catch (_: Throwable) {} }
 
+sealed class ClientApkUpdateState {
+    data object Idle : ClientApkUpdateState()
+    data class Downloading(val version: String, val progress: Int, val source: String = "") : ClientApkUpdateState()
+    data class ReadyToInstall(val version: String, val apkFile: java.io.File, val source: String = "") : ClientApkUpdateState()
+    data class PermissionRequired(val version: String, val settingsIntent: android.content.Intent, val apkFile: java.io.File) : ClientApkUpdateState()
+    data class Error(val version: String, val message: String) : ClientApkUpdateState()
+}
+
+internal fun PebbleStore.downloadClientApkUpdateImpl(
+    context: android.content.Context,
+    version: String,
+    httpsFallbackUrl: String? = null,
+    expectedSha256: String? = null,
+) {
+    val cleanVer = ApkSelfUpdater.normalizeVersion(version)
+    if (cleanVer.isEmpty()) return
+    val current = clientApkUpdateState
+    if (current is ClientApkUpdateState.Downloading && current.version == cleanVer) return
+    val hostBase = baseURL
+    val authToken = api.token
+    val appContext = context.applicationContext
+    clientApkUpdateJob?.cancel()
+    clientApkUpdateState = ClientApkUpdateState.Downloading(version = cleanVer, progress = 0, source = if (hostBase.isNotEmpty()) "mesh" else "https")
+    clientApkUpdateJob = scope.launch {
+        val result = ApkSelfUpdater.downloadAndVerifyFromMeshOrHttps(
+            context = appContext,
+            hostBaseUrl = hostBase,
+            authToken = authToken,
+            version = cleanVer,
+            httpsFallbackUrl = httpsFallbackUrl,
+            expectedSha256 = expectedSha256,
+            onProgress = { pct ->
+                val cur = clientApkUpdateState
+                if (cur is ClientApkUpdateState.Downloading && cur.version == cleanVer) {
+                    clientApkUpdateState = cur.copy(progress = pct)
+                }
+            },
+        )
+        clientApkUpdateState = when (result) {
+            is ApkUpdateResult.ReadyToInstall -> ClientApkUpdateState.ReadyToInstall(
+                version = result.version.ifEmpty { cleanVer },
+                apkFile = result.apkFile,
+                source = result.source,
+            )
+            is ApkUpdateResult.PermissionRequired -> ClientApkUpdateState.PermissionRequired(
+                version = cleanVer,
+                settingsIntent = result.settingsIntent,
+                apkFile = result.apkFile,
+            )
+            is ApkUpdateResult.Error -> ClientApkUpdateState.Error(
+                version = cleanVer,
+                message = result.message,
+            )
+        }
+        clientApkUpdateJob = null
+    }
+}
+
+internal fun PebbleStore.maybeAutoDownloadClientApkUpdateImpl(context: android.content.Context) {
+    if (!isConnected) return
+    if (updateStatus?.config?.autoFollowPeers != true) return
+    if (clientApkUpdateState !is ClientApkUpdateState.Idle) return
+    val ver = latestClientUpdateVersion
+    if (ver.isEmpty()) return
+    downloadClientApkUpdateImpl(context = context, version = ver)
+}
+
+internal fun PebbleStore.refreshClientApkInstallPermissionImpl(context: android.content.Context) {
+    val st = clientApkUpdateState
+    if (st is ClientApkUpdateState.PermissionRequired && ApkSelfUpdater.canRequestPackageInstalls(context)) {
+        clientApkUpdateState = ClientApkUpdateState.ReadyToInstall(version = st.version, apkFile = st.apkFile)
+    }
+}
+
 private const val QUOTA_CACHE_PREF_KEY = "pebble.quotaCache.v1"
 private const val QUOTA_HIDE_ACCOUNTS_PREF_KEY = "pebble.quotaHideAccounts.v1"
 private var quotaMemoryCache: Map<String, HarnessQuotasResp>? = null
