@@ -117,9 +117,9 @@ struct SettingsView: View {
                 SettingsDesktopTab(error: $error, saved: $saved)
             }
         }
-        .hubSettingsForm(topScrollFade: false)
+        .hubSettingsForm(topScrollFade: !hasSubTabs)
         .animation(nil, value: tab)
-        .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+        .hubSafeAreaBar(isPresented: hasSubTabs, edge: .top, fadeColor: p.page) {
             if hasSubTabs {
                 subTabBar
                     .padding(.horizontal, 16)
