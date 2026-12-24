@@ -285,12 +285,13 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         return
     }
     var i = start
-    val plainBuf = StringBuilder()
+    val plainBuf = StringBuilder(minOf(end - start, 256))
     var unclosedMask = 0
     var unclosedHtmlMask = 0
     var noCloseBracketBefore = -1
     val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
-    val mathPadSpan = SpanStyle(background = p.s1)
+    var cachedMathPadSpan: SpanStyle? = null
+    fun mathPadSpan(): SpanStyle = cachedMathPadSpan ?: SpanStyle(background = p.s1).also { cachedMathPadSpan = it }
     var cachedCodeSpan: SpanStyle? = null
     fun codeSpan(): SpanStyle = cachedCodeSpan ?: SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = codeBg, color = baseColor).also { cachedCodeSpan = it }
     var cachedLinkStyles: TextLinkStyles? = null
@@ -323,9 +324,9 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 if (!hasNewline) {
                     flushPlain()
                     val expr = cleaned.substring(i + 2, closeIdx)
-                    withStyle(mathPadSpan) { append(" ") }
+                    withStyle(mathPadSpan()) { append(" ") }
                     append(renderMathAnnotated(expr, baseColor, PebbleFont.body.value, bgColor = p.s1))
-                    withStyle(mathPadSpan) { append(" ") }
+                    withStyle(mathPadSpan()) { append(" ") }
                     i = closeIdx + 2
                     continue
                 }
@@ -535,9 +536,9 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             if (closeDollar >= 0 && !isPureNumber(cleaned, i + 1, closeDollar)) {
                 flushPlain()
                 val expr = cleaned.substring(i + 1, closeDollar)
-                withStyle(mathPadSpan) { append(" ") }
+                withStyle(mathPadSpan()) { append(" ") }
                 append(renderMathAnnotated(expr, baseColor, PebbleFont.body.value, bgColor = p.s1))
-                withStyle(mathPadSpan) { append(" ") }
+                withStyle(mathPadSpan()) { append(" ") }
                 i = closeDollar + 1
                 continue
             }

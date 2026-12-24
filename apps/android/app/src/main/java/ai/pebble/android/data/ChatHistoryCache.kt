@@ -2,7 +2,25 @@ package ai.pebble.android.data
 import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.async; import kotlinx.coroutines.awaitAll; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.withContext; import kotlinx.serialization.ExperimentalSerializationApi; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.decodeFromStream; import kotlinx.serialization.json.encodeToStream; import java.io.BufferedInputStream; import java.io.BufferedOutputStream; import java.io.File; import java.security.MessageDigest; import java.util.concurrent.ConcurrentHashMap; internal const val MAX_CACHED_CHAT_MESSAGES = 200; private const val MAX_CACHED_CHAT_FILE_BYTES = 10L * 1024L * 1024L; private const val BOT_SNAPSHOT_FILE_NAME = "_bots.json"; private const val MAX_CACHED_SCOPES = 24; private const val MAX_IN_MEMORY_FINGERPRINTS = 256; private const val MAX_IN_MEMORY_READ_CACHE = 32; private const val CACHE_IO_BUFFER_BYTES = 64 * 1024; private const val MAX_SHA256_CACHE_ENTRIES = 1024; private val HEX_CHARS = "0123456789abcdef".toCharArray(); private val sha256Cache = ConcurrentHashMap<String, String>()
 @Serializable internal data class CachedBotHistory(val version: Int = 1, val scope: String, val botId: String, val etag: String = "", val updatedAt: Long = 0L, val messages: List<ChatMessage> = emptyList())
 @Serializable internal data class CachedBotSnapshot(val version: Int = 1, val scope: String, val updatedAt: Long = 0L, val bots: List<BotStatus> = emptyList(), val last: Map<String, ChatMessage> = emptyMap())
-internal fun sanitizeCachedBots(bots: List<BotStatus>): List<BotStatus> = bots.map { it.copy(busy = false, compacting = false, queued = 0, liveTurn = null) }; internal fun shouldShowConnectionGate(hasActiveServer: Boolean, connState: ConnState): Boolean = !hasActiveServer || connState == ConnState.UNAUTHORIZED
+internal fun sanitizeCachedBots(bots: List<BotStatus>): List<BotStatus> {
+    var needsSanitize = false
+    for (i in bots.indices) {
+        val b = bots[i]
+        if (b.busy != false || b.compacting || b.queued != 0 || b.liveTurn != null) {
+            needsSanitize = true
+            break
+        }
+    }
+    if (!needsSanitize) return bots
+    return bots.map {
+        if (it.busy != false || it.compacting || it.queued != 0 || it.liveTurn != null) {
+            it.copy(busy = false, compacting = false, queued = 0, liveTurn = null)
+        } else {
+            it
+        }
+    }
+}
+internal fun shouldShowConnectionGate(hasActiveServer: Boolean, connState: ConnState): Boolean = !hasActiveServer || connState == ConnState.UNAUTHORIZED
 internal data class MergedMessagesResult(val messages: List<ChatMessage>, val hasConcurrentDurableChange: Boolean)
 internal data class HydratedMessagesResult(val messages: List<ChatMessage>, val dirty: Boolean)
 internal fun isSyntheticLocalMessage(msg: ChatMessage): Boolean {

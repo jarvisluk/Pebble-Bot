@@ -75,6 +75,34 @@ private fun isOver300Seconds(prev: java.time.Instant, cur: java.time.Instant): B
 internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats: Boolean): List<TimelineEntry> {
     if (messages.isEmpty()) return emptyList()
     val ordered = orderMessagesForDisplay(messages)
+    var hasAgentReply = false
+    for (idx in ordered.indices) {
+        if (ordered[idx].role == "agent_reply") { hasAgentReply = true; break }
+    }
+    val hideAgentReply = if (hasAgentReply) {
+        val hide = BooleanArray(ordered.size)
+        var nextBarrier: ChatMessage? = null
+        for (idx in ordered.indices.reversed()) {
+            val m = ordered[idx]
+            val role = m.role
+            if (role == "agent_reply") {
+                if (m.tools.isNullOrEmpty() && m.body.isBlank()) {
+                    hide[idx] = true
+                } else if (nextBarrier != null && nextBarrier.role == "assistant") {
+                    val mSession = m.sessionId.orEmpty()
+                    val nextSession = nextBarrier.sessionId.orEmpty()
+                    val sameSession = mSession.isEmpty() || nextSession.isEmpty() || mSession == nextSession
+                    val mTurn = m.turn ?: 0
+                    val nextTurn = nextBarrier.turn ?: 0
+                    val sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn == nextTurn
+                    if (sameSession && sameTurn) hide[idx] = true
+                }
+            } else if (role == "user" || role == "assistant" || role == "system" || role == "context_rotation") {
+                nextBarrier = m
+            }
+        }
+        hide
+    } else null
     val out = ArrayList<TimelineEntry>(ordered.size)
     var hasPrev = false
     var prevInstant: java.time.Instant? = null
@@ -87,7 +115,7 @@ internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats:
     for (idx in ordered.indices) {
         val m = ordered[idx]
         if (m.role == "internal") continue
-        if (m.role == "agent_reply" && !shouldDisplayAgentReply(ordered, idx)) continue
+        if (m.role == "agent_reply" && (hideAgentReply == null || hideAgentReply[idx])) continue
         if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact" && m.rotation?.reason != "manual") continue
         if (m.role == "bot_out" || m.role == "bot_in") {
             val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()

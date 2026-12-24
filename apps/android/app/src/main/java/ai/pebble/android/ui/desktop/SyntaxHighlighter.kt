@@ -12,6 +12,9 @@ object SyntaxHighlighter {
     private const val MAX_HIGHLIGHT_CHARS = 180_000
     private const val MAX_LINE_CACHE_ENTRIES = 1_024
     private const val MAX_CACHE_LINE_CHARS = 1_000
+    private const val MAX_BLOCK_CACHE_ENTRIES = 64
+    private const val MAX_CACHE_BLOCK_CHARS = 16_000
+    private const val MAX_KW_OR_TYPE_LEN = 14
 
     private data class SyntaxStyles(
         val comment: SpanStyle,
@@ -48,6 +51,12 @@ object SyntaxHighlighter {
             return size > MAX_LINE_CACHE_ENTRIES
         }
     }
+    private val blockCacheLock = Any()
+    private val blockCache = object : LinkedHashMap<String, AnnotatedString>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean {
+            return size > MAX_BLOCK_CACHE_ENTRIES
+        }
+    }
 
     @Volatile
     private var cachedStylePaletteKey: Int = 0
@@ -78,6 +87,7 @@ object SyntaxHighlighter {
 
     internal fun clearLineCache() {
         synchronized(lineCacheLock) { lineCache.clear() }
+        synchronized(blockCacheLock) { blockCache.clear() }
     }
 
     internal fun lineCacheSize(): Int = synchronized(lineCacheLock) { lineCache.size }
@@ -277,7 +287,22 @@ object SyntaxHighlighter {
         if (code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS) return AnnotatedString(code)
         val lang = LANG_ALIASES[rawLang] ?: normalizeLang(rawLang)
         if (lang.isEmpty()) return AnnotatedString(code)
-        return highlightNormalized(code, lang, stylesFor(palette))
+        val cacheKey = if (code.length <= MAX_CACHE_BLOCK_CHARS) {
+            val palTag = palette.hashCode()
+            "$lang\u0000$palTag\u0000$code"
+        } else null
+        if (cacheKey != null) {
+            synchronized(blockCacheLock) {
+                blockCache[cacheKey]?.let { return it }
+            }
+        }
+        val result = highlightNormalized(code, lang, stylesFor(palette))
+        if (cacheKey != null) {
+            synchronized(blockCacheLock) {
+                blockCache[cacheKey] = result
+            }
+        }
+        return result
     }
 
     fun highlightLine(line: String, rawLang: String, palette: PebblePalette): AnnotatedString {
@@ -514,24 +539,28 @@ object SyntaxHighlighter {
                 if (c.isLetter() || c == '_') {
                     val start = i
                     while (i < n && isIdentChar(code[i])) i += 1
-                    val word = code.substring(start, i)
-                    val isKw = if (cfg.caseInsensitiveKw && hasUpperCase(code, start, i)) {
-                        word.lowercase() in cfg.keywords
-                    } else {
-                        word in cfg.keywords
-                    }
-                    if (isKw) {
-                        addStyle(s.keyword, start, i)
-                    } else if (word in COMMON_TYPES) {
-                        addStyle(s.type, start, i)
-                    } else {
-                        var j = i
-                        while (j < n && (code[j] == ' ' || code[j] == '\t')) j += 1
-                        if (j < n && code[j] == '(') {
-                            addStyle(s.func, start, i)
-                        } else if (c.isUpperCase() && i - start > 1 && hasLowerCase(code, start, i)) {
-                            addStyle(s.type, start, i)
+                    val len = i - start
+                    if (len in 2..MAX_KW_OR_TYPE_LEN) {
+                        val word = code.substring(start, i)
+                        val isKw = if (cfg.caseInsensitiveKw && hasUpperCase(code, start, i)) {
+                            word.lowercase() in cfg.keywords
+                        } else {
+                            word in cfg.keywords
                         }
+                        if (isKw) {
+                            addStyle(s.keyword, start, i)
+                            continue
+                        } else if (word in COMMON_TYPES) {
+                            addStyle(s.type, start, i)
+                            continue
+                        }
+                    }
+                    var j = i
+                    while (j < n && (code[j] == ' ' || code[j] == '\t')) j += 1
+                    if (j < n && code[j] == '(') {
+                        addStyle(s.func, start, i)
+                    } else if (c.isUpperCase() && len > 1 && hasLowerCase(code, start, i)) {
+                        addStyle(s.type, start, i)
                     }
                     continue
                 }

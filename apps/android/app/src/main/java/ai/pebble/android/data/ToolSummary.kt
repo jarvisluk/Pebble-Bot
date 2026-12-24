@@ -212,20 +212,90 @@ internal fun formatToolChipLabel(raw: String): String {
         return extractPrimaryCommand(body) + suffix
     }
     if (body.contains('/') || body.contains('\\')) {
-        val parts = body.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
-        if (parts.isNotEmpty()) {
-            val file = parts.last()
-            body = if (parts.size >= 2) {
-                val parentFile = "${parts[parts.size - 2]}/$file"
-                if (parentFile.length <= MAX_TOOL_CHIP_PATH_CHARS) parentFile else file
+        var end = body.length
+        var lastStart = -1
+        var lastEnd = -1
+        var prevStart = -1
+        var prevEnd = -1
+        var pos = end - 1
+        while (pos >= 0) {
+            val c = body[pos]
+            if (c == '/' || c == '\\') {
+                val segStart = pos + 1
+                if (segStart < end) {
+                    val len = end - segStart
+                    val isDot = (len == 1 && body[segStart] == '.') || (len == 2 && body[segStart] == '.' && body[segStart + 1] == '.')
+                    if (!isDot) {
+                        if (lastStart < 0) {
+                            lastStart = segStart
+                            lastEnd = end
+                        } else {
+                            prevStart = segStart
+                            prevEnd = end
+                            break
+                        }
+                    }
+                }
+                end = pos
+            }
+            pos -= 1
+        }
+        if (prevStart < 0 && end > 0) {
+            val isDot = (end == 1 && body[0] == '.') || (end == 2 && body[0] == '.' && body[1] == '.')
+            if (!isDot) {
+                if (lastStart < 0) {
+                    lastStart = 0
+                    lastEnd = end
+                } else {
+                    prevStart = 0
+                    prevEnd = end
+                }
+            }
+        }
+        if (lastStart >= 0) {
+            val fileLen = lastEnd - lastStart
+            body = if (prevStart >= 0) {
+                val prevLen = prevEnd - prevStart
+                if (prevLen + 1 + fileLen <= MAX_TOOL_CHIP_PATH_CHARS) {
+                    buildString(prevLen + 1 + fileLen) {
+                        append(body, prevStart, prevEnd)
+                        append('/')
+                        append(body, lastStart, lastEnd)
+                    }
+                } else {
+                    body.substring(lastStart, lastEnd)
+                }
             } else {
-                file
+                body.substring(lastStart, lastEnd)
             }
         }
     }
     return body + suffix
 }
-internal fun aggregateToolChips(steps: List<LiveTurnStep>, fallbackTools: List<String>? = null): List<String> { if (steps.isNotEmpty()) { val order = ArrayList<String>(); val counts = HashMap<String, Int>(); for (step in steps) { val name = normalizeToolLabel(step.tool); if (name.isEmpty()) continue; if (!counts.containsKey(name)) order.add(name); counts[name] = (counts[name] ?: 0) + 1 }; return order.map { name -> val n = counts[name] ?: 1; if (n > 1) "$name \u00d7$n" else name } }; return fallbackTools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() } }
+internal fun aggregateToolChips(steps: List<LiveTurnStep>, fallbackTools: List<String>? = null): List<String> {
+    if (steps.isNotEmpty()) {
+        val counts = LinkedHashMap<String, Int>(steps.size)
+        for (i in steps.indices) {
+            val name = normalizeToolLabel(steps[i].tool)
+            if (name.isEmpty()) continue
+            counts[name] = (counts[name] ?: 0) + 1
+        }
+        if (counts.isEmpty()) return emptyList()
+        val out = ArrayList<String>(counts.size)
+        for ((name, n) in counts) {
+            out.add(if (n > 1) "$name \u00d7$n" else name)
+        }
+        return out
+    }
+    val fallback = fallbackTools ?: return emptyList()
+    if (fallback.isEmpty()) return emptyList()
+    val out = ArrayList<String>(fallback.size)
+    for (i in fallback.indices) {
+        val name = normalizeToolLabel(fallback[i])
+        if (name.isNotEmpty()) out.add(name)
+    }
+    return out
+}
 internal fun formatToolSummary(tools: List<String>?, t: (String, Map<String, Any>) -> String): String {
     if (tools.isNullOrEmpty()) return ""; var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0; for (raw in tools) { val trimmed = raw.trim(); if (trimmed.isEmpty()) continue; val idx = trimmed.lastIndexOf('\u00d7'); val name: String; val count: Int; if (idx >= 0) { val parsed = trimmed.substring(idx + 1).trim().toIntOrNull(); name = trimmed.substring(0, idx).trim(); count = if (parsed != null && parsed > 0) parsed else 1 } else { name = trimmed; count = 1 }; if (name.isEmpty()) continue; when (classifyToolName(name)) { ToolSummaryCategory.READ -> readCount += count; ToolSummaryCategory.EDIT -> editCount += count; ToolSummaryCategory.RUN -> runCount += count; ToolSummaryCategory.SEARCH -> searchCount += count; ToolSummaryCategory.OTHER -> otherCount += count } }
     val parts = buildList { if (readCount > 0) { add(if (readCount == 1) t("toolSummaryReadOne", emptyMap()) else t("toolSummaryRead", mapOf("count" to readCount))) }; if (editCount > 0) { add(if (editCount == 1) t("toolSummaryEditOne", emptyMap()) else t("toolSummaryEdit", mapOf("count" to editCount))) }; if (runCount > 0) { add(if (runCount == 1) t("toolSummaryRunOne", emptyMap()) else t("toolSummaryRun", mapOf("count" to runCount))) }; if (searchCount > 0) { add(if (searchCount == 1) t("toolSummarySearchOne", emptyMap()) else t("toolSummarySearch", mapOf("count" to searchCount))) }; if (otherCount > 0) { add(if (otherCount == 1) t("toolSummaryOtherOne", emptyMap()) else t("toolSummaryOther", mapOf("count" to otherCount))) } }; if (parts.isEmpty()) return ""; val joined = parts.joinToString(t("toolSummaryListSep", emptyMap())); return joined.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
