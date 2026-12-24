@@ -1166,4 +1166,7 @@ func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, cus
 	}
 	card := state.ChatCard{ID: "rcpt_" + item.ID, Kind: "secret_receipt", Badge: badge, Title: item.Label, Status: cardStatus, ResolvedActionID: status, ResolvedLabel: fallbackLbl, ResolvedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	h.appendMessage(state.ChatMessage{ID: card.ID, BotID: item.BotID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + item.BotID, Text: fmt.Sprintf("[Secret] %s: %s", item.Label, fallbackLbl), Card: &card})
+	if item.TaskID == "" && lane.turnSentCount.Load() > 0 {
+		lane.turnWorkAfterSend.Store(true)
+	}
 }

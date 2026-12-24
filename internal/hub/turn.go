@@ -95,6 +95,7 @@ type botLane struct {
 	turnSentCount                                                                                                                    atomic.Int64
 	turnSteeredByUser                                                                                                                atomic.Bool
 	turnSentAfterUserSteer                                                                                                           atomic.Int64
+	turnWorkAfterSend                                                                                                                atomic.Bool
 	lastTurnDurationSec                                                                                                              atomic.Int64
 	turnMu                                                                                                                           sync.Mutex
 	activeSessionID                                                                                                                  string
@@ -2800,6 +2801,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.turnSentCount.Store(0)
 		lane.turnSteeredByUser.Store(false)
 		lane.turnSentAfterUserSteer.Store(0)
+		lane.turnWorkAfterSend.Store(false)
 		lane.turnMu.Lock()
 		lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = sess.ID, turnNum, "", nil
 		lane.turnMu.Unlock()
@@ -3004,6 +3006,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				totalToolCalls++
 				toolMu.Unlock()
 				h.emitLiveToolStep(lane, bot.ID, toolName)
+				if !isSendMessageToolName(toolName) && lane.turnSentCount.Load() > 0 {
+					lane.turnWorkAfterSend.Store(true)
+				}
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(toolName)
 				}
@@ -3701,12 +3706,35 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lastMsgID, sentTexts := lane.turnLastMsgID, append([]string(nil), lane.turnSentTexts...)
 			lane.turnMu.Unlock()
 			trimmedText := strings.TrimSpace(res.Text)
+			quietMarker := isNoReplyMarker(trimmedText)
+			dupOfOutbound := false
+			if trimmedText != "" && !quietMarker {
+				for _, st := range sentTexts {
+					if st == trimmedText {
+						dupOfOutbound = true
+						break
+					}
+				}
+			}
+			promotePostSendReply := false
+			if userVisibleTurn && sentForReply > 0 && lane.turnWorkAfterSend.Load() && trimmedText != "" && !quietMarker && !dupOfOutbound {
+				if previewFinal, _ := liveSnap.finalizeTurnTexts(res.Text); strings.TrimSpace(previewFinal) != "" && !isNoReplyMarker(previewFinal) {
+					previewDup := false
+					for _, st := range sentTexts {
+						if st == strings.TrimSpace(previewFinal) {
+							previewDup = true
+							break
+						}
+					}
+					promotePostSendReply = !previewDup
+				}
+			}
 			agentReplyTools, agentReplyDurMs := tools, res.DurationMs
 			if liveSnap != nil && liveSnap.hadSteerCheckpoint {
 				agentReplyTools = append([]string(nil), liveSnap.Tools...)
 				agentReplyDurMs = max(int64(0), h.now().UnixMilli()-liveSnap.StartedAt)
 			}
-			if sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || isNoReplyMarker(trimmedText)) {
+			if !promotePostSendReply && sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || quietMarker) {
 				updateTurnMetaID = lastMsgID
 				updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
 			}
@@ -3727,21 +3755,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return msg
 			}
 			if trimmedText != "" {
-				if quietMarker := isNoReplyMarker(trimmedText); userVisibleTurn {
-					if sentForReply > 0 {
+				if userVisibleTurn {
+					if sentForReply > 0 && !promotePostSendReply {
 						if quietMarker {
 							appendMsgs = append(appendMsgs, newInternalAuditMsg())
-						} else {
-							dupOfOutbound := false
-							for _, st := range sentTexts {
-								if st == trimmedText {
-									dupOfOutbound = true
-									break
-								}
-							}
-							if !dupOfOutbound {
-								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: agentReplyTools, DurationMs: agentReplyDurMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
-							}
+						} else if !dupOfOutbound {
+							msg := newInternalAuditMsg()
+							msg.Tools = agentReplyTools
+							msg.DurationMs = agentReplyDurMs
+							msg.OriginHost = localHost
+							appendMsgs = append(appendMsgs, msg)
 						}
 					} else {
 						if finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text); isNoReplyMarker(finalText) {

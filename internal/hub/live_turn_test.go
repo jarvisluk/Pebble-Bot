@@ -699,6 +699,62 @@ func TestLiveTurnOutboundSendThenNoReplyStaysQuiet(t *testing.T) {
 	tbFailIf(t, len(msgs) != 2, "expected 2 messages (user, assistant from send_message), got %d: %+v", len(msgs), msgs)
 	tbFailIf(t, msgs[1].Role != "assistant" || msgs[1].Text != "Delivered via tool", "unexpected outbound message: %+v", msgs[1])
 }
+func TestLiveTurnMidTurnSendThenToolOrCardPromotesFinalReply(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	th := &taskTestHarness{
+		kind: "send-then-work-then-reply",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			switch opts.Prompt {
+			case "check-with-tool":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("MCP Tool send_message") })
+				if _, err := h.SendOutboundMessage(opts.Bot.ID, "Checking login options...", nil); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("pebble browser eval") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "All done: 2 vouchers available.", DurationMs: 4200, Usage: harness.Usage{InputTokens: 100, OutputTokens: 50, CostUSD: 0.012}}, nil
+			case "check-with-noreply":
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("MCP Tool send_message") })
+				if _, err := h.SendOutboundMessage(opts.Bot.ID, "Sent final update via tool", nil); err != nil {
+					return nil, err
+				}
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("pebble secret revoke") })
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "NO_REPLY", DurationMs: 1500, Usage: harness.Usage{CostUSD: 0.005}}, nil
+			default:
+				tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("MCP Tool send_message") })
+				if _, err := h.SendOutboundMessage(opts.Bot.ID, "Immediate final send", nil); err != nil {
+					return nil, err
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "Done sending above.", DurationMs: 900, Usage: harness.Usage{InputTokens: 80, OutputTokens: 20, CostUSD: 0.003}}, nil
+			}
+		},
+	}
+	tmp := t.TempDir()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "state", "hub.db")))(t), harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "state", "hub.db"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "send-then-work-then-reply", Model: "m1"}}}
+	h = New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	// 1. Mid-turn send_message + subsequent tool call -> final plain-text reply is promoted to assistant with single usage attribution.
+	tbMust(t, tbDrop1(h.Send(context.Background(), "alpha", "check-with-tool", SendOptions{Source: "mobile"})))
+	msgs := tbVal(h.Messages("alpha", 20))(t)
+	tbFailIf(t, len(msgs) != 3, "expected 3 visible messages (user, mid-turn send_message, final assistant), got %d: %+v", len(msgs), msgs)
+	tbFailIf(t, msgs[1].Role != "assistant" || msgs[1].Text != "Checking login options..." || msgs[1].CostUSD != 0, "mid-turn send_message should remain visible without backfilled final cost: %+v", msgs[1])
+	tbFailIf(t, msgs[2].Role != "assistant" || msgs[2].Text != "All done: 2 vouchers available." || msgs[2].CostUSD != 0.012, "final reply should be promoted to assistant with turn cost: %+v", msgs[2])
+
+	// 2. Mid-turn send_message + tool call + NO_REPLY -> stays quiet, backfills meta on send_message.
+	tbMust(t, tbDrop1(h.Send(context.Background(), "alpha", "check-with-noreply", SendOptions{Source: "mobile"})))
+	msgs = tbVal(h.Messages("alpha", 20))(t)
+	tbFailIf(t, len(msgs) != 5, "expected 5 visible messages after NO_REPLY turn, got %d: %+v", len(msgs), msgs)
+	tbFailIf(t, msgs[4].Text != "Sent final update via tool" || msgs[4].CostUSD != 0.005, "expected backfilled cost on outbound send_message: %+v", msgs[4])
+
+	// 3. send_message with no subsequent tool/card -> trailing chatter stays internal (hidden) with zeroed cost.
+	tbMust(t, tbDrop1(h.Send(context.Background(), "alpha", "immediate-chatter", SendOptions{Source: "mobile"})))
+	msgs = tbVal(h.Messages("alpha", 20))(t)
+	tbFailIf(t, len(msgs) != 7, "expected trailing chatter after send_message without further work to stay hidden, got %d: %+v", len(msgs), msgs)
+	tbFailIf(t, msgs[6].Text != "Immediate final send" || msgs[6].CostUSD != 0.003, "expected backfilled cost on immediate outbound send_message: %+v", msgs[6])
+}
 func TestLiveTurnDeltaSegmentsAndPreMarshaledSSEEquivalence(t *testing.T) {
 	t.Parallel()
 	m := &liveTurnMockHarness{}
