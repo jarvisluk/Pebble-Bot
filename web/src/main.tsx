@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/app.css';
 import App from './App';
-import DesktopSetup from './components/DesktopSetup';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WinWindowControls } from './components/WinWindowControls';
 import { diagLogger } from './lib/diagnosticsLogger';
+import { ensureLocaleLoaded, resolveLang } from './lib/i18n';
+
+const DesktopSetup = lazy(() => import('./components/DesktopSetup'));
 
 function summarizeStack(stack?: string): string {
   if (!stack) return '';
@@ -42,11 +44,23 @@ const isDesktopSetup =
   window.location.pathname === '/desktop-setup' ||
   new URLSearchParams(window.location.search).get('view') === 'desktop-setup';
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      {isDesktopSetup ? <DesktopSetup /> : <App />}
-      <WinWindowControls />
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+const root = ReactDOM.createRoot(document.getElementById('root')!);
+
+function renderApp() {
+  root.render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        {isDesktopSetup ? (
+          <Suspense fallback={null}>
+            <DesktopSetup />
+          </Suspense>
+        ) : (
+          <App />
+        )}
+        <WinWindowControls />
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+}
+
+void ensureLocaleLoaded(resolveLang()).then(renderApp, renderApp);

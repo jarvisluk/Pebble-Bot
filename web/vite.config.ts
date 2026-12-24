@@ -126,9 +126,29 @@ function withPersistentReactBabelCache(pluginOptions: PluginOption[]): PluginOpt
 
 const enableSourcemap = process.env.PEBBLE_WEB_SOURCEMAP === '1';
 
+function browserI18nAliasPlugin(): Plugin {
+  const i18nNodeFile = join(WEB_ROOT, 'src/lib/i18n.ts');
+  const i18nBrowserFile = join(WEB_ROOT, 'src/lib/i18n.browser.ts');
+  return {
+    name: 'pebble-browser-i18n-alias',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (options?.ssr || !importer || importer === i18nBrowserFile) {
+        return null;
+      }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (resolved && resolved.id === i18nNodeFile) {
+        return i18nBrowserFile;
+      }
+      return null;
+    },
+  };
+}
+
 export default defineConfig({
   cacheDir: process.env.VITE_CACHE_DIR || 'node_modules/.vite',
   plugins: [
+    browserI18nAliasPlugin(),
     ...withPersistentReactBabelCache(
       react({
         // Restrict Babel + React Compiler to JSX/TSX modules and React hook modules;
