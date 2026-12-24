@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,10 @@ def _load_apple_e2e() -> Any:
 
 def _load_scenarios() -> Any:
     return _load_module("streamlab_scenarios", STREAMLAB_DIR / "scenarios.py")
+
+
+def _load_chaos_proxy() -> Any:
+    return _load_module("streamlab_chaos_proxy", STREAMLAB_DIR / "chaos_proxy.py")
 
 
 def _default_cmd_runner(cmd: list[str], timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
@@ -299,6 +304,327 @@ def activate_macos_window(
     return bool(apple_mod.activate_app_window(pid, runner=_adapter, timeout=timeout))
 
 
+def _run_macos_pass_with_chaos_proxy(
+    kind: str,
+    app_p: Path,
+    bin_p: Path,
+    phase_out: Path,
+    collage_path: Path,
+    tel_p: Path | None,
+    profile: str,
+    *,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """Run live macOS Pebble.app E2E fronted by an ephemeral ChaosProxy."""
+    if sys.platform != "darwin":
+        result["ok"] = False
+        result["status"] = "FAIL"
+        result["error"] = "live macOS E2E requires Darwin host"
+        return result
+    if not app_p.is_dir():
+        result["ok"] = False
+        result["status"] = "FAIL"
+        result["error"] = f"Pebble.app not found at {app_p}"
+        return result
+    if not bin_p.is_file():
+        result["ok"] = False
+        result["status"] = "FAIL"
+        result["error"] = f"pebble binary not found at {bin_p}"
+        return result
+
+    apple_mod = _load_apple_e2e()
+    chaos_mod = _load_chaos_proxy()
+    perf_only = kind == "perf"
+    desktop_bin = shutil.which("agent-desktop")
+
+    phase_out.mkdir(parents=True, exist_ok=True)
+    if tel_p is not None:
+        tel_p.parent.mkdir(parents=True, exist_ok=True)
+
+    sandbox_dir = Path(tempfile.mkdtemp(prefix=f"pebble-apple-chaos-{profile}-"))
+    hub_port = _validate_port(int(apple_mod.allocate_free_port("127.0.0.1")))
+    token = "rt_" + secrets.token_hex(12)
+    hub_url = f"http://127.0.0.1:{hub_port}"
+    pebble_proc: subprocess.Popen[bytes] | None = None
+    proxy: Any = None
+    spawned_pid: int | None = None
+
+    report: dict[str, Any] = {
+        "baseUrl": "",
+        "hubUrl": hub_url,
+        "port": hub_port,
+        "botId": DEFAULT_BOT_ID,
+        "perfOnly": perf_only,
+        "networkProfile": profile,
+        "telemetryFile": str(tel_p) if tel_p is not None else "",
+        "phases": {},
+        "axLatenciesMs": [],
+        "streamProgression": {},
+        "proxyStats": {},
+        "errors": [],
+        "ok": False,
+    }
+
+    try:
+        (sandbox_dir / "config").mkdir(parents=True, exist_ok=True)
+        (sandbox_dir / "state" / "messages").mkdir(parents=True, exist_ok=True)
+        (sandbox_dir / "workspaces" / DEFAULT_BOT_ID).mkdir(parents=True, exist_ok=True)
+        acp_script = sandbox_dir / "fake_acp.py"
+        acp_script.write_text(apple_mod.ACP_RESPONDER_SOURCE, encoding="utf-8")
+        acp_script.chmod(0o755)
+        cfg_path = sandbox_dir / "config" / "bots.json"
+        cfg_path.write_text(
+            json.dumps(apple_mod.build_sandbox_config(hub_port, token, sandbox_dir, acp_script), indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        env = dict(os.environ)
+        for k in (
+            "PEBBLE_API_TOKEN",
+            "BOT_HUB_API_TOKEN",
+            "PEBBLE_HUB_URL",
+            "BOT_HUB_URL",
+            "PEBBLE_CONFIG",
+            "BOT_HUB_CONFIG",
+            "PEBBLE_WEB_DIST_DIR",
+        ):
+            env.pop(k, None)
+        log_fp = (sandbox_dir / "pebble.log").open("wb")
+        try:
+            pebble_proc = subprocess.Popen(
+                [str(bin_p.resolve()), "serve", "-config", str(cfg_path)],
+                cwd=str(sandbox_dir),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fp,
+                stderr=subprocess.STDOUT,
+            )
+        finally:
+            log_fp.close()
+
+        if not _default_wait_ready(hub_url, pebble_proc, 15.0):
+            raise RuntimeError(f"isolated pebble serve failed to become ready at {hub_url}/healthz")
+
+        proxy = chaos_mod.ChaosProxy(hub_url, profile=profile).start()
+        proxy_url = proxy.url
+        report["baseUrl"] = proxy_url
+        report["proxyPort"] = proxy.port
+        result["proxyUrl"] = proxy_url
+        result["proxyPort"] = proxy.port
+
+        app_abs = str(app_p.resolve())
+        exec_prefix = f"{app_abs}/Contents/MacOS/"
+        before_pids = apple_mod.list_app_pids(exec_prefix)
+        before_wids = apple_mod.list_window_ids(desktop_bin) if (desktop_bin and not perf_only) else set()
+        cmd_file = sandbox_dir / "macos_cmd.json"
+        ack_file = sandbox_dir / "macos_ack.json"
+        cmd_file.write_text('{"seq":0,"url":""}\n', encoding="utf-8")
+        ack_file.write_text('{"seq":0,"ok":true,"url":""}\n', encoding="utf-8")
+
+        open_cmd = [
+            "open", "-g", "-n", "-F", app_abs,
+            "--env", f"PEBBLE_REGRESSION_URL={proxy_url}",
+            "--env", f"PEBBLE_REGRESSION_TOKEN={token}",
+            "--env", "PEBBLE_REGRESSION_THEME=dark",
+            "--env", "PEBBLE_REGRESSION_LANG=en",
+            "--env", f"PEBBLE_REGRESSION_ROUTE=pebble://bot/{DEFAULT_BOT_ID}",
+            "--env", f"PEBBLE_REGRESSION_CMD_FILE={cmd_file}",
+            "--env", f"PEBBLE_REGRESSION_ACK_FILE={ack_file}",
+        ]
+        if tel_p is not None:
+            open_cmd.extend(["--env", f"PEBBLE_STREAMLAB_TELEMETRY_FILE={tel_p}"])
+        subprocess.run(open_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        win_id = ""
+        wait_deadline = time.monotonic() + 20.0
+        while time.monotonic() < wait_deadline:
+            if spawned_pid is None:
+                new_pids = apple_mod.list_app_pids(exec_prefix) - before_pids
+                if new_pids:
+                    spawned_pid = sorted(new_pids)[0]
+            if desktop_bin and not perf_only:
+                new_wids = apple_mod.list_window_ids(desktop_bin) - before_wids
+                if new_wids:
+                    win_id = sorted(new_wids)[0]
+                    break
+            elif spawned_pid is not None:
+                break
+            time.sleep(0.25)
+        if not win_id and not perf_only:
+            raise RuntimeError("timed out locating spawned regression Pebble.app window")
+
+        time.sleep(2.0)
+        # Wait for Pebble.app to establish its initial SSE stream through ChaosProxy
+        # so Turn 1 telemetry and fault injection always capture the active chat view.
+        sse_deadline = time.monotonic() + 10.0
+        while time.monotonic() < sse_deadline:
+            st = proxy.stats()
+            if int(st.get("sse_streams", 0)) >= 1 and int(st.get("requests", 0)) >= 4:
+                break
+            time.sleep(0.15)
+        time.sleep(1.5)
+        if spawned_pid is not None:
+            activated = activate_macos_window(spawned_pid)
+            report["frontmostActivated"] = activated
+            if activated and perf_only:
+                time.sleep(0.25)
+
+        if perf_only:
+            report["phases"]["pre_send_idle"] = {"captured": False, "skippedForPerfOnly": True, "axLatencyMs": 0.0}
+        else:
+            assert desktop_bin is not None
+            _, lat1 = apple_mod.ad_snapshot(desktop_bin, win_id)
+            report["axLatenciesMs"].append({"phase": "pre_send_idle", "ms": round(lat1, 1)})
+            apple_mod.capture_screenshot(desktop_bin, win_id, phase_out / "phase1_pre_send_idle.png")
+            report["phases"]["pre_send_idle"] = {
+                "captured": (phase_out / "phase1_pre_send_idle.png").is_file(),
+                "axLatencyMs": round(lat1, 1),
+            }
+
+        def send_turn(prompt_text: str) -> str:
+            apple_mod.http_json(
+                f"{proxy_url}/api/bots/{DEFAULT_BOT_ID}/message",
+                token,
+                method="POST",
+                body={"message": prompt_text, "source": "mobile", "async": True},
+                timeout=10.0,
+            )
+            return "api-via-chaos-proxy"
+
+        def poll_turn(turn_key: str, marker: str, mid_png: str, post_png: str) -> dict[str, Any]:
+            samples: list[int] = []
+            latencies: list[float] = []
+            mid_captured = False
+            deadline_t = time.monotonic() + 30.0
+            final_text = ""
+            while time.monotonic() < deadline_t:
+                msgs_resp = apple_mod.http_json(f"{hub_url}/api/bots/{DEFAULT_BOT_ID}/messages", token, timeout=5.0)
+                msgs = msgs_resp.get("messages") if isinstance(msgs_resp, dict) else msgs_resp
+                msgs = msgs if isinstance(msgs, list) else []
+                bot_resp = apple_mod.http_json(f"{hub_url}/api/bots/{DEFAULT_BOT_ID}", token, timeout=5.0)
+                live = (bot_resp.get("liveTurn") or {}) if isinstance(bot_resp, dict) else {}
+                live_text = str(live.get("interimText") or live.get("text") or "")
+                if live_text:
+                    samples.append(len(live_text))
+                    if not perf_only and desktop_bin and win_id:
+                        _, lat = apple_mod.ad_snapshot(desktop_bin, win_id)
+                        latencies.append(round(lat, 1))
+                        report["axLatenciesMs"].append({"phase": f"{turn_key}_mid_stream", "ms": round(lat, 1)})
+                        if not mid_captured:
+                            apple_mod.capture_screenshot(desktop_bin, win_id, phase_out / mid_png)
+                            mid_captured = True
+                for m in msgs:
+                    if isinstance(m, dict) and m.get("role") == "assistant" and marker in str(m.get("text") or ""):
+                        final_text = str(m.get("text") or "")
+                        break
+                if final_text:
+                    samples.append(len(final_text))
+                    break
+                time.sleep(0.18)
+            time.sleep(0.5)
+            if not perf_only and desktop_bin and win_id:
+                apple_mod.capture_screenshot(desktop_bin, win_id, phase_out / post_png)
+            return {
+                "completed": bool(final_text),
+                "finalLen": len(final_text),
+                "midCaptured": mid_captured,
+                "samples": samples,
+                "progression": apple_mod.validate_stream_progression(samples),
+                "maxAxLatencyMs": max(latencies) if latencies else 0.0,
+            }
+
+        t1_driver = send_turn("Round-trip Turn 1: stream response smoothly")
+        t1 = poll_turn("turn1", "TURN_1_COMPLETE", "phase2_turn1_mid_stream.png", "phase3_turn1_post_commit.png")
+        t1["driver"] = t1_driver
+        report["phases"]["turn1"] = t1
+
+        t2_driver = send_turn("Round-trip Turn 2: confirm clean transition")
+        t2 = poll_turn("turn2", "TURN_2_COMPLETE", "phase4_turn2_mid_stream.png", "phase5_turn2_post_commit.png")
+        t2["driver"] = t2_driver
+        report["phases"]["turn2"] = t2
+
+        time.sleep(0.35)
+        proxy_stats = proxy.stats()
+        report["proxyStats"] = proxy_stats
+        report["ok"] = bool(t1["completed"] and t2["completed"])
+        (phase_out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        result["proxyStats"] = proxy_stats
+        result["reportPath"] = str(phase_out / "report.json")
+        result["ok"] = report["ok"]
+        result["status"] = "PASS" if report["ok"] else "FAIL"
+        result["returnCode"] = 0 if report["ok"] else 1
+
+        if kind == "visual_burst":
+            stage_pngs = [phase_out / f"{phase}.png" for phase in FIVE_STAGE_PHASES]
+            captured = [str(p) for p in stage_pngs if p.is_file() and p.stat().st_size > 0]
+            result["screenshotsCaptured"] = captured
+            if captured:
+                col = _build_horizontal_collage(
+                    [Path(p) for p in captured],
+                    collage_path,
+                    title=f"macOS Pebble.app 5-Stage StreamLab ({profile})",
+                    subtitle="visual_burst",
+                )
+                result["collage"] = col
+                if col.get("ok"):
+                    result["collagePath"] = col["path"]
+
+        if tel_p is not None and tel_p.is_file():
+            result["telemetrySummary"] = summarize_apple_telemetry(tel_p)
+
+        return result
+    except Exception as exc:
+        report["errors"].append(str(exc))
+        if proxy is not None:
+            report["proxyStats"] = proxy.stats()
+            result["proxyStats"] = report["proxyStats"]
+        try:
+            (phase_out / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        result["ok"] = False
+        result["status"] = "FAIL"
+        result["error"] = str(exc)
+        return result
+    finally:
+        if spawned_pid is not None:
+            try:
+                os.kill(spawned_pid, signal.SIGTERM)
+                for _ in range(30):
+                    try:
+                        os.kill(spawned_pid, 0)
+                        time.sleep(0.1)
+                    except OSError:
+                        break
+            except OSError:
+                pass
+        if proxy is not None:
+            try:
+                proxy.stop()
+            except Exception:
+                pass
+        if pebble_proc is not None and pebble_proc.poll() is None:
+            pebble_proc.terminate()
+            try:
+                pebble_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pebble_proc.kill()
+        try:
+            cp = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True)
+            needle = str(sandbox_dir)
+            for line in cp.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and needle in parts[1]:
+                    try:
+                        os.kill(int(parts[0]), signal.SIGTERM)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        shutil.rmtree(sandbox_dir, ignore_errors=True)
+
+
 def run_macos_pass(
     pass_kind: str,
     app_path: str | Path,
@@ -306,12 +632,15 @@ def run_macos_pass(
     out_dir: str | Path,
     telemetry_file: str | Path | None = None,
     *,
+    network_profile: str = "none",
     cmd_runner: CommandRunner | None = None,
     dry_run: bool = False,
     timeout: float = 180.0,
 ) -> dict[str, Any]:
-    """Run one StreamLab pass for macOS Pebble.app via scripts/apple-chat-roundtrip-e2e.py."""
+    """Run one StreamLab pass for macOS Pebble.app via scripts/apple-chat-roundtrip-e2e.py (or ChaosProxy)."""
     kind = _validate_pass_kind(pass_kind)
+    chaos_mod = _load_chaos_proxy()
+    profile = chaos_mod.validate_network_profile(network_profile)
     app_p = Path(app_path)
     bin_p = Path(pebble_bin)
     out_p = Path(out_dir)
@@ -337,6 +666,7 @@ def run_macos_pass(
     result: dict[str, Any] = {
         "platform": "macos",
         "passKind": kind,
+        "networkProfile": profile,
         "command": cmd,
         "outDir": str(phase_out),
         "telemetryFile": str(tel_p) if tel_p is not None else "",
@@ -350,6 +680,18 @@ def run_macos_pass(
         result["ok"] = True
         result["status"] = "DRY_RUN"
         return result
+
+    if profile != "none" and cmd_runner is None:
+        return _run_macos_pass_with_chaos_proxy(
+            kind,
+            app_p,
+            bin_p,
+            phase_out,
+            collage_path,
+            tel_p,
+            profile,
+            result=result,
+        )
 
     phase_out.mkdir(parents=True, exist_ok=True)
     if tel_p is not None:
