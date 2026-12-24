@@ -240,6 +240,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const minVirtualizeCount = inDesktopSidebar ? SIDEBAR_MIN_VIRTUALIZE_COUNT : MAIN_MIN_VIRTUALIZE_COUNT;
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
+  const [expandedLongBubbles, setExpandedLongBubbles] = useState<Record<string, boolean>>({});
   const [ctxMenu, setCtxMenu] = useState<MessageContextMenuState | null>(null);
   const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
   const [measureRev, setMeasureRev] = useState(0);
@@ -294,6 +295,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   }, [liveKey]);
   const handleToggleReply = useCallback((id: string) => {
     setExpandedReplies((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+  const handleToggleLongBubble = useCallback((id: string) => {
+    setExpandedLongBubbles((prev) => ({ ...prev, [id]: !prev[id] }));
   }, []);
 
   useEffect(() => {
@@ -1120,6 +1124,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       canUseTerminal={canUseTerminal}
                       lang={lang}
                       isReplyOpen={m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false}
+                      isBubbleExpanded={m.role === 'assistant' ? Boolean(expandedLongBubbles[m.id]) : false}
+                      onToggleBubbleExpand={handleToggleLongBubble}
                       hasStageTask={hasStageTask}
                       inferredRead={m.role === 'user' ? readUserMsgIds.has(m.id) : false}
                       onToggleReply={handleToggleReply}
