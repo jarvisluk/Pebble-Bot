@@ -82,6 +82,72 @@ class AndroidGfxInfoTest(unittest.TestCase):
         self.assertAlmostEqual(summary["jankPct"], 50.0, places=2)
         self.assertAlmostEqual(summary["maxHitchMs"], 25.0, places=3)
 
+    def test_parse_filters_sentinel_and_over_10s_frames(self):
+        int64_max = (1 << 63) - 1
+        base_ns = 1_000_000_000_000
+        # Normal frames: 10.0 ms, 20.0 ms, and exact boundary 10_000.0 ms.
+        # Sentinel / invalid frames:
+        # - 10_000.001 ms (just over MAX_VALID_FRAME_DELTA_MS)
+        # - 268454395679.34 ms (redroid uninitialized software clock sentinel)
+        # - 1325690535114.55 ms (redroid uninitialized software clock sentinel)
+        # - INT64_MAX FrameCompleted
+        # - FrameCompleted <= 0
+        # - FrameCompleted == IntendedVsync (delta == 0)
+        # - INT64_MAX IntendedVsync (negative delta)
+        dump = "\n".join(
+            [
+                "---PROFILEDATA---",
+                "Flags,IntendedVsync,Vsync,OldestInputEvent,NewestInputEvent,HandleInputStart,AnimationStart,PerformTraversalsStart,DrawStart,SyncQueued,SyncStart,IssueDrawCommandsStart,SwapBuffers,FrameCompleted,DequeueBufferDuration,QueueBufferDuration,",
+                f"0,{base_ns},{base_ns},0,0,0,0,0,0,0,0,0,0,{base_ns + 10_000_000},0,0,",
+                f"0,{base_ns + 16_000_000},{base_ns + 16_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 16_000_000 + 268_454_395_679_340_000},0,0,",
+                f"0,{base_ns + 32_000_000},{base_ns + 32_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 32_000_000 + 1_325_690_535_114_550_000},0,0,",
+                f"0,{base_ns + 48_000_000},{base_ns + 48_000_000},0,0,0,0,0,0,0,0,0,0,{int64_max},0,0,",
+                f"0,{base_ns + 64_000_000},{base_ns + 64_000_000},0,0,0,0,0,0,0,0,0,0,0,0,0,",
+                f"0,{base_ns + 80_000_000},{base_ns + 80_000_000},0,0,0,0,0,0,0,0,0,0,-1,0,0,",
+                f"0,{base_ns + 96_000_000},{base_ns + 96_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 96_000_000},0,0,",
+                f"0,{int64_max},{int64_max},0,0,0,0,0,0,0,0,0,0,{base_ns + 112_000_000},0,0,",
+                f"0,{base_ns + 128_000_000},{base_ns + 128_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 128_000_000 + 10_000_001_000},0,0,",
+                f"0,{base_ns + 144_000_000},{base_ns + 144_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 144_000_000 + 10_000_000_000},0,0,",
+                f"0,{base_ns + 160_000_000},{base_ns + 160_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 180_000_000},0,0,",
+                "---PROFILEDATA---",
+            ]
+        )
+        self.assertEqual(gfx.MAX_VALID_FRAME_DELTA_MS, 10_000.0)
+        frames = gfx.parse_framestats(dump)
+        self.assertEqual(len(frames), 3)
+        deltas = [f["frameDeltaMs"] for f in frames]
+        self.assertEqual(deltas, [10.0, 10_000.0, 20.0])
+
+        summary = gfx.summarize_frames(frames)
+        self.assertEqual(summary["frameCount"], 3)
+        self.assertAlmostEqual(summary["maxHitchMs"], 10_000.0, places=3)
+        self.assertGreater(summary["avgFps"], 0.0)
+        self.assertLessEqual(summary["p95FrameMs"], 10_000.0)
+        self.assertLessEqual(summary["p99FrameMs"], 10_000.0)
+
+    def test_sentinel_rows_do_not_corrupt_summary_metrics(self):
+        base_ns = 2_000_000_000_000
+        dump = "\n".join(
+            [
+                "---PROFILEDATA---",
+                "Flags,IntendedVsync,Vsync,OldestInputEvent,NewestInputEvent,HandleInputStart,AnimationStart,PerformTraversalsStart,DrawStart,SyncQueued,SyncStart,IssueDrawCommandsStart,SwapBuffers,FrameCompleted,DequeueBufferDuration,QueueBufferDuration,",
+                f"0,{base_ns},{base_ns},0,0,0,0,0,0,0,0,0,0,{base_ns + 10_000_000},0,0,",
+                f"0,{base_ns + 16_000_000},{base_ns + 16_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 16_000_000 + 268_454_395_679_340_000},0,0,",
+                f"0,{base_ns + 32_000_000},{base_ns + 32_000_000},0,0,0,0,0,0,0,0,0,0,{base_ns + 52_000_000},0,0,",
+                "---PROFILEDATA---",
+            ]
+        )
+        frames = gfx.parse_framestats(dump)
+        self.assertEqual([f["frameDeltaMs"] for f in frames], [10.0, 20.0])
+        summary = gfx.summarize_frames(frames)
+        self.assertEqual(summary["frameCount"], 2)
+        # avg = 15.0 ms -> 66.67 fps
+        self.assertAlmostEqual(summary["avgFps"], 66.67, places=2)
+        self.assertAlmostEqual(summary["p50FrameMs"], 15.0, places=3)
+        self.assertAlmostEqual(summary["p95FrameMs"], 19.5, places=3)
+        self.assertAlmostEqual(summary["p99FrameMs"], 19.9, places=3)
+        self.assertAlmostEqual(summary["maxHitchMs"], 20.0, places=3)
+
     def test_empty_dump_returns_zeroed_summary(self):
         frames = gfx.parse_framestats("no profile data here")
         self.assertEqual(frames, [])
