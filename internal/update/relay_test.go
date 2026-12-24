@@ -94,11 +94,11 @@ func TestPrepareReleaseArtifactSingleflightAndLRUCache(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/owner/repo/releases/download/v0.5.0/SHA256SUMS.txt":
-			fmt.Fprintf(w, "%s  Pebble_0.5.0_android_arm64-v8a.apk\n%s  pebble_0.5.0_windows_amd64.zip\n", apkSHA, winSHA)
+			fmt.Fprintf(w, "%s  Pebble_0.5.0_android_arm64-v8a.apk\n%s  pebble_0.5.0_windows_arm64.zip\n", apkSHA, winSHA)
 		case "/owner/repo/releases/download/v0.5.0/Pebble_0.5.0_android_arm64-v8a.apk":
 			hits.Add(1)
 			_, _ = w.Write(apkPayload)
-		case "/owner/repo/releases/download/v0.5.0/pebble_0.5.0_windows_amd64.zip":
+		case "/owner/repo/releases/download/v0.5.0/pebble_0.5.0_windows_arm64.zip":
 			hits.Add(1)
 			_, _ = w.Write(winPayload)
 		default:
@@ -155,7 +155,7 @@ func TestPrepareReleaseArtifactSingleflightAndLRUCache(t *testing.T) {
 
 	// Tight LRU limit evicts the older Android APK when Windows zip is cached.
 	mgr.SetRelayCacheMaxBytes(int64(len(winPayload)) + 4)
-	winB, err := mgr.PrepareReleaseArtifact(context.Background(), "0.5.0", "windows", "amd64", "binary")
+	winB, err := mgr.PrepareReleaseArtifact(context.Background(), "0.5.0", "windows", "arm64", "binary")
 	tbMust(t, err)
 	tbGotEq(t, winB.Meta.Format, BundleFormatZip, "windows format = %q, want %q")
 	tbFailIf(t, mgr.RelayCacheSize() > int64(len(winPayload))+4, "expected LRU eviction to cap cache size, got %d", mgr.RelayCacheSize())

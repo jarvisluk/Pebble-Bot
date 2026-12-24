@@ -61,7 +61,6 @@ badline
 func TestDetectInstallTarget(t *testing.T) {
 	t.Setenv("PEBBLE_SELF_UPDATE_TARGET", "")
 	dev, wantReason := DetectInstallTarget(""), ReasonDevBuild
-	tbIf(runtime.GOOS == "windows", func() { wantReason = ReasonUnsupportedPlatform })
 	tbFailIf(t, dev.Supported || dev.Reason != wantReason, "expected %s for go test binary, got %+v", wantReason, dev)
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "pebble")
