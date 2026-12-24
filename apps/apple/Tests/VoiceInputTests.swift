@@ -1,0 +1,537 @@
+import Foundation
+#if os(macOS)
+import AppKit; typealias PlatformImage = NSImage
+#else
+import UIKit; typealias PlatformImage = UIImage
+#endif
+
+// Compile & run standalone from worktree root:
+//   swiftc -parse-as-library \
+//     apps/apple/Tests/VoiceInputTests.swift \
+//     apps/apple/Pebble/Models.swift \
+//     apps/apple/Pebble/Voice/VoiceSettings.swift \
+//     apps/apple/Pebble/Voice/VoiceModelCatalog.swift \
+//     apps/apple/Pebble/Voice/VoiceModelManager.swift \
+//     apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift \
+//     apps/apple/Pebble/Voice/SystemSpeechEngine.swift \
+//     apps/apple/Pebble/Voice/LocalQwenASREngine.swift \
+//     apps/apple/Pebble/Voice/VoiceInputController.swift \
+//     -o /tmp/voice_input_tests && /tmp/voice_input_tests
+
+// Standalone test stubs matching helpers in Platform.swift
+var platformIsMacOS: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+func platformIsModernAppleChip(physicalMemoryGB: Double) -> Bool {
+    #if os(macOS) && arch(arm64)
+    return true
+    #else
+    return physicalMemoryGB >= 7.2
+    #endif
+}
+func platformActivateVoiceAudioSession() throws {}
+func platformDeactivateVoiceAudioSession() {}
+
+private final class MockVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable {
+    let engineBadgeLabel: String
+    var startError: Error?
+    var stopError: Error?
+    var finalText: String
+    var partialToEmit: String?
+    var cancelled = false
+    var started = false
+
+    init(
+        badge: String,
+        startError: Error? = nil,
+        stopError: Error? = nil,
+        finalText: String = "hello pebble",
+        partialToEmit: String? = "partial"
+    ) {
+        self.engineBadgeLabel = badge
+        self.startError = startError
+        self.stopError = stopError
+        self.finalText = finalText
+        self.partialToEmit = partialToEmit
+    }
+
+    func start(
+        language: VoiceLanguageOption,
+        hotwords: [String],
+        onPartial: @escaping @Sendable (String) -> Void,
+        onLevel: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        if let startError { throw startError }
+        started = true
+        onLevel(0.6)
+        if let partialToEmit {
+            onPartial(partialToEmit)
+        }
+    }
+
+    func stopAndFinalize() async throws -> String {
+        if let stopError { throw stopError }
+        return finalText
+    }
+
+    func cancel() async {
+        cancelled = true
+    }
+}
+
+private struct VoicePolishGoldenFixture: Decodable {
+    let schemaVersion: Int
+    let configs: [String: VoicePolishModelConfig]
+    let polishResults: [String: VoicePolishResult]
+}
+
+private func repoRootURL(filePath: String = #filePath) -> URL {
+    // apps/apple/Tests/VoiceInputTests.swift -> repo root is 3 directories up from Tests/
+    URL(fileURLWithPath: filePath)
+        .deletingLastPathComponent() // Tests
+        .deletingLastPathComponent() // apple
+        .deletingLastPathComponent() // apps
+        .deletingLastPathComponent() // repo root
+}
+
+private var passed = 0
+private var failed = 0
+
+private func check(_ condition: Bool, _ label: String, file: String = #file, line: Int = #line) {
+    if condition {
+        passed += 1
+        print("  [PASS] \(label)")
+    } else {
+        failed += 1
+        print("  [FAIL] \(label) (\(file):\(line))")
+    }
+}
+
+@main
+struct VoiceInputTestsRunner {
+    @MainActor
+    static func main() async {
+        print("Running VoiceInputTests...")
+
+        // 1. VoiceSettings persistence
+        let suiteName = "pebble.voice.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s1 = VoiceSettings(defaults: defaults)
+        check(s1.engineMode == .system, "default engineMode is .system")
+        check(s1.language == .auto, "default language is .auto")
+        check(s1.autoFallbackToSystem == true, "default autoFallbackToSystem is true")
+        check(s1.unfocusedLongPressEnabled == true, "default unfocusedLongPressEnabled is true")
+        check(s1.autoSendAfterDictate == false, "default autoSendAfterDictate is false")
+        check(s1.polishEnabled == false, "default polishEnabled is false")
+
+        s1.engineMode = .local
+        s1.selectedLocalModelId = VoiceModelCatalog.qwen06bCoreMLId
+        s1.language = .zh
+        s1.autoFallbackToSystem = false
+        s1.unfocusedLongPressEnabled = false
+        s1.autoSendAfterDictate = true
+        s1.polishEnabled = true
+
+        let s2 = VoiceSettings(defaults: defaults)
+        check(s2.engineMode == .local, "persisted engineMode is .local")
+        check(s2.selectedLocalModelId == VoiceModelCatalog.qwen06bCoreMLId, "persisted selectedLocalModelId matches")
+        check(s2.language == .zh, "persisted language is .zh")
+        check(s2.autoFallbackToSystem == false, "persisted autoFallbackToSystem is false")
+        check(s2.unfocusedLongPressEnabled == false, "persisted unfocusedLongPressEnabled is false")
+        check(s2.autoSendAfterDictate == true, "persisted autoSendAfterDictate is true")
+        check(s2.polishEnabled == true, "persisted polishEnabled is true")
+
+        // 2. VoiceModelCatalog device capability & disk gating
+        let aneSpec = VoiceModelCatalog.spec(for: VoiceModelCatalog.qwen17bANEId)!
+        let coreMLSpec = VoiceModelCatalog.spec(for: VoiceModelCatalog.qwen06bCoreMLId)!
+
+        let mac27High = VoiceDeviceCapabilities(
+            osMajorVersion: 27,
+            osMinorVersion: 0,
+            isAppleSiliconOrModernChip: true,
+            physicalMemoryGB: 32,
+            freeDiskGB: 50
+        )
+        check(
+            VoiceModelCatalog.eligibility(for: aneSpec, capabilities: mac27High, isMacOS: true) == .supported(recommended: true),
+            "macOS 27 Apple Silicon 50GB recommends 1.7B ANE"
+        )
+        check(
+            VoiceModelCatalog.eligibility(for: coreMLSpec, capabilities: mac27High, isMacOS: true) == .supported(recommended: false),
+            "macOS 27 Apple Silicon 50GB supports 0.6B CoreML (not primary recommended)"
+        )
+
+        let mac27LowDisk = VoiceDeviceCapabilities(
+            osMajorVersion: 27,
+            osMinorVersion: 0,
+            isAppleSiliconOrModernChip: true,
+            physicalMemoryGB: 16,
+            freeDiskGB: 8
+        )
+        check(
+            VoiceModelCatalog.eligibility(for: aneSpec, capabilities: mac27LowDisk, isMacOS: true) == .lowDisk(requiredGB: 15),
+            "macOS 27 with 8GB free reports lowDisk(15) for 1.7B ANE"
+        )
+        check(
+            VoiceModelCatalog.eligibility(for: coreMLSpec, capabilities: mac27LowDisk, isMacOS: true) == .supported(recommended: true),
+            "macOS 27 with 8GB free recommends 0.6B CoreML"
+        )
+
+        let mac14 = VoiceDeviceCapabilities(
+            osMajorVersion: 14,
+            osMinorVersion: 5,
+            isAppleSiliconOrModernChip: true,
+            physicalMemoryGB: 16,
+            freeDiskGB: 100
+        )
+        check(
+            VoiceModelCatalog.eligibility(for: coreMLSpec, capabilities: mac14, isMacOS: true) == .unsupportedOSOrHardware,
+            "macOS 14 marks 0.6B CoreML unsupported"
+        )
+
+        let ios18TinyDisk = VoiceDeviceCapabilities(
+            osMajorVersion: 18,
+            osMinorVersion: 0,
+            isAppleSiliconOrModernChip: false,
+            physicalMemoryGB: 6,
+            freeDiskGB: 1.5
+        )
+        check(
+            VoiceModelCatalog.eligibility(for: coreMLSpec, capabilities: ios18TinyDisk, isMacOS: false) == .lowDisk(requiredGB: 3),
+            "iOS 18 with 1.5GB free reports lowDisk(3) for 0.6B CoreML"
+        )
+
+        // 3. VoiceInputController state transitions
+        let ctrlSettings = VoiceSettings(defaults: defaults)
+        ctrlSettings.engineMode = .system
+        ctrlSettings.autoFallbackToSystem = true
+        let sysMock = MockVoiceEngine(badge: "MockSys", finalText: "ship it")
+        let ctrl = VoiceInputController(
+            settings: ctrlSettings,
+            systemEngineFactory: { sysMock },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) }
+        )
+
+        check(ctrl.state == .idle, "controller starts idle")
+        await ctrl.start(hotwords: ["pebble"])
+        check(ctrl.state == .listening, "controller transitions to listening")
+        check(ctrl.activeEngineBadge == "MockSys", "controller exposes active engine badge")
+        let committed = await ctrl.stopAndCommit()
+        check(committed == "ship it", "stopAndCommit returns finalized transcript")
+        check(ctrl.state == .idle, "controller returns to idle after commit")
+
+        // Cancel flow
+        await ctrl.start()
+        check(ctrl.isRecording, "controller is recording before cancel")
+        await ctrl.cancel()
+        check(ctrl.state == .idle && sysMock.cancelled, "cancel resets state and cancels engine")
+
+        // 4. Auto-fallback when local engine fails
+        ctrlSettings.engineMode = .local
+        ctrlSettings.selectedLocalModelId = VoiceModelCatalog.qwen06bCoreMLId
+        ctrlSettings.autoFallbackToSystem = true
+        let failingLocal = MockVoiceEngine(
+            badge: "MockLocal",
+            startError: VoiceRecognitionError.modelUnavailable("missing")
+        )
+        let fallbackSys = MockVoiceEngine(badge: "FallbackSys", finalText: "recovered")
+        let fallbackCtrl = VoiceInputController(
+            settings: ctrlSettings,
+            systemEngineFactory: { fallbackSys },
+            localEngineFactory: { _ in failingLocal },
+            permissionRequester: { .success(()) }
+        )
+        await fallbackCtrl.start()
+        check(fallbackCtrl.state == .listening, "auto-fallback keeps state listening")
+        check(fallbackCtrl.fallbackNoticeVisible == true, "auto-fallback sets fallbackNoticeVisible")
+        check(fallbackCtrl.activeEngineBadge == "FallbackSys", "auto-fallback switches badge to system engine")
+        let recoveredText = await fallbackCtrl.stopAndCommit()
+        check(recoveredText == "recovered", "auto-fallback commits transcript from system engine")
+
+        // 5. No fallback when autoFallbackToSystem == false
+        ctrlSettings.autoFallbackToSystem = false
+        let noFallbackCtrl = VoiceInputController(
+            settings: ctrlSettings,
+            systemEngineFactory: { fallbackSys },
+            localEngineFactory: { _ in failingLocal },
+            permissionRequester: { .success(()) }
+        )
+        await noFallbackCtrl.start()
+        if case .error = noFallbackCtrl.state {
+            check(true, "disabling autoFallback surfaces error state")
+        } else {
+            check(false, "disabling autoFallback surfaces error state")
+        }
+
+        // 6. Permission error flags
+        let deniedCtrl = VoiceInputController(
+            settings: ctrlSettings,
+            systemEngineFactory: { sysMock },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .failure(.microphonePermissionDenied) }
+        )
+        await deniedCtrl.start()
+        check(deniedCtrl.lastPermissionErrorIsMic == true, "mic permission denial sets flag")
+        deniedCtrl.dismissError()
+        check(deniedCtrl.state == .idle && deniedCtrl.lastPermissionErrorIsMic == false, "dismissError clears state and flags")
+
+        // 7. Voice polish state transition & success replacement
+        let polishSettings = VoiceSettings(defaults: defaults)
+        polishSettings.engineMode = .system
+        polishSettings.language = .en
+        polishSettings.polishEnabled = true
+        let rawEngine = MockVoiceEngine(badge: "MockSys", finalText: "um hello pebble ship it")
+        var observedPolishingState = false
+        var observedHotwords: [String] = []
+        var observedLang = ""
+        var polishCtrlRef: VoiceInputController?
+        let polishCtrl = VoiceInputController(
+            settings: polishSettings,
+            systemEngineFactory: { rawEngine },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) },
+            polishHandler: { text, lang, hotwords in
+                observedLang = lang
+                observedHotwords = hotwords
+                observedPolishingState = (polishCtrlRef?.state == .polishing)
+                return "Hello Pebble, ship it."
+            }
+        )
+        polishCtrlRef = polishCtrl
+        await polishCtrl.start(hotwords: ["Pebble"])
+        let polishedText = await polishCtrl.stopAndCommit()
+        check(observedPolishingState == true, "polish transitions state to .polishing")
+        check(observedLang == "en", "polish handler receives language")
+        check(observedHotwords == ["Pebble"], "polish handler receives hotwords")
+        check(polishedText == "Hello Pebble, ship it.", "polish replaces raw transcript on success")
+        check(polishCtrl.polishFallbackNoticeVisible == false, "polish success keeps fallback notice hidden")
+        check(polishCtrl.state == .idle, "polish returns controller to idle")
+
+        // 8. Voice polish error gracefully falls back to raw transcript
+        let fallbackPolishCtrl = VoiceInputController(
+            settings: polishSettings,
+            systemEngineFactory: { MockVoiceEngine(badge: "MockSys", finalText: "raw transcript kept") },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) },
+            polishHandler: { _, _, _ in
+                throw URLError(.timedOut)
+            }
+        )
+        await fallbackPolishCtrl.start()
+        let keptText = await fallbackPolishCtrl.stopAndCommit()
+        check(keptText == "raw transcript kept", "polish error falls back to raw transcript")
+        check(fallbackPolishCtrl.polishFallbackNoticeVisible == true, "polish error sets polishFallbackNoticeVisible")
+        check(fallbackPolishCtrl.state == .idle, "polish error returns controller to idle")
+
+        // 9. Mid-polish cancel() race: late polish response must be discarded
+        let raceSettings = VoiceSettings(defaults: defaults)
+        raceSettings.engineMode = .system
+        raceSettings.polishEnabled = true
+        var polishContinuation: CheckedContinuation<String, Error>?
+        var polishStartedCont: CheckedContinuation<Void, Never>?
+        let polishStarted = Task {
+            await withCheckedContinuation { cont in
+                polishStartedCont = cont
+            }
+        }
+        let raceCtrl = VoiceInputController(
+            settings: raceSettings,
+            systemEngineFactory: { MockVoiceEngine(badge: "MockSys", finalText: "stale transcript") },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) },
+            polishHandler: { _, _, _ in
+                try await withCheckedThrowingContinuation { cont in
+                    polishContinuation = cont
+                    polishStartedCont?.resume()
+                    polishStartedCont = nil
+                }
+            }
+        )
+        await raceCtrl.start()
+        let commitTask = Task { await raceCtrl.stopAndCommit() }
+        await polishStarted.value
+        check(raceCtrl.state == .polishing, "race test reaches .polishing state")
+        await raceCtrl.cancel()
+        check(raceCtrl.state == .idle, "cancel during polish transitions immediately to .idle")
+        polishContinuation?.resume(returning: "should be discarded")
+        let racedResult = await commitTask.value
+        check(racedResult == nil, "mid-polish cancel discards late response and returns nil")
+        check(raceCtrl.state == .idle, "state remains .idle after late polish response")
+        check(raceCtrl.polishFallbackNoticeVisible == false, "mid-polish cancel does not set fallback notice")
+
+        // 10. partialText preservation when stopAndFinalize throws
+        let partialSettings = VoiceSettings(defaults: defaults)
+        partialSettings.engineMode = .system
+        partialSettings.polishEnabled = true
+        var partialPolishedInput = ""
+        let throwingEngine = MockVoiceEngine(
+            badge: "MockSys",
+            stopError: VoiceRecognitionError.runtimeFailed("mic hiccup"),
+            finalText: "",
+            partialToEmit: "preserved partial"
+        )
+        let partialCtrl = VoiceInputController(
+            settings: partialSettings,
+            systemEngineFactory: { throwingEngine },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) },
+            polishHandler: { text, _, _ in
+                partialPolishedInput = text
+                return "Polished: \(text)"
+            }
+        )
+        await partialCtrl.start()
+        // Allow onPartial Task to flush to MainActor
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+        let partialResult = await partialCtrl.stopAndCommit()
+        check(partialPolishedInput == "preserved partial", "throwing stop preserves partialText into polish")
+        check(partialResult == "Polished: preserved partial", "throwing stop commits polished partialText")
+
+        // 11. Whitespace-only transcript returns nil and transitions to .idle
+        let wsSettings = VoiceSettings(defaults: defaults)
+        wsSettings.engineMode = .system
+        wsSettings.polishEnabled = false
+        let wsCtrl = VoiceInputController(
+            settings: wsSettings,
+            systemEngineFactory: { MockVoiceEngine(badge: "MockSys", finalText: "   \n\t  ", partialToEmit: "   ") },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) }
+        )
+        await wsCtrl.start()
+        let wsResult = await wsCtrl.stopAndCommit()
+        check(wsResult == nil, "whitespace-only transcript returns nil")
+        check(wsCtrl.state == .idle, "whitespace-only transcript returns to .idle")
+
+        // 12. Double start() isBusy guard
+        var engineFactoryCalls = 0
+        let guardSettings = VoiceSettings(defaults: defaults)
+        guardSettings.engineMode = .system
+        let guardCtrl = VoiceInputController(
+            settings: guardSettings,
+            systemEngineFactory: {
+                engineFactoryCalls += 1
+                return MockVoiceEngine(badge: "MockSys", finalText: "ok")
+            },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) }
+        )
+        await guardCtrl.start()
+        await guardCtrl.start()
+        check(engineFactoryCalls == 1, "double start() ignores second call while busy")
+        await guardCtrl.cancel()
+
+        // 13. Missing local model + autoFallbackToSystem == false enters .error
+        let missingLocalSettings = VoiceSettings(defaults: defaults)
+        missingLocalSettings.engineMode = .local
+        missingLocalSettings.selectedLocalModelId = "nonexistent-model"
+        missingLocalSettings.autoFallbackToSystem = false
+        let missingLocalCtrl = VoiceInputController(
+            settings: missingLocalSettings,
+            systemEngineFactory: { MockVoiceEngine(badge: "MockSys") },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) }
+        )
+        await missingLocalCtrl.start()
+        if case .error = missingLocalCtrl.state {
+            check(true, "missing local model without fallback enters .error")
+        } else {
+            check(false, "missing local model without fallback enters .error")
+        }
+
+        // 14. Golden JSON Contract (voice_polish_golden.json)
+        let root = repoRootURL()
+        let goldenURL = root.appendingPathComponent("testdata/voice/voice_polish_golden.json")
+        do {
+            let goldenData = try Data(contentsOf: goldenURL)
+            let golden = try JSONDecoder().decode(VoicePolishGoldenFixture.self, from: goldenData)
+            check(golden.schemaVersion == 1, "golden schemaVersion is 1")
+            check(golden.configs.count == 5, "golden contains 5 config fixtures")
+            check(golden.configs["unconfigured"]?.configured == false, "golden unconfigured.configured == false")
+            check(golden.configs["inherited"]?.inheritsBackground == true, "golden inherited.inheritsBackground == true")
+            check(golden.configs["dedicated_harness"]?.harness == "codex", "golden dedicated_harness.harness == codex")
+            check(golden.configs["dedicated_openai"]?.baseUrl == "https://dashscope.aliyuncs.com/compatible-mode/v1", "golden dedicated_openai.baseUrl matches")
+            check(golden.configs["dedicated_envref"]?.apiKeyEnvRef == "${VOICE_POLISH_KEY}", "golden dedicated_envref.apiKeyEnvRef matches")
+            check(golden.polishResults.count == 2, "golden contains 2 polishResult fixtures")
+            check(golden.polishResults["changed"]?.changed == true, "golden changed.changed == true")
+            check(golden.polishResults["changed"]?.durationMs == 240, "golden changed.durationMs == 240")
+            check(golden.polishResults["unchanged"]?.harness == "claude", "golden unchanged.harness == claude")
+            check(golden.polishResults["unchanged"]?.durationMs == 185, "golden unchanged.durationMs == 185")
+        } catch {
+            check(false, "failed to decode voice_polish_golden.json: \(error)")
+        }
+
+        // 15. WAV Audio Fixture Replay + VoiceAudioMeter clamping + LocalQwenASREngine fallback contract
+        let audioDir = root.appendingPathComponent("testdata/voice/audio", isDirectory: true)
+        do {
+            let silence = try WavFixtureReader.read(url: audioDir.appendingPathComponent("silence_500ms.wav"))
+            let tone = try WavFixtureReader.read(url: audioDir.appendingPathComponent("tone_500ms.wav"))
+            let noisy = try WavFixtureReader.read(url: audioDir.appendingPathComponent("noisy_500ms.wav"))
+
+            let silenceLevel = VoiceAudioMeter.rmsLevel(from: silence.samples)
+            let toneLevel = VoiceAudioMeter.rmsLevel(from: tone.samples)
+            let noisyLevel = VoiceAudioMeter.rmsLevel(from: noisy.samples)
+
+            check(silence.channels == 1 && silence.bitsPerSample == 16, "silence wav is 16-bit mono PCM")
+            check(silenceLevel == 0.0, "silence wav RMS level is 0.0 (got \(silenceLevel))")
+            check(toneLevel > 0.2 && toneLevel <= 1.0, "tone wav RMS level > 0.2 and clamped (got \(toneLevel))")
+            check(noisyLevel > 0.0 && noisyLevel < 1.0, "noisy wav RMS level between 0 and 1 (got \(noisyLevel))")
+            check(VoiceAudioMeter.rmsLevel(from: []) == 0.0, "empty samples RMS level is 0.0")
+            check(VoiceAudioMeter.rmsLevel(from: [Float](repeating: 10.0, count: 16)) == 1.0, "high amplitude clamps to 1.0")
+        } catch {
+            check(false, "failed to replay WAV fixtures: \(error)")
+        }
+
+        let missingModelURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pebble-missing-model-\(UUID().uuidString)", isDirectory: true)
+        let localFallbackEngine = LocalQwenASREngine(
+            modelId: VoiceModelCatalog.qwen06bCoreMLId,
+            modelURL: missingModelURL
+        )
+        do {
+            try await localFallbackEngine.start(
+                language: .auto,
+                hotwords: [],
+                onPartial: { _ in },
+                onLevel: { _ in }
+            )
+            check(false, "LocalQwenASREngine missing dir throws modelUnavailable")
+        } catch VoiceRecognitionError.modelUnavailable {
+            check(true, "LocalQwenASREngine missing dir throws modelUnavailable")
+        } catch {
+            check(false, "LocalQwenASREngine threw unexpected error: \(error)")
+        }
+
+        let emptyModelDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pebble-empty-model-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: emptyModelDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: emptyModelDir) }
+        let noCompiledEngine = LocalQwenASREngine(
+            modelId: VoiceModelCatalog.qwen06bCoreMLId,
+            modelURL: emptyModelDir
+        )
+        do {
+            try await noCompiledEngine.start(
+                language: .auto,
+                hotwords: [],
+                onPartial: { _ in },
+                onLevel: { _ in }
+            )
+            check(false, "LocalQwenASREngine without .mlmodelc throws modelUnavailable")
+        } catch VoiceRecognitionError.modelUnavailable {
+            check(true, "LocalQwenASREngine without .mlmodelc throws modelUnavailable")
+        } catch {
+            check(false, "LocalQwenASREngine threw unexpected error: \(error)")
+        }
+
+        print("Results: \(passed) passed, \(failed) failed")
+        if failed > 0 { exit(1) }
+    }
+}

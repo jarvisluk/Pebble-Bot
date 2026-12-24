@@ -157,6 +157,7 @@ type PortableBundle struct {
 	SessionContext                  *SessionContextConfig    `json:"sessionContext,omitempty"`
 	Memory                          *PortableMemoryConfig    `json:"memory,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
+	VoicePolishModel                *BackgroundModelConfig   `json:"voicePolishModel,omitempty"`
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	VaultSecurity                   *PortableVaultSecurity   `json:"vaultSecurity,omitempty"`
 	UIMode                          *PortableUIMode          `json:"uiMode,omitempty"`
@@ -968,6 +969,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
+		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
@@ -1084,6 +1086,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
+		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
@@ -2247,6 +2250,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			cfg.BackgroundModel, res.Changed = nextBG, true
 		}
 	}
+	if bundle.VoicePolishModel != nil {
+		if nextVP, vpChanged := applyPortableBackgroundModel(cfg.VoicePolishModel, bundle.VoicePolishModel, remoteHost, localHost); vpChanged {
+			cfg.VoicePolishModel, res.Changed = nextVP, true
+		}
+	}
 	if bundle.MeshSchedule != nil {
 		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 			cfg.Mesh, res.Changed = nextMesh, true
@@ -2366,6 +2374,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.BackgroundModel != nil {
 			if nextBG, _ := applyPortableBackgroundModel(raw.BackgroundModel, bundle.BackgroundModel, remoteHost, localHost); nextBG != nil {
 				raw.BackgroundModel = nextBG
+			}
+		}
+		if bundle.VoicePolishModel != nil {
+			if nextVP, _ := applyPortableBackgroundModel(raw.VoicePolishModel, bundle.VoicePolishModel, remoteHost, localHost); nextVP != nil {
+				raw.VoicePolishModel = nextVP
 			}
 		}
 		if bundle.MeshSchedule != nil {

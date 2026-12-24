@@ -1397,6 +1397,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	prevDeskHarness, prevDeskModel, prevDeskWorkerAt := h.cfg.DesktopHarness, h.cfg.DesktopModel, h.cfg.DesktopWorkerUpdatedAt
 	prevSubHarness, prevSubModel, prevSubWorkerAt := h.cfg.SubagentHarness, h.cfg.SubagentModel, h.cfg.SubagentWorkerUpdatedAt
 	prevBackgroundModel := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
+	prevVoicePolishModel := config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel)
 	prevSessionCtx := cloneSessionContextConfig(h.cfg.SessionContext)
 	prevDefPerm, prevDefPermAt := h.cfg.DefaultPermissionMode, h.cfg.DefaultPermissionModeUpdatedAt
 	prevDefRunSend, prevDefRunSendAt := h.cfg.DefaultRunningSendMode, h.cfg.DefaultRunningSendModeUpdatedAt
@@ -1482,6 +1483,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		}
 		h.cfg.Memory = prevMem
 		h.cfg.BackgroundModel = prevBackgroundModel
+		h.cfg.VoicePolishModel = prevVoicePolishModel
 		h.cfg.SessionContext = prevSessionCtx
 		h.cfg.DefaultPermissionMode = prevDefPerm
 		h.cfg.DefaultPermissionModeUpdatedAt = prevDefPermAt
@@ -1524,6 +1526,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	defRunSendChanged := prevDefRunSend != h.cfg.DefaultRunningSendMode || prevDefRunSendAt != h.cfg.DefaultRunningSendModeUpdatedAt
 	coordApproveChanged := !boolPtrEqualHub(prevCoordApprove, h.cfg.CoordinatorCanApprove) || prevCoordApproveAt != h.cfg.CoordinatorCanApproveUpdatedAt
 	bgModelChanged := !backgroundModelEqualHub(prevBackgroundModel, h.cfg.BackgroundModel)
+	voicePolishModelChanged := !backgroundModelEqualHub(prevVoicePolishModel, h.cfg.VoicePolishModel)
 	projectsChanged := !settingsOnlyFast && hasProjectUpdates && !projectsSliceEqualHub(prevProjects, h.cfg.Projects)
 	meshScheduleChanged := !meshConfigEqualHub(prevMesh, h.cfg.Mesh)
 	primaryChanged := h.cfg.PrimaryBotID != prevPrimary
@@ -1926,7 +1929,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if customHarnessesChanged {
 		harness.InvalidateDetectCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged || voicePolishModelChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()

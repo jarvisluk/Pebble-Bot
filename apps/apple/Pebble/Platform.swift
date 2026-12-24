@@ -1,4 +1,4 @@
-import AVKit; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
+import AVFAudio; import AVKit; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
 import VideoToolbox; import WebKit
 #if canImport(UIKit)
 import UIKit; typealias PlatformImage = UIImage
@@ -2254,7 +2254,7 @@ let hubComposerMaxInputHeight: CGFloat = {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     var body: some View {
@@ -2279,12 +2279,13 @@ struct HubComposerTextView: View {
             onPasteAttachments: onPasteAttachments,
             onMarkedTextChange: { marked in
                 if hasMarkedText != marked { hasMarkedText = marked }
-            }
+            },
+            onFocusChange: onFocusChange
         ) { h in
             if textHeight != h { textHeight = h }
         }
         #else
-        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments) { h in
+        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange) { h in
             if textHeight != h { textHeight = h }
         }
         #endif
@@ -2294,11 +2295,12 @@ struct HubComposerTextView: View {
 private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void
+    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
+        container.textView.onFocusChange = onFocusChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
@@ -2334,7 +2336,7 @@ private struct HubMacComposerText: NSViewRepresentable {
 }
 final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     let scrollView = NSScrollView(); let textView = HubNSComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: NSFont? = nil; private var lastReportedMarkedText: Bool = false
     init() {
         super.init(frame: .zero)
@@ -2404,7 +2406,12 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 }
 final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?; var onFocusChange: ((Bool) -> Void)?
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if result { onFocusChange?(true) }
+        return result
+    }
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         onCompositionChange?()
@@ -2420,6 +2427,7 @@ final class HubNSComposerTextView: NSTextView {
     override func resignFirstResponder() -> Bool {
         let result = super.resignFirstResponder()
         onCompositionChange?()
+        onFocusChange?(false)
         return result
     }
     override func keyDown(with event: NSEvent) {
@@ -2449,11 +2457,12 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange
+        container.onFocusChange = onFocusChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
@@ -2486,7 +2495,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
 }
 final class HubUIComposerContainer: UIView, UITextViewDelegate {
     let textView = HubUIComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
     init() {
         super.init(frame: .zero)
@@ -2525,6 +2534,12 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         onTextChange?(textView.text)
         recomputeHeight(async: false)
+    }
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        onFocusChange?(true)
+    }
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onFocusChange?(false)
     }
 }
 final class HubUIComposerTextView: UITextView {
@@ -3782,6 +3797,53 @@ struct PlatformMediaPreviewView: View {
             player = nil
         }
     }
+}
+
+var platformIsMacOS: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+func platformIsModernAppleChip(physicalMemoryGB: Double) -> Bool {
+    #if os(macOS)
+    #if arch(arm64)
+    return true
+    #else
+    return false
+    #endif
+    #else
+    // A17 Pro+ and M-series iPads generally expose >= 7.2 GB usable RAM.
+    return physicalMemoryGB >= 7.2
+    #endif
+}
+
+func platformActivateVoiceAudioSession() throws {
+    #if os(iOS)
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+    try session.setActive(true, options: .notifyOthersOnDeactivation)
+    #endif
+}
+
+func platformDeactivateVoiceAudioSession() {
+    #if os(iOS)
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    #endif
+}
+
+func platformOpenVoicePrivacySettings() {
+    #if os(macOS)
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+        openSystemSettingsURL(url)
+    }
+    #else
+    if let url = URL(string: UIApplication.openSettingsURLString) {
+        openSystemSettingsURL(url)
+    }
+    #endif
 }
 
 

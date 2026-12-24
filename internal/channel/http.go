@@ -526,6 +526,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("PATCH /api/settings", s.handlePutSettings)
 	mux.HandleFunc("POST /api/settings/background-model/test", s.handleTestBackgroundModel)
+	mux.HandleFunc("POST /api/settings/voice-polish-model/test", s.handleTestVoicePolishModel)
+	mux.HandleFunc("POST /api/voice/polish", s.handleVoicePolish)
 	mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
 	mux.HandleFunc("GET /api/debug/logs", s.handleDebugLogsGet)
 	mux.HandleFunc("POST /api/debug/logs", s.handleDebugLogsPost)

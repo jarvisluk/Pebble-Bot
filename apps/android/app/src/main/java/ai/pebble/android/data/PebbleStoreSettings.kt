@@ -425,3 +425,35 @@ internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsDat
     applySettingsFromServer(updated)
     return updated
 }
+
+internal suspend fun PebbleStore.saveSettingsImpl(patch: Map<String, Any?>): SettingsData {
+    val updated: SettingsData = api.call(
+        "/api/settings",
+        method = "PATCH",
+        body = patch,
+    )
+    applySettingsFromServer(updated)
+    return updated
+}
+
+internal suspend fun PebbleStore.testVoicePolishModelImpl(override: Map<String, Any?>? = null): BackgroundModelTestResp =
+    api.call(
+        "/api/settings/voice-polish-model/test",
+        method = "POST",
+        body = override ?: emptyMap<String, Any?>(),
+    )
+
+internal suspend fun PebbleStore.polishVoiceTranscriptImpl(
+    text: String,
+    language: String,
+    hotwords: List<String>,
+): VoicePolishResult =
+    api.call(
+        "/api/voice/polish",
+        method = "POST",
+        body = mapOf(
+            "text" to text,
+            "language" to language,
+            "hotwords" to hotwords,
+        ),
+    )
