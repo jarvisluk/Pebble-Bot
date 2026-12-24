@@ -1,6 +1,6 @@
 import QuickLook; import SwiftUI
 struct StageFilePreviewView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var filePath: String; var inWideStage: Bool = false; var onQuotePath: (String) -> Void; var onOpenDir: ((String) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var filePath: String; var inWideStage: Bool = false; var isFullscreen: Bool = false; var onToggleFullscreen: (() -> Void)? = nil; var onQuotePath: (String) -> Void; var onOpenDir: ((String) -> Void)? = nil
     @State private var preview: WorkspaceFileContent?
     @State private var loading = false; @State private var err = ""; @State private var seq = 0
     @State private var imageURL: URL?
@@ -8,54 +8,70 @@ struct StageFilePreviewView: View {
     @State private var downloading = false; @State private var toastMsg = ""; @State private var actionFeedback = 0
     var body: some View {
         let cardContent = VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text((filePath as NSString).lastPathComponent).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
-                    if filePath.contains("/") { Text(filePath).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                }
-                Spacer(minLength: 8)
-                if compact {
-                    HStack(spacing: 8) {
+            if !isFullscreen {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text((filePath as NSString).lastPathComponent).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                        if filePath.contains("/") { Text(filePath).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                    }
+                    Spacer(minLength: 8)
+                    if compact {
+                        HStack(spacing: 8) {
+                            if let onToggleFullscreen {
+                                Button {
+                                    actionFeedback += 1
+                                    onToggleFullscreen()
+                                } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(AppFont.font(.body, weight: .semibold)) }
+                                .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("fullscreen")).help(hub.t("fullscreen"))
+                            }
+                            Button {
+                                actionFeedback += 1
+                                onQuotePath(filePath)
+                            } label: { Image(systemName: "quote.bubble").font(AppFont.font(.body, weight: .semibold)) }
+                            .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("insertToChat")).help(hub.t("insertToChat"))
+                            Menu {
+                                Button {
+                                    Task { await downloadAndPreview() }
+                                } label: { Label(hub.t("openQuickLook"), systemImage: "square.and.arrow.up") }.disabled(downloading)
+                                Button {
+                                    actionFeedback += 1
+                                    Task { await loadFile() }
+                                } label: { Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise") }
+                            } label: {
+                                HubLoadingLabel(loading: downloading) { Image(systemName: "ellipsis.circle").font(AppFont.font(.body, weight: .semibold)) }
+                            }
+                            .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("moreActions")).help(hub.t("moreActions"))
+                        }
+                    } else {
                         Button {
                             actionFeedback += 1
                             onQuotePath(filePath)
-                        } label: { Image(systemName: "quote.bubble").font(AppFont.font(.body, weight: .semibold)) }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("insertToChat")).help(hub.t("insertToChat"))
-                        Menu {
-                            Button {
-                                Task { await downloadAndPreview() }
-                            } label: { Label(hub.t("openQuickLook"), systemImage: "square.and.arrow.up") }.disabled(downloading)
+                        } label: {
+                            if inWideStage { Label(hub.t("insertToChat"), systemImage: "quote.bubble").font(AppFont.font(.secondary, weight: .semibold)).lineLimit(1) } else { Image(systemName: "quote.bubble").font(AppFont.font(.body, weight: .semibold)) }
+                        }
+                        .buttonStyle(.bordered).controlSize(platformControlSize).fixedSize().accessibilityLabel(hub.t("insertToChat")).help(hub.t("insertToChat"))
+                        Button {
+                            Task { await downloadAndPreview() }
+                        } label: {
+                            HubLoadingLabel(loading: downloading) { Image(systemName: "square.and.arrow.up").font(AppFont.font(.body, weight: .semibold)) }
+                        }
+                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(downloading).accessibilityLabel(hub.t("openQuickLook"))
+                        .help(hub.t("openQuickLook"))
+                        Button {
+                            actionFeedback += 1
+                            Task { await loadFile() }
+                        } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.body, weight: .semibold)) }
+                        .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("refreshFiles")).help(hub.t("refreshFiles"))
+                        if let onToggleFullscreen {
                             Button {
                                 actionFeedback += 1
-                                Task { await loadFile() }
-                            } label: { Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise") }
-                        } label: {
-                            HubLoadingLabel(loading: downloading) { Image(systemName: "ellipsis.circle").font(AppFont.font(.body, weight: .semibold)) }
+                                onToggleFullscreen()
+                            } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(AppFont.font(.body, weight: .semibold)) }
+                            .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("fullscreen")).help(hub.t("fullscreen"))
                         }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("moreActions")).help(hub.t("moreActions"))
                     }
-                } else {
-                    Button {
-                        actionFeedback += 1
-                        onQuotePath(filePath)
-                    } label: {
-                        if inWideStage { Label(hub.t("insertToChat"), systemImage: "quote.bubble").font(AppFont.font(.secondary, weight: .semibold)).lineLimit(1) } else { Image(systemName: "quote.bubble").font(AppFont.font(.body, weight: .semibold)) }
-                    }
-                    .buttonStyle(.bordered).controlSize(platformControlSize).fixedSize().accessibilityLabel(hub.t("insertToChat")).help(hub.t("insertToChat"))
-                    Button {
-                        Task { await downloadAndPreview() }
-                    } label: {
-                        HubLoadingLabel(loading: downloading) { Image(systemName: "square.and.arrow.up").font(AppFont.font(.body, weight: .semibold)) }
-                    }
-                    .buttonStyle(.bordered).controlSize(platformControlSize).disabled(downloading).accessibilityLabel(hub.t("openQuickLook"))
-                    .help(hub.t("openQuickLook"))
-                    Button {
-                        actionFeedback += 1
-                        Task { await loadFile() }
-                    } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.body, weight: .semibold)) }
-                    .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("refreshFiles")).help(hub.t("refreshFiles"))
-                }
-            }.padding(.horizontal, 16).padding(.vertical, 12).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 0.5) }
+                }.padding(.horizontal, 16).padding(.vertical, 12).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 0.5) }
+            }
             if !toastMsg.isEmpty { StatusText(text: toastMsg, error: false).padding(.horizontal, 16).padding(.vertical, 8) }
             if loading { Spacer(); ProgressView(); Spacer() } else if !err.isEmpty {
                 HubEmptyState(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle", description: err) {
@@ -91,6 +107,17 @@ struct StageFilePreviewView: View {
         }
         cardContent
             .frame(maxWidth: .infinity, maxHeight: .infinity).background(inWideStage ? p.card : p.page).sensoryFeedback(.selection, trigger: actionFeedback)
+            .overlay(alignment: .topTrailing) {
+                if isFullscreen, let onToggleFullscreen {
+                    Button {
+                        actionFeedback += 1
+                        onToggleFullscreen()
+                    } label: { Image(systemName: "arrow.down.right.and.arrow.up.left").font(AppFont.font(.body, weight: .semibold)) }
+                    .buttonStyle(.bordered).buttonBorderShape(.circle).controlSize(platformControlSize)
+                    .accessibilityLabel(hub.t("deskExitFullscreen")).help(hub.t("deskExitFullscreen"))
+                    .padding(12)
+                }
+            }
             .task(id: "\(botId)|\(filePath)") {
                 preview = nil; imageURL = nil; toastMsg = ""; err = ""
                 await loadFile()
