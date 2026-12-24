@@ -1570,11 +1570,11 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				if len(texts) > 0 || streamedText {
 					needTextBreak = true
 				}
-				if name := strings.TrimSpace(evt.ToolName); name != "" {
+				if name := NormalizeToolDisplayName(evt.ToolName); name != "" {
 					partial.Tools = append(partial.Tools, name)
-				}
-				if opts.OnToolUse != nil {
-					opts.OnToolUse(evt.ToolName)
+					if opts.OnToolUse != nil {
+						opts.OnToolUse(name)
+					}
 				}
 			case "tool_execution_end":
 				timing.onToolEnd(evt.ToolCallID)

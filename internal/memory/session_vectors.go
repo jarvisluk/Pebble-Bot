@@ -177,7 +177,11 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 	}
 	zzIf(maxTurns <= 0, func() { maxTurns = sessionTurnMaxIndexPerFlush })
 	botID, sessionID = strings.TrimSpace(botID), strings.TrimSpace(sessionID)
-	where := []string{"m.text != ''", "m.role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')"}
+	where := []string{
+		"m.text != ''",
+		"m.role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')",
+		"NOT (m.role = 'agent_reply' AND m.session_id != '' AND m.turn > 0 AND EXISTS (SELECT 1 FROM messages m2 WHERE m2.bot_id = m.bot_id AND m2.session_id = m.session_id AND m2.turn = m.turn AND m2.role = 'assistant' AND TRIM(m2.text) != ''))",
+	}
 	var args []any
 	zzIf(botID != "", func() { where, args = append(where, "m.bot_id = ?"), append(args, botID) })
 	zzIf(sessionID != "", func() { where, args = append(where, "m.session_id = ?"), append(args, sessionID) })

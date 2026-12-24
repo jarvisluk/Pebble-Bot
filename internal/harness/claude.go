@@ -1130,7 +1130,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					case "tool_use":
 						sawToolUse = true
 						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
-						name := strings.TrimSpace(se.ContentBlock.Name)
+						name := NormalizeToolDisplayName(se.ContentBlock.Name)
 						if name == "" {
 							continue
 						}
@@ -1235,7 +1235,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					case "tool_use":
 						sawToolUse = true
-						name := strings.TrimSpace(c.Name)
+						name := NormalizeToolDisplayName(c.Name)
 						if name == "" {
 							continue
 						}
