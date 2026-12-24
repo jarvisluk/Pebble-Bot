@@ -921,7 +921,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	if execErr != nil {
 		card.ErrorText = execErr.Error()
 		if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {
-			h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: updated})
+			h.publishUpdatedMessage(updated)
 		}
 		return nil, execErr
 	}
@@ -933,7 +933,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	if !ok {
 		return nil, ErrCardNotFound
 	}
-	h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: updated})
+	h.publishUpdatedMessage(updated)
 	wokeBot, wokeTask := false, false
 	cardTaskID := strings.TrimSpace(card.TaskID)
 	if card.Status == state.ChatCardStatusConfirmed && card.WakeOnResolve {

@@ -354,6 +354,86 @@ func insertContextRotationTx(tx *sql.Tx, rec ContextRotationRecord) (ContextRota
 	}
 	return rec, nil
 }
+func upsertContextRotationFromJSONTx(tx *sql.Tx, dividerMsgUID, rotationJSON string) error {
+	rotationJSON = strings.TrimSpace(rotationJSON)
+	if rotationJSON == "" {
+		return nil
+	}
+	var rec ContextRotationRecord
+	if err := json.Unmarshal([]byte(rotationJSON), &rec); err != nil {
+		return nil
+	}
+	rec.ID = strings.TrimSpace(rec.ID)
+	rec.BotID = strings.TrimSpace(rec.BotID)
+	if rec.ID == "" || rec.BotID == "" {
+		return nil
+	}
+	if strings.TrimSpace(rec.DividerMsgUID) == "" {
+		rec.DividerMsgUID = strings.TrimSpace(dividerMsgUID)
+	}
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	recalledInt := zzPick(rec.RecalledAfter, 1, 0)
+	_, err := tx.Exec(
+		`
+		INSERT INTO context_rotations(
+			id, bot_id, old_session_id, new_session_id, harness, provider, model, reason, ttl_source,
+			idle_sec, effective_ttl_sec, hit_prob, prev_context_tokens, seed_messages,
+			seed_chars, memory_snapshot_chars, est_seed_tokens,
+			actual_first_turn_context_tokens, saved_tokens, warm_hit, recalled_after, divider_msg_uid,
+			created_at, completed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			new_session_id = CASE WHEN context_rotations.new_session_id = '' AND excluded.new_session_id != '' THEN excluded.new_session_id ELSE context_rotations.new_session_id END,
+			divider_msg_uid = CASE WHEN context_rotations.divider_msg_uid = '' AND excluded.divider_msg_uid != '' THEN excluded.divider_msg_uid ELSE context_rotations.divider_msg_uid END,
+			actual_first_turn_context_tokens = CASE WHEN context_rotations.actual_first_turn_context_tokens <= 0 AND excluded.actual_first_turn_context_tokens > 0 THEN excluded.actual_first_turn_context_tokens ELSE context_rotations.actual_first_turn_context_tokens END,
+			saved_tokens = CASE WHEN context_rotations.actual_first_turn_context_tokens <= 0 AND excluded.actual_first_turn_context_tokens > 0 THEN excluded.saved_tokens ELSE context_rotations.saved_tokens END,
+			completed_at = CASE WHEN context_rotations.completed_at = '' AND excluded.completed_at != '' THEN excluded.completed_at ELSE context_rotations.completed_at END,
+			recalled_after = CASE WHEN context_rotations.recalled_after = 0 AND excluded.recalled_after != 0 THEN excluded.recalled_after ELSE context_rotations.recalled_after END
+		WHERE
+			(context_rotations.new_session_id = '' AND excluded.new_session_id != '') OR
+			(context_rotations.divider_msg_uid = '' AND excluded.divider_msg_uid != '') OR
+			(context_rotations.actual_first_turn_context_tokens <= 0 AND excluded.actual_first_turn_context_tokens > 0) OR
+			(context_rotations.completed_at = '' AND excluded.completed_at != '') OR
+			(context_rotations.recalled_after = 0 AND excluded.recalled_after != 0)
+	`,
+		rec.ID, rec.BotID, rec.OldSessionID, rec.NewSessionID, rec.Harness, rec.Provider, rec.Model, rec.Reason, rec.TTLSource, rec.IdleSec, rec.EffectiveTTLSec, rec.HitProb, rec.PrevContextTokens, rec.SeedMessages, rec.SeedChars, rec.MemorySnapshotChars, rec.EstSeedTokens, rec.ActualFirstTurnContextTokens, rec.SavedTokens, encodeWarmHit(rec.WarmHit), recalledInt, rec.DividerMsgUID, rec.CreatedAt, rec.CompletedAt,
+	)
+	return err
+}
+func (s *Store) backfillContextRotationsFromMessages() {
+	if s == nil || s.db == nil {
+		return
+	}
+	rows, err := s.db.Query(`SELECT msg_uid, rotation_json FROM messages WHERE role = 'context_rotation' AND rotation_json != ''`)
+	if err != nil {
+		return
+	}
+	type item struct{ uid, json string }
+	var items []item
+	for rows.Next() {
+		var it item
+		if scanErr := rows.Scan(&it.uid, &it.json); scanErr == nil {
+			items = append(items, it)
+		}
+	}
+	_ = rows.Close()
+	if len(items) == 0 {
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, it := range items {
+		if err := upsertContextRotationFromJSONTx(tx, it.uid, it.json); err != nil {
+			return
+		}
+	}
+	_ = tx.Commit()
+}
 func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotationRecord, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -569,6 +649,13 @@ func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID stri
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+// estimateColdStartVarTokens converts persisted seed/memory character counts
+// into an approximate token count aligned with hub.estimateTextTokens
+// (ASCII/3.6 + non-ASCII*0.8, ~1/3 tok/char for typical mixed prose).
+func estimateColdStartVarTokens(seedChars, memChars int) int {
+	return (seedChars + memChars) / 3
+}
+
 func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 	if s == nil || s.db == nil {
 		return 0
@@ -598,7 +685,7 @@ func (s *Store) EmpiricalColdStartBaseTokens(botID, harnessKind string) int {
 		for rows.Next() {
 			var actual, seedChars, memChars int
 			if rows.Scan(&actual, &seedChars, &memChars) == nil && actual > 0 {
-				varEst := (seedChars + memChars) / 3
+				varEst := estimateColdStartVarTokens(seedChars, memChars)
 				base := actual - varEst
 				zzIf(base < 1000, func() { base = actual / 2 })
 				zzIf(base > 0, func() { vals = append(vals, base) })
@@ -854,7 +941,7 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 					newSessID:   rec.NewSessionID,
 					actual:      rec.ActualFirstTurnContextTokens,
 				})
-				varEst := (rec.SeedChars + rec.MemorySnapshotChars) / 3
+				varEst := estimateColdStartVarTokens(rec.SeedChars, rec.MemorySnapshotChars)
 				base := rec.ActualFirstTurnContextTokens - varEst
 				if base < 1000 {
 					base = rec.ActualFirstTurnContextTokens / 2

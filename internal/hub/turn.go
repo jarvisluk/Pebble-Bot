@@ -787,8 +787,8 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 		}
 	}
 	toolsSuffix := ""
-	if len(m.Tools) > 0 {
-		toolsSuffix = " [tools: " + strings.Join(m.Tools, ", ") + "]"
+	if summary := formatCompactToolSummary(m.Tools); summary != "" {
+		toolsSuffix = " [tools: " + summary + "]"
 	}
 	text := collapseLargeFencedBlocksForSeed(strings.TrimSpace(m.Text), seedFencedBlockMaxRunes)
 	text = truncateRunes(text, seedMessageMaxRunes)
@@ -798,7 +798,71 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 	return fmt.Sprintf("- %s%s: %s", speaker, toolsSuffix, text)
 }
 
-const seedFencedBlockMaxRunes = 320
+const (
+	seedFencedBlockMaxRunes = 320
+	seedToolLabelMaxRunes   = 48
+	seedToolsMaxRunes       = 160
+)
+
+func formatCompactToolSummary(tools []string) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	labels := make([]string, 0, len(tools))
+	seen := make(map[string]struct{}, len(tools))
+	for _, raw := range tools {
+		collapsed := strings.Join(strings.Fields(raw), " ")
+		if collapsed == "" {
+			continue
+		}
+		label := truncateRunes(collapsed, seedToolLabelMaxRunes)
+		if _, dup := seen[label]; dup {
+			continue
+		}
+		seen[label] = struct{}{}
+		labels = append(labels, label)
+	}
+	if len(labels) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	used := 0
+	included := 0
+	for i, label := range labels {
+		remainingAfter := len(labels) - i - 1
+		sep := ""
+		if included > 0 {
+			sep = ", "
+		}
+		// Reserve space for potential ", +N" suffix if more labels follow.
+		reserve := 0
+		if remainingAfter > 0 {
+			reserve = len(fmt.Sprintf(", +%d", remainingAfter))
+		}
+		need := utf8.RuneCountInString(sep) + utf8.RuneCountInString(label)
+		if included > 0 && used+need+reserve > seedToolsMaxRunes {
+			fmt.Fprintf(&out, ", +%d", len(labels)-included)
+			return out.String()
+		}
+		if included == 0 && need+reserve > seedToolsMaxRunes {
+			budget := seedToolsMaxRunes - reserve
+			if budget < 1 {
+				budget = seedToolsMaxRunes
+			}
+			out.WriteString(truncateRunes(label, budget))
+			included++
+			if remainingAfter > 0 {
+				fmt.Fprintf(&out, ", +%d", remainingAfter)
+			}
+			return out.String()
+		}
+		out.WriteString(sep)
+		out.WriteString(label)
+		used += need
+		included++
+	}
+	return out.String()
+}
 
 func collapseLargeFencedBlocksForSeed(s string, maxBlockRunes int) string {
 	if maxBlockRunes <= 0 || !strings.Contains(s, "```") {
@@ -996,7 +1060,25 @@ const (
 	workspaceChangedParallelWorkers = 8
 )
 
-var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
+var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".agents": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "memory": true, "state": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
+
+func isInternalWorkspaceNoisePath(relPath string) bool {
+	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "./")
+	if p == "" {
+		return true
+	}
+	base := strings.ToLower(p[strings.LastIndex(p, "/")+1:])
+	if base == ".ds_store" || strings.HasSuffix(base, ".pyc") {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		switch seg {
+		case ".agents", ".pebble", "memory", "state", "__pycache__":
+			return true
+		}
+	}
+	return false
+}
 
 type gitWorkspaceStatKey struct {
 	dirMtime   int64
@@ -1130,7 +1212,7 @@ func gitChangedWorkspaceFilesUncached(ctx context.Context, workspace string) (en
 		}
 		pathPart = strings.Trim(pathPart, `"`)
 		pathPart = filepath.ToSlash(pathPart)
-		if pathPart == "" {
+		if pathPart == "" || isInternalWorkspaceNoisePath(pathPart) {
 			continue
 		}
 		entry := pathPart
@@ -1244,6 +1326,9 @@ func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 			}
 			info, infoErr := d.Info()
 			if infoErr != nil {
+				return nil
+			}
+			if isInternalWorkspaceNoisePath(relSlash) {
 				return nil
 			}
 			if info.ModTime().After(since) {
@@ -1545,7 +1630,7 @@ func estimateTextTokens(s string) int {
 			nonASCIICount++
 		}
 	}
-	est := float64(asciiCount)/3.6 + float64(nonASCIICount)*1.3
+	est := float64(asciiCount)/3.6 + float64(nonASCIICount)*0.8
 	return int(math.Ceil(est))
 }
 func harnessColdStartTokens(harnessKind string) int {
@@ -1559,7 +1644,7 @@ func harnessColdStartTokens(harnessKind string) int {
 	case "codex":
 		return 12000
 	case "agy":
-		return 14000
+		return 10000
 	case "codebuddy", "qoder", "grok", "trae", "copilot", "kimi", "qwen", "minimax":
 		return 12000
 	default:
@@ -1853,6 +1938,17 @@ func firstLineSummary(s string, max int) string {
 	}
 	return string(r[:max-1]) + "…"
 }
+func dividerTimestampBeforeUser(store *state.Store, userMsgID string, fallback time.Time) string {
+	dividerTS := fallback.UTC().Add(-time.Millisecond)
+	if store != nil && userMsgID != "" {
+		if um, ok, _ := store.GetMessageByUID(userMsgID); ok {
+			if parsed, pOk := parseTimestamp(um.CreatedAt); pOk {
+				dividerTS = parsed.UTC().Add(-time.Millisecond)
+			}
+		}
+	}
+	return dividerTS.Format(state.FixedWidthUTCFormat)
+}
 func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn int) {
 	if h.store == nil || msgID == "" || sessionID == "" {
 		return
@@ -1862,7 +1958,7 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 	}
 	h.InvalidateBotStatusCache(botID)
 	if updated, ok, err := h.store.GetMessageByUID(msgID); err == nil && ok {
-		h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updated})
+		h.publishUpdatedMessage(updated)
 	}
 }
 func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
@@ -2342,7 +2438,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 					rotRec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: prevSess.ID, NewSessionID: newSess.ID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Reason: dec.Reason, TTLSource: dec.TTLSource, IdleSec: dec.IdleSec, EffectiveTTLSec: dec.EffectiveTTLSec, HitProb: dec.HitProb, PrevContextTokens: curCtx, SeedMessages: seedMsgs, SeedChars: seedChars, MemorySnapshotChars: memChars, EstSeedTokens: estSeedTokens, CreatedAt: turnStart.UTC().Format(time.RFC3339Nano)}
 					rotCopy := rotRec
-					dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
+					dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy, CreatedAt: dividerTimestampBeforeUser(h.store, userMsgID, turnStart)})
 					rotRec.DividerMsgUID = dividerMsg.ID
 					_, _ = h.store.InsertContextRotation(rotRec)
 				}
@@ -2396,6 +2492,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						hasUnseenDelta = true
 					}
 					sessionDbDur += h.now().Sub(dbT0)
+				}
+				if h.store != nil && sess.ID != "" && bot.Harness != "" {
+					dbT0 := h.now()
+					_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonNone)
+					h.InvalidateBotStatusCache(bot.ID)
+					binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+					if refreshed, ok := h.store.GetSessionByID(sess.ID); ok {
+						sess = refreshed
+					}
+					sessionDbDur += h.now().Sub(dbT0)
+				} else {
+					sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
 				}
 				effectiveRuntimeSessionID, isModelSwitchHandoff = "", !hasUnseenDelta
 			}
@@ -2491,7 +2599,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				trimmedMem := strings.TrimSpace(memSnapshot)
 				seedChars := utf8.RuneCountInString(seedBlock)
 				memChars := utf8.RuneCountInString(trimmedMem)
-				estSeed := estimateColdResetSeedTokens(seedBlock, trimmedMem, prompt)
+				estBase := 0
+				if h.store != nil {
+					estBase = h.store.EmpiricalColdStartBaseTokens(bot.ID, coldResetTarget.Harness)
+				}
+				if estBase < 3000 {
+					estBase = harnessColdStartTokens(coldResetTarget.Harness)
+					if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
+						estBase += estimateTextTokens(projCtx)
+					}
+				}
+				estSeed := estBase + estimateColdResetSeedTokens(seedBlock, trimmedMem, prompt)
 				coldResetRotRec = state.ContextRotationRecord{
 					ID:                  state.NewContextRotationID(),
 					BotID:               bot.ID,
@@ -2508,6 +2626,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					EstSeedTokens:       estSeed,
 					CreatedAt:           turnStart.UTC().Format(time.RFC3339Nano),
 				}
+				dividerCreatedAt := dividerTimestampBeforeUser(h.store, userMsgID, turnStart)
 				rotCopy := coldResetRotRec
 				dividerMsg := h.appendMessage(state.ChatMessage{
 					BotID:     bot.ID,
@@ -2517,6 +2636,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					From:      "system",
 					Text:      "",
 					Rotation:  &rotCopy,
+					CreatedAt: dividerCreatedAt,
 				})
 				coldResetDividerID = dividerMsg.ID
 				coldResetRotRec.DividerMsgUID = dividerMsg.ID
@@ -3781,7 +3901,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if commitRes.CompletedRotation != nil && commitRes.CompletedRotation.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(commitRes.CompletedRotation.DividerMsgUID, *commitRes.CompletedRotation); uErr == nil && ok {
-					h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+					h.publishUpdatedMessage(updatedMsg)
 				}
 			}
 			if usedRunnerd {
@@ -3837,7 +3957,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					coldResetRotRec.SavedTokens = coldResetRotRec.PrevContextTokens - postTok
 					coldResetRotRec.CompletedAt = h.now().UTC().Format(time.RFC3339Nano)
 					if updatedMsg, ok, uErr := h.store.CompleteContextRotationAndDivider(coldResetRotRec.ID, coldResetDividerID, coldResetRotRec); uErr == nil && ok {
-						h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+						h.publishUpdatedMessage(updatedMsg)
 					}
 				}
 			}
@@ -3848,7 +3968,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 				if postTok > 0 {
 					if updatedMsg, ok, uErr := h.store.BackfillPendingManualRotationAndDivider(bot.ID, sess.ID, postTok); uErr == nil && ok {
-						h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+						h.publishUpdatedMessage(updatedMsg)
 					}
 				}
 			}

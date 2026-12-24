@@ -563,6 +563,12 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 			st.QueueHeld = remote.QueueHeld
 			st.QueuedItems = remote.QueuedItems
 			st.LiveTurn = remote.LiveTurn
+			if st.Session != nil && remote.LiveTurn != nil && (remote.LiveTurn.SessionID == "" || remote.LiveTurn.SessionID == st.Session.ID) && remote.LiveTurn.ContextTokens > 0 {
+				st.Session.LastContextTokens = remote.LiveTurn.ContextTokens
+				if remote.LiveTurn.ContextWindowTokens > 0 {
+					st.Session.LastContextWindowTokens = remote.LiveTurn.ContextWindowTokens
+				}
+			}
 		}
 	}
 	return st

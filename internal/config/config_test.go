@@ -94,13 +94,14 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 	tbFailNowIf(t, !cfg.Bots[0].PrivateSessions, "expected PrivateSessions=true")
 	pebbleMD, err := os.ReadFile(filepath.Join(cfg.SharedDir, PlatformInstructionsFilename))
 	tbFailIf(t, err != nil, "expected _shared/PEBBLE.md: %v", err)
-	if !strings.Contains(string(pebbleMD), "recall_session") || !strings.Contains(string(pebbleMD), "search_history(") || !strings.Contains(string(pebbleMD), "recall_memory") || !strings.Contains(string(pebbleMD), "read_memory") || !strings.Contains(string(pebbleMD), "save_memory") || !strings.Contains(string(pebbleMD), "open_stage") || !strings.Contains(string(pebbleMD), "pebble memory") || !strings.Contains(string(pebbleMD), "External Memory Boundary") || strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") || !strings.Contains(string(pebbleMD), "desktop_task") || !strings.Contains(string(pebbleMD), "wakeup_schedule") || !strings.Contains(string(pebbleMD), "task_land") ||
-		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "call `request_secret`") || !strings.Contains(string(pebbleMD), "pebble bot") ||
-		!strings.Contains(string(pebbleMD), "pebble stage") || !strings.Contains(string(pebbleMD), "pebble task") ||
-		!strings.Contains(string(pebbleMD), "pebble cache") || !strings.Contains(string(pebbleMD), ".pebble/context.json") ||
-		!strings.Contains(string(pebbleMD), "pebble settings") || !strings.Contains(string(pebbleMD), "pebble-setup") ||
-		!strings.Contains(string(pebbleMD), "update") || strings.Contains(string(pebbleMD), "node_desktop") {
+	if !strings.Contains(string(pebbleMD), "recall_session") || !strings.Contains(string(pebbleMD), "search_history(") || !strings.Contains(string(pebbleMD), "recall_memory") || !strings.Contains(string(pebbleMD), "save_memory") || !strings.Contains(string(pebbleMD), "expand_compact") || !strings.Contains(string(pebbleMD), "desktop_task") || !strings.Contains(string(pebbleMD), "wakeup_schedule") || !strings.Contains(string(pebbleMD), "task_land") ||
+		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "request_secret") || !strings.Contains(string(pebbleMD), "pebble task") ||
+		!strings.Contains(string(pebbleMD), "discover_tools") || !strings.Contains(string(pebbleMD), "call_tool") ||
+		!strings.Contains(string(pebbleMD), "pebble-setup") || strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") || strings.Contains(string(pebbleMD), "node_desktop") {
 		t.Fatalf("unexpected PEBBLE.md content:\n%s", pebbleMD)
+	}
+	if len(pebbleMD) > 1600 {
+		t.Fatalf("PEBBLE.md grew to %d bytes (slim budget <= 1600):\n%s", len(pebbleMD), pebbleMD)
 	}
 	ctxPath := filepath.Join(cfg.Bots[0].Workspace, WorkspaceContextDir, WorkspaceContextFile)
 	ctxInfo, err := os.Stat(ctxPath)

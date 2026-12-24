@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 )
 
-const ToolsetCore, ToolsetFull, defaultMaxRPCFrameBytes, defaultMaxConcurrentRPC = "core", "full", 8 * 1024 * 1024, 32
+const ToolsetSlim, ToolsetCore, ToolsetFull, defaultMaxRPCFrameBytes, defaultMaxConcurrentRPC = "slim", "core", "full", 8 * 1024 * 1024, 32
 
 var errRPCFrameTooLarge = errors.New("JSON-RPC frame exceeds maximum size")
 
@@ -161,13 +161,21 @@ func resolveToolset(explicit string) string {
 	if v == "" {
 		v = strings.ToLower(strings.TrimSpace(config.LookupEnv("PEBBLE_MCP_TOOLSET", "BOT_HUB_MCP_TOOLSET")))
 	}
-	if v == ToolsetFull {
+	switch v {
+	case ToolsetFull:
 		return ToolsetFull
-	}
-	if v == ToolsetVault {
+	case ToolsetVault:
 		return ToolsetVault
+	case ToolsetCore:
+		return ToolsetCore
+	case ToolsetSlim:
+		return ToolsetSlim
+	default:
+		return ToolsetSlim
 	}
-	return ToolsetCore
+}
+func SlimToolNames() []string {
+	return []string{"discover_tools", "call_tool", "send_message", "recall_memory", "save_memory", "recall_session"}
 }
 func CoreToolNames() []string {
 	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "search_history", "recall_session", "compact_context", "expand_compact", "list_sessions", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "list_vault_items", "wakeup_schedule", "wakeup_list", "wakeup_cancel", "doc_search", "discover_tools", "call_tool"}
@@ -1740,8 +1748,8 @@ var (
 	cachedToolDefs        []map[string]any
 	cachedToolMap         map[string]map[string]any
 	cachedToolJSONMap        map[string][]byte
-	visibleToolsJSONTable    [128]atomic.Pointer[json.RawMessage]
-	visibleToolsJSONAnyTable [128]atomic.Pointer[any]
+	visibleToolsJSONTable    [256]atomic.Pointer[json.RawMessage]
+	visibleToolsJSONAnyTable [256]atomic.Pointer[any]
 )
 
 func cachedToolDefinitionsByName() map[string]map[string]any {
@@ -1772,6 +1780,9 @@ func computeVisibleToolsKey(client *pebbleapi.Client, toolset string) uint8 {
 		if toolset == ToolsetFull {
 			return 1 << 2
 		}
+		if toolset == ToolsetSlim {
+			return 1 << 7
+		}
 		return 0
 	}
 	var key uint8
@@ -1790,6 +1801,11 @@ func computeVisibleToolsKey(client *pebbleapi.Client, toolset string) uint8 {
 				key |= 1 << 4
 			} else if client.Policy().CoordinatorCanApprove {
 				key |= 1 << 5
+			}
+		} else if toolset == ToolsetSlim {
+			key |= 1 << 7
+			if client.RippleID() != "" {
+				key |= 1 << 6
 			}
 		} else if client.RippleID() != "" {
 			key |= 1 << 6
@@ -1828,6 +1844,21 @@ func visibleToolNamesForKey(key uint8) []string {
 		}
 		if !hasTaskScope && canApprove {
 			names = append(names, "task_approve")
+		}
+		return names
+	case key&(1<<7) != 0:
+		isSubBot := key&(1<<3) != 0
+		hasRipple := key&(1<<6) != 0
+		base := SlimToolNames()
+		names := make([]string, 0, len(base)+2)
+		for _, n := range base {
+			if isSubBot && n == "send_message" {
+				continue
+			}
+			names = append(names, n)
+		}
+		if hasRipple {
+			names = append(names, "ripple_post", "ripple_read")
 		}
 		return names
 	default:

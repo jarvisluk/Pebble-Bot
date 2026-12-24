@@ -263,6 +263,7 @@ func NewStore(filePath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy state: %w", err)
 	}
+	s.backfillContextRotationsFromMessages()
 	if dbPath != ":memory:" {
 		readDB, err := openSQLiteReadOnly(dbPath)
 		if err != nil {
@@ -351,6 +352,19 @@ func NewStore(filePath string) (*Store, error) {
 		  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 		  AND sender NOT LIKE 'routine:%'
 		  AND TRIM(text) != ''
+		  AND NOT (
+		    messages.role = 'agent_reply'
+		    AND messages.session_id != ''
+		    AND messages.turn > 0
+		    AND EXISTS (
+		      SELECT 1 FROM messages m2
+		      WHERE m2.bot_id = messages.bot_id
+		        AND m2.session_id = messages.session_id
+		        AND m2.turn = messages.turn
+		        AND m2.role = 'assistant'
+		        AND TRIM(m2.text) != ''
+		    )
+		  )
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`)

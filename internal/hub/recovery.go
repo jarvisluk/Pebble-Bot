@@ -104,7 +104,9 @@ func buildCrashRecoveryPrompt(originalPrompt string, tools []string, partialText
 	if len(tools) > 0 {
 		shown := tools
 		zzIf(len(shown) > 12, func() { shown = shown[len(shown)-12:] })
-		notes = append(notes, "Tools already invoked before restart: "+strings.Join(shown, ", ")+".")
+		if compact := formatCompactToolSummary(shown); compact != "" {
+			notes = append(notes, "Tools already invoked before restart: "+compact+".")
+		}
 	}
 	if trimmed := strings.TrimSpace(partialText); trimmed != "" {
 		excerpt := trimmed

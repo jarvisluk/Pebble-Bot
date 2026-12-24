@@ -1391,6 +1391,14 @@ func TestACPToolDisplayNameFieldFallback(t *testing.T) {
 	if got := u.toolDisplayName(); got != "legacy_tool" {
 		t.Fatalf("toolDisplayName() with ToolName = %q, want legacy_tool", got)
 	}
+	u.Title = "python3 - <<'EOF'\n" + strings.Repeat("print('hello world')\n", 40) + "EOF"
+	gotLong := u.toolDisplayName()
+	if n := len([]rune(gotLong)); n != acpToolDisplayNameMaxRunes {
+		t.Fatalf("toolDisplayName() long title rune count = %d, want %d (%q)", n, acpToolDisplayNameMaxRunes, gotLong)
+	}
+	if !strings.HasSuffix(gotLong, "…") {
+		t.Fatalf("toolDisplayName() long title missing ellipsis: %q", gotLong)
+	}
 }
 
 func TestACPRPCErrorDataDetails(t *testing.T) {
