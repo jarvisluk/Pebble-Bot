@@ -75,6 +75,27 @@ class GenerateWinSysoStdlibTest(unittest.TestCase):
             actual = (REPO_ROOT / rel).read_bytes()
             self.assertEqual(actual, data, f"byte mismatch for {rel}")
 
+    def test_verify_ico_frames_match_png(self) -> None:
+        mod = _load_generate_win_syso()
+        src_png = REPO_ROOT / "cmd" / "bot-hub-desktop" / "assets" / "app_icon.png"
+        ico_path = REPO_ROOT / "cmd" / "bot-hub-desktop" / "assets" / "app_icon.ico"
+        frames = mod.decode_ico_frames(ico_path)
+        self.assertTrue(mod.verify_ico_frames_match_png(src_png, frames))
+        # Missing size should fail even without PIL.
+        self.assertFalse(mod.verify_ico_frames_match_png(src_png, frames[:-1]))
+        try:
+            import io
+            from PIL import Image
+        except ModuleNotFoundError:
+            return
+        # Mutated pixels in a frame should be detected as drift when PIL is installed.
+        size0, png0 = frames[0]
+        tampered = Image.new("RGBA", (size0, size0), (255, 0, 255, 255))
+        buf = io.BytesIO()
+        tampered.save(buf, format="PNG")
+        bad_frames = [(size0, buf.getvalue()), *frames[1:]]
+        self.assertFalse(mod.verify_ico_frames_match_png(src_png, bad_frames))
+
     def test_pure_stdlib_cli_checks(self) -> None:
         py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
         for cmd in (

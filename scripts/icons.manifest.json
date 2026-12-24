@@ -1,7 +1,7 @@
 {
   "generators": {
     "scripts/generate-icons.swift": "052c2bcc74b5ace951903ee17018f2693804ff60de2b2e61d8908ca11af2640e",
-    "scripts/generate-win-syso.py": "17f90a3ad178107787590480721acbec99ceb522420a616668757c0f3f8f92ab"
+    "scripts/generate-win-syso.py": "06a9d9d1b0df5799594ee15fa670ebf3450b47b06e96c546f17d47f1930042cf"
   },
   "harness_sources": {
     "web/src/assets/harnesses/agy.svg": "652128cf55a28bb958563ee372d0bd00208d9e6fd446f523f77aafd811eef8ca",

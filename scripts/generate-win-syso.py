@@ -41,6 +41,36 @@ def encode_png_frames(src_png: Path) -> list[tuple[int, bytes]]:
     return frames
 
 
+def verify_ico_frames_match_png(src_png: Path, frames: list[tuple[int, bytes]]) -> bool:
+    """Verify ICO frames have all ICON_SIZES and (when PIL is available) match src_png pixels.
+
+    Comparing decoded RGBA pixels instead of re-encoded PNG bytes avoids false drift across
+    OSes/Pillow/zlib versions (e.g. macOS libz vs Linux zlib-ng) whose PNG compression differs
+    even when every pixel is identical.
+    """
+    if [size for size, _ in frames] != list(ICON_SIZES):
+        return False
+    try:
+        from PIL import Image, ImageChops
+    except ModuleNotFoundError as exc:
+        if exc.name == "PIL":
+            return True
+        raise
+    src_img = Image.open(src_png).convert("RGBA")
+    for size, png_bytes in frames:
+        expected_img = src_img if src_img.size == (size, size) else src_img.resize((size, size), Image.Resampling.LANCZOS)
+        try:
+            actual_img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+        except Exception:
+            return False
+        if actual_img.size != (size, size):
+            return False
+        extrema = ImageChops.difference(actual_img, expected_img).getextrema()
+        if max(hi for _, hi in extrema) > 1:
+            return False
+    return True
+
+
 def decode_ico_frames(ico_path: Path) -> list[tuple[int, bytes]]:
     """Parse PNG frames out of an existing multi-size .ico file using pure stdlib."""
     data = ico_path.read_bytes()
@@ -321,6 +351,7 @@ def main() -> None:
     src_png = assets_dir / "app_icon.png"
     ico_path = assets_dir / "app_icon.ico"
 
+    ico_pixel_drift = False
     if syso_only:
         if ico_path.is_file():
             frames = decode_ico_frames(ico_path)
@@ -329,15 +360,15 @@ def main() -> None:
                 raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
             frames = encode_png_frames(src_png)
     elif check_only:
-        try:
-            if not src_png.is_file():
-                raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
-            frames = encode_png_frames(src_png)
-        except ModuleNotFoundError as exc:
-            if exc.name == "PIL" and ico_path.is_file():
-                frames = decode_ico_frames(ico_path)
-            else:
-                raise
+        if not src_png.is_file():
+            raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
+        if not ico_path.is_file():
+            raise SystemExit(
+                f"Windows icon/syso drift detected: {ico_path.relative_to(root)} "
+                "(run `python3 scripts/generate-win-syso.py` to regenerate)"
+            )
+        frames = decode_ico_frames(ico_path)
+        ico_pixel_drift = not verify_ico_frames_match_png(src_png, frames)
     else:
         if not src_png.is_file():
             raise SystemExit(f"Missing {src_png}; run `swift scripts/generate-icons.swift` first.")
@@ -411,6 +442,8 @@ def main() -> None:
             for path, expected in targets
             if not path.is_file() or path.read_bytes() != expected
         ]
+        if ico_pixel_drift and str(ico_path.relative_to(root)) not in drifted:
+            drifted.insert(0, str(ico_path.relative_to(root)))
         if drifted:
             hint = (
                 "python3 scripts/generate-win-syso.py --syso-only"
