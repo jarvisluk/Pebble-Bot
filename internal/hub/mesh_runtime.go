@@ -39,17 +39,18 @@ type MeshSecurityStatus struct {
 	PQPubKeyFingerprint string `json:"pqPubKeyFingerprint,omitempty"`
 }
 type MeshStatus struct {
-	Enabled        bool                `json:"enabled"`
-	MeshID         string              `json:"meshId,omitempty"`
-	PeerID         string              `json:"peerId,omitempty"`
-	Link           string              `json:"link,omitempty"`
-	ListenAddrs    []string            `json:"listenAddrs"`
-	RelayAddr      string              `json:"relayAddr,omitempty"`
-	TailcatAddr    string              `json:"tailcatAddr,omitempty"`
-	Security       *MeshSecurityStatus `json:"security,omitempty"`
-	ConnectedPeers []string            `json:"connectedPeers"`
-	EventLogCount  int64               `json:"eventLogCount"`
-	Error          string              `json:"error,omitempty"`
+	Enabled              bool                `json:"enabled"`
+	MeshID               string              `json:"meshId,omitempty"`
+	PeerID               string              `json:"peerId,omitempty"`
+	Link                 string              `json:"link,omitempty"`
+	ListenAddrs          []string            `json:"listenAddrs"`
+	RelayAddr            string              `json:"relayAddr,omitempty"`
+	TailcatAddr          string              `json:"tailcatAddr,omitempty"`
+	Security             *MeshSecurityStatus `json:"security,omitempty"`
+	ConnectedPeers       []string            `json:"connectedPeers"`
+	EventLogCount        int64               `json:"eventLogCount"`
+	CallerPeerRegistered *bool               `json:"callerPeerRegistered,omitempty"`
+	Error                string              `json:"error,omitempty"`
 }
 
 func (h *Hub) meshStateDir() string {

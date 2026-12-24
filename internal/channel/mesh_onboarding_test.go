@@ -5,11 +5,13 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
+	"bot-hub/internal/tunnel"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/tailscale/tailcat"
 	"net/http"
 	"net/http/httptest"
@@ -708,4 +710,301 @@ func TestLANJoinRequestNotFoundAndExpiryBroadcast(t *testing.T) {
 	}
 	tbMustf(t, json.Unmarshal(rejRec.Body.Bytes(), &conflictBody), "decode conflict body: %v")
 	tbFailIf(t, conflictBody.Code != "join_request_expired" || conflictBody.Status != "expired", "unexpected conflict body: %+v", conflictBody)
+}
+
+func TestMeshPullEnrollPreflightCircuitBreakerAndNonEmptyGuard(t *testing.T) {
+	srvMesh, _ := newMeshOnboardingTestServer(t, "mesh-admin-tok")
+	srvTarget, hubTarget := newMeshOnboardingTestServer(t, "target-admin-tok")
+	origTargetMeshID := srvTarget.meshFingerprint()
+
+	doReq := func(h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 0. Verify ResolvePairingDirectionWithContext wrapper is fail-closed for standalone & untrusted targets.
+	falseVal := false
+	trueVal := true
+	tbFailIf(t, srvMesh.resolvePairingDirection(mesh.PairingNodeContext{
+		PeerID:       srvTarget.hub.MeshNode().PeerID().String(),
+		MeshID:       origTargetMeshID,
+		MeshSize:     1,
+		PebbleLinked: &falseVal,
+	}) != mesh.PairingDirectionJoinTarget, "standalone target must resolve to join_target")
+	tbFailIf(t, srvMesh.resolvePairingDirection(mesh.PairingNodeContext{
+		PeerID:       srvMesh.hub.MeshNode().PeerID().String(),
+		MeshID:       srvMesh.meshFingerprint(),
+		MeshSize:     1,
+		PebbleLinked: &trueVal,
+	}) != mesh.PairingDirectionAlreadySameMesh, "same peer must resolve to same_mesh")
+
+	// 1. pullEnroll=true invite rejects standalone (pebbleLinked=false), targetMeshId mismatch, and self-pairing WITHOUT burning the single-use invite.
+	pullInvRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/invites", "mesh-admin-tok", `{"pullEnroll":true,"ttlSeconds":300}`)
+	if pullInvRec.Code != http.StatusOK {
+		t.Fatalf("create pullEnroll invite failed: %d %s", pullInvRec.Code, pullInvRec.Body.String())
+	}
+	var pullInv meshInviteRecord
+	tbMustf(t, json.Unmarshal(pullInvRec.Body.Bytes(), &pullInv), "decode pullEnroll invite: %v")
+	tbFailIf(t, !pullInv.PebbleLinked, "expected pebbleLinked=true on invite record")
+	parsedPull, err := mesh.ParseInviteURI(pullInv.URI)
+	tbMustf(t, err, "parse pull invite uri: %v")
+	tbFailIf(t, parsedPull.PebbleLinked == nil || !*parsedPull.PebbleLinked, "expected pl=1 in invite URI %q", pullInv.URI)
+
+	// 1a. Standalone caller (pebbleLinked=false) -> 409 standalone_pull_unsupported, invite NOT burned.
+	standaloneBody, _ := json.Marshal(map[string]any{
+		"enrollToken":  parsedPull.EnrollToken,
+		"peerId":       srvTarget.hub.MeshNode().PeerID().String(),
+		"name":         "Standalone Box",
+		"pebbleLinked": false,
+	})
+	standaloneRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(standaloneBody))
+	tbFailIf(t, standaloneRec.Code != http.StatusConflict || !strings.Contains(standaloneRec.Body.String(), mesh.PairingErrCodeStandalonePullUnsupported),
+		"expected 409 standalone_pull_unsupported, got %d %s", standaloneRec.Code, standaloneRec.Body.String())
+
+	// 1b. Mismatched targetMeshId -> 409 mesh_id_mismatch, invite NOT burned.
+	mismatchBody, _ := json.Marshal(map[string]any{
+		"enrollToken":  parsedPull.EnrollToken,
+		"peerId":       srvTarget.hub.MeshNode().PeerID().String(),
+		"name":         "Target Box",
+		"targetMeshId": "deadbeefcafe",
+		"pebbleLinked": true,
+	})
+	mismatchRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(mismatchBody))
+	tbFailIf(t, mismatchRec.Code != http.StatusConflict || !strings.Contains(mismatchRec.Body.String(), "mesh_id_mismatch"),
+		"expected 409 mesh_id_mismatch, got %d %s", mismatchRec.Code, mismatchRec.Body.String())
+
+	// 1c. Self-pairing -> 409 self_pairing_blocked, invite NOT burned.
+	selfBody, _ := json.Marshal(map[string]any{
+		"enrollToken":  parsedPull.EnrollToken,
+		"peerId":       srvMesh.hub.MeshNode().PeerID().String(),
+		"name":         "Self",
+		"pebbleLinked": true,
+	})
+	selfRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(selfBody))
+	tbFailIf(t, selfRec.Code != http.StatusConflict || !strings.Contains(selfRec.Body.String(), mesh.PairingErrCodeSelfPairingBlocked),
+		"expected 409 self_pairing_blocked, got %d %s", selfRec.Code, selfRec.Body.String())
+
+	// 2. Make srvTarget belong to a healthy multi-node Mesh (cachedMeshPeerCount > 1) by adding a peer observation.
+	srvTarget.fleetObsMu.Lock()
+	if srvTarget.fleetPeerObs == nil {
+		srvTarget.fleetPeerObs = make(map[string]cluster.PeerObservation)
+	}
+	srvTarget.fleetPeerObs["peer-healthy-mac"] = cluster.PeerObservation{Online: true, LastSeenAt: time.Now()}
+	srvTarget.fleetObsMu.Unlock()
+	if srvTarget.cachedMeshPeerCount() <= 1 {
+		t.Fatalf("expected srvTarget to have >1 peers, got %d", srvTarget.cachedMeshPeerCount())
+	}
+
+	// srvTarget creates a unified QR invite.
+	targetInvRec := doReq(srvTarget.srv.Handler, http.MethodPost, "/api/mesh/invites", "target-admin-tok", `{"maxUses":1,"ttlSeconds":300}`)
+	if targetInvRec.Code != http.StatusOK {
+		t.Fatalf("create srvTarget invite failed: %d %s", targetInvRec.Code, targetInvRec.Body.String())
+	}
+	var targetInv meshInviteRecord
+	tbMustf(t, json.Unmarshal(targetInvRec.Body.Bytes(), &targetInv), "decode srvTarget invite: %v")
+	parsedTargetInv, err := mesh.ParseInviteURI(targetInv.URI)
+	tbMustf(t, err, "parse srvTarget invite: %v")
+
+	// 2a. direction="pull" from a standalone initiator (pl=0) -> 409 standalone_pull_unsupported, srvTarget invite NOT burned.
+	standaloneInvURI := mesh.FormatInviteURI(mesh.InvitePayload{
+		Version:      1,
+		PeerID:       srvMesh.hub.MeshNode().PeerID().String(),
+		EnrollToken:  parsedPull.EnrollToken,
+		Addrs:        []string{srvMesh.hub.MeshNode().LocalAddr().String()},
+		Name:         "Standalone Desktop",
+		MeshID:       srvMesh.meshFingerprint(),
+		MeshSize:     2,
+		PebbleLinked: &falseVal,
+	})
+	badPullBody, _ := json.Marshal(map[string]any{
+		"enrollToken":     parsedTargetInv.EnrollToken,
+		"peerId":          srvMesh.hub.MeshNode().PeerID().String(),
+		"name":            "Standalone Desktop",
+		"direction":       "pull",
+		"targetMeshId":    srvMesh.meshFingerprint(),
+		"targetMeshName":  "Standalone Desktop",
+		"targetInviteUri": standaloneInvURI,
+	})
+	badPullRec := doReq(srvTarget.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(badPullBody))
+	tbFailIf(t, badPullRec.Code != http.StatusConflict || !strings.Contains(badPullRec.Body.String(), mesh.PairingErrCodeStandalonePullUnsupported),
+		"expected 409 standalone_pull_unsupported on direction=pull, got %d %s", badPullRec.Code, badPullRec.Body.String())
+
+	// 2b. direction="pull" with valid pebbleLinked=true target invite -> accepted as pending with requireNonEmptyConfirm=true.
+	validPullInvURI := mesh.FormatInviteURI(mesh.InvitePayload{
+		Version:      1,
+		PeerID:       srvMesh.hub.MeshNode().PeerID().String(),
+		EnrollToken:  parsedPull.EnrollToken,
+		Addrs:        []string{srvMesh.hub.MeshNode().LocalAddr().String()},
+		Name:         srvMesh.localDeviceDisplayName(),
+		MeshID:       srvMesh.meshFingerprint(),
+		MeshSize:     2,
+		PebbleLinked: &trueVal,
+	})
+	goodPullBody, _ := json.Marshal(map[string]any{
+		"enrollToken":     parsedTargetInv.EnrollToken,
+		"peerId":          srvMesh.hub.MeshNode().PeerID().String(),
+		"name":            "Studio Mesh",
+		"direction":       "pull",
+		"targetMeshId":    srvMesh.meshFingerprint(),
+		"targetMeshName":  "Studio Mesh",
+		"targetInviteUri": validPullInvURI,
+	})
+	pendRec := doReq(srvTarget.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(goodPullBody))
+	if pendRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 pending after rejected preflight didn't burn invite, got %d %s", pendRec.Code, pendRec.Body.String())
+	}
+	var pendResp struct {
+		RequestID string `json:"requestId"`
+	}
+	tbMustf(t, json.Unmarshal(pendRec.Body.Bytes(), &pendResp), "decode pendResp: %v")
+
+	listRec := doReq(srvTarget.srv.Handler, http.MethodGet, "/api/mesh/join-requests", "target-admin-tok", "")
+	var listResp struct {
+		Requests []lanJoinRequestView `json:"requests"`
+	}
+	tbMustf(t, json.Unmarshal(listRec.Body.Bytes(), &listResp), "decode join-requests: %v")
+	tbFailIf(t, len(listResp.Requests) != 1 || !listResp.Requests[0].RequireNonEmptyConfirm || listResp.Requests[0].CurrentPeerCount < 1,
+		"expected requireNonEmptyConfirm=true and currentPeerCount>=1, got %+v", listResp.Requests)
+
+	// 3. Approving WITHOUT allowReplaceNonEmptyMesh must be blocked with 409 non_empty_mesh_switch_blocked and keep request pending.
+	blockedApprove := doReq(srvTarget.srv.Handler, http.MethodPost, "/api/mesh/join-requests/"+pendResp.RequestID+"/approve", "target-admin-tok", `{}`)
+	tbFailIf(t, blockedApprove.Code != http.StatusConflict, "expected 409 without allowReplaceNonEmptyMesh, got %d %s", blockedApprove.Code, blockedApprove.Body.String())
+	var blockedBody struct {
+		Code                string `json:"code"`
+		RequireConfirmation bool   `json:"requireConfirmation"`
+		TargetPeerCount     int    `json:"targetPeerCount"`
+	}
+	tbMustf(t, json.Unmarshal(blockedApprove.Body.Bytes(), &blockedBody), "decode blocked approve: %v")
+	tbFailIf(t, blockedBody.Code != mesh.PairingErrCodeNonEmptyMeshSwitchBlocked || !blockedBody.RequireConfirmation || blockedBody.TargetPeerCount < 1,
+		"unexpected blocked body: %+v", blockedBody)
+	tbFailIf(t, srvTarget.meshFingerprint() != origTargetMeshID, "meshId must remain unchanged after blocked approve")
+
+	// 4. Approving WITH allowReplaceNonEmptyMesh=true succeeds over real QUIC join + reverse QUIC /api/mesh/status probe!
+	okApprove := doReq(srvTarget.srv.Handler, http.MethodPost, "/api/mesh/join-requests/"+pendResp.RequestID+"/approve", "target-admin-tok", `{"allowReplaceNonEmptyMesh":true}`)
+	if okApprove.Code != http.StatusOK {
+		t.Fatalf("expected 200 with allowReplaceNonEmptyMesh=true, got %d %s", okApprove.Code, okApprove.Body.String())
+	}
+	tbFailIf(t, hubTarget.GenesisMeshID() != srvMesh.meshFingerprint(), "expected target to adopt srvMesh genesis meshId %q, got %q", srvMesh.meshFingerprint(), hubTarget.GenesisMeshID())
+}
+
+func TestMeshPullEnrollReverseQUICVerificationFailureLeavesMeshIntact(t *testing.T) {
+	srvMesh, _ := newMeshOnboardingTestServer(t, "mesh-verify-tok")
+	srvNew, hubNew := newMeshOnboardingTestServer(t, "new-verify-tok")
+	origMeshID := srvNew.meshFingerprint()
+
+	doReq := func(h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	pullInvRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/invites", "mesh-verify-tok", `{"pullEnroll":true,"ttlSeconds":300}`)
+	if pullInvRec.Code != http.StatusOK {
+		t.Fatalf("create pull invite: %d %s", pullInvRec.Code, pullInvRec.Body.String())
+	}
+	var pullInv meshInviteRecord
+	tbMustf(t, json.Unmarshal(pullInvRec.Body.Bytes(), &pullInv), "decode pull invite: %v")
+	parsedPull, err := mesh.ParseInviteURI(pullInv.URI)
+	tbMustf(t, err, "parse pull invite: %v")
+
+	trueVal := true
+	targetInviteURI := mesh.FormatInviteURI(mesh.InvitePayload{
+		Version:      1,
+		PeerID:       srvMesh.hub.MeshNode().PeerID().String(),
+		EnrollToken:  parsedPull.EnrollToken,
+		Addrs:        []string{srvMesh.hub.MeshNode().LocalAddr().String()},
+		Name:         "Studio Mesh",
+		MeshID:       srvMesh.meshFingerprint(),
+		MeshSize:     2,
+		PebbleLinked: &trueVal,
+	})
+
+	newInvRec := doReq(srvNew.srv.Handler, http.MethodPost, "/api/mesh/invites", "new-verify-tok", `{"maxUses":1,"ttlSeconds":300}`)
+	if newInvRec.Code != http.StatusOK {
+		t.Fatalf("create new invite: %d", newInvRec.Code)
+	}
+	var newInv meshInviteRecord
+	tbMustf(t, json.Unmarshal(newInvRec.Body.Bytes(), &newInv), "decode new invite: %v")
+	parsedNewInv, err := mesh.ParseInviteURI(newInv.URI)
+	tbMustf(t, err, "parse new invite: %v")
+
+	pullReqBody, _ := json.Marshal(map[string]any{
+		"enrollToken":     parsedNewInv.EnrollToken,
+		"peerId":          srvMesh.hub.MeshNode().PeerID().String(),
+		"name":            "Studio Mesh",
+		"direction":       "pull",
+		"targetMeshId":    srvMesh.meshFingerprint(),
+		"targetMeshName":  "Studio Mesh",
+		"targetInviteUri": targetInviteURI,
+	})
+	pendRec := doReq(srvNew.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(pullReqBody))
+	if pendRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 pending, got %d %s", pendRec.Code, pendRec.Body.String())
+	}
+	var pendResp struct {
+		RequestID string `json:"requestId"`
+	}
+	tbMustf(t, json.Unmarshal(pendRec.Body.Bytes(), &pendResp), "decode pendResp: %v")
+
+	// Inject reverse QUIC verification failure (simulates target rejecting minted token or meshId mismatch).
+	srvNew.meshOnboard.mu.Lock()
+	srvNew.meshOnboard.verifyPullJoinFn = func(context.Context, tunnel.MeshBootstrapResult, tunnel.MeshVerifyClientOptions) error {
+		return errors.New("simulated reverse QUIC probe 401 unauthorized")
+	}
+	srvNew.meshOnboard.mu.Unlock()
+
+	failApprove := doReq(srvNew.srv.Handler, http.MethodPost, "/api/mesh/join-requests/"+pendResp.RequestID+"/approve", "new-verify-tok", `{}`)
+	tbFailIf(t, failApprove.Code != http.StatusBadGateway || !strings.Contains(failApprove.Body.String(), "pull_enroll_verify_failed"),
+		"expected 502 pull_enroll_verify_failed, got %d %s", failApprove.Code, failApprove.Body.String())
+
+	// Genesis meshId MUST NOT be mutated on verification failure, and request MUST still be pending (not approved).
+	tbFailIf(t, hubNew.GenesisMeshID() != origMeshID, "expected genesis meshId to stay %q on verify failure, got %q", origMeshID, hubNew.GenesisMeshID())
+	listRec := doReq(srvNew.srv.Handler, http.MethodGet, "/api/mesh/join-requests", "new-verify-tok", "")
+	var listResp struct {
+		Requests []lanJoinRequestView `json:"requests"`
+	}
+	tbMustf(t, json.Unmarshal(listRec.Body.Bytes(), &listResp), "decode requests: %v")
+	tbFailIf(t, len(listResp.Requests) != 1 || listResp.Requests[0].Status != "pending",
+		"expected request to stay pending after reverse probe failure, got %+v", listResp.Requests)
+
+	// Also exercise real tunnel.VerifyJoinedMeshPeer failure paths (invalid token -> 401; wrong expectedMeshId -> mismatch).
+	badTokErr := tunnel.VerifyJoinedMeshPeer(t.Context(), tunnel.MeshBootstrapResult{
+		MeshID:        srvMesh.meshFingerprint(),
+		InviterPeerID: srvMesh.hub.MeshNode().PeerID().String(),
+		MeshLink:      mesh.FormatPeerLink(srvMesh.hub.MeshNode().PeerID(), srvMesh.hub.MeshNode().LocalAddr().String()),
+		Token:         "pbd_invalid_token_1234",
+	}, tunnel.MeshVerifyClientOptions{
+		Identity:       srvNew.hub.MeshNode().Identity(),
+		ExpectedMeshID: srvMesh.meshFingerprint(),
+	})
+	tbFailIf(t, badTokErr == nil || !strings.Contains(badTokErr.Error(), "401"), "expected VerifyJoinedMeshPeer to fail on 401 token, got %v", badTokErr)
+
+	noQUICErr := tunnel.VerifyJoinedMeshPeer(t.Context(), tunnel.MeshBootstrapResult{
+		MeshID:   srvMesh.meshFingerprint(),
+		MeshLink: "http://127.0.0.1:3789",
+		Token:    "pbd_some_token",
+	}, tunnel.MeshVerifyClientOptions{
+		Identity:       srvNew.hub.MeshNode().Identity(),
+		ExpectedMeshID: srvMesh.meshFingerprint(),
+	})
+	tbFailIf(t, noQUICErr == nil || !strings.Contains(noQUICErr.Error(), "no QUIC mesh link"), "expected VerifyJoinedMeshPeer to reject non-QUIC link, got %v", noQUICErr)
 }

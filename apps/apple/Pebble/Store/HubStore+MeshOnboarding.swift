@@ -121,6 +121,22 @@ func resolvePairingDirection(localMeshID: String, localMeshSize: Int, targetMesh
     )
 }
 
+func targetPairingNodeContext(from parsed: MeshInviteParsed) -> PebblePairingNodeContext {
+    PebblePairingNodeContext(
+        peerId: parsed.peerId,
+        meshId: parsed.meshId,
+        meshName: parsed.name,
+        meshSize: parsed.meshSize,
+        peerCount: parsed.peerCount ?? max(0, parsed.meshSize - 1),
+        pebbleLinked: parsed.pebbleLinked,
+        addrs: parsed.addrs
+    )
+}
+
+func resolvePairingDirection(local: PebblePairingNodeContext, target: PebblePairingNodeContext) -> PairingDirection {
+    PebblePairingPreflight.resolveDirection(local: local, target: target)
+}
+
 func parseMeshInviteURI(_ raw: String) -> MeshInviteParsed? {
     PebbleParsedMeshInviteURI.parse(raw)
 }
@@ -161,13 +177,29 @@ extension HubStore {
         }
         return errText(error, fallback)
     }
+    func currentMeshPairingNodeContext() -> PebblePairingNodeContext {
+        let ctx = currentMeshPairingContext()
+        let linked: Bool? = (connState == .connected && activeServer != nil) ? true : nil
+        return PebblePairingNodeContext(
+            peerId: (meshStatus?.peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            meshId: ctx.meshId,
+            meshName: ctx.meshName,
+            meshSize: ctx.meshSize,
+            peerCount: max(0, ctx.meshSize - 1),
+            pebbleLinked: linked,
+            hostUrl: activeServer?.address ?? ""
+        )
+    }
     private func isStaleJoinRequestError(_ error: Error) -> Bool {
         if let hubErr = error as? HubError {
-            if hubErr.status == 404 || hubErr.status == 409 {
-                return true
-            }
             if hubErr.code == "join_request_not_found" || hubErr.code == "join_request_expired" || hubErr.code == "join_request_already_resolved" {
                 return true
+            }
+            if hubErr.status == 404 {
+                return true
+            }
+            if hubErr.status == 409 {
+                return hubErr.code.isEmpty
             }
         }
         let lower = error.localizedDescription.lowercased()
@@ -180,9 +212,10 @@ extension HubStore {
     }
     func refreshLANJoinRequests() async { struct ListResp: Codable { var requests: [LANJoinRequestView]? }; if let resp: ListResp = try? await api.call("/api/mesh/join-requests") { lanJoinRequests = resp.requests ?? [] } }
     @discardableResult
-    func approveLANJoinRequest(_ req: LANJoinRequestView) async -> String? {
+    func approveLANJoinRequest(_ req: LANJoinRequestView, allowReplaceNonEmptyMesh: Bool = false) async -> String? {
         do {
-            let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: [:])
+            let body: [String: Any] = allowReplaceNonEmptyMesh ? ["allowReplaceNonEmptyMesh": true] : [:]
+            let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: body)
             lanJoinRequests.removeAll { $0.id == req.id }
             if req.direction == "pull" {
                 let targetMesh = req.targetMeshName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,7 +313,16 @@ extension HubStore {
             : label
         try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: tok, bootstrap: bs, reusedTunnel: (url: tun.url, matchedLink: usedCand), inlineBootstrap: resolvedAppBootstrap)
     }
-    func pullHostIntoCurrentMesh(parsed: MeshInviteParsed, onPending: ((LANJoinPending) -> Void)? = nil) async throws {
+    func pullHostIntoCurrentMesh(parsed: MeshInviteParsed, allowReplaceNonEmptyMesh: Bool = false, onPending: ((LANJoinPending) -> Void)? = nil) async throws {
+        let localCtx = currentMeshPairingNodeContext()
+        let targetCtx = targetPairingNodeContext(from: parsed)
+        if case .failure(let preflightErr) = PebblePairingPreflight.validatePullEnroll(
+            local: localCtx,
+            target: targetCtx,
+            options: PebblePullPreflightOptions(allowReplaceNonEmptyMesh: allowReplaceNonEmptyMesh)
+        ) {
+            throw HubError(message: preflightErr.message, status: 409, code: preflightErr.code.rawValue)
+        }
         let candidates = parsed.candidateMeshLinks
         guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }
         let invite = try await createMeshInvite(ttlSeconds: 120, maxUses: 1, pullEnroll: true)
@@ -300,6 +342,7 @@ extension HubStore {
             "role": "client_only",
             "priorityTier": "client_only",
             "direction": "pull",
+            "pebbleLinked": true,
             "targetMeshId": resolvedMeshId,
             "targetMeshName": resolvedMeshName,
             "targetInviteUri": invite.uri,

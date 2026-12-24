@@ -40,16 +40,256 @@ fun formatJoinPlatform(os: String, arch: String = ""): String {
     }
 }
 enum class PairingDirection { SAME_MESH, JOIN_TARGET, PULL_TARGET, CHOOSE }
+enum class PairingPreflightErrorCode(val wireCode: String) {
+    STANDALONE_PULL_UNSUPPORTED("standalone_pull_unsupported"),
+    UNTRUSTED_MESH_ID("untrusted_mesh_id"),
+    NON_EMPTY_MESH_SWITCH_BLOCKED("non_empty_mesh_switch_blocked"),
+    SELF_PAIRING_BLOCKED("self_pairing_blocked"),
+    ALREADY_SAME_MESH("already_same_mesh"),
+}
+data class PairingPreflightError(
+    val code: PairingPreflightErrorCode,
+    val message: String,
+    val localMeshId: String = "",
+    val targetMeshId: String = "",
+    val targetPeerCount: Int = 0,
+    val requireConfirmation: Boolean = false,
+)
+data class PairingNodeContext(
+    val peerId: String = "",
+    val meshId: String = "",
+    val meshName: String = "",
+    val meshSize: Int = 1,
+    val peerCount: Int = 0,
+    val pebbleLinked: Boolean? = null,
+    val hostUrl: String = "",
+    val addrs: List<String> = emptyList(),
+) {
+    val effectivePeerCount: Int
+        get() = if (peerCount > 0) peerCount else if (meshSize > 1) meshSize - 1 else 0
+    val effectiveMeshSize: Int
+        get() = maxOf(1, maxOf(meshSize, if (peerCount > 0) peerCount + 1 else 1))
+    val isNonEmptyMesh: Boolean
+        get() = peerCount > 0 || meshSize > 1
+    val isStandaloneHost: Boolean
+        get() = pebbleLinked == false
+    val isPebbleLinked: Boolean
+        get() = pebbleLinked == true
+}
+data class PullPreflightOptions(
+    val allowReplaceNonEmptyMesh: Boolean = false,
+    val requireTargetPebbleLinked: Boolean = false,
+    val allowEmptyTargetMeshID: Boolean = false,
+    val allowSameMesh: Boolean = false,
+)
+object PairingPreflight {
+    private val untrustedPlaceholders = setOf(
+        "default", "unknown", "none", "null", "nil", "undefined", "n/a", "na", "standalone", "local"
+    )
+    fun isTrustedMeshID(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.isEmpty() || s.toByteArray(Charsets.UTF_8).size > 128) return false
+        if (s == "." || s == ".." || s.contains("..") || s.contains('/') || s.contains('\\') || s.contains('\u0000')) return false
+        for (ch in s) {
+            val code = ch.code
+            if (code < 0x20 || code == 0x7F || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') return false
+        }
+        if (untrustedPlaceholders.contains(s.lowercase())) return false
+        return s.trim('.').isNotEmpty()
+    }
+    fun validatePullEnroll(
+        local: PairingNodeContext,
+        target: PairingNodeContext,
+        options: PullPreflightOptions = PullPreflightOptions(),
+    ): PairingPreflightError? {
+        val localMesh = local.meshId.trim()
+        val targetMesh = target.meshId.trim()
+        if (isSameNode(local, target)) {
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.SELF_PAIRING_BLOCKED,
+                message = "Cannot pull-enroll a node into itself",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+            )
+        }
+        if (target.isStandaloneHost) {
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.STANDALONE_PULL_UNSUPPORTED,
+                message = "Standalone host (pebbleLinked=false) cannot be pulled into a Pebble Mesh; link local Pebble first or connect directly",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+                targetPeerCount = target.effectivePeerCount,
+            )
+        }
+        if (local.isStandaloneHost) {
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.STANDALONE_PULL_UNSUPPORTED,
+                message = "Standalone host (pebbleLinked=false) cannot initiate pullEnroll into a Pebble Mesh",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+                targetPeerCount = target.effectivePeerCount,
+            )
+        }
+        if (options.requireTargetPebbleLinked && !target.isPebbleLinked) {
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.STANDALONE_PULL_UNSUPPORTED,
+                message = "Target host has not confirmed Pebble Mesh capability (pebbleLinked!=true)",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+                targetPeerCount = target.effectivePeerCount,
+            )
+        }
+        if (!isTrustedMeshID(localMesh)) {
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.UNTRUSTED_MESH_ID,
+                message = "Source meshId is missing or untrusted; refusing pullEnroll",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+            )
+        }
+        if (targetMesh.isEmpty()) {
+            if (!options.allowEmptyTargetMeshID) {
+                return PairingPreflightError(
+                    code = PairingPreflightErrorCode.UNTRUSTED_MESH_ID,
+                    message = "Target meshId is missing; refusing automatic pullEnroll",
+                    localMeshId = localMesh,
+                    targetMeshId = targetMesh,
+                )
+            }
+        } else if (!isTrustedMeshID(targetMesh)) {
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.UNTRUSTED_MESH_ID,
+                message = "Target meshId is untrusted; refusing pullEnroll",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+            )
+        }
+        if (targetMesh.isNotEmpty() && localMesh.equals(targetMesh, ignoreCase = true)) {
+            if (!options.allowSameMesh) {
+                return PairingPreflightError(
+                    code = PairingPreflightErrorCode.ALREADY_SAME_MESH,
+                    message = "Source and target are already in the same mesh",
+                    localMeshId = localMesh,
+                    targetMeshId = targetMesh,
+                    targetPeerCount = target.effectivePeerCount,
+                )
+            }
+            return null
+        }
+        if (target.isNonEmptyMesh && !options.allowReplaceNonEmptyMesh) {
+            val pc = target.effectivePeerCount
+            return PairingPreflightError(
+                code = PairingPreflightErrorCode.NON_EMPTY_MESH_SWITCH_BLOCKED,
+                message = "Target node already belongs to a healthy mesh with $pc paired peer(s); explicit confirmation is required to switch",
+                localMeshId = localMesh,
+                targetMeshId = targetMesh,
+                targetPeerCount = pc,
+                requireConfirmation = true,
+            )
+        }
+        return null
+    }
+    fun resolveDirection(local: PairingNodeContext, target: PairingNodeContext): PairingDirection {
+        if (isSameNode(local, target)) return PairingDirection.SAME_MESH
+        val lm = local.meshId.trim()
+        val tm = target.meshId.trim()
+        val localTrusted = isTrustedMeshID(lm)
+        val targetTrusted = isTrustedMeshID(tm)
+        if (localTrusted && targetTrusted && lm.equals(tm, ignoreCase = true)) return PairingDirection.SAME_MESH
+        if (local.effectiveMeshSize <= 1) return PairingDirection.JOIN_TARGET
+        if (target.isStandaloneHost) return PairingDirection.JOIN_TARGET
+        if (local.isStandaloneHost || !localTrusted || !targetTrusted) return PairingDirection.CHOOSE
+        if (target.isNonEmptyMesh) return PairingDirection.CHOOSE
+        return PairingDirection.PULL_TARGET
+    }
+    private fun isSameNode(local: PairingNodeContext, target: PairingNodeContext): Boolean {
+        val lp = local.peerId.trim()
+        val tp = target.peerId.trim()
+        if (lp.isNotEmpty() && tp.isNotEmpty()) {
+            return lp.equals(tp, ignoreCase = true)
+        }
+        val lh = normalizeEndpoint(local.hostUrl)
+        val th = normalizeEndpoint(target.hostUrl)
+        if (lh.isNotEmpty() && th.isNotEmpty() && lh == th) return true
+        if (local.addrs.isNotEmpty() && target.addrs.isNotEmpty()) {
+            val localSet = local.addrs.map(::normalizeEndpoint).filter { it.isNotEmpty() }.toSet()
+            for (ta in target.addrs) {
+                val nta = normalizeEndpoint(ta)
+                if (nta.isNotEmpty() && localSet.contains(nta)) return true
+            }
+        }
+        return false
+    }
+    private fun normalizeEndpoint(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val hasScheme = trimmed.contains("://")
+        val scheme = if (hasScheme) trimmed.substringBefore("://").lowercase() else ""
+        val afterScheme = if (hasScheme) trimmed.substringAfter("://") else trimmed
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@').trim()
+        if (authority.isEmpty()) return ""
+        var host: String
+        var port = ""
+        if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close < 1) return ""
+            host = authority.substring(1, close).lowercase()
+            if (close + 1 < authority.length && authority[close + 1] == ':') {
+                port = authority.substring(close + 2)
+            }
+        } else {
+            val colon = authority.lastIndexOf(':')
+            if (colon > 0 && authority.indexOf(':') == colon) {
+                host = authority.substring(0, colon).lowercase()
+                port = authority.substring(colon + 1)
+            } else {
+                host = authority.lowercase()
+            }
+        }
+        if (host.isEmpty()) return ""
+        if (host == "localhost" || host == "::1" || host == "127.0.0.1" || host.startsWith("127.")) {
+            host = "127.0.0.1"
+        }
+        if (port.isEmpty() && hasScheme) {
+            port = when (scheme) {
+                "http" -> "80"
+                "https" -> "443"
+                else -> ""
+            }
+        }
+        return if (port.isNotEmpty()) "$host:$port" else host
+    }
+}
 fun resolvePairingDirection(localMeshID: String, localMeshSize: Int, targetMeshID: String, targetMeshSize: Int): PairingDirection {
     val localId = localMeshID.trim()
     val targetId = targetMeshID.trim()
-    if (localId.isNotEmpty() && localId == targetId) return PairingDirection.SAME_MESH
+    val localTrusted = PairingPreflight.isTrustedMeshID(localId)
+    val targetTrusted = PairingPreflight.isTrustedMeshID(targetId)
+    if (localTrusted && targetTrusted && localId.equals(targetId, ignoreCase = true)) return PairingDirection.SAME_MESH
     if (localMeshSize <= 1) return PairingDirection.JOIN_TARGET
+    if (!localTrusted || !targetTrusted) return PairingDirection.CHOOSE
     if (targetMeshSize <= 1) return PairingDirection.PULL_TARGET
     return PairingDirection.CHOOSE
 }
+fun resolvePairingDirection(local: PairingNodeContext, target: PairingNodeContext): PairingDirection =
+    PairingPreflight.resolveDirection(local, target)
+private fun parseOptionalBoolQueryParam(raw: String): Boolean? = when (raw.trim().lowercase()) {
+    "1", "true", "yes" -> true
+    "0", "false", "no" -> false
+    else -> null
+}
 data class MeshPairingContext(val meshId: String, val meshSize: Int, val meshName: String)
-data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String, val meshId: String = "", val meshSize: Int = 1)
+data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String, val meshId: String = "", val meshSize: Int = 1, val peerCount: Int? = null, val pebbleLinked: Boolean? = null) {
+    fun toPairingNodeContext(): PairingNodeContext = PairingNodeContext(
+        peerId = peerId,
+        meshId = meshId,
+        meshName = name,
+        meshSize = meshSize,
+        peerCount = peerCount ?: maxOf(0, meshSize - 1),
+        pebbleLinked = pebbleLinked,
+        addrs = addrs,
+    )
+}
 data class MobileLANJoinSession(val pending: LANJoinPending, val nonce: String, val tunnelUrl: String, val matchedLink: String = "", val groupLinks: List<String> = emptyList())
 fun parseMeshInviteUri(raw: String): ParsedMeshInvite? {
     val clean = stripLineBreaksFast(raw); val lower = clean.lowercase()
@@ -69,7 +309,9 @@ fun parseMeshInviteUri(raw: String): ParsedMeshInvite? {
         .distinct()
         .ifEmpty { if (hostUrl.isNotEmpty()) listOf(hostUrl.removePrefix("http://").removePrefix("https://").trimEnd('/')) else emptyList() }
     val meshSize = qp("s", "size").toIntOrNull()?.takeIf { it > 0 } ?: 1
-    return ParsedMeshInvite(peerId = peerId, enrollToken = enrollToken, addrs = addrs, relay = qp("r", "relay"), tailcat = qp("tc", "tailcat"), name = qp("n", "name"), meshId = qp("m", "mesh"), meshSize = meshSize)
+    val peerCount = qp("pc", "peercount").toIntOrNull()?.takeIf { it >= 0 }
+    val pebbleLinked = parseOptionalBoolQueryParam(qp("pl", "pebblelinked"))
+    return ParsedMeshInvite(peerId = peerId, enrollToken = enrollToken, addrs = addrs, relay = qp("r", "relay"), tailcat = qp("tc", "tailcat"), name = qp("n", "name"), meshId = qp("m", "mesh"), meshSize = meshSize, peerCount = peerCount, pebbleLinked = pebbleLinked)
 }
 internal fun isOnPureCellular(context: Context): Boolean = runCatching {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -192,10 +434,24 @@ fun formatJoinCountdown(remainingSeconds: Int): String {
         "${clamped}s"
     }
 }
+fun PebbleStore.currentMeshPairingNodeContext(): PairingNodeContext {
+    val ctx = currentMeshPairingContext()
+    val linked: Boolean? = if (connState == ConnState.CONNECTED && activeServer != null) true else null
+    return PairingNodeContext(
+        peerId = meshStatus?.peerId?.trim().orEmpty(),
+        meshId = ctx.meshId,
+        meshName = ctx.meshName,
+        meshSize = ctx.meshSize,
+        peerCount = maxOf(0, ctx.meshSize - 1),
+        pebbleLinked = linked,
+        hostUrl = activeServer?.address.orEmpty(),
+    )
+}
 fun isStaleJoinRequestError(err: Throwable): Boolean {
     if (err is HubException) {
-        if (err.status == 404 || err.status == 409) return true
         if (err.code == "join_request_not_found" || err.code == "join_request_expired" || err.code == "join_request_already_resolved") return true
+        if (err.status == 404) return true
+        if (err.status == 409) return err.code.isEmpty()
     }
     val lower = err.message.orEmpty().lowercase()
     return lower.contains("join request not found") || lower.contains("join request already")
@@ -215,9 +471,10 @@ fun PebbleStore.ownerAuthErrorText(err: Throwable, fallback: String): String {
     }
     return errText(err, fallback)
 }
-suspend fun PebbleStore.approveLANJoinRequest(req: LANJoinRequestView): String? {
+suspend fun PebbleStore.approveLANJoinRequest(req: LANJoinRequestView, allowReplaceNonEmptyMesh: Boolean = false): String? {
+    val body: Map<String, Any?> = if (allowReplaceNonEmptyMesh) mapOf("allowReplaceNonEmptyMesh" to true) else emptyMap()
     return runCatching {
-        api.call<OkResp>("/api/mesh/join-requests/${encodeURIComponent(req.id)}/approve", method = "POST", body = emptyMap<String, Any?>())
+        api.call<OkResp>("/api/mesh/join-requests/${encodeURIComponent(req.id)}/approve", method = "POST", body = body)
     }.fold(
         onSuccess = {
             lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
@@ -365,9 +622,18 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
 }
 suspend fun PebbleStore.pullHostIntoCurrentMesh(
     parsed: ParsedMeshInvite,
+    allowReplaceNonEmptyMesh: Boolean = false,
     onPhase: ((PairingPhase) -> Unit)? = null,
     onPending: ((LANJoinPending) -> Unit)? = null,
 ) {
+    val preflightErr = PairingPreflight.validatePullEnroll(
+        local = currentMeshPairingNodeContext(),
+        target = parsed.toPairingNodeContext(),
+        options = PullPreflightOptions(allowReplaceNonEmptyMesh = allowReplaceNonEmptyMesh),
+    )
+    if (preflightErr != null) {
+        throw HubException(preflightErr.message, status = 409, code = preflightErr.code.wireCode)
+    }
     val onCellular = isOnPureCellular(appContext)
     val raceCandidates = buildInviteRaceCandidates(parsed, onPureCellular = onCellular)
     if (raceCandidates.isEmpty()) throw HubException(t("connFailed"))
@@ -383,6 +649,7 @@ suspend fun PebbleStore.pullHostIntoCurrentMesh(
         "role" to "client_only",
         "priorityTier" to "client_only",
         "direction" to "pull",
+        "pebbleLinked" to true,
         "targetMeshId" to resolvedMeshId,
         "targetMeshName" to resolvedMeshName,
         "targetInviteUri" to invite.uri,
