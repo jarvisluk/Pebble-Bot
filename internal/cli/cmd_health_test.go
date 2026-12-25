@@ -112,13 +112,14 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 	reg := harness.NewRegistry()
 	reg.Register(cliHealthNoopHarness{kind: "opencode"})
 	wsOps, wsPriv := filepath.Join(tmp, "workspaces", "ops"), filepath.Join(tmp, "workspaces", "priv")
-	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: wsOps, Harness: "opencode"}, {ID: "priv", Name: "Private", Workspace: wsPriv, Harness: "opencode", PrivateSessions: true, Schedules: []config.ScheduleConfig{{ID: "sync", Name: "Sync", EveryMinutes: 15, Prompt: "sync"}}}}}
-	h := hub.New(cfg, store, nil, reg)
-	defer h.Close()
 	ln := tbVal(net.Listen("tcp", "127.0.0.1:0"))(t)
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	httpSrv, startErr := channel.NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", Port: port, APIToken: "master-only-secret"}), make(chan error, 1)
+	httpCfg := config.HTTPConfig{Host: "127.0.0.1", Port: port, APIToken: "master-only-secret"}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), HTTP: httpCfg, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: wsOps, Harness: "opencode"}, {ID: "priv", Name: "Private", Workspace: wsPriv, Harness: "opencode", PrivateSessions: true, Schedules: []config.ScheduleConfig{{ID: "sync", Name: "Sync", EveryMinutes: 15, Prompt: "sync"}}}}}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	httpSrv, startErr := channel.NewHTTPServer(h, httpCfg), make(chan error, 1)
 	httpSrv.SetHealthCacheTTL(0)
 	go func() { startErr <- httpSrv.Start() }()
 	defer func() {
@@ -142,7 +143,6 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailIf(t, !ready, "timed out waiting for HTTPServer on %s", baseURL)
-	cfg.HTTP = config.HTTPConfig{Host: "127.0.0.1", Port: port, APIToken: "master-only-secret"}
 	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
 	defer h.RevokeScopedToken(opsTok)
 	opsBot := cfg.Bots[0]

@@ -708,22 +708,25 @@ func (h *Hub) startWakeupRecovery() {
 	if h == nil || h.store == nil {
 		return
 	}
-	h.GoBackground(func() { h.recoverPendingWakeups() })
-}
-
-func (h *Hub) recoverPendingWakeups() {
-	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
-		return
-	}
 	if _, err := h.store.SweepExpiredWakeupLeases(h.now().UTC(), state.DefaultWakeupMaxAttempts); err != nil {
 		log.Printf("[wakeups] failed to sweep expired leases: %v", err)
 	}
-	h.recoverPendingTaskWakes()
 	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
 		Status: state.WakeupStatusPending,
 		Limit:  500,
 	})
-	if err != nil || len(pending) == 0 {
+	if err != nil {
+		pending = nil
+	}
+	h.GoBackground(func() { h.recoverPendingWakeups(pending) })
+}
+
+func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup) {
+	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	h.recoverPendingTaskWakes()
+	if len(pending) == 0 {
 		return
 	}
 	now := h.now().UTC()
