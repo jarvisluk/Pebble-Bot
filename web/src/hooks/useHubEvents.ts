@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef } from 'react'; import type React from '
 const RESYNC_COOLDOWN_MS = 1500;
 const SYNC_MERGED_SETTINGS_COOLDOWN_MS = 1000;
 const CHUNK_LEADING_WINDOW_MS = 16;
+import type { BootstrapHydrationSnapshot } from './useHubData';
 export interface UseHubEventsOpts {
-  esRef: React.MutableRefObject<EventSource | null>; lastEventIdRef: React.MutableRefObject<number>; sseOnlineRef?: React.MutableRefObject<boolean>; sseGenRef?: React.MutableRefObject<number>; activeBotIdRef: React.MutableRefObject<string | null>; seenIdsRef?: React.MutableRefObject<Set<string>>; liveMessageIdsRef?: React.MutableRefObject<Set<string>>; msgsMapRef?: React.MutableRefObject<Record<string, ChatMessage[]>>; lastMapRef?: React.MutableRefObject<Record<string, ChatMessage>>; deskOpenRef: React.MutableRefObject<boolean>; deskTargetRef: React.MutableRefObject<string>; panelOpenRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; unboxAutoPromptedRef: React.MutableRefObject<boolean>; loginOpenRef: React.MutableRefObject<boolean>; loadBots: () => Promise<void>; loadMessages?: (id: string, initial?: boolean, opts?: { force?: boolean; }) => Promise<void>; markMessageUpdated?: (msgId: string) => void; onBotMessagesMutated?: (botId: string) => void; invalidateSyncedBots?: (clearEtags?: boolean) => void; loadSettings: (fresh?: boolean) => Promise<SettingsData>; refreshNodes: () => Promise<void>;
+  esRef: React.MutableRefObject<EventSource | null>; lastEventIdRef: React.MutableRefObject<number>; sseOnlineRef?: React.MutableRefObject<boolean>; sseGenRef?: React.MutableRefObject<number>; activeBotIdRef: React.MutableRefObject<string | null>; seenIdsRef?: React.MutableRefObject<Set<string>>; liveMessageIdsRef?: React.MutableRefObject<Set<string>>; msgsMapRef?: React.MutableRefObject<Record<string, ChatMessage[]>>; lastMapRef?: React.MutableRefObject<Record<string, ChatMessage>>; deskOpenRef: React.MutableRefObject<boolean>; deskTargetRef: React.MutableRefObject<string>; panelOpenRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; unboxAutoPromptedRef: React.MutableRefObject<boolean>; loginOpenRef: React.MutableRefObject<boolean>; lastBootstrapRef?: React.MutableRefObject<BootstrapHydrationSnapshot | null>; loadBots: () => Promise<void>; loadMessages?: (id: string, initial?: boolean, opts?: { force?: boolean; }) => Promise<void>; markMessageUpdated?: (msgId: string) => void; onBotMessagesMutated?: (botId: string) => void; invalidateSyncedBots?: (clearEtags?: boolean) => void; loadSettings: (fresh?: boolean) => Promise<SettingsData>; refreshNodes: () => Promise<void>;
   refreshTakeovers: () => Promise<void>; refreshActiveDesktopTarget: () => Promise<void>; refreshApprovals: () => Promise<void>; refreshQuestions: () => Promise<void>; refreshSecrets: () => Promise<void>; refreshUpdateStatus: () => Promise<void>; removeBotLocally: (id: string) => void; applyActiveDesktopTarget: (next: ActiveDesktopTarget, notifyFallback?: boolean) => void; onStageOpenEvent: (botId: string, payload: StageOpenEvent) => void; onRoutineRunError?: (run: RoutineRun) => void; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>; setLastMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage>>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>; setToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; setTasksMap: React.Dispatch<React.SetStateAction<Record<string, BotTask[]>>>;
   setTaskToolMap: React.Dispatch<React.SetStateAction<Record<string, string>>>; setTaskChunksMap: React.Dispatch<React.SetStateAction<Record<string, string>>>; setTaskEventSeqMap: React.Dispatch<React.SetStateAction<Record<string, number>>>; setTaskLiveEventsMap?: React.Dispatch<React.SetStateAction<Record<string, BotTaskEvent[]>>>; setRipplesMap: React.Dispatch<React.SetStateAction<Record<string, Ripple[]>>>; setRippleEventSeqMap: React.Dispatch<React.SetStateAction<Record<string, number>>>; setWakeupsMap?: React.Dispatch<React.SetStateAction<Record<string, DeferredWakeup[]>>>; setNodesFromEvents: React.Dispatch<React.SetStateAction<NodeInfo[] | null>>; setLiveScreen: React.Dispatch<React.SetStateAction<ScreenState | null>>; setScreenSeq: React.Dispatch<React.SetStateAction<number>>; setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>; setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>; setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>; setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>; setRoutineRefreshSeq: React.Dispatch<React.SetStateAction<number>>;
   setClusterRefreshSeq?: React.Dispatch<React.SetStateAction<number>>; setLanJoinRequests?: React.Dispatch<React.SetStateAction<import('../types').LANJoinRequestView[]>>; setProjectRefreshSeq?: React.Dispatch<React.SetStateAction<number>>; setVaultRefreshSeq?: React.Dispatch<React.SetStateAction<number>>; setUpdateStatus: React.Dispatch<React.SetStateAction<UpdateStatus | null>>; setCacheProbeEvent: React.Dispatch<React.SetStateAction<{ seq: number; job: CacheProbeJob; } | null>>; setLocalEmbedEvent: React.Dispatch<React.SetStateAction<LocalEmbedStatusEvent | null>>; setUnboxStep: React.Dispatch<React.SetStateAction<1 | 2 | 3>>; setUnboxOpen: React.Dispatch<React.SetStateAction<boolean>>; setBootReady: React.Dispatch<React.SetStateAction<boolean>>; setBootError: React.Dispatch<React.SetStateAction<string>>;
@@ -35,7 +36,33 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       void optsRef.current.loadSettings().catch(() => {});
     }, Math.max(0, SYNC_MERGED_SETTINGS_COOLDOWN_MS - elapsed));
   }, []);
-  const triggerResync = useCallback(async (force = false) => { const now = Date.now(); if (resyncInFlightRef.current || (!force && now - lastResyncAtRef.current < RESYNC_COOLDOWN_MS)) return; if (optsRef.current.loginOpenRef.current) return; resyncInFlightRef.current = true; lastResyncAtRef.current = now; try { const cur = optsRef.current; await Promise.allSettled([cur.loadBots(), cur.loadSettings(), cur.refreshNodes(), cur.refreshTakeovers(), cur.refreshActiveDesktopTarget(), cur.refreshApprovals(), cur.refreshQuestions(), cur.refreshSecrets(), cur.refreshUpdateStatus()]); cur.setClusterRefreshSeq?.((n) => n + 1); cur.setProjectRefreshSeq?.((n) => n + 1); cur.setVaultRefreshSeq?.((n) => n + 1); } finally { resyncInFlightRef.current = false; } }, []);
+  const triggerResync = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (resyncInFlightRef.current || (!force && now - lastResyncAtRef.current < RESYNC_COOLDOWN_MS)) return;
+    if (optsRef.current.loginOpenRef.current) return;
+    resyncInFlightRef.current = true;
+    lastResyncAtRef.current = now;
+    try {
+      const cur = optsRef.current;
+      const updateTask = cur.refreshUpdateStatus();
+      await cur.loadBots().catch(() => {});
+      const boot = cur.lastBootstrapRef?.current ?? null;
+      const followups: Array<Promise<unknown>> = [updateTask];
+      if (!boot?.settings) followups.push(cur.loadSettings());
+      if (!boot?.nodes) followups.push(cur.refreshNodes());
+      if (!boot?.takeovers) followups.push(cur.refreshTakeovers());
+      if (!boot?.desktopTargets) followups.push(cur.refreshActiveDesktopTarget());
+      if (!boot?.approvals) followups.push(cur.refreshApprovals());
+      if (!boot?.questions) followups.push(cur.refreshQuestions());
+      if (!boot?.secrets) followups.push(cur.refreshSecrets());
+      await Promise.allSettled(followups);
+      cur.setClusterRefreshSeq?.((n) => n + 1);
+      cur.setProjectRefreshSeq?.((n) => n + 1);
+      cur.setVaultRefreshSeq?.((n) => n + 1);
+    } finally {
+      resyncInFlightRef.current = false;
+    }
+  }, []);
   const connectEvents = useCallback(
     (connectOpts?: { resyncOnFirstReady?: boolean; resetBackoff?: boolean; }) => {
       clearReconnectTimer(); pendingHiddenReconnectRef.current = false; if (connectOpts?.resetBackoff !== false) { reconnectAttemptRef.current = 0; } optsRef.current.esRef.current?.close(); if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false; if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1; optsRef.current.invalidateSyncedBots?.(); const resumeCursor = lastEventCursorRef.current; const eventsPath = resumeCursor ? `/api/events?since=${encodeURIComponent(resumeCursor)}` : '/api/events'; const es = new EventSource(withProtocolQuery(eventsPath)); optsRef.current.esRef.current = es; let openedCount = 0; let resyncOnFirstReady = Boolean(connectOpts?.resyncOnFirstReady); let pendingClosedProbe = false;
@@ -114,6 +141,37 @@ export function useHubEvents(opts: UseHubEventsOpts) {
   [clearReconnectTimer, flushPendingTaskChunks, flushPendingTurnChunks, scheduleSyncMergedSettingsRefresh, scheduleTaskChunkFlush, scheduleTurnChunkFlush, triggerResync]
   );
   useEffect(() => { if (typeof document === 'undefined') return; const onVisibilityChange = () => { if (document.hidden) return; if (!pendingHiddenReconnectRef.current) return; if (optsRef.current.loginOpenRef.current) { pendingHiddenReconnectRef.current = false; return; } const es = optsRef.current.esRef.current; if (!es || es.readyState === EventSource.CLOSED) { pendingHiddenReconnectRef.current = false; connectEvents({ resyncOnFirstReady: true, resetBackoff: false }); } }; document.addEventListener('visibilitychange', onVisibilityChange); return () => { document.removeEventListener('visibilitychange', onVisibilityChange); }; }, [connectEvents]); const maybeAutoOpenUnbox = useCallback((s: SettingsData | null) => { const cur = optsRef.current; if (cur.unboxAutoPromptedRef.current || cur.loginOpenRef.current) return; if (s?.onboarding?.needsSetup) { cur.unboxAutoPromptedRef.current = true; cur.setUnboxStep(1); cur.setUnboxOpen(true); } }, []);
-  const runBoot = useCallback(() => { const cur = optsRef.current; cur.setBootError(''); cur.setBootReady(false); const settingsPromise = cur.loadSettings().catch(() => null); cur .loadBots() .then(() => { connectEvents(); void optsRef.current.refreshNodes(); void optsRef.current.refreshTakeovers(); void optsRef.current.refreshActiveDesktopTarget(); void optsRef.current.refreshApprovals(); void optsRef.current.refreshQuestions(); void optsRef.current.refreshSecrets(); void optsRef.current.refreshUpdateStatus(); optsRef.current.setBootError(''); optsRef.current.setBootReady(true); void settingsPromise.then((s) => { maybeAutoOpenUnbox(s); }); }) .catch((err) => { if (!optsRef.current.loginOpenRef.current) { const msg = err instanceof Error && err.message && err.message !== 'unauthorized' ? err.message : ''; optsRef.current.setBootError(msg || 'failed'); } optsRef.current.setBootReady(true); }); }, [connectEvents, maybeAutoOpenUnbox]);
+  const runBoot = useCallback(() => {
+    const cur = optsRef.current;
+    cur.setBootError('');
+    cur.setBootReady(false);
+    cur.loadBots()
+      .then(() => {
+        connectEvents();
+        const latest = optsRef.current;
+        const boot = latest.lastBootstrapRef?.current ?? null;
+        if (!boot?.nodes) void latest.refreshNodes();
+        if (!boot?.takeovers) void latest.refreshTakeovers();
+        if (!boot?.desktopTargets) void latest.refreshActiveDesktopTarget();
+        if (!boot?.approvals) void latest.refreshApprovals();
+        if (!boot?.questions) void latest.refreshQuestions();
+        if (!boot?.secrets) void latest.refreshSecrets();
+        void latest.refreshUpdateStatus();
+        latest.setBootError('');
+        latest.setBootReady(true);
+        if (boot?.settings) {
+          maybeAutoOpenUnbox(boot.settings);
+        } else {
+          void latest.loadSettings().then((s) => maybeAutoOpenUnbox(s)).catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (!optsRef.current.loginOpenRef.current) {
+          const msg = err instanceof Error && err.message && err.message !== 'unauthorized' ? err.message : '';
+          optsRef.current.setBootError(msg || 'failed');
+        }
+        optsRef.current.setBootReady(true);
+      });
+  }, [connectEvents, maybeAutoOpenUnbox]);
   useEffect(() => { runBoot(); return () => { clearReconnectTimer(); if (syncMergedSettingsTimerRef.current !== null) { window.clearTimeout(syncMergedSettingsTimerRef.current); syncMergedSettingsTimerRef.current = null; } cancelTurnChunkFlush(); cancelTaskChunkFlush(); pendingTurnChunksRef.current.clear(); pendingTaskChunksRef.current.clear(); pendingHiddenReconnectRef.current = false; if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false; optsRef.current.esRef.current?.close(); }; }, [cancelTaskChunkFlush, cancelTurnChunkFlush, clearReconnectTimer, runBoot]); return { connectEvents, maybeAutoOpenUnbox, retryBoot: runBoot };
 }

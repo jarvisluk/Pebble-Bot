@@ -67,6 +67,10 @@ const EMPTY_RIPPLES: Ripple[] = [];
 const EMPTY_TASK_TOOL_MAP: Record<string, string> = {};
 const EMPTY_QUEUED_ITEMS: QueuedItem[] = [];
 const EMPTY_WAKEUPS: DeferredWakeup[] = [];
+const EMPTY_OVERLAY_PLAN = {
+  byRenderIndex: new Map<number, never[]>(),
+  trailing: [] as never[],
+};
 
 export type TimelineEntry =
   | { kind: 'msg'; msg: ChatMessage }
@@ -865,6 +869,17 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   }, [activeBot?.id]);
 
   const overlayPlan = useMemo(() => {
+    if (
+      trailingLiveTasks.length === 0 &&
+      approvals.length === 0 &&
+      questions.length === 0 &&
+      secrets.length === 0
+    ) {
+      return EMPTY_OVERLAY_PLAN as {
+        byRenderIndex: Map<number, Array<TimelineOverlayItem<WebOverlayPayload>>>;
+        trailing: Array<TimelineOverlayItem<WebOverlayPayload>>;
+      };
+    }
     const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
     for (const tk of trailingLiveTasks) {
       seenOverlayTaskIdsRef.current.add(tk.id);
