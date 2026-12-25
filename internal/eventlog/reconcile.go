@@ -321,13 +321,13 @@ func computeFingerprint16(ids [][32]byte) [16]byte {
 func (l *Log) queryEventIDsInRange(ctx context.Context, lower, upper []byte) (*sql.Rows, error) {
 	switch {
 	case len(lower) == 0 && len(upper) == 0:
-		return l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
+		return l.reader().QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
 	case len(lower) == 32 && len(upper) == 0:
-		return l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? ORDER BY event_id ASC`, lower)
+		return l.reader().QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? ORDER BY event_id ASC`, lower)
 	case len(lower) == 0 && len(upper) == 32:
-		return l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id < ? ORDER BY event_id ASC`, upper)
+		return l.reader().QueryContext(ctx, `SELECT event_id FROM events WHERE event_id < ? ORDER BY event_id ASC`, upper)
 	default:
-		return l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? AND event_id < ? ORDER BY event_id ASC`, lower, upper)
+		return l.reader().QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? AND event_id < ? ORDER BY event_id ASC`, lower, upper)
 	}
 }
 func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]byte, error) {

@@ -1140,9 +1140,9 @@ func (l *Log) ListProjectConflicts(ctx context.Context, includeResolved bool) ([
 	}
 	defer rows.Close()
 	out := []ProjectConflict{}
+	var exEv, inEv, exAuth, inAuth sql.RawBytes
 	for rows.Next() {
 		var c ProjectConflict
-		var exEv, inEv, exAuth, inAuth []byte
 		var inHLCSeq int64
 		var resolvedInt int
 		if err := rows.Scan(&c.ConflictID, &c.ProjectID, &c.ExistingRoot, &c.IncomingRoot, &exEv, &inEv, &exAuth, &inAuth, &c.ExistingOrigin, &c.IncomingOrigin, &c.IncomingHLC.PhysicalMs, &inHLCSeq, &c.IncomingData, &resolvedInt, &c.CreatedMs); err != nil {
@@ -1208,8 +1208,9 @@ func (l *Log) RebuildProjections(ctx context.Context) error {
 		return err
 	}
 	var all []Event
+	var idBytes, peerBytes sql.RawBytes
 	for rows.Next() {
-		ev, err := scanEventRow(rows)
+		ev, err := scanEventRows(rows, &idBytes, &peerBytes)
 		if err != nil {
 			_ = rows.Close()
 			return err

@@ -289,6 +289,7 @@ CREATE TABLE IF NOT EXISTS project_conflicts (
   created_ms        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_project_conflicts_project ON project_conflicts(project_id, resolved);
+CREATE INDEX IF NOT EXISTS idx_project_conflicts_resolved ON project_conflicts(resolved, project_id, conflict_id);
 `
 
 type Option func(*openConfig)
