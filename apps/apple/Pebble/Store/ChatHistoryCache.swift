@@ -185,6 +185,57 @@ func sha256Hex(_ input: String) -> String {
 }
 private let maxCachedChatScopes = 24
 private let maxInMemoryCacheFingerprints = 256
+private let maxInMemoryReadCacheEntries = 256
+private struct CachedBotReadEntry {
+    let size: Int
+    let mtime: Date
+    let entry: CachedBotHistory
+}
+private final class BotReadCacheBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: CachedBotReadEntry] = [:]
+    func get(key: String, size: Int, mtime: Date) -> CachedBotHistory? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let hit = entries[key], hit.size == size, hit.mtime == mtime else { return nil }
+        return hit.entry
+    }
+    func set(key: String, size: Int, mtime: Date, entry: CachedBotHistory) {
+        lock.lock()
+        defer { lock.unlock() }
+        if entries.count >= maxInMemoryReadCacheEntries && entries[key] == nil,
+           let victim = entries.keys.first {
+            entries.removeValue(forKey: victim)
+        }
+        entries[key] = CachedBotReadEntry(size: size, mtime: mtime, entry: entry)
+    }
+    func remove(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeValue(forKey: key)
+    }
+    func removePrefix(_ prefix: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        for key in Array(entries.keys) where key.hasPrefix(prefix) {
+            entries.removeValue(forKey: key)
+        }
+    }
+    func pruneScope(_ scope: String, validBotIds: Set<String>) {
+        let prefix = "\(scope)::"
+        lock.lock()
+        defer { lock.unlock() }
+        for key in Array(entries.keys) where key.hasPrefix(prefix) {
+            let bid = String(key.dropFirst(prefix.count))
+            if !validBotIds.contains(bid) { entries.removeValue(forKey: key) }
+        }
+    }
+    func removeAll() {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeAll(keepingCapacity: false)
+    }
+}
 actor ChatHistoryCache {
     private struct BotWriteFingerprint: Equatable {
         let etag: String
@@ -209,6 +260,7 @@ actor ChatHistoryCache {
     private let decoder: JSONDecoder
     private var lastWrittenBot: [String: BotWriteFingerprint] = [:]
     private var lastWrittenSnapshot: [String: SnapshotWriteFingerprint] = [:]
+    private nonisolated let readCache = BotReadCacheBox()
     private var knownScopes: Set<String> = []
     private var scopeHashCache: [String: String] = [:]
     private var botIdHashCache: [String: String] = [:]
@@ -222,10 +274,11 @@ actor ChatHistoryCache {
         self.encoder = JSONEncoder()
         self.decoder = JSONDecoder()
     }
-    private func botCacheKey(scope: String, botId: String) -> String { "\(scope)::\(botId)" }
+    private nonisolated func botCacheKey(scope: String, botId: String) -> String { "\(scope)::\(botId)" }
     func clearInMemoryFingerprints() {
         lastWrittenBot.removeAll(keepingCapacity: false)
         lastWrittenSnapshot.removeAll(keepingCapacity: false)
+        readCache.removeAll()
         scopeHashCache.removeAll(keepingCapacity: false)
         botIdHashCache.removeAll(keepingCapacity: false)
     }
@@ -258,7 +311,7 @@ actor ChatHistoryCache {
     }
     nonisolated func readBotSync(scope: String, botId: String) -> CachedBotHistory? {
         guard !scope.isEmpty, !botId.isEmpty else { return nil }
-        return Self.readBotFile(url: botFileURLSync(scope: scope, botId: botId), scope: scope, botId: botId)
+        return Self.readBotFile(url: botFileURLSync(scope: scope, botId: botId), scope: scope, botId: botId, readCache: readCache)
     }
     nonisolated func readBotSnapshotSync(scope: String) -> CachedBotSnapshot? {
         guard !scope.isEmpty else { return nil }
@@ -303,10 +356,23 @@ actor ChatHistoryCache {
         } catch {}
     }
     private func ensureDirectory(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-    private nonisolated static func readBotFile(url: URL, scope: String, botId: String, decoder: JSONDecoder? = nil) -> CachedBotHistory? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+    private nonisolated static func readBotFile(url: URL, scope: String, botId: String, decoder: JSONDecoder? = nil, readCache: BotReadCacheBox? = nil) -> CachedBotHistory? {
+        let key = "\(scope)::\(botId)"
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            readCache?.remove(key: key)
+            return nil
+        }
+        let size = (attrs[.size] as? Int) ?? -1
+        let mtime = (attrs[.modificationDate] as? Date) ?? .distantPast
         do {
-            if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
+            if size > maxCachedChatFileBytes {
+                try? FileManager.default.removeItem(at: url)
+                readCache?.remove(key: key)
+                return nil
+            }
+            if let readCache, size >= 0, let cached = readCache.get(key: key, size: size, mtime: mtime) {
+                return cached
+            }
             let data = try Data(contentsOf: url)
             let entry: CachedBotHistory
             if let decoder {
@@ -314,17 +380,25 @@ actor ChatHistoryCache {
             } else {
                 entry = try SharedJSONCodec.decode(CachedBotHistory.self, from: data)
             }
-            guard entry.version == 1, entry.scope == scope, entry.botId == botId else { try? FileManager.default.removeItem(at: url); return nil }
+            guard entry.version == 1, entry.scope == scope, entry.botId == botId else {
+                try? FileManager.default.removeItem(at: url)
+                readCache?.remove(key: key)
+                return nil
+            }
+            if let readCache, size >= 0 {
+                readCache.set(key: key, size: size, mtime: mtime, entry: entry)
+            }
             return entry
         } catch {
             try? FileManager.default.removeItem(at: url)
+            readCache?.remove(key: key)
             return nil
         }
     }
     func readBot(scope: String, botId: String) -> CachedBotHistory? {
         guard !scope.isEmpty, !botId.isEmpty else { return nil }
         let key = botCacheKey(scope: scope, botId: botId)
-        guard let entry = Self.readBotFile(url: fileURL(scope: scope, botId: botId), scope: scope, botId: botId, decoder: decoder) else {
+        guard let entry = Self.readBotFile(url: fileURL(scope: scope, botId: botId), scope: scope, botId: botId, decoder: decoder, readCache: readCache) else {
             lastWrittenBot.removeValue(forKey: key)
             return nil
         }
@@ -347,7 +421,7 @@ actor ChatHistoryCache {
         let results = await withTaskGroup(of: (String, CachedBotHistory?).self, returning: [(String, CachedBotHistory?)].self) { group in
             for target in targets {
                 group.addTask {
-                    (target.botId, Self.readBotFile(url: target.url, scope: scope, botId: target.botId))
+                    (target.botId, Self.readBotFile(url: target.url, scope: scope, botId: target.botId, readCache: self.readCache))
                 }
             }
             var pairs: [(String, CachedBotHistory?)] = []
@@ -388,6 +462,13 @@ actor ChatHistoryCache {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             #endif
             recordBotFingerprint(fp, forKey: key)
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? Int,
+               let mtime = attrs[.modificationDate] as? Date {
+                readCache.set(key: key, size: size, mtime: mtime, entry: entry)
+            } else {
+                readCache.remove(key: key)
+            }
             if knownScopes.insert(scope).inserted {
                 enforceScopeCap(keepingDirName: dir.lastPathComponent)
             }
@@ -395,7 +476,9 @@ actor ChatHistoryCache {
     }
     func deleteBot(scope: String, botId: String) {
         guard !scope.isEmpty, !botId.isEmpty else { return }
-        lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
+        let key = botCacheKey(scope: scope, botId: botId)
+        lastWrittenBot.removeValue(forKey: key)
+        readCache.remove(key: key)
         let url = fileURL(scope: scope, botId: botId)
         try? FileManager.default.removeItem(at: url)
     }
@@ -406,6 +489,7 @@ actor ChatHistoryCache {
             let bid = String(key.dropFirst(prefix.count))
             if !validBotIds.contains(bid) { lastWrittenBot.removeValue(forKey: key) }
         }
+        readCache.pruneScope(scope, validBotIds: validBotIds)
         let dir = scopeDir(for: scope)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
         var validNames = Set(validBotIds.map { "\(cachedBotIdHash($0)).json" })
@@ -418,6 +502,7 @@ actor ChatHistoryCache {
         for key in Array(lastWrittenBot.keys) where key.hasPrefix(prefix) {
             lastWrittenBot.removeValue(forKey: key)
         }
+        readCache.removePrefix(prefix)
         lastWrittenSnapshot.removeValue(forKey: scope)
         knownScopes.remove(scope)
         let dir = scopeDir(for: scope)

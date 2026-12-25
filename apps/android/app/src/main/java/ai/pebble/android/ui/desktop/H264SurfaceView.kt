@@ -195,14 +195,6 @@ class DesktopStreamHub {
                         }
                         "video_qos" -> { val fps = obj.optInt("fps", 0); val presetName = obj.optString("preset", ""); val bitrate = obj.optInt("bitrateKbps", 0); val updated = synchronized(stateLock) { if (connGen != myGen) return@runCatching; val prev = lastMeta; if (prev != null) { prev.copy(preset = presetName.ifEmpty { prev.preset }, bitrateKbps = if (bitrate > 0) bitrate else prev.bitrateKbps).also { lastMeta = it } } else { null } }; if (fps > 0) { activeView()?.updateStreamFpsSerialized(myAttemptId, fps) }; if (updated != null) { mainHandler.post { if (connGen != myGen) return@post; activeView()?.deliverMeta(updated) } } }
                         "target_state" -> { val st = obj.optString("state", "").lowercase(); val code = obj.optString("code", ""); val errMsg = obj.optString("error", ""); ai.pebble.android.data.ClientDiagnosticsLogger.log(if (st == "live") "info" else "warn", "desktop", "video target_state", mapOf("state" to st, "code" to code, "error" to errMsg)); when { st == "permission_denied" || code == DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED -> { webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED, errMsg) }; st == "offline" || code == DesktopV2Protocol.ERR_TARGET_OFFLINE -> { webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_TARGET_OFFLINE, errMsg) } } }
-                        "connect_stage" -> {
-                        DesktopV2WireCore.parseConnectStageFatalFast(text)?.let { ev ->
-                            ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video connect_stage fatal_error", mapOf("code" to ev.code, "error" to ev.message))
-                            webSocket.cancel()
-                            emitAttemptError(myGen, myAttemptId, attemptFailedLatch, ev.code, ev.message)
-                            return
-                        }
-                    }
                     "error" -> { val code = obj.optString("code", ""); val msg = obj.optString("error", "stream error"); ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video server error", mapOf("code" to code, "error" to msg)); webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, code, msg) }
                         "pong" -> {
                             val measured = synchronized(qosStatsLock) {
