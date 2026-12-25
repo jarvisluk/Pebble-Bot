@@ -1,0 +1,5 @@
+"NSAppleEventsUsageDescription" = "Pebble a besoin de l'autorisation Automatisation pour contrôler les apps sur ce Mac lorsque le contrôle à distance est activé.";
+"NSDesktopFolderUsageDescription" = "Pebble a besoin d'accéder au dossier Bureau pour lire et écrire des fichiers lorsque le contrôle à distance est activé.";
+"NSDocumentsFolderUsageDescription" = "Pebble a besoin d'accéder au dossier Documents pour lire et écrire des fichiers lorsque le contrôle à distance est activé.";
+"NSDownloadsFolderUsageDescription" = "Pebble a besoin d'accéder au dossier Téléchargements pour lire et écrire des fichiers lorsque le contrôle à distance est activé.";
+"NSLocalNetworkUsageDescription" = "Se connecter à votre hôte Pebble sur le réseau local.";

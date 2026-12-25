@@ -1,0 +1,9 @@
+"NSLocalNetworkUsageDescription" = "Подключение к хосту Pebble в локальной сети.";
+"NSCameraUsageDescription" = "Сканирование QR-кода сопряжения с хоста Pebble для подключения.";
+"NSFaceIDUsageDescription" = "Аутентификация через Face ID для просмотра секретов в Pebble Vault.";
+"NSAppleEventsUsageDescription" = "Pebble требуется разрешение «Автоматизация» для управления приложениями на этом Mac при включённом удалённом управлении.";
+"NSDesktopFolderUsageDescription" = "Pebble требуется доступ к папке «Рабочий стол» для чтения и записи файлов при включённом удалённом управлении.";
+"NSDocumentsFolderUsageDescription" = "Pebble требуется доступ к папке «Документы» для чтения и записи файлов при включённом удалённом управлении.";
+"NSDownloadsFolderUsageDescription" = "Pebble требуется доступ к папке «Загрузки» для чтения и записи файлов при включённом удалённом управлении.";
+"NSMicrophoneUsageDescription" = "Pebble использует микрофон для встроенного голосового ввода в чате.";
+"NSSpeechRecognitionUsageDescription" = "Pebble использует локальное распознавание речи для преобразования голоса в сообщения чата.";

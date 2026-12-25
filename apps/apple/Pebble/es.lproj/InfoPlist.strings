@@ -1,0 +1,9 @@
+"NSLocalNetworkUsageDescription" = "Conéctate a tu host de Pebble en la red local.";
+"NSCameraUsageDescription" = "Escanea el código QR de vinculación de tu host de Pebble para conectarte.";
+"NSFaceIDUsageDescription" = "Autentícate con Face ID para revelar secretos en Pebble Vault.";
+"NSAppleEventsUsageDescription" = "Pebble necesita permiso de Automatización para controlar apps en este Mac cuando el control remoto está activado.";
+"NSDesktopFolderUsageDescription" = "Pebble necesita acceso a la carpeta Escritorio para leer y escribir archivos cuando el control remoto está activado.";
+"NSDocumentsFolderUsageDescription" = "Pebble necesita acceso a la carpeta Documentos para leer y escribir archivos cuando el control remoto está activado.";
+"NSDownloadsFolderUsageDescription" = "Pebble necesita acceso a la carpeta Descargas para leer y escribir archivos cuando el control remoto está activado.";
+"NSMicrophoneUsageDescription" = "Pebble usa el micrófono para la entrada de voz integrada en el chat.";
+"NSSpeechRecognitionUsageDescription" = "Pebble usa reconocimiento de voz en el dispositivo para convertir tu voz en mensajes de chat.";
