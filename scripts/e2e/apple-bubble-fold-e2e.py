@@ -35,26 +35,45 @@ LONG_MSG_ID = "fold-long-1"
 SHORT_TEXT = "Quick status: build passed in 1.2s."
 TAIL_MARKER = "ECHO_ASR_REPORT_TAIL_MARKER"
 
+COLLAPSED_BODY_MAX_HEIGHT = 240.0
+COLLAPSED_BUBBLE_CHROME_BUDGET = 80.0
+MIN_EXPANDED_HEIGHT_DELTA = 180.0
+
 LONG_REPORT_TEXT = "\n".join(
     [
-        "Echo ASR Daily Benchmark Report (2026-12-25)",
-        "1. Dataset: zh-CN 420 utterances, en-US 310 utterances, mixed 180 utterances.",
-        "2. Acoustic model: whisper-large-v3-turbo quantized int8 on Apple Silicon M4.",
-        "3. Streaming latency p50: 142ms, p95: 268ms, p99: 341ms (target < 300ms p95).",
-        "4. Final WER zh-CN: 3.12% (delta -0.18% vs yesterday baseline).",
-        "5. Final WER en-US: 2.84% (delta -0.05% vs yesterday baseline).",
-        "6. Mixed code-switch accuracy: 96.4% (+0.6% after punctuation post-filter).",
-        "7. VAD false-trigger rate in quiet room: 0.4 per hour (within 1.0 budget).",
-        "8. VAD false-trigger rate with coffee-shop noise: 1.9 per hour.",
-        "9. Peak memory footprint during 30-min session: 1.18 GB RSS.",
-        "10. Thermal throttling events observed: 0 across all 3 runs.",
-        "11. Punctuation restoration latency: median 18ms per finalized segment.",
-        "12. Speaker diarization DER on 2-speaker meetings: 5.7%.",
-        "13. Audio chunk drop count over loopback capture: 0 packets dropped.",
-        "14. Fallback cloud retry count: 2 transient timeouts recovered cleanly.",
-        "15. Recommended action: keep int8 checkpoint as default for local capture.",
-        "16. Follow-up: profile coffee-shop noise suppression threshold next week.",
-        f"17. Verification token: {TAIL_MARKER}",
+        "## Echo ASR Daily Benchmark Report (2026-12-25)",
+        "",
+        "Key findings from the sub-bot evaluation run:",
+        "",
+        "- Dataset: zh-CN 420 utterances, en-US 310 utterances, mixed 180 utterances.",
+        "- Acoustic model: whisper-large-v3-turbo quantized int8 on Apple Silicon M4.",
+        "- Streaming latency p50: 142ms, p95: 268ms, p99: 341ms (target < 300ms p95).",
+        "- Final WER zh-CN: 3.12% (delta -0.18% vs yesterday baseline).",
+        "- Final WER en-US: 2.84% (delta -0.05% vs yesterday baseline).",
+        "- Mixed code-switch accuracy: 96.4% (+0.6% after punctuation post-filter).",
+        "- VAD false-trigger rate in quiet room: 0.4 per hour (within 1.0 budget).",
+        "- Peak memory footprint during 30-min session: 1.18 GB RSS with 0 thermal throttles.",
+        "",
+        "> Recommended action: keep int8 checkpoint as default for local capture and monitor noise suppression.",
+        "",
+        "```swift",
+        "struct BenchSummary {",
+        "    let p95LatencyMs: Int = 268",
+        "    let werZh: Double = 3.12",
+        "    let werEn: Double = 2.84",
+        "    let droppedPackets: Int = 0",
+        "}",
+        "```",
+        "",
+        "| Metric | Baseline | Current | Budget |",
+        "| --- | --- | --- | --- |",
+        "| p50 Latency | 150ms | 142ms | < 200ms |",
+        "| p95 Latency | 279ms | 268ms | < 300ms |",
+        "| WER zh-CN | 3.30% | 3.12% | < 3.50% |",
+        "| WER en-US | 2.89% | 2.84% | < 3.20% |",
+        "| Loopback Drops | 0 | 0 | 0 |",
+        "",
+        f"Verification token: {TAIL_MARKER}",
     ]
 )
 
@@ -102,7 +121,7 @@ def build_seed_messages(bot_id: str) -> list[dict[str, Any]]:
             "id": LONG_MSG_ID,
             "botId": bot_id,
             "role": "assistant",
-            "from": "routine:echo-asr-report",
+            "from": "task:fold-e2e-task",
             "text": LONG_REPORT_TEXT,
             "sessionId": "fold-ses-1",
             "turn": 2,
@@ -180,6 +199,46 @@ def validate_toggle_non_occlusion(
         "composerMinY": round(composer_min_y, 2),
         "clearancePx": round(clearance, 2),
     }
+
+
+def validate_bubble_fold_height(
+    collapsed_rect: dict[str, float] | None,
+    expanded_rect: dict[str, float] | None,
+    *,
+    max_collapsed_height: float = COLLAPSED_BODY_MAX_HEIGHT + COLLAPSED_BUBBLE_CHROME_BUDGET,
+    min_expand_delta: float = MIN_EXPANDED_HEIGHT_DELTA,
+) -> dict[str, Any]:
+    if not collapsed_rect or not expanded_rect:
+        return {
+            "ok": False,
+            "reason": "missing_bubble_rect",
+            "collapsedRect": collapsed_rect,
+            "expandedRect": expanded_rect,
+        }
+    collapsed_h = float(collapsed_rect["height"])
+    expanded_h = float(expanded_rect["height"])
+    delta = expanded_h - collapsed_h
+    collapsed_ok = 0 < collapsed_h <= max_collapsed_height
+    expanded_ok = delta >= min_expand_delta
+    return {
+        "ok": collapsed_ok and expanded_ok,
+        "collapsedHeight": round(collapsed_h, 2),
+        "expandedHeight": round(expanded_h, 2),
+        "heightDelta": round(delta, 2),
+        "maxCollapsedBudget": round(max_collapsed_height, 2),
+        "minExpandDelta": round(min_expand_delta, 2),
+        "collapsedWithinBudget": collapsed_ok,
+        "expandedGrewSignificantly": expanded_ok,
+    }
+
+
+def find_assistant_bubble_nodes(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for n in nodes:
+        nid = str(n.get("identifier") or n.get("id") or n.get("ax_identifier") or "")
+        if "chat.message.assistant" in nid and extract_node_rect(n) is not None:
+            out.append(n)
+    return out
 
 
 def walk_ax_nodes(node: Any) -> list[dict[str, Any]]:
@@ -372,7 +431,9 @@ def run_self_test() -> int:
         msgs = build_seed_messages(DEFAULT_BOT_ID)
         assert len(msgs) == 4
         assert len(msgs[1]["text"]) < 100
+        assert msgs[3].get("from") == "task:fold-e2e-task"
         assert len(msgs[3]["text"]) > 600 and msgs[3]["text"].count("\n") >= 12
+        assert "```swift" in msgs[3]["text"] and "| Metric |" in msgs[3]["text"] and "\n- " in msgs[3]["text"]
         assert TAIL_MARKER in msgs[3]["text"]
 
         try:
@@ -393,7 +454,19 @@ def run_self_test() -> int:
         )
         assert bad_geo["ok"] is False and bad_geo["clearancePx"] == -14.0
 
-        print("apple-bubble-fold-e2e --self-test: PASS (config, seeded messages, non-occlusion validator)")
+        ok_height = validate_bubble_fold_height(
+            {"x": 40, "y": 160, "width": 540, "height": 276, "maxY": 436},
+            {"x": 40, "y": 160, "width": 540, "height": 740, "maxY": 900},
+        )
+        assert ok_height["ok"] is True and ok_height["heightDelta"] == 464.0
+
+        bad_height = validate_bubble_fold_height(
+            {"x": 40, "y": 160, "width": 540, "height": 720, "maxY": 880},
+            {"x": 40, "y": 160, "width": 540, "height": 740, "maxY": 900},
+        )
+        assert bad_height["ok"] is False and bad_height["collapsedWithinBudget"] is False
+
+        print("apple-bubble-fold-e2e --self-test: PASS (config, seeded rich markdown task message, non-occlusion & height validators)")
         return 0
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -579,11 +652,17 @@ def run_live_e2e(
         record("composer_non_occlusion_toggle", bool(non_occ["ok"]), non_occ)
 
         t_expand = time.monotonic()
+        collapsed_bubbles = find_assistant_bubble_nodes(nodes1)
+        collapsed_bubble_rect = extract_node_rect(collapsed_bubbles[-1]) if collapsed_bubbles else None
         toggle1_rect = extract_node_rect(toggle1)
         initial_y = toggle1_rect["y"] if toggle1_rect else 0.0
         ref1 = str((toggle1 or {}).get("ref_id") or (toggle1 or {}).get("ref") or (toggle1 or {}).get("id") or "")
         pressed_expand = bool(ref1 and ad_press_ref(desktop_bin, ref1))
         toggle2, expanded_val = wait_for_toggle_value(desktop_bin, win_id, "expanded") if pressed_expand else (None, "")
+        snap2 = ad_snapshot(desktop_bin, win_id, include_bounds=True) if pressed_expand else None
+        nodes2 = walk_ax_nodes(snap2)
+        expanded_bubbles = find_assistant_bubble_nodes(nodes2)
+        expanded_bubble_rect = extract_node_rect(expanded_bubbles[-1]) if expanded_bubbles else None
         timings_ms["expand"] = round((time.monotonic() - t_expand) * 1000, 1)
         if keep_screenshots:
             capture_screenshot(desktop_bin, win_id, out_dir / "apple_2_expanded.png")
@@ -592,6 +671,9 @@ def run_live_e2e(
             pressed_expand and expanded_val.lower() == "expanded",
             {"pressed": pressed_expand, "axValue": expanded_val, "initialY": initial_y},
         )
+        if collapsed_bubble_rect and expanded_bubble_rect:
+            height_check = validate_bubble_fold_height(collapsed_bubble_rect, expanded_bubble_rect)
+            record("collapsed_vs_expanded_bubble_height", bool(height_check["ok"]), height_check)
 
         t_collapse = time.monotonic()
         ref2 = str((toggle2 or {}).get("ref_id") or (toggle2 or {}).get("ref") or (toggle2 or {}).get("id") or "")

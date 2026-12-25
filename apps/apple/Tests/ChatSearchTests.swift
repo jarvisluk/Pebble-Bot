@@ -28,6 +28,8 @@ enum ChatSearchTests {
         expectEqual(ChatBubbleFold.shouldCollapseText(String(repeating: "x\n", count: 11) + "x"), false, "11 newlines does not collapse")
         expectEqual(ChatBubbleFold.shouldCollapseText(String(repeating: "x\n", count: 12) + "x"), true, "12 newlines collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "assistant", text: String(repeating: "a", count: 451), isLive: false), true, "settled long assistant collapses")
+        let richMarkdown = "## Report\n\n- item 1\n- item 2\n- item 3\n\n```swift\nlet x = 1\nlet y = 2\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n"
+        expectEqual(ChatBubbleFold.shouldCollapse(role: "assistant", text: richMarkdown, isLive: false), true, "long assistant markdown with list + code + table collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "assistant", text: String(repeating: "a", count: 451), isLive: true), false, "live streaming assistant never collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: String(repeating: "a", count: 451), isLive: false), false, "user message never collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "card", text: String(repeating: "a", count: 451), isLive: false), false, "card message never collapses")

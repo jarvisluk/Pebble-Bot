@@ -55,6 +55,29 @@ struct ChatBubbleRowLayout: Layout {
         first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: nil))
     }
 }
+struct CollapsedHeightClampLayout: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let boundedMaxHeight = max(0, maxHeight)
+        let finiteProposalW = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let childSize = child.sizeThatFits(ProposedViewSize(width: finiteProposalW, height: nil))
+        let width = finiteProposalW ?? childSize.width
+        let height = min(childSize.height, boundedMaxHeight)
+        return CGSize(width: max(0, width), height: max(0, height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let width = bounds.width.isFinite ? bounds.width : nil
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: width, height: nil)
+        )
+    }
+}
 private struct ChatBubbleSurface<Content: View>: View {
     @Environment(\.hubCompact) private var compact
     var alignment: HorizontalAlignment; var inSidebar: Bool; var fill: Color; var cornerRadius: CGFloat; var hPad: CGFloat; var vPad: CGFloat
@@ -81,10 +104,12 @@ private struct CollapsibleAssistantBody<BodyContent: View>: View {
 
     var body: some View {
         if !isExpanded {
-            content()
-                .frame(maxWidth: .infinity, maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight), alignment: .topLeading)
-                .clipped()
-                .overlay(alignment: .bottom) {
+            CollapsedHeightClampLayout(maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight)) {
+                content()
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
                     LinearGradient(
                         stops: [
                             .init(color: fadeColor.opacity(0), location: 0),

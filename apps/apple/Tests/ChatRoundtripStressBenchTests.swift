@@ -51,7 +51,24 @@ struct DetailsBlockView<Content: View>: View {
 }
 struct TableBlockView<Cell: View>: View {
     var headers: [String]; var aligns: [MarkdownText.TableAlign]; var rows: [[String]]; var inlineBuilder: (String, Bool, Bool) -> Cell
-    var body: some View { EmptyView() }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                ForEach(Array(headers.enumerated()), id: \.offset) { _, h in
+                    inlineBuilder(h, true, true)
+                }
+            }
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 8) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+                        inlineBuilder(cell, false, true)
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .fixedSize(horizontal: false, vertical: true)
+    }
 }
 struct MarkdownImageView: View {
     var alt: String; var urlString: String
@@ -59,7 +76,15 @@ struct MarkdownImageView: View {
 }
 struct CodeCard: View, Equatable {
     var lang: String; var code: String
-    var body: some View { Text(code) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(lang.isEmpty ? "code" : lang)
+            Text(code)
+                .font(.system(size: 13, design: .monospaced))
+        }
+        .padding(10)
+        .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 @main
@@ -101,6 +126,7 @@ enum ChatRoundtripStressBenchTests {
         let c = MainActor.assumeIsolated {
             let res = runBenchC_Timeline500AndOffscreenLayout()
             runStreamingLayoutWidthRegression()
+            runCollapsedBubbleHeightClampRegression()
             return res
         }
         print(
@@ -670,5 +696,236 @@ enum ChatRoundtripStressBenchTests {
         dripHost.layoutSubtreeIfNeeded()
         let grownRowH = dripHost.fittingSize.height
         expect(grownRowH > initialRowH + 80, "StreamingWidth: ChatBubbleRowLayout grows when nested streaming state updates (\(initialRowH) -> \(grownRowH))")
+    }
+
+    @Observable
+    @MainActor
+    final class FoldToggleModel {
+        var isExpanded: Bool
+        init(isExpanded: Bool = false) { self.isExpanded = isExpanded }
+    }
+
+    private struct CollapsedRichMarkdownBubbleProbe: View {
+        var text: String
+        var model: FoldToggleModel
+        var containerWidth: CGFloat
+        var compact: Bool
+        var body: some View {
+            let maxFrac: CGFloat = compact ? 0.94 : 0.80
+            let maxCap: CGFloat? = compact ? nil : 540
+            ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: maxFrac, maxBubbleWidth: maxCap) {
+                Group {
+                    if !model.isExpanded {
+                        CollapsedHeightClampLayout(maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight)) {
+                            MarkdownText(text: text, isStreaming: false)
+                        }
+                        .clipped()
+                        .contentShape(Rectangle())
+                    } else {
+                        MarkdownText(text: text, isStreaming: false)
+                    }
+                }
+                .padding(.horizontal, compact ? 14 : 16)
+                .padding(.vertical, 10)
+            }
+            .frame(width: containerWidth, alignment: .leading)
+            .environment(\.palette, Palette.dark)
+        }
+    }
+
+    private struct IOSFixedSizeBlocksProbe: View {
+        var collapsed: Bool
+        var width: CGFloat
+        private var blocksBody: some View {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(0..<10, id: \.self) { idx in
+                    Text("• List item #\(idx + 1): long wrapped list row verifying vertical fixedSize never defeats hard height clamping.")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("func clamp(_ h: CGFloat) -> CGFloat {\n    return min(h, 240)\n}\n// line 4\n// line 5\n// line 6\n// line 7\n// line 8")
+                        .font(.system(size: 13, design: .monospaced))
+                }
+                .padding(10)
+                .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(0..<8, id: \.self) { r in
+                        HStack(spacing: 12) {
+                            Text("Row \(r + 1)")
+                            Text("Metric \(r * 17)")
+                            Text("PASS")
+                        }
+                    }
+                }
+                .padding(8)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        var body: some View {
+            Group {
+                if collapsed {
+                    CollapsedHeightClampLayout(maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight)) {
+                        blocksBody
+                    }
+                    .clipped()
+                    .contentShape(Rectangle())
+                } else {
+                    blocksBody
+                }
+            }
+            .frame(width: width, alignment: .leading)
+        }
+    }
+
+    @MainActor
+    private static func runCollapsedBubbleHeightClampRegression() {
+        let richMarkdown = """
+        ## Sub-bot Delivery Summary
+
+        Task completed across all affected modules with full verification:
+
+        - Implemented `CollapsedHeightClampLayout` to decouple child measurement (`height: nil`) from collapsed container height (`min(child.height, 240)`).
+        - Verified iOS list items, blockquotes, code cards, and Markdown tables cannot expand the collapsed bubble past 240pt.
+        - Verified macOS `HubMacSelectableTextView` text measurement respects the hard 240pt clamp without clipping ellipsis artifacts.
+        - Audited `CollabEntryRow` in `CollabSheetView` and migrated it to the shared clamp layout.
+
+        > Note: Collapsing applies to settled assistant messages including `from: "task:..."` sub-bot receipts while preserving live streaming readability.
+
+        ```swift
+        struct CollapsedHeightClampLayout: Layout {
+            var maxHeight: CGFloat
+            func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+                guard let child = subviews.first else { return .zero }
+                let w = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+                let s = child.sizeThatFits(ProposedViewSize(width: w, height: nil))
+                return CGSize(width: w ?? s.width, height: min(s.height, maxHeight))
+            }
+        }
+        ```
+
+        | Platform | Block Mix | Collapsed Limit | Status |
+        | --- | --- | --- | --- |
+        | iOS | List + Quote + Code + Table | <= 240pt | PASS |
+        | iPadOS | List + Quote + Code + Table | <= 240pt | PASS |
+        | macOS | Selectable Text + Code + Table | <= 240pt | PASS |
+        | Compact 375pt | Narrow Wrapped Markdown | <= 240pt | PASS |
+        | Sub-bot Task | `from: "task:sub-fold-1"` | <= 240pt | PASS |
+
+        Final verification marker: FOLD_HEIGHT_CLAMP_TAIL_MARKER
+        """
+
+        let taskMsg = ChatMessage(
+            id: "fold-task-msg-1",
+            botId: "alpha",
+            sessionId: "s-fold",
+            turn: 3,
+            role: "assistant",
+            from: "task:sub-fold-1",
+            to: nil,
+            text: richMarkdown,
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-25T10:00:00Z",
+            tools: nil,
+            durationMs: 1200,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+        expectEqual(
+            ChatBubbleFold.shouldCollapse(role: taskMsg.role, text: taskMsg.body, isLive: false),
+            true,
+            "BubbleFold: long task-sourced assistant markdown qualifies for collapse"
+        )
+
+        let maxBodyH = CGFloat(ChatBubbleFold.collapsedMaxHeight)
+        let rowPaddingH: CGFloat = 20 // vPad = 10 top + 10 bottom
+
+        // 1. Desktop width (700pt container -> 540pt bubble): collapsed -> expanded -> re-collapsed
+        let desktopModel = FoldToggleModel(isExpanded: false)
+        let desktopHost = NSHostingView(rootView: CollapsedRichMarkdownBubbleProbe(
+            text: taskMsg.body,
+            model: desktopModel,
+            containerWidth: 700,
+            compact: false
+        ))
+        desktopHost.frame = NSRect(x: 0, y: 0, width: 700, height: 1200)
+        desktopHost.layoutSubtreeIfNeeded()
+        let collapsedDesktopH = desktopHost.fittingSize.height
+        expect(
+            collapsedDesktopH <= maxBodyH + rowPaddingH + 0.5 && collapsedDesktopH >= maxBodyH,
+            "BubbleFold: desktop collapsed rich markdown bubble height stays within 240pt budget (\(collapsedDesktopH))"
+        )
+
+        desktopModel.isExpanded = true
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        desktopHost.layoutSubtreeIfNeeded()
+        let expandedDesktopH = desktopHost.fittingSize.height
+        expect(
+            expandedDesktopH > collapsedDesktopH + 200,
+            "BubbleFold: desktop expanded rich markdown bubble grows significantly (\(collapsedDesktopH) -> \(expandedDesktopH))"
+        )
+
+        desktopModel.isExpanded = false
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        desktopHost.layoutSubtreeIfNeeded()
+        let recollapsedDesktopH = desktopHost.fittingSize.height
+        expect(
+            recollapsedDesktopH <= maxBodyH + rowPaddingH + 0.5,
+            "BubbleFold: desktop re-collapsed rich markdown bubble returns to 240pt budget (\(recollapsedDesktopH))"
+        )
+
+        // 2. Compact narrow width (375pt iPhone viewport)
+        let compactModel = FoldToggleModel(isExpanded: false)
+        let compactHost = NSHostingView(rootView: CollapsedRichMarkdownBubbleProbe(
+            text: taskMsg.body,
+            model: compactModel,
+            containerWidth: 375,
+            compact: true
+        ))
+        compactHost.frame = NSRect(x: 0, y: 0, width: 375, height: 1200)
+        compactHost.layoutSubtreeIfNeeded()
+        let collapsedCompactH = compactHost.fittingSize.height
+        expect(
+            collapsedCompactH <= maxBodyH + rowPaddingH + 0.5 && collapsedCompactH >= maxBodyH,
+            "BubbleFold: compact 375pt collapsed rich markdown bubble stays within 240pt budget (\(collapsedCompactH))"
+        )
+
+        // 3. Explicit iOS-style fixedSize(horizontal: false, vertical: true) multi-block child stack
+        let iosCollapsedHost = NSHostingView(rootView: IOSFixedSizeBlocksProbe(collapsed: true, width: 320))
+        iosCollapsedHost.frame = NSRect(x: 0, y: 0, width: 320, height: 1200)
+        iosCollapsedHost.layoutSubtreeIfNeeded()
+        let iosCollapsedH = iosCollapsedHost.fittingSize.height
+
+        let iosExpandedHost = NSHostingView(rootView: IOSFixedSizeBlocksProbe(collapsed: false, width: 320))
+        iosExpandedHost.frame = NSRect(x: 0, y: 0, width: 320, height: 1200)
+        iosExpandedHost.layoutSubtreeIfNeeded()
+        let iosExpandedH = iosExpandedHost.fittingSize.height
+
+        expect(
+            iosCollapsedH <= maxBodyH + 0.5 && iosCollapsedH >= maxBodyH - 1,
+            "BubbleFold: fixedSize multi-block stack hard-clamps to <= 240pt (\(iosCollapsedH))"
+        )
+        expect(
+            iosExpandedH > iosCollapsedH + 250,
+            "BubbleFold: fixedSize multi-block stack expands well past 240pt (\(iosCollapsedH) -> \(iosExpandedH))"
+        )
+
+        // 4. Short content (< 240pt) must NOT be stretched to 240pt
+        let shortHost = NSHostingView(rootView: CollapsedHeightClampLayout(maxHeight: maxBodyH) {
+            Text("Short line 1\nShort line 2")
+                .fixedSize(horizontal: false, vertical: true)
+        }.frame(width: 320, alignment: .leading))
+        shortHost.frame = NSRect(x: 0, y: 0, width: 320, height: 400)
+        shortHost.layoutSubtreeIfNeeded()
+        let shortH = shortHost.fittingSize.height
+        expect(
+            shortH > 10 && shortH < 120,
+            "BubbleFold: short content preserves natural height instead of padding to 240pt (\(shortH))"
+        )
     }
 }
