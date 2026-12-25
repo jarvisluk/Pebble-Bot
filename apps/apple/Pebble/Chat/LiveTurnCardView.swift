@@ -569,6 +569,7 @@ struct LiveTurnCardView: View {
                                     .foregroundStyle(p.mute)
                                     .rotationEffect(.degrees(expanded ? 90 : 0))
                                     .fixedSize()
+                                    .accessibilityHidden(true)
                                 BotAvatar(id: botId, size: 20, index: avatarIndex, avatar: avatar, color: avatarColor, showBusyDot: false, mood: mood)
                                     .fixedSize()
                                 Text(label)
@@ -580,10 +581,10 @@ struct LiveTurnCardView: View {
                             }
                             .padding(.vertical, 2)
                             .hubCompactPillHitTarget()
+                            .accessibilityElement(children: .ignore)
                         }
                         .buttonStyle(PressStyle())
                         .sensoryFeedback(.selection, trigger: expanded)
-                        .accessibilityElement(children: .combine)
                         .accessibilityLabel(label)
                         .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
                         .accessibilityIdentifier("chat.liveTurn.card")
@@ -599,8 +600,9 @@ struct LiveTurnCardView: View {
                             ElapsedTimerLabel(startedDate: live.startedDate, turnId: live.turnId, startedAt: live.startedAt)
                         }
                         .padding(.vertical, 2)
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(label)
+                        .accessibilityAddTraits(.isStaticText)
                         .accessibilityIdentifier("chat.liveTurn.card")
                     }
 
@@ -714,6 +716,7 @@ struct LiveTurnCardView: View {
                 .font(AppFont.font(.caption, weight: .medium))
                 .foregroundStyle(p.mute)
                 .fixedSize()
+                .accessibilityHidden(true)
             Text(hub.t("planProgress", ["done": "\(plan.done)", "total": "\(plan.total)"]))
                 .font(AppFont.font(.caption, weight: .semibold))
                 .monospacedDigit()

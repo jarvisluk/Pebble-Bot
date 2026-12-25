@@ -320,6 +320,16 @@ private struct HubChatScrollObserverModifier: ViewModifier {
         } else { content }
     }
 }
+struct HubChatScrollObserverCallbacks {
+    var onPinChanged: (Bool) -> Void
+    var onContentHeightChanged: () -> Void
+    var onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil
+    var onUserScrollStart: (() -> Void)? = nil
+    var onUserScrollStateChanged: ((Bool) -> Void)? = nil
+    var onNearTop: ((Double, Double) -> Void)? = nil
+    var isProgrammaticSettling: (() -> Bool)? = nil
+    var isKeyboardSettling: (() -> Bool)? = nil
+}
 struct HubScrollEdgeCommand: Equatable { var seq: Int; var edge: Edge; var animated: Bool }
 struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: Double; var prevNormalizedY: Double }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothGeoSnapshot: Equatable {
@@ -328,6 +338,7 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
     let viewportHeightBucket: Int
     let bottomInsetBucket: Int
     let overscrollBucket: Int
+    let observerMetrics: HubChatScrollMetrics?
 }
 @available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox {
     var targetY: Double = 0
@@ -342,10 +353,16 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
     var isApplyingScroll = false
     var settleState = ChatKeyboardScrollSettleState()
     var keyboardDidHideCleanupTask: Task<Void, Never>? = nil
+    var obs = HubScrollObserverState()
 }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothScrollToBottomModifier: ViewModifier {
     var trigger: Int; var edgeCommand: HubScrollEdgeCommand?; var controller: HubChatScrollController?; var prependAnchor: HubScrollPrependAnchor?
-    var reduceMotion: Bool; var bottomId: String; var fallbackProxy: ScrollViewProxy; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox()
+    var reduceMotion: Bool; var bottomId: String; var fallbackProxy: ScrollViewProxy; var observer: HubChatScrollObserverCallbacks? = nil; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox()
+    private func emitPin(_ pinned: Bool) {
+        guard let observer, geoBox.obs.lastReportedPin != pinned else { return }
+        geoBox.obs.lastReportedPin = pinned
+        observer.onPinChanged(pinned)
+    }
     private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool, duration: Double = 0.28, useKeyboardCurve: Bool = false) {
         guard !geoBox.isApplyingScroll else { return }
         if !force, controller?.isUserScrolling == true { return }
@@ -492,12 +509,39 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                 geoBox.distanceToBottom = dist
                 geoBox.bottomOverscroll = overscroll
                 geoBox.hasContainer = containerH > 0
+                let viewportBucket = safeScrollBucket(containerH, step: 4.0)
+                let insetBucket = safeScrollBucket(bottomInset, step: 4.0)
+                let obsMetrics: HubChatScrollMetrics?
+                if observer != nil {
+                    geoBox.obs.contentHeight = contentH
+                    geoBox.obs.normalizedY = normalizedY
+                    let heightBucket = safeScrollBucket(contentH, step: 4.0)
+                    let widthBucket = safeScrollBucket(Double(geo.containerSize.width), step: 2.0)
+                    let offsetBucket = safeScrollBucket(offsetY, step: 4.0)
+                    let zone = ChatSearchLogic.scrollZone(distance: dist, viewport: containerH)
+                    obsMetrics = HubChatScrollMetrics(
+                        isNearBottom: dist <= 96,
+                        isCloseToBottom: dist <= 40,
+                        isNearTop: normalizedY <= ChatTimelineWindow.nearTopThreshold,
+                        isScrollable: containerH > 0 && contentH > containerH + 100,
+                        scrollZone: zone,
+                        contentHeightBucket: heightBucket,
+                        containerWidthBucket: widthBucket,
+                        viewportHeightBucket: viewportBucket,
+                        bottomInsetBucket: insetBucket,
+                        offsetBucket: offsetBucket,
+                        needsBottomSnap: containerH > 0 && contentH > containerH + 1 && dist > 4
+                    )
+                } else {
+                    obsMetrics = nil
+                }
                 return HubSmoothGeoSnapshot(
                     prependHeightBucket: prependAnchor != nil ? (contentH / 2.0).rounded() : 0,
                     restoreHeightBucket: controller?.pendingRestoreY != nil ? safeScrollBucket(contentH, step: 4.0) : 0,
-                    viewportHeightBucket: safeScrollBucket(containerH, step: 4.0),
-                    bottomInsetBucket: safeScrollBucket(bottomInset, step: 4.0),
-                    overscrollBucket: overscroll > 2.0 ? max(1, safeScrollBucket(overscroll, step: 4.0)) : 0
+                    viewportHeightBucket: viewportBucket,
+                    bottomInsetBucket: insetBucket,
+                    overscrollBucket: overscroll > 2.0 ? max(1, safeScrollBucket(overscroll, step: 4.0)) : 0,
+                    observerMetrics: obsMetrics
                 )
             } action: { oldVal, newVal in
                 applyRestoreYIfReady(contentHeight: geoBox.contentHeight)
@@ -524,10 +568,62 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                     isJumpingToLatest: controller?.isJumpingToLatest == true
                 )
                 performKeyboardAction(kbAction)
+                if let observer, let oldObs = oldVal.observerMetrics, let newObs = newVal.observerMetrics {
+                    let obs = geoBox.obs
+                    guard !obs.inAction, newObs.viewportHeightBucket > 0, newObs.contentHeightBucket > 0 else { return }
+                    obs.inAction = true; defer { obs.inAction = false }
+                    let resized = oldObs.containerWidthBucket != newObs.containerWidthBucket || platformLiveSplitResizeActive
+                    let pureGrowth = ChatSearchLogic.isPureContentGrowth(prevHeightBucket: oldObs.contentHeightBucket, nextHeightBucket: newObs.contentHeightBucket, prevOffsetBucket: oldObs.offsetBucket, nextOffsetBucket: newObs.offsetBucket, userScrolling: obs.userScrolling)
+                    let passiveShrink = ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: oldObs.viewportHeightBucket, nextViewportBucket: newObs.viewportHeightBucket, prevBottomInsetBucket: oldObs.bottomInsetBucket, nextBottomInsetBucket: newObs.bottomInsetBucket, prevOffsetBucket: oldObs.offsetBucket, nextOffsetBucket: newObs.offsetBucket, userScrolling: obs.userScrolling)
+                    let passiveExpand = ChatSearchLogic.isPassiveViewportExpand(prevViewportBucket: oldObs.viewportHeightBucket, nextViewportBucket: newObs.viewportHeightBucket, prevBottomInsetBucket: oldObs.bottomInsetBucket, nextBottomInsetBucket: newObs.bottomInsetBucket, userScrolling: obs.userScrolling)
+                    if pureGrowth || passiveShrink || passiveExpand {
+                        if newObs.isCloseToBottom { emitPin(true) }
+                        if !resized && !obs.userScrolling && newObs.needsBottomSnap && pureGrowth { observer.onContentHeightChanged() }
+                        return
+                    }
+                    let heightChanged = oldObs.contentHeightBucket != newObs.contentHeightBucket
+                    let settling = observer.isProgrammaticSettling?() == true
+                    let kbSettling = observer.isKeyboardSettling?() == true
+                    let suppressLayoutUnpin = ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: obs.userScrolling, withinSuppressionWindow: settling, heightChanged: heightChanged, keyboardSettling: kbSettling)
+                    let upward = ChatSearchLogic.isUserUpwardScroll(prevHeightBucket: oldObs.contentHeightBucket, nextHeightBucket: newObs.contentHeightBucket, prevViewportBucket: oldObs.viewportHeightBucket, nextViewportBucket: newObs.viewportHeightBucket, prevBottomInsetBucket: oldObs.bottomInsetBucket, nextBottomInsetBucket: newObs.bottomInsetBucket, prevOffsetBucket: oldObs.offsetBucket, nextOffsetBucket: newObs.offsetBucket, resized: resized)
+                    if upward {
+                        if suppressLayoutUnpin {
+                            if !resized && !kbSettling && newObs.needsBottomSnap { observer.onContentHeightChanged() }
+                            return
+                        }
+                        if !(resized && !obs.userScrolling) { observer.onUserScrollStart?(); emitPin(false) }
+                    } else if !newObs.isNearBottom {
+                        if !obs.userScrolling && (settling || kbSettling || resized) {
+                            if !resized && !kbSettling && newObs.needsBottomSnap { observer.onContentHeightChanged() }
+                            return
+                        }
+                        emitPin(false)
+                    } else if newObs.isCloseToBottom && (!obs.userScrolling || newObs.offsetBucket >= oldObs.offsetBucket) {
+                        emitPin(true)
+                    }
+                    if !kbSettling && (newObs.scrollZone != oldObs.scrollZone || newObs.scrollZone == .far) {
+                        observer.onScrollZoneChanged?(newObs.scrollZone)
+                    }
+                    if !resized && !kbSettling && newObs.isNearTop && newObs.isScrollable && !newObs.isNearBottom {
+                        observer.onNearTop?(obs.contentHeight, obs.normalizedY)
+                    }
+                    if !resized && !kbSettling && !upward && oldObs.contentHeightBucket != newObs.contentHeightBucket && !obs.userScrolling && newObs.needsBottomSnap {
+                        observer.onContentHeightChanged()
+                    }
+                }
             }
             .onScrollPhaseChange { prevPhase, nextPhase in
                 let wasActive = (prevPhase == .interacting || prevPhase == .decelerating)
                 let isActive = (nextPhase == .interacting || nextPhase == .decelerating)
+                if let observer {
+                    if geoBox.obs.userScrolling != isActive {
+                        geoBox.obs.userScrolling = isActive
+                        observer.onUserScrollStateChanged?(isActive)
+                    }
+                    if nextPhase == .interacting && prevPhase != .interacting {
+                        observer.onUserScrollStart?()
+                    }
+                }
                 if wasActive && !isActive && geoBox.bottomOverscroll > 2.0 {
                     let kbAction = geoBox.settleState.onUserScrollEnded(
                         now: Date().timeIntervalSinceReferenceDate,
@@ -575,20 +671,29 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                       let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                 let now = Date().timeIntervalSinceReferenceDate
                 if endFrame.minY > beginFrame.minY + 1 {
+                    let delta = Double(endFrame.minY - beginFrame.minY)
+                    // Ignore tiny downward accessory-bar tweaks unless keyboard actually reached screen bottom
+                    let screenMaxY = (UIApplication.shared.connectedScenes
+                        .compactMap { ($0 as? UIWindowScene)?.screen.bounds.maxY }
+                        .first) ?? 0
+                    let isFullHide = screenMaxY > 0 && endFrame.minY >= screenMaxY - 2
+                    guard isFullHide || delta >= 40 else { return }
                     let kbAction = geoBox.settleState.onKeyboardWillHide(
                         now: now,
                         duration: duration,
-                        keyboardDelta: Double(endFrame.minY - beginFrame.minY),
+                        keyboardDelta: delta,
                         currentOverscroll: geoBox.bottomOverscroll,
                         targetY: geoBox.targetY,
                         isUserScrolling: controller?.isUserScrolling == true
                     )
                     performKeyboardAction(kbAction)
                 } else if endFrame.minY < beginFrame.minY - 1 {
+                    let delta = Double(beginFrame.minY - endFrame.minY)
+                    guard delta >= 20 || geoBox.distanceToBottom > 4.0 else { return }
                     let kbAction = geoBox.settleState.onKeyboardWillShow(
                         now: now,
                         duration: duration,
-                        keyboardDelta: Double(beginFrame.minY - endFrame.minY),
+                        keyboardDelta: delta,
                         distanceToBottom: geoBox.distanceToBottom,
                         targetY: geoBox.targetY,
                         isPinnedToBottom: controller?.isPinnedToBottom == true,
@@ -610,6 +715,13 @@ private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
 }
 extension View {
     func hubChatScrollObserver(onPinChanged: @escaping (Bool) -> Void, onContentHeightChanged: @escaping () -> Void, onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil, onUserScrollStart: (() -> Void)? = nil, onUserScrollStateChanged: ((Bool) -> Void)? = nil, onNearTop: ((Double, Double) -> Void)? = nil, isProgrammaticSettling: (() -> Bool)? = nil, isKeyboardSettling: (() -> Bool)? = nil) -> some View { modifier(HubChatScrollObserverModifier(onPinChanged: onPinChanged, onContentHeightChanged: onContentHeightChanged, onScrollZoneChanged: onScrollZoneChanged, onUserScrollStart: onUserScrollStart, onUserScrollStateChanged: onUserScrollStateChanged, onNearTop: onNearTop, isProgrammaticSettling: isProgrammaticSettling, isKeyboardSettling: isKeyboardSettling)) }; @ViewBuilder func hubSmoothScrollToBottom(trigger: Int, edgeCommand: HubScrollEdgeCommand? = nil, controller: HubChatScrollController? = nil, prependAnchor: HubScrollPrependAnchor? = nil, reduceMotion: Bool, bottomId: String = "bottom", fallbackProxy: ScrollViewProxy) -> some View { if #available(iOS 18.0, macOS 15.0, *) { modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: bottomId, fallbackProxy: fallbackProxy)) } else { modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy)) } }
+    @ViewBuilder func hubChatScrollEngine(trigger: Int, edgeCommand: HubScrollEdgeCommand? = nil, controller: HubChatScrollController? = nil, prependAnchor: HubScrollPrependAnchor? = nil, reduceMotion: Bool, bottomId: String = "bottom", fallbackProxy: ScrollViewProxy, observer: HubChatScrollObserverCallbacks) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: bottomId, fallbackProxy: fallbackProxy, observer: observer))
+        } else {
+            modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy))
+        }
+    }
     @ViewBuilder func hubSafeAreaBar<Bar: View>(isPresented: Bool = true, edge: VerticalEdge, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View {
         if isPresented {
             let edgeSet: Edge.Set = edge == .top ? .top : .bottom

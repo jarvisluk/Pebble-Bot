@@ -32,8 +32,14 @@ struct ChatBubbleRowLayout: Layout {
         if containerW <= 0 { return .zero }
         let cappedW = cappedWidth(for: containerW)
         if subviews.count >= 2 {
+            if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
+                return CGSize(width: containerW, height: cache.lastResolvedSize.height)
+            }
             let resolved = measureBubbleSize(content: subviews[1], cappedW: cappedW, cache: &cache)
             return CGSize(width: containerW, height: resolved.height)
+        }
+        if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 {
+            return CGSize(width: containerW, height: cache.lastSingleSize.height)
         }
         let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
         cache.lastSingleCappedWidth = cappedW
@@ -190,7 +196,7 @@ struct MessageBubble: View {
                 HStack(spacing: 3) {
                     if isRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
                     Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing)
+                }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
             }
         case "assistant":
             let (assistantImages, assistantFiles) = partitionMessageMedia(msg.media)
@@ -257,7 +263,7 @@ struct MessageBubble: View {
                                         Spacer(minLength: 4)
                                         HStack(spacing: 2) {
                                             Text(hub.t("stageOpenAction"))
-                                            Image(systemName: "chevron.right")
+                                            Image(systemName: "chevron.right").accessibilityHidden(true)
                                         }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
                                     }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
                                 }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
@@ -376,7 +382,7 @@ struct AgentReplyBubble: View {
                     withAnimation(.easeOut(duration: 0.18)) { toggleExpanded() }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).rotationEffect(.degrees(expanded ? 90 : 0)).fixedSize()
+                        Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).rotationEffect(.degrees(expanded ? 90 : 0)).fixedSize().accessibilityHidden(true)
                         Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
                         if !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(); Text(meta).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).fixedSize() }
                     }.padding(.vertical, 4).hubCompactPillHitTarget()

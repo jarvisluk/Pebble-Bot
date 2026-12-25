@@ -2517,14 +2517,14 @@ let hubComposerMaxInputHeight: CGFloat = {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     var body: some View {
         representable
             .frame(height: min(max(textHeight ?? resolvedMinHeight, resolvedMinHeight), maxHeight))
             .overlay(alignment: .topLeading) {
-                if text.isEmpty && !hasMarkedText { Text(placeholder).font(AppFont.font(.body)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).padding(.leading, 16).padding(.top, 12).allowsHitTesting(false) }
+                if text.isEmpty && !hasMarkedText { Text(placeholder).font(AppFont.font(.body)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).padding(.leading, 16).padding(.top, 12).allowsHitTesting(false).accessibilityHidden(true) }
             }.accessibilityIdentifier("chat.composer.input")
     }
     @ViewBuilder private var representable: some View {
@@ -2548,7 +2548,7 @@ struct HubComposerTextView: View {
             if textHeight != h { textHeight = h }
         }
         #else
-        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange) { h in
+        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange, isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled, onUnfocusedLongPressStart: onUnfocusedLongPressStart, onUnfocusedLongPressDrag: onUnfocusedLongPressDrag, onUnfocusedLongPressEnd: onUnfocusedLongPressEnd) { h in
             if textHeight != h { textHeight = h }
         }
         #endif
@@ -2720,20 +2720,26 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange
         container.onFocusChange = onFocusChange
+        container.isUnfocusedLongPressEnabled = isUnfocusedLongPressEnabled
+        container.onUnfocusedLongPressStart = onUnfocusedLongPressStart
+        container.onUnfocusedLongPressDrag = onUnfocusedLongPressDrag
+        container.onUnfocusedLongPressEnd = onUnfocusedLongPressEnd
         container.onTextChange = { next in
             if text != next { text = next }
         }
         let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
-        if tv.font != font { tv.font = font }
-        tv.textColor = color
+        let fontChanged = tv.font != font
+        if fontChanged { tv.font = font }
+        if tv.textColor != color { tv.textColor = color }
+        var textChanged = false
         if tv.markedTextRange == nil, tv.text != text {
-            tv.text = text; let len = (text as NSString).length; let desired: Int
+            tv.text = text; textChanged = true; let len = (text as NSString).length; let desired: Int
             if let req = pendingCursorOffset {
                 desired = max(0, min(req, len))
                 DispatchQueue.main.async {
@@ -2747,7 +2753,9 @@ private struct HubIOSComposerText: UIViewRepresentable {
                 if pendingCursorOffset == req { pendingCursorOffset = nil }
             }
         }
-        container.recomputeHeight(async: true)
+        if fontChanged || textChanged || !container.hasMeasuredHeight {
+            container.recomputeHeight(async: true)
+        }
         if focusTrigger != context.coordinator.lastFocusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
             DispatchQueue.main.async {
@@ -2756,18 +2764,60 @@ private struct HubIOSComposerText: UIViewRepresentable {
         }
     }
 }
-final class HubUIComposerContainer: UIView, UITextViewDelegate {
-    let textView = HubUIComposerTextView(frame: .zero)
+final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
+    let textView = HubUIComposerTextView(usingTextLayoutManager: false)
     var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?
+    var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
+    private var unfocusedLongPress: UILongPressGestureRecognizer?
+    private var longPressStartY: CGFloat = 0
+    var hasMeasuredHeight: Bool { lastHeight > 0 }
     init() {
         super.init(frame: .zero)
         textView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textView)
         NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)])
         textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleUnfocusedLongPress(_:)))
+        lp.minimumPressDuration = 0.2
+        lp.allowableMovement = 12
+        lp.cancelsTouchesInView = true
+        lp.delegate = self
+        addGestureRecognizer(lp)
+        unfocusedLongPress = lp
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === unfocusedLongPress {
+            guard !textView.isFirstResponder else { return false }
+            return isUnfocusedLongPressEnabled?() == true
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === unfocusedLongPress { return false }
+        return false
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === unfocusedLongPress,
+              !textView.isFirstResponder,
+              isUnfocusedLongPressEnabled?() == true else { return false }
+        return otherGestureRecognizer.view?.isDescendant(of: textView) == true
+    }
+    @objc private func handleUnfocusedLongPress(_ gr: UILongPressGestureRecognizer) {
+        let loc = gr.location(in: window ?? self)
+        switch gr.state {
+        case .began:
+            longPressStartY = loc.y
+            onUnfocusedLongPressStart?()
+        case .changed:
+            onUnfocusedLongPressDrag?(loc.y - longPressStartY)
+        case .ended, .cancelled, .failed:
+            onUnfocusedLongPressEnd?(loc.y - longPressStartY)
+        default:
+            break
+        }
+    }
     override func layoutSubviews() {
         super.layoutSubviews()
         recomputeHeight(async: true)
@@ -2808,12 +2858,18 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
 final class HubUIComposerTextView: UITextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
+    private static let composerKeyCommands: [UIKeyCommand] = {
+        let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn))
+        sendCmd.wantsPriorityOverSystemBehavior = true
+        let altSendCmd = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleAltCmdReturn))
+        altSendCmd.wantsPriorityOverSystemBehavior = true
+        return [sendCmd, altSendCmd]
+    }()
     override var keyCommands: [UIKeyCommand]? {
-        var cmds = super.keyCommands ?? []; let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn)); sendCmd.wantsPriorityOverSystemBehavior = true
-        cmds.append(sendCmd)
-        let altSendCmd = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleAltCmdReturn)); altSendCmd.wantsPriorityOverSystemBehavior = true
-        cmds.append(altSendCmd)
-        return cmds
+        if let base = super.keyCommands, !base.isEmpty {
+            return base + Self.composerKeyCommands
+        }
+        return Self.composerKeyCommands
     }
     @objc private func handleCmdReturn() {
         if canSubmit() { onSubmit(false) }
@@ -2822,7 +2878,7 @@ final class HubUIComposerTextView: UITextView {
         if canSubmit() { onSubmit(true) }
     }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(UIResponderStandardEditActions.paste(_:)), hubPasteboardHasAttachments() { return true }
+        if action == #selector(UIResponderStandardEditActions.paste(_:)), isFirstResponder, hubPasteboardHasAttachments() { return true }
         return super.canPerformAction(action, withSender: sender)
     }
     override func paste(_ sender: Any?) {

@@ -157,6 +157,12 @@ struct ChatKeyboardScrollSettleState: Equatable {
         expireIfNeeded(at: now)
         let resolvedDuration = duration > 0.01 ? min(max(duration, 0.12), 0.5) : 0
         let resolvedDelta = max(0, keyboardDelta)
+        // Ignore tiny intermediate downward frame adjustments (e.g. QuickType/accessory bar resize)
+        // fired while a keyboard show transition is still settling, so we never wipe
+        // `hasFollowedForCurrentShow` and trigger a duplicate conflicting scrollToBottom animation.
+        if isShowTransitionActive && now < showDeadline && resolvedDelta > 0 && resolvedDelta < 40 && currentOverscroll <= 2.0 {
+            return .none
+        }
         let alreadyClampedActive = isHideTransitionActive && hasClampedForCurrentHide
         isHideTransitionActive = true
         if resolvedDuration > 0 { hideDuration = resolvedDuration }

@@ -246,22 +246,37 @@ enum SyntaxHighlighter {
         return cache
     }()
 
+    private static let blockCache: NSCache<LineCacheKey, AttributedBox> = {
+        let cache = NSCache<LineCacheKey, AttributedBox>()
+        cache.countLimit = 512
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
     static func clearCache() {
         lineCache.removeAllObjects()
+        blockCache.removeAllObjects()
     }
 
     // MARK: - Public Highlighting API
 
     static func highlight(_ source: String, language: String, palette p: Palette) -> AttributedString {
         guard !source.isEmpty else { return AttributedString("") }
-        if source.utf8.count > maxHighlightBytes {
+        let byteCount = source.utf8.count
+        if byteCount > maxHighlightBytes {
             return AttributedString(source)
         }
         let fam = family(for: language)
         if fam == .plain {
             return AttributedString(source)
         }
-        return highlightImpl(source, family: fam, colors: .resolved(for: p))
+        let key = LineCacheKey(line: source, language: fam.rawValue, isDark: p.dark)
+        if let cached = blockCache.object(forKey: key) {
+            return cached.value
+        }
+        let rendered = highlightImpl(source, family: fam, colors: .resolved(for: p))
+        blockCache.setObject(AttributedBox(rendered), forKey: key, cost: max(1, byteCount * 2))
+        return rendered
     }
 
     static func highlightLine(_ line: String, language: String, palette p: Palette) -> AttributedString {

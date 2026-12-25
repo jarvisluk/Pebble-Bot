@@ -70,7 +70,8 @@ struct BotAvatar: View {
         let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let visible = windowVisible && appActive && !desktopStageOccluded; let animating = visible && ((pressActive && !reduceMotion) || (moving && !reduceMotion))
         Group {
             if animating {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { timeline in
+                let cadence = size <= 24 ? (1.0 / 15.0) : (1.0 / 30.0)
+                TimelineView(.animation(minimumInterval: cadence, paused: false)) { timeline in
                     let t = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(startTime)); let fx = pressEffect(at: timeline.date.timeIntervalSinceReferenceDate)
                     Canvas { ctx, sz in
                         drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: t, busy: busy, fx: fx, subBot: subBot, mood: mood)
@@ -113,6 +114,28 @@ func clearBotAvatarMenuImageCache() { botAvatarMenuImageCache.removeAllObjects()
     if let rendered { botAvatarMenuImageCache.setObject(rendered, forKey: key) }
     return rendered
 }
+private struct StaticPebbleAvatarView: View, Equatable {
+    let id: String
+    let size: CGFloat
+    let index: Int
+    let avatar: String
+    let colorHex: String
+    let eyeColor: Color
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.size == rhs.size && lhs.index == rhs.index && lhs.avatar == rhs.avatar && lhs.colorHex == rhs.colorHex
+    }
+
+    var body: some View {
+        let blob = Color(hex: colorHex)
+        let params = pebbleParams(resolvePebbleSeed(id: id, avatar: avatar))
+        Canvas { ctx, sz in
+            drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: eyeColor, t: 0, busy: false, fx: nil)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
 struct BotAppearancePicker: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var index: Int = -1; @Binding var avatar: String; @Binding var color: String; var accent: Color? = nil; private var effectiveAvatar: String { normalizePebbleAvatar(avatar) }; private var effectiveHex: String { botColorHex(botId, index, custom: color) }; private var hasCustom: Bool { !effectiveAvatar.isEmpty || normalizeBotHex(color) != nil }; @State private var selectionFeedback = 0; @State private var candidates: [String] = Self.makeCandidates()
     private static func makeCandidates() -> [String] { (0..<7).map { _ in randomPebbleAvatar() } }
@@ -141,7 +164,7 @@ struct BotAppearancePicker: View {
                     Button {
                         selectionFeedback += 1
                         avatar = kind
-                    } label: { BotAvatar(id: botId, size: 36, index: index, avatar: kind, color: effectiveHex).frame(maxWidth: .infinity, minHeight: platformMinHitTarget).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous) .stroke(active ? ring : .clear, lineWidth: 1.5)).contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+                    } label: { StaticPebbleAvatarView(id: botId, size: 36, index: index, avatar: kind, colorHex: effectiveHex, eyeColor: p.eye).equatable().frame(maxWidth: .infinity, minHeight: platformMinHitTarget).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous) .stroke(active ? ring : .clear, lineWidth: 1.5)).contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t(kind.isEmpty ? "avBlob" : "avGenerated")).accessibilityAddTraits(active ? .isSelected : [])
                 }
@@ -156,7 +179,7 @@ struct BotAppearancePicker: View {
                     } label: {
                         Circle().fill(Color(hex: hex)).frame(width: 28, height: 28)
                             .overlay {
-                                if active { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .bold)).dynamicTypeSize(...DynamicTypeSize.large).foregroundStyle(contrastText(hex)) }
+                                if active { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .bold)).dynamicTypeSize(...DynamicTypeSize.large).foregroundStyle(contrastText(hex)).accessibilityHidden(true) }
                             }.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle())
                     }
                     .buttonStyle(.plain)

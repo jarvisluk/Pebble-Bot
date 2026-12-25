@@ -7,10 +7,12 @@ import ActivityKit
 @MainActor @Observable
 final class LiveActivityManager {
     static let shared = LiveActivityManager()
-    var activitiesEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+    private(set) var activitiesEnabled: Bool = false
 
     @ObservationIgnored private var botActivity: Activity<PebbleActivityAttributes>?
     @ObservationIgnored private var botActivityStateTask: Task<Void, Never>?
+    @ObservationIgnored private var enablementTask: Task<Void, Never>?
+    @ObservationIgnored private var didInitialReconcile = false
     @ObservationIgnored private var lastAppliedBotState: LiveActivitySessionSnapshot?
     @ObservationIgnored private var lastFinishedBotSnapshot: LiveActivityBotSnapshot?
     @ObservationIgnored private var pendingBotSyncTask: Task<Void, Never>?
@@ -45,7 +47,39 @@ final class LiveActivityManager {
 
     private static let maxRecentTools = 5
 
-    private init() { reconcileExistingActivities() }
+    private init() {
+        refreshActivitiesEnabledAsync()
+        reconcileExistingActivitiesAsync()
+    }
+
+    private func refreshActivitiesEnabledAsync() {
+        guard enablementTask == nil else { return }
+        enablementTask = Task.detached(priority: .utility) { [weak self] in
+            let info = ActivityAuthorizationInfo()
+            let initial = info.areActivitiesEnabled
+            await MainActor.run { [weak self] in
+                self?.activitiesEnabled = initial
+            }
+            for await enabled in info.activityEnablementUpdates {
+                await MainActor.run { [weak self] in
+                    self?.activitiesEnabled = enabled
+                }
+            }
+        }
+    }
+
+    private func reconcileExistingActivitiesAsync() {
+        Task.detached(priority: .utility) { [weak self] in
+            let acts = Activity<PebbleActivityAttributes>.activities
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.didInitialReconcile = true
+                for act in acts {
+                    self.adoptActivity(act)
+                }
+            }
+        }
+    }
 
     private func enqueueActivityOp(_ work: @escaping @Sendable () async -> Void) {
         let prev = activityOpTask
@@ -102,7 +136,8 @@ final class LiveActivityManager {
     }
 
     func startObservingTokens() {
-        reconcileExistingActivities()
+        refreshActivitiesEnabledAsync()
+        reconcileExistingActivitiesAsync()
         if startTokenTask == nil, #available(iOS 17.2, *) {
             startTokenTask = Task {
                 for await tokenData in Activity<PebbleActivityAttributes>.pushToStartTokenUpdates {
@@ -148,16 +183,16 @@ final class LiveActivityManager {
             if isReusable(existing) { return existing }
             clearBotActivityReference(notifyServer: true)
         }
-        reconcileExistingActivities()
-        if let existing = botActivity, isReusable(existing) { return existing }
         return nil
     }
 
     private func dismissLingeringEndedBotActivities(keeping keepId: String?) {
-        for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "bot" {
-            if let keepId, act.id == keepId { continue }
-            if act.activityState == .ended || !isReusable(act) {
-                enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+        enqueueActivityOp {
+            for act in Activity<PebbleActivityAttributes>.activities where act.attributes.kind == "bot" {
+                if let keepId, act.id == keepId { continue }
+                if act.activityState == .ended || !(act.activityState == .active || act.activityState == .stale) {
+                    await act.end(nil, dismissalPolicy: .immediate)
+                }
             }
         }
     }
@@ -225,7 +260,7 @@ final class LiveActivityManager {
     }
 
     func syncBots(_ bots: [BotStatus], deferIdleEnd: Bool = false) {
-        reconcileExistingActivities()
+        if !didInitialReconcile { reconcileExistingActivitiesAsync() }
         let validIds = Set(bots.map(\.id))
         var busyBotIds = Set<String>()
         busyBotIds.reserveCapacity(bots.count)
@@ -494,7 +529,7 @@ final class LiveActivityManager {
         }
     }
 
-    private func requestActivity(attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) -> Activity<PebbleActivityAttributes>? {
+    private nonisolated static func requestActivityOffMain(attributes: PebbleActivityAttributes, state: PebbleActivityAttributes.ContentState) -> Activity<PebbleActivityAttributes>? {
         let content = ActivityContent(state: state, staleDate: nil)
         if let act = try? Activity.request(attributes: attributes, content: content, pushType: .token) { return act }
         return try? Activity.request(attributes: attributes, content: content, pushType: nil)
@@ -521,15 +556,26 @@ final class LiveActivityManager {
             case .startNew:
                 guard !isStartingBotActivity else { return }
                 isStartingBotActivity = true
-                defer { isStartingBotActivity = false }
                 dismissLingeringEndedBotActivities(keeping: nil)
                 let attrs = PebbleActivityAttributes(kind: "bot", botId: aggregated.botId, botName: aggregated.botName, botAvatar: aggregated.botAvatar, botColor: aggregated.botColor, target: nil)
                 let state = makeContentState(from: aggregated)
-                if let act = requestActivity(attributes: attrs, state: state) {
-                    botActivity = act
-                    lastAppliedBotState = aggregated
-                    observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey)
-                    observeBotActivityState(act)
+                Task.detached(priority: .utility) { [weak self] in
+                    let act = Self.requestActivityOffMain(attributes: attrs, state: state)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.isStartingBotActivity = false
+                        guard let act else { return }
+                        if let existing = self.botActivity, self.isReusable(existing), existing.id != act.id {
+                            self.enqueueActivityOp { await act.end(nil, dismissalPolicy: .immediate) }
+                            return
+                        }
+                        self.botActivity = act
+                        self.lastAppliedBotState = aggregated
+                        self.observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey)
+                        self.observeBotActivityState(act)
+                        // Re-sync in case newer state arrived while Activity.request ran off-main.
+                        self.scheduleBotSync(immediate: false)
+                    }
                 }
             }
             return
@@ -707,9 +753,13 @@ final class LiveActivityManager {
             } else {
                 desktopActivities.removeValue(forKey: target)
                 let attrs = PebbleActivityAttributes(kind: "desktop", botId: resolvedBotId, botName: item.botName, botAvatar: nil, botColor: pebbleColor, target: target)
-                if let act = requestActivity(attributes: attrs, state: state) {
-                    desktopActivities[target] = act
-                    observeActivityToken(act, key: "desktop:\(target)")
+                Task.detached(priority: .utility) { [weak self] in
+                    let act = Self.requestActivityOffMain(attributes: attrs, state: state)
+                    await MainActor.run { [weak self] in
+                        guard let self, let act else { return }
+                        self.desktopActivities[target] = act
+                        self.observeActivityToken(act, key: "desktop:\(target)")
+                    }
                 }
             }
         }

@@ -50,7 +50,7 @@ struct MarkdownText: View {
     @ViewBuilder fileprivate static func renderBlock(_ b: Block, palette p: Palette, dynamicTypeSize: DynamicTypeSize, color: Color?, isFirst: Bool = true, useInlineCache: Bool) -> some View {
         let fg = color ?? p.text; let fgTag: UInt8 = color == nil ? 1 : 0
         switch b {
-        case let .code(lang, body): CodeCard(lang: lang, code: body)
+        case let .code(lang, body): CodeCard(lang: lang, code: body).equatable()
         case let .math(expr): MathBlockView(expr: expr, color: fg)
         case let .details(summary, isOpen, inner):
             DetailsBlockView(summary: summary, initiallyOpen: isOpen) {
@@ -74,7 +74,7 @@ struct MarkdownText: View {
                     let groupBreak = itemIdx > 0 && item.indent < items[itemIdx - 1].indent
                     let itemStable = useInlineCache || itemIdx < items.count - 1
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if item.task { Image(systemName: item.checked ? "checkmark.square.fill" : "square").font(AppFont.font(.secondary)).foregroundStyle(item.checked ? p.accent : p.mute).fixedSize(horizontal: true, vertical: false) } else { Text(item.marker).foregroundStyle(p.mute).monospacedDigit().fixedSize(horizontal: true, vertical: false) }
+                        if item.task { Image(systemName: item.checked ? "checkmark.square.fill" : "square").font(AppFont.font(.secondary)).foregroundStyle(item.checked ? p.accent : p.mute).fixedSize(horizontal: true, vertical: false).accessibilityHidden(true) } else { Text(item.marker).foregroundStyle(p.mute).monospacedDigit().fixedSize(horizontal: true, vertical: false) }
                         renderInline(item.text, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: item.task && item.checked ? p.text2 : fg, colorTag: item.task && item.checked ? 2 : fgTag, useCache: itemStable).foregroundStyle(item.task && item.checked ? p.text2 : fg).strikethrough(item.task && item.checked).lineSpacing(4).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     }.font(AppFont.font(.body)).padding(.leading, CGFloat(item.indent) * 16).padding(.top, groupBreak ? 6 : 0)
                 }
@@ -110,13 +110,51 @@ private struct MarkdownProseSegmentView: View, Equatable {
             lhs.color == rhs.color &&
             lhs.blocks == rhs.blocks
     }
+    private static func accessibleSummary(for blocks: [MarkdownText.Block]) -> (text: String, hasInteractiveLinks: Bool) {
+        var parts: [String] = []
+        parts.reserveCapacity(blocks.count)
+        var hasLinks = false
+        func scanLinks(_ s: String) {
+            guard !hasLinks else { return }
+            if s.contains("](") || s.contains("http://") || s.contains("https://") {
+                hasLinks = true
+            }
+        }
+        for b in blocks {
+            switch b {
+            case let .heading(_, t), let .para(t), let .quote(_, t):
+                scanLinks(t)
+                parts.append(t)
+            case let .footnote(id, t):
+                scanLinks(t)
+                parts.append("[\(id)] \(t)")
+            case let .list(items):
+                for item in items {
+                    scanLinks(item.text)
+                    parts.append(item.text)
+                }
+            default:
+                break
+            }
+        }
+        return (parts.joined(separator: "\n"), hasLinks)
+    }
     var body: some View {
-        HubSelectableMarkdownProse(blocks: blocks, baseColor: color, useInlineCache: useInlineCache) {
+        let ax = Self.accessibleSummary(for: blocks)
+        let content = HubSelectableMarkdownProse(blocks: blocks, baseColor: color, useInlineCache: useInlineCache) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { pIdx, b in
                     MarkdownText.renderBlock(b, palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: isFirstSegment && pIdx == 0, useInlineCache: useInlineCache || pIdx < blocks.count - 1)
                 }
             }
+        }
+        if ax.hasInteractiveLinks {
+            content
+        } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(ax.text)
+                .accessibilityAddTraits(.isStaticText)
         }
     }
 }

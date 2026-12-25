@@ -383,37 +383,47 @@ struct StageTaskView: View {
                     .padding(.vertical, 16)
                     .frame(maxWidth: 760 + 32)
                     .frame(maxWidth: .infinity)
-                }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubSmoothScrollToBottom(trigger: jumpToBottomSeq, controller: scrollCtl, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: "__subchat_bottom__", fallbackProxy: proxy).hubChatScrollObserver(
-                    onPinChanged: { pinned in
-                        if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
-                            scrollCtl.isPinnedToBottom = pinned
-                            if pinned && awayFromBottom {
-                                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) { awayFromBottom = false }
+                }
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubChatScrollEngine(
+                    trigger: jumpToBottomSeq,
+                    controller: scrollCtl,
+                    prependAnchor: prependAnchor,
+                    reduceMotion: reduceMotion,
+                    bottomId: "__subchat_bottom__",
+                    fallbackProxy: proxy,
+                    observer: HubChatScrollObserverCallbacks(
+                        onPinChanged: { pinned in
+                            if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
+                                scrollCtl.isPinnedToBottom = pinned
+                                if pinned && awayFromBottom {
+                                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) { awayFromBottom = false }
+                                }
                             }
+                        },
+                        onContentHeightChanged: {
+                            if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { scrollCtl.scrollToEdge(.bottom, animated: false) }
+                        },
+                        onScrollZoneChanged: { zone in
+                            guard !scrollCtl.isJumpingToLatest else { return }
+                            let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
+                            if next != awayFromBottom {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) { awayFromBottom = next }
+                            }
+                        },
+                        onUserScrollStart: {
+                            scrollCtl.cancelAutoScroll()
+                            if scrollCtl.isJumpingToLatest { scrollCtl.cancelJumpToLatest() }
+                        },
+                        onUserScrollStateChanged: { active in
+                            scrollCtl.isUserScrolling = active
+                            if active { scrollCtl.cancelAutoScroll() }
+                        },
+                        onNearTop: { contentHeight, normalizedY in
+                            guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
+                            expandEarlierItems(totalCount: items.count, contentHeight: contentHeight, normalizedY: normalizedY)
                         }
-                    },
-                    onContentHeightChanged: {
-                        if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { scrollCtl.scrollToEdge(.bottom, animated: false) }
-                    },
-                    onScrollZoneChanged: { zone in
-                        guard !scrollCtl.isJumpingToLatest else { return }
-                        let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
-                        if next != awayFromBottom {
-                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) { awayFromBottom = next }
-                        }
-                    },
-                    onUserScrollStart: {
-                        scrollCtl.cancelAutoScroll()
-                        if scrollCtl.isJumpingToLatest { scrollCtl.cancelJumpToLatest() }
-                    },
-                    onUserScrollStateChanged: { active in
-                        scrollCtl.isUserScrolling = active
-                        if active { scrollCtl.cancelAutoScroll() }
-                    },
-                    onNearTop: { contentHeight, normalizedY in
-                        guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
-                        expandEarlierItems(totalCount: items.count, contentHeight: contentHeight, normalizedY: normalizedY)
-                    }
+                    )
                 )
                 .overlay(alignment: .bottom) {
                     HStack(spacing: 0) {

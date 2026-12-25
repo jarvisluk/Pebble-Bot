@@ -434,7 +434,7 @@ extension HubStore {
     }
     private func scheduleTaskChunkFlush() {
         guard taskChunkFlushTask == nil else { return }
-        let trailingWindow: TimeInterval = 0.008
+        let trailingWindow: TimeInterval = 0.050
         let now = Date().timeIntervalSinceReferenceDate
         let elapsed = now - lastTaskChunkFlushAt
         if elapsed >= trailingWindow {
@@ -659,10 +659,12 @@ extension HubStore {
         case let .taskToolUse(payload):
             guard let taskId = payload.taskId, !taskId.isEmpty else { break }; let tool = payload.tool ?? ""; setTaskTool(taskId, tool); let bid = payload.botId ?? ""; if !bid.isEmpty { LiveActivityManager.shared.handleTaskToolUse(botId: bid, taskId: taskId, tool: tool) }
             if let toolsList = payload.tools, !toolsList.isEmpty,
-               !bid.isEmpty,
-               var list = tasks[bid],
-               let idx = list.firstIndex(where: { $0.id == taskId }),
-               list[idx].tools != toolsList { list[idx].tools = toolsList; tasks[bid] = list }
+               var cached = tasksById[taskId],
+               cached.tools != toolsList {
+                cached.tools = toolsList
+                tasksById[taskId] = cached
+                taskLiveChannels[taskId]?.latestTask = cached
+            }
             if let seqNum = payload.seq, seqNum > 0 {
                 let ev = BotTaskEvent(seq: seqNum, taskId: taskId, botId: bid, eventType: "tool_use", payload: JSONValue.object(["tool": .string(tool)]), createdAt: payload.createdAt); var existing = taskEvents[taskId] ?? []
                 if upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: false) {
