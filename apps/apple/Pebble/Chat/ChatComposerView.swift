@@ -384,6 +384,7 @@ struct ChatComposerView: View {
                                             guard !Task.isCancelled else { return }
                                             voiceHoldActive = true
                                             voiceFeedbackSeq &+= 1
+                                            configureVoiceHandlers()
                                             await voiceController.start(hotwords: mergedVoiceHotwords())
                                         }
                                     }
@@ -554,6 +555,7 @@ struct ChatComposerView: View {
                             await commitVoiceDictation()
                         } else if !voiceController.isBusy {
                             voiceFeedbackSeq &+= 1
+                            configureVoiceHandlers()
                             await voiceController.start(hotwords: mergedVoiceHotwords())
                         }
                     }
@@ -578,6 +580,7 @@ struct ChatComposerView: View {
                             guard !voiceController.isBusy else { return }
                             voiceButtonHoldActive = true
                             voiceFeedbackSeq &+= 1
+                            configureVoiceHandlers()
                             Task { await voiceController.start(hotwords: mergedVoiceHotwords()) }
                         }
                 )
@@ -930,6 +933,21 @@ struct ChatComposerView: View {
             custom: VoiceSettings.shared.customVocabularyTerms,
             contextual: voiceHotwords()
         )
+    }
+    @MainActor private func configureVoiceHandlers() {
+        voiceController.isCustomApiConfigured = {
+            hub.settings?.voiceAsr?.configured == true
+        }
+        voiceController.customApiTranscribeHandler = { [hub] data, filename, mimeType, language, hotwords in
+            let res = try await hub.transcribeVoiceAudio(
+                data: data,
+                filename: filename,
+                mimeType: mimeType,
+                language: language,
+                hotwords: hotwords
+            )
+            return res.text
+        }
     }
     @MainActor private func commitVoiceDictation() async {
         voiceController.polishHandler = { text, language, hotwords in

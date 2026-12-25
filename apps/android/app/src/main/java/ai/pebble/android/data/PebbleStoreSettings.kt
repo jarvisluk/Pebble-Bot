@@ -408,6 +408,7 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
 internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
     get() = setOf(
         "general",
+        "voice",
         "system",
         "models",
         "quota",
@@ -461,6 +462,28 @@ internal suspend fun PebbleStore.polishVoiceTranscriptImpl(
             "language" to language,
             "hotwords" to hotwords,
         ),
+    )
+
+internal suspend fun PebbleStore.testVoiceASRImpl(override: Map<String, Any?>? = null): VoiceASRTestResp =
+    api.call(
+        "/api/settings/voice-asr/test",
+        method = "POST",
+        body = override ?: emptyMap<String, Any?>(),
+    )
+
+internal suspend fun PebbleStore.transcribeVoiceAudioImpl(
+    bytes: ByteArray,
+    filename: String = "dictation.wav",
+    mimeType: String = "audio/wav",
+    language: String = "auto",
+    hotwords: List<String> = emptyList(),
+): VoiceTranscribeResult =
+    api.transcribeVoice(
+        bytes = bytes,
+        filename = filename,
+        mimeType = mimeType,
+        language = language,
+        hotwords = hotwords,
     )
 
 @Immutable

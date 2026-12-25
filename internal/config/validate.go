@@ -707,6 +707,22 @@ func ValidateBackgroundModelConfig(b *BackgroundModelConfig) error {
 func ValidateVoicePolishModelConfig(b *BackgroundModelConfig) error {
 	return validateBackgroundModelConfigWithPrefix(b, "voicePolishModel")
 }
+func ValidateVoiceASRConfig(v *VoiceASRConfig) error {
+	if v == nil {
+		return nil
+	}
+	if base := strings.TrimSpace(v.BaseURL); base != "" && !ContainsEnvRef(base) {
+		if u, err := url.ParseRequestURI(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid voiceAsr baseUrl %q (expected http:// or https:// URL)", v.BaseURL)
+		}
+	}
+	if m := strings.TrimSpace(v.Model); m != "" && !ContainsEnvRef(m) {
+		if err := ValidateModelID(m); err != nil {
+			return fmt.Errorf("invalid voiceAsr model: %w", err)
+		}
+	}
+	return nil
+}
 func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	if sc == nil {
 		return nil

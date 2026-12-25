@@ -4,6 +4,7 @@ import Observation
 enum VoiceEngineMode: String, Codable, CaseIterable, Sendable {
     case system
     case local
+    case customApi
 }
 
 enum VoiceLanguageOption: String, Codable, CaseIterable, Sendable {

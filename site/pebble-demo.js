@@ -130,6 +130,7 @@ export function initPebbleDemo(container, hooks) {
       const navGroups = [
         { label: isZh ? '应用' : 'App', items: [
           { id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' },
+          { id: 'voice', icon: ICONS.mic, label: isZh ? '语音输入' : 'Voice Input' },
           { id: 'system', icon: ICONS.shield, label: isZh ? '系统' : 'System' },
         ] },
         { label: isZh ? '智能体' : 'Agents', items: [

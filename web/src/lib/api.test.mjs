@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -307,4 +307,32 @@ test('formatJoinCompatWarning renders bilingual compatibility messages when degr
     formatJoinCompatWarning({ status: 'version_mismatch', severity: 'info', reason: 'unknown_reason' }, tEn),
     tEn('desktopSetupCompatGeneric'),
   );
+});
+
+test('transcribeVoiceAudio sends multipart FormData and polishVoiceTranscript posts JSON', async (t) => {
+  const calls = [];
+  mockFetch(t, async (path, init) => {
+    calls.push({ path, init });
+    if (path === '/api/voice/transcribe') {
+      return jsonResponse({ text: 'hello custom asr', model: 'whisper-1', durationMs: 120 });
+    }
+    return jsonResponse({ text: 'Hello, custom ASR.', rawText: 'hello custom asr', changed: true });
+  });
+  const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'audio/wav' });
+  const tr = await transcribeVoiceAudio(blob, {
+    filename: 'dictation.wav',
+    language: 'zh',
+    hotwords: ['Pebble Hub', 'Whisper'],
+  });
+  assert.equal(tr.text, 'hello custom asr');
+  assert.equal(calls[0].path, '/api/voice/transcribe');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.ok(calls[0].init.body instanceof FormData);
+  assert.equal(calls[0].init.body.get('language'), 'zh');
+  assert.equal(calls[0].init.body.get('hotwords'), 'Pebble Hub, Whisper');
+
+  const pol = await polishVoiceTranscript('hello custom asr', { language: 'en', hotwords: ['ASR'] });
+  assert.equal(pol.text, 'Hello, custom ASR.');
+  assert.equal(calls[1].path, '/api/voice/polish');
+  assert.equal(calls[1].init.method, 'POST');
 });

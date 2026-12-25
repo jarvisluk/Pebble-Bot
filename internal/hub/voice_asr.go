@@ -1,0 +1,625 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/secretstore"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	defaultVoiceASRTimeoutSec = 60
+	testVoiceASRTimeoutSec    = 15
+	maxVoiceASRAudioBytes     = 25 << 20 // 25 MiB (OpenAI Whisper API limit)
+	maxVoiceASRRespBytes      = 4 << 20
+	maxVoiceASRPromptRunes    = 1024
+)
+
+var (
+	ErrVoiceASRNotConfigured = errors.New("custom voice ASR API is not configured")
+	ErrVoiceASRAudioEmpty    = errors.New("audio file is empty")
+	ErrVoiceASRAudioTooLarge = errors.New("audio file exceeds 25 MB limit")
+)
+
+type RedactedVoiceASRConfig struct {
+	BaseURL        string `json:"baseUrl,omitempty"`
+	Model          string `json:"model,omitempty"`
+	HasAPIKey      bool   `json:"hasApiKey,omitempty"`
+	APIKeyEnvRef   string `json:"apiKeyEnvRef,omitempty"`
+	Configured     bool   `json:"configured"`
+	EffectiveLabel string `json:"effectiveLabel,omitempty"`
+}
+
+type VoiceASRConfigPatch struct {
+	BaseURL     *string `json:"baseUrl,omitempty"`
+	Model       *string `json:"model,omitempty"`
+	APIKey      *string `json:"apiKey,omitempty"`
+	ClearAPIKey *bool   `json:"clearApiKey,omitempty"`
+}
+
+type VoiceASRTestResult struct {
+	OK        bool   `json:"ok"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Model     string `json:"model,omitempty"`
+	LatencyMs int64  `json:"latencyMs,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+type VoiceTranscribeRequest struct {
+	Audio       []byte
+	Filename    string
+	ContentType string
+	Language    string
+	Prompt      string
+	Hotwords    []string
+}
+
+type VoiceTranscribeResult struct {
+	Text       string `json:"text"`
+	Model      string `json:"model,omitempty"`
+	Language   string `json:"language,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// NormalizeOpenAITranscriptionEndpoint normalizes a user-supplied base URL
+// (such as http://127.0.0.1:8000, http://127.0.0.1:8000/v1, or a full
+// .../v1/audio/transcriptions URL) into the concrete OpenAI-compatible
+// audio transcriptions endpoint.
+func NormalizeOpenAITranscriptionEndpoint(baseURL string) string {
+	u := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if u == "" {
+		return ""
+	}
+	if strings.HasSuffix(u, "/audio/transcriptions") {
+		return u
+	}
+	if strings.HasSuffix(u, "/v1") {
+		return u + "/audio/transcriptions"
+	}
+	return u + "/v1/audio/transcriptions"
+}
+
+func formatVoiceASREffectiveLabel(v *config.VoiceASRConfig) string {
+	if v == nil || !v.IsConfigured() {
+		return ""
+	}
+	model := strings.TrimSpace(v.Model)
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(v.BaseURL)); err == nil && parsed.Host != "" {
+		host = parsed.Host
+	}
+	if model != "" && host != "" {
+		return host + " · " + model
+	}
+	if model != "" {
+		return model
+	}
+	return host
+}
+
+func rejectVoiceASRPatchEnvRefs(patch VoiceASRConfigPatch) error {
+	if patch.APIKey != nil {
+		if rawKey := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(rawKey) && config.ContainsEnvRef(rawKey) {
+			return errors.New("voiceAsr.apiKey cannot contain ${VAR} environment references via API; edit config/bots.json or .env directly")
+		}
+	}
+	return nil
+}
+
+func mergeVoiceASRExpanded(cur *config.VoiceASRConfig, patch VoiceASRConfigPatch) *config.VoiceASRConfig {
+	next := config.CloneVoiceASRConfig(cur)
+	if next == nil {
+		next = &config.VoiceASRConfig{}
+	}
+	if patch.BaseURL != nil {
+		next.BaseURL = strings.TrimSpace(*patch.BaseURL)
+	}
+	if patch.Model != nil {
+		next.Model = strings.TrimSpace(*patch.Model)
+	}
+	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
+		next.APIKey = ""
+	} else if patch.APIKey != nil {
+		rawKey := strings.TrimSpace(*patch.APIKey)
+		if !isRedactedPlaceholder(rawKey) {
+			next.APIKey = rawKey
+		}
+	}
+	return next
+}
+
+func mergeVoiceASROnDisk(curDisk, prevExpanded, nextExpanded *config.VoiceASRConfig, patch VoiceASRConfigPatch) *config.VoiceASRConfig {
+	out := config.CloneVoiceASRConfig(curDisk)
+	if out == nil {
+		out = &config.VoiceASRConfig{}
+	}
+	if nextExpanded.UpdatedAt != "" {
+		out.UpdatedAt = nextExpanded.UpdatedAt
+	}
+	prevBase, prevModel, prevKey := "", "", ""
+	if prevExpanded != nil {
+		prevBase = strings.TrimSpace(prevExpanded.BaseURL)
+		prevModel = strings.TrimSpace(prevExpanded.Model)
+		prevKey = strings.TrimSpace(prevExpanded.APIKey)
+	}
+	if patch.BaseURL != nil {
+		submitted := strings.TrimSpace(*patch.BaseURL)
+		if !(submitted == prevBase && config.ContainsEnvRef(out.BaseURL)) {
+			out.BaseURL = submitted
+		}
+	}
+	if patch.Model != nil {
+		submitted := strings.TrimSpace(*patch.Model)
+		if !(submitted == prevModel && config.ContainsEnvRef(out.Model)) {
+			out.Model = submitted
+		}
+	}
+	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
+		out.APIKey = ""
+	} else if patch.APIKey != nil {
+		if submitted := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(submitted) {
+			if !(submitted == prevKey && config.ContainsEnvRef(out.APIKey)) {
+				out.APIKey = submitted
+			}
+		}
+	}
+	return out
+}
+
+func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
+	h.lanesMu.RLock()
+	v := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	cfgPath := h.cfg.ConfigPath
+	h.lanesMu.RUnlock()
+
+	envRef := config.RawVoiceASRAPIKeyEnvRef(cfgPath)
+	out := RedactedVoiceASRConfig{
+		Configured:     v != nil && v.IsConfigured(),
+		EffectiveLabel: formatVoiceASREffectiveLabel(v),
+		APIKeyEnvRef:   envRef,
+	}
+	if v != nil {
+		out.BaseURL = strings.TrimSpace(v.BaseURL)
+		out.Model = strings.TrimSpace(v.Model)
+		out.HasAPIKey = strings.TrimSpace(v.APIKey) != "" || envRef != ""
+	} else {
+		out.HasAPIKey = envRef != ""
+	}
+	return out
+}
+
+func (h *Hub) ValidateVoiceASRPatch(patch VoiceASRConfigPatch) error {
+	if err := rejectVoiceASRPatchEnvRefs(patch); err != nil {
+		return err
+	}
+	h.lanesMu.RLock()
+	merged := mergeVoiceASRExpanded(h.cfg.VoiceASR, patch)
+	h.lanesMu.RUnlock()
+	return config.ValidateVoiceASRConfig(merged)
+}
+
+func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
+	if err := rejectVoiceASRPatchEnvRefs(patch); err != nil {
+		return err
+	}
+	if patch.APIKey != nil {
+		if rawKey := strings.TrimSpace(*patch.APIKey); strings.HasPrefix(rawKey, secretstore.RefPrefix) {
+			resolved, err := h.ConsumeSecretRef(rawKey, "")
+			if err != nil {
+				return fmt.Errorf("resolve voiceAsr.apiKey secretRef: %w", err)
+			}
+			patch.APIKey = &resolved
+		}
+	}
+	h.lanesMu.Lock()
+	prevExpanded := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	nextExpanded := mergeVoiceASRExpanded(prevExpanded, patch)
+	if err := config.ValidateVoiceASRConfig(nextExpanded); err != nil {
+		h.lanesMu.Unlock()
+		return err
+	}
+	prevAt := ""
+	if prevExpanded != nil {
+		prevAt = strings.TrimSpace(prevExpanded.UpdatedAt)
+	}
+	nextExpanded.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.cfg.VoiceASR = nextExpanded
+	nextExpandedSnap := config.CloneVoiceASRConfig(nextExpanded)
+	h.lanesMu.Unlock()
+
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
+			raw.VoiceASR = mergeVoiceASROnDisk(raw.VoiceASR, prevExpanded, nextExpandedSnap, patch)
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
+
+func (h *Hub) TestVoiceASR(ctx context.Context, override *VoiceASRConfigPatch) VoiceASRTestResult {
+	h.lanesMu.RLock()
+	var merged *config.VoiceASRConfig
+	if override != nil {
+		if err := rejectVoiceASRPatchEnvRefs(*override); err != nil {
+			h.lanesMu.RUnlock()
+			return VoiceASRTestResult{OK: false, Error: err.Error()}
+		}
+		merged = mergeVoiceASRExpanded(h.cfg.VoiceASR, *override)
+		if err := config.ValidateVoiceASRConfig(merged); err != nil {
+			h.lanesMu.RUnlock()
+			return VoiceASRTestResult{OK: false, Error: err.Error()}
+		}
+	} else {
+		merged = config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	}
+	h.lanesMu.RUnlock()
+
+	if merged == nil || !merged.IsConfigured() {
+		return VoiceASRTestResult{OK: false, Error: ErrVoiceASRNotConfigured.Error()}
+	}
+	endpoint := NormalizeOpenAITranscriptionEndpoint(merged.BaseURL)
+	started := time.Now()
+	testCtx, cancel := context.WithTimeout(ctx, testVoiceASRTimeoutSec*time.Second)
+	defer cancel()
+
+	// Send a tiny valid 0.5 s 16 kHz mono silent WAV so every OpenAI-compatible
+	// ASR backend (OpenAI, SiliconFlow, Groq, faster-whisper, FunASR, whisper.cpp)
+	// validates endpoint reachability, authentication, and model availability.
+	silentWav := buildSilentWav16kHz(8000)
+	_, err := callOpenAITranscription(testCtx, merged, VoiceTranscribeRequest{
+		Audio:       silentWav,
+		Filename:    "pebble-test.wav",
+		ContentType: "audio/wav",
+	}, testVoiceASRTimeoutSec)
+	latencyMs := time.Since(started).Milliseconds()
+	if err != nil {
+		return VoiceASRTestResult{
+			OK:        false,
+			Endpoint:  endpoint,
+			Model:     strings.TrimSpace(merged.Model),
+			LatencyMs: latencyMs,
+			Error:     err.Error(),
+		}
+	}
+	return VoiceASRTestResult{
+		OK:        true,
+		Endpoint:  endpoint,
+		Model:     strings.TrimSpace(merged.Model),
+		LatencyMs: latencyMs,
+	}
+}
+
+func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (*VoiceTranscribeResult, error) {
+	if h.IsDraining() {
+		return nil, ErrHubDraining
+	}
+	if len(req.Audio) == 0 {
+		return nil, ErrVoiceASRAudioEmpty
+	}
+	if len(req.Audio) > maxVoiceASRAudioBytes {
+		return nil, ErrVoiceASRAudioTooLarge
+	}
+	h.lanesMu.RLock()
+	cfg := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
+	h.lanesMu.RUnlock()
+	if cfg == nil || !cfg.IsConfigured() {
+		return nil, ErrVoiceASRNotConfigured
+	}
+
+	started := time.Now()
+	runCtx, cancel := context.WithTimeout(ctx, defaultVoiceASRTimeoutSec*time.Second)
+	defer cancel()
+	res, err := callOpenAITranscription(runCtx, cfg, req, defaultVoiceASRTimeoutSec)
+	durMs := time.Since(started).Milliseconds()
+	if err != nil {
+		status := "error"
+		if runCtx.Err() != nil {
+			status = "cancelled"
+		}
+		if runCtx.Err() == nil {
+			log.Printf("[voice-asr] model=%s failed in %dms: %v", cfg.Model, durMs, err)
+		}
+		h.LogDiag("warn", "perf", fmt.Sprintf("voice_asr_perf %s (%dms)", status, durMs), map[string]string{
+			"model":      cfg.Model,
+			"status":     status,
+			"durationMs": strconv.FormatInt(durMs, 10),
+			"audioBytes": strconv.Itoa(len(req.Audio)),
+		})
+		return nil, err
+	}
+	res.DurationMs = durMs
+	h.LogDiag("info", "perf", fmt.Sprintf("voice_asr_perf ok (%dms)", durMs), map[string]string{
+		"model":      res.Model,
+		"status":     "ok",
+		"durationMs": strconv.FormatInt(durMs, 10),
+		"audioBytes": strconv.Itoa(len(req.Audio)),
+	})
+	return res, nil
+}
+
+func normalizeVoiceASRLanguage(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "_", "-")
+	if idx := strings.IndexByte(s, '-'); idx > 0 {
+		s = s[:idx]
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) < 2 || len(s) > 8 {
+		return ""
+	}
+	for _, r := range s {
+		if r < 'a' || r > 'z' {
+			return ""
+		}
+	}
+	return s
+}
+
+func buildVoiceASRPrompt(prompt string, hotwords []string) string {
+	p := strings.TrimSpace(prompt)
+	cleaned := sanitizeVoicePolishHotwords(hotwords)
+	hw := strings.Join(cleaned, ", ")
+	var combined string
+	switch {
+	case p != "" && hw != "":
+		combined = p + "\n" + hw
+	case p != "":
+		combined = p
+	default:
+		combined = hw
+	}
+	return truncateRunes(strings.TrimSpace(combined), maxVoiceASRPromptRunes)
+}
+
+func sanitizeVoiceASRFilename(name, contentType string) string {
+	base := strings.TrimSpace(filepath.Base(name))
+	if base == "" || base == "." || base == "/" {
+		switch {
+		case strings.Contains(strings.ToLower(contentType), "webm"):
+			return "audio.webm"
+		case strings.Contains(strings.ToLower(contentType), "mp4"), strings.Contains(strings.ToLower(contentType), "m4a"):
+			return "audio.m4a"
+		case strings.Contains(strings.ToLower(contentType), "ogg"):
+			return "audio.ogg"
+		case strings.Contains(strings.ToLower(contentType), "mpeg"), strings.Contains(strings.ToLower(contentType), "mp3"):
+			return "audio.mp3"
+		default:
+			return "audio.wav"
+		}
+	}
+	base = strings.NewReplacer("\"", "_", "\r", "", "\n", "").Replace(base)
+	return base
+}
+
+func normalizeVoiceASRContentType(contentType, filename string) string {
+	ct := strings.TrimSpace(contentType)
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	if ct != "" && ct != "application/octet-stream" {
+		return ct
+	}
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".wav":
+		return "audio/wav"
+	case ".webm":
+		return "audio/webm"
+	case ".m4a", ".mp4":
+		return "audio/mp4"
+	case ".mp3", ".mpeg", ".mpga":
+		return "audio/mpeg"
+	case ".ogg", ".oga":
+		return "audio/ogg"
+	case ".flac":
+		return "audio/flac"
+	default:
+		return "audio/wav"
+	}
+}
+
+func callOpenAITranscription(ctx context.Context, cfg *config.VoiceASRConfig, req VoiceTranscribeRequest, timeoutSec int) (*VoiceTranscribeResult, error) {
+	endpoint := NormalizeOpenAITranscriptionEndpoint(cfg.BaseURL)
+	if endpoint == "" {
+		return nil, ErrVoiceASRNotConfigured
+	}
+	filename := sanitizeVoiceASRFilename(req.Filename, req.ContentType)
+	partContentType := normalizeVoiceASRContentType(req.ContentType, filename)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, filename))
+	h.Set("Content-Type", partContentType)
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return nil, fmt.Errorf("create multipart audio part: %w", err)
+	}
+	if _, err := part.Write(req.Audio); err != nil {
+		return nil, fmt.Errorf("write multipart audio: %w", err)
+	}
+	if model := strings.TrimSpace(cfg.Model); model != "" {
+		if err := mw.WriteField("model", model); err != nil {
+			return nil, fmt.Errorf("write model field: %w", err)
+		}
+	}
+	normLang := normalizeVoiceASRLanguage(req.Language)
+	if normLang != "" {
+		if err := mw.WriteField("language", normLang); err != nil {
+			return nil, fmt.Errorf("write language field: %w", err)
+		}
+	}
+	if prompt := buildVoiceASRPrompt(req.Prompt, req.Hotwords); prompt != "" {
+		if err := mw.WriteField("prompt", prompt); err != nil {
+			return nil, fmt.Errorf("write prompt field: %w", err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("finalize multipart form: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return nil, fmt.Errorf("build voice ASR request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	if key := strings.TrimSpace(cfg.APIKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
+
+	client := &http.Client{Timeout: time.Duration(timeoutSec) * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("voice ASR request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxVoiceASRRespBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read voice ASR response: %w", err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := extractVoiceASRErrorMessage(rawResp)
+		if msg == "" {
+			msg = http.StatusText(resp.StatusCode)
+		}
+		return nil, fmt.Errorf("voice ASR HTTP %d: %s", resp.StatusCode, msg)
+	}
+
+	text, respLang, err := parseVoiceASRSuccessResponse(rawResp, resp.Header.Get("Content-Type"))
+	if err != nil {
+		return nil, err
+	}
+	if respLang == "" {
+		respLang = normLang
+	}
+	return &VoiceTranscribeResult{
+		Text:     strings.TrimSpace(text),
+		Model:    strings.TrimSpace(cfg.Model),
+		Language: respLang,
+	}, nil
+}
+
+func extractVoiceASRErrorMessage(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) == nil {
+		if errField, ok := obj["error"]; ok {
+			var nested struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(errField, &nested) == nil && strings.TrimSpace(nested.Message) != "" {
+				return truncateRunes(strings.TrimSpace(nested.Message), 240)
+			}
+			var asStr string
+			if json.Unmarshal(errField, &asStr) == nil && strings.TrimSpace(asStr) != "" {
+				return truncateRunes(strings.TrimSpace(asStr), 240)
+			}
+		}
+		for _, key := range []string{"detail", "message"} {
+			if field, ok := obj[key]; ok {
+				var asStr string
+				if json.Unmarshal(field, &asStr) == nil && strings.TrimSpace(asStr) != "" {
+					return truncateRunes(strings.TrimSpace(asStr), 240)
+				}
+			}
+		}
+	}
+	return truncateRunes(strings.TrimSpace(string(trimmed)), 240)
+}
+
+func parseVoiceASRSuccessResponse(raw []byte, contentType string) (string, string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return "", "", nil
+	}
+	if trimmed[0] == '{' {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return "", "", fmt.Errorf("invalid JSON response from voice ASR API: %w", err)
+		}
+		if errMsg := extractVoiceASRErrorMessage(trimmed); errMsg != "" {
+			if _, hasText := obj["text"]; !hasText {
+				return "", "", fmt.Errorf("voice ASR API error: %s", errMsg)
+			}
+		}
+		if rawText, ok := obj["text"]; ok {
+			var text string
+			if err := json.Unmarshal(rawText, &text); err != nil {
+				return "", "", fmt.Errorf("invalid text field in voice ASR response: %w", err)
+			}
+			var lang string
+			if rawLang, ok := obj["language"]; ok {
+				_ = json.Unmarshal(rawLang, &lang)
+			}
+			return text, strings.TrimSpace(lang), nil
+		}
+		return "", "", errors.New("voice ASR JSON response missing 'text' field")
+	}
+	lower := strings.ToLower(string(trimmed[:min(len(trimmed), 64)]))
+	if strings.HasPrefix(lower, "<!doctype") || strings.HasPrefix(lower, "<html") {
+		return "", "", errors.New("voice ASR endpoint returned HTML instead of a transcription response")
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.HasPrefix(ct, "text/html") {
+		return "", "", errors.New("voice ASR endpoint returned HTML instead of a transcription response")
+	}
+	// Plain text response (e.g. response_format=text or lightweight local servers).
+	return string(trimmed), "", nil
+}
+
+// buildSilentWav16kHz builds a valid 16-bit mono 16 kHz RIFF/WAVE payload
+// containing numSamples zero-amplitude samples.
+func buildSilentWav16kHz(numSamples int) []byte {
+	const (
+		sampleRate    = 16000
+		numChannels   = 1
+		bitsPerSample = 16
+	)
+	if numSamples < 0 {
+		numSamples = 0
+	}
+	dataSize := uint32(numSamples * numChannels * (bitsPerSample / 8))
+	byteRate := uint32(sampleRate * numChannels * (bitsPerSample / 8))
+	blockAlign := uint16(numChannels * (bitsPerSample / 8))
+	buf := make([]byte, 44+dataSize)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], 36+dataSize)
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1) // PCM
+	binary.LittleEndian.PutUint16(buf[22:24], numChannels)
+	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(buf[28:32], byteRate)
+	binary.LittleEndian.PutUint16(buf[32:34], blockAlign)
+	binary.LittleEndian.PutUint16(buf[34:36], bitsPerSample)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], dataSize)
+	return buf
+}

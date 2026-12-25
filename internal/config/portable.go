@@ -158,6 +158,7 @@ type PortableBundle struct {
 	Memory                          *PortableMemoryConfig    `json:"memory,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	VoicePolishModel                *BackgroundModelConfig   `json:"voicePolishModel,omitempty"`
+	VoiceASR                        *VoiceASRConfig          `json:"voiceAsr,omitempty"`
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	VaultSecurity                   *PortableVaultSecurity   `json:"vaultSecurity,omitempty"`
 	UIMode                          *PortableUIMode          `json:"uiMode,omitempty"`
@@ -970,6 +971,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
+		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
@@ -1087,6 +1089,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
 		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
+		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
@@ -1549,6 +1552,36 @@ func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelCon
 		return nil
 	}
 	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
+}
+func exportPortableVoiceASR(v *VoiceASRConfig) *VoiceASRConfig {
+	if v == nil {
+		return nil
+	}
+	return &VoiceASRConfig{BaseURL: strings.TrimSpace(v.BaseURL), Model: strings.TrimSpace(v.Model), UpdatedAt: strings.TrimSpace(v.UpdatedAt)}
+}
+func applyPortableVoiceASR(dst, src *VoiceASRConfig, remoteHost, localHost string) (*VoiceASRConfig, bool) {
+	if src == nil {
+		return dst, false
+	}
+	var existingKey, existingBase, existingModel, curAt string
+	if dst != nil {
+		existingKey, existingBase, existingModel, curAt = dst.APIKey, dst.BaseURL, dst.Model, strings.TrimSpace(dst.UpdatedAt)
+	}
+	remAt := strings.TrimSpace(src.UpdatedAt)
+	if curAt != "" && !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(dst)) {
+		return dst, false
+	}
+	next := &VoiceASRConfig{BaseURL: strings.TrimSpace(src.BaseURL), Model: strings.TrimSpace(src.Model), APIKey: existingKey, UpdatedAt: cmp.Or(remAt, curAt)}
+	if ContainsEnvRef(existingBase) {
+		next.BaseURL = existingBase
+	}
+	if ContainsEnvRef(existingModel) {
+		next.Model = existingModel
+	}
+	if dst != nil && *dst == *next {
+		return dst, false
+	}
+	return next, true
 }
 func applyPortableBackgroundModel(dst, src *BackgroundModelConfig, remoteHost, localHost string) (*BackgroundModelConfig, bool) {
 	if src == nil {
@@ -2255,6 +2288,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			cfg.VoicePolishModel, res.Changed = nextVP, true
 		}
 	}
+	if bundle.VoiceASR != nil {
+		if nextASR, asrChanged := applyPortableVoiceASR(cfg.VoiceASR, bundle.VoiceASR, remoteHost, localHost); asrChanged {
+			cfg.VoiceASR, res.Changed = nextASR, true
+		}
+	}
 	if bundle.MeshSchedule != nil {
 		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 			cfg.Mesh, res.Changed = nextMesh, true
@@ -2379,6 +2417,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.VoicePolishModel != nil {
 			if nextVP, _ := applyPortableBackgroundModel(raw.VoicePolishModel, bundle.VoicePolishModel, remoteHost, localHost); nextVP != nil {
 				raw.VoicePolishModel = nextVP
+			}
+		}
+		if bundle.VoiceASR != nil {
+			if nextASR, _ := applyPortableVoiceASR(raw.VoiceASR, bundle.VoiceASR, remoteHost, localHost); nextASR != nil {
+				raw.VoiceASR = nextASR
 			}
 		}
 		if bundle.MeshSchedule != nil {

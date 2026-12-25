@@ -12,7 +12,8 @@ import java.util.Locale
 
 enum class VoiceEngineMode(val storageKey: String) {
     SYSTEM("system"),
-    LOCAL("local");
+    LOCAL("local"),
+    CUSTOM_API("customApi");
 
     companion object {
         fun fromStorage(raw: String?): VoiceEngineMode =

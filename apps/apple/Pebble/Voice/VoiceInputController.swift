@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import Observation
 
@@ -17,17 +18,22 @@ final class VoiceInputController {
     var partialText: String = ""
     var activeEngineBadge: String = "Speech"
     var fallbackNoticeVisible: Bool = false
+    var fallbackNoticeKey: String = "voiceFallbackNotice"
     var polishFallbackNoticeVisible: Bool = false
     var isCancelPending: Bool = false
     var lastPermissionErrorIsMic: Bool = false
     var lastPermissionErrorIsSpeech: Bool = false
 
     var polishHandler: ((String, String, [String]) async throws -> String)?
+    var customApiTranscribeHandler: CustomAPISpeechEngine.TranscribeHandler?
+    var isCustomApiConfigured: (() -> Bool)?
 
     private let settings: VoiceSettings
     private let systemEngineFactory: () -> any VoiceRecognitionEngine
     private let localEngineFactory: @MainActor (String) -> (any VoiceRecognitionEngine)?
+    private let customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)?
     private let permissionRequester: () async -> Result<Void, VoiceRecognitionError>
+    private let micPermissionRequester: () async -> Result<Void, VoiceRecognitionError>
 
     private var activeEngine: (any VoiceRecognitionEngine)?
     private var usedFallbackThisSession = false
@@ -39,9 +45,11 @@ final class VoiceInputController {
         settings: VoiceSettings? = nil,
         systemEngineFactory: @escaping () -> any VoiceRecognitionEngine = { SystemSpeechEngine() },
         localEngineFactory: (@MainActor (String) -> (any VoiceRecognitionEngine)?)? = nil,
+        customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)? = nil,
         permissionRequester: @escaping () async -> Result<Void, VoiceRecognitionError> = {
             await SystemSpeechEngine.requestPermissions()
         },
+        micPermissionRequester: (() async -> Result<Void, VoiceRecognitionError>)? = nil,
         polishHandler: ((String, String, [String]) async throws -> String)? = nil
     ) {
         self.settings = settings ?? VoiceSettings.shared
@@ -50,7 +58,16 @@ final class VoiceInputController {
             guard let url = VoiceModelManager.shared.installedURL(for: modelId) else { return nil }
             return LocalQwenASREngine(modelId: modelId, modelURL: url)
         }
+        self.customApiEngineFactory = customApiEngineFactory
         self.permissionRequester = permissionRequester
+        self.micPermissionRequester = micPermissionRequester ?? {
+            let granted: Bool = await withCheckedContinuation { cont in
+                AVAudioApplication.requestRecordPermission { ok in
+                    cont.resume(returning: ok)
+                }
+            }
+            return granted ? .success(()) : .failure(.microphonePermissionDenied)
+        }
         self.polishHandler = polishHandler
     }
 
@@ -75,6 +92,7 @@ final class VoiceInputController {
         polishTask?.cancel()
         polishTask = nil
         fallbackNoticeVisible = false
+        fallbackNoticeKey = "voiceFallbackNotice"
         polishFallbackNoticeVisible = false
         usedFallbackThisSession = false
         isCancelPending = false
@@ -84,7 +102,13 @@ final class VoiceInputController {
         lastPermissionErrorIsSpeech = false
         currentHotwords = hotwords
 
-        switch await permissionRequester() {
+        let permResult: Result<Void, VoiceRecognitionError>
+        if settings.engineMode == .customApi {
+            permResult = await micPermissionRequester()
+        } else {
+            permResult = await permissionRequester()
+        }
+        switch permResult {
         case .success:
             break
         case .failure(let permErr):
@@ -112,6 +136,81 @@ final class VoiceInputController {
                 guard let self, self.activeSessionId == sessionId, self.isRecording else { return }
                 self.audioLevel = level
             }
+        }
+
+        if settings.engineMode == .customApi {
+            let configured = isCustomApiConfigured?() ?? (customApiEngineFactory != nil || customApiTranscribeHandler != nil)
+            let customEngine: (any VoiceRecognitionEngine)? = {
+                if let customApiEngineFactory {
+                    return customApiEngineFactory()
+                }
+                guard configured, let handler = customApiTranscribeHandler else { return nil }
+                return CustomAPISpeechEngine(transcribeHandler: handler)
+            }()
+            if configured, let customEngine {
+                activeEngine = customEngine
+                activeEngineBadge = customEngine.engineBadgeLabel
+                state = .listening
+                do {
+                    try await customEngine.start(
+                        language: language,
+                        hotwords: hotwords,
+                        onPartial: onPartial,
+                        onLevel: onLevel
+                    )
+                    return
+                } catch {
+                    await customEngine.cancel()
+                    guard activeSessionId == sessionId else { return }
+                    if settings.autoFallbackToSystem {
+                        fallbackNoticeKey = "voiceAsrFallbackNotice"
+                        if case .failure(let sysPermErr) = await permissionRequester() {
+                            guard activeSessionId == sessionId else { return }
+                            if case .speechPermissionDenied = sysPermErr {
+                                lastPermissionErrorIsSpeech = true
+                            }
+                            activeEngine = nil
+                            state = .error(message: sysPermErr.localizedDescription)
+                            return
+                        }
+                        guard activeSessionId == sessionId else { return }
+                        await startSystemEngine(
+                            language: language,
+                            hotwords: hotwords,
+                            isFallback: true,
+                            onPartial: onPartial,
+                            onLevel: onLevel
+                        )
+                        return
+                    } else {
+                        activeEngine = nil
+                        state = .error(message: error.localizedDescription)
+                        return
+                    }
+                }
+            }
+            if settings.autoFallbackToSystem {
+                fallbackNoticeKey = "voiceAsrFallbackNotice"
+                if case .failure(let sysPermErr) = await permissionRequester() {
+                    guard activeSessionId == sessionId else { return }
+                    if case .speechPermissionDenied = sysPermErr {
+                        lastPermissionErrorIsSpeech = true
+                    }
+                    state = .error(message: sysPermErr.localizedDescription)
+                    return
+                }
+                guard activeSessionId == sessionId else { return }
+                await startSystemEngine(
+                    language: language,
+                    hotwords: hotwords,
+                    isFallback: true,
+                    onPartial: onPartial,
+                    onLevel: onLevel
+                )
+                return
+            }
+            state = .error(message: VoiceRecognitionError.modelUnavailable("Custom ASR API is not configured.").localizedDescription)
+            return
         }
 
         if settings.engineMode == .local,

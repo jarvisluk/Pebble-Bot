@@ -724,6 +724,38 @@ class ApiClient(val base: String, val token: String) {
         val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (forceCloseConnection) { builder.header("Connection", "close") }; if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
         SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch) }; HubJson.decodeFromString(String(respBytes, Charsets.UTF_8)) }
     }
+    suspend fun transcribeVoice(bytes: ByteArray, filename: String = "dictation.wav", mimeType: String = "audio/wav", language: String = "auto", hotwords: List<String> = emptyList()): VoiceTranscribeResult = withContext(Dispatchers.IO) {
+        val target = resolveRequestTarget("/api/voice/transcribe", requireSameOrigin = true)
+        val safeName = filename.replace("\"", "_")
+        val fileBody = bytes.toRequestBody(mimeType.toMediaType())
+        val mp = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", safeName, fileBody)
+        val cleanLang = language.trim()
+        if (cleanLang.isNotEmpty() && !cleanLang.equals("auto", ignoreCase = true)) {
+            mp.addFormDataPart("language", cleanLang)
+        }
+        val cleanHotwords = hotwords.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+        if (cleanHotwords.isNotEmpty()) {
+            mp.addFormDataPart("hotwords", cleanHotwords)
+        }
+        val builder = attachClientHeaders(Request.Builder().url(target.url).post(mp.build()))
+        if (token.isNotEmpty() && target.attachAuth) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp ->
+            val code = resp.code
+            val respBytes = resp.body?.bytes() ?: ByteArray(0)
+            if (code == 401) {
+                throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+            }
+            if (code !in 200..299) {
+                val details = parseHubErrorDetails(respBytes)
+                throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+            }
+            HubJson.decodeFromString(String(respBytes, Charsets.UTF_8))
+        }
+    }
     suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult { val params = mutableListOf<String>(); if (path.isNotEmpty()) params.add("path=${encodeURIComponent(path)}"); if (showHidden) params.add("showHidden=1"); val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&"); return call("/api/bots/${encodeURIComponent(botId)}/files$qs") }
     suspend fun readWorkspaceFile(botId: String, path: String, maxBytes: Int? = null): WorkspaceFileContent { val maxParam = if (maxBytes != null && maxBytes > 0) "&maxBytes=$maxBytes" else ""; return call("/api/bots/${encodeURIComponent(botId)}/files/content?path=${encodeURIComponent(path)}$maxParam") }; suspend fun issueWorkspaceFileTicket(botId: String, path: String): WorkspaceFileTicketResp = call("/api/bots/${encodeURIComponent(botId)}/files/ticket", method = "POST", body = mapOf("path" to path))
     fun workspaceFileRawUrl(botId: String, path: String, ticket: String, download: Boolean = false): String { val qs = buildString { append("path=").append(encodeURIComponent(path)); append("&ticket=").append(encodeURIComponent(ticket)); if (download) append("&download=1") }; return "$base/api/bots/${encodeURIComponent(botId)}/files/raw?$qs" }

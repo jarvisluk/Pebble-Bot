@@ -16,7 +16,7 @@ struct VoiceRecordingBarView: View {
                     Image(systemName: "info.circle.fill")
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
-                    Text(hub.t("voiceFallbackNotice"))
+                    Text(hub.t(controller.fallbackNoticeKey))
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
                         .lineLimit(2)

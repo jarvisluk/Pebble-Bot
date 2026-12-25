@@ -1,0 +1,232 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestNormalizeOpenAITranscriptionEndpoint(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"http://127.0.0.1:8000", "http://127.0.0.1:8000/v1/audio/transcriptions"},
+		{"http://127.0.0.1:8000/", "http://127.0.0.1:8000/v1/audio/transcriptions"},
+		{"http://127.0.0.1:8000/v1", "http://127.0.0.1:8000/v1/audio/transcriptions"},
+		{"http://127.0.0.1:8000/v1/", "http://127.0.0.1:8000/v1/audio/transcriptions"},
+		{"http://127.0.0.1:8000/v1/audio/transcriptions", "http://127.0.0.1:8000/v1/audio/transcriptions"},
+		{"http://127.0.0.1:8000/v1/audio/transcriptions/", "http://127.0.0.1:8000/v1/audio/transcriptions"},
+		{"https://api.groq.com/openai/v1", "https://api.groq.com/openai/v1/audio/transcriptions"},
+		{"http://127.0.0.1:8080/audio/transcriptions", "http://127.0.0.1:8080/audio/transcriptions"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeOpenAITranscriptionEndpoint(tc.in); got != tc.want {
+			t.Errorf("NormalizeOpenAITranscriptionEndpoint(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestNormalizeVoiceASRLanguageAndPrompt(t *testing.T) {
+	t.Parallel()
+	langCases := map[string]string{
+		"":      "",
+		"auto":  "",
+		"AUTO":  "",
+		"zh":    "zh",
+		"zh-CN": "zh",
+		"zh_TW": "zh",
+		"en-US": "en",
+		"ja-JP": "ja",
+		"123":   "",
+	}
+	for in, want := range langCases {
+		if got := normalizeVoiceASRLanguage(in); got != want {
+			t.Errorf("normalizeVoiceASRLanguage(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	gotPrompt := buildVoiceASRPrompt("Tech terms", []string{" Pebble Hub ", "CoreML", "Pebble Hub", ""})
+	wantPrompt := "Tech terms\nPebble Hub, CoreML"
+	if gotPrompt != wantPrompt {
+		t.Fatalf("buildVoiceASRPrompt = %q, want %q", gotPrompt, wantPrompt)
+	}
+	if onlyHw := buildVoiceASRPrompt("", []string{"SenseVoice", "FunASR"}); onlyHw != "SenseVoice, FunASR" {
+		t.Fatalf("buildVoiceASRPrompt hotwords only = %q", onlyHw)
+	}
+}
+
+func TestHubVoiceASRTranscribeNoKeyAndBearerKey(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu             sync.Mutex
+		lastAuth       string
+		lastPath       string
+		lastModel      string
+		lastLang       string
+		lastPrompt     string
+		lastFilename   string
+		lastAudioBytes int
+		responseMode   = "json"
+	)
+
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			http.Error(w, "bad multipart", http.StatusBadRequest)
+			return
+		}
+		file, hdr, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, "missing file", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		audio, _ := io.ReadAll(file)
+
+		mu.Lock()
+		lastAuth = r.Header.Get("Authorization")
+		lastPath = r.URL.Path
+		lastModel = r.FormValue("model")
+		lastLang = r.FormValue("language")
+		lastPrompt = r.FormValue("prompt")
+		lastFilename = hdr.Filename
+		lastAudioBytes = len(audio)
+		mode := responseMode
+		mu.Unlock()
+
+		switch mode {
+		case "plain":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte("  plain text transcript  \n"))
+		case "html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"hello from local whisper","language":"en"}`))
+		}
+	}))
+	defer asrSrv.Close()
+
+	cfg := &config.HubConfig{
+		DefaultHarness: "opencode",
+		Bots:           []config.BotConfig{{ID: "assistant", Name: "Assistant", Workspace: t.TempDir(), Harness: "opencode"}},
+	}
+	h := New(cfg, nil, nil, harness.NewDefaultRegistry(cfg))
+	defer h.Close()
+
+	// Unconfigured returns ErrVoiceASRNotConfigured.
+	if _, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{Audio: buildSilentWav16kHz(1600)}); !errors.Is(err, ErrVoiceASRNotConfigured) {
+		t.Fatalf("expected ErrVoiceASRNotConfigured, got %v", err)
+	}
+	if _, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{}); !errors.Is(err, ErrVoiceASRAudioEmpty) {
+		t.Fatalf("expected ErrVoiceASRAudioEmpty, got %v", err)
+	}
+
+	// Configure without API key (typical self-hosted local whisper.cpp / faster-whisper).
+	baseURL := asrSrv.URL
+	model := "large-v3"
+	if err := h.SetVoiceASRConfig(VoiceASRConfigPatch{BaseURL: &baseURL, Model: &model}); err != nil {
+		t.Fatalf("SetVoiceASRConfig: %v", err)
+	}
+
+	redacted := h.VoiceASRConfig()
+	if !redacted.Configured || redacted.HasAPIKey || redacted.Model != "large-v3" {
+		t.Fatalf("unexpected redacted config: %+v", redacted)
+	}
+
+	wav := buildSilentWav16kHz(3200)
+	res, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{
+		Audio:    wav,
+		Filename: "dictation.wav",
+		Language: "zh-CN",
+		Hotwords: []string{"Pebble Hub", "Whisper"},
+	})
+	if err != nil {
+		t.Fatalf("TranscribeVoice without key failed: %v", err)
+	}
+	if res.Text != "hello from local whisper" || res.Model != "large-v3" || res.Language != "en" {
+		t.Fatalf("unexpected transcribe result: %+v", res)
+	}
+
+	mu.Lock()
+	if lastAuth != "" {
+		t.Fatalf("expected no Authorization header when apiKey empty, got %q", lastAuth)
+	}
+	if lastPath != "/v1/audio/transcriptions" {
+		t.Fatalf("expected normalized path /v1/audio/transcriptions, got %q", lastPath)
+	}
+	if lastModel != "large-v3" || lastLang != "zh" || lastPrompt != "Pebble Hub, Whisper" || lastFilename != "dictation.wav" || lastAudioBytes != len(wav) {
+		t.Fatalf("unexpected multipart fields: model=%q lang=%q prompt=%q file=%q bytes=%d", lastModel, lastLang, lastPrompt, lastFilename, lastAudioBytes)
+	}
+	mu.Unlock()
+
+	// Test connection works with saved config.
+	testRes := h.TestVoiceASR(context.Background(), nil)
+	if !testRes.OK || testRes.Endpoint != asrSrv.URL+"/v1/audio/transcriptions" {
+		t.Fatalf("expected TestVoiceASR OK, got %+v", testRes)
+	}
+
+	// Update with Bearer API key and test plain-text response.
+	apiKey := "sk-asr-bearer-123"
+	if err := h.SetVoiceASRConfig(VoiceASRConfigPatch{APIKey: &apiKey}); err != nil {
+		t.Fatalf("SetVoiceASRConfig apiKey: %v", err)
+	}
+	if !h.VoiceASRConfig().HasAPIKey {
+		t.Fatal("expected HasAPIKey=true after setting apiKey")
+	}
+
+	mu.Lock()
+	responseMode = "plain"
+	mu.Unlock()
+
+	plainRes, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{Audio: wav, Language: "auto"})
+	if err != nil {
+		t.Fatalf("TranscribeVoice plain failed: %v", err)
+	}
+	if plainRes.Text != "plain text transcript" {
+		t.Fatalf("expected trimmed plain text, got %q", plainRes.Text)
+	}
+	mu.Lock()
+	if lastAuth != "Bearer sk-asr-bearer-123" || lastLang != "" {
+		t.Fatalf("expected Bearer auth and omitted auto language, got auth=%q lang=%q", lastAuth, lastLang)
+	}
+	mu.Unlock()
+
+	// HTML 200 response should be rejected cleanly.
+	mu.Lock()
+	responseMode = "html"
+	mu.Unlock()
+	if _, err := h.TranscribeVoice(context.Background(), VoiceTranscribeRequest{Audio: wav}); err == nil || !strings.Contains(err.Error(), "HTML") {
+		t.Fatalf("expected HTML rejection error, got %v", err)
+	}
+
+	// Reject env ref in API patch.
+	badEnv := "${MY_SECRET}"
+	if err := h.ValidateVoiceASRPatch(VoiceASRConfigPatch{APIKey: &badEnv}); err == nil {
+		t.Fatal("expected env ref rejection in ValidateVoiceASRPatch")
+	}
+	if err := h.SetVoiceASRConfig(VoiceASRConfigPatch{APIKey: &badEnv}); err == nil {
+		t.Fatal("expected env ref rejection in SetVoiceASRConfig")
+	}
+
+	// Clear API key via patch.
+	clearKey := true
+	if err := h.SetVoiceASRConfig(VoiceASRConfigPatch{ClearAPIKey: &clearKey}); err != nil {
+		t.Fatalf("clear apiKey: %v", err)
+	}
+	if h.VoiceASRConfig().HasAPIKey {
+		t.Fatal("expected HasAPIKey=false after ClearAPIKey")
+	}
+}

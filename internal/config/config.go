@@ -912,6 +912,28 @@ func CloneBackgroundModelConfig(b *BackgroundModelConfig) *BackgroundModelConfig
 	return &cp
 }
 
+type VoiceASRConfig struct {
+	BaseURL   string `json:"baseUrl,omitempty"`
+	Model     string `json:"model,omitempty"`
+	APIKey    string `json:"apiKey,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+func (v *VoiceASRConfig) IsConfigured() bool {
+	if v == nil {
+		return false
+	}
+	return strings.TrimSpace(v.BaseURL) != ""
+}
+
+func CloneVoiceASRConfig(v *VoiceASRConfig) *VoiceASRConfig {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
 type MemoryConfig struct {
 	Enabled                 *bool              `json:"enabled,omitempty"`
 	Coexistence             string             `json:"coexistence,omitempty"`
@@ -1607,6 +1629,7 @@ type HubConfig struct {
 	Intranet                        *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
 	VoicePolishModel                *BackgroundModelConfig  `json:"voicePolishModel,omitempty"`
+	VoiceASR                        *VoiceASRConfig         `json:"voiceAsr,omitempty"`
 	VaultSecurity                   *VaultSecurityConfig    `json:"vaultSecurity,omitempty"`
 	MCPAllow                        []string                `json:"mcpAllow,omitempty"`
 	MCPDeny                         []string                `json:"mcpDeny,omitempty"`

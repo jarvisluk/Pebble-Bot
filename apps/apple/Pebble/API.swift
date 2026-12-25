@@ -379,6 +379,50 @@ struct APIClient {
         let body = await Task.detached(priority: .userInitiated) { var buf = Data(); buf.reserveCapacity(data.count + 256); buf.append("--\(boundary)\r\n".data(using: .utf8)!); buf.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!); buf.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!); buf.append(data); buf.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!); return buf }.value
         req.httpBody = body; let (respData, resp) = try await hubUploadSession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
     }
+    func transcribeVoice(audio: Data, filename: String, mimeType: String, language: String, hotwords: [String]) async throws -> VoiceTranscribeResult {
+        let target = try resolveRequestTarget("/api/voice/transcribe", requireSameOrigin: true)
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var req = URLRequest(url: target.url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 65
+        Self.attachClientHeaders(&req)
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty && target.attachAuth {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let safeFilename = filename.replacingOccurrences(of: "\"", with: "_")
+        let cleanLang = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHotwords = hotwords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ", ")
+        let body = await Task.detached(priority: .userInitiated) {
+            var buf = Data()
+            buf.reserveCapacity(audio.count + 512)
+            buf.append("--\(boundary)\r\n".data(using: .utf8)!)
+            buf.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!)
+            buf.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
+            buf.append(audio)
+            buf.append("\r\n".data(using: .utf8)!)
+            if !cleanLang.isEmpty && cleanLang.lowercased() != "auto" {
+                buf.append("--\(boundary)\r\n".data(using: .utf8)!)
+                buf.append("Content-Disposition: form-data; name=\"language\"\r\n\r\n".data(using: .utf8)!)
+                buf.append(cleanLang.data(using: .utf8)!)
+                buf.append("\r\n".data(using: .utf8)!)
+            }
+            if !cleanHotwords.isEmpty {
+                buf.append("--\(boundary)\r\n".data(using: .utf8)!)
+                buf.append("Content-Disposition: form-data; name=\"hotwords\"\r\n\r\n".data(using: .utf8)!)
+                buf.append(cleanHotwords.data(using: .utf8)!)
+                buf.append("\r\n".data(using: .utf8)!)
+            }
+            buf.append("--\(boundary)--\r\n".data(using: .utf8)!)
+            return buf
+        }.value
+        req.httpBody = body
+        let (respData, resp) = try await hubUploadSession.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+        return try SharedJSONCodec.decode(VoiceTranscribeResult.self, from: respData)
+    }
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult { var comps = [String](); if !path.isEmpty { comps.append("path=\(enc(path))") }; if showHidden { comps.append("showHidden=1") }; let qs = comps.isEmpty ? "" : "?" + comps.joined(separator: "&"); return try await call("/api/bots/\(enc(botId))/files\(qs)") }
     func readWorkspaceFile(botId: String, path: String, maxBytes: Int? = nil) async throws -> WorkspaceFileContent {
         var qs = "path=\(enc(path))"

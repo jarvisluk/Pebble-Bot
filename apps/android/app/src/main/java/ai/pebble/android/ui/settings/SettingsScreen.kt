@@ -6,7 +6,7 @@ import androidx.compose.material3.Text; import androidx.compose.material3.TextBu
 import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch
 
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
-    APP("settingsGroupApp", listOf(SettingsTab.GENERAL, SettingsTab.SYSTEM)),
+    APP("settingsGroupApp", listOf(SettingsTab.GENERAL, SettingsTab.VOICE, SettingsTab.SYSTEM)),
     AGENT("settingsGroupAgent", listOf(SettingsTab.MODELS, SettingsTab.QUOTA, SettingsTab.CONTEXT, SettingsTab.MEMORY)),
     WORKSPACE("settingsGroupWorkspace", listOf(SettingsTab.BOTS, SettingsTab.PROJECTS, SettingsTab.ROUTINES, SettingsTab.VAULT)),
     DEVICES("settingsGroupDevices", listOf(SettingsTab.REMOTE, SettingsTab.DESKTOP)),
@@ -77,6 +77,7 @@ enum class RemoteSubTab(val key: String) {
 
 enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     GENERAL("tabGeneral", PebbleIcons.Settings),
+    VOICE("tabVoice", PebbleIcons.Mic),
     SYSTEM("tabSystem", PebbleIcons.CheckCircle),
     MODELS("tabModels", PebbleIcons.Memory),
     QUOTA("tabQuota", PebbleIcons.Speed),
@@ -197,6 +198,7 @@ fun SettingsDetailScreen(store: PebbleStore, router: PebbleRouter, tab: Settings
                 key(tab) {
                     when (tab) {
                         SettingsTab.GENERAL -> GeneralSettingsTab(store = store)
+                        SettingsTab.VOICE -> VoiceSettingsTab(store = store, router = router)
                         SettingsTab.SYSTEM -> SystemSettingsTab(store = store)
                         SettingsTab.MODELS -> ModelsSettingsTab(store = store, router = router, onOpenDesktop = { onOpenDesktop(it, null) }, onError = { error = it }, onSaved = { saved = it })
                         SettingsTab.QUOTA -> QuotaSettingsTab(store = store, router = router, onError = { error = it })

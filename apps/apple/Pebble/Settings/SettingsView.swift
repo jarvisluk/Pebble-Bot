@@ -92,6 +92,8 @@ struct SettingsView: View {
         switch tab {
         case .general:
             SettingsGeneralTab()
+        case .voice:
+            SettingsVoiceTab()
         case .system:
             SettingsSystemTab()
         case .models:
