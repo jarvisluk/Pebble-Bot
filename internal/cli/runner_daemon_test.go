@@ -4,9 +4,7 @@ import (
 	"bot-hub/internal/runnerd"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,15 +22,11 @@ func TestRunnerDaemonSubprocessSpawnAndUpgradeDrain(t *testing.T) {
 		}
 	}
 	if binPath == "" {
-		binName := "pebble-test"
-		if runtime.GOOS == "windows" {
-			binName += ".exe"
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatalf("resolve test executable for runner-daemon re-exec: %v", err)
 		}
-		binPath = filepath.Join(tmp, binName)
-		buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/pebble")
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			t.Fatalf("build pebble binary: %v\n%s", err, string(out))
-		}
+		binPath = exe
 	}
 	stateDir := filepath.Join(tmp, "state")
 	client1 := runnerd.NewClient(runnerd.ClientOptions{StateDir: stateDir, BinaryPath: binPath, Version: "0.0.0-dev", AutoSpawn: true})
