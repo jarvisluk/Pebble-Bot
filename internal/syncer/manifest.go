@@ -1168,6 +1168,7 @@ type applyRemoteBatchState struct {
 	verifiedDirs map[string]bool
 	vcCache      map[string]VectorClock
 	nowStr       string
+	nowUnix      int64
 }
 
 func (b *applyRemoteBatchState) parseVC(raw string) VectorClock {
@@ -1225,13 +1226,15 @@ func ApplyRemoteFileEntriesBatch(
 		for _, rec := range tracked {
 			trackedMap[rec.Path] = rec
 		}
+		now := time.Now().UTC()
 		batch = &applyRemoteBatchState{
 			trackedMap:   trackedMap,
 			toUpsert:     make([]state.SyncFileRecord, 0, len(items)),
 			ensuredDirs:  make(map[string]bool, 16),
 			verifiedDirs: make(map[string]bool, 16),
 			vcCache:      make(map[string]VectorClock, 16),
-			nowStr:       time.Now().UTC().Format(time.RFC3339),
+			nowStr:       now.Format(time.RFC3339),
+			nowUnix:      now.Unix(),
 		}
 		defer func() {
 			if len(batch.toUpsert) > 0 {
@@ -1353,6 +1356,12 @@ func applyRemoteFileEntryWithBatch(
 		}
 		return time.Now().UTC().Format(time.RFC3339)
 	}
+	nowUnix := func() int64 {
+		if batch != nil {
+			return batch.nowUnix
+		}
+		return time.Now().Unix()
+	}
 	var localVC VectorClock
 	localVCShared := false
 	if batch != nil {
@@ -1374,11 +1383,11 @@ func applyRemoteFileEntryWithBatch(
 			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
 		}
 		var diskSHA string
-		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix && fi.ModTime().Unix() < time.Now().Unix()-1 {
+		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix && fi.ModTime().Unix() < nowUnix()-1 {
 			diskSHA = rec.SHA256
 		} else {
 			var hErr error
-			if diskSHA, hErr = fileSHA256(abs); hErr != nil {
+			if diskSHA, hErr = fileSHA256Sized(abs, fi.Size()); hErr != nil {
 				return false, "", hErr
 			}
 		}
@@ -1408,7 +1417,7 @@ func applyRemoteFileEntryWithBatch(
 				localVCShared = false
 			}
 			localVC.Increment(localHostID)
-			rec = state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: time.Now().Unix(), Deleted: true, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: nowRFC3339()}
+			rec = state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: nowUnix(), Deleted: true, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: nowRFC3339()}
 			upsertRec(rec)
 		}
 	} else {
@@ -1898,7 +1907,9 @@ func hashReader(r io.Reader) (string, error) {
 	h := syncSHA256Pool.Get().(hash.Hash)
 	h.Reset()
 	bufPtr := syncCopyBufPool.Get().(*[]byte)
-	_, err := io.CopyBuffer(h, r, *bufPtr)
+	// Wrap r to hide io.WriterTo (e.g. *os.File.WriteTo), which causes io.CopyBuffer
+	// to delegate to os.genericWriteTo -> io.Copy and allocate a fresh 32 KiB buffer.
+	_, err := io.CopyBuffer(h, struct{ io.Reader }{r}, *bufPtr)
 	syncCopyBufPool.Put(bufPtr)
 	if err != nil {
 		syncSHA256Pool.Put(h)
@@ -1943,7 +1954,8 @@ func fileSHA256Sized(absPath string, sizeHint int64) (string, error) {
 				_, _ = h.Write(buf[:total])
 				syncSmallHashBufPool.Put(bufPtr)
 				copyBufPtr := syncCopyBufPool.Get().(*[]byte)
-				_, cErr := io.CopyBuffer(h, f, *copyBufPtr)
+				// Hide *os.File.WriteTo so io.CopyBuffer reuses the pooled buffer.
+				_, cErr := io.CopyBuffer(h, struct{ io.Reader }{f}, *copyBufPtr)
 				syncCopyBufPool.Put(copyBufPtr)
 				if cErr != nil {
 					syncSHA256Pool.Put(h)

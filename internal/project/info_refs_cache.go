@@ -272,7 +272,7 @@ type infoRefsCache struct {
 	maxEntries int
 	clock      atomic.Int64
 
-	mu           sync.Mutex
+	mu           sync.RWMutex
 	entries      map[infoRefsCacheKey]*infoRefsCacheEntry
 	inFlight     map[infoRefsCacheKey]*infoRefsFlight
 	mirrorEpochs map[string]uint64
@@ -330,11 +330,11 @@ func (c *infoRefsCache) GetOrLoad(
 		curExtEpoch = externalEpoch()
 	}
 
-	// Fast path: check cached entry without holding mutex across os.Stat calls.
-	c.mu.Lock()
+	// Fast path: check cached entry under read lock without holding lock across os.Stat calls.
+	c.mu.RLock()
 	ent := c.entries[key]
 	localEpoch := c.mirrorEpochs[cleanMirror]
-	c.mu.Unlock()
+	c.mu.RUnlock()
 
 	if ent != nil && ent.mirrorEpoch == curExtEpoch && ent.tracker.isValid() {
 		ent.lastUsed.Store(c.clock.Add(1))

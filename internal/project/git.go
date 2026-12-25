@@ -207,7 +207,7 @@ func runGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int,
 	cmd.Stdout, cmd.Stderr = out, &stderr
 	err := cmd.Run()
 	out.mu.Lock()
-	data, truncated := append([]byte(nil), out.buf.Bytes()...), out.truncated
+	data, truncated := out.buf.Bytes(), out.truncated
 	out.mu.Unlock()
 	if truncated {
 		return data, true, nil
