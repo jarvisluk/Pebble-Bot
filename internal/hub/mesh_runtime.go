@@ -993,8 +993,8 @@ func (h *Hub) SyncConfigSnapshot() *config.SyncConfig {
 	if h == nil {
 		return nil
 	}
-	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
 	if h.cfg == nil {
 		return nil
 	}

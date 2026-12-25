@@ -11,8 +11,6 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/worktree"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -4081,8 +4079,7 @@ func (h *Hub) recordTaskContextReceipt(
 	if h == nil || h.store == nil || task == nil || strings.TrimSpace(task.ID) == "" || strings.TrimSpace(bot.ID) == "" {
 		return
 	}
-	prefixSum := sha256.Sum256([]byte(bot.Harness + "\x00" + effectiveProjectID + "\x00" + sysPromptAppend))
-	prefixHash := hex.EncodeToString(prefixSum[:8])
+	prefixHash := computeContextPrefixHash(bot.Harness, effectiveProjectID, sysPromptAppend)
 	var inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, contextTokens int
 	if res != nil {
 		inputTokens = res.Usage.InputTokens
@@ -4099,21 +4096,21 @@ func (h *Hub) recordTaskContextReceipt(
 			warmHit = 0
 		}
 	}
-	receiptMeta := map[string]any{
-		"taskKind":                 task.Kind,
-		"projectId":                effectiveProjectID,
-		"relatedProjectsCount":     relatedProjectsCount,
-		"subagentContractIncluded": subagentContractIncluded,
-		"projectMemoryInjected":    projectMemoryInjected,
-		"reusedFrozenSysPrompt":    reusedFrozenSysPrompt,
-		"sysAppendBytes":           len(sysPromptAppend),
-		"privateSession":           bot.PrivateSessions,
-		"remoteBrain":              remoteBrain,
-		"inputTokens":              inputTokens,
-		"outputTokens":             outputTokens,
-		"cacheReadTokens":          cacheReadTokens,
-		"cacheWriteTokens":         cacheWriteTokens,
-		"contextTokens":            contextTokens,
+	receiptMeta := taskContextReceiptMeta{
+		TaskKind:                 task.Kind,
+		ProjectID:                effectiveProjectID,
+		RelatedProjectsCount:     relatedProjectsCount,
+		SubagentContractIncluded: subagentContractIncluded,
+		ProjectMemoryInjected:    projectMemoryInjected,
+		ReusedFrozenSysPrompt:    reusedFrozenSysPrompt,
+		SysAppendBytes:           len(sysPromptAppend),
+		PrivateSession:           bot.PrivateSessions,
+		RemoteBrain:              remoteBrain,
+		InputTokens:              inputTokens,
+		OutputTokens:             outputTokens,
+		CacheReadTokens:          cacheReadTokens,
+		CacheWriteTokens:         cacheWriteTokens,
+		ContextTokens:            contextTokens,
 	}
 	receiptJSON, _ := json.Marshal(receiptMeta)
 	_ = h.store.InsertContextReceipt(state.ContextReceipt{

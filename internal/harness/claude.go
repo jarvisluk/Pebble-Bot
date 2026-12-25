@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +45,25 @@ func stringDigest(s string) string {
 	if s == "" {
 		return ""
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))
+	h := sha256.New()
+	writeHashString(h, s)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	var out [sha256.Size * 2]byte
+	hex.Encode(out[:], sum[:])
+	return string(out[:])
+}
+
+func writeHashString(h interface{ Write([]byte) (int, error) }, s string) {
+	if len(s) == 0 {
+		return
+	}
+	var buf [1024]byte
+	for len(s) > 0 {
+		n := copy(buf[:], s)
+		_, _ = h.Write(buf[:n])
+		s = s[n:]
+	}
 }
 
 func lookupEnvSlice(env []string, key string) (string, bool) {

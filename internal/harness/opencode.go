@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -824,19 +825,35 @@ func (h *OpenCodeHarness) ensureObserved(ctx context.Context) (*ocServer, poolAc
 }
 func opencodeIsolatedPoolKey(opts RunOptions) string {
 	h := sha256.New()
-	writePart := func(k, v string) { _, _ = fmt.Fprintf(h, "%s=%d:%s\n", k, len(v), v) }
+	var lenBuf [20]byte
+	writePart := func(k, v string) {
+		writeHashString(h, k)
+		_, _ = h.Write([]byte{'='})
+		_, _ = h.Write(strconv.AppendInt(lenBuf[:0], int64(len(v)), 10))
+		_, _ = h.Write([]byte{':'})
+		writeHashString(h, v)
+		_, _ = h.Write([]byte{'\n'})
+	}
 	writePart("ws", opts.Bot.Workspace)
 	writePart("cfgws", opts.ConfigWorkspace)
 	writePart("sys", strings.TrimSpace(opts.SystemPromptAppend))
 	writePart("plat", strings.TrimSpace(opts.PlatformInstructionsPath))
-	writePart("skip", fmt.Sprint(opts.SkipWorkspaceWrites))
+	if opts.SkipWorkspaceWrites {
+		writePart("skip", "true")
+	} else {
+		writePart("skip", "false")
+	}
 	writePart("role", opts.mcpRole())
 	writePart("task", opencodeTaskIDFromOpts(opts))
 	writePart("env", computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP).Digest)
 	for _, arg := range opts.MCPCommand {
 		writePart("mcp", arg)
 	}
-	return fmt.Sprintf("%x", h.Sum(nil))
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	var out [sha256.Size * 2]byte
+	hex.Encode(out[:], sum[:])
+	return string(out[:])
 }
 func (h *OpenCodeHarness) effectiveIsoIdleTTL() time.Duration {
 	if h.isoIdleTTL != nil {

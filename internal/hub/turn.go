@@ -4141,19 +4141,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		if !isSlashCmd && !isAutoCompact && sess.ID != "" && h.store != nil {
-			computePrefixHash := func() string {
-				prefixSum := sha256.Sum256([]byte(bot.Harness + "\x00" + turnStartAgentsDigest + "\x00" + memSnapshot + "\x00" + currentProjCtx))
-				return hex.EncodeToString(prefixSum[:8])
-			}
 			var prefixHash string
 			prefixHashCarriedForward := false
 			if isFreshSession || handoffKind == handoffSeed {
-				prefixHash = computePrefixHash()
+				prefixHash = computeContextPrefixHash(bot.Harness, turnStartAgentsDigest, memSnapshot, currentProjCtx)
 			} else if prev, _ := h.store.GetLatestContextReceipt("session", sess.ID); prev != nil && prev.Harness == bot.Harness && prev.PrefixHash != "" {
 				prefixHash = prev.PrefixHash
 				prefixHashCarriedForward = true
 			} else {
-				prefixHash = computePrefixHash()
+				prefixHash = computeContextPrefixHash(bot.Harness, turnStartAgentsDigest, memSnapshot, currentProjCtx)
 			}
 			warmHit := -1
 			if cacheHitRate != nil {
@@ -4163,33 +4159,31 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					warmHit = 0
 				}
 			}
-			receiptMeta := map[string]any{
-				"agentsDigest":              turnStartAgentsDigest,
-				"agentsInstructionsChanged": agentsInstructionsChanged,
-				"projectsDelta":             buildMetrics.projectsDelta,
-				"focusedProject":            buildMetrics.focusedProject,
-				"terminal":                  buildMetrics.terminal,
-				"contextTokens":             actualContextTokens,
-				"firstStepContextTokens":    firstStepContextTokens,
-				"prefixHashCarriedForward":  prefixHashCarriedForward,
-				"privateSession":            bot.PrivateSessions,
-				"memorySnapshot":            buildMetrics.memorySnapshot,
-				"memSnapshotBytes":          len(memSnapshot),
-				"receipts":                  buildMetrics.receipts,
-				"tasks":                     buildMetrics.tasks,
-				"semanticRecall":            buildMetrics.semanticRecall,
-				"sysAppendBytes":            buildMetrics.sysAppendBytes,
-				"toolSchemaEstTokens":       buildMetrics.toolSchemaEstTokens,
-				"loadedSkillsCount":         len(buildMetrics.loadedSkillNames),
-				"cacheReadTokens":           res.Usage.CacheReadTokens,
-				"cacheWriteTokens":          res.Usage.CacheWriteTokens,
-				"turnIdleSec":               turnIdleSec,
-				"passiveRecorded":           passiveRecorded,
-				"passiveSkipReason":         passiveSkipReason,
-				"rotateDecision":            rotateDecision,
-			}
-			if cacheHitRate != nil {
-				receiptMeta["cacheHitRate"] = *cacheHitRate
+			receiptMeta := sessionContextReceiptMeta{
+				AgentsDigest:              turnStartAgentsDigest,
+				AgentsInstructionsChanged: agentsInstructionsChanged,
+				ProjectsDelta:             buildMetrics.projectsDelta,
+				FocusedProject:            buildMetrics.focusedProject,
+				Terminal:                  buildMetrics.terminal,
+				ContextTokens:             actualContextTokens,
+				FirstStepContextTokens:    firstStepContextTokens,
+				PrefixHashCarriedForward:  prefixHashCarriedForward,
+				PrivateSession:            bot.PrivateSessions,
+				MemorySnapshot:            buildMetrics.memorySnapshot,
+				MemSnapshotBytes:          len(memSnapshot),
+				Receipts:                  buildMetrics.receipts,
+				Tasks:                     buildMetrics.tasks,
+				SemanticRecall:            buildMetrics.semanticRecall,
+				SysAppendBytes:            buildMetrics.sysAppendBytes,
+				ToolSchemaEstTokens:       buildMetrics.toolSchemaEstTokens,
+				LoadedSkillsCount:         len(buildMetrics.loadedSkillNames),
+				CacheReadTokens:           res.Usage.CacheReadTokens,
+				CacheWriteTokens:          res.Usage.CacheWriteTokens,
+				TurnIdleSec:               turnIdleSec,
+				PassiveRecorded:           passiveRecorded,
+				PassiveSkipReason:         passiveSkipReason,
+				RotateDecision:            rotateDecision,
+				CacheHitRate:              cacheHitRate,
 			}
 			receiptJSON, _ := json.Marshal(receiptMeta)
 			_ = h.store.InsertContextReceipt(state.ContextReceipt{
