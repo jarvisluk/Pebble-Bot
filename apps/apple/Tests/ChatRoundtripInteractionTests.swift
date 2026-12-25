@@ -50,6 +50,7 @@ enum ChatRoundtripInteractionTests {
         runCaseD_ScrollFollowVsAnchorLockAndViewportStability()
         runCaseF_StaleTurnChunkRejection()
         runCaseG_SubBotCardStateAndLazyOverlayGrouping()
+        runCaseH_ContextRotationSessionSync()
         #if canImport(AppKit)
         MainActor.assumeIsolated {
             runCaseE_AppKitHostingViewLayoutGeometryAudit()
@@ -537,6 +538,82 @@ enum ChatRoundtripInteractionTests {
         expectEqual(plan.trailing.count, 1, "CaseG: new live task lands in trailing overlay slot")
         expectEqual(plan.byRowIndex.isEmpty, true, "CaseG: no mid-history row overlay for tail task")
         expectEqual(dateEvalCount, 1, "CaseG: groupTimelineOverlays evaluates only 1 entry date lazily instead of all 200")
+    }
+
+    private static func runCaseH_ContextRotationSessionSync() {
+        let dec = JSONDecoder()
+        let decodedSess = try? dec.decode(
+            SessionRecord.self,
+            from: Data(#"{"id":"ses_old","sessionId":"rt_old","turnCount":4,"lastContextTokens":103000,"contextWindowTokens":400000,"lastCacheTouchAt":"2026-12-25T04:00:00Z","effectiveTtlSec":3600}"#.utf8)
+        )
+        expectEqual(decodedSess?.id, "ses_old", "CaseH: decodes SessionRecord.id")
+        expectEqual(decodedSess?.lastContextTokens, 103000, "CaseH: decodes lastContextTokens")
+
+        let cleanStartRot = ContextRotationRecord(
+            id: "rot_1", botId: "amber", oldSessionId: "ses_old", newSessionId: "ses_new",
+            harness: "agy", provider: "google", model: "gemini-neon", reason: "cache_expired",
+            ttlSource: "response_1h", idleSec: 4000, effectiveTtlSec: 3600, hitProb: 0,
+            prevContextTokens: 103000, seedMessages: 4, seedChars: 2000, memorySnapshotChars: 1000,
+            estSeedTokens: 34000, actualFirstTurnContextTokens: 0, savedTokens: 0,
+            warmHit: nil, recalledAfter: false, createdAt: "2026-12-25T04:41:00Z", completedAt: nil
+        )
+        let afterClean = applyContextRotationToSession(session: decodedSess, rotation: cleanStartRot)
+        expectEqual(afterClean?.id, "ses_new", "CaseH: clean start switches session id")
+        expectEqual(afterClean?.sessionId, "ses_new", "CaseH: clean start switches sessionId")
+        expectEqual(afterClean?.lastContextTokens, 34000, "CaseH: clean start syncs estSeedTokens")
+        expectEqual(afterClean?.contextWindowTokens, 400000, "CaseH: clean start preserves contextWindowTokens")
+        expectEqual(afterClean?.lastCacheTouchAt, nil as String?, "CaseH: clean start clears stale cache touch")
+        expectEqual(afterClean?.turnCount, 0, "CaseH: clean start resets turnCount to 0")
+
+        var liveNewSess = afterClean!
+        liveNewSess.lastContextTokens = 38500
+        let keptLive = applyContextRotationToSession(session: liveNewSess, rotation: cleanStartRot)
+        expectEqual(keptLive?.lastContextTokens, 38500, "CaseH: live usage on new session not overwritten by estimate")
+
+        let staleRot = ContextRotationRecord(
+            id: "rot_old", botId: "amber", oldSessionId: "ses_ancient", newSessionId: "ses_ancient_2",
+            harness: "agy", provider: "google", model: "gemini-neon", reason: "cache_expired",
+            ttlSource: nil, idleSec: 0, effectiveTtlSec: 0, hitProb: 0,
+            prevContextTokens: 90000, seedMessages: 0, seedChars: 0, memorySnapshotChars: 0,
+            estSeedTokens: 20000, actualFirstTurnContextTokens: 0, savedTokens: 0,
+            warmHit: nil, recalledAfter: false, createdAt: "2026-12-24T00:00:00Z", completedAt: nil
+        )
+        let ignoredStale = applyContextRotationToSession(session: decodedSess, rotation: staleRot)
+        expectEqual(ignoredStale?.id, "ses_old", "CaseH: unrelated historical rotation ignored")
+        expectEqual(ignoredStale?.lastContextTokens, 103000, "CaseH: unrelated historical rotation preserves tokens")
+
+        let manualRot = ContextRotationRecord(
+            id: "rot_manual", botId: "amber", oldSessionId: "ses_old", newSessionId: nil,
+            harness: "agy", provider: nil, model: nil, reason: "manual",
+            ttlSource: nil, idleSec: 0, effectiveTtlSec: 0, hitProb: 0,
+            prevContextTokens: 103000, seedMessages: 0, seedChars: 0, memorySnapshotChars: 0,
+            estSeedTokens: 0, actualFirstTurnContextTokens: 0, savedTokens: 0,
+            warmHit: nil, recalledAfter: false, createdAt: "2026-12-25T04:42:00Z", completedAt: nil
+        )
+        expectEqual(applyContextRotationToSession(session: decodedSess, rotation: manualRot), nil as SessionRecord?, "CaseH: manual rotate clears session")
+
+        let autoCompactZero = ContextRotationRecord(
+            id: "rot_ac", botId: "amber", oldSessionId: "ses_old", newSessionId: "ses_old",
+            harness: "claude", provider: "anthropic", model: "claude-sonnet-4-6", reason: "auto_compact",
+            ttlSource: nil, idleSec: 0, effectiveTtlSec: 0, hitProb: 0,
+            prevContextTokens: 160000, seedMessages: 0, seedChars: 0, memorySnapshotChars: 0,
+            estSeedTokens: 0, actualFirstTurnContextTokens: 0, savedTokens: 0,
+            warmHit: nil, recalledAfter: false, createdAt: "2026-12-25T04:43:00Z", completedAt: nil
+        )
+        let afterAcZero = applyContextRotationToSession(session: decodedSess, rotation: autoCompactZero)
+        expectEqual(afterAcZero?.lastContextTokens, 0, "CaseH: auto_compact unknown tokens resets to 0")
+        expectEqual(afterAcZero?.lastCacheTouchAt, nil as String?, "CaseH: auto_compact clears cache touch")
+
+        let autoCompactActual = ContextRotationRecord(
+            id: "rot_ac2", botId: "amber", oldSessionId: "ses_old", newSessionId: "ses_old",
+            harness: "claude", provider: "anthropic", model: "claude-sonnet-4-6", reason: "auto_compact",
+            ttlSource: nil, idleSec: 0, effectiveTtlSec: 0, hitProb: 0,
+            prevContextTokens: 160000, seedMessages: 0, seedChars: 0, memorySnapshotChars: 0,
+            estSeedTokens: 0, actualFirstTurnContextTokens: 42000, savedTokens: 118000,
+            warmHit: nil, recalledAfter: false, createdAt: "2026-12-25T04:43:00Z", completedAt: nil
+        )
+        let afterAcActual = applyContextRotationToSession(session: decodedSess, rotation: autoCompactActual)
+        expectEqual(afterAcActual?.lastContextTokens, 42000, "CaseH: auto_compact actual tokens applied")
     }
 
     // MARK: - Case E: Real AppKit NSHostingView Layout Geometry Audit

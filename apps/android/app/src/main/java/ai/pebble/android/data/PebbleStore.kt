@@ -521,6 +521,19 @@ class PebbleStore(context: Context) {
         if (msg.id.isNotEmpty() && !isSyntheticLocalMessage(msg)) { liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id) }
         msgs[botId] = next
         if (!isSyntheticLocalMessage(msg)) { messageEtags.remove(botId); scheduleBotCachePersist(botId) }
+        if (msg.role == "context_rotation" && msg.rotation != null) {
+            val idx = botIndexOf(botId)
+            if (idx >= 0) {
+                val cur = bots[idx]
+                val nextSess = applyContextRotationToSession(cur.session, msg.rotation)
+                if (cur.session != nextSess) {
+                    val updated = bots.toMutableList()
+                    updated[idx] = cur.copy(session = nextSess)
+                    bots = updated
+                    scheduleBotSnapshotPersist()
+                }
+            }
+        }
         if (msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal") {
             val curLastMs = parseIsoInstant(last[botId]?.createdAt)?.toEpochMilli(); val existingLastIsNewer = curLastMs != null && inMs != null && curLastMs > inMs
             if (!existingLastIsNewer) { last[botId] = msg; if (!isSyntheticLocalMessage(msg)) { scheduleBotSnapshotPersist() } }

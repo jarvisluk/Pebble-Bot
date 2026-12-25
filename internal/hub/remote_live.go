@@ -17,16 +17,17 @@ const (
 )
 
 type RemoteBotLiveState struct {
-	OriginHost    string             `json:"originHost"`
-	BotID         string             `json:"botId"`
-	Busy          bool               `json:"busy"`
-	Compacting    bool               `json:"compacting,omitempty"`
-	SupportsSteer bool               `json:"supportsSteer,omitempty"`
-	Queued        int64              `json:"queued,omitempty"`
-	QueueHeld     bool               `json:"queueHeld,omitempty"`
-	QueuedItems   []state.QueuedItem `json:"queuedItems,omitempty"`
-	LiveTurn      *LiveTurnStatus    `json:"liveTurn,omitempty"`
-	UpdatedAt     int64              `json:"updatedAt"`
+	OriginHost    string               `json:"originHost"`
+	BotID         string               `json:"botId"`
+	Busy          bool                 `json:"busy"`
+	Compacting    bool                 `json:"compacting,omitempty"`
+	SupportsSteer bool                 `json:"supportsSteer,omitempty"`
+	Queued        int64                `json:"queued,omitempty"`
+	QueueHeld     bool                 `json:"queueHeld,omitempty"`
+	QueuedItems   []state.QueuedItem   `json:"queuedItems,omitempty"`
+	LiveTurn      *LiveTurnStatus      `json:"liveTurn,omitempty"`
+	Session       *state.SessionRecord `json:"session,omitempty"`
+	UpdatedAt     int64                `json:"updatedAt"`
 }
 
 func (s RemoteBotLiveState) IsActive() bool {
@@ -41,6 +42,10 @@ func (s RemoteBotLiveState) Clone() RemoteBotLiveState {
 	}
 	if s.LiveTurn != nil {
 		cp.LiveTurn = s.LiveTurn.clone()
+	}
+	if s.Session != nil {
+		sessCopy := *s.Session
+		cp.Session = &sessCopy
 	}
 	return cp
 }
@@ -62,6 +67,10 @@ func RemoteBotLiveStateFromStatus(originHost string, st BotStatus, nowMs int64) 
 	}
 	if st.LiveTurn != nil {
 		out.LiveTurn = st.LiveTurn.clone()
+	}
+	if st.Session != nil {
+		sessCopy := *st.Session
+		out.Session = &sessCopy
 	}
 	return out
 }
@@ -365,6 +374,24 @@ func (h *Hub) SnapshotActiveLocalLiveTasks() []state.BotTask {
 	return out
 }
 
+func remoteSessionSnapshotEqual(a, b *state.SessionRecord) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	return a.ID == b.ID &&
+		a.SessionID == b.SessionID &&
+		a.TurnCount == b.TurnCount &&
+		a.LastContextTokens == b.LastContextTokens &&
+		a.LastContextWindowTokens == b.LastContextWindowTokens &&
+		a.ContextWindowTokens == b.ContextWindowTokens &&
+		a.LastCacheTouchAt == b.LastCacheTouchAt &&
+		a.EffectiveTTLSec == b.EffectiveTTLSec &&
+		a.EffectiveTTLSource == b.EffectiveTTLSource
+}
+
 func remoteLiveStatesEquivalent(a, b RemoteBotLiveState) bool {
 	if a.OriginHost != b.OriginHost ||
 		a.BotID != b.BotID ||
@@ -373,7 +400,8 @@ func remoteLiveStatesEquivalent(a, b RemoteBotLiveState) bool {
 		a.SupportsSteer != b.SupportsSteer ||
 		a.Queued != b.Queued ||
 		a.QueueHeld != b.QueueHeld ||
-		len(a.QueuedItems) != len(b.QueuedItems) {
+		len(a.QueuedItems) != len(b.QueuedItems) ||
+		!remoteSessionSnapshotEqual(a.Session, b.Session) {
 		return false
 	}
 	for i := range a.QueuedItems {
@@ -396,6 +424,8 @@ func remoteLiveStatesEquivalent(a, b RemoteBotLiveState) bool {
 		la.SegmentSeq != lb.SegmentSeq ||
 		la.InterimKind != lb.InterimKind ||
 		la.InterimText != lb.InterimText ||
+		la.ContextTokens != lb.ContextTokens ||
+		la.ContextWindowTokens != lb.ContextWindowTokens ||
 		len(la.Text) != len(lb.Text) ||
 		len(la.Steps) != len(lb.Steps) ||
 		len(la.Segments) != len(lb.Segments) {
@@ -521,6 +551,12 @@ func mergeLiveTurnMonotonic(dst, prev *LiveTurnStatus) {
 	if dst.Plan == nil && prev.Plan != nil {
 		p := *prev.Plan
 		dst.Plan = &p
+	}
+	if dst.ContextTokens == 0 && prev.ContextTokens > 0 {
+		dst.ContextTokens = prev.ContextTokens
+	}
+	if dst.ContextWindowTokens == 0 && prev.ContextWindowTokens > 0 {
+		dst.ContextWindowTokens = prev.ContextWindowTokens
 	}
 }
 

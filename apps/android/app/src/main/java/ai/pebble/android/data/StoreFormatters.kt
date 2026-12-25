@@ -971,3 +971,58 @@ fun localizedContextDiagnostic(t: (String, Map<String, Any>) -> String, diag: Co
         else -> diag.code
     }
 }
+fun applyContextRotationToSession(session: SessionRecord?, rotation: ContextRotationRecord?): SessionRecord? {
+    val rot = rotation ?: return session
+    val explicitId = session?.id.orEmpty().trim()
+    val curId = explicitId.ifEmpty { session?.sessionId.orEmpty().trim() }
+    val oldId = rot.oldSessionId.trim()
+    val newId = rot.newSessionId.trim()
+    if (explicitId.isNotEmpty() && oldId.isNotEmpty() && curId != oldId && (newId.isEmpty() || curId != newId)) {
+        return session
+    }
+    val reason = rot.reason.trim().lowercase(Locale.US)
+    val actual = rot.actualFirstTurnContextTokens
+    val est = rot.estSeedTokens
+    val switchedSession = newId.isNotEmpty() && newId != oldId
+    if (switchedSession && curId == newId && actual <= 0 && (session?.lastContextTokens ?: 0) > 0) {
+        return session
+    }
+    if (actual > 0) {
+        val base = session ?: SessionRecord()
+        return base.copy(
+            id = newId.ifEmpty { session?.id ?: oldId.ifEmpty { null } },
+            sessionId = newId.ifEmpty { session?.sessionId ?: oldId.ifEmpty { null } },
+            turnCount = if (switchedSession) 1 else session?.turnCount,
+            lastContextTokens = actual,
+            lastCacheTouchAt = null,
+        )
+    }
+    if (reason == "auto_compact") {
+        val base = session ?: return null
+        return base.copy(
+            lastContextTokens = 0,
+            lastCacheTouchAt = null,
+        )
+    }
+    if (reason != "manual" && est > 0) {
+        val base = session ?: SessionRecord()
+        return base.copy(
+            id = newId.ifEmpty { session?.id },
+            sessionId = newId.ifEmpty { session?.sessionId },
+            turnCount = if (switchedSession) 0 else session?.turnCount,
+            lastContextTokens = est,
+            lastCacheTouchAt = null,
+        )
+    }
+    if (switchedSession) {
+        val base = session ?: SessionRecord()
+        return base.copy(
+            id = newId,
+            sessionId = newId,
+            turnCount = 0,
+            lastContextTokens = 0,
+            lastCacheTouchAt = null,
+        )
+    }
+    return null
+}

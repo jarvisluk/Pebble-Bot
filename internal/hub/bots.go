@@ -218,6 +218,8 @@ type botLaneSnapshot struct {
 	queueHeld                       bool
 	queuedItems                     []state.QueuedItem
 	live                            *LiveTurnStatus
+	inFlightSeedSessionID           string
+	inFlightSeedTokens              int
 }
 
 type BotStatusCacheStatsSnapshot struct {
@@ -567,7 +569,8 @@ func (h *Hub) snapshotLaneLockedWithCaches(lane *botLane, defaultSC *config.Sess
 		supportsSteer = h.botSupportsSteer(botCopy)
 	}
 	queuedItems := lane.snapshotQueuedItems()
-	return botLaneSnapshot{bot: botCopy, isPrimary: h.isPrimaryBotLocked(lane.bot.ID), effectiveSC: effectiveSC, enabledRoutines: enabledRoutines, busy: lane.busy.Load(), compacting: lane.compacting.Load(), supportsSteer: supportsSteer, queued: int64(len(queuedItems)), queueHeld: lane.queueHeld.Load(), queuedItems: queuedItems, live: lane.liveTurnSnapshot()}
+	seedSessID, seedTokens := lane.inFlightSeedSnapshot()
+	return botLaneSnapshot{bot: botCopy, isPrimary: h.isPrimaryBotLocked(lane.bot.ID), effectiveSC: effectiveSC, enabledRoutines: enabledRoutines, busy: lane.busy.Load(), compacting: lane.compacting.Load(), supportsSteer: supportsSteer, queued: int64(len(queuedItems)), queueHeld: lane.queueHeld.Load(), queuedItems: queuedItems, live: lane.liveTurnSnapshot(), inFlightSeedSessionID: seedSessID, inFlightSeedTokens: seedTokens}
 }
 func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 	return h.buildBotStatusWithActiveCount(snap, h.activeTaskCountForBot(snap.bot.ID))
@@ -602,6 +605,8 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 				if snap.live.ContextWindowTokens > 0 {
 					recCopy.LastContextWindowTokens = snap.live.ContextWindowTokens
 				}
+			} else if snap.inFlightSeedSessionID != "" && snap.inFlightSeedSessionID == recCopy.ID && recCopy.LastContextTokens == 0 && snap.inFlightSeedTokens > 0 {
+				recCopy.LastContextTokens = snap.inFlightSeedTokens
 			}
 			modelForWindow := strings.TrimSpace(snap.bot.Model)
 			if modelForWindow == "" {
@@ -623,10 +628,35 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 			st.QueueHeld = remote.QueueHeld
 			st.QueuedItems = remote.QueuedItems
 			st.LiveTurn = remote.LiveTurn
-			if st.Session != nil && remote.LiveTurn != nil && (remote.LiveTurn.SessionID == "" || remote.LiveTurn.SessionID == st.Session.ID) && remote.LiveTurn.ContextTokens > 0 {
-				st.Session.LastContextTokens = remote.LiveTurn.ContextTokens
-				if remote.LiveTurn.ContextWindowTokens > 0 {
-					st.Session.LastContextWindowTokens = remote.LiveTurn.ContextWindowTokens
+			if remote.Session != nil {
+				cp := *remote.Session
+				if cp.ContextWindowTokens <= 0 {
+					modelForWindow := strings.TrimSpace(snap.bot.Model)
+					if modelForWindow == "" {
+						modelForWindow = strings.TrimSpace(cp.Model)
+					}
+					cp.ContextWindowTokens = effectiveContextWindowTokensForModel(snap.effectiveSC, modelForWindow, cp.LastContextWindowTokens)
+				}
+				st.Session = &cp
+			} else if st.Session != nil && remote.LiveTurn != nil {
+				if remote.LiveTurn.SessionID != "" && remote.LiveTurn.SessionID != st.Session.ID {
+					fresh := state.SessionRecord{
+						ID:                      remote.LiveTurn.SessionID,
+						BotID:                   snap.bot.ID,
+						SessionID:               remote.LiveTurn.SessionID,
+						Harness:                 snap.bot.Harness,
+						Model:                   snap.bot.Model,
+						Status:                  "active",
+						LastContextTokens:       remote.LiveTurn.ContextTokens,
+						LastContextWindowTokens: remote.LiveTurn.ContextWindowTokens,
+						ContextWindowTokens:     effectiveContextWindowTokensForModel(snap.effectiveSC, strings.TrimSpace(snap.bot.Model), remote.LiveTurn.ContextWindowTokens),
+					}
+					st.Session = &fresh
+				} else if remote.LiveTurn.ContextTokens > 0 {
+					st.Session.LastContextTokens = remote.LiveTurn.ContextTokens
+					if remote.LiveTurn.ContextWindowTokens > 0 {
+						st.Session.LastContextWindowTokens = remote.LiveTurn.ContextWindowTokens
+					}
 				}
 			}
 		}

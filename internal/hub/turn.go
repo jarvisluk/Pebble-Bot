@@ -104,6 +104,8 @@ type botLane struct {
 	turnSentTexts                                                                                                                    []string
 	liveMu                                                                                                                           sync.Mutex
 	live                                                                                                                             *LiveTurnStatus
+	inFlightSeedSessionID                                                                                                            string
+	inFlightSeedTokens                                                                                                               int
 	liveChunk                                                                                                                        []byte
 	liveChunkDirty                                                                                                                   bool
 	liveTimer                                                                                                                        *time.Timer
@@ -2096,6 +2098,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	h.hopsMu.Unlock()
 	lane.directUserTurn.Store(isPrimaryBotManageSource(opts))
 	defer func() {
+		lane.clearInFlightSeedContext()
 		lane.directUserTurn.Store(false)
 		h.hopsMu.Lock()
 		delete(h.hops, bot.ID)
@@ -2127,6 +2130,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	fatalSessionRetried, transientRetries, maxTotalAttempts := false, 0, maxTransientTurnRetries+2
 	var retryColdReason state.ColdReason
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
+		if attempt > 0 {
+			lane.clearInFlightSeedContext()
+		}
 		gen, isSlashCmd := lane.sessionGen.Load(), !isPebbleCompact && strings.HasPrefix(strings.TrimSpace(prompt), "/")
 		var sess state.SessionRecord
 		if h.store != nil {
@@ -2269,11 +2275,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if preClearContextTokens == 0 && hasBinding {
 			preClearContextTokens = binding.LastContextTokens
 		}
+		clearedSessionContext := false
 		if staleRemoteOwner {
 			if strings.TrimSpace(binding.HostID) != "" && !strings.EqualFold(strings.TrimSpace(binding.HostID), localHost) {
 				log.Printf("[pebble] harness binding for bot=%s session=%s harness=%s owned by host %s (local=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, binding.HostID, localHost)
 			}
 			crossHostSuperseded = true
+			if preClearContextTokens > 0 {
+				clearedSessionContext = true
+			}
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
 				dbT0 := h.now()
 				_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonCrossHostSuperseded)
@@ -2291,6 +2301,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if effectiveRuntimeSessionID != "" && !harness.HasRuntimeSession(runner, bot, effectiveRuntimeSessionID) {
 			log.Printf("[pebble] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveRuntimeSessionID, bot.ID, bot.Harness)
 			missingRuntimeCleared = true
+			if preClearContextTokens > 0 {
+				clearedSessionContext = true
+			}
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
 				dbT0 := h.now()
 				_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonMissingRuntimeSession)
@@ -2474,6 +2487,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy, CreatedAt: dividerTimestampBeforeUser(h.store, userMsgID, turnStart)})
 					rotRec.DividerMsgUID = dividerMsg.ID
 					_, _ = h.store.InsertContextRotation(rotRec)
+					lane.setInFlightSeedContext(newSess.ID, estSeedTokens)
+					h.emitStatus(lane)
 				}
 			}
 		}
@@ -2537,6 +2552,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					sessionDbDur += h.now().Sub(dbT0)
 				} else {
 					sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
+				}
+				if preClearContextTokens > 0 {
+					clearedSessionContext = true
 				}
 				effectiveRuntimeSessionID, isModelSwitchHandoff = "", !hasUnseenDelta
 			}
@@ -2674,7 +2692,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				coldResetDividerID = dividerMsg.ID
 				coldResetRotRec.DividerMsgUID = dividerMsg.ID
 				_, _ = h.store.InsertContextRotation(coldResetRotRec)
+				lane.setInFlightSeedContext(sess.ID, estSeed)
+				clearedSessionContext = false
+				h.emitStatus(lane)
 			}
+		}
+		if clearedSessionContext {
+			lane.clearInFlightSeedContext()
+			h.emitStatus(lane)
 		}
 		pcT0 := h.now()
 		currentProjCtx, promptForModel := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)), prompt

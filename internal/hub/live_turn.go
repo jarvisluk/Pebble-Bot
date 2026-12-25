@@ -548,6 +548,38 @@ func (l *botLane) liveTurnSnapshot() *LiveTurnStatus {
 	defer l.liveMu.Unlock()
 	return l.live.clone()
 }
+func (l *botLane) setInFlightSeedContext(sessionID string, estTokens int) {
+	if l == nil {
+		return
+	}
+	l.liveMu.Lock()
+	if sessionID != "" && estTokens > 0 {
+		l.inFlightSeedSessionID = sessionID
+		l.inFlightSeedTokens = estTokens
+	} else {
+		l.inFlightSeedSessionID = ""
+		l.inFlightSeedTokens = 0
+	}
+	l.liveMu.Unlock()
+}
+func (l *botLane) clearInFlightSeedContext() {
+	if l == nil {
+		return
+	}
+	l.liveMu.Lock()
+	l.inFlightSeedSessionID = ""
+	l.inFlightSeedTokens = 0
+	l.liveMu.Unlock()
+}
+func (l *botLane) inFlightSeedSnapshot() (string, int) {
+	if l == nil {
+		return "", 0
+	}
+	l.liveMu.Lock()
+	sid, tok := l.inFlightSeedSessionID, l.inFlightSeedTokens
+	l.liveMu.Unlock()
+	return sid, tok
+}
 func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, startedAt time.Time) {
 	turnID := fmt.Sprintf("%s:%d:%d", sessionID, turnNum, startedAt.UnixMilli())
 	lane.liveMu.Lock()
@@ -1112,6 +1144,8 @@ func (h *Hub) emitLiveUsage(lane *botLane, sessionID string, usedTokens, windowT
 	if windowTokens > 0 {
 		lt.ContextWindowTokens = windowTokens
 	}
+	lane.inFlightSeedSessionID = ""
+	lane.inFlightSeedTokens = 0
 	now := h.now()
 	if !lt.lastUsageEmit.IsZero() && now.Sub(lt.lastUsageEmit) < 500*time.Millisecond {
 		lane.liveMu.Unlock()

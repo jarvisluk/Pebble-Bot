@@ -246,6 +246,13 @@ extension HubStore {
         } else { msgs[botId] = [msg] }
         if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
         if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
+        if msg.role == "context_rotation", let rot = msg.rotation, let idx = botIndex(for: botId) {
+            let nextSess = applyContextRotationToSession(session: bots[idx].session, rotation: rot)
+            if bots[idx].session != nextSess {
+                bots[idx].session = nextSess
+                scheduleBotSnapshotPersist()
+            }
+        }
         if msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal" {
             let existingLastIsNewer: Bool = {
                 guard let cur = last[botId],

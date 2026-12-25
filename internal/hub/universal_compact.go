@@ -1428,6 +1428,7 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		h.cancelIdleCompactTimer(lane, "pebble_compacted")
 		lane.sessionGen.Add(1)
 		lane.clearInjectedProjectContext()
+		lane.clearInFlightSeedContext()
 		lane.compactMu.Lock()
 		lane.lastCompactSessionID = sess.ID
 		lane.lastCompactHarness = bot.Harness
@@ -1971,6 +1972,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	lane.pendingRotateBeforeTokens, lane.onColdHandoffNote = 0, ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
+	lane.clearInFlightSeedContext()
 	h.CancelApprovalsByBot(targetBotID)
 	h.clearSessionAllow(targetBotID)
 
