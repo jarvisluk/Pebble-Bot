@@ -364,6 +364,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/bots", s.handleStatus)
 	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("POST /api/auth/upgrade-device-token", s.handleUpgradeDeviceToken)
 	mux.HandleFunc("POST /api/bots", s.handleCreateBotWithMeta)
 	mux.HandleFunc("GET /api/bots/trash", s.handleListTrashedBots)
 	mux.HandleFunc("POST /api/bots/trash/{id}/restore", s.handleRestoreTrashedBotWithMeta)

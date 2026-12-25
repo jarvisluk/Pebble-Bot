@@ -124,12 +124,14 @@ enum ConnectionHintResilienceTests {
         expectTrue(iosSrc.contains("demoteMeshEntryHint(matchingPeerShortID:"), "iOS demotes offending peer on 401")
         expectTrue(iosSrc.contains("isSiblingPeerUnauthorizedError("), "iOS guards sibling peer 401 from triggering unauthorized gate")
         expectTrue(iosSrc.contains("primaryPeerID: primaryPeerID"), "iOS passes primaryPeerID to Tunnel.startRace")
+        expectTrue(iosSrc.contains("/api/auth/upgrade-device-token"), "iOS supports silent legacy apiToken upgrade to cluster deviceToken")
         expectTrue(iosSrc.contains("persistLearnedMeshFallbackHosts("), "iOS durably persists learned mesh fallbackHosts")
         expectTrue(iosSrc.contains("mergeLearnedMeshFallbackHosts("), "iOS defines mergeLearnedMeshFallbackHosts helper")
         expectFalse(androidSrc.contains("clearMeshEntryHints(profile)"), "Android catch block never clears all meshEntryHints")
         expectFalse(androidSrc.contains("clearDirectMeshHint(primaryNorm.cleanAddress)"), "Android catch block never clears primary directMeshHint")
         expectTrue(androidSrc.contains("isSiblingPeerUnauthorizedError("), "Android guards sibling peer 401 from triggering unauthorized gate")
         expectTrue(androidSrc.contains("primaryPeerId ="), "Android passes primaryPeerId to PebbleTunnel.startRace")
+        expectTrue(androidSrc.contains("/api/auth/upgrade-device-token"), "Android supports silent legacy apiToken upgrade to cluster deviceToken")
         expectTrue(storeSrc.contains("guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else"), "Store.performAPI guards empty baseURL")
     }
 }

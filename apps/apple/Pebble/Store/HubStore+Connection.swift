@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 extension HubStore {
     private static let directMeshHintsKey = "pebble.directMeshHints.v1"
     private static let meshEntryHintsKey = "pebble.meshEntryHints.v1"
@@ -1054,6 +1057,48 @@ extension HubStore {
         if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
         persistBotSnapshotImmediate()
         scheduleBackgroundChatCacheHydration(scope: nextScope, bots: list, seq: seq)
+        if !ephemeralPrefs && !managedMode && profile.id != "__ephemeral__" && boot?.canUpgradeDeviceToken == true && !tok.hasPrefix("pbd_") {
+            scheduleLegacyTokenUpgradeIfNeeded(profileId: profile.id, url: url, currentToken: tok, seq: seq)
+        }
+    }
+    private func scheduleLegacyTokenUpgradeIfNeeded(profileId: String, url: String, currentToken: String, seq: Int) {
+        guard !url.isEmpty, !currentToken.isEmpty, !currentToken.hasPrefix("pbd_") else { return }
+        Task { [weak self] in
+            guard let self, seq == self.connSeq else { return }
+            #if os(iOS)
+            let deviceName = UIDevice.current.name
+            let platform = "ios"
+            #else
+            let deviceName = Host.current().localizedName ?? "Mac"
+            let platform = "macos"
+            #endif
+            let client = APIClient(base: url, token: currentToken)
+            guard let resp: UpgradeDeviceTokenResp = try? await client.call(
+                "/api/auth/upgrade-device-token",
+                method: "POST",
+                body: ["deviceName": deviceName, "platform": platform],
+                timeout: 10
+            ),
+                  let newTok = resp.token?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  newTok.hasPrefix("pbd_") else {
+                return
+            }
+            guard seq == self.connSeq else { return }
+            if let idx = self.servers.firstIndex(where: { $0.id == profileId }) {
+                self.servers[idx].token = newTok
+                self.persistServers()
+            }
+            self.authToken = newTok
+            if !self.ephemeralPrefs {
+                PushManager.shared.configureConnection(base: url, token: newTok)
+            }
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "conn",
+                "upgraded legacy apiToken to cluster deviceToken",
+                fields: ["tokenId": resp.tokenId ?? ""]
+            )
+        }
     }
     private func refreshSecondaryState(bots list: [BotStatus], seq: Int, skipPreviewFor: String? = nil, previewsIncluded: Bool = false) {
         for b in list {

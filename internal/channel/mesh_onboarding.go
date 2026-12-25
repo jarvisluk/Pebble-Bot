@@ -18,6 +18,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/compat"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"github.com/jarvisluk/pebble-kit/pairing"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -625,6 +626,43 @@ func (s *HTTPServer) mintPairedDeviceToken(peerID, deviceName, platform, role st
 	}
 	s.invalidatePortableExportCache()
 	return rawToken, dt, nil
+}
+
+// handleUpgradeDeviceToken lets legacy clients authenticated with a per-host
+// apiToken silently exchange it for a cluster-synced pbd_* deviceToken without
+// requiring the user to re-scan a QR code.
+func (s *HTTPServer) handleUpgradeDeviceToken(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalDevice {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"alreadyUpgraded": true,
+			"tokenId":         p.TokenID,
+		})
+		return
+	}
+	if p.Kind != principalAdmin || p.IsChief || extractBearerOrCookieToken(r) == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "only legacy apiToken sessions can upgrade to a cluster device token",
+		})
+		return
+	}
+	var body struct {
+		DeviceName string `json:"deviceName"`
+		Platform   string `json:"platform"`
+		PeerID     string `json:"peerId"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	rawToken, dt, err := s.mintPairedDeviceToken(body.PeerID, body.DeviceName, body.Platform, "client")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"token":   rawToken,
+		"tokenId": dt.ID,
+	})
 }
 func (s *HTTPServer) buildMeshBootstrapPayload(role, deviceToken string) meshJoinBootstrap {
 	var inviterPeerID, meshLink string

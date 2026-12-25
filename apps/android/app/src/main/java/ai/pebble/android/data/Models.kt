@@ -495,6 +495,13 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
     val activeMessagesEtag: String? = null,
     val activeMessagesNotModified: Boolean? = null,
     val activeMessagesDelta: Boolean? = null,
+    val canUpgradeDeviceToken: Boolean? = null,
+)
+@Serializable data class UpgradeDeviceTokenResp(
+    val ok: Boolean = false,
+    val alreadyUpgraded: Boolean = false,
+    val token: String? = null,
+    val tokenId: String? = null,
 )
 @Immutable @Serializable data class HistoryHit(val messageId: String = "", val sessionId: String? = null, val botId: String? = null, val turn: Int? = null, val role: String = "", val from: String? = null, val to: String? = null, val excerpt: String? = null, val createdAt: String? = null)
 @Serializable data class HistorySearchResp(val query: String? = null, val total: Int? = null, val returned: Int? = null, val hasMore: Boolean? = null, val hits: List<HistoryHit>? = null)

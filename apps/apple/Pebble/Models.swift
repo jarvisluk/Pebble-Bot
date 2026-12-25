@@ -741,6 +741,13 @@ struct BootstrapResp: Decodable {
     var activeMessagesDelta: Bool? = nil
     var directMeshLink: String? = nil
     var meshEntryLinks: [String]? = nil
+    var canUpgradeDeviceToken: Bool? = nil
+}
+struct UpgradeDeviceTokenResp: Decodable {
+    var ok: Bool?
+    var alreadyUpgraded: Bool?
+    var token: String?
+    var tokenId: String?
 }
 struct NodesResp: Decodable { var nodes: [NodeInfo]? }
 struct TakeoversResp: Decodable { var ok: Bool?; var items: [TakeoverRequest]? }

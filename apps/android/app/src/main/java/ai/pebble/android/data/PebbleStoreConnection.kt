@@ -1308,6 +1308,30 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
         applyBotPreviews(list)
         scope.launch { hydrateChatCache(nextScope, list, seq) }; persistBotSnapshotImmediate()
         ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); if (connectStartedAtMs != null) { val connectMs = (SystemClock.elapsedRealtime() - connectStartedAtMs).coerceAtLeast(0L); val transport = when { norm.isTailcat -> "tailcat"; norm.isTailscale -> "tailscale"; norm.isMesh -> "mesh"; else -> "direct" }; ClientDiagnosticsLogger.log(if (connectMs >= 1500L) "warn" else "info", "perf", "hub_connect_perf (${connectMs}ms)", mapOf("connectMs" to connectMs.toString(), "transport" to transport, "standby" to isStandby.toString())) }; ClientDiagnosticsLogger.recordColdStartIfNeeded("hub_connected"); syncBackgroundService(); drainPendingNotificationInterrupts()
+        if (!isEphemeralSession && boot?.canUpgradeDeviceToken == true && !tok.startsWith("pbd_") && tok.isNotBlank()) {
+            val activeId = activeServerId
+            scope.launch {
+                if (seq != connSeq || activeId.isNullOrBlank()) return@launch
+                val resp = runCatching {
+                    client.call<UpgradeDeviceTokenResp>(
+                        "/api/auth/upgrade-device-token",
+                        method = "POST",
+                        body = mapOf("deviceName" to android.os.Build.MODEL.orEmpty().ifBlank { "Android" }, "platform" to "android"),
+                    )
+                }.getOrNull()
+                val newTok = resp?.token?.trim().orEmpty()
+                if (seq != connSeq || !newTok.startsWith("pbd_")) return@launch
+                val listCopy = servers.toMutableList()
+                val idx = listCopy.indexOfFirst { it.id == activeId }
+                if (idx >= 0) {
+                    listCopy[idx] = listCopy[idx].copy(token = newTok)
+                    servers = listCopy
+                    persistServers()
+                }
+                authToken = newTok
+                ClientDiagnosticsLogger.log("info", "conn", "upgraded legacy apiToken to cluster deviceToken", mapOf("tokenId" to resp?.tokenId.orEmpty()))
+            }
+        }
 }
 internal suspend fun PebbleStore.resumeImpl() {
     val cur = activeServer ?: return; if (baseURL.isEmpty()) return

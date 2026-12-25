@@ -318,6 +318,7 @@ type bootstrapResponse struct {
 	RipplesByBot              map[string][]state.Ripple  `json:"ripplesByBot"`
 	DirectMeshLink            string                     `json:"directMeshLink,omitempty"`
 	MeshEntryLinks            []string                   `json:"meshEntryLinks,omitempty"`
+	CanUpgradeDeviceToken     bool                       `json:"canUpgradeDeviceToken,omitempty"`
 	Settings                  json.RawMessage            `json:"settings,omitempty"`
 	Nodes                     []node.NodeInfo            `json:"nodes"`
 	Takeovers                 []desktop.TakeoverRequest  `json:"takeovers"`
@@ -571,6 +572,9 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		if entryLinks := s.cachedMeshEntryLinks(); len(entryLinks) > 0 {
 			resp.MeshEntryLinks = entryLinks
 		}
+	}
+	if p.Kind == principalAdmin && !p.IsChief && s.hub != nil && s.loadAuthTokenIndex().apiToken != "" && extractBearerOrCookieToken(r) != "" {
+		resp.CanUpgradeDeviceToken = true
 	}
 
 	return resp, nil
