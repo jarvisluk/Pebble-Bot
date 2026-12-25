@@ -324,8 +324,18 @@ jobs:
       - name: Run architecture, i18n, native, web, and icon static guards
         run: |
           set -euo pipefail
-          go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
-          make check-icons
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+          go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck >"$log_dir/go.log" 2>&1 &
+          pid_go=$!
+          make check-icons >"$log_dir/icons.log" 2>&1 &
+          pid_icons=$!
+          rc=0
+          wait "$pid_go" || rc=1
+          wait "$pid_icons" || rc=1
+          cat "$log_dir/go.log"
+          cat "$log_dir/icons.log"
+          exit "$rc"
 
       - name: Lint GitHub Actions workflows
         run: |
@@ -381,8 +391,35 @@ jobs:
       - name: Run release and regression script unit tests
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
+          python3 - << 'PYEOF'
+          import glob, os, subprocess, sys, time
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+
+          files = sorted(glob.glob("scripts/test_*.py")) + sorted(glob.glob("scripts/e2e/test_*.py"))
+          def run_one(f):
+              t0 = time.monotonic()
+              p = subprocess.run([sys.executable, "-m", "unittest", f, "-v"], capture_output=True, text=True)
+              return (f, p.returncode, time.monotonic() - t0, p.stdout, p.stderr)
+
+          workers = min(len(files), max(2, os.cpu_count() or 4))
+          results = []
+          with ThreadPoolExecutor(max_workers=workers) as ex:
+              for fut in as_completed([ex.submit(run_one, f) for f in files]):
+                  results.append(fut.result())
+          results.sort(key=lambda r: r[0])
+
+          failed = 0
+          for f, rc, dt, out, err in results:
+              status = "PASS" if rc == 0 else "FAIL"
+              print(f"=== [{status}] {f} ({dt:.2f}s) ===")
+              if rc != 0:
+                  failed = 1
+                  if out:
+                      print(out, end="")
+                  if err:
+                      print(err, end="", file=sys.stderr)
+          sys.exit(failed)
+          PYEOF
 
   verify-go-channel:
     needs: changes

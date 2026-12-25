@@ -80,13 +80,21 @@ if [[ -z "$KIT_DIR" ]]; then
 fi
 
 # Scope checks strictly to THIS repo (never fail due to drift in sibling pebble-remote-desktop).
+# Run independent read-only mirror checks in parallel while preserving deterministic order.
 SKIP_PRD="/nonexistent-pebble-skip-prd"
 drifted=()
+pids=()
+names=()
 for sc in "${SYNC_SCRIPTS[@]}"; do
   script_path="${KIT_DIR}/scripts/${sc}"
   [[ -x "$script_path" ]] || continue
-  if ! BOTHUB_ROOT="$ROOT" BOTHUB_DIR="$ROOT" PRD_ROOT="$SKIP_PRD" PRD_DIR="$SKIP_PRD" bash "$script_path" --check >/dev/null 2>&1; then
-    drifted+=("$sc")
+  BOTHUB_ROOT="$ROOT" BOTHUB_DIR="$ROOT" PRD_ROOT="$SKIP_PRD" PRD_DIR="$SKIP_PRD" bash "$script_path" --check >/dev/null 2>&1 &
+  pids+=("$!")
+  names+=("$sc")
+done
+for i in "${!pids[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    drifted+=("${names[$i]}")
   fi
 done
 
