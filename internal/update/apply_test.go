@@ -687,7 +687,11 @@ func TestInspectLocalArtifactReadOnlyValidation(t *testing.T) {
 	info, err := mgr.InspectLocalArtifact(context.Background(), stagedBin)
 	tbFailIf(t, err != nil, "InspectLocalArtifact valid binary failed: %v", err)
 	wantSHA := sha256.Sum256(stagedBody)
-	tbFailIf(t, info.Version != "0.4.1+new222" || info.SHA256 != hex.EncodeToString(wantSHA[:]) || info.InstallKind != InstallKindBinary || info.TargetPath != targetBin, "unexpected inspected artifact: %+v", info)
+	wantTargetBin := targetBin
+	if resolved, rerr := filepath.EvalSymlinks(targetBin); rerr == nil {
+		wantTargetBin = resolved
+	}
+	tbFailIf(t, info.Version != "0.4.1+new222" || info.SHA256 != hex.EncodeToString(wantSHA[:]) || info.InstallKind != InstallKindBinary || info.TargetPath != wantTargetBin, "unexpected inspected artifact: %+v", info)
 
 	// Target directory must remain completely untouched (read-only inspection).
 	entries, err := os.ReadDir(targetDir)
