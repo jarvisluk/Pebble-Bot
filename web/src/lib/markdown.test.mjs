@@ -67,3 +67,44 @@ test('clearMarkdownCache clears cached renders safely without altering subsequen
   assert.equal(after, before);
   assert.deepEqual(streamedAfter, streamedBefore);
 });
+test('renderStreamingMarkdownParts matches full render with apostrophes in line comments and multiline strings', () => {
+  const cases = [
+    [
+      '```ts',
+      "// don't mutate caller state",
+      'const a = "hello";',
+      "// it's safe to reuse",
+      'const b = 42;',
+      '```',
+    ].join('\n'),
+    [
+      '```py',
+      "# don't mutate caller state",
+      'a = "hello"',
+      "# it's safe to reuse",
+      'b = 42',
+      '```',
+    ].join('\n'),
+    [
+      '```sh',
+      'echo "line one',
+      'line two"',
+      '# keep going',
+      'echo done',
+      '```',
+    ].join('\n'),
+  ];
+  for (const doc of cases) {
+    clearMarkdownCache();
+    for (let len = 1; len <= doc.length; len += 5) {
+      const prefix = doc.slice(0, len);
+      const streamed = renderMarkdownHtml(prefix, 'Copy', {}, { uncached: true });
+      const full = renderMarkdownHtml(prefix, 'Copy');
+      assert.equal(streamed, full, `mismatch at length ${len} for:\n${prefix}`);
+    }
+    assert.equal(
+      renderMarkdownHtml(doc, 'Copy', {}, { uncached: true }),
+      renderMarkdownHtml(doc, 'Copy'),
+    );
+  }
+});
