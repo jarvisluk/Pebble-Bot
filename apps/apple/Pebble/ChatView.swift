@@ -13,6 +13,7 @@ struct ChatView: View {
     @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var expandedBubbleIds: Set<String> = []; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
+    private struct TailBodyKey: Equatable { let id: String; let utf8Count: Int }
     private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
         let ch = hub.botLiveChannel(botId)
         let effectiveLive: LiveTurn? = ch.liveTurnActive
@@ -64,13 +65,13 @@ struct ChatView: View {
                             StageBotSwitcherMenuContent(selectedBotId: botId) { nextId in onSelectBot?(nextId) }
                         } label: {
                             HStack(spacing: 6) {
-                                sidebarTitleView
+                                ChatSidebarTitleView(botId: botId)
                                 Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(.secondary)
                             }.hubTouchTarget()
                         }.menuIndicator(.hidden)
                         .buttonStyle(.plain)
                         .accessibilityLabel(hub.t("deskSwitchBot")).accessibilityValue(name).help(hub.t("deskSwitchBot"))
-                    } else { sidebarTitleView }
+                    } else { ChatSidebarTitleView(botId: botId) }
                     Spacer()
                     if let onCloseSidebar {
                         Button { onCloseSidebar() } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("close")).help(hub.t("close"))
@@ -165,7 +166,7 @@ struct ChatView: View {
                             StageBotSwitcherMenuContent(selectedBotId: botId) { nextId in onSelectBot?(nextId) }
                         } label: {
                             HStack(spacing: 6) {
-                                sidebarTitleView
+                                ChatSidebarTitleView(botId: botId)
                                 Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(.secondary)
                             }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
                         }.menuIndicator(.hidden)
@@ -181,7 +182,6 @@ struct ChatView: View {
                     botId: botId,
                     name: name,
                     compact: compact,
-                    titleView: titleView,
                     stageToolbarLabel: { stageLabel, hasUnread, subSummary in
                         stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
                     },
@@ -300,32 +300,6 @@ struct ChatView: View {
         let toTarget: String
         if let target = hub.takeovers.first(where: { $0.botId == botId })?.target { toTarget = target } else if let dt = bot?.desktopTarget, !dt.isEmpty { toTarget = dt } else if let target = hub.takeovers.first?.target { toTarget = target } else { let active = hub.activeDesktopTarget.target; toTarget = active.isEmpty ? "local" : active }
         router.openDesktop(toTarget, botId: botId)
-    }
-    private var headerAvatarState: (busy: Bool, mood: PebbleMood?, subBusy: Int, subWait: Bool) {
-        let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? [])
-        let subBusy = subSummary.runningCount + subSummary.blockedCount
-        let subWait = subSummary.blockedCount > 0
-        let busy = (bot?.isBusy ?? false) || (bot?.isCompacting ?? false)
-        let liveCh = hub.botLiveChannel(botId)
-        let activeTool = liveCh.activeTool.isEmpty ? (bot?.liveTurn?.lastTool ?? "") : liveCh.activeTool
-        let mood: PebbleMood? = subWait ? .wait : ((bot?.isCompacting ?? false) ? .think : ((bot?.isBusy ?? false) ? pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveInterimKind, waiting: false) : nil))
-        return (busy, mood, subBusy, subWait)
-    }
-    private var titleView: some View {
-        let av = headerAvatarState
-        return HStack(spacing: 6) {
-            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy && !hasLiveTurnSection, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
-            Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
-            if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
-        }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
-    }
-    private var sidebarTitleView: some View {
-        let av = headerAvatarState
-        return HStack(spacing: 6) {
-            BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
-            Text(name).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
-            if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
-        }
     }
     @ViewBuilder private func bottomComposerDock(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         VStack(spacing: 0) {
@@ -563,7 +537,7 @@ struct ChatView: View {
                 } else {
                     snapToLatestAfterSync()
                 }
-            }.onChange(of: list.last.map { "\($0.id):\($0.body.utf8.count)" }) { _, _ in requestScrollToBottom(animated: false, force: false) }
+            }.onChange(of: list.last.map { TailBodyKey(id: $0.id, utf8Count: $0.body.utf8.count) }) { _, _ in requestScrollToBottom(animated: false, force: false) }
     }
     private func applyLiveScrollObservers<V: View>(to view: V) -> some View {
         view
@@ -911,14 +885,59 @@ private struct ChatLiveTurnObserver: View {
 }
 extension ChatMessage: ChatSearchMessage {}
 
-private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: ViewModifier {
+@MainActor
+private func resolveChatHeaderAvatarState(hub: HubStore, botId: String, bot: BotStatus?) -> (busy: Bool, mood: PebbleMood?, subBusy: Int, subWait: Bool, hasLiveTurnSection: Bool) {
+    let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? [])
+    let subBusy = subSummary.runningCount + subSummary.blockedCount
+    let subWait = subSummary.blockedCount > 0
+    let busy = (bot?.isBusy ?? false) || (bot?.isCompacting ?? false)
+    let liveCh = hub.botLiveChannel(botId)
+    let activeTool = liveCh.activeTool.isEmpty ? (bot?.liveTurn?.lastTool ?? "") : liveCh.activeTool
+    let mood: PebbleMood? = subWait ? .wait : ((bot?.isCompacting ?? false) ? .think : ((bot?.isBusy ?? false) ? pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveInterimKind, waiting: false) : nil))
+    let hasLiveTurnSection = bot?.isCompacting == true || liveCh.liveTurnActive || bot?.isBusy == true
+    return (busy, mood, subBusy, subWait, hasLiveTurnSection)
+}
+
+private struct ChatHeaderTitleView: View {
+    @Environment(HubStore.self) private var hub
+    let botId: String
+    var body: some View {
+        let bot = hub.bot(for: botId)
+        let index = hub.botIndex(for: botId) ?? -1
+        let name = bot?.displayName ?? botId
+        let av = resolveChatHeaderAvatarState(hub: hub, botId: botId, bot: bot)
+        HStack(spacing: 6) {
+            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy && !av.hasLiveTurnSection, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
+            Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
+            if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
+        }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
+    }
+}
+
+private struct ChatSidebarTitleView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let botId: String
+    var body: some View {
+        let bot = hub.bot(for: botId)
+        let index = hub.botIndex(for: botId) ?? -1
+        let name = bot?.displayName ?? botId
+        let av = resolveChatHeaderAvatarState(hub: hub, botId: botId, bot: bot)
+        HStack(spacing: 6) {
+            BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
+            Text(name).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+            if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
+        }
+    }
+}
+
+private struct ChatWorkspaceToolbarModifier<StageLabel: View>: ViewModifier {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     let botId: String
     let name: String
     let compact: Bool
-    let titleView: TitleView
     let stageToolbarLabel: (String, Bool, SubBotHeaderSummary) -> StageLabel
     let openSearch: () -> Void
     let toggleSearch: () -> Void
@@ -931,7 +950,7 @@ private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: 
                 ToolbarItem(placement: .principal) {
                     Button {
                         router.openBotInfo(botId)
-                    } label: { titleView }
+                    } label: { ChatHeaderTitleView(botId: botId) }
                     .buttonStyle(.plain)
                     .contentShape(Capsule()).help(hub.t("botFullInfo")).accessibilityLabel(name).accessibilityHint(hub.t("botFullInfo"))
                 }.hubSharedBackgroundHidden()
