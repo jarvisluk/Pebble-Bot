@@ -50,10 +50,10 @@ func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
 	}
 	return application.WebviewWindowOptions{
 		Title:                "Pebble",
-		Width:                1100,
-		Height:               760,
-		MinWidth:             680,
-		MinHeight:            520,
+		Width:                desktopWindowDefaultWidth,
+		Height:               desktopWindowDefaultHeight,
+		MinWidth:             desktopWindowMinWidth,
+		MinHeight:            desktopWindowMinHeight,
 		Frameless:            isWin,
 		AllowSimpleEventEmit: isWin,
 		BackgroundColour:     bg,
@@ -98,16 +98,18 @@ func main() {
 }
 
 type desktop struct {
-	dir              string
-	startHidden      bool
-	host             *desktophost.Host
-	app              *application.App
-	winMu            sync.Mutex
-	win              *application.WebviewWindow
-	destroyingWinIDs map[uint]struct{}
-	imeGuard         *winIMEFocusGuard
-	quitting         atomic.Bool
-	park             *webviewParkController
+	dir                   string
+	startHidden           bool
+	host                  *desktophost.Host
+	app                   *application.App
+	winMu                 sync.Mutex
+	win                   *application.WebviewWindow
+	destroyingWinIDs      map[uint]struct{}
+	imeGuard              *winIMEFocusGuard
+	windowState           *desktopWindowStateStore
+	suppressWindowCapture atomic.Bool
+	quitting              atomic.Bool
+	park                  *webviewParkController
 	trayMu           sync.Mutex
 	menu             *application.Menu
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
@@ -151,7 +153,11 @@ func (d *desktop) consumeDestroyingWindow(win *application.WebviewWindow) bool {
 }
 
 func newDesktop(dir string) *desktop {
-	d := &desktop{dir: dir, serveWithRestart: cli.ServeWithRestart}
+	d := &desktop{
+		dir:              dir,
+		windowState:      newDesktopWindowStateStore(dir),
+		serveWithRestart: cli.ServeWithRestart,
+	}
 	d.host = desktophost.New(dir, d.hostHooks())
 	return d
 }
@@ -276,6 +282,16 @@ func desktopSingleInstanceOptions(goos, dir string, getenv func(string) string, 
 	}
 }
 
+func (d *desktop) captureWindowState(win *application.WebviewWindow, flushNow bool) {
+	if win == nil || d.windowState == nil || d.suppressWindowCapture.Load() {
+		return
+	}
+	if d.currentWindow() != win {
+		return
+	}
+	d.windowState.Capture(snapshotFromWebviewWindow(win), flushNow)
+}
+
 func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 	isWin := runtime.GOOS == "windows"
 	win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(win.NativeWindow()) })
@@ -296,7 +312,23 @@ func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 		win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinMax(false) })
 		win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinMax(win.IsMaximised()) })
 	}
+	for _, ev := range []events.WindowEventType{
+		events.Common.WindowDidMove,
+		events.Common.WindowDidResize,
+		events.Common.WindowMaximise,
+		events.Common.WindowUnMaximise,
+		events.Common.WindowRestore,
+	} {
+		win.RegisterHook(ev, func(*application.WindowEvent) {
+			d.captureWindowState(win, false)
+		})
+	}
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if win.IsVisible() {
+			d.captureWindowState(win, true)
+		} else if d.windowState != nil {
+			d.windowState.Flush()
+		}
 		if d.consumeDestroyingWindow(win) {
 			return
 		}
@@ -338,8 +370,21 @@ func (d *desktop) createWindow(targetURL string) {
 	winOpts := desktopWindowOptions(runtime.GOOS == "windows")
 	winOpts.Hidden = false
 	winOpts.URL = targetURL
+	var screens []*application.Screen
+	if d.app.Screen != nil {
+		screens = d.app.Screen.GetAll()
+	}
+	restoreMaximised := false
+	if d.windowState != nil {
+		restoreMaximised = d.windowState.ApplyToOptions(&winOpts, screens)
+	}
+	d.suppressWindowCapture.Store(true)
+	defer d.suppressWindowCapture.Store(false)
 	win := d.app.Window.NewWithOptions(winOpts)
 	win.Show()
+	if restoreMaximised {
+		win.Maximise()
+	}
 	win.Focus()
 }
 
@@ -368,6 +413,13 @@ func (d *desktop) destroyWindow() {
 	d.destroyingWinIDs[win.ID()] = struct{}{}
 	d.win = nil
 	d.winMu.Unlock()
+	if d.windowState != nil {
+		if win.IsVisible() {
+			d.windowState.Capture(snapshotFromWebviewWindow(win), true)
+		} else {
+			d.windowState.Flush()
+		}
+	}
 	if d.imeGuard != nil {
 		d.imeGuard.reset()
 	}
@@ -415,6 +467,12 @@ func (d *desktop) run() {
 		}),
 		OnShutdown: func() {
 			d.quitting.Store(true)
+			if win := d.currentWindow(); win != nil && win.IsVisible() {
+				d.captureWindowState(win, true)
+			}
+			if d.windowState != nil {
+				d.windowState.Stop()
+			}
 			d.park.Stop()
 			d.host.Halt()
 		},

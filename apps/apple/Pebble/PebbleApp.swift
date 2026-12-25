@@ -31,7 +31,7 @@ struct PebbleApp: App {
         let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
         let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         _hub = State(initialValue: HubStore(autoConnect: reg == nil, managedMode: false, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang))
-        let r = Router()
+        let r = Router(persistSelectedBot: reg == nil)
         if let initialRoute = reg?.initialRoute { r.pendingDeepLink = initialRoute }
         _router = State(initialValue: r)
     }
@@ -48,7 +48,7 @@ struct PebbleApp: App {
         if reg == nil { DesktopHostManager.shared.startDaemonIfNeeded() }
         let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         let store = HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)
-        let r = Router()
+        let r = Router(persistSelectedBot: reg == nil)
         if let initialRoute = reg?.initialRoute { r.pendingDeepLink = initialRoute }
         let rt = MacAppRuntime(hub: store, host: DesktopHostManager.shared, router: r, regressionConfig: reg)
         _hub = State(initialValue: store)
@@ -102,7 +102,20 @@ private struct MacStandaloneDesktopWindowView: View {
 
 @MainActor
 private final class MacManagedWindowDelegate: NSObject, NSWindowDelegate {
+    var onFrameChange: ((NSWindow, Bool) -> Void)?
     var onWillClose: ((NSWindow) -> Void)?
+    func windowDidMove(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        onFrameChange?(win, false)
+    }
+    func windowDidResize(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        onFrameChange?(win, false)
+    }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        onFrameChange?(win, true)
+    }
     func windowWillClose(_ notification: Notification) {
         guard let win = notification.object as? NSWindow else { return }
         onWillClose?(win)
@@ -123,10 +136,15 @@ final class MacAppRuntime {
     var showMacPermsUnbox = false
     @ObservationIgnored private var pendingJoinInvite: (link: String, token: String)? = nil
     @ObservationIgnored private weak var appDelegate: MacAppDelegate?
+    @ObservationIgnored private let frameStore: MacWindowFrameStore
     @ObservationIgnored private var mainWindow: NSWindow?
     @ObservationIgnored private var mainWindowDelegate: MacManagedWindowDelegate?
     @ObservationIgnored private var savedMainFrame: NSRect?
+    @ObservationIgnored private var isApplyingMainWindowFrame = false
+    @ObservationIgnored private var mainFramePersistTask: Task<Void, Never>? = nil
     @ObservationIgnored private var standaloneWindows: [String: (window: NSWindow, delegate: MacManagedWindowDelegate)] = [:]
+    @ObservationIgnored private var savedStandaloneFrames: [String: NSRect] = [:]
+    @ObservationIgnored private var applyingStandaloneFrameKeys: Set<String> = []
     @ObservationIgnored private var started = false
     @ObservationIgnored private var didLaunchInitialWindow = false
     @ObservationIgnored private var lastConnectedEndpointKey = ""
@@ -150,12 +168,16 @@ final class MacAppRuntime {
     }
     var hasMainWindow: Bool { mainWindow != nil }
 
-    init(hub: HubStore, host: DesktopHostManager, router: Router, regressionConfig: RegressionLaunchConfig?) {
+    init(hub: HubStore, host: DesktopHostManager, router: Router, regressionConfig: RegressionLaunchConfig?, frameStore: MacWindowFrameStore = .shared) {
         self.hub = hub
         self.host = host
         self.router = router
         self.regressionConfig = regressionConfig
+        self.frameStore = frameStore
         self.visibility = MacWindowVisibilityMonitor(isRegressionMode: regressionConfig != nil)
+        if regressionConfig == nil && !hub.ephemeralPrefs {
+            self.savedMainFrame = frameStore.loadMainFrame()
+        }
     }
 
     func bind(appDelegate: MacAppDelegate) {
@@ -170,6 +192,9 @@ final class MacAppRuntime {
         }
         appDelegate.onDidFinishLaunchingMain = { [weak self] in
             self?.handleDidFinishLaunching()
+        }
+        appDelegate.onWillTerminateMain = { [weak self] in
+            self?.persistOpenWindowFramesSynchronously()
         }
         startIfNeeded()
         appDelegate.notifyDidFinishLaunchingIfNeeded()
@@ -383,11 +408,80 @@ final class MacAppRuntime {
         }
     }
 
+    private func availableVisibleFrames() -> (screens: [CGRect], fallback: CGRect) {
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let fallback = NSScreen.main?.visibleFrame
+            ?? screens.first
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return (screens, fallback)
+    }
+
+    private func recordMainWindowFrame(_ win: NSWindow, immediatePersist: Bool) {
+        guard mainWindow === win else { return }
+        let ephemeral = isRegressionMode || hub.ephemeralPrefs
+        let canPersist = MacWindowFramePolicy.shouldPersistFrame(
+            isFullScreen: win.styleMask.contains(.fullScreen),
+            isMiniaturized: win.isMiniaturized,
+            isApplyingProgrammaticFrame: isApplyingMainWindowFrame,
+            isEphemeral: ephemeral
+        )
+        if canPersist {
+            let frame = win.frame
+            if MacWindowFramePolicy.isValidFrame(frame, minSize: MacWindowFramePolicy.minMainSize) {
+                savedMainFrame = frame
+            }
+        }
+        guard !ephemeral, let latest = savedMainFrame else { return }
+        if immediatePersist {
+            mainFramePersistTask?.cancel()
+            mainFramePersistTask = nil
+            frameStore.saveMainFrame(latest)
+        } else if canPersist {
+            mainFramePersistTask?.cancel()
+            mainFramePersistTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let self, !Task.isCancelled, let frame = self.savedMainFrame else { return }
+                self.frameStore.saveMainFrame(frame)
+            }
+        }
+    }
+
+    private func recordStandaloneWindowFrame(_ win: NSWindow, hostKey: String) {
+        guard standaloneWindows[hostKey]?.window === win else { return }
+        let ephemeral = isRegressionMode || hub.ephemeralPrefs
+        let canPersist = MacWindowFramePolicy.shouldPersistFrame(
+            isFullScreen: win.styleMask.contains(.fullScreen),
+            isMiniaturized: win.isMiniaturized,
+            isApplyingProgrammaticFrame: applyingStandaloneFrameKeys.contains(hostKey),
+            isEphemeral: ephemeral
+        )
+        guard canPersist else { return }
+        let frame = win.frame
+        guard MacWindowFramePolicy.isValidFrame(frame, minSize: MacWindowFramePolicy.minStandaloneDesktopSize) else { return }
+        savedStandaloneFrames[hostKey] = frame
+        frameStore.saveStandaloneFrame(frame, forHost: hostKey)
+    }
+
+    func persistOpenWindowFramesSynchronously() {
+        guard !(isRegressionMode || hub.ephemeralPrefs) else { return }
+        if let win = mainWindow {
+            recordMainWindowFrame(win, immediatePersist: true)
+        } else if let latest = savedMainFrame {
+            frameStore.saveMainFrame(latest)
+        }
+        for (key, entry) in standaloneWindows {
+            recordStandaloneWindowFrame(entry.window, hostKey: key)
+        }
+    }
+
     func showMainWindow() {
         backgroundTrimTask?.cancel()
         backgroundTrimTask = nil
         visibility.markWindowRevealing()
         hub.isMainWindowOpen = true
+        if router.selected == nil && !isRegressionMode {
+            router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: false)
+        }
         if let sel = router.selected, !sel.isEmpty {
             hub.prehydrateBotFromCacheSync(sel)
         }
@@ -401,33 +495,57 @@ final class MacAppRuntime {
             resumeStreamIfStale()
             return
         }
-        let defaultRect = isRegressionMode
-            ? NSRect(x: 0, y: 0, width: 1280, height: 800)
-            : NSRect(x: 0, y: 0, width: 1220, height: 780)
+        let ephemeral = isRegressionMode || hub.ephemeralPrefs
+        let screenMetrics = availableVisibleFrames()
+        let savedCandidate: CGRect? = isRegressionMode
+            ? nil
+            : (savedMainFrame ?? (ephemeral ? nil : frameStore.loadMainFrame()))
+        let resolved = MacWindowFramePolicy.resolveFrame(
+            saved: savedCandidate,
+            defaultSize: isRegressionMode ? MacWindowFramePolicy.regressionMainSize : MacWindowFramePolicy.defaultMainSize,
+            minSize: MacWindowFramePolicy.minMainSize,
+            availableVisibleFrames: screenMetrics.screens,
+            fallbackVisibleFrame: screenMetrics.fallback
+        )
         let win = NSWindow(
-            contentRect: savedMainFrame ?? defaultRect,
+            contentRect: resolved.frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         win.title = "Pebble"
-        win.minSize = NSSize(width: 760, height: 540)
+        win.minSize = MacWindowFramePolicy.minMainSize
         win.isReleasedWhenClosed = false
         win.tabbingMode = .disallowed
         win.collectionBehavior.insert(.fullScreenPrimary)
-        if savedMainFrame == nil || isRegressionMode { win.center() }
         let delegate = MacManagedWindowDelegate()
+        delegate.onFrameChange = { [weak self] movedOrResized, immediate in
+            self?.recordMainWindowFrame(movedOrResized, immediatePersist: immediate)
+        }
         delegate.onWillClose = { [weak self] closing in
             self?.handleMainWindowWillClose(closing)
         }
         win.delegate = delegate
+        isApplyingMainWindowFrame = true
         let rootContent = MacWindowRootView(runtime: self)
-            .frame(minWidth: 760, minHeight: 540)
+            .frame(
+                minWidth: MacWindowFramePolicy.minMainSize.width,
+                maxWidth: .infinity,
+                minHeight: MacWindowFramePolicy.minMainSize.height,
+                maxHeight: .infinity
+            )
             .environment(hub)
             .environment(host)
             .environment(router)
         let hosting = NSHostingController(rootView: rootContent)
+        // Prevent NSHostingController from shrinking NSWindow to SwiftUI's min/ideal size (760x540)
+        // when attaching contentViewController or when inner SwiftUI content transitions.
+        hosting.sizingOptions = []
         win.contentViewController = hosting
+        win.setFrame(resolved.frame, display: false)
+        if resolved.shouldCenter || isRegressionMode {
+            win.center()
+        }
         mainWindow = win
         mainWindowDelegate = delegate
         visibility.attachWindow(win)
@@ -438,16 +556,29 @@ final class MacAppRuntime {
         win.alphaValue = 1
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { [weak self, weak win] in
+            guard let self else { return }
+            if let win, self.mainWindow === win {
+                if !win.styleMask.contains(.fullScreen) {
+                    let current = win.frame
+                    if abs(current.width - resolved.frame.width) > 2 || abs(current.height - resolved.frame.height) > 2 {
+                        win.setFrame(resolved.frame, display: true)
+                    }
+                }
+            }
+            self.isApplyingMainWindowFrame = false
+        }
         hub.setAppActive(true)
         resumeStreamIfStale()
     }
 
     private func handleMainWindowWillClose(_ closing: NSWindow) {
         guard mainWindow === closing else { return }
-        savedMainFrame = closing.frame
+        recordMainWindowFrame(closing, immediatePersist: true)
         mainWindow = nil
         mainWindowDelegate = nil
         closing.delegate = nil
+        isApplyingMainWindowFrame = false
         visibility.markWindowClosed()
         hub.isMainWindowOpen = false
         hub.setAppActive(false)
@@ -470,21 +601,36 @@ final class MacAppRuntime {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        let ephemeral = isRegressionMode || hub.ephemeralPrefs
+        let screenMetrics = availableVisibleFrames()
+        let savedFrame: CGRect? = ephemeral ? nil : (savedStandaloneFrames[key] ?? frameStore.loadStandaloneFrame(forHost: key))
+        let savedSize: CGSize? = ephemeral ? nil : DesktopWindowSizeStore(keyPrefix: "pebble.desktop.windowSize").savedSize(forHost: key)
+        let resolved = MacWindowFramePolicy.resolveFrame(
+            saved: savedFrame,
+            defaultSize: savedSize ?? MacWindowFramePolicy.defaultStandaloneDesktopSize,
+            minSize: MacWindowFramePolicy.minStandaloneDesktopSize,
+            availableVisibleFrames: screenMetrics.screens,
+            fallbackVisibleFrame: screenMetrics.fallback
+        )
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 720),
+            contentRect: resolved.frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         win.title = "Remote Desktop"
-        win.minSize = NSSize(width: 320, height: 240)
+        win.minSize = MacWindowFramePolicy.minStandaloneDesktopSize
         win.isReleasedWhenClosed = false
         win.toolbarStyle = .unifiedCompact
         win.collectionBehavior.insert(.fullScreenPrimary)
-        win.center()
         let delegate = MacManagedWindowDelegate()
+        delegate.onFrameChange = { [weak self] movedOrResized, _ in
+            self?.recordStandaloneWindowFrame(movedOrResized, hostKey: key)
+        }
         delegate.onWillClose = { [weak self] closing in
             guard let self else { return }
+            self.recordStandaloneWindowFrame(closing, hostKey: key)
+            self.applyingStandaloneFrameKeys.remove(key)
             self.standaloneWindows.removeValue(forKey: key)
             closing.delegate = nil
             DispatchQueue.main.async {
@@ -495,16 +641,26 @@ final class MacAppRuntime {
             }
         }
         win.delegate = delegate
+        applyingStandaloneFrameKeys.insert(key)
         let content = MacStandaloneDesktopWindowView(targetKey: key, onCloseWindow: { [weak win] in
             win?.close()
         })
         .environment(hub)
         .environment(host)
         .environment(router)
-        win.contentViewController = NSHostingController(rootView: content)
+        let hosting = NSHostingController(rootView: content)
+        hosting.sizingOptions = []
+        win.contentViewController = hosting
+        win.setFrame(resolved.frame, display: false)
+        if resolved.shouldCenter {
+            win.center()
+        }
         standaloneWindows[key] = (win, delegate)
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.applyingStandaloneFrameKeys.remove(key)
+        }
     }
 
     private func scheduleClosedWindowTrim(initialDelayMs: Int) {
@@ -869,8 +1025,14 @@ enum BotInfoPendingAction: Equatable {
 }
 @MainActor @Observable
 final class Router {
+    @ObservationIgnored private let persistSelectedBot: Bool
+    @ObservationIgnored private let frameStore: MacWindowFrameStore
     var selected: String?
     var pendingBotId: String? = nil; var preferredColumn: NavigationSplitViewColumn = .sidebar
+    init(persistSelectedBot: Bool = false, frameStore: MacWindowFrameStore = .shared) {
+        self.persistSelectedBot = persistSelectedBot
+        self.frameStore = frameStore
+    }
     var sheet: SheetRoute?
     var botInfoBotId: String? = nil
     var botInfoSection: BotInfoSection = .overview
@@ -963,11 +1125,28 @@ final class Router {
         if botInfoBotId != nil { botInfoBotId = nil; clearBotInfoDirty() }
         if inSettings { leaveSettings(ignoreReturnToBot: true) }
         if selected != id { selected = id }
+        if persistSelectedBot { frameStore.saveLastSelectedBotId(id) }
         if preferredColumn != .detail { preferredColumn = .detail }
         if desktop != nil {
             if desktop?.botId != id { desktop?.botId = id }
             clearUnreadLatestStage(botId: id)
         }
+    }
+    @discardableResult
+    func restoreLastSelectedBotIfNeeded(bots: [BotStatus], compact: Bool) -> Bool {
+        guard persistSelectedBot,
+              !compact,
+              selected == nil,
+              pendingBotId == nil,
+              pendingDeepLink == nil,
+              !inSettings,
+              botInfoBotId == nil,
+              desktop == nil,
+              !bots.isEmpty else { return false }
+        guard let savedId = frameStore.loadLastSelectedBotId(),
+              bots.contains(where: { $0.id == savedId }) else { return false }
+        openBot(savedId)
+        return true
     }
     func openBotInfo(_ id: String, section: BotInfoSection = .overview) {
         cancelCompactPopCleanup()
@@ -1665,6 +1844,7 @@ struct RootView: View {
             } else {
                 applyPendingDeepLinkIfReady(compact: compact)
                 if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
+                router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact)
             }
         }.onChange(of: phase) { _, new in
             let mapped: AppLifecyclePhase = switch new {
@@ -1703,14 +1883,17 @@ struct RootView: View {
                 ClientDiagnosticsLogger.shared.startSession()
             }
             router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
-            hub.setAppActive(phase == .active)
             #if os(iOS)
+            hub.setAppActive(phase == .active)
             PendingInterruptDarwinObserver.shared.start()
             PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact, regressionConfig: regressionConfig) }
             drainPendingIntentInterruptIfConnected()
+            #else
+            hub.setAppActive(NSApp.isActive)
             #endif
             applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
+            if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
         }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -1748,6 +1931,7 @@ struct RootView: View {
         }.onChange(of: hub.bots.map(\.id)) { _, _ in
             applyPendingDeepLinkIfReady(compact: compact)
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
+            if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
         }.onChange(of: hub.connState) { _, st in
             applyPendingDeepLinkIfReady(compact: compact)
             if st == .connected {
@@ -1756,6 +1940,7 @@ struct RootView: View {
                 drainPendingIntentInterruptIfConnected()
                 #endif
             }
+            if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
         }.onChange(of: router.pendingDeepLink) { _, _ in applyPendingDeepLinkIfReady(compact: compact) }.onChange(of: router.pendingBotId) { _, _ in
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
         }.overlay(alignment: .bottom) { HubToastOverlay(message: hub.toastMessage, palette: palette) }

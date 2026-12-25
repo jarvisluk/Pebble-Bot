@@ -1,4 +1,7 @@
 import XCTest
+#if os(macOS)
+import SwiftUI
+#endif
 @testable import Pebble
 
 final class DesktopInteractionTests: XCTestCase {
@@ -699,6 +702,56 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
         XCTAssertEqual(events.first?["kind"] as? String, "text")
         XCTAssertEqual(events.first?["text"] as? String, "a")
+    }
+
+    @MainActor
+    func testMacWindowFramePersistenceAndRouterBotRestoration() throws {
+        let suiteName = "com.jarvislu.pebble.tests.macWindowFrame.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = MacWindowFrameStore(defaults: defaults)
+        let target = NSRect(x: 140, y: 110, width: 1380, height: 860)
+        store.saveMainFrame(target)
+
+        // Fresh store instance simulates relaunch from UserDefaults.
+        let reloaded = MacWindowFrameStore(defaults: defaults)
+        XCTAssertEqual(reloaded.loadMainFrame(), target)
+
+        // Real AppKit window + NSHostingController with sizingOptions = [] must retain target frame.
+        let win = NSWindow(
+            contentRect: target,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.minSize = MacWindowFramePolicy.minMainSize
+        let hosting = NSHostingController(
+            rootView: Text("Pebble")
+                .frame(minWidth: 760, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
+        )
+        hosting.sizingOptions = []
+        win.contentViewController = hosting
+        win.setFrame(target, display: false)
+        win.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(round(win.frame.width), 1380)
+        XCTAssertEqual(round(win.frame.height), 860)
+        win.contentViewController = nil
+
+        // Router selected bot persistence & wide-layout restoration.
+        let routerA = Router(persistSelectedBot: true, frameStore: store)
+        routerA.openBot("bot-forge")
+        XCTAssertEqual(reloaded.loadLastSelectedBotId(), "bot-forge")
+
+        let bots = try JSONDecoder().decode(
+            [BotStatus].self,
+            from: Data(#"[{"id":"bot-main","name":"Pebble"},{"id":"bot-forge","name":"Forge"}]"#.utf8)
+        )
+        let routerB = Router(persistSelectedBot: true, frameStore: reloaded)
+        XCTAssertFalse(routerB.restoreLastSelectedBotIfNeeded(bots: bots, compact: true))
+        XCTAssertNil(routerB.selected)
+        XCTAssertTrue(routerB.restoreLastSelectedBotIfNeeded(bots: bots, compact: false))
+        XCTAssertEqual(routerB.selected, "bot-forge")
     }
     #endif
 }
