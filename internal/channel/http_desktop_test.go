@@ -180,6 +180,7 @@ func TestDesktopTaskAndSettingsRoutes(t *testing.T) {
 func TestDesktopSetupAndPowerRoutes(t *testing.T) {
 	t.Parallel()
 	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "tok-123"})
+	defer srv.Shutdown(t.Context())
 	mux, unauth := srv.srv.Handler, httptest.NewRequest(http.MethodPost, "/api/desktop/power", bytes.NewBufferString(`{"action":"wake"}`))
 	unauth.Host = "127.0.0.1:3789"
 	unauthRec := httptest.NewRecorder()
@@ -191,12 +192,14 @@ func TestDesktopSetupAndPowerRoutes(t *testing.T) {
 	badRec := httptest.NewRecorder()
 	mux.ServeHTTP(badRec, bad)
 	tbLazyF(t, badRec.Code != http.StatusBadRequest, "expected 400 for missing action, got %d %s", func() []any { return []any{badRec.Code, badRec.Body.String()} })
-	setupReq := httptest.NewRequest(http.MethodPost, "/api/desktop/setup", bytes.NewBufferString(`{"target":"local"}`))
+	// Use a remote peer target so the unit test exercises /api/desktop/setup routing
+	// without invoking linuxVirtualBackend.Install (sudo apt-get) on CI runners.
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/desktop/setup", bytes.NewBufferString(`{"target":"host:remote-peer"}`))
 	setupReq.Host = "127.0.0.1:3789"
 	setupReq.Header.Set("Authorization", "Bearer tok-123")
 	setupRec := httptest.NewRecorder()
 	mux.ServeHTTP(setupRec, setupReq)
-	tbLazyF(t, setupRec.Code != http.StatusBadRequest && setupRec.Code != http.StatusOK, "unexpected setup status %d: %s", func() []any { return []any{setupRec.Code, setupRec.Body.String()} })
+	tbLazyF(t, setupRec.Code != http.StatusBadRequest || !strings.Contains(setupRec.Body.String(), "not supported for remote peer hosts"), "unexpected setup status %d: %s", func() []any { return []any{setupRec.Code, setupRec.Body.String()} })
 }
 
 type stubHTTPTestHarness struct{}
