@@ -1536,9 +1536,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 			h.clearPendingInitialMeshSync()
 		}
 		if bundle.MeshIdentity != nil && strings.TrimSpace(bundle.MeshIdentity.MeshID) != "" {
-			if _, converged := h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit); converged {
-				res.Changed = true
-			}
+			_, _ = h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit)
 		}
 		return res, cfgSnap, nil
 	}

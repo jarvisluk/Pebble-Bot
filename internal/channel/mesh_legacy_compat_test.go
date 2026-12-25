@@ -42,11 +42,11 @@ func TestLegacyClusterMeshIDAutoConvergesToExplicitPeer(t *testing.T) {
 		t.Fatalf("expected explicit MeshIdentity in Mac Mini bundle, got %+v", miniBundle.MeshIdentity)
 	}
 
-	if changed, _, _, _, err := hubMBP.ApplyPortableBundle(miniBundle); err != nil || !changed {
-		t.Fatalf("ApplyPortableBundle(mini -> mbp) changed=%v err=%v", changed, err)
+	if _, _, _, _, err := hubMBP.ApplyPortableBundle(miniBundle); err != nil {
+		t.Fatalf("ApplyPortableBundle(mini -> mbp) err=%v", err)
 	}
-	if changed, _, _, _, err := hubPred.ApplyPortableBundle(miniBundle); err != nil || !changed {
-		t.Fatalf("ApplyPortableBundle(mini -> pred) changed=%v err=%v", changed, err)
+	if _, _, _, _, err := hubPred.ApplyPortableBundle(miniBundle); err != nil {
+		t.Fatalf("ApplyPortableBundle(mini -> pred) err=%v", err)
 	}
 
 	if got := srvMini.meshFingerprint(); got != explicitID {
