@@ -4036,41 +4036,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				_ = h.store.SetHarnessBindingAgentsDigest("session", sess.ID, bot.Harness, turnStartAgentsDigest)
 			}
 		}
-		if !isSlashCmd && !isAutoCompact && sess.ID != "" && h.store != nil {
-			prefixSum := sha256.Sum256([]byte(bot.Harness + "\x00" + memSnapshot + "\x00" + currentProjCtx))
-			prefixHash := hex.EncodeToString(prefixSum[:8])
-			warmHit := -1
-			if cacheHitRate != nil {
-				if *cacheHitRate > 0 {
-					warmHit = 1
-				} else {
-					warmHit = 0
-				}
-			}
-			receiptMeta := map[string]any{
-				"agentsDigest":              turnStartAgentsDigest,
-				"agentsInstructionsChanged": agentsInstructionsChanged,
-				"projectsDelta":             buildMetrics.projectsDelta,
-				"focusedProject":            buildMetrics.focusedProject,
-				"terminal":                  buildMetrics.terminal,
-				"contextTokens":             actualContextTokens,
-				"firstStepContextTokens":    firstStepContextTokens,
-			}
-			receiptJSON, _ := json.Marshal(receiptMeta)
-			_ = h.store.InsertContextReceipt(state.ContextReceipt{
-				OwnerKind:    "session",
-				OwnerID:      sess.ID,
-				BotID:        bot.ID,
-				SessionID:    sess.ID,
-				Turn:         turnNum,
-				Harness:      bot.Harness,
-				PrefixHash:   prefixHash,
-				WarmCacheHit: warmHit,
-				ColdReason:   string(coldReason),
-				ReceiptJSON:  string(receiptJSON),
-				CreatedAt:    h.now().UTC().Format(state.FixedWidthUTCFormat),
-			})
-		}
 		if !isCompactTurn {
 			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
 			if coldResetDividerID != "" && h.store != nil {
@@ -4149,6 +4114,72 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else {
 				passiveSkipReason = "unusable_classify"
 			}
+		}
+		if !isSlashCmd && !isAutoCompact && sess.ID != "" && h.store != nil {
+			computePrefixHash := func() string {
+				prefixSum := sha256.Sum256([]byte(bot.Harness + "\x00" + turnStartAgentsDigest + "\x00" + memSnapshot + "\x00" + currentProjCtx))
+				return hex.EncodeToString(prefixSum[:8])
+			}
+			var prefixHash string
+			prefixHashCarriedForward := false
+			if isFreshSession || handoffKind == handoffSeed {
+				prefixHash = computePrefixHash()
+			} else if prev, _ := h.store.GetLatestContextReceipt("session", sess.ID); prev != nil && prev.Harness == bot.Harness && prev.PrefixHash != "" {
+				prefixHash = prev.PrefixHash
+				prefixHashCarriedForward = true
+			} else {
+				prefixHash = computePrefixHash()
+			}
+			warmHit := -1
+			if cacheHitRate != nil {
+				if *cacheHitRate > 0 {
+					warmHit = 1
+				} else {
+					warmHit = 0
+				}
+			}
+			receiptMeta := map[string]any{
+				"agentsDigest":              turnStartAgentsDigest,
+				"agentsInstructionsChanged": agentsInstructionsChanged,
+				"projectsDelta":             buildMetrics.projectsDelta,
+				"focusedProject":            buildMetrics.focusedProject,
+				"terminal":                  buildMetrics.terminal,
+				"contextTokens":             actualContextTokens,
+				"firstStepContextTokens":    firstStepContextTokens,
+				"prefixHashCarriedForward":  prefixHashCarriedForward,
+				"privateSession":            bot.PrivateSessions,
+				"memorySnapshot":            buildMetrics.memorySnapshot,
+				"memSnapshotBytes":          len(memSnapshot),
+				"receipts":                  buildMetrics.receipts,
+				"tasks":                     buildMetrics.tasks,
+				"semanticRecall":            buildMetrics.semanticRecall,
+				"sysAppendBytes":            buildMetrics.sysAppendBytes,
+				"toolSchemaEstTokens":       buildMetrics.toolSchemaEstTokens,
+				"loadedSkillsCount":         len(buildMetrics.loadedSkillNames),
+				"cacheReadTokens":           res.Usage.CacheReadTokens,
+				"cacheWriteTokens":          res.Usage.CacheWriteTokens,
+				"turnIdleSec":               turnIdleSec,
+				"passiveRecorded":           passiveRecorded,
+				"passiveSkipReason":         passiveSkipReason,
+				"rotateDecision":            rotateDecision,
+			}
+			if cacheHitRate != nil {
+				receiptMeta["cacheHitRate"] = *cacheHitRate
+			}
+			receiptJSON, _ := json.Marshal(receiptMeta)
+			_ = h.store.InsertContextReceipt(state.ContextReceipt{
+				OwnerKind:    "session",
+				OwnerID:      sess.ID,
+				BotID:        bot.ID,
+				SessionID:    sess.ID,
+				Turn:         turnNum,
+				Harness:      bot.Harness,
+				PrefixHash:   prefixHash,
+				WarmCacheHit: warmHit,
+				ColdReason:   string(coldReason),
+				ReceiptJSON:  string(receiptJSON),
+				CreatedAt:    h.now().UTC().Format(state.FixedWidthUTCFormat),
+			})
 		}
 		h.commitTerminalContext(terminalCursors)
 		if !isSlashCmd && !isAutoCompact && sess.ID != "" {
