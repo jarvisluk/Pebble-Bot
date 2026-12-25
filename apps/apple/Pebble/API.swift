@@ -784,7 +784,7 @@ enum Tunnel {
         return HubError(message: message)
     }
     static func start(link: String, token: String) async throws -> (url: String, token: String) { triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
-    static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Bool = false, onCellular: Bool = false, probePath: String? = nil) async throws -> (url: String, token: String, matchedLink: String) {
+    static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Bool = false, onCellular: Bool = false, probePath: String? = nil, primaryPeerID: String? = nil) async throws -> (url: String, token: String, matchedLink: String) {
         triggerCellularProbeOnce()
         var payload: [String: Any] = [
             "candidates": candidates.map { ["link": $0.link, "token": $0.token] },
@@ -795,6 +795,9 @@ enum Tunnel {
         ]
         if let probePath, !probePath.isEmpty {
             payload["probePath"] = probePath
+        }
+        if let primaryPeerID, !primaryPeerID.isEmpty {
+            payload["primaryPeerId"] = primaryPeerID
         }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let spec = String(data: data, encoding: .utf8) else {

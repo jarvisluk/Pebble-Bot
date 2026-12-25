@@ -757,6 +757,100 @@ func TestStartTunnelRacePrefersUnauthorizedErrorOverTimeout(t *testing.T) {
 	tbFailIf(t, !strings.Contains(resp.Error, shortPeer), "expected rejecting peer %q in %q", shortPeer, resp.Error)
 }
 
+func TestStartTunnelRaceSiblingUnauthorizedDoesNotMaskPrimaryTimeout(t *testing.T) {
+	t.Cleanup(stopTunnelInternal)
+
+	siblingTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = siblingTr.Close() }()
+	siblingLn, err := siblingTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = siblingLn.Close() }()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(siblingLn) }()
+	defer func() { _ = srv.Close() }()
+
+	primaryTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	primaryPeerID := primaryTr.PeerID().String()
+	primaryDeadLink := primaryTr.Link()
+	_ = primaryTr.Close()
+
+	spec := tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: siblingTr.Link(), Token: "primary-only-token"},
+			{Link: primaryDeadLink, Token: "primary-only-token"},
+		},
+		PrimaryPeerID:   primaryPeerID,
+		DirectTimeoutMs: 1200,
+		StaggerMs:       50,
+		DirectOnly:      true,
+		ProbePath:       "/api/health",
+		ProbeTimeoutMs:  1500,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "primary-only-token")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.URL != "", "expected error, got url=%q", resp.URL)
+	tbFailIf(t, strings.Contains(strings.ToLower(resp.Error), "unauthorized status 401"), "sibling 401 must not mask primary timeout, got %q", resp.Error)
+	tbFailIf(t, !strings.Contains(resp.Error, "sibling peer rejected token"), "expected sanitized sibling rejection note in %q", resp.Error)
+}
+
+func TestStartTunnelRacePrimaryUnauthorizedStillReports401(t *testing.T) {
+	t.Cleanup(stopTunnelInternal)
+
+	primaryTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = primaryTr.Close() }()
+	primaryLn, err := primaryTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = primaryLn.Close() }()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(primaryLn) }()
+	defer func() { _ = srv.Close() }()
+
+	deadSiblingTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	deadSiblingLink := deadSiblingTr.Link()
+	_ = deadSiblingTr.Close()
+
+	spec := tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: primaryTr.Link(), Token: "revoked-token"},
+			{Link: deadSiblingLink, Token: "revoked-token"},
+		},
+		PrimaryPeerID:   primaryTr.PeerID().String(),
+		DirectTimeoutMs: 1200,
+		StaggerMs:       50,
+		DirectOnly:      true,
+		ProbePath:       "/api/health",
+		ProbeTimeoutMs:  1500,
+	}
+	specBytes, err := json.Marshal(spec)
+	tbMust(t, err)
+
+	raw := startTunnelJSON(string(specBytes), "revoked-token")
+	var resp tunnelResp
+	tbMust(t, json.Unmarshal([]byte(raw), &resp))
+	tbFailIf(t, resp.URL != "", "expected error, got url=%q", resp.URL)
+	shortPeer := primaryTr.PeerID().String()[:8]
+	tbFailIf(t, !strings.Contains(resp.Error, "unauthorized status 401"), "primary 401 must still report unauthorized, got %q", resp.Error)
+	tbFailIf(t, !strings.Contains(resp.Error, shortPeer), "expected primary rejecting peer %q in %q", shortPeer, resp.Error)
+}
+
 func TestStartTunnelRaceClearsStaleLastFastPeerOnFailure(t *testing.T) {
 	t.Cleanup(func() {
 		stopTunnelInternal()

@@ -780,6 +780,25 @@ internal fun isRetryableTransientTunnelError(error: Throwable): Boolean {
         msg.contains("broken pipe") ||
         msg.contains("unexpected eof")
 }
+internal fun extractUnauthorizedPeerShortId(error: Throwable): String? {
+    val msg = ((error as? HubException)?.message ?: error.message ?: "").lowercase()
+    if (!msg.contains("race health probe unauthorized status 401") &&
+        !msg.contains("race health probe unauthorized status 403")
+    ) {
+        return null
+    }
+    val idx = msg.indexOf("from peer:")
+    if (idx < 0) return null
+    val rest = msg.substring(idx + "from peer:".length)
+    val id = rest.takeWhile { it.isLetterOrDigit() }.trim()
+    return id.ifEmpty { null }
+}
+internal fun isSiblingPeerUnauthorizedError(error: Throwable, primaryAddress: String): Boolean {
+    if ((error as? HubException)?.unauthorized != true) return false
+    val offending = extractUnauthorizedPeerShortId(error)?.lowercase() ?: return false
+    val primary = extractMeshPeerIdFromUrl(primaryAddress)?.lowercase() ?: return false
+    return !primary.startsWith(offending) && !offending.startsWith(primary)
+}
 internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, silent: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null, allowTransientRetry: Boolean = true) {
     val connectStartedAtMs = SystemClock.elapsedRealtime()
     val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
@@ -868,6 +887,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
                 isLanLocal = false,
                 isCachedWinner = false,
                 action = {
+                    val primaryPeerId = extractMeshPeerIdFromUrl(primaryNorm.cleanAddress).orEmpty()
                     val r = try {
                         PebbleTunnel.startRace(
                             candidates = raceCandidates,
@@ -877,6 +897,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
                             directOnly = false,
                             onCellular = isOnPureCellular(appContext),
                             probePath = "/api/health",
+                            primaryPeerId = primaryPeerId,
                         )
                     } catch (raceErr: Throwable) {
                         val legacyCandidates = legacyMeshFallbackCandidates(raceCandidates)
@@ -899,6 +920,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
                             directOnly = false,
                             onCellular = isOnPureCellular(appContext),
                             probePath = "/api/health",
+                            primaryPeerId = primaryPeerId,
                         )
                     }
                     val tok = r.token.ifEmpty { profile.token }
@@ -946,6 +968,21 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
             if (seq != connSeq) return
             // Never wipe all cached directMeshHint / meshEntryHints on a single peer's 401
             // or a transient tunnel timeout — doing so collapses multi-candidate races to 1.
+            if (isSiblingPeerUnauthorizedError(raceErr, primaryNorm.cleanAddress)) {
+                ClientDiagnosticsLogger.log(
+                    "warn",
+                    "conn",
+                    "ignoring sibling peer 401/403 so primary profile stays signed in: ${raceErr.message.orEmpty()}",
+                )
+                if (allowTransientRetry) {
+                    runCatching { PebbleTunnel.stop() }
+                    if (seq != connSeq) return
+                    connectProfileImpl(profile, silent = silent, onPhase = onPhase, allowTransientRetry = false)
+                    return
+                }
+                handleConnectError(HubException("connFailed", isKey = true))
+                return
+            }
             if (allowTransientRetry && isRetryableTransientTunnelError(raceErr)) {
                 ClientDiagnosticsLogger.log(
                     "warn",
@@ -988,6 +1025,7 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
     val connectStartedAtMs = SystemClock.elapsedRealtime()
     val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     return try {
+        val primaryPeerId = extractMeshPeerIdFromUrl(normalizeAddress(profile.address).cleanAddress).orEmpty()
         val r = PebbleTunnel.startRace(
             candidates = candidates,
             defaultToken = profile.token,
@@ -996,6 +1034,7 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
             directOnly = directOnly,
             onCellular = isOnPureCellular(appContext),
             probePath = "/api/health",
+            primaryPeerId = primaryPeerId,
         )
         if (seq != connSeq) return true
         onPhase?.invoke(PairingPhase.LOADING_WORKSPACE)

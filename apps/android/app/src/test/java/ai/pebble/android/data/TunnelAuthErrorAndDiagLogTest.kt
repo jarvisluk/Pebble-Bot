@@ -113,4 +113,23 @@ class TunnelAuthErrorAndDiagLogTest {
         assertFalse(isRetryableUploadError(HubException("unauthorized", unauthorized = true, status = 401)))
         assertFalse(isRetryableUploadError(kotlinx.coroutines.CancellationException("cancelled")))
     }
+
+    @Test
+    fun siblingPeerUnauthorizedErrorIsDistinguishedFromPrimary401() {
+        val primary = "pebble://mesh/a0c19999deadbeef@192.168.1.50:4433"
+        val siblingErr = PebbleTunnel.tunnelError(
+            "host health probe failed: race health probe unauthorized status 401 from peer:4693abcd@10.0.0.2:4433",
+        )
+        assertEquals("4693abcd", extractUnauthorizedPeerShortId(siblingErr))
+        assertTrue(isSiblingPeerUnauthorizedError(siblingErr, primary))
+
+        val primaryErr = PebbleTunnel.tunnelError(
+            "host health probe failed: race health probe unauthorized status 401 from peer:a0c19999@192.168.1.50:4433",
+        )
+        assertEquals("a0c19999", extractUnauthorizedPeerShortId(primaryErr))
+        assertFalse(isSiblingPeerUnauthorizedError(primaryErr, primary))
+
+        assertFalse(isSiblingPeerUnauthorizedError(siblingErr, "https://hub.example.com"))
+        assertFalse(isSiblingPeerUnauthorizedError(HubException("tailcat dial udp 4433: context deadline exceeded"), primary))
+    }
 }

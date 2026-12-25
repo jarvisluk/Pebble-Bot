@@ -62,6 +62,16 @@ extension HubStore {
         let id = String(rest[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
         return id.isEmpty ? nil : id
     }
+    nonisolated static func isSiblingPeerUnauthorizedError(_ error: Error, primaryAddress: String) -> Bool {
+        guard (error as? HubError)?.unauthorized == true,
+              let offendingShortID = extractUnauthorizedPeerShortID(from: error)?.lowercased(),
+              !offendingShortID.isEmpty,
+              let primaryPeerID = PebbleMeshURL.extractPeerID(primaryAddress)?.lowercased(),
+              !primaryPeerID.isEmpty else {
+            return false
+        }
+        return !primaryPeerID.hasPrefix(offendingShortID) && !offendingShortID.hasPrefix(primaryPeerID)
+    }
     nonisolated static func mergeLearnedMeshFallbackHosts(
         existing: [FallbackHost]?,
         learnedLinks: [String]?,
@@ -616,6 +626,7 @@ extension HubStore {
                 : (isTunnelPrimary ? .lanDirect : .remoteFallback)
             let directTimeoutMs = PebbleEndpointRacer.defaultDirectTimeoutMs
             let staggerMs = Int(PebbleEndpointRacer.defaultLanStaggerMs)
+            let primaryPeerID = PebbleMeshURL.extractPeerID(primaryNorm.cleanAddress)
             mixedCandidates.append(
                 PebbleEndpointRaceCandidate(id: "tunnel-race", priority: tunnelPriority) {
                     let r: (url: String, token: String, matchedLink: String)
@@ -627,7 +638,8 @@ extension HubStore {
                             staggerMs: staggerMs,
                             directOnly: false,
                             onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly,
-                            probePath: "/api/health"
+                            probePath: "/api/health",
+                            primaryPeerID: primaryPeerID
                         )
                     } catch {
                         let legacyCandidates = Self.legacyMeshFallbackCandidates(from: raceCandidates)
@@ -651,7 +663,8 @@ extension HubStore {
                             staggerMs: staggerMs,
                             directOnly: false,
                             onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly,
-                            probePath: "/api/health"
+                            probePath: "/api/health",
+                            primaryPeerID: primaryPeerID
                         )
                     }
                     let tok = r.token.isEmpty ? profile.token : r.token
@@ -740,6 +753,27 @@ extension HubStore {
                     if !routeKey.isEmpty, let offendingPeer = Self.extractUnauthorizedPeerShortID(from: error) {
                         demoteMeshEntryHint(matchingPeerShortID: offendingPeer, for: routeKey)
                     }
+                    if Self.isSiblingPeerUnauthorizedError(error, primaryAddress: primaryNorm.cleanAddress) {
+                        ClientDiagnosticsLogger.shared.log(
+                            "warn",
+                            category: "conn",
+                            "ignoring sibling peer 401/403 so primary profile stays signed in: \(errText(error, L.t("connFailed")))"
+                        )
+                        if allowTransientRetry {
+                            await Tunnel.stop()
+                            guard seq == connSeq else { return }
+                            await connectProfile(
+                                profile,
+                                reusedTunnel: nil,
+                                inlineBootstrap: nil,
+                                silent: silent,
+                                allowTransientRetry: false
+                            )
+                            return
+                        }
+                        handleConnectError(HubError(message: L.t("connFailed")))
+                        return
+                    }
                     handleConnectError(error)
                     return
                 }
@@ -778,7 +812,8 @@ extension HubStore {
         let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
-            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly, probePath: "/api/health")
+            let primaryPeerID = PebbleMeshURL.extractPeerID(normalizeAddress(profile.address).cleanAddress)
+            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, onCellular: DesktopNetworkPathMonitor.shared.isCellularOnly, probePath: "/api/health", primaryPeerID: primaryPeerID)
             guard seq == connSeq else { return true }
             let tok = r.token.isEmpty ? profile.token : r.token
             let client = APIClient(base: r.url, token: tok)

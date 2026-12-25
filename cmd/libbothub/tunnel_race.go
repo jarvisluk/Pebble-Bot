@@ -19,8 +19,9 @@ import (
 )
 
 type tunnelRaceCandidate struct {
-	Link  string `json:"link"`
-	Token string `json:"token,omitempty"`
+	Link    string `json:"link"`
+	Token   string `json:"token,omitempty"`
+	Primary bool   `json:"primary,omitempty"`
 }
 
 type tunnelRaceSpec struct {
@@ -32,6 +33,7 @@ type tunnelRaceSpec struct {
 	ProbePath         string                `json:"probePath,omitempty"`
 	ProbeTimeoutMs    int                   `json:"probeTimeoutMs,omitempty"`
 	UnderlayTimeoutMs int                   `json:"underlayTimeoutMs,omitempty"`
+	PrimaryPeerID     string                `json:"primaryPeerId,omitempty"`
 }
 
 var cgnatIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
@@ -112,13 +114,15 @@ type raceMeshPeer struct {
 	fullLink    string
 	underlayURL string
 	token       string
+	isPrimary   bool
 }
 
 type raceOtherTarget struct {
-	kind     string
-	link     string
-	tsTarget string
-	token    string
+	kind      string
+	link      string
+	tsTarget  string
+	token     string
+	isPrimary bool
 }
 
 type raceDialOutcome struct {
@@ -128,6 +132,7 @@ type raceDialOutcome struct {
 	matchedLink    string
 	isTailscale    bool
 	usesSharedMesh bool
+	isPrimary      bool
 	source         string
 	err            error
 }
@@ -222,6 +227,7 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 		*dst = append(*dst, addr)
 	}
 
+	primaryPeerID := strings.ToLower(strings.TrimSpace(spec.PrimaryPeerID))
 	for _, cand := range spec.Candidates {
 		cleanLink, fragTok := tunnel.ExtractTokenFromLink(cand.Link)
 		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
@@ -245,6 +251,9 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 			} else if mp.token == "" && tok != "" {
 				mp.token = tok
 			}
+			if cand.Primary || (primaryPeerID != "" && strings.HasPrefix(strings.ToLower(pid.String()), primaryPeerID)) {
+				mp.isPrimary = true
+			}
 			for _, a := range parsed.AllAddrs() {
 				addUniqueAddr(&mp.directAddrs, a)
 			}
@@ -267,7 +276,7 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 				continue
 			}
 			seenOther[cleanLink] = struct{}{}
-			others = append(others, raceOtherTarget{kind: "tailcat", link: cleanLink, token: tok})
+			others = append(others, raceOtherTarget{kind: "tailcat", link: cleanLink, token: tok, isPrimary: cand.Primary})
 		} else if strings.HasPrefix(lower, "tailscale://") {
 			tsTarget, err := tunnel.ParseTailscaleLink(cleanLink)
 			if err != nil {
@@ -277,7 +286,7 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 				continue
 			}
 			seenOther[cleanLink] = struct{}{}
-			others = append(others, raceOtherTarget{kind: "tailscale", link: cleanLink, tsTarget: tsTarget, token: tok})
+			others = append(others, raceOtherTarget{kind: "tailscale", link: cleanLink, tsTarget: tsTarget, token: tok, isPrimary: cand.Primary})
 		}
 	}
 
@@ -733,7 +742,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				dctx, dcancel := context.WithTimeout(raceCtx, directTimeout)
 				defer dcancel()
 				if _, err := sharedTr.Node().DialPeerDirect(dctx, peer.peerID); err != nil {
-					resCh <- raceDialOutcome{source: source, err: err}
+					resCh <- raceDialOutcome{source: source, isPrimary: peer.isPrimary, err: err}
 					return
 				}
 				cand := raceDialOutcome{
@@ -742,10 +751,11 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					token:          peer.token,
 					matchedLink:    peer.fullLink,
 					usesSharedMesh: true,
+					isPrimary:      peer.isPrimary,
 					source:         source,
 				}
 				if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
-					resCh <- raceDialOutcome{source: source, err: err}
+					resCh <- raceDialOutcome{source: source, isPrimary: peer.isPrimary, err: err}
 					return
 				}
 				resCh <- cand
@@ -925,7 +935,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					dial, closeFn, err := meshConnect(uctx, peer.underlayURL)
 					ucancel()
 					if err != nil {
-						resCh <- raceDialOutcome{source: "tailcat", err: err}
+						resCh <- raceDialOutcome{source: "tailcat", isPrimary: peer.isPrimary, err: err}
 						return
 					}
 					cand := raceDialOutcome{
@@ -933,13 +943,14 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						closeClient: closeFn,
 						token:       peer.token,
 						matchedLink: peer.fullLink,
+						isPrimary:   peer.isPrimary,
 						source:      "tailcat",
 					}
 					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
 							_ = closeFn()
 						}
-						resCh <- raceDialOutcome{source: "tailcat", err: err}
+						resCh <- raceDialOutcome{source: "tailcat", isPrimary: peer.isPrimary, err: err}
 						return
 					}
 					resCh <- cand
@@ -953,7 +964,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						_, err := dialTailscaleCheck(wctx)
 						wcancel()
 						if err != nil {
-							resCh <- raceDialOutcome{source: "tailscale", err: err}
+							resCh <- raceDialOutcome{source: "tailscale", isPrimary: target.isPrimary, err: err}
 							return
 						}
 						tsTarget := target.tsTarget
@@ -963,10 +974,11 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 							token:       target.token,
 							matchedLink: target.link,
 							isTailscale: true,
+							isPrimary:   target.isPrimary,
 							source:      "tailscale",
 						}
 						if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
-							resCh <- raceDialOutcome{source: "tailscale", err: err}
+							resCh <- raceDialOutcome{source: "tailscale", isPrimary: target.isPrimary, err: err}
 							return
 						}
 						resCh <- cand
@@ -976,7 +988,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					dial, closeFn, err := tunnelConnect(uctx, target.link)
 					ucancel()
 					if err != nil {
-						resCh <- raceDialOutcome{source: target.kind, err: err}
+						resCh <- raceDialOutcome{source: target.kind, isPrimary: target.isPrimary, err: err}
 						return
 					}
 					cand := raceDialOutcome{
@@ -984,13 +996,14 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						closeClient: closeFn,
 						token:       target.token,
 						matchedLink: target.link,
+						isPrimary:   target.isPrimary,
 						source:      target.kind,
 					}
 					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
 							_ = closeFn()
 						}
-						resCh <- raceDialOutcome{source: target.kind, err: err}
+						resCh <- raceDialOutcome{source: target.kind, isPrimary: target.isPrimary, err: err}
 						return
 					}
 					resCh <- cand
@@ -999,9 +1012,27 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		}()
 	}
 
+	hasPrimaryFlag := false
+	for _, mp := range meshPeers {
+		if mp.isPrimary {
+			hasPrimaryFlag = true
+			break
+		}
+	}
+	if !hasPrimaryFlag {
+		for _, ot := range others {
+			if ot.isPrimary {
+				hasPrimaryFlag = true
+				break
+			}
+		}
+	}
+
 	var winner *raceDialOutcome
 	var lastErr error
 	var lastUnauthErr error
+	var primaryUnauthErr error
+	primaryNonUnauthFailed := false
 	var errEntries []mesh.RaceErrorEntry
 	received := 0
 	for received < totalWorkers {
@@ -1049,12 +1080,34 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			lastErr = out.err
 			if isRaceProbeUnauthorizedError(out.err) {
 				lastUnauthErr = out.err
+				if out.isPrimary {
+					primaryUnauthErr = out.err
+				}
+			} else if out.isPrimary {
+				primaryNonUnauthFailed = true
 			}
 			errEntries = append(errEntries, mesh.RaceErrorEntry{Source: out.source, Err: out.err})
 		}
 	}
 	closeShared()
-	if lastUnauthErr != nil {
+	if hasPrimaryFlag {
+		if primaryUnauthErr != nil {
+			return raceDialOutcome{err: primaryUnauthErr}
+		}
+		if lastUnauthErr != nil && !primaryNonUnauthFailed {
+			return raceDialOutcome{err: lastUnauthErr}
+		}
+		if lastUnauthErr != nil && primaryNonUnauthFailed {
+			// A sibling peer rejected the primary host's token while the primary host
+			// itself failed with a transient network/timeout error. Never mask the
+			// primary timeout as a fatal 401/403 unauthorized error.
+			for i := range errEntries {
+				if isRaceProbeUnauthorizedError(errEntries[i].Err) {
+					errEntries[i].Err = errors.New("sibling peer rejected token")
+				}
+			}
+		}
+	} else if lastUnauthErr != nil {
 		return raceDialOutcome{err: lastUnauthErr}
 	}
 	if len(errEntries) > 0 {

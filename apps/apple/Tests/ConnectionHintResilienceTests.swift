@@ -26,6 +26,7 @@ enum ConnectionHintResilienceTests {
 
     static func main() {
         testExtractUnauthorizedPeerShortID()
+        testIsSiblingPeerUnauthorizedError()
         testNoCacheWipeOnRaceErrorContracts()
         print("ConnectionHintResilienceTests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
@@ -62,6 +63,53 @@ enum ConnectionHintResilienceTests {
         )
     }
 
+    private static func extractPeerID(from raw: String) -> String? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let prefix = "pebble://mesh/"
+        guard lower.hasPrefix(prefix) else { return nil }
+        let rest = lower.dropFirst(prefix.count)
+        let end = rest.firstIndex { $0 == "@" || $0 == "?" || $0 == "#" || $0 == "/" } ?? rest.endIndex
+        let pid = String(rest[..<end])
+        return pid.isEmpty ? nil : pid
+    }
+
+    private static func isSiblingPeerUnauthorizedError(message: String, unauthorized: Bool, primaryAddress: String) -> Bool {
+        guard unauthorized,
+              let offending = extractUnauthorizedPeerShortID(from: message)?.lowercased(),
+              let primary = extractPeerID(from: primaryAddress)?.lowercased() else {
+            return false
+        }
+        return !primary.hasPrefix(offending) && !offending.hasPrefix(primary)
+    }
+
+    private static func testIsSiblingPeerUnauthorizedError() {
+        let primary = "pebble://mesh/a0c19999deadbeef@192.168.1.50:4433"
+        expectTrue(
+            isSiblingPeerUnauthorizedError(
+                message: "host health probe failed: race health probe unauthorized status 401 from peer:4693abcd@10.0.0.2:4433",
+                unauthorized: true,
+                primaryAddress: primary
+            ),
+            "sibling peer 401 is classified as sibling unauthorized"
+        )
+        expectFalse(
+            isSiblingPeerUnauthorizedError(
+                message: "host health probe failed: race health probe unauthorized status 401 from peer:a0c19999@192.168.1.50:4433",
+                unauthorized: true,
+                primaryAddress: primary
+            ),
+            "primary peer 401 is not classified as sibling unauthorized"
+        )
+        expectFalse(
+            isSiblingPeerUnauthorizedError(
+                message: "host health probe failed: race health probe unauthorized status 401 from peer:4693abcd@10.0.0.2:4433",
+                unauthorized: true,
+                primaryAddress: "https://hub.example.com"
+            ),
+            "non-mesh primary address does not suppress 401"
+        )
+    }
+
     private static func testNoCacheWipeOnRaceErrorContracts() {
         let root = FileManager.default.currentDirectoryPath
         guard let iosSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/Store/HubStore+Connection.swift", encoding: .utf8),
@@ -74,10 +122,14 @@ enum ConnectionHintResilienceTests {
         expectFalse(iosSrc.contains("clearMeshEntryHints(for: routeKey)"), "iOS catch block never clears all meshEntryHints")
         expectFalse(iosSrc.contains("clearDirectMeshHint(for: primaryNorm.cleanAddress)"), "iOS catch block never clears primary directMeshHint")
         expectTrue(iosSrc.contains("demoteMeshEntryHint(matchingPeerShortID:"), "iOS demotes offending peer on 401")
+        expectTrue(iosSrc.contains("isSiblingPeerUnauthorizedError("), "iOS guards sibling peer 401 from triggering unauthorized gate")
+        expectTrue(iosSrc.contains("primaryPeerID: primaryPeerID"), "iOS passes primaryPeerID to Tunnel.startRace")
         expectTrue(iosSrc.contains("persistLearnedMeshFallbackHosts("), "iOS durably persists learned mesh fallbackHosts")
         expectTrue(iosSrc.contains("mergeLearnedMeshFallbackHosts("), "iOS defines mergeLearnedMeshFallbackHosts helper")
         expectFalse(androidSrc.contains("clearMeshEntryHints(profile)"), "Android catch block never clears all meshEntryHints")
         expectFalse(androidSrc.contains("clearDirectMeshHint(primaryNorm.cleanAddress)"), "Android catch block never clears primary directMeshHint")
+        expectTrue(androidSrc.contains("isSiblingPeerUnauthorizedError("), "Android guards sibling peer 401 from triggering unauthorized gate")
+        expectTrue(androidSrc.contains("primaryPeerId ="), "Android passes primaryPeerId to PebbleTunnel.startRace")
         expectTrue(storeSrc.contains("guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else"), "Store.performAPI guards empty baseURL")
     }
 }
