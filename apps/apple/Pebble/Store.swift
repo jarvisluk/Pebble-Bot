@@ -68,6 +68,8 @@ final class HubStore {
     @ObservationIgnored var chatDraftAttachments: [String: [PendingAttachment]] = [:]
     @ObservationIgnored var botLiveChannels: [String: BotLiveChannel] = [:]
     @ObservationIgnored var taskLiveChannels: [String: TaskLiveChannel] = [:]
+    @ObservationIgnored var botTaskSummaryChannels: [String: BotTaskSummaryChannel] = [:]
+    @ObservationIgnored var tasksById: [String: BotTask] = [:]
     @ObservationIgnored var draftChannels: [String: DraftChannel] = [:]
     @ObservationIgnored var groupedModelsCache: [String: [GroupedModel]] = [:]
     @ObservationIgnored var modelCatalogRowsCache: [String: [ModelCatalogRow]] = [:]

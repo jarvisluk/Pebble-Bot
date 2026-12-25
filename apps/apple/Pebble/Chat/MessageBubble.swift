@@ -146,7 +146,7 @@ private struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
@@ -233,13 +233,25 @@ struct MessageBubble: View {
                             if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
                             if !hasImages && !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                             if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
-                                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = hub.task(for: tid, botId: targetBotId); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
+                                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                                let liveCh = hub.taskLiveChannel(tid)
+                                let cardState = liveCh.cardState
+                                let statusRaw = cardState?.status ?? (ref.subtitle ?? "completed")
+                                let vis = taskStatusVisual(statusRaw, palette: p)
+                                let label = (ref.title ?? "").isEmpty ? (cardState?.displayTitle ?? tid) : ref.title!
+                                let seed: String = {
+                                    if let st = cardState {
+                                        let key = (st.alias?.isEmpty == false ? st.alias! : st.id).trimmingCharacters(in: .whitespacesAndNewlines)
+                                        return st.botId.isEmpty ? key : "\(st.botId):\(key)"
+                                    }
+                                    return "\(targetBotId):\(tid)"
+                                }()
                                 Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
                                 Button {
-                                    if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
+                                    if let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId) { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
                                 } label: {
                                     HStack(spacing: 6) {
-                                        BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
+                                        BotAvatar(id: seed, size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
                                         Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
                                         Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                         Spacer(minLength: 4)
@@ -306,7 +318,7 @@ struct MessageBubble: View {
                     EmptyView()
                 } else {
                     HStack {
-                        if isSubBotRef { SubBotTimelineCard(botId: targetBotId, stageRef: ref, inSidebar: inSidebar) } else { StageJumpCard(ref: ref, inSidebar: inSidebar) { router.openStage(botId: targetBotId, ref: ref) } }
+                        if isSubBotRef { SubBotTimelineCard(botId: targetBotId, stageRef: ref, inSidebar: inSidebar, parentColorHexOverride: targetBotId == botId ? parentColorHex : nil) } else { StageJumpCard(ref: ref, inSidebar: inSidebar) { router.openStage(botId: targetBotId, ref: ref) } }
                         Spacer(minLength: 0)
                     }
                 }

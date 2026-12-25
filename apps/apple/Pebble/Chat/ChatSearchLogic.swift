@@ -101,7 +101,203 @@ enum ChatSearchLogic {
         return viewportGrew || bottomInsetShrank
     }
     static func isUserUpwardScroll(prevHeightBucket: Int, nextHeightBucket: Int, prevViewportBucket: Int, nextViewportBucket: Int, prevBottomInsetBucket: Int = 0, nextBottomInsetBucket: Int = 0, prevOffsetBucket: Int, nextOffsetBucket: Int, resized: Bool) -> Bool { guard !resized else { return false }; guard nextOffsetBucket < prevOffsetBucket else { return false }; guard nextHeightBucket >= prevHeightBucket else { return false }; guard nextViewportBucket == prevViewportBucket else { return false }; guard nextBottomInsetBucket == prevBottomInsetBucket else { return false }; return true }; static func shouldAutoFollow(isPinned: Bool, isJumpingToLatest: Bool, isUserScrolling: Bool, force: Bool) -> Bool { if force { return true }; return isPinned && !isJumpingToLatest && !isUserScrolling }
-    static func shouldEmitBottomScroll(distanceToBottom: Double, bottomOverscroll: Double = 0, tolerance: Double = 2.0, force: Bool = false) -> Bool { force || distanceToBottom > tolerance || bottomOverscroll > tolerance }; static func shouldFollowHistorySync(hasUserScrolledAway: Bool, hasTopScrollRequest: Bool, isSearchingJump: Bool) -> Bool { !hasUserScrolledAway && !hasTopScrollRequest && !isSearchingJump }; static func firstSyncedNewMessageId<M: ChatSearchMessage>(baseline: Set<String>, messages: [M]) -> String? { guard !baseline.isEmpty, !messages.isEmpty else { return nil }; guard let lastKnownIdx = messages.lastIndex(where: { !$0.id.isEmpty && baseline.contains($0.id) }), lastKnownIdx + 1 < messages.count else { return nil }; for m in messages[(lastKnownIdx + 1)...] { if m.id.isEmpty || m.role == "context_rotation" || m.role == "internal" { continue }; return m.id }; return nil }; static func shouldIgnoreNonUserGeometryUnpin(userScrolling: Bool, withinSuppressionWindow: Bool, heightChanged: Bool) -> Bool { !userScrolling && withinSuppressionWindow && heightChanged }; static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool { switch zone { case .far: return true; case .nearBottom: return false; case .middle: return current } }; static func isAwayFromBottom(distance: Double, viewport: Double) -> Bool { scrollZone(distance: distance, viewport: viewport) == .far }
+    static func shouldEmitBottomScroll(distanceToBottom: Double, bottomOverscroll: Double = 0, tolerance: Double = 2.0, force: Bool = false) -> Bool { force || distanceToBottom > tolerance || bottomOverscroll > tolerance }; static func shouldFollowHistorySync(hasUserScrolledAway: Bool, hasTopScrollRequest: Bool, isSearchingJump: Bool) -> Bool { !hasUserScrolledAway && !hasTopScrollRequest && !isSearchingJump }; static func firstSyncedNewMessageId<M: ChatSearchMessage>(baseline: Set<String>, messages: [M]) -> String? { guard !baseline.isEmpty, !messages.isEmpty else { return nil }; guard let lastKnownIdx = messages.lastIndex(where: { !$0.id.isEmpty && baseline.contains($0.id) }), lastKnownIdx + 1 < messages.count else { return nil }; for m in messages[(lastKnownIdx + 1)...] { if m.id.isEmpty || m.role == "context_rotation" || m.role == "internal" { continue }; return m.id }; return nil }; static func shouldIgnoreNonUserGeometryUnpin(userScrolling: Bool, withinSuppressionWindow: Bool, heightChanged: Bool, keyboardSettling: Bool = false) -> Bool { !userScrolling && (keyboardSettling || (withinSuppressionWindow && heightChanged)) }; static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool { switch zone { case .far: return true; case .nearBottom: return false; case .middle: return current } }; static func isAwayFromBottom(distance: Double, viewport: Double) -> Bool { scrollZone(distance: distance, viewport: viewport) == .far }
+}
+enum ChatKeyboardScrollAction: Equatable {
+    case none
+    case clampBottom(animated: Bool, duration: Double)
+    case followBottom(animated: Bool, duration: Double)
+}
+struct ChatKeyboardScrollSettleState: Equatable {
+    var isHideTransitionActive = false
+    var hideDeadline: Double = 0
+    var hideDuration: Double = 0.25
+    var expectedHideDelta: Double = 0
+    var hasClampedForCurrentHide = false
+    var isPerFrameHideTracking = false
+    var lastClampedTargetY: Double? = nil
+    var lastOverscrollBucket: Int = 0
+    var isShowTransitionActive = false
+    var showDeadline: Double = 0
+    var showDuration: Double = 0.25
+    var expectedShowDelta: Double = 0
+    var hasFollowedForCurrentShow = false
+    var isPerFrameShowTracking = false
+    var lastShowTargetY: Double? = nil
+
+    func isSettling(at now: Double) -> Bool {
+        (isHideTransitionActive && now < hideDeadline) || (isShowTransitionActive && now < showDeadline)
+    }
+
+    private mutating func expireIfNeeded(at now: Double) {
+        if isHideTransitionActive && now >= hideDeadline {
+            isHideTransitionActive = false
+            expectedHideDelta = 0
+            hasClampedForCurrentHide = false
+            isPerFrameHideTracking = false
+            lastClampedTargetY = nil
+        }
+        if isShowTransitionActive && now >= showDeadline {
+            isShowTransitionActive = false
+            expectedShowDelta = 0
+            hasFollowedForCurrentShow = false
+            isPerFrameShowTracking = false
+            lastShowTargetY = nil
+        }
+    }
+
+    mutating func onKeyboardWillHide(
+        now: Double,
+        duration: Double,
+        keyboardDelta: Double,
+        currentOverscroll: Double,
+        targetY: Double,
+        isUserScrolling: Bool
+    ) -> ChatKeyboardScrollAction {
+        expireIfNeeded(at: now)
+        let resolvedDuration = duration > 0.01 ? min(max(duration, 0.12), 0.5) : 0
+        let resolvedDelta = max(0, keyboardDelta)
+        let alreadyClampedActive = isHideTransitionActive && hasClampedForCurrentHide
+        isHideTransitionActive = true
+        if resolvedDuration > 0 { hideDuration = resolvedDuration }
+        if resolvedDelta > expectedHideDelta { expectedHideDelta = resolvedDelta }
+        hideDeadline = max(hideDeadline, now + max(0.28, (resolvedDuration > 0 ? resolvedDuration : 0.25) + 0.12))
+        isShowTransitionActive = false
+        hasFollowedForCurrentShow = false
+        isPerFrameShowTracking = false
+        lastShowTargetY = nil
+        guard !alreadyClampedActive, !isUserScrolling, currentOverscroll > 2.0 else { return .none }
+        hasClampedForCurrentHide = true
+        lastClampedTargetY = targetY
+        let isIncrementalStep = expectedHideDelta > 20 && currentOverscroll < min(60.0, expectedHideDelta * 0.5)
+        isPerFrameHideTracking = isIncrementalStep
+        if isIncrementalStep || resolvedDuration <= 0.01 {
+            return .clampBottom(animated: false, duration: 0)
+        }
+        return .clampBottom(animated: true, duration: hideDuration)
+    }
+
+    mutating func onKeyboardWillShow(
+        now: Double,
+        duration: Double,
+        keyboardDelta: Double,
+        distanceToBottom: Double,
+        targetY: Double,
+        isPinnedToBottom: Bool,
+        isUserScrolling: Bool,
+        isJumpingToLatest: Bool
+    ) -> ChatKeyboardScrollAction {
+        expireIfNeeded(at: now)
+        let resolvedDuration = duration > 0.01 ? min(max(duration, 0.12), 0.5) : 0
+        let resolvedDelta = max(0, keyboardDelta)
+        let alreadyFollowedActive = isShowTransitionActive && hasFollowedForCurrentShow
+        isShowTransitionActive = true
+        if resolvedDuration > 0 { showDuration = resolvedDuration }
+        if resolvedDelta > expectedShowDelta { expectedShowDelta = resolvedDelta }
+        showDeadline = max(showDeadline, now + max(0.28, (resolvedDuration > 0 ? resolvedDuration : 0.25) + 0.12))
+        isHideTransitionActive = false
+        hasClampedForCurrentHide = false
+        isPerFrameHideTracking = false
+        lastClampedTargetY = nil
+        guard !alreadyFollowedActive, isPinnedToBottom, !isUserScrolling, !isJumpingToLatest, distanceToBottom > 4.0 else { return .none }
+        hasFollowedForCurrentShow = true
+        lastShowTargetY = targetY
+        let isIncrementalStep = expectedShowDelta > 20 && distanceToBottom < min(60.0, expectedShowDelta * 0.5)
+        isPerFrameShowTracking = isIncrementalStep
+        if isIncrementalStep || resolvedDuration <= 0.01 {
+            return .followBottom(animated: false, duration: 0)
+        }
+        return .followBottom(animated: true, duration: showDuration)
+    }
+
+    mutating func onGeometryChange(
+        now: Double,
+        viewportExpanded: Bool,
+        viewportShrank: Bool,
+        overscroll: Double,
+        overscrollBucket: Int,
+        targetY: Double,
+        distanceToBottom: Double,
+        isPinnedToBottom: Bool,
+        isUserScrolling: Bool,
+        isJumpingToLatest: Bool
+    ) -> ChatKeyboardScrollAction {
+        expireIfNeeded(at: now)
+        let prevOverscrollBucket = lastOverscrollBucket
+        lastOverscrollBucket = overscrollBucket
+        guard !isUserScrolling else { return .none }
+
+        if overscroll > 2.0 {
+            if !hasClampedForCurrentHide {
+                guard isHideTransitionActive || viewportExpanded || overscrollBucket > prevOverscrollBucket else { return .none }
+                let duration = isHideTransitionActive ? hideDuration : 0.25
+                isHideTransitionActive = true
+                hideDeadline = max(hideDeadline, now + max(0.28, duration + 0.12))
+                hasClampedForCurrentHide = true
+                lastClampedTargetY = targetY
+                let isIncrementalStep = expectedHideDelta > 20 && overscroll < min(60.0, expectedHideDelta * 0.5)
+                isPerFrameHideTracking = isIncrementalStep
+                if isIncrementalStep || duration <= 0.01 {
+                    return .clampBottom(animated: false, duration: 0)
+                }
+                return .clampBottom(animated: true, duration: duration)
+            }
+            // Already clamped for this hide transition. Never retrigger on shrinking overscroll
+            // while targetY is unchanged; only track if the viewport expanded further (per-frame).
+            if let prevTarget = lastClampedTargetY, targetY < prevTarget - 2.0 {
+                lastClampedTargetY = targetY
+                isPerFrameHideTracking = true
+                hideDeadline = max(hideDeadline, now + 0.18)
+                return .clampBottom(animated: false, duration: 0)
+            }
+            return .none
+        }
+
+        if viewportShrank && isPinnedToBottom && !isJumpingToLatest && distanceToBottom > 4.0 {
+            if !hasFollowedForCurrentShow {
+                let duration = isShowTransitionActive ? showDuration : 0.25
+                isShowTransitionActive = true
+                showDeadline = max(showDeadline, now + max(0.28, duration + 0.12))
+                hasFollowedForCurrentShow = true
+                lastShowTargetY = targetY
+                let isIncrementalStep = expectedShowDelta > 20 && distanceToBottom < min(60.0, expectedShowDelta * 0.5)
+                isPerFrameShowTracking = isIncrementalStep
+                if isIncrementalStep || duration <= 0.01 {
+                    return .followBottom(animated: false, duration: 0)
+                }
+                return .followBottom(animated: true, duration: duration)
+            }
+            if let prevTarget = lastShowTargetY, targetY > prevTarget + 2.0 {
+                lastShowTargetY = targetY
+                isPerFrameShowTracking = true
+                showDeadline = max(showDeadline, now + 0.18)
+                return .followBottom(animated: false, duration: 0)
+            }
+        }
+        return .none
+    }
+
+    mutating func onUserScrollEnded(now: Double, currentOverscroll: Double, targetY: Double) -> ChatKeyboardScrollAction {
+        expireIfNeeded(at: now)
+        guard currentOverscroll > 2.0 else { return .none }
+        isHideTransitionActive = true
+        hideDuration = 0.22
+        hideDeadline = now + 0.30
+        hasClampedForCurrentHide = true
+        isPerFrameHideTracking = false
+        lastClampedTargetY = targetY
+        return .clampBottom(animated: true, duration: 0.22)
+    }
+
+    mutating func onKeyboardDidHide(now: Double, currentOverscroll: Double, isUserScrolling: Bool) -> ChatKeyboardScrollAction {
+        isHideTransitionActive = false
+        expectedHideDelta = 0
+        hasClampedForCurrentHide = false
+        isPerFrameHideTracking = false
+        lastClampedTargetY = nil
+        guard !isUserScrolling, currentOverscroll > 2.0 else { return .none }
+        return .clampBottom(animated: false, duration: 0)
+    }
 }
 enum ChatTimelineWindow {
     static let initialLimit = 20; static let pageSize = 30; static let nearTopThreshold: Double = 240; static func sliceStartIndex(totalCount: Int, visibleLimit: Int) -> Int { guard totalCount > 0, visibleLimit > 0 else { return 0 }; return max(0, totalCount - visibleLimit) }; static func expandedLimit(currentLimit: Int, totalCount: Int, step: Int = pageSize) -> Int { guard totalCount > 0 else { return initialLimit }; return min(totalCount, max(currentLimit, initialLimit) + max(1, step)) }; static func limitCovering(index: Int, totalCount: Int, currentLimit: Int, buffer: Int = 10) -> Int { guard totalCount > 0, index >= 0, index < totalCount else { return currentLimit }; let needed = totalCount - max(0, index - max(0, buffer)); return min(totalCount, max(currentLimit, needed)) }; static func preservedPrependTargetY(prevContentHeight: Double, newContentHeight: Double, prevNormalizedY: Double) -> Double { let delta = max(0, newContentHeight - prevContentHeight); return max(0, prevNormalizedY + delta) }

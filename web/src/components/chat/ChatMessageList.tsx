@@ -859,9 +859,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     | { kind: 'question'; question: PendingQuestion }
     | { kind: 'secret'; secret: PendingSecretRequest };
 
+  const seenOverlayTaskIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    seenOverlayTaskIdsRef.current.clear();
+  }, [activeBot?.id]);
+
   const overlayPlan = useMemo(() => {
     const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
     for (const tk of trailingLiveTasks) {
+      seenOverlayTaskIdsRef.current.add(tk.id);
       items.push({ key: `live-task-${tk.id}`, createdAt: tk.createdAt, isBlockingPrompt: false, payload: { kind: 'task', task: tk } });
     }
     for (const apr of approvals) {
@@ -885,8 +891,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             botId={activeBot!.id}
             bots={bots}
             task={p.task}
-            tasks={tasks}
-            taskToolMap={taskToolMap}
+            tasks={EMPTY_TASKS}
+            liveTool={taskToolMap[p.task.id] || ''}
             lang={lang}
             onInspectTask={onInspectTask}
             onInspectRipple={onInspectRipple}
@@ -1103,10 +1109,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               }
 
               const m = entry.msg;
-              const freshClass =
-                m.id === syncSeamlessFinalId || seamlessFinalIdsRef.current.has(m.id) || seenIds.has(m.id)
-                  ? ''
-                  : ' fresh';
               const isStageRow = m.role === 'stage' && Boolean(m.stage);
               const isCardRow = m.role === 'card' && Boolean(m.card);
               const isSubStageRow =
@@ -1115,7 +1117,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   (m.stage!.kind === 'ripple' && Boolean(m.stage!.rippleId)));
               const isRippleStageRow = isSubStageRow && m.stage!.kind === 'ripple';
               const stageTask = isSubStageRow && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined;
-              const needsLiveTaskTools = isRippleStageRow || (isSubStageRow && Boolean(stageTask && isSubBotRunning(stageTask.status)));
+              const promotedFromOverlay = Boolean(isSubStageRow && m.stage?.taskId && seenOverlayTaskIdsRef.current.has(m.stage.taskId));
+              const freshClass =
+                m.id === syncSeamlessFinalId || seamlessFinalIdsRef.current.has(m.id) || seenIds.has(m.id) || promotedFromOverlay
+                  ? ''
+                  : ' fresh';
+              const stageLiveTool = !isRippleStageRow && isSubStageRow && m.stage?.taskId && stageTask && isSubBotRunning(stageTask.status)
+                ? (taskToolMap[m.stage.taskId] || '')
+                : undefined;
               const hasStageTask = Boolean(
                 m.role === 'assistant' && m.stage?.kind === 'task' && m.stage.taskId && stageTaskIds.has(m.stage.taskId)
               );
@@ -1156,7 +1165,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       stageTask={stageTask}
                       stageRipple={isSubStageRow && m.stage?.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
                       tasks={isRippleStageRow ? tasks : undefined}
-                      taskToolMap={needsLiveTaskTools ? taskToolMap : undefined}
+                      taskToolMap={isRippleStageRow ? taskToolMap : undefined}
+                      stageLiveTool={stageLiveTool}
                       onInspectTask={isSubStageRow ? onInspectTask : undefined}
                       onInspectRipple={isSubStageRow ? onInspectRipple : undefined}
                       onCloseRipple={isSubStageRow ? onCloseRipple : undefined}

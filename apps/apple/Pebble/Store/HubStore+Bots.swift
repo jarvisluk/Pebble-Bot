@@ -433,7 +433,7 @@ extension HubStore {
             if merged.placement == nil { merged.placement = list[idx].placement }; let prevStatus = list[idx].status; list[idx] = merged
             if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
         } else { list.insert(merged, at: 0) }
-        tasks[merged.botId] = list; syncTaskLiveState(merged); let botName = bot(for: merged.botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
+        tasks[merged.botId] = list; syncSingleTaskChannel(merged, botTaskList: list); syncTaskLiveState(merged); let botName = bot(for: merged.botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
     }
     @discardableResult func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
         let isUnfiltered = (kind ?? "").isEmpty && (status ?? "").isEmpty
@@ -442,7 +442,7 @@ extension HubStore {
             let task = Task<[BotTask], Error> { @MainActor in
                 let r: TasksResp = try await self.callAPI("/api/bots/\(enc(botId))/tasks?limit=\(limit)"); let list = r.tasks ?? []
                 if self.taskLoadSeq[botId] == seq, !Task.isCancelled {
-                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; for tk in list { self.syncTaskLiveState(tk) }; let botName = self.bot(for: botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
+                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; self.syncBotTaskChannels(for: botId, tasks: list); for tk in list { self.syncTaskLiveState(tk) }; let botName = self.bot(for: botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
                 }
                 return list
             }
