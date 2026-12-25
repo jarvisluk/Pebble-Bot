@@ -143,6 +143,7 @@ class CustomApiSpeechEngine(
     ): ByteArray? {
         val pcmBuffer = ByteArrayOutputStream()
         val readBuf = ShortArray(CHUNK_SAMPLES)
+        val byteChunk = ByteArray(CHUNK_SAMPLES * 2)
         try {
             factory().use { src ->
                 listener.onReady()
@@ -153,9 +154,11 @@ class CustomApiSpeechEngine(
                     for (i in 0 until count) {
                         val sample = readBuf[i].toInt()
                         sumSq += (sample * sample).toDouble()
-                        pcmBuffer.write(sample and 0xFF)
-                        pcmBuffer.write((sample shr 8) and 0xFF)
+                        val byteOffset = i * 2
+                        byteChunk[byteOffset] = (sample and 0xFF).toByte()
+                        byteChunk[byteOffset + 1] = ((sample shr 8) and 0xFF).toByte()
                     }
+                    pcmBuffer.write(byteChunk, 0, count * 2)
                     val rms = sqrt(sumSq / count) / Short.MAX_VALUE.toDouble()
                     listener.onAudioLevel((rms * 4.5).toFloat().coerceIn(0f, 1f))
                 }
@@ -217,6 +220,7 @@ class CustomApiSpeechEngine(
         audioRecord = record
         val pcmBuffer = ByteArrayOutputStream()
         val readBuf = ShortArray(CHUNK_SAMPLES)
+        val byteChunk = ByteArray(CHUNK_SAMPLES * 2)
         try {
             record.startRecording()
             listener.onReady()
@@ -227,9 +231,11 @@ class CustomApiSpeechEngine(
                     for (i in 0 until count) {
                         val sample = readBuf[i].toInt()
                         sumSq += (sample * sample).toDouble()
-                        pcmBuffer.write(sample and 0xFF)
-                        pcmBuffer.write((sample shr 8) and 0xFF)
+                        val byteOffset = i * 2
+                        byteChunk[byteOffset] = (sample and 0xFF).toByte()
+                        byteChunk[byteOffset + 1] = ((sample shr 8) and 0xFF).toByte()
                     }
+                    pcmBuffer.write(byteChunk, 0, count * 2)
                     val rms = sqrt(sumSq / count) / Short.MAX_VALUE.toDouble()
                     listener.onAudioLevel((rms * 4.5).toFloat().coerceIn(0f, 1f))
                 } else if (count < 0) {

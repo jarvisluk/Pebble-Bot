@@ -6,44 +6,59 @@ enum WavAudioEncoder {
     static func encodePCM16(samples: [Float], sampleRate: Int = 16_000) -> Data {
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
-        let dataSize = UInt32(samples.count * 2)
+        let sampleCount = samples.count
+        let dataSize = UInt32(sampleCount * 2)
         let byteRate = UInt32(sampleRate) * UInt32(numChannels) * UInt32(bitsPerSample / 8)
         let blockAlign = numChannels * (bitsPerSample / 8)
 
-        var data = Data(capacity: 44 + Int(dataSize))
-        data.append(contentsOf: "RIFF".utf8)
-        appendUInt32LE(&data, 36 + dataSize)
-        data.append(contentsOf: "WAVE".utf8)
-        data.append(contentsOf: "fmt ".utf8)
-        appendUInt32LE(&data, 16)
-        appendUInt16LE(&data, 1) // PCM
-        appendUInt16LE(&data, numChannels)
-        appendUInt32LE(&data, UInt32(sampleRate))
-        appendUInt32LE(&data, byteRate)
-        appendUInt16LE(&data, blockAlign)
-        appendUInt16LE(&data, bitsPerSample)
-        data.append(contentsOf: "data".utf8)
-        appendUInt32LE(&data, dataSize)
+        var data = Data(count: 44 + Int(dataSize))
+        data.withUnsafeMutableBytes { rawBuf in
+            guard let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            // "RIFF"
+            ptr[0] = 0x52; ptr[1] = 0x49; ptr[2] = 0x46; ptr[3] = 0x46
+            writeUInt32LE(ptr, at: 4, 36 + dataSize)
+            // "WAVE"
+            ptr[8] = 0x57; ptr[9] = 0x41; ptr[10] = 0x56; ptr[11] = 0x45
+            // "fmt "
+            ptr[12] = 0x66; ptr[13] = 0x6D; ptr[14] = 0x74; ptr[15] = 0x20
+            writeUInt32LE(ptr, at: 16, 16)
+            writeUInt16LE(ptr, at: 20, 1) // PCM
+            writeUInt16LE(ptr, at: 22, numChannels)
+            writeUInt32LE(ptr, at: 24, UInt32(sampleRate))
+            writeUInt32LE(ptr, at: 28, byteRate)
+            writeUInt16LE(ptr, at: 32, blockAlign)
+            writeUInt16LE(ptr, at: 34, bitsPerSample)
+            // "data"
+            ptr[36] = 0x64; ptr[37] = 0x61; ptr[38] = 0x74; ptr[39] = 0x61
+            writeUInt32LE(ptr, at: 40, dataSize)
 
-        for sample in samples {
-            let clamped = max(-1.0, min(1.0, sample))
-            let scaled = clamped < 0 ? clamped * 32768.0 : clamped * 32767.0
-            let int16 = Int16(max(-32768.0, min(32767.0, scaled.rounded())))
-            appendUInt16LE(&data, UInt16(bitPattern: int16))
+            var outOffset = 44
+            for i in 0..<sampleCount {
+                let sample = samples[i]
+                let clamped = sample < -1.0 ? -1.0 : (sample > 1.0 ? 1.0 : sample)
+                let scaled = clamped < 0 ? clamped * 32768.0 : clamped * 32767.0
+                let int16 = Int16(max(-32768.0, min(32767.0, scaled.rounded())))
+                let bits = UInt16(bitPattern: int16)
+                ptr[outOffset] = UInt8(bits & 0xFF)
+                ptr[outOffset + 1] = UInt8((bits >> 8) & 0xFF)
+                outOffset += 2
+            }
         }
         return data
     }
 
-    private static func appendUInt16LE(_ data: inout Data, _ v: UInt16) {
-        data.append(UInt8(v & 0xFF))
-        data.append(UInt8((v >> 8) & 0xFF))
+    @inline(__always)
+    private static func writeUInt16LE(_ ptr: UnsafeMutablePointer<UInt8>, at offset: Int, _ v: UInt16) {
+        ptr[offset] = UInt8(v & 0xFF)
+        ptr[offset + 1] = UInt8((v >> 8) & 0xFF)
     }
 
-    private static func appendUInt32LE(_ data: inout Data, _ v: UInt32) {
-        data.append(UInt8(v & 0xFF))
-        data.append(UInt8((v >> 8) & 0xFF))
-        data.append(UInt8((v >> 16) & 0xFF))
-        data.append(UInt8((v >> 24) & 0xFF))
+    @inline(__always)
+    private static func writeUInt32LE(_ ptr: UnsafeMutablePointer<UInt8>, at offset: Int, _ v: UInt32) {
+        ptr[offset] = UInt8(v & 0xFF)
+        ptr[offset + 1] = UInt8((v >> 8) & 0xFF)
+        ptr[offset + 2] = UInt8((v >> 16) & 0xFF)
+        ptr[offset + 3] = UInt8((v >> 24) & 0xFF)
     }
 }
 

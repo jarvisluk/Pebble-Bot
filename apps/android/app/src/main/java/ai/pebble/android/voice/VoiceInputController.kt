@@ -234,7 +234,9 @@ class VoiceInputController(
                     val cur = _state.value
                     if (cur is VoiceInputUiState.Listening) {
                         val clamped = if (level.isNaN()) 0f else level.coerceIn(0f, 1f)
-                        _state.value = cur.copy(audioLevel = clamped)
+                        if (clamped != cur.audioLevel) {
+                            _state.value = cur.copy(audioLevel = clamped)
+                        }
                     }
                 }
 

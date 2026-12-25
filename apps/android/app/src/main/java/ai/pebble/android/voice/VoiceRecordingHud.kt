@@ -33,11 +33,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+private val VOICE_HUD_SHAPE = RoundedCornerShape(16.dp)
+private val AUDIO_LEVEL_MULTIPLIERS = floatArrayOf(0.45f, 0.85f, 1.0f, 0.7f, 0.4f)
 
 @Composable
 internal fun VoiceRecordingHud(
@@ -63,11 +67,11 @@ internal fun VoiceRecordingHud(
         }
         Surface(
             color = p.card,
-            shape = RoundedCornerShape(16.dp),
+            shape = VOICE_HUD_SHAPE,
             shadowElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                .border(1.dp, borderColor, VOICE_HUD_SHAPE)
                 .testTag("voice_recording_hud"),
         ) {
             when (state) {
@@ -312,20 +316,21 @@ private fun AudioLevelBars(
     inactiveColor: androidx.compose.ui.graphics.Color,
 ) {
     val clamped = level.coerceIn(0f, 1f)
-    val multipliers = listOf(0.45f, 0.85f, 1.0f, 0.7f, 0.4f)
+    val barColor = if (clamped > 0.05f) activeColor else inactiveColor
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier.height(22.dp),
     ) {
-        multipliers.forEach { mult ->
-            val barHeight = (5f + 16f * clamped * mult).dp
+        AUDIO_LEVEL_MULTIPLIERS.forEach { mult ->
+            val targetScaleY = (5f + 16f * clamped * mult) / 22f
             Box(
                 modifier = Modifier
                     .width(3.dp)
-                    .height(barHeight)
+                    .height(22.dp)
+                    .graphicsLayer { scaleY = targetScaleY }
                     .clip(CircleShape)
-                    .background(if (clamped > 0.05f) activeColor else inactiveColor),
+                    .background(barColor),
             )
         }
     }

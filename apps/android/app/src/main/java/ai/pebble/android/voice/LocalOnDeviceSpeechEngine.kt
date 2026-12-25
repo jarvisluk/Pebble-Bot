@@ -97,6 +97,7 @@ class LocalOnDeviceSpeechEngine(
             audioRecord = record
             val pcmBuffer = ByteArrayOutputStream()
             val readBuf = ShortArray(CHUNK_SAMPLES)
+            val byteChunk = ByteArray(CHUNK_SAMPLES * 2)
             try {
                 record.startRecording()
                 listener.onReady()
@@ -107,9 +108,11 @@ class LocalOnDeviceSpeechEngine(
                         for (i in 0 until count) {
                             val sample = readBuf[i].toInt()
                             sumSq += (sample * sample).toDouble()
-                            pcmBuffer.write(sample and 0xFF)
-                            pcmBuffer.write((sample shr 8) and 0xFF)
+                            val byteOffset = i * 2
+                            byteChunk[byteOffset] = (sample and 0xFF).toByte()
+                            byteChunk[byteOffset + 1] = ((sample shr 8) and 0xFF).toByte()
                         }
+                        pcmBuffer.write(byteChunk, 0, count * 2)
                         val rms = sqrt(sumSq / count) / Short.MAX_VALUE.toDouble()
                         val level = (rms * 4.5).toFloat().coerceIn(0f, 1f)
                         listener.onAudioLevel(level)
