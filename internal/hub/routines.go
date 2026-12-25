@@ -571,6 +571,7 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 }
 func (h *Hub) setBotSchedulesLocked(lane *botLane, schedules []config.ScheduleConfig) {
 	lane.bot.Schedules = schedules
+	lane.enabledRoutines = buildEnabledRoutines(schedules)
 	for i := range h.cfg.Bots {
 		if h.cfg.Bots[i].ID == lane.bot.ID {
 			h.cfg.Bots[i].Schedules = schedules

@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay, thoughtSyncMinDeltaBytes = 64 << 10, 4 << 10, 64 << 10, 200, 40, 256, 8 * time.Millisecond, 128
+const liveTextMaxBytes, liveTextInitialCap, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay, thoughtSyncMinDeltaBytes = 64 << 10, 4 << 10, 4 << 10, 64 << 10, 200, 40, 256, 8 * time.Millisecond, 128
 
 type LiveTurnStep struct {
 	Seq       int64  `json:"seq"`
@@ -552,7 +552,11 @@ func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, starte
 	turnID := fmt.Sprintf("%s:%d:%d", sessionID, turnNum, startedAt.UnixMilli())
 	lane.liveMu.Lock()
 	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedAt.UnixMilli()}
-	lane.liveChunk = nil
+	if cap(lane.liveChunk) <= 4096 {
+		lane.liveChunk = lane.liveChunk[:0]
+	} else {
+		lane.liveChunk = nil
+	}
 	lane.stopLiveTimerLocked()
 	lane.liveMu.Unlock()
 }
@@ -567,7 +571,11 @@ func (h *Hub) ensureLiveTurn(lane *botLane, sessionID string, turnNum int, start
 	}
 	turnID := fmt.Sprintf("%s:%d:%d", sessionID, turnNum, startedAt.UnixMilli())
 	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedAt.UnixMilli()}
-	lane.liveChunk = nil
+	if cap(lane.liveChunk) <= 4096 {
+		lane.liveChunk = lane.liveChunk[:0]
+	} else {
+		lane.liveChunk = nil
+	}
 	lane.stopLiveTimerLocked()
 	lane.liveMu.Unlock()
 	return true
@@ -579,7 +587,12 @@ func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {
 	lane.liveMu.Lock()
 	evt, ok := h.takeLiveChunkEventLocked(lane)
 	snap := lane.live.clone()
-	lane.live, lane.liveChunk, lane.liveChunkDirty = nil, nil, false
+	lane.live, lane.liveChunkDirty = nil, false
+	if cap(lane.liveChunk) <= 4096 {
+		lane.liveChunk = lane.liveChunk[:0]
+	} else {
+		lane.liveChunk = nil
+	}
 	lane.stopLiveTimerLocked()
 	lane.liveMu.Unlock()
 	if ok {
@@ -775,10 +788,20 @@ func extractThoughtSummary(raw string) string {
 	return out
 }
 func (l *botLane) stopLiveTimerLocked() {
-	if l.liveTimer != nil {
+	if l.liveTimer != nil && l.liveTimerActive {
 		l.liveTimer.Stop()
-		l.liveTimer = nil
 	}
+	l.liveTimerActive = false
+	l.liveTimerDueAt = time.Time{}
+}
+func (h *Hub) armLiveTimerLocked(lane *botLane, wait time.Duration) {
+	lane.liveTimerDueAt = time.Now().Add(wait)
+	lane.liveTimerActive = true
+	if lane.liveTimer == nil {
+		lane.liveTimer = time.AfterFunc(wait, func() { h.flushLiveChunk(lane) })
+		return
+	}
+	lane.liveTimer.Reset(wait)
 }
 func (h *Hub) liveSealProse(lane *botLane) {
 	if lane == nil {
@@ -864,7 +887,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 			remProse := liveProseMaxBytes - (lt.textBuf.Len() - lt.proseStartOffset)
 			if len(visibleChunk) <= remText && len(visibleChunk) <= remProse {
 				if lt.textBuf.Cap() == 0 {
-					lt.textBuf.Grow(max(512, len(visibleChunk)))
+					lt.textBuf.Grow(max(liveTextInitialCap, len(visibleChunk)))
 				}
 				lt.textBuf.WriteString(visibleChunk)
 				lt.proseDirty = true
@@ -884,7 +907,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 						toWrite = truncateUTF8(toWrite, remText)
 					}
 					if lt.textBuf.Cap() == 0 {
-						lt.textBuf.Grow(max(512, len(toWrite)))
+						lt.textBuf.Grow(max(liveTextInitialCap, len(toWrite)))
 					}
 					lt.textBuf.WriteString(toWrite)
 				}
@@ -907,7 +930,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 					toWrite = truncateUTF8(toWrite, rem)
 				}
 				if lt.textBuf.Cap() == 0 {
-					lt.textBuf.Grow(max(512, len(toWrite)))
+					lt.textBuf.Grow(max(liveTextInitialCap, len(toWrite)))
 				}
 				lt.textBuf.WriteString(toWrite)
 			}
@@ -928,18 +951,18 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		}
 		lane.liveChunk, lane.liveChunkDirty = append(lane.liveChunk, visibleChunk...), true
 		now := time.Now()
-		leadingReady := lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay)
+		leadingReady := !lane.liveTimerActive && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay)
 		if len(lane.liveChunk) >= liveChunkFlushBytes || leadingReady {
 			if evt, ok := h.takeLiveChunkEventLocked(lane); ok {
 				toBroadcast[nEvents] = evt
 				nEvents++
 			}
-		} else if lane.liveTimer == nil {
+		} else if !lane.liveTimerActive {
 			wait := liveChunkFlushDelay - now.Sub(lane.liveLastFlush)
 			if wait < time.Millisecond {
 				wait = time.Millisecond
 			}
-			lane.liveTimer = time.AfterFunc(wait, func() { h.flushLiveChunk(lane) })
+			h.armLiveTimerLocked(lane, wait)
 		}
 	}
 	lane.liveMu.Unlock()
@@ -1007,14 +1030,14 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.activeThoughtBuf.WriteString(toWrite)
 		lt.thoughtDirty, lane.liveChunkDirty = true, true
 		now := time.Now()
-		if lane.liveTimer == nil && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay) {
+		if !lane.liveTimerActive && (lane.liveLastFlush.IsZero() || now.Sub(lane.liveLastFlush) >= liveChunkFlushDelay) {
 			postEvt, hasPostEvt = h.takeLiveChunkEventLocked(lane)
-		} else if lane.liveTimer == nil {
+		} else if !lane.liveTimerActive {
 			wait := liveChunkFlushDelay - now.Sub(lane.liveLastFlush)
 			if wait < time.Millisecond {
 				wait = time.Millisecond
 			}
-			lane.liveTimer = time.AfterFunc(wait, func() { h.flushLiveChunk(lane) })
+			h.armLiveTimerLocked(lane, wait)
 		}
 	}
 	lane.liveMu.Unlock()
@@ -1126,6 +1149,12 @@ func (h *Hub) flushLiveChunk(lane *botLane) {
 		return
 	}
 	lane.liveMu.Lock()
+	if !lane.liveTimerDueAt.IsZero() && time.Now().Before(lane.liveTimerDueAt) {
+		lane.liveMu.Unlock()
+		return
+	}
+	lane.liveTimerActive = false
+	lane.liveTimerDueAt = time.Time{}
 	evt, ok := h.takeLiveChunkEventLocked(lane)
 	lane.liveMu.Unlock()
 	if ok {
@@ -1522,7 +1551,11 @@ func (s *taskLiveStreamer) flushLocked() {
 		return
 	}
 	chunk := string(s.pending)
-	s.pending = nil
+	if cap(s.pending) <= 4096 {
+		s.pending = s.pending[:0]
+	} else {
+		s.pending = nil
+	}
 	s.lastFlush = time.Now()
 	s.ops = append(s.ops, taskStreamOp{chunk: chunk, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()

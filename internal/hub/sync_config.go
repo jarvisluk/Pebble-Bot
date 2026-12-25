@@ -1618,6 +1618,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 			nextOrder = append(nextOrder, b.ID)
 			if lane, exists := h.lanes[b.ID]; exists {
 				lane.bot = b
+				lane.enabledRoutines = buildEnabledRoutines(b.Schedules)
 				if sessionCtxChanged || updatedSet[b.ID] {
 					nextSC := lane.bot.EffectiveSessionContext(h.cfg)
 					if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSCByID[b.ID], nextSC, lane.bot.Harness); reason != "" {

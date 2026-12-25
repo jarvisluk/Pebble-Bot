@@ -106,7 +106,10 @@ type botLane struct {
 	live                                                                                                                             *LiveTurnStatus
 	liveChunk                                                                                                                        []byte
 	liveChunkDirty                                                                                                                   bool
+	enabledRoutines                                                                                                                  []botRoutineRef
 	liveTimer                                                                                                                        *time.Timer
+	liveTimerActive                                                                                                                  bool
+	liveTimerDueAt                                                                                                                   time.Time
 	liveLastFlush                                                                                                                    time.Time
 	rotateMu                                                                                                                         sync.Mutex
 	pendingRotate                                                                                                                    bool
@@ -415,7 +418,7 @@ func (l *botLane) stop() {
 	l.waitStopped()
 }
 func (h *Hub) startLaneLocked(bot config.BotConfig) {
-	lane := &botLane{bot: bot, slots: make(chan struct{}, botLaneQueueCap), wakeCh: make(chan struct{}, 1), stopCh: make(chan struct{}), stopped: make(chan struct{})}
+	lane := &botLane{bot: bot, enabledRoutines: buildEnabledRoutines(bot.Schedules), slots: make(chan struct{}, botLaneQueueCap), wakeCh: make(chan struct{}, 1), stopCh: make(chan struct{}), stopped: make(chan struct{})}
 	h.hydrateLanePendingFromStore(lane)
 	h.lanes[bot.ID] = lane
 	h.order = append(h.order, bot.ID)
