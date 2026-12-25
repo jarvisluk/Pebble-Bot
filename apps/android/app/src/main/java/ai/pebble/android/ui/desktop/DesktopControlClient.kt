@@ -723,6 +723,7 @@ class DesktopControlClient {
     private var connectTimeoutRunnable: Runnable? = null
     private var pingRunnable: Runnable? = null
     private var reconnectRunnable: Runnable? = null
+    private val pingTracker = DesktopPingRttTracker()
     private val pendingInputSentAt = HashMap<Long, Pair<Long, String>>()
     private var lastInputRttLogMs: Long = 0L
 
@@ -992,6 +993,7 @@ class DesktopControlClient {
             pendingMove = null
             moveFlushScheduled = false
             pendingInputSentAt.clear()
+            pingTracker.reset()
         }
         if (prevWs != null) {
             SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() }
@@ -1054,6 +1056,7 @@ class DesktopControlClient {
             pendingMove = null
             moveFlushScheduled = false
             pendingInputSentAt.clear()
+            pingTracker.reset()
         }
         if (prevWs != null) {
             SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() }
@@ -1061,6 +1064,7 @@ class DesktopControlClient {
         activeUrl = url
         activeToken = token
         connected = false
+        rttMs = null
         val reqBuilder = ApiClient.attachClientHeaders(Request.Builder().url(url))
         if (token.isNotBlank()) {
             reqBuilder.addHeader("Authorization", "Bearer $token")
@@ -1080,16 +1084,40 @@ class DesktopControlClient {
                     connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                     connectTimeoutRunnable = null
                     connected = true
-                    webSocket.send(buildControlPingJson(System.currentTimeMillis()))
+                    val ping = synchronized(stateLock) {
+                        pingTracker.nextPing(
+                            nowMonoMs = SystemClock.elapsedRealtime(),
+                            wallMs = System.currentTimeMillis(),
+                        )
+                    }
+                    webSocket.send(ping.payload)
                     startPingLoop(myGen)
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (connGen != myGen) return
+                val nowMono = SystemClock.elapsedRealtime()
                 synchronized(stateLock) {
                     if (connGen != myGen) return
-                    lastActivityMs = SystemClock.elapsedRealtime()
+                    lastActivityMs = nowMono
+                }
+                if (DesktopV2WireCore.parsePongFast(text) != null) {
+                    val measured = synchronized(stateLock) {
+                        if (connGen != myGen) return
+                        pingTracker.handlePong(
+                            raw = text,
+                            nowMonoMs = nowMono,
+                            wallMs = System.currentTimeMillis(),
+                        )
+                    }
+                    if (measured != null) {
+                        mainHandler.post {
+                            if (connGen != myGen) return@post
+                            rttMs = measured
+                        }
+                    }
+                    return
                 }
                 val parsed = parseControlTextMessage(text) ?: return
                 mainHandler.post {
@@ -1154,7 +1182,11 @@ class DesktopControlClient {
                     handleDrop(sock, myGen, AtomicBoolean(false))
                     return
                 }
-                sock.send(buildControlPingJson(System.currentTimeMillis()))
+                val ping = synchronized(stateLock) {
+                    if (connGen != myGen || ws !== sock) null
+                    else pingTracker.nextPing(nowMonoMs = now, wallMs = System.currentTimeMillis())
+                } ?: return
+                sock.send(ping.payload)
                 mainHandler.postDelayed(this, DesktopV2Protocol.PING_INTERVAL_MS)
             }
         }
@@ -1352,9 +1384,7 @@ class DesktopControlClient {
                     lastClipboardSeq += 1L
                 }
             }
-            is DesktopControlMessage.Pong -> {
-                computeControlRttMs(msg.ts, System.currentTimeMillis())?.let { rttMs = it }
-            }
+            is DesktopControlMessage.Pong -> Unit
         }
     }
 

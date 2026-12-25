@@ -148,8 +148,9 @@ public enum PebbleStageStatusTone: Sendable {
     case offline
 }
 
-/// Optional configuration for the compact mobile floating top control pill.
-/// Displayed only on compact viewports (`< 540pt`) while desktop/wide viewports keep Scheme B1 edge chrome.
+/// Optional configuration for the mobile floating top control pill.
+/// Displayed on all touch platforms (iOS and iPadOS, including tablet viewports) when provided,
+/// while macOS keeps Scheme B1 edge chrome.
 public struct PebbleStageCompactTopPillConfig: Sendable {
     public var fpsText: String?
     public var isKeyboardActive: Bool
@@ -184,17 +185,91 @@ public struct PebbleStageCompactTopPillConfig: Sendable {
     }
 }
 
+/// Pure platform & viewport presentation policy for `PebbleStageChromeLayout`.
+///
+/// - Touch platforms (`isTouchPlatform == true`, i.e. iOS & iPadOS `#if !os(macOS)`):
+///   always show the mobile floating top pill when `hasCompactTopPill` is `true` (hiding the
+///   desktop edge anchor across both iPhone and iPad sizes such as 1024×768 / 1366×1024) and
+///   always present the control menu in a native bottom `.sheet`.
+/// - Desktop platforms (`isTouchPlatform == false`, i.e. macOS `#if os(macOS)`):
+///   always keep the Scheme B1 edge anchor and floating side panel drawer regardless of size.
+public struct PebbleStageChromePresentation: Equatable, Sendable {
+    public let showCompactPill: Bool
+    public let useNativeCompactSheet: Bool
+    public let showEdgeAnchor: Bool
+
+    public init(
+        showCompactPill: Bool,
+        useNativeCompactSheet: Bool,
+        showEdgeAnchor: Bool
+    ) {
+        self.showCompactPill = showCompactPill
+        self.useNativeCompactSheet = useNativeCompactSheet
+        self.showEdgeAnchor = showEdgeAnchor
+    }
+
+    public static func resolve(
+        viewportSize: CGSize,
+        isTouchPlatform: Bool,
+        hasCompactTopPill: Bool,
+        isDrawerOpen: Bool = false,
+        isKeyboardOpen: Bool = false
+    ) -> PebbleStageChromePresentation {
+        _ = viewportSize
+        let showCompactPill: Bool
+        let useNativeCompactSheet: Bool
+        if isTouchPlatform {
+            useNativeCompactSheet = true
+            showCompactPill = hasCompactTopPill
+        } else {
+            useNativeCompactSheet = false
+            showCompactPill = false
+        }
+        let showEdgeAnchor = !isDrawerOpen && !isKeyboardOpen && !showCompactPill
+        return PebbleStageChromePresentation(
+            showCompactPill: showCompactPill,
+            useNativeCompactSheet: useNativeCompactSheet,
+            showEdgeAnchor: showEdgeAnchor
+        )
+    }
+
+    public static func resolveForCurrentPlatform(
+        viewportSize: CGSize,
+        hasCompactTopPill: Bool,
+        isDrawerOpen: Bool = false,
+        isKeyboardOpen: Bool = false
+    ) -> PebbleStageChromePresentation {
+        #if os(macOS)
+        return resolve(
+            viewportSize: viewportSize,
+            isTouchPlatform: false,
+            hasCompactTopPill: hasCompactTopPill,
+            isDrawerOpen: isDrawerOpen,
+            isKeyboardOpen: isKeyboardOpen
+        )
+        #else
+        return resolve(
+            viewportSize: viewportSize,
+            isTouchPlatform: true,
+            hasCompactTopPill: hasCompactTopPill,
+            isDrawerOpen: isDrawerOpen,
+            isKeyboardOpen: isKeyboardOpen
+        )
+        #endif
+    }
+}
+
 /// Unified Scheme B1 remote desktop HUD chrome shared across Pebble apps.
 ///
 /// Layout invariants:
-/// - Zero persistent top bar and zero persistent bottom dock on desktop/wide viewports.
-/// - On compact mobile viewports (`< 540pt`), an optional auto-fading floating top pill
-///   (`[‹] · [● FPS] · [Keyboard] · [⋯]`) clears OS left/right back-gesture zones.
-/// - Idle desktop handle: a 3pt × 46pt flush edge sliver hugging the docked edge (`trailing` or `leading`)
-///   with 0pt gap, resting opacity 0.24 (or amber highlight when `statusTone == .alert`).
-/// - Control Center Drawer: 296pt floating frosted side panel on wide viewports (`>= 540pt`),
-///   or native `.sheet` with `.presentationDetents([.medium, .large])`, visible drag indicator,
-///   and `.ultraThinMaterial` background on compact viewports (`< 540pt`).
+/// - Zero persistent top bar and zero persistent bottom dock on macOS desktop viewports.
+/// - On touch platforms (iOS & iPadOS, across both iPhone and iPad viewports), an optional
+///   auto-fading floating top pill (`[‹] · [● FPS] · [Keyboard] · [⋯]`) clears OS edge-swipe
+///   back-gesture zones and hides the desktop edge anchor.
+/// - Idle macOS desktop handle: a 3pt × 46pt flush edge sliver hugging the docked edge (`trailing`
+///   or `leading`) with 0pt gap, resting opacity 0.24 (or amber highlight when `statusTone == .alert`).
+/// - Control Center Drawer: 320pt floating frosted side panel on macOS, or native `.sheet` with
+///   `.presentationDetents([.medium, .large])` and visible drag indicator on all iOS & iPadOS viewports.
 public struct PebbleStageChromeLayout<
     TopBanner: View,
     KeyboardOverlay: View,
@@ -211,6 +286,7 @@ public struct PebbleStageChromeLayout<
     public let openControlsLabel: String
     public let closeControlsLabel: String
     public let resetZoomLabel: String
+    public let healthDockStrings: PebbleDesktopHealthDockStrings
     public let healthProvider: (() -> PebbleDesktopHealthMetrics)?
     public let onLowerQuality: (() -> Void)?
     public let onRefreshStream: (() -> Void)?
@@ -250,6 +326,7 @@ public struct PebbleStageChromeLayout<
         openControlsLabel: String = "Open Controls",
         closeControlsLabel: String = "Close Controls",
         resetZoomLabel: String = "Reset Zoom",
+        healthDockStrings: PebbleDesktopHealthDockStrings = .default,
         healthProvider: (() -> PebbleDesktopHealthMetrics)? = nil,
         onLowerQuality: (() -> Void)? = nil,
         onRefreshStream: (() -> Void)? = nil,
@@ -272,6 +349,7 @@ public struct PebbleStageChromeLayout<
         self.openControlsLabel = openControlsLabel
         self.closeControlsLabel = closeControlsLabel
         self.resetZoomLabel = resetZoomLabel
+        self.healthDockStrings = healthDockStrings
         self.healthProvider = healthProvider
         self.onLowerQuality = onLowerQuality
         self.onRefreshStream = onRefreshStream
@@ -308,17 +386,15 @@ public struct PebbleStageChromeLayout<
 
     public var body: some View {
         GeometryReader { geo in
-            let isCompactWidth = geo.size.width < Self.compactWidthBreakpoint
-            let isCompactHeight = geo.size.height < Self.compactHeightBreakpoint
-            #if os(macOS)
-            let isCompact = isCompactWidth
-            let useNativeCompactSheet = false
-            let showCompactPill = false
-            #else
-            let isCompact = isCompactWidth || isCompactHeight
-            let useNativeCompactSheet = isCompact
-            let showCompactPill = isCompact && compactTopPill != nil
-            #endif
+            let presentation = PebbleStageChromePresentation.resolveForCurrentPlatform(
+                viewportSize: geo.size,
+                hasCompactTopPill: compactTopPill != nil,
+                isDrawerOpen: isDrawerOpen,
+                isKeyboardOpen: isKeyboardOpen
+            )
+            let useNativeCompactSheet = presentation.useNativeCompactSheet
+            let showCompactPill = presentation.showCompactPill
+            let showEdgeAnchor = presentation.showEdgeAnchor
             let compactSheetBinding = Binding<Bool>(
                 get: { isDrawerOpen && useNativeCompactSheet },
                 set: { presented in
@@ -391,14 +467,15 @@ public struct PebbleStageChromeLayout<
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // 2. Resting edge anchor (single floating Pebble pill; auto-hides when drawer or keyboard is open)
-                if !isDrawerOpen && !isKeyboardOpen && !showCompactPill {
+                // 2. Resting edge anchor (macOS floating Pebble pill; hidden on iOS/iPadOS when top pill is present, or when drawer/keyboard is open)
+                if showEdgeAnchor {
                     if let healthProvider {
                         PebbleDesktopHealthDock(
                             edgeSide: edgeSide,
                             accentColor: accentColor,
                             inkColor: inkColor,
                             openControlsLabel: openControlsLabel,
+                            strings: healthDockStrings,
                             metricsProvider: healthProvider,
                             onOpenControlCenter: { openDrawer() },
                             onLowerQuality: onLowerQuality,
@@ -426,7 +503,7 @@ public struct PebbleStageChromeLayout<
                     }
                 }
 
-                // 3. Wide / desktop floating side panel (compact uses native .sheet below)
+                // 3. macOS desktop floating side panel (iOS & iPadOS use native .sheet below)
                 if isDrawerOpen && !useNativeCompactSheet {
                     Color.black.opacity(0.22)
                         .ignoresSafeArea()
@@ -579,7 +656,7 @@ public struct PebbleStageChromeLayout<
     }
 }
 
-/// Lightweight auto-fading floating top control pill for compact touch mobile viewports.
+/// Lightweight auto-fading floating top control pill for touch viewports (iOS & iPadOS).
 /// Layout: `[‹ Back] · [● FPS] · [Keyboard] · [⋯ Menu]`.
 public struct PebbleStageCompactTopPill: View {
     public let config: PebbleStageCompactTopPillConfig
@@ -1616,6 +1693,152 @@ private extension View {
     }
 }
 
+/// Localizable strings for `PebbleDesktopHealthDock` status titles, causes, labels, and action buttons.
+public struct PebbleDesktopHealthDockStrings: Equatable, Sendable {
+    public var smoothTitle: String
+    public var jitterTitle: String
+    public var lagTitle: String
+    public var reconnectingTitle: String
+    public var reconnectingCause: String
+    public var lagHighRttCauseFormat: String
+    public var lagLowFpsCauseFormat: String
+    public var lagGenericCause: String
+    public var jitterHighRttCauseFormat: String
+    public var jitterGenericCause: String
+    public var healthyCause: String
+    public var retryButton: String
+    public var inspectButton: String
+    public var dismissAlertLabel: String
+    public var closeDiagnosticsLabel: String
+    public var liveTelemetryFallback: String
+    public var fpsMetricLabel: String
+    public var latencyMetricLabel: String
+    public var bitrateMetricLabel: String
+    public var drops30sMetricLabel: String
+    public var trend30sLabel: String
+    public var trendSummaryFormat: String
+    public var lowerQualityButton: String
+    public var reconnectButton: String
+    public var refreshButton: String
+
+    public init(
+        smoothTitle: String = "Smooth",
+        jitterTitle: String = "Slight jitter",
+        lagTitle: String = "Connection lag",
+        reconnectingTitle: String = "Reconnecting",
+        reconnectingCause: String = "Stream interrupted — trying to restore the session.",
+        lagHighRttCauseFormat: String = "High network latency ({rtt} ms).",
+        lagLowFpsCauseFormat: String = "Frame rate dropped to {fps} fps.",
+        lagGenericCause: String = "Recent packet loss or frame stalls detected.",
+        jitterHighRttCauseFormat: String = "Network latency fluctuating around {rtt} ms.",
+        jitterGenericCause: String = "Minor frame pacing variance detected.",
+        healthyCause: String = "Connection is steady with low latency.",
+        retryButton: String = "Retry",
+        inspectButton: String = "Inspect",
+        dismissAlertLabel: String = "Dismiss alert",
+        closeDiagnosticsLabel: String = "Close diagnostics",
+        liveTelemetryFallback: String = "Live telemetry",
+        fpsMetricLabel: String = "FPS",
+        latencyMetricLabel: String = "Latency",
+        bitrateMetricLabel: String = "Bitrate",
+        drops30sMetricLabel: String = "30s Drops",
+        trend30sLabel: String = "30s FPS trend",
+        trendSummaryFormat: String = "Avg {avgFps} fps · Peak {peakRtt} ms",
+        lowerQualityButton: String = "Lower quality",
+        reconnectButton: String = "Reconnect",
+        refreshButton: String = "Refresh"
+    ) {
+        self.smoothTitle = smoothTitle
+        self.jitterTitle = jitterTitle
+        self.lagTitle = lagTitle
+        self.reconnectingTitle = reconnectingTitle
+        self.reconnectingCause = reconnectingCause
+        self.lagHighRttCauseFormat = lagHighRttCauseFormat
+        self.lagLowFpsCauseFormat = lagLowFpsCauseFormat
+        self.lagGenericCause = lagGenericCause
+        self.jitterHighRttCauseFormat = jitterHighRttCauseFormat
+        self.jitterGenericCause = jitterGenericCause
+        self.healthyCause = healthyCause
+        self.retryButton = retryButton
+        self.inspectButton = inspectButton
+        self.dismissAlertLabel = dismissAlertLabel
+        self.closeDiagnosticsLabel = closeDiagnosticsLabel
+        self.liveTelemetryFallback = liveTelemetryFallback
+        self.fpsMetricLabel = fpsMetricLabel
+        self.latencyMetricLabel = latencyMetricLabel
+        self.bitrateMetricLabel = bitrateMetricLabel
+        self.drops30sMetricLabel = drops30sMetricLabel
+        self.trend30sLabel = trend30sLabel
+        self.trendSummaryFormat = trendSummaryFormat
+        self.lowerQualityButton = lowerQualityButton
+        self.reconnectButton = reconnectButton
+        self.refreshButton = refreshButton
+    }
+
+    public static let `default` = PebbleDesktopHealthDockStrings()
+
+    /// Canonical i18n keys matching the shared Pebble ecosystem catalog.
+    public enum I18nKeys {
+        public static let smoothTitle = "deskHealthSmoothTitle"
+        public static let jitterTitle = "deskHealthJitterTitle"
+        public static let lagTitle = "deskHealthLagTitle"
+        public static let reconnectingTitle = "deskHealthReconnectingTitle"
+        public static let reconnectingCause = "deskHealthReconnectingCause"
+        public static let lagHighRttCauseFormat = "deskHealthLagHighRttCause"
+        public static let lagLowFpsCauseFormat = "deskHealthLagLowFpsCause"
+        public static let lagGenericCause = "deskHealthLagCause"
+        public static let jitterHighRttCauseFormat = "deskHealthJitterHighRttCause"
+        public static let jitterGenericCause = "deskHealthJitterCause"
+        public static let healthyCause = "deskHealthSmoothCause"
+        public static let retryButton = "deskHealthRetryBtn"
+        public static let inspectButton = "deskHealthInspectBtn"
+        public static let dismissAlertLabel = "deskHealthDismissLabel"
+        public static let closeDiagnosticsLabel = "close"
+        public static let liveTelemetryFallback = "deskHealthLiveFallback"
+        public static let fpsMetricLabel = "deskHealthFps"
+        public static let latencyMetricLabel = "deskHealthLatency"
+        public static let bitrateMetricLabel = "deskHealthBitrate"
+        public static let drops30sMetricLabel = "deskHealthDrops30s"
+        public static let trend30sLabel = "deskHealthTrend30s"
+        public static let trendSummaryFormat = "deskHealthTrendSummary"
+        public static let lowerQualityButton = "deskHealthLowerQualityBtn"
+        public static let reconnectButton = "deskHealthReconnectNowBtn"
+        public static let refreshButton = "deskHealthRefreshBtn"
+    }
+
+    /// Builds localized health dock strings from a `(key, defaultValue)` lookup closure.
+    public static func localized(_ localize: (String, String) -> String) -> PebbleDesktopHealthDockStrings {
+        let fallback = Self.default
+        return PebbleDesktopHealthDockStrings(
+            smoothTitle: localize(I18nKeys.smoothTitle, fallback.smoothTitle),
+            jitterTitle: localize(I18nKeys.jitterTitle, fallback.jitterTitle),
+            lagTitle: localize(I18nKeys.lagTitle, fallback.lagTitle),
+            reconnectingTitle: localize(I18nKeys.reconnectingTitle, fallback.reconnectingTitle),
+            reconnectingCause: localize(I18nKeys.reconnectingCause, fallback.reconnectingCause),
+            lagHighRttCauseFormat: localize(I18nKeys.lagHighRttCauseFormat, fallback.lagHighRttCauseFormat),
+            lagLowFpsCauseFormat: localize(I18nKeys.lagLowFpsCauseFormat, fallback.lagLowFpsCauseFormat),
+            lagGenericCause: localize(I18nKeys.lagGenericCause, fallback.lagGenericCause),
+            jitterHighRttCauseFormat: localize(I18nKeys.jitterHighRttCauseFormat, fallback.jitterHighRttCauseFormat),
+            jitterGenericCause: localize(I18nKeys.jitterGenericCause, fallback.jitterGenericCause),
+            healthyCause: localize(I18nKeys.healthyCause, fallback.healthyCause),
+            retryButton: localize(I18nKeys.retryButton, fallback.retryButton),
+            inspectButton: localize(I18nKeys.inspectButton, fallback.inspectButton),
+            dismissAlertLabel: localize(I18nKeys.dismissAlertLabel, fallback.dismissAlertLabel),
+            closeDiagnosticsLabel: localize(I18nKeys.closeDiagnosticsLabel, fallback.closeDiagnosticsLabel),
+            liveTelemetryFallback: localize(I18nKeys.liveTelemetryFallback, fallback.liveTelemetryFallback),
+            fpsMetricLabel: localize(I18nKeys.fpsMetricLabel, fallback.fpsMetricLabel),
+            latencyMetricLabel: localize(I18nKeys.latencyMetricLabel, fallback.latencyMetricLabel),
+            bitrateMetricLabel: localize(I18nKeys.bitrateMetricLabel, fallback.bitrateMetricLabel),
+            drops30sMetricLabel: localize(I18nKeys.drops30sMetricLabel, fallback.drops30sMetricLabel),
+            trend30sLabel: localize(I18nKeys.trend30sLabel, fallback.trend30sLabel),
+            trendSummaryFormat: localize(I18nKeys.trendSummaryFormat, fallback.trendSummaryFormat),
+            lowerQualityButton: localize(I18nKeys.lowerQualityButton, fallback.lowerQualityButton),
+            reconnectButton: localize(I18nKeys.reconnectButton, fallback.reconnectButton),
+            refreshButton: localize(I18nKeys.refreshButton, fallback.refreshButton)
+        )
+    }
+}
+
 /// Native SwiftUI Connection Health Dock:
 /// Peeking Pebble mascot stacked ABOVE a 3-bar vertical signal sliver on the stage edge,
 /// auto-popping restrained warm-charcoal capsule on lag/reconnecting, and 1-tap 30s diagnostics popover.
@@ -1624,6 +1847,7 @@ public struct PebbleDesktopHealthDock: View {
     public let accentColor: Color
     public let inkColor: Color
     public let openControlsLabel: String
+    public let strings: PebbleDesktopHealthDockStrings
     public let metricsProvider: () -> PebbleDesktopHealthMetrics
     public let onOpenControlCenter: () -> Void
     public let onLowerQuality: (() -> Void)?
@@ -1663,6 +1887,7 @@ public struct PebbleDesktopHealthDock: View {
         accentColor: Color = Color(red: 0.478, green: 0.667, blue: 0.596),
         inkColor: Color = Color(red: 0.953, green: 0.945, blue: 0.933),
         openControlsLabel: String = "Open Controls",
+        strings: PebbleDesktopHealthDockStrings = .default,
         metricsProvider: @escaping () -> PebbleDesktopHealthMetrics,
         onOpenControlCenter: @escaping () -> Void,
         onLowerQuality: (() -> Void)? = nil,
@@ -1677,6 +1902,7 @@ public struct PebbleDesktopHealthDock: View {
         self.accentColor = accentColor
         self.inkColor = inkColor
         self.openControlsLabel = openControlsLabel
+        self.strings = strings
         self.metricsProvider = metricsProvider
         self.onOpenControlCenter = onOpenControlCenter
         self.onLowerQuality = onLowerQuality
@@ -1699,33 +1925,36 @@ public struct PebbleDesktopHealthDock: View {
 
     private var statusTitle: String {
         switch healthEval.tier {
-        case .healthy: return "Smooth"
-        case .jitter: return "Slight jitter"
-        case .lag: return "Connection lag"
-        case .reconnecting: return "Reconnecting"
+        case .healthy: return strings.smoothTitle
+        case .jitter: return strings.jitterTitle
+        case .lag: return strings.lagTitle
+        case .reconnecting: return strings.reconnectingTitle
         }
     }
 
     private var causeText: String {
         switch healthEval.tier {
         case .reconnecting:
-            return "Stream interrupted — trying to restore the session."
+            return strings.reconnectingCause
         case .lag:
             if metrics.rttMs >= 180 {
-                return "High network latency (\(Int(metrics.rttMs.rounded())) ms)."
+                return strings.lagHighRttCauseFormat
+                    .replacingOccurrences(of: "{rtt}", with: "\(Int(metrics.rttMs.rounded()))")
             }
             if metrics.fps > 0 && metrics.fps < 22 {
-                return "Frame rate dropped to \(Int(metrics.fps.rounded())) fps."
+                return strings.lagLowFpsCauseFormat
+                    .replacingOccurrences(of: "{fps}", with: "\(Int(metrics.fps.rounded()))")
             }
-            return "Recent packet loss or frame stalls detected."
+            return strings.lagGenericCause
         case .jitter:
             if metrics.rttMs >= 80 {
-                return "Network latency fluctuating around \(Int(metrics.rttMs.rounded())) ms."
+                return strings.jitterHighRttCauseFormat
+                    .replacingOccurrences(of: "{rtt}", with: "\(Int(metrics.rttMs.rounded()))")
             }
-            return "Minor frame pacing variance detected."
+            return strings.jitterGenericCause
         case .healthy:
             let codecPart = metrics.codecLabel.isEmpty ? "" : "\(metrics.codecLabel) · "
-            return "\(codecPart)Connection is steady with low latency."
+            return "\(codecPart)\(strings.healthyCause)"
         }
     }
 
@@ -1932,7 +2161,7 @@ public struct PebbleDesktopHealthDock: View {
                     .lineLimit(1)
             }
             if healthEval.tier == .reconnecting, let onRefreshStream {
-                Button("Retry") {
+                Button(strings.retryButton) {
                     pebbleTriggerDesktopHaptic(.selection)
                     onRefreshStream()
                 }
@@ -1945,7 +2174,7 @@ public struct PebbleDesktopHealthDock: View {
                 .contentShape(Capsule())
                 .buttonStyle(PebbleInstantButtonStyle())
             } else {
-                Button("Inspect") {
+                Button(strings.inspectButton) {
                     pebbleTriggerDesktopHaptic(.selection)
                     isPopoverOpen = true
                 }
@@ -1969,8 +2198,8 @@ public struct PebbleDesktopHealthDock: View {
                     .contentShape(Circle())
             }
             .buttonStyle(PebbleInstantButtonStyle())
-            .accessibilityLabel("Dismiss alert")
-            .help("Dismiss alert")
+            .accessibilityLabel(strings.dismissAlertLabel)
+            .help(strings.dismissAlertLabel)
         }
         .padding(.leading, 10)
         .padding(.trailing, 6)
@@ -2010,7 +2239,7 @@ public struct PebbleDesktopHealthDock: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(inkColor)
                         .lineLimit(1)
-                    Text(metrics.codecLabel.isEmpty ? "Live telemetry" : metrics.codecLabel)
+                    Text(metrics.codecLabel.isEmpty ? strings.liveTelemetryFallback : metrics.codecLabel)
                         .font(.caption2)
                         .foregroundStyle(inkColor.opacity(0.60))
                         .lineLimit(1)
@@ -2027,28 +2256,28 @@ public struct PebbleDesktopHealthDock: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(PebbleInstantButtonStyle())
-                .accessibilityLabel("Close diagnostics")
-                .help("Close diagnostics")
+                .accessibilityLabel(strings.closeDiagnosticsLabel)
+                .help(strings.closeDiagnosticsLabel)
             }
 
             HStack(spacing: 0) {
                 metricCell(
-                    label: "FPS",
+                    label: strings.fpsMetricLabel,
                     value: metrics.fps > 0 ? "\(Int(metrics.fps.rounded()))" : "--",
                     tint: tierColor
                 )
                 metricCell(
-                    label: "Latency",
+                    label: strings.latencyMetricLabel,
                     value: metrics.rttMs > 0 ? "\(Int(metrics.rttMs.rounded()))ms" : "--",
                     tint: inkColor
                 )
                 metricCell(
-                    label: "Bitrate",
+                    label: strings.bitrateMetricLabel,
                     value: bitrateLabel,
                     tint: inkColor
                 )
                 metricCell(
-                    label: "30s Drops",
+                    label: strings.drops30sMetricLabel,
                     value: "\(summary.totalDrops)",
                     tint: summary.totalDrops > 0 ? warnColor : inkColor
                 )
@@ -2056,11 +2285,15 @@ public struct PebbleDesktopHealthDock: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("30s FPS trend")
+                    Text(strings.trend30sLabel)
                         .font(.caption2)
                         .foregroundStyle(inkColor.opacity(0.55))
                     Spacer(minLength: 4)
-                    Text("Avg \(summary.avgFps) fps · Peak \(summary.peakRttMs) ms")
+                    Text(
+                        strings.trendSummaryFormat
+                            .replacingOccurrences(of: "{avgFps}", with: "\(summary.avgFps)")
+                            .replacingOccurrences(of: "{peakRtt}", with: "\(summary.peakRttMs)")
+                    )
                         .font(.caption2.monospaced())
                         .foregroundStyle(inkColor.opacity(0.55))
                         .lineLimit(1)
@@ -2077,7 +2310,7 @@ public struct PebbleDesktopHealthDock: View {
             if (!metrics.isLowQuality && onLowerQuality != nil) || onRefreshStream != nil {
                 HStack(spacing: 8) {
                     if !metrics.isLowQuality, let onLowerQuality {
-                        Button("Lower quality") {
+                        Button(strings.lowerQualityButton) {
                             pebbleTriggerDesktopHaptic(.selection)
                             onLowerQuality()
                         }
@@ -2088,7 +2321,7 @@ public struct PebbleDesktopHealthDock: View {
                         .buttonStyle(PebbleInstantButtonStyle())
                     }
                     if let onRefreshStream {
-                        Button(healthEval.tier == .reconnecting ? "Reconnect" : "Refresh") {
+                        Button(healthEval.tier == .reconnecting ? strings.reconnectButton : strings.refreshButton) {
                             pebbleTriggerDesktopHaptic(.selection)
                             onRefreshStream()
                         }

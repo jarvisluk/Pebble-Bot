@@ -3105,3 +3105,4 @@ export const zhCN: Record<string, string> = {
   youPrefix: '你：',
   zoomReset: '重置缩放',
 };
+export default zhCN;

@@ -6,6 +6,7 @@ import {
   extractAvcCodecFromAnnexB,
   workerSupportsDecodeCodec,
 } from '../components/desktop/desktopVideoWorkerProtocol.ts';
+import { DesktopPingRttTracker, parsePongFieldsFast } from '../components/desktop/desktopVideoWorkerCore.ts';
 
 function createMockWorker() {
   const sent = [];
@@ -398,4 +399,47 @@ test('desktopVideoWorker sends throttled PLI keyframe requests when waiting for 
     globalThis.VideoDecoder = prevVideoDecoder;
     globalThis.EncodedVideoChunk = prevEncodedVideoChunk;
   }
+});
+
+test('DesktopPingRttTracker computes true local RTT from seq/clientTs and ignores skewed host ts', () => {
+  const tracker = new DesktopPingRttTracker();
+  assert.equal(tracker.rttMs, null);
+
+  // Skewed host-only pong without any pending ping must stay null
+  assert.equal(tracker.handlePong('{"type":"pong","ts":1734500060000}', 1000, 1734500000000), null);
+  assert.equal(tracker.rttMs, null);
+
+  const p1 = tracker.nextPing(2000, 1734500000000);
+  assert.equal(p1.seq, 1);
+  assert.match(p1.payload, /"seq":1/);
+  assert.match(p1.payload, /"clientTs":1734500000000/);
+
+  const parsed = parsePongFieldsFast('{"type":"pong","seq":1,"ts":1734500099999,"clientTs":1734500000000}');
+  assert.deepEqual(parsed, { seq: 1, clientTs: 1734500000000, serverTs: 1734500099999 });
+
+  const r1 = tracker.handlePong(
+    '{"type":"pong","seq":1,"ts":1734500099999,"clientTs":1734500000000}',
+    2029,
+    1734500000029
+  );
+  assert.equal(r1, 29);
+  assert.equal(tracker.rttMs, 29);
+
+  // Echoed clientTs without seq works despite skewed host ts
+  const r2 = tracker.handlePong(
+    '{"type":"pong","ts":1734500999999,"clientTs":1734500005000}',
+    7044,
+    1734500005044
+  );
+  assert.equal(r2, 44);
+  assert.equal(tracker.rttMs, 44);
+
+  // Legacy server without seq/clientTs falls back to FIFO pending monotonic ping
+  tracker.nextPing(8000, 1734500010000);
+  const r3 = tracker.handlePong('{"type":"pong","ts":1734500999999}', 8063, 1734500010063);
+  assert.equal(r3, 63);
+  assert.equal(tracker.rttMs, 63);
+
+  tracker.reset();
+  assert.equal(tracker.rttMs, null);
 });

@@ -122,9 +122,22 @@ object DesktopControlJsonCore {
 
     fun buildBlurJson(): String = """{"type":"blur"}"""
 
-    fun buildPingJson(tsMs: Long): String = buildString(40) {
+    @JvmOverloads
+    fun buildPingJson(
+        tsMs: Long,
+        seq: Long? = null,
+        clientTsMs: Long = tsMs,
+    ): String = buildString(80) {
         append("""{"type":"ping","ts":""")
         append(tsMs)
+        if (seq != null && seq > 0L) {
+            append(""","seq":""")
+            append(seq)
+        }
+        if (clientTsMs > 0L) {
+            append(""","clientTs":""")
+            append(clientTsMs)
+        }
         append('}')
     }
 
@@ -201,5 +214,133 @@ object DesktopControlJsonCore {
         if (pongTs <= 0L) return null
         val diff = nowMs - pongTs
         return if (diff in 0L..60_000L) diff.toInt() else null
+    }
+
+    /**
+     * Computes true RTT (ms) from a `pong` reply using same-source local clocks:
+     * 1. Echoed `clientTs` (`nowMs - clientTs`) when present (immune to host↔client clock skew).
+     * 2. Local `fallbackSentMs` (`nowMs - fallbackSentMs`) only when a legacy server omits `clientTs`.
+     * Never subtracts host wall-clock `ts` from client time, and returns `null` until a valid
+     * sample is measured so UI displays `--`/`—` instead of `0 ms`.
+     */
+    @JvmOverloads
+    fun computePongRttMs(
+        clientTsMs: Long?,
+        nowMs: Long = System.currentTimeMillis(),
+        fallbackSentMs: Long? = null,
+        maxPlausibleMs: Long = 60_000L,
+    ): Int? {
+        if (clientTsMs != null && clientTsMs > 0L) {
+            val diff = nowMs - clientTsMs
+            return if (diff in 0L..maxPlausibleMs) diff.toInt() else null
+        }
+        if (fallbackSentMs != null && fallbackSentMs > 0L) {
+            val diff = nowMs - fallbackSentMs
+            return if (diff in 0L..maxPlausibleMs) diff.toInt() else null
+        }
+        return null
+    }
+}
+
+/**
+ * Bounded per-connection ping/pong RTT tracker for Android video & control WebSockets.
+ * Supports immediate first ping on open (zero initial sleep), monotonic `seq` matching,
+ * `clientTs` same-source clock delta, and FIFO fallback for legacy servers without `clientTs`.
+ */
+class DesktopPingRttTracker {
+    data class OutgoingPing(
+        val seq: Long,
+        val clientTsMs: Long,
+        val payload: String,
+    )
+
+    private var seqCounter: Long = 0L
+    private val pending = LinkedHashMap<Long, Long>()
+
+    var rttMs: Int? = null
+        private set
+
+    fun reset() {
+        seqCounter = 0L
+        pending.clear()
+        rttMs = null
+    }
+
+    @JvmOverloads
+    fun nextPing(
+        nowMonoMs: Long = System.nanoTime() / 1_000_000L,
+        wallMs: Long = System.currentTimeMillis(),
+    ): OutgoingPing {
+        prune(nowMonoMs)
+        seqCounter += 1L
+        val seq = seqCounter
+        pending[seq] = nowMonoMs
+        while (pending.size > MAX_ENTRIES) {
+            val oldestKey = pending.entries.firstOrNull()?.key ?: break
+            pending.remove(oldestKey)
+        }
+        val payload = DesktopControlJsonCore.buildPingJson(
+            tsMs = wallMs,
+            seq = seq,
+            clientTsMs = wallMs,
+        )
+        return OutgoingPing(seq = seq, clientTsMs = wallMs, payload = payload)
+    }
+
+    @JvmOverloads
+    fun handlePong(
+        raw: String,
+        nowMonoMs: Long = System.nanoTime() / 1_000_000L,
+        wallMs: Long = System.currentTimeMillis(),
+    ): Int? {
+        val pong = DesktopV2WireCore.parsePongFast(raw) ?: return null
+        prune(nowMonoMs)
+
+        val measured: Int? = when {
+            pong.seq != null && pending.containsKey(pong.seq) -> {
+                val sentMono = pending.remove(pong.seq)!!
+                val diff = nowMonoMs - sentMono
+                if (diff in 0L..MAX_PLAUSIBLE_RTT_MS) diff.toInt() else null
+            }
+            pong.clientTs != null -> {
+                DesktopControlJsonCore.computePongRttMs(
+                    clientTsMs = pong.clientTs,
+                    nowMs = wallMs,
+                    maxPlausibleMs = MAX_PLAUSIBLE_RTT_MS,
+                )
+            }
+            pending.isNotEmpty() -> {
+                val oldest = pending.entries.first()
+                pending.remove(oldest.key)
+                val diff = nowMonoMs - oldest.value
+                if (diff in 0L..MAX_PLAUSIBLE_RTT_MS) diff.toInt() else null
+            }
+            else -> null
+        }
+
+        if (measured != null) {
+            rttMs = measured
+        }
+        return measured
+    }
+
+    private fun prune(nowMonoMs: Long) {
+        if (pending.isEmpty()) return
+        val cutoff = nowMonoMs - MAX_AGE_MS
+        val it = pending.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.value < cutoff) {
+                it.remove()
+            } else {
+                break
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 64
+        private const val MAX_AGE_MS = 30_000L
+        private const val MAX_PLAUSIBLE_RTT_MS = 60_000L
     }
 }

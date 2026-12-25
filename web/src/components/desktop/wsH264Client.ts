@@ -32,7 +32,7 @@ import {
   encodeQoSFeedback,
   parseVideoErrorFast,
 } from './desktopVideoClientCore';
-import { encodePingControl, parsePongTsFast } from './desktopVideoWorkerCore';
+import { DesktopPingRttTracker, parsePongFieldsFast } from './desktopVideoWorkerCore';
 import { classifyDesktopV2SocketClose, parseDesktopV2ServerTextError } from './desktopV2WireCore';
 
 export { extractAvcCodecFromAnnexB };
@@ -809,6 +809,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
   }, WS_CONNECT_TIMEOUT_MS);
 
+  const pingTracker = new DesktopPingRttTracker();
   ws.onopen = () => {
     if (disposed || failureLatched) {
       dispose();
@@ -820,7 +821,8 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     connectTimer = null;
     onOpen(attemptId);
     armFirstFrameWatchdog();
-    sendRaw(encodePingControl(Date.now()));
+    pingTracker.reset();
+    sendRaw(pingTracker.nextPing().payload);
     pingTimer = window.setInterval(() => {
       if (disposed || failureLatched || ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
@@ -828,7 +830,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         latchAndCall(() => onPongTimeout(attemptId), 'pong_timeout');
         return;
       }
-      sendRaw(encodePingControl(now));
+      sendRaw(pingTracker.nextPing().payload);
     }, Math.min(PING_INTERVAL_MS, 2000));
     statsTimer = window.setInterval(() => {
       if (disposed || failureLatched || document.hidden) return;
@@ -873,11 +875,11 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     if (disposed || failureLatched) return;
     lastPongAt = Date.now();
     if (typeof ev.data === 'string') {
-      const pongTs = parsePongTsFast(ev.data);
-      if (pongTs !== null) {
-        if (pongTs > 0) {
-          lastRttMs = Math.max(0, Date.now() - pongTs);
-          setRtt(lastRttMs);
+      if (parsePongFieldsFast(ev.data) !== null) {
+        const measured = pingTracker.handlePong(ev.data);
+        if (measured !== null) {
+          lastRttMs = measured;
+          setRtt(measured);
         }
         return;
       }
@@ -969,9 +971,12 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           latchAndCall(() =>
             onError(attemptId, msg.code || 'stream_timeout', msg.error || '', msg.retryable !== false)
           );
-        } else if (msg.type === 'pong' && typeof msg.ts === 'number' && msg.ts > 0) {
-          lastRttMs = Math.max(0, Date.now() - msg.ts);
-          setRtt(lastRttMs);
+        } else if (msg.type === 'pong') {
+          const measured = pingTracker.handlePong(ev.data);
+          if (measured !== null) {
+            lastRttMs = measured;
+            setRtt(measured);
+          }
         }
       } catch {}
       return;

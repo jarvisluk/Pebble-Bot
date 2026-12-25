@@ -126,8 +126,9 @@ data class PebbleStageChromeColors(
 )
 
 /**
- * Optional configuration for the compact mobile floating top control pill.
- * Displayed only on compact viewports (< 540dp) while desktop/wide viewports keep Scheme B1 edge chrome.
+ * Optional configuration for the mobile floating top control pill.
+ * Displayed on all Android touch viewports (phones, foldables, and tablets) when provided,
+ * hiding the desktop edge anchor.
  */
 data class PebbleStageCompactTopPillConfig(
     val fpsText: String? = null,
@@ -147,17 +148,58 @@ data class PebbleStageCompactTopPillConfig(
 val PebbleStageDrawerTileHeight: Dp = 76.dp
 
 /**
+ * Cross-platform legacy compact viewport breakpoint constants (kept for contract parity with Apple).
+ */
+val PebbleStageCompactWidthBreakpoint: Dp = 540.dp
+val PebbleStageCompactHeightBreakpoint: Dp = 500.dp
+
+/**
+ * Resolved HUD chrome presentation flags for [PebbleStageChromeLayout].
+ *
+ * Mirrors Apple `PebbleStageChromePresentation` for touch platforms: all Android viewports
+ * (phones, foldables, and tablets such as 1024dp × 768dp or 1280dp × 800dp) unify on the
+ * floating top control pill (hiding the desktop edge anchor when provided) and the native
+ * Material 3 [ModalBottomSheet] drawer.
+ */
+data class PebbleStageChromePresentation(
+    val showCompactPill: Boolean,
+    val useNativeCompactSheet: Boolean,
+    val showEdgeAnchor: Boolean,
+)
+
+/**
+ * Pure presentation resolver for Android touch viewports (phones, foldables, tablets).
+ */
+fun resolvePebbleStageChromePresentation(
+    viewportWidthDp: Float,
+    viewportHeightDp: Float,
+    hasCompactTopPill: Boolean,
+    isDrawerOpen: Boolean = false,
+    isKeyboardOpen: Boolean = false,
+): PebbleStageChromePresentation {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredSize = viewportWidthDp + viewportHeightDp
+    val showCompactPill = hasCompactTopPill
+    val useNativeCompactSheet = true
+    val showEdgeAnchor = !isDrawerOpen && !isKeyboardOpen && !showCompactPill
+    return PebbleStageChromePresentation(
+        showCompactPill = showCompactPill,
+        useNativeCompactSheet = useNativeCompactSheet,
+        showEdgeAnchor = showEdgeAnchor,
+    )
+}
+
+/**
  * Unified Scheme B1 remote desktop HUD chrome shared across Pebble Android apps.
  *
- * Layout invariants (matching Apple PebbleStageChromeLayout):
- * - Zero persistent top bar and zero persistent bottom dock on desktop/wide viewports.
- * - On compact mobile viewports (< 540dp), an optional auto-fading floating top pill
- *   ([‹] · [● FPS] · [Keyboard] · [⋯]) clears OS left/right back-gesture zones.
- * - Idle desktop handle: a 3dp × 46dp flush edge sliver hugging the docked edge (END or START)
- *   inside a generous 48dp × 104dp invisible touch/swipe target.
- * - Control Center Drawer: 296dp floating side panel on wide viewports (>= 540dp),
- *   or native Material 3 [ModalBottomSheet] on compact viewports (< 540dp) with standard
- *   back-button dismiss and drag gesture.
+ * Layout invariants (matching Apple PebbleStageChromeLayout on touch platforms):
+ * - All Android touch viewports (phones, foldables, and tablets) display an optional auto-fading
+ *   floating top pill ([‹] · [● FPS] · [Keyboard] · [⋯]) when `compactTopPill` is provided,
+ *   clearing OS left/right back-gesture zones and hiding the desktop edge anchor.
+ * - Fallback edge handle (only when `compactTopPill == null`): a 3dp × 46dp flush edge sliver
+ *   hugging the docked edge (END or START) inside a generous 48dp × 104dp invisible touch/swipe target.
+ * - Control Center Drawer: unified native Material 3 [ModalBottomSheet] across all Android phone
+ *   and tablet viewports with standard back-button dismiss and drag gesture.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -183,10 +225,16 @@ fun PebbleStageChromeLayout(
     drawerContent: @Composable ColumnScope.(isCompact: Boolean) -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val isCompactWidth = maxWidth < 540.dp
-        val isCompactHeight = maxHeight < 500.dp
-        val isCompact = isCompactWidth || isCompactHeight
-        val showCompactPill = isCompact && compactTopPill != null
+        val presentation = resolvePebbleStageChromePresentation(
+            viewportWidthDp = maxWidth.value,
+            viewportHeightDp = maxHeight.value,
+            hasCompactTopPill = compactTopPill != null,
+            isDrawerOpen = isDrawerOpen,
+            isKeyboardOpen = isKeyboardOpen,
+        )
+        val useNativeCompactSheet = presentation.useNativeCompactSheet
+        val showCompactPill = presentation.showCompactPill
+        val showEdgeAnchor = presentation.showEdgeAnchor
         val reducedMotion = rememberPebbleReducedMotion()
         val isEnd = edgeSide == PebbleStageEdgeSide.END
         val viewportWidthPx = constraints.maxWidth.toFloat()
@@ -264,9 +312,9 @@ fun PebbleStageChromeLayout(
             keyboardOverlay()
         }
 
-        // 4. Resting edge anchor (single floating Pebble pill; auto-hides when drawer or keyboard is open)
+        // 4. Resting edge anchor (hidden on Android touch viewports when top pill is present, or when drawer/keyboard is open)
         AnimatedVisibility(
-            visible = !isDrawerOpen && !isKeyboardOpen && !showCompactPill,
+            visible = showEdgeAnchor,
             enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             modifier = Modifier.align(if (isEnd) Alignment.CenterEnd else Alignment.CenterStart),
@@ -341,9 +389,9 @@ fun PebbleStageChromeLayout(
             }
         }
 
-        // 5. Scrim backdrop for wide/desktop side panel only (compact uses native ModalBottomSheet scrim)
+        // 5. Scrim backdrop for wide/desktop side panel only (touch viewports use native ModalBottomSheet scrim)
         AnimatedVisibility(
-            visible = isDrawerOpen && !isCompact,
+            visible = isDrawerOpen && !useNativeCompactSheet,
             enter = fadeIn(PebbleMotion.fastTween(reducedMotion)),
             exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
             modifier = Modifier.fillMaxSize(),
@@ -360,8 +408,8 @@ fun PebbleStageChromeLayout(
             )
         }
 
-        // 6. Control Center Drawer (Wide: floating side panel; Compact: native Material 3 ModalBottomSheet)
-        if (isCompact) {
+        // 6. Control Center Drawer (Unified native Material 3 ModalBottomSheet across Android phone & tablet viewports)
+        if (useNativeCompactSheet) {
             if (isDrawerOpen) {
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
                 ModalBottomSheet(
@@ -428,7 +476,7 @@ fun PebbleStageChromeLayout(
 }
 
 /**
- * Lightweight auto-fading floating top control pill for compact touch mobile viewports.
+ * Lightweight auto-fading floating top control pill for Android touch viewports (phones, foldables, and tablets).
  * Layout: `[‹ Back] · [● FPS] · [Keyboard] · [⋯ Menu]`.
  */
 @Composable

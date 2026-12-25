@@ -48,12 +48,7 @@ final class DesktopControlClient {
         if let ws = task, connected {
             let gen = generation
             let probeStart = Date()
-            let ts = Int64(probeStart.timeIntervalSince1970 * 1000)
-            lastPingSentAtMs = ts
-            pingSeq &+= 1
-            let seq = pingSeq
-            pingTracker.recordSent(seq: seq, now: ProcessInfo.processInfo.systemUptime)
-            sendControlJSON(["type": "ping", "seq": Int(seq), "ts": ts], over: ws)
+            sendPing(over: ws, now: probeStart)
             let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
             fastProbeTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: probeNs)
@@ -234,13 +229,30 @@ final class DesktopControlClient {
         DispatchQueue.global(qos: .utility).async { ws.cancel(with: .goingAway, reason: nil) }
     }
     private func cancelActiveSocketAndTimers() { connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; moveCoalescer.reset(); hidDispatcher.reset(); let prev = task; task = nil; taskDelegate = nil; Self.cancelSocketInBackground(prev) }
+    private func sendPing(over ws: URLSessionWebSocketTask? = nil, now: Date = Date(), nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let ts = Int64(now.timeIntervalSince1970 * 1000)
+        lastPingSentAtMs = ts
+        pingSeq &+= 1
+        let seq = pingSeq
+        pingTracker.recordSent(seq: seq, now: nowUptime)
+        sendControlJSON(["type": "ping", "seq": Int(seq), "ts": ts, "clientTs": ts], over: ws)
+    }
+    @discardableResult func sendImmediatePingForTesting(now: Date = Date(), nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UInt64 {
+        sendPing(over: nil, now: now, nowUptime: nowUptime)
+        return pingSeq
+    }
+    @discardableResult func handlePongTextForTesting(_ text: String, receivedUptime: TimeInterval, receivedWallMs: Int64) -> Int? {
+        guard let pong = DesktopControlFastParser.parsePongFast(text) else { return nil }
+        applyFastPong(seq: pong.seq, clientTs: pong.clientTs, receivedUptime: receivedUptime, receivedWallMs: receivedWallMs)
+        return rttMs
+    }
     private func openSocket(request: URLRequest) {
         cancelActiveSocketAndTimers(); generation += 1; let gen = generation; lastAliveAt = Date(); connectedSince = nil; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
         let del = HubWebSocketTaskDelegate(
             onOpen: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen, self.task === ws else { return }
-                    self.lastAliveAt = Date(); self.connectTimer?.cancel(); self.connectTimer = nil; if !self.connected { self.connected = true; self.connectedSince = Date() }; self.flushReconnectReleaseAllIfNeeded()
+                    self.lastAliveAt = Date(); self.connectTimer?.cancel(); self.connectTimer = nil; if !self.connected { self.connected = true; self.connectedSince = Date() }; self.flushReconnectReleaseAllIfNeeded(); self.sendPing(over: ws)
                 }
             }
         )
@@ -258,7 +270,7 @@ final class DesktopControlClient {
                 try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
                 if self.isSoftPaused { self.lastAliveAt = Date(); continue }
                 if self.connected {
-                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; let ts = Int64(Date().timeIntervalSince1970 * 1000); self.lastPingSentAtMs = ts; self.pingSeq &+= 1; let seq = self.pingSeq; self.pingTracker.recordSent(seq: seq, now: ProcessInfo.processInfo.systemUptime); self.sendControlJSON(["type": "ping", "seq": Int(seq), "ts": ts], over: ws)
+                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; self.sendPing(over: ws)
                 }
             }
         }
@@ -273,11 +285,12 @@ final class DesktopControlClient {
                 let message = try await ws.receive(); if Task.isCancelled { break }
                 switch message {
                 case .string(let text):
-                    if let pong = DesktopControlFastParser.parsePongFieldsFast(text) {
+                    if let pong = DesktopControlFastParser.parsePongFast(text) {
                         let nowUptime = ProcessInfo.processInfo.systemUptime
+                        let nowWallMs = Int64(Date().timeIntervalSince1970 * 1000)
                         await MainActor.run { [weak self] in
                             guard let self, self.generation == gen, self.task === ws else { return }
-                            self.applyFastPong(seq: pong.seq, clientTs: pong.clientTs, receivedUptime: nowUptime)
+                            self.applyFastPong(seq: pong.seq, clientTs: pong.clientTs, receivedUptime: nowUptime, receivedWallMs: nowWallMs)
                         }
                         continue
                     }
@@ -350,18 +363,19 @@ final class DesktopControlClient {
         guard task != nil else { return }
         hidDispatcher.submitControl(obj)
     }
-    private func applyFastPong(seq: UInt64?, clientTs: Int64?, receivedUptime: TimeInterval) {
+    private func applyFastPong(seq: UInt64?, clientTs: Int64?, receivedUptime: TimeInterval, receivedWallMs: Int64) {
         lastAliveAt = Date()
         if !connected { connected = true; connectedSince = Date(); connectTimer?.cancel(); connectTimer = nil }
         if let seq, let tracked = pingTracker.recordPong(seq: seq, now: receivedUptime) {
             rttMs = max(0, min(60_000, tracked))
             return
         }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if let clientTs, clientTs > 0 {
-            rttMs = max(0, min(60_000, Int(nowMs - clientTs)))
-        } else if lastPingSentAtMs > 0 {
-            rttMs = max(0, min(60_000, Int(nowMs - lastPingSentAtMs)))
+        if let measured = DesktopControlFastParser.computePongRttMs(clientTs: clientTs, nowMs: receivedWallMs) {
+            rttMs = measured
+            return
+        }
+        if let fifo = pingTracker.recordUnmatchedPong(now: receivedUptime) {
+            rttMs = max(0, min(60_000, fifo))
         }
     }
     private func handleParsedMessage(_ obj: [String: Any], gen: Int) {
@@ -479,8 +493,8 @@ final class DesktopControlClient {
             let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
         case "pong":
             let seq = (obj["seq"] as? NSNumber)?.uint64Value
-            let ts = (obj["clientTs"] as? NSNumber)?.int64Value ?? (obj["ts"] as? NSNumber)?.int64Value
-            applyFastPong(seq: seq, clientTs: ts, receivedUptime: ProcessInfo.processInfo.systemUptime)
+            let clientTs = (obj["clientTs"] as? NSNumber)?.int64Value
+            applyFastPong(seq: seq, clientTs: clientTs, receivedUptime: ProcessInfo.processInfo.systemUptime, receivedWallMs: Int64(Date().timeIntervalSince1970 * 1000))
         default:
             break
         }

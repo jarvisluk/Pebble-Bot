@@ -2669,8 +2669,9 @@ internal fun StageDesktopCanvas(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
+                                        val rttText = controlRttMsProvider()?.let { "$it ms" } ?: "--"
                                         Text(
-                                            text = "$activeCodecLabel · ${streamFpsProvider()} FPS · ${controlRttMsProvider() ?: 0} ms · ${streamBitrateKbpsProvider()} kbps",
+                                            text = "$activeCodecLabel · ${streamFpsProvider()} FPS · $rttText · ${streamBitrateKbpsProvider()} kbps",
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1,

@@ -532,7 +532,7 @@ func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(ctx context.Context, co
 		}
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "ping":
-			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli()})
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli(), Seq: msg.Seq, ClientTS: msg.ClientTS})
 		case "input", "switch_display", "resize_display", "curtain", "session_options", "wake_unlock", "type_text", "release_all":
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
 		case "clipboard_set":
@@ -856,7 +856,7 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 		}
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "ping":
-			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli()})
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli(), Seq: msg.Seq, ClientTS: msg.ClientTS})
 		case "blur":
 			dispatcher.EnqueueBlur(0)
 		case "input":
@@ -1073,7 +1073,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 		}
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "ping":
-			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli()})
+			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: time.Now().UnixMilli(), Seq: msg.Seq, ClientTS: msg.ClientTS})
 		case "blur":
 			dispatcher.EnqueueBlur(0)
 		case "input":

@@ -227,6 +227,16 @@ public enum DesktopAudioLatencyPreset: String, CaseIterable, Identifiable, Equat
         }
     }
 
+    /// Canonical i18n key for callers injecting localized latency preset labels.
+    public var i18nKey: String {
+        switch self {
+        case .lowLatency:
+            return "deskAudioLatencyLow"
+        case .balanced:
+            return "deskAudioLatencyBalanced"
+        }
+    }
+
     public var label: String {
         switch self {
         case .lowLatency:
@@ -234,5 +244,18 @@ public enum DesktopAudioLatencyPreset: String, CaseIterable, Identifiable, Equat
         case .balanced:
             return "Balanced"
         }
+    }
+
+    /// Resolves a localized label using a `(key, defaultValue)` lookup closure.
+    public func localizedLabel(_ localize: (String, String) -> String) -> String {
+        localize(i18nKey, label)
+    }
+
+    /// Resolves a localized label using an optional key lookup, falling back to `label`.
+    public func label(localizedBy localize: (String) -> String?) -> String {
+        if let value = localize(i18nKey), !value.isEmpty {
+            return value
+        }
+        return label
     }
 }

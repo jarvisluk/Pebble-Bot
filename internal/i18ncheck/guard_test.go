@@ -306,7 +306,23 @@ func TestCanonicalI18nSync(t *testing.T) {
 		}
 	}
 	scriptPath := filepath.Join(root, "scripts/sync_i18n.py")
-	cmd := exec.Command(pyBin, scriptPath, "--check", "--root", root)
+	canonicalFiles, err := filepath.Glob(filepath.Join(root, "i18n", "*.json"))
+	if err != nil {
+		t.Fatalf("glob canonical i18n files: %v", err)
+	}
+	var locales []string
+	for _, p := range canonicalFiles {
+		name := strings.TrimSuffix(filepath.Base(p), ".json")
+		if name != "" {
+			locales = append(locales, name)
+		}
+	}
+	sort.Strings(locales)
+	args := []string{scriptPath, "--check", "--root", root}
+	if len(locales) > 0 {
+		args = append(args, "--locales", strings.Join(locales, ","))
+	}
+	cmd := exec.Command(pyBin, args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("canonical i18n sync check failed (%v):\n%s", err, strings.TrimSpace(string(out)))
 	}

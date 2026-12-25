@@ -23,12 +23,12 @@ import {
   type DesktopV2InputEvent,
 } from './desktopV2Protocol';
 import {
-  encodePingControl,
+  DesktopPingRttTracker,
   encodeSimpleControl,
   encodeTextControl,
   encodeWrappedInputEventControl,
   parseInputAckIdFast,
-  parsePongTsFast,
+  parsePongFieldsFast,
 } from './desktopVideoWorkerCore';
 
 export interface DesktopControlInputError {
@@ -572,6 +572,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     let pingTimer: number | null = null;
     let reconnectTimer: number | null = null;
     let disabledByUnsupported = false;
+    const pingTracker = new DesktopPingRttTracker();
 
     const clearTimers = () => {
       if (connectTimer !== null) {
@@ -659,6 +660,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
       if (disposed || disabledByUnsupported || document.hidden) return;
       clearTimers();
       closeSocket(wsRef.current);
+      pingTracker.reset();
+      setControlRttMs(0);
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = withProtocolQuery(
         `${proto}//${window.location.host}/api/desktop/v2/control/ws?target=${encodeURIComponent(target)}`
@@ -713,6 +716,12 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
         lastPongAt = Date.now();
         connectedRef.current = true;
         setConnected(true);
+        try {
+          ws.send(pingTracker.nextPing().payload);
+        } catch {
+          handleDisconnect();
+          return;
+        }
         pingTimer = window.setInterval(() => {
           if (disposed || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
           const now = Date.now();
@@ -724,7 +733,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             backoffIndex = 0;
           }
           try {
-            ws.send(encodePingControl(now));
+            ws.send(pingTracker.nextPing().payload);
           } catch {
             handleDisconnect();
           }
@@ -768,11 +777,10 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
           return;
         }
         // Zero-JSON.parse fast path for heartbeat pong frames
-        const fastPongTs = parsePongTsFast(raw);
-        if (fastPongTs !== null) {
-          if (fastPongTs > 0) {
-            const rtt = Math.max(0, Date.now() - fastPongTs);
-            setControlRttMs((prev) => (prev === rtt ? prev : rtt));
+        if (parsePongFieldsFast(raw) !== null) {
+          const measured = pingTracker.handlePong(raw);
+          if (measured !== null) {
+            setControlRttMs((prev) => (prev === measured ? prev : measured));
           }
           return;
         }
@@ -969,9 +977,9 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             break;
           }
           case 'pong': {
-            if (typeof msg.ts === 'number' && msg.ts > 0) {
-              const rtt = Math.max(0, Date.now() - msg.ts);
-              setControlRttMs((prev) => (prev === rtt ? prev : rtt));
+            const measured = pingTracker.handlePong(raw);
+            if (measured !== null) {
+              setControlRttMs((prev) => (prev === measured ? prev : measured));
             }
             break;
           }

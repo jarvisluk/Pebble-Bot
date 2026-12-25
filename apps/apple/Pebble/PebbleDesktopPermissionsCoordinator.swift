@@ -32,7 +32,28 @@ public struct PebbleDesktopPermissionFeedbackStrings: Sendable {
         self.serviceReloaded = serviceReloaded
     }
 
+    /// Canonical i18n keys matching the shared Pebble ecosystem catalog.
+    public enum I18nKeys {
+        public static let resetAll = "deskPermResetDone"
+        public static let resetSingle = "deskPermResetDone"
+        public static let openedSettings = "deskPermOpened"
+        public static let prompted = "deskPermPrompted"
+        public static let serviceReloaded = "deskPermApplied"
+    }
+
     public static let `default` = PebbleDesktopPermissionFeedbackStrings()
+
+    /// Builds localized feedback strings from a `(key, defaultValue)` lookup closure.
+    public static func localized(_ localize: (String, String) -> String) -> PebbleDesktopPermissionFeedbackStrings {
+        let fallback = Self.default
+        return PebbleDesktopPermissionFeedbackStrings(
+            resetAll: localize(I18nKeys.resetAll, fallback.resetAll),
+            resetSingle: localize(I18nKeys.resetSingle, fallback.resetSingle),
+            openedSettings: localize(I18nKeys.openedSettings, fallback.openedSettings),
+            prompted: localize(I18nKeys.prompted, fallback.prompted),
+            serviceReloaded: localize(I18nKeys.serviceReloaded, fallback.serviceReloaded)
+        )
+    }
 }
 
 /// Shared macOS desktop permissions coordinator matching Pebble's full TCC flow:

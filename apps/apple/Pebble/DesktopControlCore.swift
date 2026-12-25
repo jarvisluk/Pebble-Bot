@@ -43,6 +43,27 @@ public struct BoundedPingTracker: Sendable {
         return max(0, Int(((now - sent) * 1000.0).rounded()))
     }
 
+    /// FIFO fallback when a legacy server replies to `ping` without echoing `seq` or `clientTs`.
+    /// Pops the oldest non-expired pending ping and returns the local monotonic round-trip time in ms.
+    public mutating func recordUnmatchedPong(now: TimeInterval) -> Int? {
+        prune(now: now)
+        guard !pending.isEmpty else { return nil }
+        var oldestKey: UInt64 = 0
+        var oldestTs: TimeInterval = .greatestFiniteMagnitude
+        for (seq, sentAt) in pending where sentAt < oldestTs {
+            oldestTs = sentAt
+            oldestKey = seq
+        }
+        guard oldestTs < .greatestFiniteMagnitude else { return nil }
+        pending.removeValue(forKey: oldestKey)
+        if pending.isEmpty {
+            oldestSentAt = .greatestFiniteMagnitude
+        } else {
+            recomputeOldest()
+        }
+        return max(0, Int(((now - oldestTs) * 1000.0).rounded()))
+    }
+
     public mutating func prune(now: TimeInterval) {
         guard !pending.isEmpty else { return }
         let cutoff = now - Self.maxAgeSeconds
@@ -92,6 +113,8 @@ public enum DesktopControlFastParser: Sendable {
     public static let typeCurtainUTF8: [UInt8] = Array("\"type\":\"curtain\"".utf8)
     public static let typeViewOnlyUTF8: [UInt8] = Array("\"type\":\"view_only\"".utf8)
 
+    private static let typePongCompactUTF8: [UInt8] = Array("\"type\":\"pong\"".utf8)
+    private static let typePongSpacedUTF8: [UInt8] = Array("\"type\": \"pong\"".utf8)
     private static let seqKeyUTF8: [UInt8] = Array("\"seq\"".utf8)
     private static let clientTsKeyUTF8: [UInt8] = Array("\"clientTs\"".utf8)
     private static let tsKeyUTF8: [UInt8] = Array("\"ts\"".utf8)
@@ -187,6 +210,55 @@ public enum DesktopControlFastParser: Sendable {
             guard seq != nil || clientTs != nil else { return nil }
             return (seq, clientTs)
         }
+    }
+
+    /// Strict zero-copy fast parser for `pong` messages that keeps echoed `"clientTs"` strictly
+    /// separate from host wall-clock `"ts"` so clients never subtract host time from local time.
+    public static func parsePongFast(_ text: String) -> (seq: UInt64?, clientTs: Int64?, serverTs: Int64?)? {
+        guard text.contains("\"pong\"") else { return nil }
+        var mutableText = text
+        return mutableText.withUTF8 { buf in
+            guard buf.count >= 15 else { return nil }
+            guard findUTF8Needle(typePongCompactUTF8, in: buf) != nil
+                || findUTF8Needle(typePongSpacedUTF8, in: buf) != nil else { return nil }
+            let seq = parseUInt64After(seqKeyUTF8, in: buf)
+            let clientTs = parseUInt64After(clientTsKeyUTF8, in: buf).map { Int64(bitPattern: $0) }
+            let serverTsRaw = parseUInt64After(tsKeyUTF8, in: buf).map { Int64(bitPattern: $0) }
+            let serverTs = (serverTsRaw ?? 0) > 0 ? serverTsRaw : nil
+            return (seq, clientTs, serverTs)
+        }
+    }
+
+    /// Strict zero-copy fast parser extracting only the echoed `"clientTs"` field from a `pong` message
+    /// (never falling back to host wall-clock `"ts"`).
+    public static func parsePongClientTsFast(_ text: String) -> Int64? {
+        parsePongFast(text)?.clientTs
+    }
+
+    /// Computes true round-trip latency (ms) using same-source local timestamps.
+    /// Prefers server-echoed `clientTs` (`nowMs - clientTs`); falls back to `fallbackSentMs` only
+    /// when a legacy server did not echo `clientTs`. Returns `nil` when no valid sample is available
+    /// so UI layers display `--`/`—` instead of `0 ms`.
+    public static func computePongRttMs(
+        clientTs: Int64?,
+        nowMs: Int64,
+        fallbackSentMs: Int64? = nil,
+        maxPlausibleMs: Int64 = 60_000
+    ) -> Int? {
+        if let clientTs, clientTs > 0 {
+            let diff = nowMs - clientTs
+            if diff >= 0 && diff <= maxPlausibleMs {
+                return Int(diff)
+            }
+            return nil
+        }
+        if let fallbackSentMs, fallbackSentMs > 0 {
+            let diff = nowMs - fallbackSentMs
+            if diff >= 0 && diff <= maxPlausibleMs {
+                return Int(diff)
+            }
+        }
+        return nil
     }
 
     /// Zero-copy fast parser extracting the host wall-clock `"ts"` field (Unix ms) from a `pong` message
@@ -632,10 +704,15 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
             }
             return "{\"type\":\"refresh_stream\",\"keyframe\":\(keyframe ? "true" : "false")}"
         case "ping":
-            guard obj.count == 3,
-                  let seq,
+            guard let seq,
                   let ts = obj["ts"] as? Int64 else { return nil }
-            return "{\"type\":\"ping\",\"seq\":\(seq),\"ts\":\(ts)}"
+            if obj.count == 3 {
+                return "{\"type\":\"ping\",\"seq\":\(seq),\"ts\":\(ts)}"
+            }
+            if obj.count == 4, let clientTs = obj["clientTs"] as? Int64 {
+                return "{\"type\":\"ping\",\"seq\":\(seq),\"ts\":\(ts),\"clientTs\":\(clientTs)}"
+            }
+            return nil
         default:
             return nil
         }

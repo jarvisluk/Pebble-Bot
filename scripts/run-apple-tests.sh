@@ -153,6 +153,7 @@ CONTRACT_TESTS=(
   "ClientUpdatePolicyTests|apps/apple/Tests/ClientUpdatePolicyTests.swift apps/apple/Pebble/Store/ClientUpdatePolicy.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "DeepLinkRouteTests|apps/apple/Tests/DeepLinkRouteTests.swift apps/apple/Pebble/DeepLinkRoute.swift"
   "DesktopFullscreenTests|apps/apple/Tests/DesktopFullscreenTests.swift apps/apple/Pebble/Stage/StageState.swift apps/apple/Pebble/Models.swift @LAN @ISO @L"
+  "DesktopStreamTelemetryTests|apps/apple/Tests/DesktopStreamTelemetryTests.swift apps/apple/Pebble/H264StreamView.swift apps/apple/Pebble/DesktopControlClient.swift apps/apple/Pebble/DesktopControlCore.swift apps/apple/Pebble/DesktopV2Protocol.swift apps/apple/Pebble/DesktopV2WireCore.swift apps/apple/Pebble/DesktopAdaptiveInput.swift apps/apple/Pebble/DesktopStreamPrewarm.swift apps/apple/Pebble/DesktopTelemetryDetail.swift apps/apple/Pebble/DesktopQoSController.swift"
   "DesktopV2ConformanceTests|apps/apple/Tests/DesktopV2ConformanceTests.swift apps/apple/Pebble/DesktopV2Protocol.swift apps/apple/Pebble/DesktopV2WireCore.swift"
   "DesktopWindowSizingTests|apps/apple/Tests/DesktopWindowSizingTests.swift @WINDOW_SIZING"
   "IOSComplianceContractTests|apps/apple/Tests/IOSComplianceContractTests.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift"

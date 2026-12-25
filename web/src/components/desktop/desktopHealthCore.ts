@@ -7,7 +7,7 @@ export type DesktopHealthMood = '' | 'think' | 'wait' | 'read';
 export interface DesktopHealthInput {
   connectionState: 'live' | 'http' | 'connecting' | 'reconnecting' | 'error' | 'disconnected' | string;
   fps: number;
-  rttMs: number;
+  rttMs?: number | null;
   deltaDrops?: number;
   stallGapMs?: number;
   isIdleFrame?: boolean;
@@ -53,7 +53,7 @@ export function evaluateDesktopHealth(input: DesktopHealthInput): DesktopHealthE
   }
 
   const fps = Math.max(0, Number(input.fps) || 0);
-  const rttMs = Math.max(0, Number(input.rttMs) || 0);
+  const rttMs = input.rttMs != null && Number.isFinite(Number(input.rttMs)) ? Math.max(0, Number(input.rttMs)) : 0;
   const deltaDrops = Math.max(0, Number(input.deltaDrops) || 0);
   const stallGapMs = Math.max(0, Number(input.stallGapMs) || 0);
 

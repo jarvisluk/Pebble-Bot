@@ -1307,12 +1307,18 @@ object DesktopV2WireCore {
     fun parseMessageTypeFast(raw: String): String? =
         parseAsciiStringFieldFast(raw, "\"type\"")
 
+    data class PongFast(
+        val seq: Long?,
+        val clientTs: Long?,
+        val serverTs: Long?,
+    )
+
     /**
-     * Zero-DOM fast parser for periodic `{"type":"pong","ts":1734500000000}` messages on
-     * the control/video WebSocket, avoiding JSON DOM/tree allocation.
-     * Returns `null` if the message is not a simple pong or cannot be parsed cleanly.
+     * Zero-DOM fast parser for periodic `{"type":"pong","ts":...,"seq":...,"clientTs":...}`
+     * messages on the control/video WebSocket, keeping echoed `clientTs` strictly separate from
+     * host wall-clock `ts` so clients never subtract host time from local time.
      */
-    fun parsePongTsFast(raw: String): Long? {
+    fun parsePongFast(raw: String): PongFast? {
         if (!raw.contains("\"pong\"")) return null
         val typeIdx = raw.indexOf("\"type\"")
         if (typeIdx < 0) return null
@@ -1320,19 +1326,21 @@ object DesktopV2WireCore {
         val n = raw.length
         while (i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == ':')) i++
         if (i + 6 > n || !raw.regionMatches(i, "\"pong\"", 0, 6)) return null
-        val tsIdx = raw.indexOf("\"ts\"")
-        if (tsIdx < 0) return null
-        var j = tsIdx + 4
-        while (j < n && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == ':')) j++
-        if (j >= n || raw[j] !in '0'..'9') return null
-        var ts = 0L
-        while (j < n) {
-            val c = raw[j]
-            if (c !in '0'..'9') break
-            ts = ts * 10L + (c - '0')
-            j++
-        }
-        return if (ts > 0L) ts else null
+        val seq = parseLongFieldFast(raw, "\"seq\"")?.takeIf { it > 0L }
+        val clientTs = parseLongFieldFast(raw, "\"clientTs\"")?.takeIf { it > 0L }
+        val serverTs = parseLongFieldFast(raw, "\"ts\"")?.takeIf { it > 0L }
+        return PongFast(seq = seq, clientTs = clientTs, serverTs = serverTs)
+    }
+
+    /**
+     * Zero-DOM fast parser for periodic `{"type":"pong","ts":1734500000000,"clientTs":...}` messages
+     * on the control/video WebSocket, avoiding JSON DOM/tree allocation.
+     * Prefers echoed `clientTs` when present, falling back to `ts` only for legacy servers.
+     * Returns `null` if the message is not a simple pong or has no positive timestamp.
+     */
+    fun parsePongTsFast(raw: String): Long? {
+        val parsed = parsePongFast(raw) ?: return null
+        return parsed.clientTs ?: parsed.serverTs
     }
 
     /**

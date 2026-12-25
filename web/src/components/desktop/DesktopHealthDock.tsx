@@ -52,7 +52,7 @@ export interface DesktopHealthDockProps {
   edgeSide: 'left' | 'right';
   connectionState: string;
   fps: number;
-  rttMs: number;
+  rttMs?: number | null;
   bitrateKbps?: number;
   droppedFramesDelta?: number;
   stallGapMs?: number;
@@ -443,7 +443,9 @@ export function DesktopHealthDock({
       : fps > 0
         ? `${Math.round(fps)} fps`
         : labels?.idleShort || 'Idle';
-  const rttReadout = rttMs > 0 ? `${Math.round(rttMs)} ms` : '—';
+  const hasValidRtt = rttMs != null && Number.isFinite(rttMs) && rttMs > 0;
+  const safeRttMs = hasValidRtt ? rttMs : 0;
+  const rttReadout = hasValidRtt ? `${Math.round(safeRttMs)} ms` : '—';
   const fpsToneClass = health.tier === 'lag' ? 'is-low' : health.tier === 'jitter' ? 'is-warn' : '';
   const alertStateClass =
     viewOnly || hasAlert || health.tier === 'lag'
@@ -533,7 +535,7 @@ export function DesktopHealthDock({
               </span>
               <span className="phd-pill-metrics">
                 <span className={fpsToneClass}>{fpsReadout}</span>
-                {rttMs > 0 && (
+                {hasValidRtt && (
                   <>
                     <span className="sep">·</span>
                     <span className="mute">{rttReadout}</span>
@@ -573,7 +575,7 @@ export function DesktopHealthDock({
               </span>
               <span className="phd-pill-metrics">
                 <span className={fpsToneClass}>{fpsReadout}</span>
-                {rttMs > 0 && (
+                {hasValidRtt && (
                   <>
                     <span className="sep">·</span>
                     <span className="mute">{rttReadout}</span>
@@ -657,7 +659,7 @@ export function DesktopHealthDock({
             </div>
             <div className="phd-diag-m">
               <span className="phd-diag-mk">{labels?.latencyLabel || 'Latency'}</span>
-              <span className={`phd-diag-mv ${rttMs >= 180 ? 'is-low' : rttMs >= 80 ? 'is-warn' : ''}`}>
+              <span className={`phd-diag-mv ${safeRttMs >= 180 ? 'is-low' : safeRttMs >= 80 ? 'is-warn' : ''}`}>
                 {rttReadout}
               </span>
             </div>

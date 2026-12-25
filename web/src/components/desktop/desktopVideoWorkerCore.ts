@@ -225,9 +225,18 @@ export function encodeTextControl(id: number, type: string, text: string): strin
 
 /**
  * Fast-path JSON encoder for WebSocket heartbeat `ping` control/video messages.
+ * Always carries local `clientTs` (and optional `seq`) alongside legacy `ts` so
+ * servers echo `clientTs` back for skew-free same-source RTT calculation.
  */
-export function encodePingControl(ts: number): string {
-  return `{"type":"ping","ts":${ts}}`;
+export function encodePingControl(ts: number, seq?: number, clientTs: number = ts): string {
+  let out = `{"type":"ping","ts":${ts}`;
+  if (seq !== undefined && seq > 0) {
+    out += `,"seq":${seq}`;
+  }
+  if (clientTs > 0) {
+    out += `,"clientTs":${clientTs}`;
+  }
+  return out + '}';
 }
 
 /**
@@ -440,17 +449,169 @@ function parseJsonUintFieldFast(raw: string, needle: string): number | undefined
   return val;
 }
 
+export interface ParsedPongFields {
+  seq?: number;
+  clientTs?: number;
+  serverTs?: number;
+}
+
 /**
- * Zero-allocation fast-path parser for `{"type":"pong","ts":...}` heartbeat frames,
- * returning the numeric timestamp (or 0 if no numeric `ts`) or null for non-pong payloads.
+ * Zero-allocation fast-path parser for `{"type":"pong","ts":...,"seq":...,"clientTs":...}`
+ * heartbeat frames, strictly separating server-echoed `clientTs` from host wall-clock `ts`.
  */
-export function parsePongTsFast(raw: string): number | null {
+export function parsePongFieldsFast(raw: string): ParsedPongFields | null {
   if (!raw.includes('"pong"')) return null;
   if (raw.indexOf('"type":"pong"') === -1 && raw.indexOf('"type": "pong"') === -1) {
     return null;
   }
-  const ts = parseJsonUintFieldFast(raw, '"ts":');
-  return ts !== undefined ? ts : 0;
+  const seq = parseJsonUintFieldFast(raw, '"seq":');
+  const clientTs = parseJsonUintFieldFast(raw, '"clientTs":');
+  const serverTs = parseJsonUintFieldFast(raw, '"ts":');
+  return { seq, clientTs, serverTs };
+}
+
+/**
+ * Zero-allocation fast-path parser for `{"type":"pong","ts":...,"clientTs":...}` heartbeat frames,
+ * returning echoed `clientTs` when present (falling back to `ts`, or 0 if neither is numeric),
+ * or null for non-pong payloads.
+ */
+export function parsePongTsFast(raw: string): number | null {
+  const parsed = parsePongFieldsFast(raw);
+  if (!parsed) return null;
+  if (parsed.clientTs !== undefined) return parsed.clientTs;
+  if (parsed.serverTs !== undefined) return parsed.serverTs;
+  return 0;
+}
+
+/**
+ * Computes true round-trip latency (ms) from a parsed `pong` frame using same-source local clocks:
+ * 1. Echoed `clientTs` (`nowMs - clientTs`) when present (immune to host↔client clock skew).
+ * 2. Local `fallbackSentMs` (`nowMs - fallbackSentMs`) only when a legacy server omits `clientTs`.
+ * Never subtracts host wall-clock `serverTs` from client time, and returns `null` until a valid
+ * sample is measured so UI surfaces display `—`/`--` instead of `0 ms`.
+ */
+export function computePongRttMs(
+  pong: ParsedPongFields,
+  nowMs: number,
+  fallbackSentMs?: number | null,
+  maxPlausibleMs = 60_000
+): number | null {
+  if (pong.clientTs !== undefined && pong.clientTs > 0) {
+    const diff = nowMs - pong.clientTs;
+    return Number.isFinite(diff) && diff >= 0 && diff <= maxPlausibleMs ? diff : null;
+  }
+  if (fallbackSentMs != null && fallbackSentMs > 0) {
+    const diff = nowMs - fallbackSentMs;
+    return Number.isFinite(diff) && diff >= 0 && diff <= maxPlausibleMs ? diff : null;
+  }
+  return null;
+}
+
+/**
+ * Bounded per-connection ping/pong RTT tracker for Web/Wails video & control WebSockets.
+ * Supports immediate first ping on open (zero initial delay), monotonic `seq` matching,
+ * `clientTs` same-source clock delta, and FIFO fallback for legacy servers without `clientTs`.
+ */
+export class DesktopPingRttTracker {
+  private static readonly MAX_ENTRIES = 64;
+  private static readonly MAX_AGE_MS = 30_000;
+  private seq = 0;
+  private pending = new Map<number, number>();
+  private currentRttMs: number | null = null;
+
+  get rttMs(): number | null {
+    return this.currentRttMs;
+  }
+
+  reset(): void {
+    this.seq = 0;
+    this.pending.clear();
+    this.currentRttMs = null;
+  }
+
+  /**
+   * Builds the next `ping` payload (including `seq` and `clientTs`) and records its
+   * local monotonic send timestamp. Call immediately in `ws.onopen` before scheduling
+   * the periodic heartbeat timer.
+   */
+  nextPing(
+    nowMonoMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    wallMs: number = Date.now()
+  ): { seq: number; clientTs: number; payload: string } {
+    this.prune(nowMonoMs);
+    this.seq += 1;
+    const seq = this.seq;
+    this.pending.set(seq, nowMonoMs);
+    if (this.pending.size > DesktopPingRttTracker.MAX_ENTRIES) {
+      const oldestKey = this.pending.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.pending.delete(oldestKey);
+      }
+    }
+    const clientTs = Math.round(wallMs);
+    return {
+      seq,
+      clientTs,
+      payload: encodePingControl(clientTs, seq, clientTs),
+    };
+  }
+
+  /**
+   * Processes an incoming `pong` frame and returns the measured RTT in ms, or `null`
+   * if the frame is not a `pong` or yields no valid local-clock sample.
+   */
+  handlePong(
+    raw: string,
+    nowMonoMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    wallMs: number = Date.now()
+  ): number | null {
+    const pong = parsePongFieldsFast(raw);
+    if (!pong) return null;
+    this.prune(nowMonoMs);
+
+    let measured: number | null = null;
+    if (pong.seq !== undefined && this.pending.has(pong.seq)) {
+      const sentMono = this.pending.get(pong.seq)!;
+      this.pending.delete(pong.seq);
+      const diff = nowMonoMs - sentMono;
+      if (Number.isFinite(diff) && diff >= 0 && diff <= 60_000) {
+        measured = Math.round(diff);
+      }
+    } else if (pong.clientTs !== undefined) {
+      const diff = computePongRttMs(pong, wallMs);
+      if (diff !== null) {
+        measured = Math.round(diff);
+      }
+    } else if (this.pending.size > 0) {
+      // Legacy server fallback: FIFO match oldest pending ping using local monotonic clock.
+      const oldestKey = this.pending.keys().next().value;
+      if (oldestKey !== undefined) {
+        const sentMono = this.pending.get(oldestKey)!;
+        this.pending.delete(oldestKey);
+        const diff = nowMonoMs - sentMono;
+        if (Number.isFinite(diff) && diff >= 0 && diff <= 60_000) {
+          measured = Math.round(diff);
+        }
+      }
+    }
+
+    if (measured !== null) {
+      this.currentRttMs = measured;
+    }
+    return measured;
+  }
+
+  private prune(nowMonoMs: number): void {
+    if (this.pending.size === 0) return;
+    const cutoff = nowMonoMs - DesktopPingRttTracker.MAX_AGE_MS;
+    for (const [k, sent] of this.pending) {
+      if (sent < cutoff) {
+        this.pending.delete(k);
+      } else {
+        break;
+      }
+    }
+  }
 }
 
 /**

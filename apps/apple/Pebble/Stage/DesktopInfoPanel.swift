@@ -333,3 +333,55 @@ struct DesktopLiveInfoPanel: View {
         )
     }
 }
+
+/// Dedicated `@Observable` reader for the remote desktop control drawer's diagnostics section so
+/// 1Hz updates to `fps`, `liveBitrateKbps`, `totalDroppedFramesCount`, and `rttMs` refresh live
+/// while the drawer sheet is open without re-rendering unrelated drawer controls.
+struct DesktopDrawerDiagnosticsSection: View {
+    @Environment(HubStore.self) private var hub
+    let streamMode: StageDesktopCanvas.StreamMode
+    let isPolling: Bool
+    let coordinator: DesktopStageCoordinator
+    let streamCtrl: H264StreamController
+    let controlClient: DesktopControlClient
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        let fpsVal = isPolling ? coordinator.frameFps : streamCtrl.fps
+        let rttVal = controlClient.rttMs ?? streamCtrl.rttMs
+        let bitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps
+        let droppedCount = isPolling ? 0 : Int(streamCtrl.totalDroppedFramesCount)
+        let codecText: String = {
+            switch streamMode {
+            case .wsHEVC: return "HEVC"
+            case .wsH264: return "H.264"
+            case .wsJPEG: return "JPEG"
+            case .framePolling: return "HTTP"
+            }
+        }()
+        let bitrateText = bitrateKbps >= 1000
+            ? String(format: "%.1f Mbps", Double(bitrateKbps) / 1000.0)
+            : "\(bitrateKbps) kbps"
+        let summaryText = rttVal.map { "\(fpsVal) FPS · \($0) ms" } ?? "\(fpsVal) FPS"
+
+        Section {
+            DisclosureGroup(isExpanded: $isExpanded) {
+                LabeledContent("Codec", value: codecText)
+                LabeledContent("FPS", value: "\(fpsVal)")
+                LabeledContent("RTT", value: rttVal.map { "\($0) ms" } ?? "--")
+                LabeledContent("Bitrate", value: bitrateText)
+                if droppedCount > 0 {
+                    LabeledContent("Drops", value: "\(droppedCount)")
+                }
+            } label: {
+                LabeledContent {
+                    Text(summaryText)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label(hub.t("deskStatsHud"), systemImage: "waveform.path.ecg")
+                }
+            }
+        }
+    }
+}

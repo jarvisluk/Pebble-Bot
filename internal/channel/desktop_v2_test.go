@@ -1450,3 +1450,59 @@ func TestDesktopV2ControlRealtimeClipboardWatchAndEchoSuppression(t *testing.T) 
 		t.Fatal("timed out waiting for proactive clipboard push")
 	}
 }
+
+func TestDesktopV2ControlPongEchoesSeqAndClientTS(t *testing.T) {
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-pong-echo-tok"},"bots":[{"id":"a","name":"A"}]}`)
+	srv.v2LocalHooks = &desktopV2LocalHooks{
+		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
+			return desktop.DisplayMetrics{LogicalWidth: 1280, LogicalHeight: 720, PixelWidth: 1280, PixelHeight: 720}
+		},
+		permissions: func(context.Context, string) V2PermissionsState {
+			return V2PermissionsState{ScreenRecording: "granted", Accessibility: "granted"}
+		},
+	}
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctrlURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local"
+	dialOpts := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-pong-echo-tok"}}}
+	conn, _ := tbVal2(websocket.Dial(ctx, ctrlURL, dialOpts))(t, "dial control ws: %v")
+	defer conn.CloseNow()
+	tbMustf(t, tbDrop2(conn.Read(ctx)), "read hello: %v")
+
+	const wantSeq uint64 = 7
+	const wantClientTS int64 = 1734500000123
+	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","seq":7,"ts":1734500000123,"clientTs":1734500000123}`)), "write ping: %v")
+	var gotPong V2PongMsg
+	for {
+		mt, raw, err := conn.Read(ctx)
+		tbMustf(t, err, "read pong: %v")
+		if mt != websocket.MessageText {
+			continue
+		}
+		if json.Unmarshal(raw, &gotPong) == nil && gotPong.Type == "pong" {
+			break
+		}
+	}
+	tbFailIf(t, gotPong.Seq != wantSeq || gotPong.ClientTS != wantClientTS || gotPong.TS <= 0, "expected pong echoing seq=%d clientTs=%d, got %+v", wantSeq, wantClientTS, gotPong)
+
+	// Self-control read-only control WS path must also echo seq & clientTs verbatim.
+	selfURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local&selfControl=1"
+	selfConn, _ := tbVal2(websocket.Dial(ctx, selfURL, dialOpts))(t, "dial self-control ws: %v")
+	defer selfConn.CloseNow()
+	tbMustf(t, tbDrop2(selfConn.Read(ctx)), "read self-control hello: %v")
+	tbMustf(t, selfConn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","seq":9,"ts":1734500000456,"clientTs":1734500000456}`)), "write self-control ping: %v")
+	var selfPong V2PongMsg
+	for {
+		mt, raw, err := selfConn.Read(ctx)
+		tbMustf(t, err, "read self-control pong: %v")
+		if mt != websocket.MessageText {
+			continue
+		}
+		if json.Unmarshal(raw, &selfPong) == nil && selfPong.Type == "pong" {
+			break
+		}
+	}
+	tbFailIf(t, selfPong.Seq != 9 || selfPong.ClientTS != 1734500000456 || selfPong.TS <= 0, "expected self-control pong echoing seq=9 clientTs=1734500000456, got %+v", selfPong)
+}

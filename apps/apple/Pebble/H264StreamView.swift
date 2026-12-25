@@ -1088,6 +1088,9 @@ final class H264StreamController {
     @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
     @ObservationIgnored private var fastProbeTask: Task<Void, Never>?
     @ObservationIgnored private var fpsTimer: Task<Void, Never>?
+    @ObservationIgnored private var trackFPSEnabled: Bool = false
+    @ObservationIgnored private var videoPingTracker = BoundedPingTracker()
+    @ObservationIgnored private var videoPingSeq: UInt64 = 0
     @ObservationIgnored private var isSoftPaused: Bool = false
     @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; @ObservationIgnored private var activeTransport: String = ""; @ObservationIgnored private var lastActiveDecodeTickAt: CFAbsoluteTime = 0; @ObservationIgnored private var lastDecodeStallLogAt: CFAbsoluteTime = 0; @ObservationIgnored private var totalDecodedFrames: Int = 0; @ObservationIgnored private var decodeStallCount: Int = 0; @ObservationIgnored private var connectTrace: DesktopConnectTrace? = nil; @ObservationIgnored private var sentInitialVideoReadyKeyframe: Bool = false; var isRunning: Bool { task != nil }
     func connectTelemetrySnapshot() -> DesktopConnectTelemetrySnapshot? { connectTrace?.snapshot() }
@@ -1145,39 +1148,81 @@ final class H264StreamController {
         )
     }
     func setTrackFPS(_ enabled: Bool) {
-        if !enabled && !isV2Mode {
-            fpsTimer?.cancel(); fpsTimer = nil; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; return
+        trackFPSEnabled = enabled
+        if !enabled {
+            if fps != 0 { fps = 0 }
+            if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
+            if liveBitrateExactKbps != 0 { liveBitrateExactKbps = 0 }
+            if !isV2Mode {
+                fpsTimer?.cancel(); fpsTimer = nil
+                return
+            }
         }
         guard task != nil, fpsTimer == nil else { return }; let gen = generation; _ = decoder.drainQoSStats(); stillFrameCount = 0; byteCounter.reset()
         fpsTimer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000); guard let self, !Task.isCancelled, self.generation == gen else { break }; let stats = self.decoder.drainQoSStats(); let jpegFps = self.stillFrameCount; self.stillFrameCount = 0; let bytes = self.byteCounter.drain(); let nextFps = stats.decoded + jpegFps; let exactKbps = Double(bytes) * 8.0 / 1000.0; let nextBitrateKbps = Int(exactKbps.rounded()); if enabled && self.fps != nextFps { self.fps = nextFps }; if enabled && self.liveBitrateKbps != nextBitrateKbps { self.liveBitrateKbps = nextBitrateKbps }; if enabled && abs(self.liveBitrateExactKbps - exactKbps) >= 0.1 { self.liveBitrateExactKbps = exactKbps }; if nextFps > 0 { self.totalDecodedFramesCount &+= UInt64(nextFps) }; if stats.dropped > 0 { self.totalDroppedFramesCount &+= UInt64(stats.dropped) }
-                let nowTick = CFAbsoluteTimeGetCurrent()
-                if nextFps > 0 {
-                    self.totalDecodedFrames += nextFps
-                    self.lastActiveDecodeTickAt = nowTick
-                } else if self.hadFirstFrameInCurrentGen, !self.isSoftPaused, self.lastActiveDecodeTickAt > 0, (stats.dropped > 0 || stats.queueDepth > 0) {
-                    let stallMs = Int((nowTick - self.lastActiveDecodeTickAt) * 1000)
-                    if stallMs >= 250 {
-                        self.decodeStallCount += 1
-                        if nowTick - self.lastDecodeStallLogAt >= 5.0 {
-                            self.lastDecodeStallLogAt = nowTick
-                            ClientDiagnosticsLogger.shared.log("warn", category: "perf", "desktop_decode_stall (\(stallMs)ms)", fields: ["stallMs": "\(stallMs)", "droppedFrames": "\(stats.dropped)", "queueDepth": "\(stats.queueDepth)", "codec": self.meta?.codec ?? "", "transport": self.activeTransport])
-                        }
-                    }
-                }
-                if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
-                    let txt = DesktopQoSMessageEncoder.encodeQoSFeedback(
-                        rttMs: Int(self.lastRTTMs.rounded()),
-                        decodeMs: stats.decodeMs,
-                        decodedFps: nextFps,
-                        droppedFrames: UInt64(max(0, stats.dropped)),
-                        queueDepth: stats.queueDepth
-                    )
-                    ws.send(.string(txt)) { _ in }
+                try? await Task.sleep(nanoseconds: 1_000_000_000); guard let self, !Task.isCancelled, self.generation == gen else { break }
+                let stats = self.decoder.drainQoSStats(); let jpegFps = self.stillFrameCount; self.stillFrameCount = 0; let bytes = self.byteCounter.drain()
+                self.applyStatsTick(decoded: stats.decoded + jpegFps, dropped: stats.dropped, queueDepth: stats.queueDepth, decodeMs: stats.decodeMs, bytes: bytes)
+            }
+        }
+    }
+    func applyStatsTick(decoded nextFps: Int, dropped: Int, queueDepth: Int, decodeMs: Double, bytes: Int64) {
+        let exactKbps = Double(max(0, bytes)) * 8.0 / 1000.0
+        let nextBitrateKbps = Int(exactKbps.rounded())
+        if trackFPSEnabled {
+            if fps != nextFps { fps = nextFps }
+            if liveBitrateKbps != nextBitrateKbps { liveBitrateKbps = nextBitrateKbps }
+            if abs(liveBitrateExactKbps - exactKbps) >= 0.1 { liveBitrateExactKbps = exactKbps }
+        }
+        if nextFps > 0 { totalDecodedFramesCount &+= UInt64(nextFps) }
+        if dropped > 0 { totalDroppedFramesCount &+= UInt64(dropped) }
+        let nowTick = CFAbsoluteTimeGetCurrent()
+        if nextFps > 0 {
+            totalDecodedFrames += nextFps
+            lastActiveDecodeTickAt = nowTick
+        } else if hadFirstFrameInCurrentGen, !isSoftPaused, lastActiveDecodeTickAt > 0, (dropped > 0 || queueDepth > 0) {
+            let stallMs = Int((nowTick - lastActiveDecodeTickAt) * 1000)
+            if stallMs >= 250 {
+                decodeStallCount += 1
+                if nowTick - lastDecodeStallLogAt >= 5.0 {
+                    lastDecodeStallLogAt = nowTick
+                    ClientDiagnosticsLogger.shared.log("warn", category: "perf", "desktop_decode_stall (\(stallMs)ms)", fields: ["stallMs": "\(stallMs)", "droppedFrames": "\(dropped)", "queueDepth": "\(queueDepth)", "codec": meta?.codec ?? "", "transport": activeTransport])
                 }
             }
         }
+        if isV2Mode, hadFirstFrameInCurrentGen, let ws = task {
+            let txt = DesktopQoSMessageEncoder.encodeQoSFeedback(
+                rttMs: Int(lastRTTMs.rounded()),
+                decodeMs: decodeMs,
+                decodedFps: nextFps,
+                droppedFrames: UInt64(max(0, dropped)),
+                queueDepth: queueDepth
+            )
+            ws.send(.string(txt)) { _ in }
+        }
+    }
+    func preparePrewarmedStateForTesting(isV2: Bool, trackFPS: Bool) {
+        generation += 1
+        isV2Mode = isV2
+        wsOpen = true
+        hadFirstFrameInCurrentGen = true
+        videoPingTracker.reset()
+        videoPingSeq = 0
+        lastRTTMs = 0
+        rttMs = nil
+        setTrackFPS(trackFPS)
+    }
+    @discardableResult func recordPingSentForTesting(nowUptime: TimeInterval) -> UInt64 {
+        videoPingSeq &+= 1
+        let seq = videoPingSeq
+        videoPingTracker.recordSent(seq: seq, now: nowUptime)
+        return seq
+    }
+    @discardableResult func handlePongTextForTesting(_ text: String, nowUptime: TimeInterval, nowWallMs: Int64) -> Int? {
+        guard let pong = DesktopControlFastParser.parsePongFast(text) else { return nil }
+        applyFastPong(seq: pong.seq, clientTs: pong.clientTs, receivedUptime: nowUptime, receivedWallMs: nowWallMs, gen: generation, attemptId: activeAttemptId)
+        return rttMs
     }
     func snapshotV2Preview() -> DesktopV2PreviewKeyframe? { decoder.snapshotV2Preview() }
     func adopt(attemptId: Int, trackFPS: Bool, callbacks: DesktopStreamCallbacks) -> (traceId: String, startedAt: CFAbsoluteTime) {
@@ -1195,7 +1240,7 @@ final class H264StreamController {
         return info
     }
     func start(request: URLRequest, isV2: Bool = false, attemptId: Int = 0, trackFPS: Bool = true, preserveDisplayedFrame: Bool = false, initialPreview: DesktopV2PreviewKeyframe? = nil, traceId: String = "", target: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
-        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; attemptStartedAt = CFAbsoluteTimeGetCurrent(); stillCoalescer.reset(generation: gen); activeAttemptId = attemptId; isV2Mode = isV2; showingCachedPreview = (!preserveDisplayedFrame && initialPreview != nil); self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; sentInitialVideoReadyKeyframe = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; rttMs = nil; let urlComps = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }; let urlQuery = urlComps?.queryItems ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
+        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; attemptStartedAt = CFAbsoluteTimeGetCurrent(); stillCoalescer.reset(generation: gen); activeAttemptId = attemptId; isV2Mode = isV2; showingCachedPreview = (!preserveDisplayedFrame && initialPreview != nil); self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; sentInitialVideoReadyKeyframe = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; rttMs = nil; videoPingTracker.reset(); videoPingSeq = 0; let urlComps = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }; let urlQuery = urlComps?.queryItems ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
         let resolvedTraceId = !traceId.isEmpty ? traceId : (urlQuery.first(where: { $0.name == "trace_id" })?.value ?? DesktopSessionTiming.makeTraceId())
         let resolvedTarget = !target.isEmpty ? target : (urlQuery.first(where: { $0.name == "target" })?.value ?? "")
         let resolvedTier = !tier.isEmpty ? tier : (isV2 ? "v2-\(urlQuery.first(where: { $0.name == "codec" })?.value ?? "auto")" : "v1-\(urlQuery.first(where: { $0.name == "codec" })?.value ?? "h264")")
@@ -1246,7 +1291,7 @@ final class H264StreamController {
             ClientDiagnosticsLogger.shared.log(lastErrorCode.isEmpty ? "info" : "warn", category: "perf", "desktop_session_close \(reason) (\(durationMs)ms)", fields: closeFields)
         }
         attemptStartedAt = 0; activeTransport = ""; videoReadyMeta = nil; liveBitrateExactKbps = 0; totalDecodedFramesCount = 0; totalDroppedFramesCount = 0; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
-        generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
+        generation += 1; isSoftPaused = false; trackFPSEnabled = false; videoPingTracker.reset(); videoPingSeq = 0; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     func releaseIdleResources() {
         guard task == nil else { return }
@@ -1305,8 +1350,7 @@ final class H264StreamController {
         if isV2Mode {
             sendResume()
             requestKeyframe()
-            let ts = Int64(probeStart.timeIntervalSince1970 * 1000)
-            ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+            sendV2Ping(over: ws, now: probeStart)
         } else {
             requestKeyframe()
             let alive = aliveTracker
@@ -1356,12 +1400,19 @@ final class H264StreamController {
             ws.send(.string(txt)) { _ in }
         }
     }
+    private func sendV2Ping(over ws: URLSessionWebSocketTask, now: Date = Date()) {
+        let ts = Int64(now.timeIntervalSince1970 * 1000)
+        videoPingSeq &+= 1
+        let seq = videoPingSeq
+        videoPingTracker.recordSent(seq: seq, now: ProcessInfo.processInfo.systemUptime)
+        ws.send(.string("{\"type\":\"ping\",\"seq\":\(seq),\"ts\":\(ts),\"clientTs\":\(ts)}")) { _ in }
+    }
     private func markSocketOpened(gen: Int, attemptId: Int) {
         guard generation == gen else { return }; let aid = activeAttemptId; aliveTracker.touch()
         if !wsOpen {
             wsOpen = true; connectTrace?.markWSOpened(); callbacks.onWSOpened?(aid)
             if isV2Mode, let ws = task {
-                let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+                sendV2Ping(over: ws)
             }
         }
     }
@@ -1370,7 +1421,7 @@ final class H264StreamController {
         if !wsOpen {
             wsOpen = true; connectTrace?.markWSOpened(); callbacks.onWSOpened?(aid)
             if isV2Mode, let ws = task {
-                let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+                sendV2Ping(over: ws)
             }
         }
         if showingCachedPreview { showingCachedPreview = false }
@@ -1392,7 +1443,7 @@ final class H264StreamController {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }; if self.isSoftPaused { self.aliveTracker.touch(); continue }; if self.wsOpen && Date().timeIntervalSince(self.aliveTracker.get()) >= pongTimeoutSec { self.callbacks.onPongTimeout?(self.activeAttemptId); break }
                 if isV2 {
-                    let ts = Int64(Date().timeIntervalSince1970 * 1000); let txt = "{\"type\":\"ping\",\"ts\":\(ts)}"; ws.send(.string(txt)) { _ in }
+                    self.sendV2Ping(over: ws)
                 } else {
                     let alive = self.aliveTracker
                     ws.sendPing { err in
@@ -1410,8 +1461,10 @@ final class H264StreamController {
                 switch msg {
                 case let .string(text):
                     openedNotified = true
-                    if isV2, let pong = DesktopControlFastParser.parsePongFieldsFast(text) {
-                        await applyFastPong(clientTs: pong.clientTs, gen: gen, attemptId: attemptId)
+                    if isV2, let pong = DesktopControlFastParser.parsePongFast(text) {
+                        let nowUptime = ProcessInfo.processInfo.systemUptime
+                        let nowWallMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        await applyFastPong(seq: pong.seq, clientTs: pong.clientTs, receivedUptime: nowUptime, receivedWallMs: nowWallMs, gen: gen, attemptId: attemptId)
                     } else {
                         await handleText(text, gen: gen, attemptId: attemptId, isV2: isV2)
                     }
@@ -1585,16 +1638,21 @@ final class H264StreamController {
     private func applyV2HeaderMeta(_ hdr: DesktopV2FrameHeader) {
         var next = meta ?? H264StreamMeta(); if hdr.width > 0 { next.imageWidth = Double(hdr.width) }; if hdr.height > 0 { next.imageHeight = Double(hdr.height) }; if hdr.logicalW > 0 { next.logicalWidth = Double(hdr.logicalW) }; if hdr.logicalH > 0 { next.logicalHeight = Double(hdr.logicalH) }; next.logicalX = Double(hdr.logicalX); next.logicalY = Double(hdr.logicalY); next.codec = hdr.codec.wireName; if meta != next { meta = next }
     }
-    private func applyFastPong(clientTs: Int64?, gen: Int, attemptId: Int) {
+    private func applyFastPong(seq: UInt64?, clientTs: Int64?, receivedUptime: TimeInterval, receivedWallMs: Int64, gen: Int, attemptId: Int) {
         guard gen == generation else { return }
         markSocketOpened(gen: gen, attemptId: attemptId)
         aliveTracker.touch()
-        if let ts = clientTs, ts > 0 {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            let diff = max(0, min(60_000, nowMs - ts))
-            let nextRtt = Int(diff)
-            lastRTTMs = Double(diff)
-            if rttMs != nextRtt { rttMs = nextRtt }
+        var measured: Int? = nil
+        if let seq, let tracked = videoPingTracker.recordPong(seq: seq, now: receivedUptime) {
+            measured = max(0, min(60_000, tracked))
+        } else if let computed = DesktopControlFastParser.computePongRttMs(clientTs: clientTs, nowMs: receivedWallMs) {
+            measured = computed
+        } else if let fifo = videoPingTracker.recordUnmatchedPong(now: receivedUptime) {
+            measured = max(0, min(60_000, fifo))
+        }
+        if let measured {
+            lastRTTMs = Double(measured)
+            if rttMs != measured { rttMs = measured }
         }
     }
     private func handleText(_ text: String, gen: Int, attemptId: Int, isV2: Bool) {
@@ -1655,7 +1713,7 @@ final class H264StreamController {
                     ws.send(.string(ptxt)) { _ in }
                 }
             case "video_qos": var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
-            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(aid)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; callbacks.onTargetState?(aid, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(aid, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); let nextRtt = Int(diff); lastRTTMs = Double(diff); if rttMs != nextRtt { rttMs = nextRtt } }; default: break
+            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(aid)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; callbacks.onTargetState?(aid, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(aid, code, msg, retryable); case "pong": let seq = (obj["seq"] as? NSNumber)?.uint64Value; let clientTs = (obj["clientTs"] as? NSNumber)?.int64Value; applyFastPong(seq: seq, clientTs: clientTs, receivedUptime: ProcessInfo.processInfo.systemUptime, receivedWallMs: Int64(Date().timeIntervalSince1970 * 1000), gen: gen, attemptId: aid); default: break
             }
             return
         }

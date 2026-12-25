@@ -51,6 +51,42 @@ public struct PebblePermissionDragGuideStrings: Sendable {
         self.permissionName = permissionName
     }
 
+    /// Canonical i18n keys matching the shared Pebble ecosystem catalog.
+    public enum I18nKeys {
+        public static let titleFormat = "permDragGuideTitle"
+        public static let badge = "permDragGuideBadge"
+        public static let hint = "permDragGuideHint"
+        public static let granted = "permDragGuideGranted"
+        public static let needsRestart = "permDragGuideNeedsRestart"
+        public static let relaunchButton = "permDragGuideRelaunchBtn"
+        public static let resetButton = "permDragGuideResetBtn"
+        public static let revealButton = "permDragGuideRevealBtn"
+        public static let closeLabel = "close"
+        public static let permissionNamePrefix = "deskPermName_"
+
+        public static func permissionNameKey(for id: String) -> String {
+            "\(permissionNamePrefix)\(id)"
+        }
+    }
+
+    /// Default English fallback display name for a macOS permission identifier.
+    public static func defaultPermissionName(for id: String) -> String {
+        switch id {
+        case "screen_recording": return "Screen Recording"
+        case "accessibility":
+            #if os(macOS) // nativecheck:allow
+            if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+                return "Device Control and Data Access"
+            }
+            #endif
+            return "Accessibility"
+        case "input_monitoring": return "Input Monitoring"
+        case "automation": return "Automation (System Events)"
+        case "full_disk_access": return "Full Disk Access"
+        default: return id
+        }
+    }
+
     public static func `default`(appName: String = "Pebble") -> PebblePermissionDragGuideStrings {
         PebblePermissionDragGuideStrings(
             titleFormat: "Drag to Grant · {name}",
@@ -63,29 +99,47 @@ public struct PebblePermissionDragGuideStrings: Sendable {
             revealButton: "Reveal in Finder",
             closeLabel: "Close",
             permissionName: { id in
-                switch id {
-                case "screen_recording": return "Screen Recording"
-                case "accessibility":
-                    #if os(macOS) // nativecheck:allow
-                    if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
-                        return "Device Control and Data Access"
-                    }
-                    #endif
-                    return "Accessibility"
-                case "input_monitoring": return "Input Monitoring"
-                case "automation": return "Automation (System Events)"
-                case "full_disk_access": return "Full Disk Access"
-                default: return id
-                }
+                Self.defaultPermissionName(for: id)
+            }
+        )
+    }
+
+    /// Builds localized drag-guide strings from a `(key, defaultValue)` lookup closure.
+    /// Supports `{appName}` placeholders in `hint` and `needsRestart`.
+    public static func localized(
+        appName: String = "Pebble",
+        _ localize: @escaping @Sendable (String, String) -> String
+    ) -> PebblePermissionDragGuideStrings {
+        let fallback = Self.default(appName: appName)
+        let resolveAppTemplate: (String, String) -> String = { key, defaultValue in
+            localize(key, defaultValue)
+                .replacingOccurrences(of: "{appName}", with: appName)
+        }
+        return PebblePermissionDragGuideStrings(
+            titleFormat: localize(I18nKeys.titleFormat, fallback.titleFormat),
+            badge: localize(I18nKeys.badge, fallback.badge),
+            hint: resolveAppTemplate(I18nKeys.hint, fallback.hint),
+            granted: localize(I18nKeys.granted, fallback.granted),
+            needsRestart: resolveAppTemplate(I18nKeys.needsRestart, fallback.needsRestart),
+            relaunchButton: localize(I18nKeys.relaunchButton, fallback.relaunchButton),
+            resetButton: localize(I18nKeys.resetButton, fallback.resetButton),
+            revealButton: localize(I18nKeys.revealButton, fallback.revealButton),
+            closeLabel: localize(I18nKeys.closeLabel, fallback.closeLabel),
+            permissionName: { id in
+                localize(I18nKeys.permissionNameKey(for: id), Self.defaultPermissionName(for: id))
             }
         )
     }
 
     public func replacingAppName(from oldName: String, to newName: String) -> PebblePermissionDragGuideStrings {
-        guard !oldName.isEmpty, !newName.isEmpty, oldName != newName else { return self }
+        guard !newName.isEmpty else { return self }
         var copy = self
-        copy.hint = hint.replacingOccurrences(of: oldName, with: newName)
-        copy.needsRestart = needsRestart.replacingOccurrences(of: oldName, with: newName)
+        copy.hint = copy.hint.replacingOccurrences(of: "{appName}", with: newName)
+        copy.needsRestart = copy.needsRestart.replacingOccurrences(of: "{appName}", with: newName)
+        if !oldName.isEmpty, oldName != newName {
+            copy.hint = copy.hint.replacingOccurrences(of: oldName, with: newName)
+            copy.needsRestart = copy.needsRestart.replacingOccurrences(of: oldName, with: newName)
+        }
         return copy
     }
 }

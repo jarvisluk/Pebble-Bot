@@ -11,12 +11,34 @@ public enum DesktopKeyRemapMode: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    /// Canonical i18n key for callers injecting localized mode labels.
+    public var i18nKey: String {
+        switch self {
+        case .auto: return "deskKeyRemapAuto"
+        case .swapCmdCtrl: return "deskKeyRemapSwap"
+        case .raw: return "deskKeyRemapRaw"
+        }
+    }
+
     public var label: String {
         switch self {
         case .auto: return "Auto"
         case .swapCmdCtrl: return "Swap ⌘/⌃"
         case .raw: return "Raw"
         }
+    }
+
+    /// Resolves a localized label using a `(key, defaultValue)` lookup closure.
+    public func localizedLabel(_ localize: (String, String) -> String) -> String {
+        localize(i18nKey, label)
+    }
+
+    /// Resolves a localized label using an optional key lookup, falling back to `label`.
+    public func label(localizedBy localize: (String) -> String?) -> String {
+        if let value = localize(i18nKey), !value.isEmpty {
+            return value
+        }
+        return label
     }
 }
 

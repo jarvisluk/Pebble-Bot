@@ -856,13 +856,18 @@ struct StageDesktopCanvas: View {
                     ? "\(isPolling ? coordinator.frameFps : Int(streamCtrl.fps)) fps"
                     : nil,
                 isKeyboardActive: showText || showShortcutBar,
-                backLabel: hub.t("close"),
+                backLabel: standalone ? hub.t("closeDesktop") : (isFullscreenStage ? hub.t("deskExitFullscreen") : hub.t("close")),
                 keyboardLabel: hub.t("aaInput"),
                 menuLabel: hub.t("deskOpenControls"),
                 onBack: {
                     Task { @MainActor in
+                        feedbackCount += 1
                         if let onCloseStandalone {
                             onCloseStandalone()
+                        } else if fullscreenMode == .display, let onToggleDisplayFullscreen {
+                            onToggleDisplayFullscreen()
+                        } else if fullscreenMode != .none, let onTogglePageFullscreen {
+                            onTogglePageFullscreen()
                         } else {
                             isDrawerOpen = true
                         }
@@ -923,21 +928,6 @@ struct StageDesktopCanvas: View {
                 }
             },
             drawerContent: { _ in
-                let fpsVal = isPolling ? coordinator.frameFps : streamCtrl.fps
-                let rttVal = controlClient.rttMs ?? streamCtrl.rttMs
-                let bitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps
-                let codecText: String = {
-                    switch activeStreamMode {
-                    case .wsHEVC: return "HEVC"
-                    case .wsH264: return "H.264"
-                    case .wsJPEG: return "JPEG"
-                    case .framePolling: return "HTTP"
-                    }
-                }()
-                let bitrateText = bitrateKbps >= 1000
-                    ? String(format: "%.1f Mbps", Double(bitrateKbps) / 1000.0)
-                    : "\(bitrateKbps) kbps"
-                let summaryText = rttVal.map { "\(fpsVal) FPS · \($0) ms" } ?? "\(fpsVal) FPS"
                 let exitLabel = standalone ? hub.t("closeDesktop") : hub.t("deskExitFullscreen")
 
                 HubSheetScaffold(
@@ -955,22 +945,14 @@ struct StageDesktopCanvas: View {
                     }
                 ) {
                     Form {
-                        Section {
-                            DisclosureGroup(isExpanded: $showInlineDiagnostics) {
-                                LabeledContent("Codec", value: codecText)
-                                LabeledContent("FPS", value: "\(fpsVal)")
-                                LabeledContent("RTT", value: rttVal.map { "\($0) ms" } ?? "--")
-                                LabeledContent("Bitrate", value: bitrateText)
-                            } label: {
-                                LabeledContent {
-                                    Text(summaryText)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                } label: {
-                                    Label(hub.t("deskStatsHud"), systemImage: "waveform.path.ecg")
-                                }
-                            }
-                        }
+                        DesktopDrawerDiagnosticsSection(
+                            streamMode: activeStreamMode,
+                            isPolling: isPolling,
+                            coordinator: coordinator,
+                            streamCtrl: streamCtrl,
+                            controlClient: controlClient,
+                            isExpanded: $showInlineDiagnostics
+                        )
 
                         if canSwitchTarget {
                             Section(hub.t("botDesktopTarget")) {
@@ -1004,7 +986,7 @@ struct StageDesktopCanvas: View {
                             }
                         }
 
-                        Section(hub.t("aaInput")) {
+                        Section(hub.t("deskControlCenter")) {
                             if !inputReadOnly {
                                 Toggle(isOn: Binding(
                                     get: { showText },
@@ -1054,21 +1036,21 @@ struct StageDesktopCanvas: View {
                                 }
                             )) {
                                 Label(
-                                    audioEnabled ? hub.t("deskAudioMute") : hub.t("deskAudioUnmute"),
+                                    hub.t("deskRemoteAudio"),
                                     systemImage: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash"
                                 )
                             }
 
                             Toggle(isOn: Binding(
-                                get: { streaming },
-                                set: { next in
+                                get: { !streaming },
+                                set: { paused in
                                     feedbackCount += 1
-                                    streaming = next
+                                    streaming = !paused
                                 }
                             )) {
                                 Label(
-                                    streaming ? hub.t("pause") : hub.t("resume"),
-                                    systemImage: streaming ? "pause.fill" : "play.fill"
+                                    hub.t("deskPauseStream"),
+                                    systemImage: streaming ? "pause.circle" : "pause.circle.fill"
                                 )
                             }
                         }
