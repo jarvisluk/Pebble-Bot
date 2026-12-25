@@ -4,7 +4,7 @@ struct SettingsModelsTab: View {
     @Environment(HubStore.self) var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) var p
-    @Environment(\.hubCompact) private var compact
+    @Environment(\.hubCompact) var compact
     @Binding var error: String
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?

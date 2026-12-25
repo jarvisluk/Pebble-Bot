@@ -274,7 +274,16 @@ struct BotTasksSection: View {
                     HubLoadingLabel(loading: loading) { Image(systemName: "arrow.clockwise") }.hubTouchTarget()
                 }.buttonStyle(.borderless).disabled(loading).accessibilityLabel(hub.t("refresh")).help(hub.t("refresh"))
             }.font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.horizontal, 16)
-            HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("taskFilterAll")), (.worker, hub.t("taskFilterWorkers")), (.routine, hub.t("taskFilterRoutines")), (.desktop, hub.t("taskFilterDesktop"))])
+            HubOptionGrid(
+                selection: $filter,
+                options: [
+                    (.all, hub.t("taskFilterAll")),
+                    (.worker, hub.t("taskFilterWorkers")),
+                    (.routine, hub.t("taskFilterRoutines")),
+                    (.desktop, hub.t("taskFilterDesktop")),
+                ],
+                columns: 2
+            )
             VStack(alignment: .leading, spacing: 0) {
                 if !err.isEmpty { StatusText(text: err).padding(.horizontal, 16).padding(.vertical, 10) }
                 if filteredTasks.isEmpty { Text(hub.t("taskEmpty")).font(AppFont.font(.secondary)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 14) } else {

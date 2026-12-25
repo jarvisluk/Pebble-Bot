@@ -1337,3 +1337,66 @@ func TestAppleMultilineFormUsesScrollableTextEditor(t *testing.T) {
 		t.Fatalf("expected 0 violations for inline .onSubmit composer bar, got %d: %v", len(got), got)
 	}
 }
+
+func TestAppleOptionGridGuards(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	read := func(rel string) string {
+		t.Helper()
+		b, err := readFileCached(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return strings.Join(stripCommentsLineByLine(string(b)), "\n")
+	}
+
+	primSrc := read("apps/apple/Pebble/HubPrimitives.swift")
+	gridBlock, ok := extractSwiftStructBlock(primSrc, "struct HubOptionGrid")
+	if !ok {
+		t.Fatalf("apps/apple/Pebble/HubPrimitives.swift: missing struct HubOptionGrid")
+	}
+	for _, needle := range []string{
+		"LazyVGrid(",
+		".buttonStyle(.borderedProminent)",
+		".buttonStyle(.bordered)",
+		".hubProminentForeground()",
+		".controlSize(platformControlSize)",
+	} {
+		if !strings.Contains(gridBlock, needle) {
+			t.Errorf("HubOptionGrid missing required native primitive invariant %q", needle)
+		}
+	}
+	for _, forbidden := range []string{".buttonStyle(.plain)", "#if os("} {
+		if strings.Contains(gridBlock, forbidden) {
+			t.Errorf("HubOptionGrid must not contain %q", forbidden)
+		}
+	}
+
+	canvasSrc := read("apps/apple/Pebble/Stage/StageDesktopCanvas.swift")
+	start := strings.Index(canvasSrc, "drawerContent:")
+	end := strings.Index(canvasSrc, "private var targetSwitcherMenuContent")
+	if start < 0 || end <= start {
+		t.Fatalf("StageDesktopCanvas.swift: drawerContent slice not found")
+	}
+	drawerSrc := canvasSrc[start:end]
+	if strings.Contains(drawerSrc, ".pickerStyle(.segmented)") {
+		t.Errorf("StageDesktopCanvas.swift drawerContent must not use .pickerStyle(.segmented) inside the 320pt floating drawer (clips 5-option DesktopQualityPreset and wide Key Remap labels)")
+	}
+	if strings.Count(drawerSrc, "HubOptionGrid(") < 2 {
+		t.Errorf("StageDesktopCanvas.swift drawerContent must use HubOptionGrid for both DesktopQualityPreset and Key Remap")
+	}
+
+	for _, check := range []struct {
+		rel  string
+		desc string
+	}{
+		{"apps/apple/Pebble/Settings/SettingsVaultTab.swift", "6-option Vault category filter"},
+		{"apps/apple/Pebble/Settings/SettingsRoutinesTab.swift", "4-option Routines status filter"},
+		{"apps/apple/Pebble/Chat/BotTasksView.swift", "4-option Bot tasks filter"},
+	} {
+		src := read(check.rel)
+		if !strings.Contains(src, "HubOptionGrid(") {
+			t.Errorf("%s: %s must use HubOptionGrid instead of single-row segmented picker", check.rel, check.desc)
+		}
+	}
+}

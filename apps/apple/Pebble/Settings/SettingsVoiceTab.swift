@@ -4,6 +4,7 @@ struct SettingsVoiceTab: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
 
     @State private var asrBaseUrl = ""
     @State private var asrModel = ""
@@ -70,7 +71,7 @@ struct SettingsVoiceTab: View {
     private var recognitionSection: some View {
         @Bindable var vs = VoiceSettings.shared
         return Section {
-            HubSegmentedPicker(
+            HubOptionGrid(
                 selection: Binding(
                     get: { vs.engineMode.rawValue },
                     set: { vs.engineMode = VoiceEngineMode(rawValue: $0) ?? .system }
@@ -79,7 +80,8 @@ struct SettingsVoiceTab: View {
                     (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
                     (VoiceEngineMode.local.rawValue, hub.t("voiceEngineLocal")),
                     (VoiceEngineMode.customApi.rawValue, hub.t("voiceEngineCustomApi")),
-                ]
+                ],
+                columns: compact ? 1 : 3
             )
             Text(engineModeDescription(vs.engineMode))
                 .font(AppFont.font(.caption))
@@ -298,7 +300,7 @@ struct SettingsVoiceTab: View {
                 .tint(p.sageInk)
 
             if vs.polishEnabled && hub.isConnected {
-                HubSegmentedPicker(
+                HubOptionGrid(
                     selection: Binding(
                         get: { vpMode },
                         set: { next in
@@ -324,7 +326,8 @@ struct SettingsVoiceTab: View {
                     options: [
                         ("followBg", hub.t("voicePolishModeFollowBg")),
                         ("dedicated", hub.t("voicePolishModeDedicated")),
-                    ]
+                    ],
+                    columns: compact ? 1 : 2
                 )
 
                 if vpMode == "followBg" {
@@ -353,7 +356,7 @@ struct SettingsVoiceTab: View {
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HubSegmentedPicker(
+                    HubOptionGrid(
                         selection: Binding(
                             get: { vpProvider },
                             set: { next in
@@ -368,7 +371,8 @@ struct SettingsVoiceTab: View {
                         options: [
                             ("harness", hub.t("bgModelProviderHarness")),
                             ("openai", hub.t("bgModelProviderOpenAI")),
-                        ]
+                        ],
+                        columns: compact ? 1 : 2
                     )
 
                     if vpProvider == "harness" {

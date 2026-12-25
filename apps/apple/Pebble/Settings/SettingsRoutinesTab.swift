@@ -14,7 +14,7 @@ private struct BotRoutineGroup: Identifiable {
     let items: [RoutineItem]; var id: String { botId }
 }
 struct SettingsRoutinesTab: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var error: String; @Binding var saved: String
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
     @State private var loading = false; @State private var statusFilter: RoutineStatusFilter = .all; @State private var botFilter = ""; @State private var query = ""; @State private var editTarget: RoutineEditTarget? = nil; @State private var historyTarget: RoutineHistoryTarget? = nil; @State private var copyFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0
     private struct RoutineSnapshot {
@@ -140,7 +140,7 @@ struct SettingsRoutinesTab: View {
                     .controlSize(platformControlSize)
                     .disabled(loading)
                 }
-                HubSegmentedPicker(selection: $statusFilter, options: [(.all, hub.t("rtFilterAll")), (.enabled, hub.t("rtFilterEnabled")), (.error, errorTabLabel), (.disabled, hub.t("rtFilterDisabled"))]); if !hub.bots.isEmpty { HubMenuPicker(title: hub.t("rtBotField"), selection: $botFilter, options: botFilterOptions) }
+                HubOptionGrid(selection: $statusFilter, options: [(.all, hub.t("rtFilterAll")), (.enabled, hub.t("rtFilterEnabled")), (.error, errorTabLabel), (.disabled, hub.t("rtFilterDisabled"))], columns: compact ? 2 : 4); if !hub.bots.isEmpty { HubMenuPicker(title: hub.t("rtBotField"), selection: $botFilter, options: botFilterOptions) }
                 HubSearchBar(text: $query, placeholder: hub.t("rtSearchPh"))
             }.padding(.vertical, 2)
         }

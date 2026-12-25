@@ -76,6 +76,71 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
         }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
     }
 }
+/// Native multi-column grid of selectable bordered/prominent buttons for 4+ or wide-label choices
+/// inside narrow containers (e.g. 320pt floating drawers, inspector panels, or compact sheets)
+/// where a single-row `.pickerStyle(.segmented)` clips or truncates segment labels.
+struct HubOptionGrid<Selection: Hashable>: View {
+    @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: Selection
+    var options: [(Selection, String)]
+    var columns: Int = 2
+    var onSelect: ((Selection) -> Void)? = nil
+
+    private var effectiveColumns: Int {
+        let clamped = max(1, columns)
+        return dynamicTypeSize.isAccessibilitySize ? 1 : clamped
+    }
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: effectiveColumns)
+    }
+
+    var body: some View {
+        let maxLines = dynamicTypeSize.isAccessibilitySize ? 2 : 1
+        LazyVGrid(columns: gridColumns, spacing: 8) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                let isSelected = opt.0 == selection
+                if isSelected {
+                    Button {
+                        guard selection != opt.0 else { return }
+                        selection = opt.0
+                        onSelect?(opt.0)
+                    } label: {
+                        Text(opt.1)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .lineLimit(maxLines)
+                            .multilineTextAlignment(.center)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                            .hubProminentForeground()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .tint(p.accent)
+                    .controlSize(platformControlSize)
+                    .accessibilityAddTraits(.isSelected)
+                } else {
+                    Button {
+                        guard selection != opt.0 else { return }
+                        selection = opt.0
+                        onSelect?(opt.0)
+                    } label: {
+                        Text(opt.1)
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .lineLimit(maxLines)
+                            .multilineTextAlignment(.center)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.roundedRectangle(radius: 8))
+                    .controlSize(platformControlSize)
+                }
+            }
+        }
+    }
+}
 struct HubMenuPicker<Selection: Hashable>: View {
     @Environment(\.palette) private var p; var title: String; @Binding var selection: Selection; var options: [(Selection, String)]; var fallbackLabel: String? = nil; var disabled: Bool = false; private var currentLabel: String { options.first(where: { $0.0 == selection })?.1 ?? fallbackLabel ?? "" }
     var body: some View {
