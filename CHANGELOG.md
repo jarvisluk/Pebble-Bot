@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.70] - 2026-12-25
+
+### Features
+- **voice**: support custom OpenAI-compatible ASR API across Hub, Web, Apple, and Android (`70c21ab94`)
+- **settings**: split Voice Input into standalone settings tab across all platforms (`98f44b786`)
+- **android**: add inline long-bubble collapse/expand and composer bottom clearance (`26c0ce01a`)
+- **web**: add inline long-bubble collapse/expand and E2E test framework (`5eed3d501`)
+- **backend**: sync _shared/USER.md into agy, tighten IM reply style, truncate long routine context (`10f2102a7`)
+- **apple**: inline long-bubble collapse/expand and composer bottom clearance (`85a00c8c3`)
+
+### Bug Fixes
+- **android**: show voice polish mode options whenever polishEnabled is true (`aa8cd3c8c`)
+- **update**: resolve symlinks for TargetPath check in TestInspectLocalArtifactReadOnlyValidation (`2dd1669be`)
+- **scripts**: guard empty PASS_ARGS on macOS Bash 3.2 and pass purego tag in Linux pre-push tests (`accec1413`)
+- **voice**: eliminate iOS SpeechAnalyzer crash, speed up voice startup, and add L4/L5 UI & E2E stress tests (`c5b94c693`)
+- **apple**: replace clipping segmented pickers with native HubOptionGrid (`72daa3326`)
+- **ios**: restore Scheme A pill taps and composer upload recovery (`7cf147e92`)
+- **desktop**: persist and restore window geometry and selected bot across close/reopen (`e172ee644`)
+- **e2e**: activate macOS Pebble.app for Stage Manager and read agent-desktop ref_id/bounds (`a45639ce5`)
+- **cache**: persist rotate_decision on observations and exclude intentional skips from missed_cold_turns (`18ee41b1c`)
+- **harness**: increase ACP cancel ack drain timeout to 1.5s (`d061e5a08`)
+- **ci**: populate whatsNew and reuse open reviewSubmission in App Store submit (`61882b8fa`)
+
+### Performance
+- **android**: short-circuit complete mergeMessageUpdate and avoid 64K interimText copy (`d81cddf55`)
+- **apple**: isolate ChatView header title views from live tool/interim transitions (`d1e32a52d`)
+- **web**: memoize TaskStrip, avoid double queue filter, use charCode whitespace check, drop dead cachedStop (`ef36d71a3`)
+- **state**: retain idle read-only SQLite connections up to maxOpen (`33fb1d85d`)
+- **hub**: reuse live turn timer/buffers and cache enabledRoutines per lane (`7bc236f52`)
+- **chat**: eliminate iOS keyboard dismiss scroll stutter and subagent card render jank across Apple, Android, and Web (`f420b8ccd`)
+- **e2e**: speed up Web CDP and macOS Pebble.app bubble-fold E2E runners (`9c932a092`)
+- **android**: empty fast path and cached overlay timestamps in groupTimelineOverlays, zero-substring formatToolSummary (`6a6b6cacd`)
+- **apple**: eliminate timeline/msg CoW copies, short-circuit empty overlays, use cached bot lookup (`9783f9c35`)
+- **web**: ignore line-comment apostrophes in streaming code fence risk check (`85dbc10ed`)
+- **state**: add missing indexes for cold-start first user msg and context receipts, drop duplicate cache lookup (`024748245`)
+- **hub**: add LocalAppendGen fast paths to eventlog cursor caches (`7b10d379e`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 6c21d78 (`db22cea24`)
+- **i18n**: replace defensive phrasing with positive wording across i18n, vault API, and site (`09feaf49e`)
+- **ios**: add 12-scenario CADisplayLink FPS & hitch UITest suite (`853f35d97`)
+- **chat**: overlay trailing expand/collapse text on fade mask across Apple, Android, and Web (`22b6633ca`)
+- **web**: assert non-regression for term-batch micro-benchmark in webPerfR6 (`cf8cd249a`)
+- **web**: relax dedupeAndNameFiles 600-dup speedup floor from 15x to 5x (`6e3dfc569`)
+- **channel**: relax TestDesktopTaskHTTPAsyncRoute race-mode elapsed bound to 3s (`fdba22bbe`)
+
 ## [v0.3.66] - 2026-12-24
 
 ### Features
