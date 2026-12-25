@@ -334,7 +334,7 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
         "input",
         "mouse_down", "mouse_up", "click", "double_click",
         "key_down", "key_up", "key", "hotkey", "type_text", "type", "paste",
-        "scroll", "blur", "release_all", "refresh_stream",
+        "scroll", "gesture", "blur", "release_all", "refresh_stream",
     ]
 
     public init(
@@ -585,6 +585,24 @@ public final class DesktopHIDPriorityDispatcher: @unchecked Sendable {
             }
             guard let x = obj["x"] as? Double, let y = obj["y"] as? Double else { return nil }
             return DesktopFastControlEncoder.scroll(x: x, y: y, dx: dx, dy: dy, seq: seq)
+        case "gesture":
+            guard let gesture = obj["gesture"] as? String, gesture == "pinch",
+                  let scale = obj["scale"] as? Double, scale.isFinite else { return nil }
+            let phase = obj["phase"] as? String
+            let nx = obj["nx"] as? Double
+            let ny = obj["ny"] as? Double
+            if (nx == nil) != (ny == nil) { return nil }
+            if let nx, !nx.isFinite { return nil }
+            if let ny, !ny.isFinite { return nil }
+            let expectedCount = 3 + seqBonus + (phase == nil ? 0 : 1) + (nx == nil ? 0 : 2)
+            guard obj.count == expectedCount else { return nil }
+            return DesktopFastControlEncoder.pinchGesture(
+                nx: nx,
+                ny: ny,
+                scale: scale,
+                phase: phase,
+                seq: seq
+            )
         case "key", "key_down", "key_up":
             guard let key = obj["key"] as? String,
                   let modifiers = obj["modifiers"] as? [String] else { return nil }

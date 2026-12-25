@@ -411,8 +411,25 @@ struct DesktopTouchShortcutBar: View {
 enum DesktopGestureMode: String, CaseIterable, Sendable {
     case localZoom = "local_zoom"
     case remoteGestures = "remote_gestures"
+
+    /// Desktop trackpad platforms (macOS) map two-finger pinch directly to the
+    /// remote host by default; touchscreen platforms (iOS/iPadOS) default to
+    /// local viewport zoom so mobile users can inspect fine desktop UI details.
+    static var platformDefault: DesktopGestureMode {
+        platformIsTouch ? .localZoom : .remoteGestures
+    }
 }
 enum DesktopGestureEventBuilder {
+    static func pinchFactor(fromMagnification magnification: Double) -> Double {
+        guard magnification.isFinite else { return 1.0 }
+        return min(max(1.0 + magnification, 0.1), 10.0)
+    }
+    static func phaseString(began: Bool, ended: Bool, cancelled: Bool) -> String {
+        if cancelled { return "cancelled" }
+        if ended { return "ended" }
+        if began { return "began" }
+        return "changed"
+    }
     static func pinch(scale: Double, phase: String, nx: Double, ny: Double) -> [String: Any] {
         [
             "kind": "gesture",

@@ -83,12 +83,16 @@ test('Mac <-> Windows <-> Linux shortcut compatibility matrix', () => {
   );
 });
 
-test('useDesktopInput blur clears wheel accumulator & preserves pointer-offset guards', () => {
+test('useDesktopInput blur clears wheel accumulator, cancels pinch, & preserves pointer-offset guards', () => {
   const src = fs.readFileSync(
     new URL('../components/desktop/useDesktopInput.ts', import.meta.url),
     'utf8'
   );
   assert.ok(src.includes('wheelAccRef.current = { dx: 0, dy: 0 }'), 'releaseAllInputs must clear wheelAccRef');
+  assert.ok(src.includes('createDesktopPinchController'), 'must wire canonical pinch lifecycle controller');
+  assert.ok(src.includes("pinchControllerRef.current?.end('cancelled')"), 'blur/release must cancel active pinch');
+  assert.ok(src.includes("canvas.addEventListener('wheel', onNativeWheel, { passive: false })"), 'wheel listener must be non-passive');
+  assert.ok(src.includes("canvas.addEventListener('gesturestart', onGestureStart, { passive: false })"), 'Safari gesturestart must be non-passive');
   assert.ok(src.includes('cachedCanvasRectRef.current = null'), 'must invalidate DOMRect cache');
   assert.ok(src.includes('composingRef.current = false'), 'must reset IME composingRef on blur');
   assert.ok(src.includes('startPos.longPressArmed'), 'touch long-press must arm both stationary right-click and zoomed drag');

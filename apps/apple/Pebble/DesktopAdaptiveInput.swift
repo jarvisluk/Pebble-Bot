@@ -443,6 +443,33 @@ public enum DesktopFastControlEncoder: Sendable {
         }
     }
 
+    public static func pinchGesture(
+        nx: Double? = nil,
+        ny: Double? = nil,
+        scale: Double,
+        phase: String? = nil,
+        seq: UInt64? = nil
+    ) -> String {
+        var s = "{\"type\":\"gesture\",\"gesture\":\"pinch\""
+        s.reserveCapacity(112)
+        if let nx, let ny {
+            s += ",\"nx\":"
+            appendNumber(nx, to: &s)
+            s += ",\"ny\":"
+            appendNumber(ny, to: &s)
+        }
+        s += ",\"scale\":"
+        appendNumber(scale, to: &s)
+        if let phase, !phase.isEmpty {
+            s += ",\"phase\":\""
+            appendEscaped(phase, to: &s)
+            s += "\""
+        }
+        appendSeq(seq, to: &s)
+        s += "}"
+        return s
+    }
+
     public static func key(
         _ key: String,
         code: String? = nil,

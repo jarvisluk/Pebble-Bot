@@ -14,6 +14,7 @@ import {
   computeNextClickCount,
   computeTwoFingerWheelDelta,
   computeWheelZoomFactor,
+  createDesktopPinchController,
   extractShortcutKeyDelta,
   formatDesktopBitrate,
   formatDesktopFps,
@@ -25,6 +26,7 @@ import {
   mapPointerButton,
   normalizeWheelDelta,
   reconcileMouseButtons,
+  resolveInitialDesktopGestureMode,
   snapViewportAfterGesture,
 } from '../components/desktop/desktopInteraction.ts';
 
@@ -150,11 +152,38 @@ test('2D wheel normalization distinguishes trackpad pinch-to-zoom from physical 
   assert.deepEqual(normalizeWheelDelta(2, 3, 1), { dx: 32, dy: 48 });
   assert.deepEqual(normalizeWheelDelta(0, 1, 2), { dx: 0, dy: 400 });
 
-  // Trackpad pinch synthesizes ctrlKey without physical Ctrl key held
+  // Trackpad pinch synthesizes ctrlKey without physical Ctrl key held:
+  // defaults to remote host pinch on desktop, and local viewport zoom on touch or explicit opt-in.
   assert.equal(
     classifyWheelAction({ ctrlKey: true, physicalCtrlHeld: false, altKey: false, metaKey: false, deltaMode: 0 }),
+    'remote_pinch'
+  );
+  assert.equal(
+    classifyWheelAction({
+      ctrlKey: true,
+      physicalCtrlHeld: false,
+      altKey: false,
+      metaKey: false,
+      deltaMode: 0,
+      isTouchDevice: true,
+    }),
     'viewport_zoom'
   );
+  assert.equal(
+    classifyWheelAction({
+      ctrlKey: true,
+      physicalCtrlHeld: false,
+      altKey: false,
+      metaKey: false,
+      deltaMode: 0,
+      gestureMode: 'local_zoom',
+    }),
+    'viewport_zoom'
+  );
+  assert.equal(resolveInitialDesktopGestureMode(null, false), 'remote_gestures');
+  assert.equal(resolveInitialDesktopGestureMode(null, true), 'local_zoom');
+  assert.equal(resolveInitialDesktopGestureMode('local_zoom', false), 'local_zoom');
+  assert.equal(resolveInitialDesktopGestureMode('remote_gestures', true), 'remote_gestures');
   // Physical Ctrl+wheel forwards to remote desktop
   assert.equal(
     classifyWheelAction({ ctrlKey: true, physicalCtrlHeld: true, altKey: false, metaKey: false, deltaMode: 0 }),
@@ -169,6 +198,32 @@ test('2D wheel normalization distinguishes trackpad pinch-to-zoom from physical 
   assert.ok(computeWheelZoomFactor(-20) > 1);
   assert.ok(computeWheelZoomFactor(20) < 1);
   assert.equal(computeWheelZoomFactor(0), 1);
+
+  // Pinch controller emits began -> changed -> ended lifecycle phases.
+  const emitted = [];
+  let pendingTimer = null;
+  const ctrl = createDesktopPinchController({
+    endDelayMs: 140,
+    onEmit: (s) => emitted.push(s),
+    schedule: (fn) => {
+      pendingTimer = fn;
+      return fn;
+    },
+    cancel: (h) => {
+      if (pendingTimer === h) pendingTimer = null;
+    },
+  });
+  ctrl.handleWheelPinch(-15, { nx: 0.4, ny: 0.6 });
+  ctrl.handleWheelPinch(-10, { nx: 0.4, ny: 0.6 });
+  assert.equal(emitted.length, 2);
+  assert.equal(emitted[0].phase, 'began');
+  assert.equal(emitted[1].phase, 'changed');
+  assert.ok(emitted[0].scale > 1);
+  assert.ok(pendingTimer);
+  pendingTimer();
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[2].phase, 'ended');
+  ctrl.dispose();
 });
 
 test('quick remote shortcuts map accurately for macOS and non-macOS hosts', () => {

@@ -51,6 +51,7 @@ import {
   formatDesktopFps,
   hasAnyStickyModifier,
   isViewportZoomed,
+  resolveInitialDesktopGestureMode,
   shouldSuppressOutgoingInput,
   toggleStickyModifier,
   type DesktopGestureMode,
@@ -228,12 +229,17 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     readStoredBool('pebble.desktop.autoClipboardSync', true)
   );
   const [gestureMode, setGestureMode] = useState<DesktopGestureMode>(() => {
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
     try {
-      return window.localStorage.getItem('pebble.desktop.gestureMode') === 'remote_gestures'
-        ? 'remote_gestures'
-        : 'local_zoom';
+      return resolveInitialDesktopGestureMode(
+        window.localStorage.getItem('pebble.desktop.gestureMode'),
+        isTouchDevice
+      );
     } catch {
-      return 'local_zoom';
+      return resolveInitialDesktopGestureMode(null, isTouchDevice);
     }
   });
   const [autoMatchSize, setAutoMatchSize] = useState<boolean>(() =>

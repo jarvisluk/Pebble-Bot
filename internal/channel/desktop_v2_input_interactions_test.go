@@ -217,4 +217,28 @@ func TestV2InputEventExtendedFieldsAndConversion(t *testing.T) {
 	if shouldProbeEditableForEvent(desktop.UnifiedInput{Kind: "mouse_up", Button: "right"}) {
 		t.Fatal("expected mouse_up right NOT to probe editable")
 	}
+
+	// Pinch gesture phase must survive V2 -> Unified -> V2 peer mesh conversion and force JSON fallback (not binary HID).
+	for _, phase := range []string{"began", "changed", "ended", "cancelled"} {
+		pinchRaw := `{"kind":"gesture","gesture":"pinch","scale":1.25,"phase":"` + phase + `","nx":0.4,"ny":0.6}`
+		var pinchEv V2InputEvent
+		if err := json.Unmarshal([]byte(pinchRaw), &pinchEv); err != nil {
+			t.Fatalf("unmarshal pinch (%s): %v", phase, err)
+		}
+		pu := v2EventToUnified(pinchEv, metrics)
+		if pu.Kind != "gesture" || pu.Gesture != "pinch" || pu.Phase != phase || pu.Scale != 1.25 {
+			t.Fatalf("unexpected unified pinch (%s): %+v", phase, pu)
+		}
+		if pu.X == nil || pu.Y == nil || *pu.X != 500 || *pu.Y != 350 {
+			t.Fatalf("expected resolved pinch anchor (500,350), got (%v,%v)", pu.X, pu.Y)
+		}
+		back := unifiedToV2InputEvent(pu)
+		if back == nil || back.Phase != phase || back.Gesture != "pinch" || back.Scale != 1.25 {
+			t.Fatalf("unifiedToV2InputEvent dropped pinch fields (%s): %+v", phase, back)
+		}
+		var binBuf [128]byte
+		if _, ok := EncodeMeshHIDBinaryTo(binBuf[:], "c1", pu); ok {
+			t.Fatalf("pinch gesture (%s) must not encode as binary HID", phase)
+		}
+	}
 }

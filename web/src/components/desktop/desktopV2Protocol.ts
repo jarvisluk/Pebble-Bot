@@ -289,6 +289,7 @@ export interface DesktopV2InputEvent {
   relative?: boolean;
   gesture?: DesktopGestureKind | string;
   scale?: number;
+  phase?: 'began' | 'changed' | 'ended' | 'cancelled' | string;
   pressure?: number;
   tiltX?: number;
   tiltY?: number;

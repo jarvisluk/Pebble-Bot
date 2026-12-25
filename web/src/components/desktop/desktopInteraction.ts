@@ -1,4 +1,28 @@
 import type { DesktopMouseButton, DesktopV2InputEvent } from './desktopV2Protocol';
+import {
+  DEFAULT_DESKTOP_GESTURE_MODE,
+  classifyDesktopWheelEvent,
+  computePinchScaleFromWheelDelta,
+  createDesktopPinchController,
+  type DesktopGestureMode,
+  type DesktopPinchController,
+  type DesktopPinchPhase,
+  type DesktopPinchSample,
+  type DesktopWheelAction,
+} from './desktopInputCoalescer.ts';
+export {
+  DEFAULT_DESKTOP_GESTURE_MODE,
+  classifyDesktopWheelEvent,
+  computePinchScaleFromWheelDelta,
+  createDesktopPinchController,
+};
+export type {
+  DesktopGestureMode,
+  DesktopPinchController,
+  DesktopPinchPhase,
+  DesktopPinchSample,
+  DesktopWheelAction,
+};
 export interface DesktopViewportState { scale: number; offsetX: number; offsetY: number; } export interface DesktopStickyModifiers { ctrl: boolean; alt: boolean; meta: boolean; shift: boolean; } export const VIEWPORT_MIN_SCALE = 1; export const VIEWPORT_MAX_SCALE = 6; export const VIEWPORT_SNAP_THRESHOLD = 1.03; export const VIEWPORT_ZOOM_STEP = 1.25; export const INITIAL_VIEWPORT: DesktopViewportState = { scale: 1, offsetX: 0, offsetY: 0 }; export const INITIAL_STICKY_MODS: DesktopStickyModifiers = { ctrl: false, alt: false, meta: false, shift: false }; export function isViewportZoomed(vp: DesktopViewportState): boolean { return vp.scale > 1.01; }
 export function clampViewport(vp: DesktopViewportState, boxW: number, boxH: number): DesktopViewportState { const s = Math.min(Math.max(vp.scale, VIEWPORT_MIN_SCALE), VIEWPORT_MAX_SCALE); if (s <= 1.001 || boxW <= 0 || boxH <= 0) { return INITIAL_VIEWPORT; } const maxX = Math.max(0, (boxW * (s - 1)) / 2); const maxY = Math.max(0, (boxH * (s - 1)) / 2); const ox = Math.min(Math.max(vp.offsetX, -maxX), maxX); const oy = Math.min(Math.max(vp.offsetY, -maxY), maxY); if (vp.scale === s && vp.offsetX === ox && vp.offsetY === oy) return vp; return { scale: s, offsetX: ox, offsetY: oy }; }
 export function applyViewportZoom(vp: DesktopViewportState, factor: number, anchorX: number, anchorY: number, panDx: number, panDy: number, boxW: number, boxH: number): DesktopViewportState { if (!Number.isFinite(factor) || factor <= 0 || boxW <= 0 || boxH <= 0) { return clampViewport(vp, boxW, boxH); } const oldScale = Math.max(VIEWPORT_MIN_SCALE, vp.scale); const nextScale = Math.min(Math.max(oldScale * factor, VIEWPORT_MIN_SCALE), VIEWPORT_MAX_SCALE); if (nextScale <= 1.001) { return INITIAL_VIEWPORT; } const cx = boxW / 2; const cy = boxH / 2; const contentX = cx + (anchorX - cx - vp.offsetX) / oldScale; const contentY = cy + (anchorY - cy - vp.offsetY) / oldScale; const newAnchorX = anchorX + panDx; const newAnchorY = anchorY + panDy; return clampViewport({ scale: nextScale, offsetX: newAnchorX - cx - (contentX - cx) * nextScale, offsetY: newAnchorY - cy - (contentY - cy) * nextScale }, boxW, boxH); }
@@ -35,15 +59,28 @@ export interface ClickChainMeta { at: number; x: number; y: number; button: Desk
 export function computeNextClickCount(prev: ClickChainMeta, next: { at: number; x: number; y: number; button: DesktopMouseButton; }): { count: number; meta: ClickChainMeta; } { const closeInTime = next.at - prev.at <= CLICK_CHAIN_MAX_MS; const closeInSpace = Math.abs(next.x - prev.x) <= CLICK_CHAIN_MAX_DIST_PX && Math.abs(next.y - prev.y) <= CLICK_CHAIN_MAX_DIST_PX; const count = closeInTime && closeInSpace && prev.button === next.button ? Math.min(3, prev.count + 1) : 1; return { count, meta: { at: next.at, x: next.x, y: next.y, button: next.button, count } }; }
 export function isDragMovement(startX: number, startY: number, endX: number, endY: number, threshold = DRAG_THRESHOLD_PX): boolean { if (threshold <= 0) return true; const dx = endX - startX; const dy = endY - startY; return dx * dx + dy * dy >= threshold * threshold; }
 export function normalizeWheelDelta(deltaX: number, deltaY: number, deltaMode: number): { dx: number; dy: number; } { const scale = deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1; return { dx: (Number.isFinite(deltaX) ? deltaX : 0) * scale, dy: (Number.isFinite(deltaY) ? deltaY : 0) * scale }; }
-export type WheelActionKind = 'viewport_zoom' | 'remote_pinch' | 'remote_scroll';
-export type DesktopGestureMode = 'local_zoom' | 'remote_gestures';
-export function classifyWheelAction(opts: { ctrlKey: boolean; physicalCtrlHeld: boolean; altKey?: boolean; metaKey?: boolean; deltaMode: number; gestureMode?: DesktopGestureMode; }): WheelActionKind {
-  if (opts.ctrlKey && !opts.physicalCtrlHeld && !opts.altKey && !opts.metaKey && opts.deltaMode === 0) {
-    return opts.gestureMode === 'remote_gestures' ? 'remote_pinch' : 'viewport_zoom';
-  }
-  return 'remote_scroll';
+export type WheelActionKind = DesktopWheelAction;
+export function resolveInitialDesktopGestureMode(
+  stored: string | null | undefined,
+  isTouchDevice = false
+): DesktopGestureMode {
+  if (stored === 'local_zoom' || stored === 'remote_gestures') return stored;
+  return isTouchDevice ? 'local_zoom' : DEFAULT_DESKTOP_GESTURE_MODE;
 }
-export function computeWheelZoomFactor(deltaY: number): number { if (!Number.isFinite(deltaY) || deltaY === 0) return 1; const clamped = Math.max(-120, Math.min(120, deltaY)); return Math.exp(-clamped * 0.01); }
+export function classifyWheelAction(opts: {
+  ctrlKey: boolean;
+  physicalCtrlHeld: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  deltaMode: number;
+  gestureMode?: DesktopGestureMode;
+  isTouchDevice?: boolean;
+}): WheelActionKind {
+  return classifyDesktopWheelEvent(opts);
+}
+export function computeWheelZoomFactor(deltaY: number): number {
+  return computePinchScaleFromWheelDelta(deltaY);
+}
 const TAP_DRAG_MAX_DIST_SQ = TAP_DRAG_MAX_DIST_PX * TAP_DRAG_MAX_DIST_PX;
 export function isTapAndDragStart(prevTap: { at: number; x: number; y: number; } | null, x: number, y: number, nowMs: number): boolean { if (!prevTap) return false; const dt = nowMs - prevTap.at; if (dt < 0 || dt > TAP_DRAG_WINDOW_MS) return false; const dx = x - prevTap.x; const dy = y - prevTap.y; return dx * dx + dy * dy <= TAP_DRAG_MAX_DIST_SQ; }
 export type RemoteQuickShortcutAction = 'esc' | 'tab' | 'spotlight' | 'switch_window' | 'ctrl_alt_del' | 'lock_screen' | 'copy' | 'paste';

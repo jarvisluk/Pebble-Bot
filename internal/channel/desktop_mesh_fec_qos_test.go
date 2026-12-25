@@ -208,7 +208,9 @@ func TestDesktopMeshBridgeQoSFeedbackEndpoint(t *testing.T) {
 	if initialBitrate > 0 && resp.BitrateKbps >= int(initialBitrate) {
 		t.Fatalf("expected bitrate backoff below %d kbps, got %d kbps", initialBitrate, resp.BitrateKbps)
 	}
-	if got := ctrl.bitrate.Load(); int(got) != resp.BitrateKbps {
-		t.Fatalf("expected StreamControl.SetBitrate(%d), got %d", resp.BitrateKbps, got)
+	floorKbps, _, _ := desktop.PresetBitrateBounds(resp.Preset)
+	wantApplied := max(resp.BitrateKbps, floorKbps)
+	if got := ctrl.bitrate.Load(); int(got) != wantApplied {
+		t.Fatalf("expected StreamControl.SetBitrate(%d) (qos=%d floor=%d), got %d", wantApplied, resp.BitrateKbps, floorKbps, got)
 	}
 }

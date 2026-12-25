@@ -56,7 +56,8 @@ public enum DesktopVideoStreamURLBuilder {
             items.append(URLQueryItem(name: "preset", value: cleanPreset))
         }
 
-        let isUltra = cleanPreset.lowercased() == "ultra"
+        let presetLower = cleanPreset.lowercased()
+        let isUltra = presetLower == "ultra" || presetLower == "crisp" || presetLower == "sharp"
         let effectiveWidth = maxWidth > 0 ? maxWidth : (isUltra ? ultraMaxWidth : (isCellular ? cellularMaxWidth : 0))
         let effectiveHeight = maxHeight > 0 ? maxHeight : (isUltra ? ultraMaxHeight : (isCellular ? cellularMaxHeight : 0))
 

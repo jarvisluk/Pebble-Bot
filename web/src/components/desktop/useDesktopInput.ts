@@ -4,6 +4,7 @@ import type { DesktopFrame, DesktopHostStatus, DesktopWindow } from '../../types
 import { api, APIError } from '../../lib/api';
 import type { DesktopDisplayMetrics, DesktopMouseButton, DesktopV2InputEvent } from './desktopV2Protocol';
 import {
+  DEFAULT_DESKTOP_GESTURE_MODE,
   LONG_PRESS_DRAG_DELAY_MS,
   LONG_PRESS_RIGHT_CLICK_DELAY_MS,
   WHEEL_FLUSH_INTERVAL_MS,
@@ -18,6 +19,7 @@ import {
   computeNextClickCount,
   computeTwoFingerWheelDelta,
   computeWheelZoomFactor,
+  createDesktopPinchController,
   extractPointerStylusFields,
   getActiveDragButton,
   isDragMovement,
@@ -30,6 +32,7 @@ import {
   snapViewportAfterGesture,
   type ClickChainMeta,
   type DesktopGestureMode,
+  type DesktopPinchController,
   type DesktopViewportState,
 } from './desktopInteraction';
 import {
@@ -110,7 +113,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     captureShortcuts = true,
     autoClipboardSync = true,
     pointerLocked = false,
-    gestureMode = 'local_zoom',
+    gestureMode = DEFAULT_DESKTOP_GESTURE_MODE,
     panMode = false,
     onReadOnlyTap,
     viewportContainerRef,
@@ -126,6 +129,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   const edgePanCursorRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const edgePanRafRef = useRef<number | null>(null);
   const edgePanLastTsRef = useRef<number>(0);
+  const pinchControllerRef = useRef<DesktopPinchController | null>(null);
 
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const touchModeRef = useRef<
@@ -543,6 +547,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const releaseAllInputs = useCallback(() => {
     stopEdgePan();
+    pinchControllerRef.current?.end('cancelled');
     if (wheelTimerRef.current !== null) {
       window.clearTimeout(wheelTimerRef.current);
       wheelTimerRef.current = null;
@@ -565,6 +570,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const releaseStuckKeys = useCallback(() => {
     stopEdgePan();
+    pinchControllerRef.current?.end('cancelled');
     clearLongPressTimer();
     mousePanRef.current = null;
     physicalCtrlHeldRef.current = false;
@@ -653,10 +659,46 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     };
   }, [isV2ControlActive, mode, releaseAllInputs, releaseHeldButtons, syncLocalClipboardToRemote]);
 
-  // Native non-passive wheel listener so preventDefault() actually blocks page scroll & browser zoom.
+  // Native non-passive wheel & Safari gesture listeners so preventDefault() actually blocks page scroll & browser zoom.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const pinchController = createDesktopPinchController({
+      onEmit: (sample) => {
+        if (readOnlyRef.current) return;
+        const coords =
+          sample.nx !== undefined && sample.ny !== undefined
+            ? { nx: sample.nx, ny: sample.ny }
+            : lastCoordsRef.current
+              ? { nx: lastCoordsRef.current.nx, ny: lastCoordsRef.current.ny }
+              : undefined;
+        sendInput({
+          kind: 'gesture',
+          gesture: 'pinch',
+          scale: sample.scale,
+          phase: sample.phase,
+          ...(coords ?? {}),
+        });
+      },
+    });
+    pinchControllerRef.current = pinchController;
+
+    let safariLocalScale = 1.0;
+
+    type SafariGestureEvent = Event & {
+      scale?: number;
+      clientX?: number;
+      clientY?: number;
+    };
+
+    const resolveGestureCoords = (e: SafariGestureEvent): { nx: number; ny: number } | undefined => {
+      if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+        const pt = mapClientPoint(e.clientX, e.clientY, true);
+        if (pt) return { nx: pt.nx, ny: pt.ny };
+      }
+      return lastCoordsRef.current ? { nx: lastCoordsRef.current.nx, ny: lastCoordsRef.current.ny } : undefined;
+    };
+
     const onNativeWheel = (e: WheelEvent) => {
       if (!openRef.current) return;
       e.preventDefault();
@@ -669,6 +711,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         gestureMode: gestureModeRef.current,
       });
       if (action === 'viewport_zoom') {
+        pinchController.end('ended');
         const curVp = viewportRef?.current;
         const boxRect = viewportContainerRef?.current?.getBoundingClientRect();
         if (curVp && boxRect && boxRect.width > 0 && boxRect.height > 0) {
@@ -683,16 +726,11 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
       if (action === 'remote_pinch') {
         if (readOnlyRef.current) return;
-        const scale = computeWheelZoomFactor(e.deltaY);
         const pt = mapClientPoint(e.clientX, e.clientY, true) ?? lastCoordsRef.current;
-        sendInput({
-          kind: 'gesture',
-          gesture: 'pinch',
-          scale,
-          ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
-        });
+        pinchController.handleWheelPinch(e.deltaY, pt ? { nx: pt.nx, ny: pt.ny } : undefined);
         return;
       }
+      pinchController.end('ended');
       if (readOnlyRef.current) return;
       const { dx, dy } = normalizeWheelDelta(e.deltaX, e.deltaY, e.deltaMode);
       wheelAccRef.current.dx += dx;
@@ -721,9 +759,58 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         }, WHEEL_FLUSH_INTERVAL_MS);
       }
     };
+
+    const handleSafariGestureEvent = (phase: 'began' | 'changed' | 'ended', rawEvent: Event) => {
+      if (!openRef.current) return;
+      rawEvent.preventDefault();
+      const e = rawEvent as SafariGestureEvent;
+      const scale = typeof e.scale === 'number' && Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1.0;
+      if (gestureModeRef.current === 'remote_gestures') {
+        if (readOnlyRef.current) return;
+        pinchController.handleSafariGesture(phase, scale, resolveGestureCoords(e));
+        return;
+      }
+      pinchController.end('ended');
+      const curVp = viewportRef?.current;
+      const boxRect = viewportContainerRef?.current?.getBoundingClientRect();
+      if (!curVp || !boxRect || boxRect.width <= 0 || boxRect.height <= 0) return;
+      if (phase === 'began') {
+        safariLocalScale = scale;
+        return;
+      }
+      if (phase === 'ended') {
+        safariLocalScale = 1.0;
+        const snapped = snapViewportAfterGesture(curVp, boxRect.width, boxRect.height);
+        viewportRef.current = snapped;
+        onViewportChangeRef.current?.(snapped);
+        return;
+      }
+      const prev = safariLocalScale > 0 ? safariLocalScale : 1.0;
+      const factor = Math.max(0.1, Math.min(10.0, scale / prev));
+      safariLocalScale = scale;
+      const anchorX = typeof e.clientX === 'number' ? e.clientX - boxRect.left : boxRect.width / 2;
+      const anchorY = typeof e.clientY === 'number' ? e.clientY - boxRect.top : boxRect.height / 2;
+      const nextVp = applyViewportZoom(curVp, factor, anchorX, anchorY, 0, 0, boxRect.width, boxRect.height);
+      viewportRef.current = nextVp;
+      onViewportChangeRef.current?.(nextVp);
+    };
+    const onGestureStart = (e: Event) => handleSafariGestureEvent('began', e);
+    const onGestureChange = (e: Event) => handleSafariGestureEvent('changed', e);
+    const onGestureEnd = (e: Event) => handleSafariGestureEvent('ended', e);
+
     canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+    canvas.addEventListener('gesturestart', onGestureStart, { passive: false });
+    canvas.addEventListener('gesturechange', onGestureChange, { passive: false });
+    canvas.addEventListener('gestureend', onGestureEnd, { passive: false });
     return () => {
       canvas.removeEventListener('wheel', onNativeWheel);
+      canvas.removeEventListener('gesturestart', onGestureStart);
+      canvas.removeEventListener('gesturechange', onGestureChange);
+      canvas.removeEventListener('gestureend', onGestureEnd);
+      pinchController.dispose();
+      if (pinchControllerRef.current === pinchController) {
+        pinchControllerRef.current = null;
+      }
     };
   }, [canvasRef, mapClientPoint, openRef, sendInput, viewportContainerRef, viewportRef, wheelAccRef, wheelTimerRef]);
 
@@ -1118,6 +1205,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
 
       if (!e.isPrimary) return;
+      pinchControllerRef.current?.end('ended');
       const button = mapPointerButton(e.button);
       if (panModeRef.current && button === 'left' && viewportRef?.current && isViewportZoomed(viewportRef.current)) {
         e.preventDefault();
@@ -1193,6 +1281,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
                     kind: 'gesture',
                     gesture: 'pinch',
                     scale: scaleFactor,
+                    phase: 'began',
                     ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
                   });
                 }
@@ -1221,6 +1310,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
                   kind: 'gesture',
                   gesture: 'pinch',
                   scale: scaleFactor,
+                  phase: 'changed',
                   ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
                 });
               }
@@ -1442,7 +1532,18 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
             touchModeRef.current = remCount === 0 ? 'idle' : 'waiting_all_up';
             if (remCount === 0) twoFingerRef.current = null;
           } else if (touchModeRef.current === 'pinch' && remCount < 2) {
-            if (viewportRef?.current) {
+            if (gestureModeRef.current === 'remote_gestures') {
+              if (!readOnlyRef.current) {
+                const pt = tf ? mapClientPoint(tf.lastMidX, tf.lastMidY, true) ?? lastCoordsRef.current : lastCoordsRef.current;
+                sendInput({
+                  kind: 'gesture',
+                  gesture: 'pinch',
+                  scale: 1,
+                  phase: 'ended',
+                  ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
+                });
+              }
+            } else if (viewportRef?.current) {
               const boxRect = viewportContainerRef?.current?.getBoundingClientRect();
               const nextVp = snapViewportAfterGesture(viewportRef.current, boxRect?.width ?? 0, boxRect?.height ?? 0);
               viewportRef.current = nextVp;

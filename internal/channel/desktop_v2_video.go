@@ -553,7 +553,7 @@ func encodeVideoPacketV2ToWireInto(dst []byte, pkt desktop.VideoPacketV2, wireEp
 func stillMaxDimForPreset(preset string, reqMaxW, reqMaxH int) int {
 	maxDim := 1440
 	switch strings.ToLower(strings.TrimSpace(preset)) {
-	case "ultra":
+	case "ultra", "crisp", "sharp":
 		maxDim = 2560
 	case "high":
 		maxDim = 1920
