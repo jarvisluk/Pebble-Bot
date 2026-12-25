@@ -137,7 +137,7 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
           <div className="set-row-l">
             <div className="set-row-title">{t('quotaAlertWarnPct')}</div>
           </div>
-          <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <input
               type="number"
               className="inp"
@@ -213,7 +213,7 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
               <div className="set-row-l">
                 <div className="set-row-title">{t('quotaAlertBurnFastRate')}</div>
               </div>
-              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
                   type="number"
                   className="inp"
@@ -282,7 +282,7 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
               <div className="set-row-l">
                 <div className="set-row-title">{t('quotaAlertQuietHours')}</div>
               </div>
-              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <label className="switch">
                   <input
                     type="checkbox"
@@ -301,7 +301,7 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
                   <div className="set-row-l">
                     <div className="set-row-title">{t('quotaAlertQuietStart')} / {t('quotaAlertQuietEnd')}</div>
                   </div>
-                  <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                     <input
                       type="time"
                       className="inp"
