@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
@@ -49,9 +48,11 @@ func resetLiveSyncDroppedChunks() {
 }
 
 type liveSyncEvent struct {
-	Type    string          `json:"type"`
-	BotID   string          `json:"botId,omitempty"`
-	Payload json.RawMessage `json:"payload"`
+	Type      string          `json:"type"`
+	BotID     string          `json:"botId,omitempty"`
+	Payload   json.RawMessage `json:"payload"`
+	hasActive bool            // cached bot_status IsActive() to avoid unmarshaling on coalesce
+	active    bool
 }
 
 type liveSyncBatch struct {
@@ -118,16 +119,31 @@ func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent 
 		}
 	}
 	if ev.Type == "bot_status" && ev.BotID != "" {
-		var nextState hub.RemoteBotLiveState
-		if json.Unmarshal(ev.Payload, &nextState) == nil {
-			nextActive := nextState.IsActive()
+		nextActive := ev.active
+		nextOK := ev.hasActive
+		if !nextOK {
+			var nextState hub.RemoteBotLiveState
+			if json.Unmarshal(ev.Payload, &nextState) == nil {
+				nextActive = nextState.IsActive()
+				nextOK = true
+			}
+		}
+		if nextOK {
 			for i := len(dst) - 1; i >= 0; i-- {
 				if dst[i].BotID != ev.BotID {
 					continue
 				}
 				if dst[i].Type == "bot_status" {
-					var prev hub.RemoteBotLiveState
-					if json.Unmarshal(dst[i].Payload, &prev) == nil && prev.IsActive() == nextActive {
+					prevActive := dst[i].active
+					prevOK := dst[i].hasActive
+					if !prevOK {
+						var prev hub.RemoteBotLiveState
+						if json.Unmarshal(dst[i].Payload, &prev) == nil {
+							prevActive = prev.IsActive()
+							prevOK = true
+						}
+					}
+					if prevOK && prevActive == nextActive {
 						dst[i] = ev
 						return dst
 					}
@@ -296,11 +312,19 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		liveState := hub.RemoteBotLiveStateFromStatus(s.selfHostID(), st, time.Now().UnixMilli())
 		isBotStatus = true
 		botActive = liveState.IsActive()
+		if !botActive {
+			s.liveSyncMu.Lock()
+			wasActive := s.liveSyncActiveBots[botID]
+			s.liveSyncMu.Unlock()
+			if !wasActive {
+				return
+			}
+		}
 		raw, err := json.Marshal(liveState)
 		if err != nil {
 			return
 		}
-		ev = liveSyncEvent{Type: "bot_status", BotID: botID, Payload: raw}
+		ev = liveSyncEvent{Type: "bot_status", BotID: botID, Payload: raw, hasActive: true, active: botActive}
 	} else {
 		raw, err := json.Marshal(evt.Payload)
 		if err != nil {
@@ -454,10 +478,17 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 		return
 	}
 
+	var incompatible map[string]bool
 	s.fleetObsMu.Lock()
-	obsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
-	for k, v := range s.fleetPeerObs {
-		obsSnap[k] = v
+	if len(s.fleetPeerObs) > 0 {
+		for _, p := range peers {
+			if obs, ok := s.fleetPeerObs[p.ID]; ok && obs.Incompatible {
+				if incompatible == nil {
+					incompatible = make(map[string]bool, 1)
+				}
+				incompatible[p.ID] = true
+			}
+		}
 	}
 	s.fleetObsMu.Unlock()
 
@@ -470,7 +501,7 @@ func (s *HTTPServer) pushLiveSyncBatch(ctx context.Context, batch liveSyncBatch)
 		if ctx.Err() != nil {
 			break
 		}
-		if obs, ok := obsSnap[p.ID]; ok && obs.Incompatible {
+		if incompatible[p.ID] {
 			continue
 		}
 		if !batch.Reconcile && s.isLiveSyncPeerBackedOff(p.ID, now) {

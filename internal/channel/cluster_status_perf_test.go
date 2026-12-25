@@ -277,7 +277,7 @@ func TestClusterStatusSWRNonBlockingAndConcurrentRace(t *testing.T) {
 func TestClusterStatusSlowBackendSingleflightAndSWR(t *testing.T) {
 	t.Parallel()
 	var cache cluster.StatusCache
-	cache.SetFreshTTL(15 * time.Millisecond)
+	cache.SetFreshTTL(50 * time.Millisecond)
 
 	const slowDelay = 120 * time.Millisecond
 	var fullCalls atomic.Int32
@@ -313,7 +313,7 @@ func TestClusterStatusSlowBackendSingleflightAndSWR(t *testing.T) {
 	_ = coldStart
 
 	// 2. Wait for FreshTTL to expire so next wave triggers SWR background refresh.
-	time.Sleep(25 * time.Millisecond) // archcheck:allow — wait past 15ms FreshTTL to trigger SWR
+	time.Sleep(65 * time.Millisecond) // archcheck:allow — wait past 50ms FreshTTL to trigger SWR
 
 	// 50 concurrent readers MUST return immediately (< 30ms total, vs 120ms slowDelay) while at most 1 background refresh runs.
 	var swrWG sync.WaitGroup

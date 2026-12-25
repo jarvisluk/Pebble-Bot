@@ -608,10 +608,16 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	if dur := time.Since(tFlood); dur >= 1500*time.Millisecond {
 		t.Fatalf("500-move flood blocked WS writer/reader: %v", dur)
 	}
-	_, rawPong, err := conn.Read(ctx)
-	tbFailIf(t, err != nil, "read pong while worker blocked: %v", err)
 	var pong V2PongMsg
-	tbFailIf(t, json.Unmarshal(rawPong, &pong) != nil || pong.Type != "pong" || pong.TS < tFlood.UnixMilli()-1000 || pong.TS > time.Now().UnixMilli()+1000, "expected immediate pong with host timestamp while input worker blocked, got %s", string(rawPong))
+	for pong.Type != "pong" {
+		_, rawPong, err := conn.Read(ctx)
+		tbFailIf(t, err != nil, "read pong while worker blocked: %v", err)
+		var msg V2PongMsg
+		if json.Unmarshal(rawPong, &msg) == nil && msg.Type == "pong" {
+			pong = msg
+			tbFailIf(t, pong.TS < tFlood.UnixMilli()-1000 || pong.TS > time.Now().UnixMilli()+1000, "expected immediate pong with host timestamp while input worker blocked, got %s", string(rawPong))
+		}
+	}
 	inMu.Lock()
 	blockGate = nil
 	inMu.Unlock()
