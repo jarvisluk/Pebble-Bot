@@ -274,16 +274,11 @@ fun ContextSettingsTab(
             ContextSubTab.POLICY to store.t("ctxSubPolicy"),
             ContextSubTab.DIAGNOSTICS to store.t("ctxSubDiagnostics"),
         )
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            subTabs.forEachIndexed { idx, (sub, label) ->
-                SegmentedButton(
-                    selected = router.contextSubTab == sub,
-                    onClick = { router.contextSubTab = sub },
-                    shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
-                    label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                )
-            }
-        }
+        ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+            options = subTabs,
+            selected = router.contextSubTab,
+            onSelect = { router.contextSubTab = it },
+        )
     }
 
     if (router.contextSubTab == ContextSubTab.DIAGNOSTICS) {

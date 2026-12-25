@@ -215,16 +215,11 @@ fun ModelsSettingsTab(
         ModelsSubTab.ROUTING to store.t("modelsSubRouting"),
         ModelsSubTab.ENGINES to store.t("modelsSubEngines"),
     )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        subTabs.forEachIndexed { idx, (sub, label) ->
-            SegmentedButton(
-                selected = router.modelsSubTab == sub,
-                onClick = { router.modelsSubTab = sub },
-                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
-                label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            )
-        }
-    }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+        options = subTabs,
+        selected = router.modelsSubTab,
+        onSelect = { router.modelsSubTab = it },
+    )
 
     if (router.modelsSubTab == ModelsSubTab.ENGINES) {
         val peers = remember(store.clusterStatus, store.activeServer, store.online, store.nodes, store.langRevision) {

@@ -90,7 +90,7 @@ struct StageNewTabView: View {
         .controlSize(platformControlSize)
     }
     @ViewBuilder private func manualPortAndPathFields(curTarget: String, curDeviceName: String) -> some View {
-        TextField(hub.t("stagePortInputPh"), text: $manualPort).monoInput().textFieldStyle(.plain).frame(width: 84).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
+        TextField(hub.t("stagePortInputPh"), text: $manualPort).monoInput().textFieldStyle(.plain).frame(minWidth: 84, maxWidth: 112).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
         TextField(hub.t("stagePathInputPh"), text: $manualPath).monoInput().textFieldStyle(.plain).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
         Button(hub.t("stageOpenPortLabel")) { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: parsedManualPort == nil)
         .controlSize(platformControlSize)

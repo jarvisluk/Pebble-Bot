@@ -195,7 +195,7 @@ struct UnboxPermissionsView: View {
         } else if footerInWizard {
             HStack(spacing: 12) {
                 if let onBack { Button(hub.t("ubPrev"), action: onBack).buttonStyle(.bordered).controlSize(platformControlSize).disabled(perms.requesting) } else if let onSkip { Button(hub.t("ubSkip"), action: onSkip).buttonStyle(.bordered).controlSize(platformControlSize).disabled(perms.requesting) }
-                Text(hub.t("ubPermLaterInSettings")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+                Text(hub.t("ubPermLaterInSettings")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(2).minimumScaleFactor(0.85)
                 Spacer()
                 if onBack != nil, let onSkip { Button(hub.t("ubSkip"), action: onSkip).buttonStyle(.bordered).controlSize(platformControlSize).disabled(perms.requesting) }
                 Button {

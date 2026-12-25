@@ -227,23 +227,14 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
             if (mode != RoutineMode.WEBHOOK) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtAllowWebhook"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = webhookTrigger, onCheckedChange = { webhookTrigger = it }) } }
             if (mode == RoutineMode.WEBHOOK || webhookTrigger) { OutlinedTextField(value = secret, onValueChange = { secret = it }, enabled = !clearSecret, placeholder = { Text(if (secretSet && !clearSecret) store.t("rtWebhookSecretSetPh") else store.t("rtWebhookSecretPh")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); if (secretSet) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtWebhookClearSecret"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = clearSecret, onCheckedChange = { clearSecret = it; if (it) secret = "" }) } } }
             OutlinedTextField(value = webhookUrl, onValueChange = { webhookUrl = it }, placeholder = { Text(store.t("rtWebhookUrlPh"), fontFamily = MonoFont) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); val delivs = listOf("receipt" to store.t("rtDeliveryReceipt"), "notify" to store.t("rtDeliveryNotify"), "none" to store.t("rtDeliveryNone"))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
-                delivs.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = delivery == key, onClick = { delivery = key }, shape = SegmentedButtonDefaults.itemShape(idx, delivs.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = delivs, selected = delivery, onSelect = { delivery = it })
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(store.t("rtPermMode"), color = p.text2, fontSize = PebbleFont.secondary); val rtPerms = listOf("" to store.t("rtPermFollow"), "auto" to store.t("permMode_auto"), "plan" to store.t("permMode_plan"))
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
-                    rtPerms.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = permMode == key, onClick = { permMode = key }, shape = SegmentedButtonDefaults.itemShape(idx, rtPerms.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = rtPerms, selected = permMode, onSelect = { permMode = it })
             }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(store.t("rtOnErrorLabel"), color = p.text2, fontSize = PebbleFont.secondary); val rtOnErrors = listOf("notify" to store.t("rtOnErrorNotify"), "triage" to store.t("rtOnErrorTriage"), "auto_heal" to store.t("rtOnErrorAutoHeal"))
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
-                    rtOnErrors.forEachIndexed { idx, (key, lbl) -> SegmentedButton(selected = onError == key, onClick = { onError = key }, shape = SegmentedButtonDefaults.itemShape(idx, rtOnErrors.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = rtOnErrors, selected = onError, onSelect = { onError = it })
             }
             val targetDeviceOptions = remember(store.clusterStatus, targetDevice, store.langRevision) { routineTargetDeviceOptions(store, targetDevice) }
             val currentTargetDeviceLabel = targetDeviceOptions.firstOrNull { it.first == targetDevice.trim() }?.second ?: targetDevice.trim().ifEmpty { store.t("rtTargetDeviceAuto") }
@@ -277,11 +268,7 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
                         CardDivider()
                         Text(store.t("rtFailoverPolicy"), color = p.text2, fontSize = PebbleFont.secondary)
                         val failoverOptions = listOf("auto" to store.t("rtFailoverAuto"), "primary_only" to store.t("rtFailoverPrimaryOnly"))
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            failoverOptions.forEachIndexed { idx, (key, lbl) ->
-                                SegmentedButton(selected = failoverPolicy == key, onClick = { failoverPolicy = key }, shape = SegmentedButtonDefaults.itemShape(idx, failoverOptions.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                            }
-                        }
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = failoverOptions, selected = failoverPolicy, onSelect = { failoverPolicy = it })
                     }
                 }
             }

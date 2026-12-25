@@ -88,16 +88,11 @@ fun GeneralSettingsTab(store: PebbleStore) {
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val themes = listOf("system" to store.t("followSystem"), "light" to store.t("themeLight"), "dark" to store.t("themeDark"))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                themes.forEachIndexed { idx, (key, lbl) ->
-                    SegmentedButton(
-                        selected = store.themePref == key,
-                        onClick = { store.updateThemePref(key) },
-                        shape = SegmentedButtonDefaults.itemShape(idx, themes.size),
-                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = themes,
+                selected = store.themePref,
+                onSelect = { store.updateThemePref(it) },
+            )
             CardDivider()
             var langMenuOpen by remember { mutableStateOf(false) }
             val langs = listOf(
@@ -245,20 +240,15 @@ fun GeneralSettingsTab(store: PebbleStore) {
                 val runningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"
                 val sendModes = listOf("steer" to store.t("runningSendModeSteer"), "queue" to store.t("runningSendModeQueue"))
                 Text(store.t("runningSendModeLabel"), color = p.text2, fontSize = PebbleFont.secondary)
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    sendModes.forEachIndexed { idx, (key, lbl) ->
-                        SegmentedButton(
-                            selected = runningMode == key,
-                            onClick = {
-                                if (runningMode != key) {
-                                    scope.launch { runCatching { store.setDefaultRunningSendMode(key) } }
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, sendModes.size),
-                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                    options = sendModes,
+                    selected = runningMode,
+                    onSelect = { key ->
+                        if (runningMode != key) {
+                            scope.launch { runCatching { store.setDefaultRunningSendMode(key) } }
+                        }
+                    },
+                )
                 Text(
                     text = store.t(if (runningMode == "queue") "runningSendModeQueueDesc" else "runningSendModeSteerDesc"),
                     color = p.mute,

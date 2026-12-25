@@ -119,9 +119,9 @@ struct SettingsHarnessEvalSection: View {
             LazyVGrid(columns: cols, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
-                        Text(hub.t("harnessEvalStartupLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+                        Text(hub.t("harnessEvalStartupLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 4)
-                        Text(hub.t(sTone.key)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(sTone.fg).lineLimit(1)
+                        Text(hub.t(sTone.key)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(sTone.fg).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Text(hasStartup ? formatCompactTokens(ev.avgFirstTurnTokens) : "—")
                         .font(AppFont.font(.cardTitle, weight: .bold))
@@ -146,9 +146,9 @@ struct SettingsHarnessEvalSection: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
-                        Text(hub.t("harnessEvalCacheLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+                        Text(hub.t("harnessEvalCacheLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1).minimumScaleFactor(0.8)
                         Spacer(minLength: 4)
-                        Text(hub.t(cTone.key)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(cTone.fg).lineLimit(1)
+                        Text(hub.t(cTone.key)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(cTone.fg).lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Text(effectiveRate.map { formatHitRatePercent($0) } ?? "—")
                         .font(AppFont.font(.cardTitle, weight: .bold))

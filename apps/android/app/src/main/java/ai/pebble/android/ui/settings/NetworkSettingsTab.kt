@@ -28,7 +28,7 @@ fun NetworkSettingsTab(store: PebbleStore, router: PebbleRouter, onOpenConnect: 
         }
     }
     val subTabs = listOf(RemoteSubTab.MESH to store.t("remoteSubMesh"), RemoteSubTab.TUNNELS to store.t("remoteSubTunnels"))
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { subTabs.forEachIndexed { idx, (sub, label) -> SegmentedButton(selected = router.remoteSubTab == sub, onClick = { router.remoteSubTab = sub }, shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size), label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = subTabs, selected = router.remoteSubTab, onSelect = { router.remoteSubTab = it })
     if (router.remoteSubTab == RemoteSubTab.MESH) {
         if (store.isConnected) { DevicesMatrixCard(store = store, onOpenDesktop = { onOpenDesktop(it, null) }, onError = onError, onSaved = onSaved, onConfirm = onConfirm, onManageHarnesses = { peerId -> router.modelsHarnessScope = peerId; router.modelsSubTab = ModelsSubTab.ENGINES; router.requestSelectSettingsTab(SettingsTab.MODELS) }, onMeshLeft = { meshInvite = null; meshInviteQR = null; meshInvitePairedName = "" }) }
         SectionHeader(store.t("currentMobileConn"))

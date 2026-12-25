@@ -97,7 +97,7 @@ internal fun MemoryMaintenanceCard(store: PebbleStore, status: MemoryStatusResp?
             AnimatedVisibility(visible = embeddingOpen) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val embedModes = listOf("off" to store.t("memEmbedModeOff"), "local" to store.t("memEmbedModeLocal"), "custom" to store.t("memEmbedModeCustom"))
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { embedModes.forEachIndexed { idx, (mode, label) -> SegmentedButton(selected = embeddingMode == mode, onClick = { onEmbeddingModeChange(mode) }, shape = SegmentedButtonDefaults.itemShape(idx, embedModes.size), label = { Text(text = label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+                    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = embedModes, selected = embeddingMode, onSelect = onEmbeddingModeChange)
                     when (embeddingMode) {
                         "local" -> { LocalEmbeddingContent(store = store, semantic = semantic, localStatus = localStatus, idleTimeoutSec = embeddingIdleTimeoutSec, mirrorUrl = embeddingMirrorUrl, busy = busy, onIdleTimeoutChange = onEmbeddingIdleTimeoutChange, onMirrorUrlChange = onEmbeddingMirrorUrlChange, onInstallModel = onInstallLocalModel, onUseModel = onUseLocalModel, onCancelInstall = onCancelLocalInstall, onRequestUninstall = { pendingUninstallModel = it }, onStopServer = onStopLocalServer) }
                         "custom" -> {

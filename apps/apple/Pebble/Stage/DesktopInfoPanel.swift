@@ -275,7 +275,7 @@ struct DesktopInfoPanel: View {
             }
         }
         .padding(16)
-        .frame(minWidth: 280, maxWidth: 320, alignment: .leading)
+        .frame(minWidth: 280, maxWidth: 348, alignment: .leading)
     }
 
     private func detailRow(
@@ -288,8 +288,9 @@ struct DesktopInfoPanel: View {
             Text("\(label):")
                 .font(AppFont.font(.secondary))
                 .foregroundStyle(.secondary)
-                .frame(width: 82, alignment: .leading)
-                .lineLimit(1)
+                .frame(minWidth: 82, maxWidth: 132, alignment: .leading)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
             Text(value)
                 .font(monospaced ? AppFont.font(.secondary, weight: .medium).monospacedDigit() : AppFont.font(.secondary, weight: .medium))
                 .foregroundStyle(.primary)

@@ -529,10 +529,10 @@ struct StageDesktopCanvas: View {
         let icon = Image(systemName: "hand.raised.slash").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.stageText).accessibilityHidden(true); let copy = VStack(alignment: .leading, spacing: 2) { Text(hub.t("deskAccessibilityDenied")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(2); if !platformSupportsAppRelaunch { Text(hub.t("deskRestartToApplyPerm")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(2) } }
         let openSettingsBtn = Button(hub.t("deskPermOpenSettings")) { feedbackCount += 1; platformOpenDesktopPrivacySettings(permission: "accessibility", hub: hub, target: target) }.buttonStyle(.borderedProminent)
         .controlSize(platformControlSize)
-        .tint(p.stageText).hubProminentForeground(activeForeground: p.stage).lineLimit(1)
+        .tint(p.stageText).hubProminentForeground(activeForeground: p.stage).lineLimit(1).minimumScaleFactor(0.85)
         let relaunchBtn = Button(hub.t("deskRestartToApplyPerm")) { feedbackCount += 1; platformRelaunchPebbleApp() }.buttonStyle(.bordered)
         .controlSize(platformControlSize)
-        .tint(p.stageText).lineLimit(1)
+        .tint(p.stageText).lineLimit(1).minimumScaleFactor(0.85)
         let dismissBtn = Button { feedbackCount += 1; accessibilityBannerDismissed = true } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.bordered)
         .controlSize(platformControlSize)
         .tint(p.stageMute).accessibilityLabel(hub.t("close")).help(hub.t("close"))

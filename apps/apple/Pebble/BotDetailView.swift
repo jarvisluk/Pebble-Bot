@@ -50,6 +50,7 @@ struct BotDetailView: View {
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Image(systemName: "chevron.right")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
@@ -96,7 +97,7 @@ struct BotDetailView: View {
                 Menu { ForEach(hub.desktopTargets, id: \.id) { tr in let lbl = (tr.name?.isEmpty == false ? tr.name! : tr.id); Button { selectedPreviewTarget = tr.id } label: { if effectiveTarget == tr.id { Label(lbl, systemImage: "checkmark") } else { Text(lbl) } } }; Divider(); Button { let tab = StageStateOps.desktopGridTab(title: hub.t("stageAllScreens")); router.openStage(botId: botId, tab: tab, replaceNew: false) } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") } } label: { HStack(spacing: 4) { Text(targetBadgeLabel).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(AppFont.font(.caption, weight: .semibold)).imageScale(.small) }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(.white).padding(.horizontal, 9).padding(.vertical, 4).background(.black.opacity(0.60), in: Capsule()).padding(8).frame(minWidth: platformMinHitTarget, alignment: .bottomLeading).hubCompactPillHitTarget() }
                 .buttonStyle(.plain) // nativecheck:allow
                 .hubHoverEffect().accessibilityLabel(hub.t("botDesktopTarget")).accessibilityValue(targetBadgeLabel)
-            } else if effectiveTarget != "local" { Text(targetBadgeLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(.white).lineLimit(1).padding(.horizontal, 9).padding(.vertical, 4).background(.black.opacity(0.60), in: Capsule()).padding(8) }
+            } else if effectiveTarget != "local" { Text(targetBadgeLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 9).padding(.vertical, 4).background(.black.opacity(0.60), in: Capsule()).padding(8) }
         }
     }
 }

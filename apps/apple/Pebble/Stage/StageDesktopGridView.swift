@@ -59,7 +59,7 @@ struct StageDesktopGridView: View {
             }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
         }
-        if showLayoutPicker { HubSegmentedPicker(selection: $splitMode, options: [(value: false, label: hub.t("stageGridLayout")), (value: true, label: hub.t("stageSplitLayout"))]).frame(minWidth: 140, idealWidth: 190, maxWidth: 240) }
+        if showLayoutPicker { HubSegmentedPicker(selection: $splitMode, options: [(value: false, label: hub.t("stageGridLayout")), (value: true, label: hub.t("stageSplitLayout"))], compactFallback: .menu).frame(minWidth: 160, idealWidth: 220, maxWidth: 280) }
     }
     @ViewBuilder private func screenTile(_ sc: GridScreenItem) -> some View {
         let takeover = hub.takeovers.first { $0.target == sc.id || $0.target == sc.canonicalId }; let liveSt = client.states[sc.id] ?? (sc.online ? "connecting" : "offline"); let isAsleep = liveSt == "frozen" || liveSt == "stopped" || sc.powerState == "frozen" || sc.powerState == "stopped"; let isOffline = !sc.online || liveSt == "offline"; let isPermDenied = liveSt == "permission_denied"; let isAi = sc.owner == "ai"
@@ -95,10 +95,10 @@ struct StageDesktopGridView: View {
                             let dot = min(dotSize, 10)
                             if takeover != nil || isAi { Circle().fill(p.busy).frame(width: dot, height: dot).accessibilityHidden(true) }
                             Text(sc.name).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(1)
-                            if sc.selfControl { Text(hub.t("deskSelfControlTag")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(1) }
+                            if sc.selfControl { Text(hub.t("deskSelfControlTag")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(1).minimumScaleFactor(0.8) }
                         }.padding(.horizontal, 10).padding(.vertical, 5).background(p.stagePill.opacity(0.84), in: Capsule())
                         Spacer(minLength: 4)
-                        if takeover != nil { Text(hub.t("stageTakeoverAction")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stage).lineLimit(1).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 10).padding(.vertical, 5).background(p.stageText, in: Capsule()) }
+                        if takeover != nil { Text(hub.t("stageTakeoverAction")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.stage).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 10).padding(.vertical, 5).background(p.stageText, in: Capsule()).layoutPriority(0.5) }
                     }.padding(10)
                 }.aspectRatio(16 / 9, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }.buttonStyle(PressStyle()).accessibilityLabel(statusTag.isEmpty ? sc.name : "\(sc.name), \(statusTag)")
@@ -109,7 +109,7 @@ struct StageDesktopGridView: View {
                         selectionFeedback += 1
                         Task { await wakeScreen(sc.id) }
                     } label: {
-                        HubLoadingLabel(loading: waking.contains(sc.id)) { Text(hub.t("stageScreenWake")).lineLimit(1) }
+                        HubLoadingLabel(loading: waking.contains(sc.id)) { Text(hub.t("stageScreenWake")).lineLimit(1).minimumScaleFactor(0.85) }
                     }.buttonStyle(.borderedProminent).tint(p.stageText).hubProminentForeground(disabled: waking.contains(sc.id), activeForeground: p.stage)
                     .controlSize(platformControlSize)
                     .disabled(waking.contains(sc.id))

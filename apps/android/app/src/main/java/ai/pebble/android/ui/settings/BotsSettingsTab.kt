@@ -28,16 +28,11 @@ fun BotsSettingsTab(
         BotsSubTab.ACTIVE to store.t("botsSubActive"),
         BotsSubTab.TRASH to if (trashCount > 0) "${store.t("botsSubTrash")} ($trashCount)" else store.t("botsSubTrash"),
     )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        subTabs.forEachIndexed { idx, (sub, label) ->
-            SegmentedButton(
-                selected = router.botsSubTab == sub,
-                onClick = { router.botsSubTab = sub },
-                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
-                label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            )
-        }
-    }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+        options = subTabs,
+        selected = router.botsSubTab,
+        onSelect = { router.botsSubTab = it },
+    )
 
     if (router.botsSubTab == BotsSubTab.TRASH) {
         BotTrashSection(store = store, trashLoading = trashLoading)

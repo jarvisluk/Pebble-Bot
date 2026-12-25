@@ -144,10 +144,12 @@ fun RoutinesSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (Stri
                     }
                 }
             }
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
-                filterTabs.forEachIndexed { idx, (key, label) -> SegmentedButton(selected = statusFilter == key, onClick = { statusFilter = key }, shape = SegmentedButtonDefaults.itemShape(idx, filterTabs.size), label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = filterTabs,
+                selected = statusFilter,
+                fontSize = PebbleFont.caption,
+                onSelect = { statusFilter = it },
+            )
             if (store.bots.isNotEmpty()) {
                 val activeBotLabel = if (botFilter.isEmpty()) { store.t("rtFilterBotAll") } else { store.botById(botFilter)?.displayName ?: botFilter }
                 Box {

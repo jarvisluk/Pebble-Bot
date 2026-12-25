@@ -85,7 +85,7 @@ fun MemorySettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String
         MemorySubTab.PROFILE to store.t("memSubProfile"),
         MemorySubTab.ENGINE to store.t("memSubEngine"),
     )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { subTabs.forEachIndexed { idx, (sub, label) -> SegmentedButton(selected = router.memorySubTab == sub, onClick = { router.memorySubTab = sub }, shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size), label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = subTabs, selected = router.memorySubTab, onSelect = { router.memorySubTab = it })
     if (router.memorySubTab == MemorySubTab.ENGINE) {
         val liveBaseCfg = currentBaseCfg(); val hasSavedEmbeddingApiKey = (liveBaseCfg?.embedding?.hasApiKey == true) || !liveBaseCfg?.embedding?.apiKey.isNullOrBlank(); val liveLocalEmbedStatus = store.localEmbedStatus ?: memStatus?.localEmbed ?: memStatus?.semantic?.local ?: mem?.semantic?.local
         MemoryMaintenanceCard(

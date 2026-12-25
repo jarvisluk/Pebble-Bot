@@ -219,16 +219,11 @@ fun SystemSettingsTab(store: PebbleStore) {
                         CardDivider()
                         val channels = listOf("stable" to store.t("updateChannel_stable"), "prerelease" to store.t("updateChannel_prerelease"))
                         Text(store.t("updateChannel"), color = p.text2, fontSize = PebbleFont.secondary)
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            channels.forEachIndexed { idx, (key, lbl) ->
-                                SegmentedButton(
-                                    selected = channel == key,
-                                    onClick = { scope.launch { store.saveUpdateConfig(channel = key) } },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, channels.size),
-                                    label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                )
-                            }
-                        }
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                            options = channels,
+                            selected = channel,
+                            onSelect = { key -> scope.launch { store.saveUpdateConfig(channel = key) } },
+                        )
                     }
                 }
             }

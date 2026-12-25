@@ -251,7 +251,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
     }
     fun copyValue(text: String) { if (text.isEmpty()) return; copyToClipboard(context, text); onError(""); onSaved(store.t("copied")) }
     val subTabs = remember(store.langRevision) { listOf(VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"), VaultSubTab.BRIDGE to store.t("vaultSubBridge")) }
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit; subTabs.forEachIndexed { idx, (sub, label) -> SegmentedButton(selected = router.vaultSubTab == sub, onClick = { router.vaultSubTab = sub }, shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size), label = { Text(text = label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = subTabs, selected = router.vaultSubTab, onSelect = { router.vaultSubTab = it })
     if (router.vaultSubTab == VaultSubTab.BRIDGE) {
         SectionHeader(store.t("vaultExternalTitle"))
         SectionCard {
@@ -614,16 +614,7 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                 OutlinedTextField(value = totpSecret, onValueChange = { totpSecret = it }, singleLine = true, label = { Text(store.t("vaultFieldTotp"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldTotpPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
                 Text(store.t("vaultFieldOtpType"), color = p.mute, fontSize = PebbleFont.caption)
                 val otpModes = listOf("totp" to "TOTP", "hotp" to "HOTP", "steam" to "Steam")
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    otpModes.forEachIndexed { idx, (code, label) ->
-                        SegmentedButton(
-                            selected = otpType == code,
-                            onClick = { otpType = code },
-                            shape = SegmentedButtonDefaults.itemShape(idx, otpModes.size),
-                            label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = otpModes, selected = otpType, fontSize = PebbleFont.caption, onSelect = { otpType = it })
                 OutlinedTextField(value = recoveryCodesText, onValueChange = { recoveryCodesText = it }, minLines = 3, maxLines = 6, label = { Text(store.t("vaultFieldRecoveryCodes"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldRecoveryCodesPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
             }
             if (category == VaultEditorCategory.PASSKEY) {
@@ -632,16 +623,7 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                 OutlinedTextField(value = username, onValueChange = { username = it }, singleLine = true, label = { Text(store.t("vaultFieldUsername"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
                 Text(store.t("vaultFieldPasskeyAlg"), color = p.mute, fontSize = PebbleFont.caption)
                 val algOptions = listOf(-7 to "ES256", -8 to "EdDSA")
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    algOptions.forEachIndexed { idx, (algId, label) ->
-                        SegmentedButton(
-                            selected = passkeyAlgorithm == algId,
-                            onClick = { passkeyAlgorithm = algId },
-                            shape = SegmentedButtonDefaults.itemShape(idx, algOptions.size),
-                            label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = algOptions, selected = passkeyAlgorithm, fontSize = PebbleFont.caption, onSelect = { passkeyAlgorithm = it })
                 if (editingItem == null) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -729,7 +711,7 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
             }
             if (category == VaultEditorCategory.OS_PASSWORD) { OutlinedTextField(value = username, onValueChange = { username = it }, singleLine = true, label = { Text(store.t("vaultFieldUsername"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = password, onValueChange = { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultFieldPassword"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }; if (category == VaultEditorCategory.API_ENV) { OutlinedTextField(value = envText, onValueChange = { envText = it }, minLines = 4, maxLines = 8, label = { Text(store.t("vaultFieldEnvText"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldEnvPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
             if (category == VaultEditorCategory.SSH_KEY) {
-                if (editingItem == null) { val sshModes = listOf(true to store.t("vaultFieldSshModeGen"), false to store.t("vaultFieldSshModeImport")); SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit; sshModes.forEachIndexed { idx, (gen, label) -> SegmentedButton(selected = sshGenerate == gen, onClick = { sshGenerate = gen }, shape = SegmentedButtonDefaults.itemShape(idx, sshModes.size), label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } } }; if (editingItem != null || !sshGenerate) { OutlinedTextField(value = privateKey, onValueChange = { privateKey = it }, minLines = 4, maxLines = 8, label = { Text(store.t("vaultFieldPrivateKey"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = passphrase, onValueChange = { passphrase = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultFieldPassphrase"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
+                if (editingItem == null) { val sshModes = listOf(true to store.t("vaultFieldSshModeGen"), false to store.t("vaultFieldSshModeImport")); ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = sshModes, selected = sshGenerate, fontSize = PebbleFont.caption, onSelect = { sshGenerate = it }) }; if (editingItem != null || !sshGenerate) { OutlinedTextField(value = privateKey, onValueChange = { privateKey = it }, minLines = 4, maxLines = 8, label = { Text(store.t("vaultFieldPrivateKey"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = passphrase, onValueChange = { passphrase = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultFieldPassphrase"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedTextField(value = username, onValueChange = { username = it }, singleLine = true, label = { Text(store.t("vaultFieldUsername"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.weight(1f)); OutlinedTextField(value = sshPort, onValueChange = { sshPort = it }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), label = { Text(store.t("vaultFieldSshPort"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.weight(0.5f)) }
                 OutlinedTextField(value = sshHost, onValueChange = { sshHost = it }, singleLine = true, label = { Text(store.t("vaultFieldSshHost"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
             }
@@ -883,9 +865,7 @@ private fun VaultImportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, on
             if (format == "auto" || format == "dotenv") {
                 Text(store.t("vaultDotEnvModeLabel"), color = p.mute, fontSize = PebbleFont.caption)
                 val envModes = listOf("split" to store.t("vaultDotEnvSplit"), "group" to store.t("vaultDotEnvGroup"))
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
-                    envModes.forEachIndexed { idx, (m, label) -> SegmentedButton(selected = dotEnvMode == m, onClick = { dotEnvMode = m; preview = null }, shape = SegmentedButtonDefaults.itemShape(idx, envModes.size), label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }) }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = envModes, selected = dotEnvMode, fontSize = PebbleFont.caption, onSelect = { dotEnvMode = it; preview = null })
                 if (dotEnvMode == "group") { OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, singleLine = true, label = { Text(store.t("vaultFieldTitle"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
             }
             Text(store.t("vaultConflictLabel"), color = p.mute, fontSize = PebbleFont.caption)

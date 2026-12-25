@@ -26,19 +26,19 @@ struct PeerDetailSheet: View {
                 }
                 Section {
                     if peer.scheduleMode == "client_only" { LabeledContent(hub.t("meshScheduleSection")) { Tag(text: hub.t("meshScheduleClientOnly"), bg: p.s1, fg: p.mute) }; Text(hub.t("nodePriorityClientOnlyDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute) } else {
-                        Picker(
-                            hub.t("meshScheduleSection"),
+                        HubSegmentedPicker(
                             selection: Binding(
                                 get: { peer.scheduleMode },
                                 set: { next in
                                     guard next != peer.scheduleMode else { return }
                                     onChangeScheduleMode(peer.id, next)
                                 }
-                            )
-                        ) {
-                            Text(peer.scheduleMode == "auto" && peer.scheduleRank > 0 ? "\(hub.t("meshScheduleAuto")) · #\(peer.scheduleRank)" : hub.t("meshScheduleAuto")).tag("auto")
-                            Text(hub.t("meshScheduleOnDemand")).tag("on_demand")
-                        }.pickerStyle(.segmented).labelsHidden().disabled(busy)
+                            ),
+                            options: [
+                                ("auto", peer.scheduleMode == "auto" && peer.scheduleRank > 0 ? "\(hub.t("meshScheduleAuto")) · #\(peer.scheduleRank)" : hub.t("meshScheduleAuto")),
+                                ("on_demand", hub.t("meshScheduleOnDemand")),
+                            ]
+                        ).disabled(busy)
                         if peer.scheduleMode == "auto" && autoTotal > 1 {
                             HStack(spacing: 10) {
                                 Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }.buttonStyle(.bordered)

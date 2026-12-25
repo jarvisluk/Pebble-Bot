@@ -332,16 +332,11 @@ fun QuotaSettingsTab(
         QuotaSubTab.BUCKETS to store.t("quotaSubBuckets"),
         QuotaSubTab.STATS to store.t("quotaSubStats"),
     )
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        subTabs.forEachIndexed { idx, (sub, label) ->
-            SegmentedButton(
-                selected = router.quotaSubTab == sub,
-                onClick = { router.quotaSubTab = sub },
-                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
-                label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            )
-        }
-    }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+        options = subTabs,
+        selected = router.quotaSubTab,
+        onSelect = { router.quotaSubTab = it },
+    )
     if (router.quotaSubTab == QuotaSubTab.STATS) {
         ContextStatsCard(store = store, onError = onError)
         return

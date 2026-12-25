@@ -974,7 +974,7 @@ fun BotInfoSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(store.t("botProjectTarget"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                                    Text(text = currentProjectLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
+                                    Text(text = currentProjectLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
                                     Icon(painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
                                 }
                                 DropdownMenu(expanded = projectMenuOpen, onDismissRequest = { projectMenuOpen = false }, containerColor = p.card) {
@@ -1007,7 +1007,7 @@ fun BotInfoSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(store.t("botDesktopTarget"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                                    Text(text = currentScreenLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
+                                    Text(text = currentScreenLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
                                     Icon(painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
                                 }
                                 DropdownMenu(expanded = screenMenuOpen, onDismissRequest = { screenMenuOpen = false }, containerColor = p.card) {
@@ -1039,7 +1039,7 @@ fun BotInfoSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(store.t("botBrowserMode"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                                    Text(text = currentBrowserLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
+                                    Text(text = currentBrowserLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
                                     Icon(painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
                                 }
                                 DropdownMenu(expanded = browserMenuOpen, onDismissRequest = { browserMenuOpen = false }, containerColor = p.card) {

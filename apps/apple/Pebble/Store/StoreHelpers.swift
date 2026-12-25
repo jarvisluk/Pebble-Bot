@@ -3588,3 +3588,57 @@ func applyContextRotationToSession(session: SessionRecord?, rotation rot: Contex
     }
     return nil
 }
+
+enum HubSegmentedLayout {
+    /// Approximate visual character width where CJK / full-width glyphs count as ~1.75× Latin/Cyrillic.
+    static func visualWidth(of label: String) -> Double {
+        var width = 0.0
+        for scalar in label.unicodeScalars {
+            let v = scalar.value
+            if (0x2E80...0x9FFF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+                || (0xFF00...0xFFEF).contains(v)
+            {
+                width += 1.75
+            } else {
+                width += 1.0
+            }
+        }
+        return width
+    }
+
+    /// Returns true when equal-width native `.pickerStyle(.segmented)` segments would severely
+    /// truncate or clip at least one localized label on the current width class or Dynamic Type size.
+    static func shouldUseFallback(
+        labels: [String],
+        isCompact: Bool,
+        isAccessibilitySize: Bool = false
+    ) -> Bool {
+        let count = labels.count
+        guard count >= 2 else { return false }
+        if isAccessibilitySize { return true }
+        let maxW = labels.map(visualWidth(of:)).max() ?? 0
+        if isCompact {
+            switch count {
+            case 2: return maxW > 17.5
+            case 3: return maxW > 11.5
+            default: return maxW > 8.0
+            }
+        } else {
+            switch count {
+            case 2: return maxW > 32.0
+            case 3: return maxW > 22.0
+            default: return maxW > 15.0
+            }
+        }
+    }
+
+    static func fallbackGridColumns(labels: [String], isCompact: Bool) -> Int {
+        let maxW = labels.map(visualWidth(of:)).max() ?? 0
+        if isCompact {
+            return maxW > 21.0 ? 1 : 2
+        }
+        return min(max(2, labels.count), maxW > 24.0 ? 2 : 3)
+    }
+}

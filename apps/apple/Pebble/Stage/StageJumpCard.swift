@@ -12,7 +12,7 @@ struct StageJumpCard: View {
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: 3) {
-                    Text(hub.t("stageOpenAction")).font(AppFont.font(.caption, weight: .semibold)).lineLimit(1)
+                    Text(hub.t("stageOpenAction")).font(AppFont.font(.caption, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
                     Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).imageScale(.small).accessibilityHidden(true)
                 }.fixedSize(horizontal: true, vertical: false).foregroundStyle(p.text2)
             }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: 360, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))

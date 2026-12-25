@@ -306,9 +306,10 @@ struct RichFilePreviewContent: View {
                     options: [
                         (value: ViewMode.rendered, label: modeLabelRendered),
                         (value: ViewMode.source, label: hub.t("previewSource"))
-                    ]
+                    ],
+                    compactFallback: .menu
                 )
-                .frame(maxWidth: compact ? 180 : 210)
+                .frame(maxWidth: compact ? 210 : 250)
             } else if !resolvedLanguage.isEmpty && isShowingSource {
                 Text(resolvedLanguage.uppercased())
                     .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
@@ -331,6 +332,7 @@ struct RichFilePreviewContent: View {
                         Label(hub.t("zoomReset"), systemImage: "arrow.counterclockwise")
                             .font(AppFont.font(.caption, weight: .semibold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
@@ -345,6 +347,7 @@ struct RichFilePreviewContent: View {
                         Text(prettyJSON ? hub.t("rawJson") : hub.t("formatJson"))
                             .font(AppFont.font(.caption, weight: .semibold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
