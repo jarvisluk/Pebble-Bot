@@ -349,6 +349,7 @@ public struct PebbleStageChromeLayout<
                             )
                             .padding(.top, 8)
                             .padding(.horizontal, 28)
+                            .zIndex(20)
                             .transition(.opacity)
                         }
 
@@ -492,7 +493,7 @@ public struct PebbleStageChromeLayout<
                 .frame(width: 14, height: 64)
                 .background(.ultraThinMaterial, in: tabShape)
                 .background(Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.76), in: tabShape)
-                .overlay(tabShape.stroke(Color.white.opacity(0.16), lineWidth: 0.75))
+                .overlay(tabShape.stroke(Color.white.opacity(0.16), lineWidth: 0.75).allowsHitTesting(false))
                 .shadow(color: .black.opacity(0.32), radius: 8, y: 2)
             } else {
                 sliverShape
@@ -551,7 +552,7 @@ public struct PebbleStageChromeLayout<
             .frame(maxHeight: maxHeight)
             .background(.regularMaterial, in: shape)
             .clipShape(shape)
-            .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.75))
+            .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.75).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.24), radius: 18, y: 6)
             .padding(.vertical, 12)
             .padding(edgeSide == .trailing ? .trailing : .leading, 12)
@@ -658,21 +659,7 @@ public struct PebbleStageCompactTopPill: View {
 
             pillDivider
 
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 7, height: 7)
-                if let fps = config.fpsText, !fps.isEmpty {
-                    Text(fps)
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(inkColor.opacity(0.92))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 6)
-            .frame(minHeight: buttonSize)
-            .contentShape(Rectangle())
-            .onTapGesture {
+            Button {
                 bumpActivity()
                 pebbleTriggerDesktopHaptic(.selection)
                 if let onOpenMenu = config.onOpenMenu {
@@ -680,7 +667,25 @@ public struct PebbleStageCompactTopPill: View {
                 } else {
                     onDefaultOpenMenu()
                 }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                    if let fps = config.fpsText, !fps.isEmpty {
+                        Text(fps)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(inkColor.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: buttonSize)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(PebbleInstantButtonStyle())
+            .accessibilityLabel(config.menuLabel)
+            .help(config.menuLabel)
 
             pillDivider
 
@@ -975,7 +980,7 @@ public extension View {
         self
             .background(.ultraThinMaterial, in: Capsule())
             .background(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.64), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.75).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
     }
 
@@ -985,7 +990,7 @@ public extension View {
         self
             .background(.ultraThinMaterial, in: Circle())
             .background(Color(red: 0.07, green: 0.07, blue: 0.08).opacity(0.64), in: Circle())
-            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.75).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
     }
 
@@ -1002,7 +1007,7 @@ public extension View {
             .background(.ultraThinMaterial, in: shape)
             .background(Color(red: 0.08, green: 0.08, blue: 0.09).opacity(0.84), in: shape)
             .clipShape(shape)
-            .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 0.75))
+            .overlay(shape.stroke(Color.white.opacity(0.14), lineWidth: 0.75).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.42), radius: 18, y: 6)
     }
 }

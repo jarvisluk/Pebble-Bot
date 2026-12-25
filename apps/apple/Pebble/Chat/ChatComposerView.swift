@@ -112,7 +112,7 @@ struct ChatComposerView: View {
         activeMentionRange(slashQuery: slashQuery)
     }
     var body: some View {
-        let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = pendingAttachments.contains { $0.uploading }; let hasText = hasNonWhitespaceInput; let hasContent = hasText || !readyMediaIds.isEmpty; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
+        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot); let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = HubComposerAttachmentUploadGate.hasPendingUpload(uploadSnapshots); let hasText = hasNonWhitespaceInput; let hasContent = hasText || !readyMediaIds.isEmpty; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
         VStack(spacing: 8) {
             if showSlashAC || showMentionAC {
                 ScrollView {
@@ -169,9 +169,12 @@ struct ChatComposerView: View {
                                             }.frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                             .overlay {
                                                 if att.uploading {
-                                                    if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 2).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)) } else {
-                                                        ProgressView().controlSize(platformInlineProgressControlSize)
-                                                    }
+                                                    ZStack {
+                                                        Color.black.opacity(0.45)
+                                                        if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 2).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)) } else {
+                                                            ProgressView().controlSize(platformInlineProgressControlSize).tint(.white)
+                                                        }
+                                                    }.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                                 } else if att.error != nil, att.uploadData != nil {
                                                     Button { retryUpload(att.id) } label: { Image(systemName: "arrow.clockwise.circle.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.danger, p.card).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
                                                     .buttonStyle(.plain)
@@ -280,7 +283,7 @@ struct ChatComposerView: View {
                 hub.setChatDraftAttachments(pendingAttachments, for: hydratedDraftKey)
             }
             cancelAllUploadTasks()
-            let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }; let nextAttachments = hub.chatDraftAttachments(for: key); if !pendingAttachments.isEmpty || !nextAttachments.isEmpty { pendingAttachments = nextAttachments }; hydratedDraftKey = key; if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
+            let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }; let nextAttachments = hub.chatDraftAttachments(for: key); if !pendingAttachments.isEmpty || !nextAttachments.isEmpty { pendingAttachments = nextAttachments }; hydratedDraftKey = key; reconcileRestoredPendingAttachments(); if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
             if showChatSettings { showChatSettings = false }
         }.onChange(of: input) { _, next in
             guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }; let key = resolvedDraftKey
@@ -723,6 +726,42 @@ struct ChatComposerView: View {
         }
         loadTasks[localId] = loadTask
     }
+    private func attachmentUploadSnapshot(_ att: PendingAttachment) -> HubAttachmentUploadSnapshot {
+        HubAttachmentUploadSnapshot(uploading: att.uploading, hasMedia: att.media != nil, hasUploadData: att.uploadData != nil, hasError: att.error != nil)
+    }
+    @MainActor private func reconcileRestoredPendingAttachments() {
+        var didMutate = false
+        var toResume: [(localId: String, data: Data, filename: String, mimeType: String)] = []
+        for idx in pendingAttachments.indices {
+            let att = pendingAttachments[idx]
+            switch HubComposerAttachmentUploadGate.reconcileRestored(attachmentUploadSnapshot(att)) {
+            case .keepAsIs:
+                break
+            case .markReady:
+                pendingAttachments[idx].uploading = false
+                pendingAttachments[idx].progress = 100
+                pendingAttachments[idx].error = nil
+                didMutate = true
+            case .resumeUpload:
+                if let data = att.uploadData {
+                    pendingAttachments[idx].uploading = true
+                    pendingAttachments[idx].progress = 0
+                    pendingAttachments[idx].error = nil
+                    didMutate = true
+                    toResume.append((att.id, data, att.name, att.mimeType))
+                }
+            case .markFailed:
+                pendingAttachments[idx].uploading = false
+                pendingAttachments[idx].progress = nil
+                pendingAttachments[idx].error = hub.t("uploadFailed")
+                didMutate = true
+            }
+        }
+        if didMutate { syncDraftAttachments() }
+        for item in toResume {
+            startUploadTask(localId: item.localId, data: item.data, filename: item.filename, mimeType: item.mimeType)
+        }
+    }
     @MainActor private func cancelAllUploadTasks() {
         for task in loadTasks.values { task.cancel() }
         loadTasks.removeAll()
@@ -832,7 +871,7 @@ struct ChatComposerView: View {
         sendErr = message
     }
     private func submit(mode: String? = nil) {
-        let hasUploading = pendingAttachments.contains { $0.uploading }; guard !hasUploading, !sending else { return }; let text = input; let sentAttachments = pendingAttachments; let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard hasText || !readyMediaIds.isEmpty else { return }; let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil; let sentReply = replyTo; input = ""; pendingAttachments = []; replyTo = nil
+        let hasUploading = HubComposerAttachmentUploadGate.hasPendingUpload(pendingAttachments.map(attachmentUploadSnapshot)); guard !hasUploading, !sending else { return }; let text = input; let sentAttachments = pendingAttachments; let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard hasText || !readyMediaIds.isEmpty else { return }; let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil; let sentReply = replyTo; input = ""; pendingAttachments = []; replyTo = nil
         syncDraftAttachments()
         sendFeedbackSeq += 1
         onWillSend?()
