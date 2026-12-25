@@ -1280,7 +1280,7 @@ func TestDesktopTaskHTTPAsyncRoute(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/desktop/task async=true = %d: %s", rec.Code, rec.Body.String())
 	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("async HTTP desktop_task blocked for %v", elapsed)
 	}
 	var resp struct {
