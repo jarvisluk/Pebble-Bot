@@ -944,14 +944,13 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
             throw ce
         } catch (raceErr: Throwable) {
             if (seq != connSeq) return
-            clearDirectMeshHint(primaryNorm.cleanAddress)
-            clearDirectMeshHint(profileDirectHintKey(profile))
-            clearMeshEntryHints(profile)
+            // Never wipe all cached directMeshHint / meshEntryHints on a single peer's 401
+            // or a transient tunnel timeout — doing so collapses multi-candidate races to 1.
             if (allowTransientRetry && isRetryableTransientTunnelError(raceErr)) {
                 ClientDiagnosticsLogger.log(
                     "warn",
                     "conn",
-                    "transient tunnel error, clearing stale cache and retrying silently: ${raceErr.message.orEmpty()}",
+                    "transient tunnel error, retrying silently with preserved mesh hints: ${raceErr.message.orEmpty()}",
                 )
                 runCatching { PebbleTunnel.stop() }
                 if (seq != connSeq) return

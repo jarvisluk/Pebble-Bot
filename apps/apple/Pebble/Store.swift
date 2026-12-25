@@ -274,6 +274,9 @@ final class HubStore {
     }
     func performAPI<T>(_ op: (APIClient) async throws -> T) async throws -> T {
         let usedClient = api
+        guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CancellationError()
+        }
         do { return try await op(usedClient) } catch let err as HubError where err.unauthorized {
             #if os(macOS)
             if !ephemeralPrefs && managedMode {

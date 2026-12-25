@@ -28,6 +28,116 @@ extension HubStore {
               map.removeValue(forKey: key) != nil else { return }
         UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
     }
+    private func demoteMeshEntryHint(matchingPeerShortID rawShortID: String, for key: String) {
+        guard !ephemeralPrefs, !key.isEmpty else { return }
+        let shortID = rawShortID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !shortID.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        var cur = meshEntryHints(for: key, now: now)
+        guard cur.count > 1 else { return }
+        var kept: [String] = []
+        var demoted: [String] = []
+        for link in cur {
+            if let pid = PebbleMeshURL.extractPeerID(link)?.lowercased(), pid.hasPrefix(shortID) {
+                demoted.append(link)
+            } else {
+                kept.append(link)
+            }
+        }
+        guard !demoted.isEmpty, !kept.isEmpty else { return }
+        let reordered = kept + demoted
+        var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
+        map[key] = ["links": reordered, "savedAt": now]
+        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+    }
+    nonisolated static func extractUnauthorizedPeerShortID(from error: Error) -> String? {
+        let msg = ((error as? HubError)?.message ?? error.localizedDescription).lowercased()
+        guard msg.contains("race health probe unauthorized status 401")
+                || msg.contains("race health probe unauthorized status 403"),
+              let range = msg.range(of: "from peer:") else {
+            return nil
+        }
+        let rest = msg[range.upperBound...]
+        let end = rest.firstIndex { !$0.isLetter && !$0.isNumber } ?? rest.endIndex
+        let id = String(rest[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? nil : id
+    }
+    nonisolated static func mergeLearnedMeshFallbackHosts(
+        existing: [FallbackHost]?,
+        learnedLinks: [String]?,
+        fallbackDirect: String?,
+        primaryAddress: String,
+        maxMeshFallbacks: Int = 6
+    ) -> [FallbackHost]? {
+        let primaryClean = PebbleMeshURL.canonicalize(primaryAddress.trimmingCharacters(in: .whitespacesAndNewlines))
+        var candidates: [String] = []
+        for item in (learnedLinks ?? []) {
+            let s = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard PebbleMeshURL.isAnyMesh(s) else { continue }
+            let canon = PebbleMeshURL.canonicalize(s)
+            if !candidates.contains(canon) { candidates.append(canon) }
+        }
+        if let direct = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), PebbleMeshURL.isAnyMesh(direct) {
+            let canon = PebbleMeshURL.canonicalize(direct)
+            if !candidates.contains(canon) { candidates.append(canon) }
+        }
+        candidates = candidates.filter { $0 != primaryClean }
+        guard !candidates.isEmpty else { return nil }
+        let limited = Array(candidates.prefix(maxMeshFallbacks))
+        var learnedByPeer: [String: String] = [:]
+        var learnedOrder: [String] = []
+        for link in limited {
+            let pid = PebbleMeshURL.extractPeerID(link)?.lowercased() ?? link.lowercased()
+            if learnedByPeer[pid] == nil { learnedOrder.append(pid) }
+            learnedByPeer[pid] = link
+        }
+        let current = existing ?? []
+        var merged: [FallbackHost] = []
+        var placedPeers = Set<String>()
+        for host in current {
+            let trimmed = host.address.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if PebbleMeshURL.isAnyMesh(trimmed) {
+                let canon = PebbleMeshURL.canonicalize(trimmed)
+                let pid = PebbleMeshURL.extractPeerID(canon)?.lowercased() ?? canon.lowercased()
+                if let fresh = learnedByPeer[pid] {
+                    if placedPeers.insert(pid).inserted {
+                        merged.append(FallbackHost(label: host.label, address: fresh, token: host.token))
+                    }
+                    continue
+                }
+            }
+            merged.append(host)
+        }
+        for pid in learnedOrder where placedPeers.insert(pid).inserted {
+            if let fresh = learnedByPeer[pid] {
+                merged.append(FallbackHost(label: nil, address: fresh, token: nil))
+            }
+        }
+        // Cap learned mesh fallback entries to prevent unbounded growth across restarts.
+        var meshSeen = 0
+        var finalList: [FallbackHost] = []
+        for host in merged {
+            if PebbleMeshURL.isAnyMesh(host.address) {
+                meshSeen += 1
+                if meshSeen > maxMeshFallbacks { continue }
+            }
+            finalList.append(host)
+        }
+        return finalList == current ? nil : finalList
+    }
+    private func persistLearnedMeshFallbackHosts(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
+        guard !ephemeralPrefs, ephemeralServer?.id != profile.id else { return }
+        guard let i = servers.firstIndex(where: { $0.id == profile.id }) else { return }
+        guard let updated = Self.mergeLearnedMeshFallbackHosts(
+            existing: servers[i].fallbackHosts,
+            learnedLinks: links,
+            fallbackDirect: fallbackDirect,
+            primaryAddress: servers[i].address
+        ) else { return }
+        servers[i].fallbackHosts = updated
+        persistServers()
+    }
     func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile, verifiedCanonicalMesh: Bool = false) {
         guard !ephemeralPrefs else { return }
         let key = profileDirectHintKey(profile)
@@ -58,6 +168,7 @@ extension HubStore {
                 UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
             }
         }
+        persistLearnedMeshFallbackHosts(links, fallbackDirect: fallbackDirect, for: profile)
         upgradeLegacyServerAddressIfNeeded(meshEntryLinks: links, directMeshLink: fallbackDirect, for: profile, verifiedCanonicalMesh: verifiedCanonicalMesh)
     }
     /// Selects the canonical `pebble://mesh/...` URL to auto-upgrade a legacy `tailcat://` or
@@ -623,17 +734,20 @@ extension HubStore {
                 if !ephemeralPrefs, !routeKey.isEmpty {
                     PebbleLANRouteCache.shared.invalidate(forKey: routeKey)
                 }
-                clearDirectMeshHint(for: primaryNorm.cleanAddress)
-                if !routeKey.isEmpty {
-                    clearDirectMeshHint(for: routeKey)
-                    clearMeshEntryHints(for: routeKey)
+                // Never wipe all cached directMeshHint / meshEntryHints on a single peer's 401
+                // or a transient tunnel timeout — doing so collapses multi-candidate races to 1.
+                if (error as? HubError)?.unauthorized == true {
+                    if !routeKey.isEmpty, let offendingPeer = Self.extractUnauthorizedPeerShortID(from: error) {
+                        demoteMeshEntryHint(matchingPeerShortID: offendingPeer, for: routeKey)
+                    }
+                    handleConnectError(error)
+                    return
                 }
-                if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
                 if allowTransientRetry && Self.isRetryableTransientTunnelError(error) {
                     ClientDiagnosticsLogger.shared.log(
                         "warn",
                         category: "conn",
-                        "transient tunnel error, clearing stale cache and retrying silently: \(errText(error, L.t("connFailed")))"
+                        "transient tunnel error, retrying silently with preserved mesh hints: \(errText(error, L.t("connFailed")))"
                     )
                     await Tunnel.stop()
                     guard seq == connSeq else { return }
