@@ -61,6 +61,11 @@ object L {
     }
 
     @Volatile var lang: String = systemLang
+        set(value) {
+            field = value
+            activeDict = dictsByLang[value] ?: enStrings
+        }
+    @Volatile private var activeDict: Map<String, String> = dictsByLang[lang] ?: enStrings
     val systemLang: String
         get() = resolveSystemLang(Locale.getDefault())
 
@@ -203,7 +208,7 @@ object L {
 
     fun t(key: String, vars: Map<String, Any> = emptyMap()): String {
         val activeLang = lang
-        val s = dictsByLang[activeLang]?.get(key) ?: enStrings[key] ?: zhStrings[key] ?: key
+        val s = activeDict[key] ?: enStrings[key] ?: zhStrings[key] ?: key
         if (vars.isEmpty()) return s
         val compiled = getCompiled(s)
         val parts = compiled.parts ?: return s

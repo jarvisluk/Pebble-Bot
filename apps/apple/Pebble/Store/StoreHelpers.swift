@@ -1,4 +1,5 @@
 import Foundation
+import os
 enum L {
     static let supportedLangs: [String] = ["en", "zh-CN", "zh-TW", "ja", "ko", "ru", "es", "fr", "de"]
     private static let supportedLangSet: Set<String> = Set(supportedLangs)
@@ -51,32 +52,45 @@ enum L {
     }
     static var lang = L.systemLang
     static let systemLang: String = L.resolveSystemLang()
-    private static let stringsLock = NSLock()
+    private static var stringsLock = os_unfair_lock_s()
     private static var dynamicStringsCache: [String: [String: String]] = [:]
     private static var hasRegisteredStrings = false
+    private static var activeCacheLang: String = ""
+    private static var activeCacheDict: [String: String]? = nil
     static func registerStrings(_ map: [String: String], for langCode: String) {
-        stringsLock.lock()
+        os_unfair_lock_lock(&stringsLock)
         dynamicStringsCache[langCode] = map
         hasRegisteredStrings = true
-        stringsLock.unlock()
+        if activeCacheLang == langCode { activeCacheDict = map }
+        os_unfair_lock_unlock(&stringsLock)
     }
     static func clearRegisteredStrings() {
-        stringsLock.lock()
+        os_unfair_lock_lock(&stringsLock)
         dynamicStringsCache.removeAll()
         hasRegisteredStrings = false
-        stringsLock.unlock()
+        activeCacheLang = ""
+        activeCacheDict = nil
+        os_unfair_lock_unlock(&stringsLock)
     }
     private static func stringsForLang(_ langCode: String) -> [String: String] {
+        os_unfair_lock_lock(&stringsLock)
         if !hasRegisteredStrings {
+            os_unfair_lock_unlock(&stringsLock)
             if langCode == "en" { return enStrings }
             if langCode == "zh-CN" { return zhStrings }
+            os_unfair_lock_lock(&stringsLock)
         }
-        stringsLock.lock()
-        if let cached = dynamicStringsCache[langCode] {
-            stringsLock.unlock()
+        if activeCacheLang == langCode, let cached = activeCacheDict {
+            os_unfair_lock_unlock(&stringsLock)
             return cached
         }
-        stringsLock.unlock()
+        if let cached = dynamicStringsCache[langCode] {
+            activeCacheLang = langCode
+            activeCacheDict = cached
+            os_unfair_lock_unlock(&stringsLock)
+            return cached
+        }
+        os_unfair_lock_unlock(&stringsLock)
         if langCode == "en" { return enStrings }
         if langCode == "zh-CN" { return zhStrings }
         guard let resource = localeResourceNames[langCode] else { return enStrings }
@@ -87,16 +101,19 @@ enum L {
             else { return [:] }
             return map
         }()
-        stringsLock.lock()
+        os_unfair_lock_lock(&stringsLock)
         dynamicStringsCache[langCode] = loaded
-        stringsLock.unlock()
+        activeCacheLang = langCode
+        activeCacheDict = loaded
+        os_unfair_lock_unlock(&stringsLock)
         return loaded
     }
     static func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
-        let current = stringsForLang(lang)
+        let activeLang = lang
+        let current = stringsForLang(activeLang)
         let s = current[key] ?? enStrings[key] ?? zhStrings[key] ?? key
         guard !vars.isEmpty else { return s }
-        return interpolate(s, vars: vars, lang: lang)
+        return interpolate(s, vars: vars, lang: activeLang)
     }
     @inline(__always)
     private static func utf8IndexOf(_ byte: UInt8, in u: String.UTF8View, from start: String.Index, to end: String.Index) -> String.Index? {
