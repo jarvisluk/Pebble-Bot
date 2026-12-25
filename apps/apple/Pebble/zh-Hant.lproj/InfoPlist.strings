@@ -1,0 +1,9 @@
+"NSLocalNetworkUsageDescription" = "連線至同一區域網路內的 Pebble 主電腦。";
+"NSCameraUsageDescription" = "掃描 Pebble 主電腦的配對 QR 碼以進行連線。";
+"NSFaceIDUsageDescription" = "使用 Face ID 驗證身分，以在 Pebble Vault 中檢視敏感憑證。";
+"NSAppleEventsUsageDescription" = "Pebble 需要自動化權限，以便在開啟「遠端電腦控制」時控制此 Mac 上的 App。";
+"NSDesktopFolderUsageDescription" = "Pebble 需要存取您的「桌面」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
+"NSDocumentsFolderUsageDescription" = "Pebble 需要存取您的「文件」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
+"NSDownloadsFolderUsageDescription" = "Pebble 需要存取您的「下載項目」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
+"NSMicrophoneUsageDescription" = "Pebble 使用麥克風以在對話中進行內建語音輸入。";
+"NSSpeechRecognitionUsageDescription" = "Pebble 使用裝置端語音辨識，將您的語音轉換為對話訊息。";

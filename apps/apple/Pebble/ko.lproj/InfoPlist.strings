@@ -1,0 +1,9 @@
+"NSLocalNetworkUsageDescription" = "로컬 네트워크의 Pebble 호스트에 연결합니다.";
+"NSCameraUsageDescription" = "Pebble 호스트의 페어링 QR 코드를 스캔하여 연결합니다.";
+"NSFaceIDUsageDescription" = "Face ID로 인증하여 Pebble Vault의 보안 정보를 확인합니다.";
+"NSAppleEventsUsageDescription" = "원격 컴퓨터 제어가 활성화된 경우 이 Mac의 앱을 제어하기 위해 Pebble에 자동화 권한이 필요합니다.";
+"NSDesktopFolderUsageDescription" = "원격 컴퓨터 제어가 활성화된 경우 파일을 읽고 쓰기 위해 Pebble에 데스크탑 폴더 접근 권한이 필요합니다.";
+"NSDocumentsFolderUsageDescription" = "원격 컴퓨터 제어가 활성화된 경우 파일을 읽고 쓰기 위해 Pebble에 문서 폴더 접근 권한이 필요합니다.";
+"NSDownloadsFolderUsageDescription" = "원격 컴퓨터 제어가 활성화된 경우 파일을 읽고 쓰기 위해 Pebble에 다운로드 폴더 접근 권한이 필요합니다.";
+"NSMicrophoneUsageDescription" = "Pebble은 채팅의 내장 음성 입력을 위해 마이크를 사용합니다.";
+"NSSpeechRecognitionUsageDescription" = "Pebble은 음성을 채팅 메시지로 변환하기 위해 온디바이스 음성 인식을 사용합니다.";
