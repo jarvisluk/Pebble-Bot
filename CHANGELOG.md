@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.86] - 2026-12-25
+
+### Features
+- **chat**: support click-to-toggle on collapsible assistant bubble body across Web, Apple, and Android (`d327c15f6`)
+- **desktop**: upgrade pebble-kit to v0.11.0 and pass desktop trackpad pinch directly to remote host (`364463c58`)
+- **hub**: record owner_kind=task context receipts for subagent turns (`0b91ea593`)
+
+### Bug Fixes
+- **mobile**: use heap-allocated os_unfair_lock_s pointer and atomic ActiveLocale snapshot (`7063dd0a4`)
+- **desktop**: fix HUD FPS/bitrate/RTT telemetry, pause toggle semantics, and sync pebble-kit (`f98db3131`)
+- **apple**: hard-clamp collapsed assistant bubble height with SwiftUI Layout (`bc8559c96`)
+- **clients**: decouple client update banners by channel and fix Android fallback APK name (`bb5a3ac45`)
+- **auth**: allow routine tasks to toggle same-bot routine enabled flag (`9762af198`)
+- **android**: explicitly type memoized toggleExpanded lambda as () -> Unit (`a838af44f`)
+- **hub**: fix wakeup startup recovery race and health CLI cfg.HTTP race (`435edf403`)
+- **sync**: keep PortableApplyResult.Changed scoped to portable config on mesh_id convergence (`abd65098b`)
+- **sync**: auto-converge legacy cluster mesh_id and sync hashed deviceTokens (`fccc570f8`)
+- **android**: resolve Robolectric SDK jars via Gradle offline mode (`00ffe74d9`)
+- **scheduler**: treat /healthz probe timeouts as unreachable, not handshake_mismatch (`ea8de9d9c`)
+- **client-conn**: preserve mesh hints on 401/transient errors and durably persist learned fallbackHosts (`55c6080ec`)
+- **desktop**: defer EnginePool SCStream prewarm until capture demand and mock non-capture tests (`19989a3ee`)
+- **ui**: raise split sidebar min widths and fix narrow macOS Stage init (`369bc5e12`)
+- **desktop**: add macOS single-instance guard, local service reuse, and Wails wake hardening (`deade725b`)
+- **hub**: fix ScopeProject dream minNew gate and per-bot project cursor tracking (`495359b9e`)
+- **hub**: preserve real session prefix_hash on warm turns and enrich context receipts (`d062ecacb`)
+- **context**: sync session context tokens immediately across rotation, compact, remote live, and all clients (`a7a5c70a1`)
+
+### Performance
+- **mobile**: speed up 9-locale lookup and prevent collapsible bubble gesture restarts (`10ccc87cf`)
+- **web**: fix lastBootstrapRef race and zero-alloc shouldCollapseBubbleText (`3812374bc`)
+- **channel**: eliminate redundant JSON codec and map copies on live-sync hot path; fix 2 flaky tests (`151b99978`)
+- **state**: add missing indexes, push bool checks to SQL, fast-path UTC parse (`4713f69c8`)
+- **ci**: parallelize generated-sync checks, CI guards/scripts, and collage E2E (`b607caf94`)
+- **mobile**: cache nonisolated sha256Hex, memoize row toggle lambda, skip empty wakeups filter (`801322692`)
+- **web**: deduplicate bootstrap resync requests and short-circuit empty overlay plan (`507745717`)
+- **eventlog**: index unresolved project_conflicts, reuse RawBytes in scans, use reader pool for fallback range queries (`65403a788`)
+- **hub**: slab-allocate Status records and avoid fmt.Sprintf in live turn ID (`8383af0e4`)
+- **ios**: optimize chat FPS and animation hitches across keyboard, sub-agents, markdown, and voice (`4d14c5a85`)
+
+### Maintenance
+- **cli**: reuse test binary for runner-daemon re-exec in subprocess test (`172fa694f`)
+- **desktop**: align Android ping parity and Apple pong RTT tests with clientTs (`fc6aafafc`)
+- **rpl_1798188747853_e37552d4**: land @audit-web - @audit-web (`9786ec03a`)
+- **rpl_1798188747853_e37552d4**: land @audit-native - @audit-native (`b8e20a60d`)
+- **rpl_1798188747853_e37552d4**: land @pebble-runtime - @pebble-runtime (`64098456a`)
+- **rpl_1798188747853_e37552d4**: land @pebble-trans-cjk - @pebble-trans-cjk (`100aae6b2`)
+- **rpl_1798188747853_e37552d4**: land @pebble-trans-eu - @pebble-trans-eu (`2177fe66f`)
+- **scheduler**: close release channel before httptest.Server.Close to fix LIFO defer deadlock (`22dbf532a`)
+
 ## [v0.3.70] - 2026-12-25
 
 ### Features
