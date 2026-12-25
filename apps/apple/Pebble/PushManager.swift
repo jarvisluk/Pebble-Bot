@@ -217,6 +217,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     @MainActor var onReopenWindow: (() -> Void)?
     @MainActor var onDidFinishLaunchingMain: (() -> Void)?
     @MainActor var onOpenURLs: (([URL]) -> Void)?
+    @MainActor var onWillTerminateMain: (() -> Void)?
     @MainActor private var didFinishLaunching = false
     func applicationWillFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
@@ -289,7 +290,10 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.markCleanExit() }
+        MainActor.assumeIsolated {
+            onWillTerminateMain?()
+            ClientDiagnosticsLogger.shared.markCleanExit()
+        }
         Task { @MainActor in
             MacStatusBarController.shared.teardown(); DesktopHostManager.shared.shutdown()
         }
