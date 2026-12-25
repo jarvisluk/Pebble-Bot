@@ -527,6 +527,8 @@ CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_created
   ON context_rotations(bot_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session
   ON context_rotations(new_session_id);
+CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session_created
+  ON context_rotations(new_session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_context_rotations_created
   ON context_rotations(created_at DESC);
 CREATE TABLE IF NOT EXISTS harness_bindings (
@@ -746,6 +748,7 @@ CREATE TABLE IF NOT EXISTS context_receipts (
   created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_created ON context_receipts(bot_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_session_created ON context_receipts(bot_id, session_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_context_receipts_owner ON context_receipts(owner_kind, owner_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_context_receipts_owner_id ON context_receipts(owner_kind, owner_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(created_at);
@@ -798,6 +801,21 @@ func isFixedWidthUTC(s string) bool {
 	minute := (s[14]-'0')*10 + (s[15] - '0')
 	sec := (s[17]-'0')*10 + (s[18] - '0')
 	return month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && sec <= 59
+}
+func parseFixedUTC(s string) (time.Time, bool) {
+	if !isFixedWidthUTC(s) {
+		return time.Time{}, false
+	}
+	year := int(s[0]-'0')*1000 + int(s[1]-'0')*100 + int(s[2]-'0')*10 + int(s[3]-'0')
+	month := time.Month(int(s[5]-'0')*10 + int(s[6]-'0'))
+	day := int(s[8]-'0')*10 + int(s[9]-'0')
+	hour := int(s[11]-'0')*10 + int(s[12]-'0')
+	minute := int(s[14]-'0')*10 + int(s[15]-'0')
+	sec := int(s[17]-'0')*10 + int(s[18]-'0')
+	nsec := int(s[20]-'0')*100000000 + int(s[21]-'0')*10000000 + int(s[22]-'0')*1000000 +
+		int(s[23]-'0')*100000 + int(s[24]-'0')*10000 + int(s[25]-'0')*1000 +
+		int(s[26]-'0')*100 + int(s[27]-'0')*10 + int(s[28]-'0')
+	return time.Date(year, month, day, hour, minute, sec, nsec, time.UTC), true
 }
 func NormalizeTimestampUTC(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -1435,10 +1453,10 @@ var schemaMigrations = []struct {
 }{
 	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"generation_duration_ms", "INTEGER NOT NULL DEFAULT 0"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`, `CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_created ON messages(created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')`, `CREATE INDEX IF NOT EXISTS idx_messages_cache_eval_bot_created ON messages(bot_id, created_at, session_id, turn) WHERE turn > 0 AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')`, `CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal')`, `CREATE INDEX IF NOT EXISTS idx_messages_bot_exec_host_user ON messages(bot_id, created_at DESC, id DESC) WHERE origin_host != '' AND role IN ('assistant', 'internal') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%'`, `CREATE INDEX IF NOT EXISTS idx_messages_context_rotation ON messages(id) WHERE role = 'context_rotation' AND rotation_json != ''`, `CREATE INDEX IF NOT EXISTS idx_messages_bot_session_user_id ON messages(bot_id, session_id, id ASC) WHERE role = 'user'`}},
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`, `CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key_status ON routine_runs(slot_key, status)`}},
-	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple_alias ON bot_tasks(ripple_id, LOWER(alias))`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`}},
-	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple_alias ON bot_tasks(ripple_id, LOWER(alias))`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree_refs ON bot_tasks(created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_worktree_refs ON bot_tasks(bot_id, created_at DESC) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != ''`}},
+	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_ripples_worktree ON ripples(created_at DESC) WHERE target_branch != '' OR target_worktree_path != ''`}},
 	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}, {"parent_session_id", "TEXT NOT NULL DEFAULT ''"}, {"branch_from_msg_uid", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC)`}},
-	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}, {"rotate_decision", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id ON cache_window_observations(profile_key, created_at DESC, id DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
+	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}, {"rotate_decision", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`, `CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created_id ON cache_window_observations(profile_key, created_at DESC, id DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session_created ON context_rotations(new_session_id, created_at DESC)`}},
 	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"focused_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_agents_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_mem_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_platform_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_pending ON agent_deliveries(target_kind, target_id, priority ASC, id ASC) WHERE status = 'pending'`, `CREATE INDEX IF NOT EXISTS idx_agent_deliveries_in_flight ON agent_deliveries(id) WHERE status = 'in_flight'`}},
 	{table: "attachments", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_attachments_sha256_created ON attachments(sha256, created_at DESC)`}},
@@ -1446,7 +1464,7 @@ var schemaMigrations = []struct {
 	{table: "deferred_wakeups", cols: []schemaColSpec{{"attempt_count", "INTEGER NOT NULL DEFAULT 0"}, {"lease_until", "TEXT NOT NULL DEFAULT ''"}, {"last_error", "TEXT NOT NULL DEFAULT ''"}, {"next_retry_at", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_created ON deferred_wakeups(status, created_at ASC, id ASC)`}},
 	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
 	{table: "quota_alert_state", cols: []schemaColSpec{{"burn_fast_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"reset_sent_at", "TEXT NOT NULL DEFAULT ''"}, {"last_observed_at", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "context_receipts", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_context_receipts_owner_id ON context_receipts(owner_kind, owner_id, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(created_at)`}},
+	{table: "context_receipts", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_context_receipts_owner_id ON context_receipts(owner_kind, owner_id, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_context_receipts_bot_session_created ON context_receipts(bot_id, session_id, created_at DESC, id DESC)`, `CREATE INDEX IF NOT EXISTS idx_context_receipts_created ON context_receipts(created_at)`}},
 	{table: "turn_outbox", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_turn_outbox_created ON turn_outbox(created_at)`}},
 	{table: "memory_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model, chunk_id)`}},
 	{table: "session_turn_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created ON session_turn_embeddings(model, created_at DESC)`}},
@@ -1881,6 +1899,10 @@ func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	p := stageJSONEncPool.Get().(*pooledStageJSONEncoder)
 	p.buf.Reset()
 	if err := p.enc.Encode(&ref); err != nil {
+		if p.buf.Cap() <= 64<<10 {
+			p.buf.Reset()
+			stageJSONEncPool.Put(p)
+		}
 		return err
 	}
 	raw := p.buf.Bytes()
@@ -1978,6 +2000,9 @@ func buildSnippetExcerpt(text, query string, maxRunes int) string {
 	clean := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
 	if clean == "" {
 		return ""
+	}
+	if len(clean) <= maxRunes {
+		return clean
 	}
 	runes := []rune(clean)
 	if len(runes) <= maxRunes {

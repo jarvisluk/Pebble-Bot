@@ -310,12 +310,12 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			m.turn,
 			m.context_tokens,
 			m.first_step_context_tokens,
-			m.tools_json,
+			CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
 			m.cache_read_tokens,
 			m.cache_write_tokens,
 			m.cache_hit_rate,
 			m.cold_reason,
-			m.origin_host,
+			CASE WHEN TRIM(m.origin_host) != '' THEN 1 ELSE 0 END,
 			m.duration_ms
 		FROM messages m
 		JOIN sessions s ON s.id = m.session_id
@@ -331,11 +331,12 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 	bestByTurn := make(map[contextSessionTurnKey]harnessEvalTurnRow, 64)
 	for rows.Next() {
 		var id int64
-		var harnessName, sessionID, toolsJSON, coldReason, originHost string
+		var harnessName, sessionID, coldReason string
+		var hasToolsInt, hasOriginInt int
 		var turn, ctxTokens, firstStepTokens int
 		var cacheRead, cacheWrite, durMs int64
 		var rawHitRate float64
-		if err := rows.Scan(&id, &harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &toolsJSON, &cacheRead, &cacheWrite, &rawHitRate, &coldReason, &originHost, &durMs); err != nil {
+		if err := rows.Scan(&id, &harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &hasToolsInt, &cacheRead, &cacheWrite, &rawHitRate, &coldReason, &hasOriginInt, &durMs); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -344,7 +345,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		if hasTelemetry {
 			rankBits |= 4
 		}
-		if strings.TrimSpace(originHost) != "" {
+		if hasOriginInt != 0 {
 			rankBits |= 2
 		}
 		if rawHitRate >= 0 {
@@ -360,7 +361,6 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		if rawHitRate >= 0 && hasTelemetry {
 			effHitRate = rawHitRate
 		}
-		tj := strings.TrimSpace(toolsJSON)
 		bestByTurn[key] = harnessEvalTurnRow{
 			id:              id,
 			harnessName:     harnessName,
@@ -368,7 +368,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			turn:            turn,
 			ctxTokens:       ctxTokens,
 			firstStepTokens: firstStepTokens,
-			hasTools:        tj != "" && tj != "[]",
+			hasTools:        hasToolsInt != 0,
 			cacheRead:       cacheRead,
 			cacheWrite:      cacheWrite,
 			effHitRate:      effHitRate,

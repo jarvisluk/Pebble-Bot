@@ -1217,9 +1217,9 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 			m.first_step_context_tokens,
 			m.cache_hit_rate,
 			m.cold_reason,
-			m.origin_host,
+			CASE WHEN TRIM(m.origin_host) != '' THEN 1 ELSE 0 END,
 			m.created_at,
-			m.tools_json,
+			CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
 			m.duration_ms,
 			COALESCE(s.harness, ''),
 			COALESCE(s.provider, ''),
@@ -1244,18 +1244,18 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 	order := make([]contextSessionTurnKey, 0, 64)
 	for rows.Next() {
 		var r contextTurnRow
-		var originHost, toolsJSON string
+		var hasOriginInt, hasToolsInt int
 		var durMs int64
 		if err := rows.Scan(
 			&r.id, &r.botID, &r.sessionID, &r.turn,
 			&r.inputTokens, &r.outputTokens, &r.cacheRead, &r.cacheWrite,
 			&r.contextTokens, &r.firstStepTokens, &r.rawHitRate, &r.coldReason,
-			&originHost, &r.createdAt, &toolsJSON, &durMs,
+			&hasOriginInt, &r.createdAt, &hasToolsInt, &durMs,
 			&r.harnessName, &r.provider, &r.model, &r.sessionTTLSec,
 		); err != nil {
 			return nil, nil, nil, err
 		}
-		hasOrigin := strings.TrimSpace(originHost) != ""
+		hasOrigin := hasOriginInt != 0
 		hasEvalTelemetry := r.rawHitRate > 0 || r.contextTokens > 0 || r.firstStepTokens > 0 || r.cacheRead > 0 || r.cacheWrite > 0
 		hasCostTelemetry := hasEvalTelemetry || r.inputTokens > 0 || r.outputTokens > 0
 		var commonBits uint8
@@ -1293,7 +1293,6 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 			if r.rawHitRate >= 0 && hasEvalTelemetry {
 				effHitRate = r.rawHitRate
 			}
-			tj := strings.TrimSpace(toolsJSON)
 			evalBestByTurn[key] = harnessEvalTurnRow{
 				id:              r.id,
 				harnessName:     r.harnessName,
@@ -1301,7 +1300,7 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 				turn:            r.turn,
 				ctxTokens:       r.contextTokens,
 				firstStepTokens: r.firstStepTokens,
-				hasTools:        tj != "" && tj != "[]",
+				hasTools:        hasToolsInt != 0,
 				cacheRead:       r.cacheRead,
 				cacheWrite:      r.cacheWrite,
 				effHitRate:      effHitRate,
@@ -1334,6 +1333,8 @@ func computeContextCostsAndMisses(
 		createdAt time.Time
 		hasTime   bool
 	}
+	type hpmTTLKey struct{ harness, provider, model string }
+	ttlByTriple := make(map[hpmTTLKey]int, 8)
 	prevByBot := make(map[string]botPrevState, 8)
 	seenSession := make(map[string]bool, 16)
 	var sumWrite5m, sumWrite1h, sumCacheRead, sumUncachedIn, sumOutput, sumLongSurcharge, sumTotal, sumSavings float64
@@ -1361,8 +1362,12 @@ func computeContextCostsAndMisses(
 		sumTotal += cb.TotalUSD
 		sumSavings += cb.EstimatedCacheSavingsUSD
 
-		createdAt, parseErr := time.Parse(time.RFC3339Nano, r.createdAt)
-		hasTime := parseErr == nil
+		createdAt, hasTime := parseFixedUTC(r.createdAt)
+		if !hasTime {
+			var parseErr error
+			createdAt, parseErr = time.Parse(time.RFC3339Nano, r.createdAt)
+			hasTime = parseErr == nil
+		}
 		prev, hasPrev := prevByBot[r.botID]
 		idleSec := 0
 		if hasPrev && hasPrevTime(prev.hasTime, hasTime) {
@@ -1372,13 +1377,19 @@ func computeContextCostsAndMisses(
 		}
 		effTTL := r.sessionTTLSec
 		if effTTL <= 0 {
-			canonKey := cachewindow.NormalizeTarget(r.harnessName, r.provider, r.model, "").Key()
-			if ttl := profileTTLByKey[canonKey]; ttl > 0 {
-				effTTL = ttl
-			} else if ttl := profileTTLByKey[cachewindow.ProfileKey(r.harnessName, r.provider, r.model)]; ttl > 0 {
-				effTTL = ttl
+			tk := hpmTTLKey{harness: r.harnessName, provider: r.provider, model: r.model}
+			if cached, ok := ttlByTriple[tk]; ok {
+				effTTL = cached
 			} else {
-				effTTL = cachewindow.DefaultShortPriorTTLSec
+				canonKey := cachewindow.NormalizeTarget(r.harnessName, r.provider, r.model, "").Key()
+				if ttl := profileTTLByKey[canonKey]; ttl > 0 {
+					effTTL = ttl
+				} else if ttl := profileTTLByKey[cachewindow.ProfileKey(r.harnessName, r.provider, r.model)]; ttl > 0 {
+					effTTL = ttl
+				} else {
+					effTTL = cachewindow.DefaultShortPriorTTLSec
+				}
+				ttlByTriple[tk] = effTTL
 			}
 		}
 		isFirstInSess := !seenSession[r.sessionID]

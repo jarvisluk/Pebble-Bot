@@ -194,10 +194,11 @@ func (s *Store) sessionSnippetsBatch(sessionIDs []string, query string, maxPerSe
 		return nil, err
 	}
 	defer rows.Close()
+	var rawText sql.RawBytes
 	for rows.Next() {
-		var sid, id, role, text, createdAt string
+		var sid, id, role, createdAt string
 		var turn int
-		if err := rows.Scan(&sid, &id, &turn, &role, &text, &createdAt); err != nil {
+		if err := rows.Scan(&sid, &id, &turn, &role, &rawText, &createdAt); err != nil {
 			continue
 		}
 		if len(result[sid]) >= maxPerSession {
@@ -207,7 +208,7 @@ func (s *Store) sessionSnippetsBatch(sessionIDs []string, query string, maxPerSe
 			MessageID: id,
 			Turn:      turn,
 			Role:      role,
-			Excerpt:   buildSnippetExcerpt(text, query, 160),
+			Excerpt:   buildSnippetExcerpt(string(rawText), query, 160),
 			CreatedAt: createdAt,
 		})
 	}

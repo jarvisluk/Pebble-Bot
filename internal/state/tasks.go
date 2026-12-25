@@ -832,11 +832,12 @@ func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt str
 		return []BotTaskEvent{}, nil
 	}
 
-	updStmt, err := tx.Prepare(`UPDATE bot_task_events SET payload_json = ? WHERE task_id = ? AND seq = ?`)
-	if err != nil {
-		return nil, err
-	}
-	defer updStmt.Close()
+	var updStmt *sql.Stmt
+	defer func() {
+		if updStmt != nil {
+			_ = updStmt.Close()
+		}
+	}()
 
 	updated := make([]BotTaskEvent, 0, len(bySeq))
 	for _, seq := range uniqueSeqs {
@@ -853,6 +854,13 @@ func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt str
 		b, merr := json.Marshal(payloadMap)
 		if merr != nil {
 			continue
+		}
+		if updStmt == nil {
+			var perr error
+			updStmt, perr = tx.Prepare(`UPDATE bot_task_events SET payload_json = ? WHERE task_id = ? AND seq = ?`)
+			if perr != nil {
+				return updated, perr
+			}
 		}
 		if _, uerr := updStmt.Exec(string(b), taskID, seq); uerr != nil {
 			return updated, uerr
