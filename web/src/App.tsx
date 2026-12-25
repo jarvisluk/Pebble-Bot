@@ -92,7 +92,13 @@ export default function App() {
   const handleWakeupsChange = useCallback((targetKind: 'bot' | 'task', targetId: string, list: DeferredWakeup[]) => {
     setWakeupsMap((prev) => ({ ...prev, [`${targetKind}:${targetId}`]: list }));
     if (targetKind === 'bot') {
-      setBots((prev) => prev.map((b) => (b.id === targetId ? { ...b, pendingWakeups: list } : b)));
+      setBots((prev) => {
+        const idx = prev.findIndex((b) => b.id === targetId);
+        if (idx < 0) return prev;
+        const copy = [...prev];
+        copy[idx] = { ...prev[idx], pendingWakeups: list };
+        return copy;
+      });
     } else if (targetKind === 'task') {
       setTasksMap((prev) => {
         let changed = false;

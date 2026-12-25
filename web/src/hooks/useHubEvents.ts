@@ -119,7 +119,13 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       const cur = optsRef.current;
       cur.setWakeupsMap?.((prev) => ({ ...prev, [`${p.targetKind}:${p.targetId}`]: list }));
       if (p.targetKind === 'bot') {
-        cur.setBots((prev) => prev.map((b) => (b.id === p.targetId ? { ...b, pendingWakeups: list } : b)));
+        cur.setBots((prev) => {
+          const idx = prev.findIndex((b) => b.id === p.targetId);
+          if (idx < 0) return prev;
+          const copy = [...prev];
+          copy[idx] = { ...prev[idx], pendingWakeups: list };
+          return copy;
+        });
       } else if (p.targetKind === 'task') {
         cur.setTasksMap((prev) => {
           let changed = false;

@@ -19,6 +19,7 @@ import type {
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
+import { prefersReducedMotion } from '../../lib/streamDrip';
 import { botColor, parseIsoMs } from '../../lib/theme';
 import {
   computeReadUserMessageIds,
@@ -613,10 +614,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const targetRenderIdx = renderEntries.findIndex(({ entry }) =>
       entry.kind === 'msg' ? entry.msg.id === id : entry.items.some((item) => item.id === id)
     );
+    let didPin = false;
     if (targetRenderIdx >= 0) {
       const win = virtualWindowRef.current;
       const sc = scrollRef.current;
       if (targetRenderIdx < win.startIndex || targetRenderIdx >= win.endIndex) {
+        didPin = true;
         setPinnedIndex(targetRenderIdx);
         if (sc) {
           const jumpTop = align === 'start'
@@ -636,7 +639,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         const sel = CSS.escape(id);
         const el = sc.querySelector<HTMLElement>(`[data-mid="${sel}"], [data-mids~="${sel}"]`);
         if (!el) return;
-        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const reduce = prefersReducedMotion();
         el.scrollIntoView({ block: align === 'start' ? 'start' : 'center', behavior: !flash || reduce ? 'auto' : 'smooth' });
         if (flash) {
           if (lastFlashedElRef.current && lastFlashedElRef.current !== el) {
@@ -651,7 +654,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             if (lastFlashedElRef.current === el) lastFlashedElRef.current = null;
           }, 1700);
         }
-        setPinnedIndex(null);
+        if (didPin) setPinnedIndex(null);
       });
     });
     return () => {
