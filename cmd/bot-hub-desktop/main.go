@@ -102,6 +102,8 @@ type desktop struct {
 	startHidden           bool
 	host                  *desktophost.Host
 	app                   *application.App
+	appReady              chan struct{}
+	appReadyOnce          sync.Once
 	winMu                 sync.Mutex
 	win                   *application.WebviewWindow
 	destroyingWinIDs      map[uint]struct{}
@@ -110,6 +112,7 @@ type desktop struct {
 	suppressWindowCapture atomic.Bool
 	quitting              atomic.Bool
 	park                  *webviewParkController
+	fallbackGuard         *fallbackSingleInstanceGuard
 	trayMu           sync.Mutex
 	menu             *application.Menu
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
@@ -265,21 +268,68 @@ func desktopSingleInstanceUniqueID(dir string) string {
 	return "ai.pebble.desktop.d" + hex.EncodeToString(sum[:6])
 }
 
-func desktopSingleInstanceOptions(goos, dir string, getenv func(string) string, onSecond func(application.SecondInstanceData)) *application.SingleInstanceOptions {
+func desktopSingleInstanceDisabled(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 	switch strings.ToLower(strings.TrimSpace(getenv("PEBBLE_DESKTOP_SINGLE_INSTANCE"))) {
 	case "0", "false", "off", "disable", "disabled":
+		return true
+	default:
+		return false
+	}
+}
+
+func desktopSingleInstanceOptions(goos, dir string, getenv func(string) string, onSecond func(application.SecondInstanceData)) *application.SingleInstanceOptions {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if desktopSingleInstanceDisabled(getenv) {
 		return nil
 	}
 	if goos == "linux" && strings.TrimSpace(getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
 		return nil
 	}
+	var extra map[string]string
+	if strings.TrimSpace(getenv("PEBBLE_START_HIDDEN")) == "1" {
+		extra = map[string]string{"startHidden": "1"}
+	}
 	return &application.SingleInstanceOptions{
 		UniqueID:               desktopSingleInstanceUniqueID(dir),
 		OnSecondInstanceLaunch: onSecond,
+		AdditionalData:         extra,
 	}
+}
+
+func secondInstanceStartHidden(data application.SecondInstanceData) bool {
+	if data.AdditionalData != nil && strings.TrimSpace(data.AdditionalData["startHidden"]) == "1" {
+		return true
+	}
+	args := data.Args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		args = args[1:]
+	}
+	hidden, _ := parseDesktopLaunchArgs(args)
+	return hidden
+}
+
+func (d *desktop) currentApp() *application.App {
+	d.restartMu.Lock()
+	defer d.restartMu.Unlock()
+	return d.app
+}
+
+func (d *desktop) handleSecondInstance(data application.SecondInstanceData) {
+	if d.quitting.Load() || secondInstanceStartHidden(data) {
+		return
+	}
+	if d.appReady != nil {
+		<-d.appReady
+	}
+	if d.quitting.Load() {
+		return
+	}
+	d.openOrFocusWindow()
 }
 
 func (d *desktop) captureWindowState(win *application.WebviewWindow, flushNow bool) {
@@ -361,7 +411,8 @@ func (d *desktop) attachWindowHooks(win *application.WebviewWindow) {
 }
 
 func (d *desktop) createWindow(targetURL string) {
-	if d.app == nil {
+	app := d.currentApp()
+	if app == nil {
 		return
 	}
 	if d.imeGuard != nil {
@@ -371,8 +422,8 @@ func (d *desktop) createWindow(targetURL string) {
 	winOpts.Hidden = false
 	winOpts.URL = targetURL
 	var screens []*application.Screen
-	if d.app.Screen != nil {
-		screens = d.app.Screen.GetAll()
+	if app.Screen != nil {
+		screens = app.Screen.GetAll()
 	}
 	restoreMaximised := false
 	if d.windowState != nil {
@@ -380,7 +431,7 @@ func (d *desktop) createWindow(targetURL string) {
 	}
 	d.suppressWindowCapture.Store(true)
 	defer d.suppressWindowCapture.Store(false)
-	win := d.app.Window.NewWithOptions(winOpts)
+	win := app.Window.NewWithOptions(winOpts)
 	win.Show()
 	if restoreMaximised {
 		win.Maximise()
@@ -435,6 +486,7 @@ func (d *desktop) openOrFocusWindow() {
 }
 
 func (d *desktop) run() {
+	d.appReady = make(chan struct{})
 	parkDelay, parkEnabled := desktopHideParkPolicy(os.Getenv)
 	d.park = newWebviewParkController(d.startHidden, parkDelay, parkEnabled, webviewParkOps{
 		createWindow:  d.createWindow,
@@ -451,22 +503,33 @@ func (d *desktop) run() {
 			}
 		},
 	})
+	siOpts := desktopSingleInstanceOptions(runtime.GOOS, d.dir, os.Getenv, d.handleSecondInstance)
+	if siOpts == nil && !desktopSingleInstanceDisabled(os.Getenv) {
+		guard, alreadyRunning, err := acquireFallbackSingleInstance(d.dir, os.Args, d.startHidden, d.handleSecondInstance)
+		if alreadyRunning {
+			os.Exit(0)
+		}
+		if err != nil {
+			log.Printf("[single-instance] fallback lock unavailable: %v", err)
+		} else {
+			d.fallbackGuard = guard
+		}
+	}
 	app := application.New(application.Options{
-		Name:        "Pebble",
-		Description: "Personal bot hub",
-		Icon:        appIcon,
-		Assets:      application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true},
-		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
-		Windows:     desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv),
-		Linux:       desktopLinuxOptions(),
-		SingleInstance: desktopSingleInstanceOptions(runtime.GOOS, d.dir, os.Getenv, func(data application.SecondInstanceData) {
-			secondHidden, _ := parseDesktopLaunchArgs(data.Args)
-			if !secondHidden {
-				d.openOrFocusWindow()
-			}
-		}),
+		Name:           "Pebble",
+		Description:    "Personal bot hub",
+		Icon:           appIcon,
+		Assets:         application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true},
+		Mac:            application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
+		Windows:        desktopWindowsOptions(d.winWndProcInterceptor(), os.Getenv),
+		Linux:          desktopLinuxOptions(),
+		SingleInstance: siOpts,
 		OnShutdown: func() {
 			d.quitting.Store(true)
+			d.appReadyOnce.Do(func() { close(d.appReady) })
+			if d.fallbackGuard != nil {
+				d.fallbackGuard.Close()
+			}
 			if win := d.currentWindow(); win != nil && win.IsVisible() {
 				d.captureWindowState(win, true)
 			}
@@ -489,6 +552,7 @@ func (d *desktop) run() {
 		d.setWindow(win)
 		d.attachWindowHooks(win)
 	})
+	d.appReadyOnce.Do(func() { close(d.appReady) })
 	if isWin {
 		d.app.Event.On("pebble:win:minimize", func(*application.CustomEvent) {
 			if win := d.currentWindow(); win != nil {

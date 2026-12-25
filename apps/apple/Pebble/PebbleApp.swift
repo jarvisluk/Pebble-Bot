@@ -45,6 +45,7 @@ struct PebbleApp: App {
     @State private var hub: HubStore; @State private var host = DesktopHostManager.shared; @State private var router: Router; @State private var runtime: MacAppRuntime
     init() {
         let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
+        MacSingleInstanceGuard.shared.acquireOrExitExistingInstance(isRegressionMode: reg != nil)
         if reg == nil { DesktopHostManager.shared.startDaemonIfNeeded() }
         let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         let store = HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)
@@ -316,6 +317,14 @@ final class MacAppRuntime {
         notificationTokens.append(nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.hub.setAppActive(false) }
         })
+        if !isRegressionMode {
+            MacSingleInstanceGuard.shared.startObservingActivationRequests { [weak self] in
+                guard let self else { return }
+                MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { [weak self] in
+                    self?.showMainWindow()
+                })
+            }
+        }
     }
 
     private func observeHostAndHubState() {

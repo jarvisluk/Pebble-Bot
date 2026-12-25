@@ -145,6 +145,65 @@ func TestDesktopSingleInstanceOptions(t *testing.T) {
 		return ""
 	}, nil)
 	tbFailIf(t, disabled != nil, "expected nil SingleInstanceOptions when PEBBLE_DESKTOP_SINGLE_INSTANCE=off")
+
+	hiddenEnvOpts := desktopSingleInstanceOptions("windows", `C:\custom\pebble`, func(k string) string {
+		if k == "PEBBLE_START_HIDDEN" {
+			return "1"
+		}
+		return ""
+	}, nil)
+	tbFailIf(t, hiddenEnvOpts == nil || hiddenEnvOpts.AdditionalData["startHidden"] != "1", "expected AdditionalData.startHidden=1 when PEBBLE_START_HIDDEN=1, got %+v", hiddenEnvOpts)
+}
+
+func TestSecondInstanceStartHiddenAndParkedWindowWake(t *testing.T) {
+	tbFailIf(t, secondInstanceStartHidden(application.SecondInstanceData{Args: []string{`C:\Program Files\Pebble\Pebble.exe`}}), "normal second launch must wake window")
+	tbFailIf(t, !secondInstanceStartHidden(application.SecondInstanceData{Args: []string{`C:\Program Files\Pebble\Pebble.exe`, "--start-hidden"}}), "--start-hidden must suppress window wake")
+	tbFailIf(t, !secondInstanceStartHidden(application.SecondInstanceData{Args: []string{"--background"}}), "--background without argv[0] must suppress window wake")
+	tbFailIf(t, !secondInstanceStartHidden(application.SecondInstanceData{Args: []string{"Pebble.exe"}, AdditionalData: map[string]string{"startHidden": "1"}}), "AdditionalData startHidden=1 must suppress window wake")
+
+	createdCh := make(chan string, 4)
+	destroyedCh := make(chan struct{}, 4)
+
+	d := newDesktop(t.TempDir())
+	d.appReady = make(chan struct{})
+	d.park = newWebviewParkController(false, 0, true, webviewParkOps{
+		createWindow: func(u string) { createdCh <- u },
+		destroyWindow: func() {
+			destroyedCh <- struct{}{}
+		},
+		trimMemory: func() {},
+	})
+	d.park.postDestroyTrimWait = 0
+	defer d.park.Stop()
+
+	d.park.EnsureInitialWindow()
+	select {
+	case <-createdCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial window")
+	}
+
+	// Simulate closing to tray and parking (WebView destroyed).
+	d.park.SetTargetURL("http://127.0.0.1:3789/#bots")
+	d.park.OnHide()
+	select {
+	case <-destroyedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for parked window destroy")
+	}
+	tbFailIf(t, !d.park.IsParked(), "expected window parked before second instance launch")
+
+	// Simulate second instance arriving right before appReady closes: must wait and then recreate window.
+	go d.handleSecondInstance(application.SecondInstanceData{Args: []string{`C:\Program Files\Pebble\Pebble.exe`}})
+	close(d.appReady)
+
+	select {
+	case url := <-createdCh:
+		tbFailIf(t, url != "http://127.0.0.1:3789/#bots", "expected recreated window at latest URL, got %q", url)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for second instance to recreate parked WebView window")
+	}
+	tbFailIf(t, d.park.IsParked(), "expected window active after second instance wake")
 }
 
 func TestDesktopStatusPayloadAndEndpointPassThroughWithoutTokenLeak(t *testing.T) {

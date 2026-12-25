@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jarvisluk/pebble-kit/mesh"
@@ -118,6 +120,31 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 	base, errc := cfg.HTTP.BaseURL(), make(chan error, 1)
 	go func() { errc <- h.hooks.ServeLocal(ctx, h.dir); close(done) }()
 	warmClient := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	warmSettingsAsync := func() {
+		// Warm /api/settings asynchronously so cold start never stalls activeURL broadcast.
+		go func(apiBase, apiTok string) {
+			wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
+			defer wcancel()
+			if sreq, serr := http.NewRequestWithContext(wctx, http.MethodGet, apiBase+"/api/settings", nil); serr == nil {
+				zzIf(apiTok != "", func() { sreq.Header.Set("Authorization", "Bearer "+apiTok) })
+				if sr, serr := warmClient.Do(sreq); serr == nil {
+					sr.Body.Close()
+				}
+			}
+		}(base, cfg.HTTP.APIToken)
+	}
+	handleServeExit := func(serveErr error) (string, string, error) {
+		if isAddrInUseError(serveErr) {
+			if pid, hostID, ok := h.probeReusableLocalService(ctx, warmClient, base, cfg.HTTP.APIToken); ok {
+				log.Printf("[desktophost] local port already served by healthy Pebble instance (pid=%s hostId=%s); reusing %s", pid, hostID, base)
+				warmSettingsAsync()
+				return base + "/", cfg.HTTP.APIToken, nil
+			}
+			addr := strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://")
+			return "", "", fmt.Errorf("local port %s is already in use by another process", addr)
+		}
+		return "", "", fmt.Errorf("local service exited: %v", serveErr)
+	}
 	startedAt := time.Now()
 	for deadline := startedAt.Add(15 * time.Second); time.Now().Before(deadline); {
 		if err := ctx.Err(); err != nil {
@@ -125,7 +152,7 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 		}
 		select {
 		case err := <-errc:
-			return "", "", fmt.Errorf("local service exited: %v", err)
+			return handleServeExit(err)
 		default:
 		}
 		if req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/meta", nil); rerr == nil {
@@ -134,17 +161,7 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 				pidHdr := strings.TrimSpace(r.Header.Get("X-Pebble-PID"))
 				r.Body.Close()
 				if r.StatusCode == http.StatusOK && (pidHdr == "" || pidHdr == strconv.Itoa(os.Getpid())) {
-					// Warm /api/settings asynchronously so cold start never stalls activeURL broadcast.
-					go func(apiBase, apiTok string) {
-						wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
-						defer wcancel()
-						if sreq, serr := http.NewRequestWithContext(wctx, http.MethodGet, apiBase+"/api/settings", nil); serr == nil {
-							zzIf(apiTok != "", func() { sreq.Header.Set("Authorization", "Bearer "+apiTok) })
-							if sr, serr := warmClient.Do(sreq); serr == nil {
-								sr.Body.Close()
-							}
-						}
-					}(base, cfg.HTTP.APIToken)
+					warmSettingsAsync()
 					return base + "/", cfg.HTTP.APIToken, nil
 				}
 			}
@@ -157,11 +174,66 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 		case <-ctx.Done():
 			return "", "", ctx.Err()
 		case err := <-errc:
-			return "", "", fmt.Errorf("local service exited: %v", err)
+			return handleServeExit(err)
 		case <-time.After(pollInterval):
 		}
 	}
 	return "", "", errors.New("local service did not respond")
+}
+
+func isAddrInUseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "address already in use") ||
+		strings.Contains(msg, "only one usage of each socket address")
+}
+
+// probeReusableLocalService checks whether an already-listening service at base is a healthy,
+// same-origin Pebble instance (same hostId when known, or authenticated with our API token).
+func (h *Host) probeReusableLocalService(ctx context.Context, client *http.Client, base, apiToken string) (string, string, bool) {
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/meta", nil)
+	if err != nil {
+		return "", "", false
+	}
+	if tok := strings.TrimSpace(apiToken); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := client.Do(req)
+	if err != nil || resp == nil {
+		return "", "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false
+	}
+	var info protocol.ServerInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&info); err != nil {
+		return "", "", false
+	}
+	if info.ProtocolVersion <= 0 && strings.TrimSpace(info.HostID) == "" {
+		return "", "", false
+	}
+	pid := strings.TrimSpace(resp.Header.Get("X-Pebble-PID"))
+	if pid != "" && pid == strconv.Itoa(os.Getpid()) {
+		return "", "", false
+	}
+	expectedHostID := strings.TrimSpace(h.localHostID())
+	actualHostID := strings.TrimSpace(info.HostID)
+	if expectedHostID != "" {
+		if actualHostID == "" || actualHostID != expectedHostID {
+			return "", "", false
+		}
+	} else if strings.TrimSpace(apiToken) == "" || info.ProtocolVersion <= 0 {
+		return "", "", false
+	}
+	return pid, actualHostID, true
 }
 func isJoinableLANMeshPeer(p mesh.LANDiscoveredPeer) bool {
 	if st := strings.ToLower(strings.TrimSpace(p.ServiceType)); st != "" {
