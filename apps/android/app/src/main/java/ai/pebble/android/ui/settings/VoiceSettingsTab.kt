@@ -767,7 +767,7 @@ private fun VoicePolishSettingsSubSection(
         }
         Text(store.t("voicePolishDesc"), color = p.mute, fontSize = PebbleFont.caption)
 
-        if (polishEnabled && store.isConnected) {
+        if (polishEnabled) {
             val modes = listOf(
                 false to store.t("voicePolishModeFollowBg"),
                 true to store.t("voicePolishModeDedicated"),
