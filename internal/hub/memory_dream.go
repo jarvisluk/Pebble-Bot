@@ -178,26 +178,31 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	return res
 }
 
+type projectDreamCursor struct {
+	memory.DreamCursor
+	BotMessageRowIDs map[string]int64 `json:"botMessageRowIds,omitempty"`
+}
+
 func projectDreamCursorKey(projectID string) string {
 	return "memory_dream_cursor:project:" + strings.TrimSpace(projectID)
 }
 
-func (h *Hub) getProjectDreamCursor(projectID string) memory.DreamCursor {
+func (h *Hub) getProjectDreamCursor(projectID string) projectDreamCursor {
 	if h == nil || h.store == nil || strings.TrimSpace(projectID) == "" {
-		return memory.DreamCursor{}
+		return projectDreamCursor{}
 	}
 	raw := strings.TrimSpace(h.store.GetMeta(projectDreamCursorKey(projectID)))
 	if raw == "" {
-		return memory.DreamCursor{}
+		return projectDreamCursor{}
 	}
-	var cur memory.DreamCursor
+	var cur projectDreamCursor
 	if json.Unmarshal([]byte(raw), &cur) != nil {
-		return memory.DreamCursor{}
+		return projectDreamCursor{}
 	}
 	return cur
 }
 
-func (h *Hub) setProjectDreamCursor(projectID string, cur memory.DreamCursor) error {
+func (h *Hub) setProjectDreamCursor(projectID string, cur projectDreamCursor) error {
 	if h == nil || h.store == nil || strings.TrimSpace(projectID) == "" {
 		return nil
 	}
@@ -306,8 +311,13 @@ func (h *Hub) runProjectDreamPass(
 		return res
 	}
 	cur := h.getProjectDreamCursor(projectID)
+	lastRowForBot := cur.BotMessageRowIDs[bot.ID]
+	if lastRowForBot == 0 && len(cur.BotMessageRowIDs) == 0 && cur.LastMessageRowID > 0 {
+		lastRowForBot = cur.LastMessageRowID
+	}
+	projExcerpts, projMaxRowID, projLastSessID, projSessionIDs, projMsgCount := h.collectDreamMessages(bot.ID, lastRowForBot)
 	projDailyLogs, latestDaily := h.collectProjectDailyLogs(projectID, cur.LastDailyDate)
-	hasNewMsgs := maxRowID > cur.LastMessageRowID && minNew <= 1
+	hasNewMsgs := projMaxRowID > lastRowForBot && projMsgCount >= minNew
 	hasNewCompaction := latestCompactionAt != "" && latestCompactionAt > cur.LastCompactionBlockAt
 	if !force && len(projDailyLogs) == 0 && !hasNewMsgs && !hasNewCompaction {
 		res.Skipped, res.Reason = true, "no new project activity"
@@ -326,7 +336,7 @@ func (h *Hub) runProjectDreamPass(
 		ExistingItems:    existingItems,
 		CandidateItems:   candidateItems,
 		DailyLogs:        projDailyLogs,
-		SessionExcerpts:  excerpts,
+		SessionExcerpts:  projExcerpts,
 		CompactionBlocks: compactionBlocks,
 		MaxIndexLines:    memory.ProjectIndexMaxLines,
 	})
@@ -353,15 +363,23 @@ func (h *Hub) runProjectDreamPass(
 		return res
 	}
 	now := time.Now().UTC()
-	applied, err := h.applyProjectDreamPlan(ctx, projectID, plan, bot.ID, sessionIDs, now)
+	applied, err := h.applyProjectDreamPlan(ctx, projectID, plan, bot.ID, projSessionIDs, now)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
 	nextCur := cur
 	nextCur.LastRunAt = now.Format(time.RFC3339)
-	zzIf(maxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = maxRowID })
-	zzIf(lastSessID != "", func() { nextCur.LastSessionID = lastSessID })
+	if projMaxRowID > lastRowForBot {
+		cloned := make(map[string]int64, len(nextCur.BotMessageRowIDs)+1)
+		for k, v := range nextCur.BotMessageRowIDs {
+			cloned[k] = v
+		}
+		cloned[bot.ID] = projMaxRowID
+		nextCur.BotMessageRowIDs = cloned
+	}
+	zzIf(projMaxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = projMaxRowID })
+	zzIf(projLastSessID != "", func() { nextCur.LastSessionID = projLastSessID })
 	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
 	zzIf(latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
 	nextCur.RunCount++
