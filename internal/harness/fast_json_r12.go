@@ -51,6 +51,41 @@ func parseFastJSONInt(buf []byte, i int) (int, int, bool) {
 	return val, i, true
 }
 
+func decodeClaudeTypeFast(buf []byte, i int) (string, int, bool) {
+	raw, nx, hasEsc, ok := scanJSONStringRaw(buf, i)
+	if !ok {
+		return "", i, false
+	}
+	if !hasEsc {
+		switch string(raw) {
+		case "stream_event":
+			return "stream_event", nx, true
+		case "content_block_delta":
+			return "content_block_delta", nx, true
+		case "content_block_start":
+			return "content_block_start", nx, true
+		case "content_block_stop":
+			return "content_block_stop", nx, true
+		case "message_start":
+			return "message_start", nx, true
+		case "message_delta":
+			return "message_delta", nx, true
+		case "message_stop":
+			return "message_stop", nx, true
+		case "text_delta":
+			return "text_delta", nx, true
+		case "thinking_delta":
+			return "thinking_delta", nx, true
+		case "input_json_delta":
+			return "input_json_delta", nx, true
+		case "signature_delta":
+			return "signature_delta", nx, true
+		}
+		return string(raw), nx, true
+	}
+	return decodeFastJSONString(buf, i)
+}
+
 // decodeClaudeStreamDeltaFast parses Claude CLI stream_event/content_block_delta
 // JSON lines without encoding/json reflection. Returns handled=false on \uXXXX
 // escapes or unexpected syntax so callers fall back to json.Unmarshal.
@@ -77,7 +112,7 @@ func decodeClaudeStreamDeltaFast(line []byte) (claudeStreamDeltaFast, bool) {
 		i = skipJSONWS(line, i+1)
 		switch string(key) {
 		case "type":
-			s, nx, ok := decodeFastJSONString(line, i)
+			s, nx, ok := decodeClaudeTypeFast(line, i)
 			if !ok {
 				return claudeStreamDeltaFast{}, false
 			}
@@ -153,7 +188,7 @@ func parseClaudeEventObjFast(buf []byte, i int, out *claudeStreamDeltaFast) (int
 		i = skipJSONWS(buf, i+1)
 		switch string(key) {
 		case "type":
-			s, nx, ok := decodeFastJSONString(buf, i)
+			s, nx, ok := decodeClaudeTypeFast(buf, i)
 			if !ok {
 				return i, false
 			}
@@ -206,7 +241,7 @@ func parseClaudeDeltaObjFast(buf []byte, i int, out *claudeStreamDeltaFast) (int
 		i = skipJSONWS(buf, i+1)
 		switch string(key) {
 		case "type":
-			s, nx, ok := decodeFastJSONString(buf, i)
+			s, nx, ok := decodeClaudeTypeFast(buf, i)
 			if !ok {
 				return i, false
 			}
@@ -332,8 +367,7 @@ func decodeAgyStepTextDeltaFast(line []byte) (agyStepTextDeltaFast, bool) {
 	}
 	i = skipJSONWS(line, i+1)
 	var out agyStepTextDeltaFast
-	var evName, stepType string
-	var hasStepUpdate bool
+	var isStepUpdate, isAgentResponse, hasStepUpdate bool
 	if i < n && line[i] == '}' {
 		return agyStepTextDeltaFast{}, false
 	}
@@ -349,11 +383,20 @@ func decodeAgyStepTextDeltaFast(line []byte) (agyStepTextDeltaFast, bool) {
 		i = skipJSONWS(line, i+1)
 		switch string(key) {
 		case "event":
-			s, nx, ok := decodeFastJSONString(line, i)
+			raw, nx, hasEsc, ok := scanJSONStringRaw(line, i)
 			if !ok {
 				return agyStepTextDeltaFast{}, false
 			}
-			evName, i = s, nx
+			if !hasEsc {
+				isStepUpdate = string(raw) == "step_update"
+			} else {
+				s, _, ok := decodeFastJSONString(line, i)
+				if !ok {
+					return agyStepTextDeltaFast{}, false
+				}
+				isStepUpdate = s == "step_update"
+			}
+			i = nx
 		case "conversation_id":
 			if i+4 <= n && string(line[i:i+4]) == "null" {
 				i += 4
@@ -369,11 +412,11 @@ func decodeAgyStepTextDeltaFast(line []byte) (agyStepTextDeltaFast, bool) {
 				return agyStepTextDeltaFast{}, false
 			}
 			hasStepUpdate = true
-			nx, st, ok := parseAgyStepUpdateObjFast(line, i, &out)
+			nx, ar, ok := parseAgyStepUpdateObjFast(line, i, &out)
 			if !ok {
 				return agyStepTextDeltaFast{}, false
 			}
-			stepType, i = st, nx
+			isAgentResponse, i = ar, nx
 		default:
 			nx, ok := skipFastJSONValue(line, i)
 			if !ok {
@@ -387,7 +430,7 @@ func decodeAgyStepTextDeltaFast(line []byte) (agyStepTextDeltaFast, bool) {
 		}
 		if line[i] == '}' {
 			i = skipJSONWS(line, i+1)
-			if i != n || evName != "step_update" || !hasStepUpdate || stepType != "agent_response" {
+			if i != n || !isStepUpdate || !hasStepUpdate || !isAgentResponse {
 				return agyStepTextDeltaFast{}, false
 			}
 			return out, true
@@ -399,21 +442,21 @@ func decodeAgyStepTextDeltaFast(line []byte) (agyStepTextDeltaFast, bool) {
 	}
 }
 
-func parseAgyStepUpdateObjFast(buf []byte, i int, out *agyStepTextDeltaFast) (int, string, bool) {
+func parseAgyStepUpdateObjFast(buf []byte, i int, out *agyStepTextDeltaFast) (int, bool, bool) {
 	n := len(buf)
 	i = skipJSONWS(buf, i+1)
-	var stepType string
+	var isAgentResponse bool
 	if i < n && buf[i] == '}' {
-		return i + 1, "", true
+		return i + 1, false, true
 	}
 	for {
 		key, next, ok := scanJSONKey(buf, i)
 		if !ok {
-			return i, "", false
+			return i, false, false
 		}
 		i = skipJSONWS(buf, next)
 		if i >= n || buf[i] != ':' {
-			return i, "", false
+			return i, false, false
 		}
 		i = skipJSONWS(buf, i+1)
 		switch string(key) {
@@ -423,48 +466,57 @@ func parseAgyStepUpdateObjFast(buf []byte, i int, out *agyStepTextDeltaFast) (in
 			} else {
 				s, nx, ok := decodeFastJSONString(buf, i)
 				if !ok {
-					return i, "", false
+					return i, false, false
 				}
 				out.StepConversationID, i = s, nx
 			}
 		case "step_index":
 			v, nx, ok := parseFastJSONInt(buf, i)
 			if !ok {
-				return i, "", false
+				return i, false, false
 			}
 			out.StepIndex, i = v, nx
 		case "step_type":
-			s, nx, ok := decodeFastJSONString(buf, i)
+			raw, nx, hasEsc, ok := scanJSONStringRaw(buf, i)
 			if !ok {
-				return i, "", false
+				return i, false, false
 			}
-			stepType, i = s, nx
+			if !hasEsc {
+				isAgentResponse = string(raw) == "agent_response"
+			} else {
+				s, _, ok := decodeFastJSONString(buf, i)
+				if !ok {
+					return i, false, false
+				}
+				isAgentResponse = s == "agent_response"
+			}
+			i = nx
 		case "text_delta":
 			if i+4 <= n && string(buf[i:i+4]) == "null" {
 				i += 4
 			} else {
 				s, nx, ok := decodeFastJSONString(buf, i)
 				if !ok {
-					return i, "", false
+					return i, false, false
 				}
 				out.TextDelta, i = s, nx
 			}
 		default:
 			nx, ok := skipFastJSONValue(buf, i)
 			if !ok {
-				return i, "", false
+				return i, false, false
 			}
 			i = nx
 		}
 		i = skipJSONWS(buf, i)
 		if i >= n {
-			return i, "", false
+			return i, false, false
 		}
 		if buf[i] == '}' {
-			return i + 1, stepType, true
+			return i + 1, isAgentResponse, true
 		}
 		if buf[i] != ',' {
-			return i, "", false
+			return i, false, false
 		}
 		i = skipJSONWS(buf, i+1)
 	}

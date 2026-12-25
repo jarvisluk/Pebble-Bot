@@ -137,6 +137,14 @@ func (f *noReplyStreamFilter) Filter(chunk string) string {
 	if chunk == "" || f.done {
 		return chunk
 	}
+	if f.holdBuf.Len() == 0 {
+		if couldBeNoReplyMarkerPrefix(chunk) {
+			f.holdBuf.WriteString(chunk)
+			return ""
+		}
+		f.done = true
+		return chunk
+	}
 	f.holdBuf.WriteString(chunk)
 	if couldBeNoReplyMarkerPrefix(f.holdBuf.String()) {
 		return ""
