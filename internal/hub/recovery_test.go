@@ -375,7 +375,7 @@ func TestHubRestartSeamlessReattachDesktopTask(t *testing.T) {
 	}()
 	waitUntil(t, 4*time.Second, "scoped token hash restored on restarted hub", func() bool {
 		claims, ok := h2.LookupScopedToken(tok)
-		return ok && claims.BotID == "forge" && claims.TaskID == taskID && claims.Role == "computer_use"
+		return ok && claims.BotID == "forge" && claims.TaskID == taskID && claims.TaskKind == state.TaskKindDesktop && claims.Role == "computer_use"
 	})
 	tbGotEq(t, h2.ActiveDesktopTaskBot("local"), "forge", "expected recovered desktop lease held by forge, got %q")
 	close(allowFinish)

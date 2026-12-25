@@ -511,7 +511,7 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 	if attachMode && strings.TrimSpace(meta.ScopedTokenHash) != "" {
 		scopedDev := strings.TrimSpace(meta.ScopedDeviceID)
 		zzIf(scopedDev == "", func() { scopedDev = strings.TrimSpace(task.DeviceID) })
-		revokeRestored = h.RestoreScopedTokenHash(meta.ScopedTokenHash, ScopedTokenClaims{BotID: task.BotID, TaskID: task.ID, DeviceID: scopedDev, Role: mcpRole, CanApprove: false})
+		revokeRestored = h.RestoreScopedTokenHash(meta.ScopedTokenHash, ScopedTokenClaims{BotID: task.BotID, TaskID: task.ID, TaskKind: task.Kind, DeviceID: scopedDev, Role: mcpRole, CanApprove: false})
 	}
 	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), req: req}
 	h.tasksMu.Lock()

@@ -522,3 +522,197 @@ func TestRoutineTargetDeviceDTOAndMergePeerURL(t *testing.T) {
 	updated := mergeDiscoveredMeshPeerURL(oldURL, id.PeerID, []string{"192.168.31.13:55894"}, "tc_new")
 	tbFailIf(t, !strings.Contains(updated, "@192.168.31.13:55894") || !strings.Contains(updated, "tailcat=tc_new") || !strings.HasSuffix(updated, "#token=my-tok"), "unexpected merged mesh URL: %q", updated)
 }
+
+type routineTokenCaptureHarness struct {
+	mu      sync.Mutex
+	token   string
+	started chan struct{}
+	release chan struct{}
+}
+
+func (h *routineTokenCaptureHarness) Kind() string                             { return "opencode" }
+func (h *routineTokenCaptureHarness) Label() string                            { return "OpenCode" }
+func (h *routineTokenCaptureHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (h *routineTokenCaptureHarness) Close()                                   {}
+func (h *routineTokenCaptureHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	h.mu.Lock()
+	h.token = opts.ExtraEnv["PEBBLE_API_TOKEN"]
+	h.mu.Unlock()
+	select {
+	case h.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_tok_ses", Text: "ok"}, nil
+}
+
+func TestRoutineScopedTokenToggleEnabledAuthz(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	wsEcho, wsOther := filepath.Join(dir, "ws-echo"), filepath.Join(dir, "ws-other")
+	enabledTrue, enabledFalse := true, false
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		SharedDir:   filepath.Join(dir, "shared"),
+		StateFile:   filepath.Join(dir, "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"},
+		Bots: []config.BotConfig{
+			{
+				ID: "echo", Name: "Echo", Harness: "opencode", Workspace: wsEcho,
+				Schedules: []config.ScheduleConfig{
+					{ID: "live-stream-webhook", Name: "Live Stream Webhook", WebhookTrigger: true, WebhookSecret: "sec-live", Prompt: "toggle summary", Enabled: &enabledTrue},
+					{ID: "live-rolling-summary", Name: "Live Rolling Summary", EveryMinutes: 5, Prompt: "summarize stream", Enabled: &enabledFalse},
+				},
+			},
+			{
+				ID: "other", Name: "Other", Harness: "opencode", Workspace: wsOther,
+				Schedules: []config.ScheduleConfig{
+					{ID: "other-job", Name: "Other Job", EveryMinutes: 10, Prompt: "check other", Enabled: &enabledTrue},
+				},
+			},
+		},
+	}
+	capture := &routineTokenCaptureHarness{started: make(chan struct{}, 1), release: make(chan struct{})}
+	reg := harness.NewRegistry()
+	reg.Register(capture)
+	st, err := state.NewStore(filepath.Join(dir, "hub.db"))
+	tbMust(t, err)
+	defer st.Close()
+	h := hub.New(cfg, st, nil, reg)
+	defer h.Close()
+	sched, srv := scheduler.New(h), NewHTTPServer(h, cfg.HTTP)
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doReq := func(method, path, token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Verify real SpawnTask(Kind=routine) issues a scoped token carrying TaskKind="routine".
+	task, err := h.SpawnTask(context.Background(), hub.TaskSpawnRequest{
+		BotID:           "echo",
+		Kind:            state.TaskKindRoutine,
+		Title:           "Live Stream Webhook",
+		Prompt:          "handle live webhook",
+		RoutineID:       "live-stream-webhook",
+		RoutineName:     "Live Stream Webhook",
+		Trigger:         "webhook",
+		ManagedDelivery: true,
+	})
+	tbMust(t, err)
+	select {
+	case <-capture.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for spawned routine task to start")
+	}
+	defer func() {
+		close(capture.release)
+		_, _ = h.WaitTask(context.Background(), task.ID)
+	}()
+
+	capture.mu.Lock()
+	routineTok := capture.token
+	capture.mu.Unlock()
+	if routineTok == "" {
+		t.Fatal("expected spawned routine task to receive scoped token")
+	}
+	claims, ok := h.LookupScopedToken(routineTok)
+	if !ok || claims.TaskKind != state.TaskKindRoutine || claims.BotID != "echo" || claims.TaskID != task.ID {
+		t.Fatalf("unexpected routine scoped token claims: ok=%v claims=%+v", ok, claims)
+	}
+
+	workerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "echo", TaskID: "tsk_worker_1", TaskKind: state.TaskKindWorker})
+	defer h.RevokeScopedToken(workerTok)
+	desktopTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "echo", TaskID: "tsk_desktop_1", TaskKind: state.TaskKindDesktop})
+	defer h.RevokeScopedToken(desktopTok)
+
+	// 1. Routine can toggle same-bot routine enabled (false -> true -> false): 200.
+	recEnable := doReq(http.MethodPatch, "/api/bots/echo/routines/live-rolling-summary", routineTok, `{"enabled":true}`)
+	if recEnable.Code != http.StatusOK {
+		t.Fatalf("routine PATCH same-bot enabled=true status = %d, want 200 (body=%s)", recEnable.Code, recEnable.Body.String())
+	}
+	var enabledDTO routineDTO
+	tbMust(t, json.Unmarshal(recEnable.Body.Bytes(), &enabledDTO))
+	tbFailIf(t, !enabledDTO.Enabled, "expected routine enabled=true after routine toggle, got %+v", enabledDTO)
+
+	recDisable := doReq(http.MethodPatch, "/api/bots/echo/routines/live-rolling-summary", routineTok, `{"enabled":false}`)
+	if recDisable.Code != http.StatusOK {
+		t.Fatalf("routine PATCH same-bot enabled=false status = %d, want 200 (body=%s)", recDisable.Code, recDisable.Body.String())
+	}
+	var disabledDTO routineDTO
+	tbMust(t, json.Unmarshal(recDisable.Body.Bytes(), &disabledDTO))
+	tbFailIf(t, disabledDTO.Enabled, "expected routine enabled=false after routine toggle, got %+v", disabledDTO)
+
+	// 2. Routine cannot modify any other field or send unknown/empty/null fields: 403.
+	forbiddenBodies := []struct {
+		name string
+		body string
+	}{
+		{"prompt_only", `{"prompt":"override prompt"}`},
+		{"watch_command_only", `{"watchCommand":"echo pwned"}`},
+		{"enabled_and_prompt", `{"enabled":true,"prompt":"override prompt"}`},
+		{"enabled_and_watch_command", `{"enabled":true,"watchCommand":"echo pwned"}`},
+		{"enabled_and_every_minutes", `{"enabled":true,"everyMinutes":1}`},
+		{"enabled_and_null_prompt", `{"enabled":true,"prompt":null}`},
+		{"enabled_and_unknown_field", `{"enabled":true,"unknownField":true}`},
+		{"unknown_field_only", `{"unknownField":true}`},
+		{"empty_patch", `{}`},
+		{"null_enabled", `{"enabled":null}`},
+		{"uppercase_enabled_key", `{"Enabled":true}`},
+	}
+	for _, tc := range forbiddenBodies {
+		t.Run("routine_forbidden_patch_"+tc.name, func(t *testing.T) {
+			rec := doReq(http.MethodPatch, "/api/bots/echo/routines/live-rolling-summary", routineTok, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("routine PATCH %s status = %d, want 403 (body=%s)", tc.body, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// 3. Routine cannot toggle cross-bot routine enabled: 403.
+	if rec := doReq(http.MethodPatch, "/api/bots/other/routines/other-job", routineTok, `{"enabled":false}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("routine PATCH cross-bot enabled status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 4. worker / desktop sub-tasks cannot toggle same-bot routine enabled: 403.
+	if rec := doReq(http.MethodPatch, "/api/bots/echo/routines/live-rolling-summary", workerTok, `{"enabled":true}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("worker PATCH same-bot enabled status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPatch, "/api/bots/echo/routines/live-rolling-summary", desktopTok, `{"enabled":true}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("desktop PATCH same-bot enabled status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// 5. Routine cannot create, delete, or manually run routines: 403.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{"create", http.MethodPost, "/api/bots/echo/routines", `{"name":"Injected","everyMinutes":5,"prompt":"bad"}`},
+		{"delete", http.MethodDelete, "/api/bots/echo/routines/live-rolling-summary", ""},
+		{"run", http.MethodPost, "/api/bots/echo/routines/live-rolling-summary/run?async=1", `{}`},
+	} {
+		t.Run("routine_forbidden_"+tc.name, func(t *testing.T) {
+			rec := doReq(tc.method, tc.path, routineTok, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("routine %s %s status = %d, want 403 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

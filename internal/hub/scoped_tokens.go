@@ -14,7 +14,7 @@ const ScopedTokenPrefix = "pbl_s_"
 const defaultScopedTokenTTL = 24 * time.Hour
 
 type ScopedTokenClaims struct {
-	BotID, TaskID, DeviceID, Role                      string
+	BotID, TaskID, TaskKind, DeviceID, Role            string
 	CanApprove, CanManageBots, DynamicApprove, IsChief bool
 	AllowedProjects                                    []string
 	ExpiresAt                                          time.Time
@@ -64,6 +64,7 @@ func HashScopedTokenHex(token string) string {
 func (h *Hub) normalizeScopedClaims(claims ScopedTokenClaims, now time.Time) ScopedTokenClaims {
 	claims.BotID = strings.TrimSpace(claims.BotID)
 	claims.TaskID = strings.TrimSpace(claims.TaskID)
+	claims.TaskKind = strings.ToLower(strings.TrimSpace(claims.TaskKind))
 	claims.DeviceID = strings.TrimSpace(claims.DeviceID)
 	if claims.Role = strings.TrimSpace(claims.Role); strings.EqualFold(claims.Role, "computer_use") || strings.EqualFold(claims.Role, "watch_probe") {
 		claims.CanApprove, claims.CanManageBots, claims.DynamicApprove, claims.IsChief = false, false, false, false

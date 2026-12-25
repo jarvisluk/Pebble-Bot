@@ -51,6 +51,10 @@ type RoutinePatch struct {
 	Enabled            *bool     `json:"enabled,omitempty"`
 }
 
+func (p RoutinePatch) IsEnabledOnly() bool {
+	return p.Enabled != nil && p == RoutinePatch{Enabled: p.Enabled}
+}
+
 func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts IsolatedOptions) (*harness.TurnResult, error) {
 	if h.IsDraining() && !h.isBotActiveForDrain(botID) {
 		return nil, ErrHubDraining

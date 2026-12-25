@@ -234,20 +234,59 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, status, dto)
 }
 func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
-	if !ensureCoordinatorScoped(w, r, "updating routines") {
-		return
-	}
 	botID := r.PathValue("id")
+	p := authPrincipalFromRequest(r)
+	isRoutineScoped := false
+	if p.Kind == principalScoped && p.TaskID != "" {
+		if !isRoutineEnabledTogglePrincipal(p, botID) {
+			writeForbidden(w, "coordinator_only", "updating routines is restricted to the coordinator session; sub-task tokens cannot perform this action")
+			return
+		}
+		isRoutineScoped = true
+	}
 	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return
 	}
 	routineID := r.PathValue("routineId")
-	var patch hub.RoutinePatch
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&patch); err != nil {
+	if r.Body == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	var patch hub.RoutinePatch
+	dec := json.NewDecoder(bytes.NewReader(rawBody))
+	if isRoutineScoped {
+		dec.DisallowUnknownFields()
+	}
+	if err := dec.Decode(&patch); err != nil {
+		if isRoutineScoped && strings.HasPrefix(err.Error(), "json: unknown field ") {
+			writeForbidden(w, "routine_patch_forbidden", "routine task tokens may only toggle the enabled field of same-bot routines")
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if isRoutineScoped {
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		var rawFields map[string]json.RawMessage
+		if err := json.Unmarshal(rawBody, &rawFields); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		if _, hasEnabled := rawFields["enabled"]; !hasEnabled || len(rawFields) != 1 || !patch.IsEnabledOnly() {
+			writeForbidden(w, "routine_patch_forbidden", "routine task tokens may only toggle the enabled field of same-bot routines")
+			return
+		}
+	}
+	if p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		if targetBot, ok := s.hub.GetBot(botID); ok {
 			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
 			if !s.requireCrossBotApproval(w, r, p, botID, "update_routine", fmt.Sprintf("Update routine on %q", targetName), fmt.Sprintf("Bot %q requests permission to update routine %q on bot %q.", p.BotID, routineID, targetName), map[string]any{"routineId": routineID}, true) {

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,10 @@ import (
 func TestSubBotScopedTokenAuthzMatrix(t *testing.T) {
 	t.Parallel()
 	subBot := authPrincipal{Kind: principalScoped, BotID: "forge", TaskID: "tsk_sub_1"}
+	workerTask := authPrincipal{Kind: principalScoped, BotID: "forge", TaskID: "tsk_wrk_1", TaskKind: state.TaskKindWorker}
+	desktopTask := authPrincipal{Kind: principalScoped, BotID: "forge", TaskID: "tsk_dsk_1", TaskKind: state.TaskKindDesktop}
+	routineTask := authPrincipal{Kind: principalScoped, BotID: "forge", TaskID: "tsk_rt_1", TaskKind: state.TaskKindRoutine}
+	routineWatchProbe := authPrincipal{Kind: principalScoped, BotID: "forge", TaskID: "tsk_rt_probe", TaskKind: state.TaskKindRoutine, Role: "watch_probe"}
 	mainBot := authPrincipal{Kind: principalScoped, BotID: "forge"}
 	watchProbe := authPrincipal{Kind: principalScoped, BotID: "forge", Role: "watch_probe"}
 
@@ -29,6 +34,17 @@ func TestSubBotScopedTokenAuthzMatrix(t *testing.T) {
 		{name: "subbot_bootstrap_denied", p: subBot, method: http.MethodPost, path: "/api/bots/forge/bootstrap", wantAllowed: false, wantReason: "sub-task token"},
 		{name: "subbot_create_routine_denied", p: subBot, method: http.MethodPost, path: "/api/bots/forge/routines", wantAllowed: false, wantReason: "sub-task token"},
 		{name: "subbot_patch_routine_denied", p: subBot, method: http.MethodPatch, path: "/api/bots/forge/routines/r1", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "worker_patch_routine_denied", p: workerTask, method: http.MethodPatch, path: "/api/bots/forge/routines/r1", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "desktop_patch_routine_denied", p: desktopTask, method: http.MethodPatch, path: "/api/bots/forge/routines/r1", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_patch_same_bot_routine_allowed", p: routineTask, method: http.MethodPatch, path: "/api/bots/forge/routines/r1", wantAllowed: true},
+		{name: "routine_patch_cross_bot_routine_denied", p: routineTask, method: http.MethodPatch, path: "/api/bots/other/routines/r1", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_create_routine_denied", p: routineTask, method: http.MethodPost, path: "/api/bots/forge/routines", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_delete_routine_denied", p: routineTask, method: http.MethodDelete, path: "/api/bots/forge/routines/r1", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_run_routine_denied", p: routineTask, method: http.MethodPost, path: "/api/bots/forge/routines/r1/run", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_rotate_denied", p: routineTask, method: http.MethodPost, path: "/api/bots/forge/rotate", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_bootstrap_denied", p: routineTask, method: http.MethodPost, path: "/api/bots/forge/bootstrap", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_update_apply_denied", p: routineTask, method: http.MethodPost, path: "/api/update/apply", wantAllowed: false, wantReason: "sub-task token"},
+		{name: "routine_watch_probe_patch_denied", p: routineWatchProbe, method: http.MethodPatch, path: "/api/bots/forge/routines/r1", wantAllowed: false, wantReason: "watch_probe"},
 		{name: "subbot_delete_routine_denied", p: subBot, method: http.MethodDelete, path: "/api/bots/forge/routines/r1", wantAllowed: false, wantReason: "sub-task token"},
 		{name: "subbot_run_routine_denied", p: subBot, method: http.MethodPost, path: "/api/bots/forge/routines/r1/run", wantAllowed: false, wantReason: "sub-task token"},
 		{name: "subbot_update_apply_denied", p: subBot, method: http.MethodPost, path: "/api/update/apply", wantAllowed: false, wantReason: "sub-task token"},
@@ -74,6 +90,12 @@ func TestSubBotScopedTokenHTTP403(t *testing.T) {
 
 	subTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "forge", TaskID: "tsk_sub_1"})
 	defer h.RevokeScopedToken(subTok)
+	workerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "forge", TaskID: "tsk_wrk_1", TaskKind: state.TaskKindWorker})
+	defer h.RevokeScopedToken(workerTok)
+	desktopTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "forge", TaskID: "tsk_dsk_1", TaskKind: state.TaskKindDesktop})
+	defer h.RevokeScopedToken(desktopTok)
+	routineTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "forge", TaskID: "tsk_rt_1", TaskKind: state.TaskKindRoutine})
+	defer h.RevokeScopedToken(routineTok)
 	watchTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "forge", Role: "watch_probe"})
 	defer h.RevokeScopedToken(watchTok)
 
@@ -82,19 +104,29 @@ func TestSubBotScopedTokenHTTP403(t *testing.T) {
 		token  string
 		method string
 		path   string
+		body   string
 	}{
-		{"subbot_rotate", subTok, http.MethodPost, "/api/bots/forge/rotate"},
-		{"subbot_checkpoint", subTok, http.MethodPost, "/api/bots/forge/checkpoint"},
-		{"subbot_expand_block", subTok, http.MethodPost, "/api/bots/forge/compaction-blocks/blk1/expand"},
-		{"subbot_bootstrap", subTok, http.MethodPost, "/api/bots/forge/bootstrap"},
-		{"subbot_create_routine", subTok, http.MethodPost, "/api/bots/forge/routines"},
-		{"subbot_update_apply", subTok, http.MethodPost, "/api/update/apply"},
-		{"watch_probe_node_call", watchTok, http.MethodPost, "/api/nodes/node-1/call"},
+		{"subbot_rotate", subTok, http.MethodPost, "/api/bots/forge/rotate", `{}`},
+		{"subbot_checkpoint", subTok, http.MethodPost, "/api/bots/forge/checkpoint", `{}`},
+		{"subbot_expand_block", subTok, http.MethodPost, "/api/bots/forge/compaction-blocks/blk1/expand", `{}`},
+		{"subbot_bootstrap", subTok, http.MethodPost, "/api/bots/forge/bootstrap", `{}`},
+		{"subbot_create_routine", subTok, http.MethodPost, "/api/bots/forge/routines", `{}`},
+		{"subbot_update_apply", subTok, http.MethodPost, "/api/update/apply", `{}`},
+		{"worker_toggle_routine_enabled", workerTok, http.MethodPatch, "/api/bots/forge/routines/r1", `{"enabled":false}`},
+		{"desktop_toggle_routine_enabled", desktopTok, http.MethodPatch, "/api/bots/forge/routines/r1", `{"enabled":false}`},
+		{"routine_create_routine", routineTok, http.MethodPost, "/api/bots/forge/routines", `{"name":"New","everyMinutes":15,"prompt":"hi"}`},
+		{"routine_delete_routine", routineTok, http.MethodDelete, "/api/bots/forge/routines/r1", `{}`},
+		{"routine_run_routine", routineTok, http.MethodPost, "/api/bots/forge/routines/r1/run", `{}`},
+		{"routine_patch_cross_bot_enabled", routineTok, http.MethodPatch, "/api/bots/other/routines/r1", `{"enabled":false}`},
+		{"routine_patch_prompt", routineTok, http.MethodPatch, "/api/bots/forge/routines/r1", `{"prompt":"hijack"}`},
+		{"routine_patch_enabled_and_prompt", routineTok, http.MethodPatch, "/api/bots/forge/routines/r1", `{"enabled":true,"prompt":"hijack"}`},
+		{"routine_patch_unknown_field", routineTok, http.MethodPatch, "/api/bots/forge/routines/r1", `{"enabled":true,"extra":"nope"}`},
+		{"watch_probe_node_call", watchTok, http.MethodPost, "/api/nodes/node-1/call", `{}`},
 	}
 
 	for _, tc := range denied {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Host = "127.0.0.1:3789"
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			req.Header.Set("Content-Type", "application/json")
@@ -136,6 +168,35 @@ func TestSubBotHandlersDefenseInDepth(t *testing.T) {
 			req.SetPathValue("routineId", "r1")
 			rec := httptest.NewRecorder()
 			tc.fn(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s status = %d, want 403 (body=%s)", tc.name, rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	routineBot := authPrincipal{Kind: principalScoped, BotID: "forge", TaskID: "tsk_rt_1", TaskKind: state.TaskKindRoutine}
+	routineDenied := []struct {
+		name  string
+		botID string
+		body  string
+	}{
+		{"routine_cross_bot_update", "other", `{"enabled":true}`},
+		{"routine_empty_patch", "forge", `{}`},
+		{"routine_null_enabled", "forge", `{"enabled":null}`},
+		{"routine_prompt_patch", "forge", `{"prompt":"hijack"}`},
+		{"routine_enabled_and_watch_command", "forge", `{"enabled":true,"watchCommand":"id"}`},
+		{"routine_enabled_and_null_prompt", "forge", `{"enabled":true,"prompt":null}`},
+		{"routine_unknown_field", "forge", `{"enabled":true,"unknownField":1}`},
+		{"routine_uppercase_enabled_key", "forge", `{"Enabled":true}`},
+	}
+	for _, tc := range routineDenied {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPatch, "/api/bots/"+tc.botID+"/routines/r1", strings.NewReader(tc.body))
+			req = req.WithContext(withAuthPrincipal(req.Context(), routineBot))
+			req.SetPathValue("id", tc.botID)
+			req.SetPathValue("routineId", "r1")
+			rec := httptest.NewRecorder()
+			srv.handleUpdateRoutine(rec, req)
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("%s status = %d, want 403 (body=%s)", tc.name, rec.Code, rec.Body.String())
 			}

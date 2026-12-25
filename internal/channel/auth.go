@@ -7,6 +7,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
+	"bot-hub/internal/state"
 	"bot-hub/internal/vault"
 	"context"
 	"crypto/sha256"
@@ -28,12 +29,12 @@ const (
 )
 
 type authPrincipal struct {
-	Kind                               principalKind
-	TokenID, NodeID                    string
-	Scopes                             []string
-	BotID, TaskID, DeviceID, Role      string
-	CanApprove, CanManageBots, IsChief bool
-	AllowedProjects                    []string
+	Kind                                    principalKind
+	TokenID, NodeID                         string
+	Scopes                                  []string
+	BotID, TaskID, TaskKind, DeviceID, Role string
+	CanApprove, CanManageBots, IsChief      bool
+	AllowedProjects                         []string
 }
 
 func (p authPrincipal) canAccessProject(projectID string) bool {
@@ -329,7 +330,7 @@ func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool)
 							CanManageBots: true,
 						}, authDenial{}, true
 					}
-					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
+					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, TaskKind: claims.TaskKind, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
 					if !scopedTokenAllowsRequestForHost(p, r.Method, r.URL.Path, s.selfHostID()) {
 						return authPrincipal{}, authDenial{
 							status: http.StatusForbidden,
@@ -1001,6 +1002,16 @@ func (s *HTTPServer) requireSettingsApproval(w http.ResponseWriter, r *http.Requ
 	}
 	return true
 }
+func isRoutineEnabledTogglePrincipal(p authPrincipal, botID string) bool {
+	if p.TaskID == "" || p.BotID == "" || p.BotID != botID {
+		return false
+	}
+	role := strings.ToLower(strings.TrimSpace(p.Role))
+	if role == "computer_use" || role == "watch_probe" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(p.TaskKind), state.TaskKindRoutine)
+}
 func isBotRoutineMutationRoute(method, cp string) (string, bool) {
 	botID, rest, ok := splitBotRoute(cp)
 	if !ok || len(rest) < 1 || rest[0] != "routines" {
@@ -1171,8 +1182,14 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 			return true
 		}
 	}
-	if _, ok := isBotRoutineMutationRoute(method, cp); ok {
-		return p.BotID != "" && p.TaskID == "" && !isWatchProbe
+	if botID, ok := isBotRoutineMutationRoute(method, cp); ok {
+		if p.BotID == "" || isWatchProbe {
+			return false
+		}
+		if p.TaskID == "" {
+			return true
+		}
+		return isRoutineEnabledTogglePrincipal(p, botID) && method == http.MethodPatch
 	}
 	if strings.HasPrefix(cp, "/api/tasks/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/tasks/"), "/")

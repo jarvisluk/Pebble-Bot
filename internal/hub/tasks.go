@@ -3450,7 +3450,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			scopedDeviceID = hid
 		}
 	}
-	scopedTok := h.IssueScopedToken(ScopedTokenClaims{BotID: bot.ID, TaskID: task.ID, DeviceID: scopedDeviceID, Role: role, CanApprove: canApprove})
+	scopedTok := h.IssueScopedToken(ScopedTokenClaims{BotID: bot.ID, TaskID: task.ID, TaskKind: task.Kind, DeviceID: scopedDeviceID, Role: role, CanApprove: canApprove})
 	defer h.RevokeScopedToken(scopedTok)
 	if isRemoteBrain {
 		remoteSessionID, _, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
