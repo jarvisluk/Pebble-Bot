@@ -11,6 +11,8 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/worktree"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3484,7 +3486,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if hasPlacement {
 			applySplitPlacementEnv(remoteEnv, placementRec)
 		}
-		if effectiveProjectID := firstNonEmptyTrimmed(task.ProjectID, req.ProjectID); effectiveProjectID != "" {
+		effectiveProjectID := firstNonEmptyTrimmed(task.ProjectID, req.ProjectID)
+		if effectiveProjectID != "" {
 			remoteEnv["PEBBLE_PROJECT_ID"] = effectiveProjectID
 		}
 		if task.RippleID != "" {
@@ -3513,6 +3516,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		remoteRes, remoteErr := h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
 		if remoteRes != nil {
 			harness.EnsureUsageCost(firstNonEmptyTrimmed(remoteRes.Model, bot.Model), &remoteRes.Usage)
+		}
+		if !errors.Is(remoteErr, runnerd.ErrRunDetached) && !errors.Is(remoteErr, errTaskShutdownRecoverable) {
+			h.recordTaskContextReceipt(task, bot, hop, effectiveProjectID, len(req.RelatedProjects), "", false, false, false, true, remoteRes)
 		}
 		return remoteRes, remoteErr
 	}
@@ -3548,6 +3554,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		h.flushPendingReload(bot.Harness)
 	}()
 	var sysPromptAppend string
+	var reusedFrozenSysPrompt bool
+	var subagentContractIncluded bool
+	var projectMemoryInjected bool
 	var turnDivergenceNotice string
 	activeRunForTurn := h.lookupTaskRun(task.ID)
 	if activeRunForTurn != nil {
@@ -3570,6 +3579,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				}
 				sysPromptAppend = frozen.sysPromptAppend
 				reusedFrozen = true
+				reusedFrozenSysPrompt = true
 			}
 			h.tasksMu.Unlock()
 		}
@@ -3591,6 +3601,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				}
 				if contract := extractSubagentContractSection(origWorkspace, maxSubagentContractRunes); contract != "" {
 					appendParts = append(appendParts, contract)
+					subagentContractIncluded = true
 				}
 				if task.Isolation != state.TaskIsolationTempDir && strings.TrimSpace(bot.Workspace) != "" {
 					pctxCtx, pctxCancel := context.WithTimeout(ctx, 3*time.Second)
@@ -3814,6 +3825,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if !isComputerUse && task.Kind == state.TaskKindWorker && effectiveProjectID != "" && ((sessionID == "" && !isFollowUp) || handoffKind == handoffSeed) {
 			if projMemSnap := h.buildProjectMemorySnapshot(turnCtx, bot, effectiveProjectID, 0); projMemSnap != "" {
 				effectivePrompt = projMemSnap + "\n\n" + effectivePrompt
+				projectMemoryInjected = true
 			}
 		}
 		streamer := h.newTaskLiveStreamer(task, "")
@@ -4042,12 +4054,80 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		harness.EnsureUsageCost(firstNonEmptyTrimmed(res.Model, bot.Model), &res.Usage)
 	}
 	h.emitTaskTurnPerf(task, bot, res, err, turnCtx, lastAttemptStart, lastTtftMs, lastUsedRunnerd, lastToolCalls)
+	if !errors.Is(err, runnerd.ErrRunDetached) && !errors.Is(err, errTaskShutdownRecoverable) {
+		h.recordTaskContextReceipt(task, bot, hop, effectiveProjectID, len(req.RelatedProjects), sysPromptAppend, subagentContractIncluded, projectMemoryInjected, reusedFrozenSysPrompt, false, res)
+	}
 	ckptTimeout := 10 * time.Second
 	zzSet(h.isClosed(), &ckptTimeout, 2*time.Second)
 	ckptCtx, ckptCancel := detachedGitContext(ctx, ckptTimeout)
 	_ = h.captureTaskCheckpoint(ckptCtx, task)
 	ckptCancel()
 	return res, err
+}
+
+func (h *Hub) recordTaskContextReceipt(
+	task *state.BotTask,
+	bot config.BotConfig,
+	hop int,
+	effectiveProjectID string,
+	relatedProjectsCount int,
+	sysPromptAppend string,
+	subagentContractIncluded bool,
+	projectMemoryInjected bool,
+	reusedFrozenSysPrompt bool,
+	remoteBrain bool,
+	res *harness.TurnResult,
+) {
+	if h == nil || h.store == nil || task == nil || strings.TrimSpace(task.ID) == "" || strings.TrimSpace(bot.ID) == "" {
+		return
+	}
+	prefixSum := sha256.Sum256([]byte(bot.Harness + "\x00" + effectiveProjectID + "\x00" + sysPromptAppend))
+	prefixHash := hex.EncodeToString(prefixSum[:8])
+	var inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, contextTokens int
+	if res != nil {
+		inputTokens = res.Usage.InputTokens
+		outputTokens = res.Usage.OutputTokens
+		cacheReadTokens = res.Usage.CacheReadTokens
+		cacheWriteTokens = res.Usage.CacheWriteTokens
+		contextTokens = res.Usage.ContextUsedTokens
+	}
+	warmHit := -1
+	if inputTokens != 0 || cacheReadTokens != 0 {
+		if cacheReadTokens > 0 {
+			warmHit = 1
+		} else {
+			warmHit = 0
+		}
+	}
+	receiptMeta := map[string]any{
+		"taskKind":                 task.Kind,
+		"projectId":                effectiveProjectID,
+		"relatedProjectsCount":     relatedProjectsCount,
+		"subagentContractIncluded": subagentContractIncluded,
+		"projectMemoryInjected":    projectMemoryInjected,
+		"reusedFrozenSysPrompt":    reusedFrozenSysPrompt,
+		"sysAppendBytes":           len(sysPromptAppend),
+		"privateSession":           bot.PrivateSessions,
+		"remoteBrain":              remoteBrain,
+		"inputTokens":              inputTokens,
+		"outputTokens":             outputTokens,
+		"cacheReadTokens":          cacheReadTokens,
+		"cacheWriteTokens":         cacheWriteTokens,
+		"contextTokens":            contextTokens,
+	}
+	receiptJSON, _ := json.Marshal(receiptMeta)
+	_ = h.store.InsertContextReceipt(state.ContextReceipt{
+		OwnerKind:    "task",
+		OwnerID:      task.ID,
+		BotID:        bot.ID,
+		SessionID:    task.RuntimeSessionID,
+		Turn:         hop,
+		Harness:      bot.Harness,
+		PrefixHash:   prefixHash,
+		WarmCacheHit: warmHit,
+		ReceiptJSON:  string(receiptJSON),
+		CreatedAt:    h.now().UTC().Format(state.FixedWidthUTCFormat),
+	})
 }
 
 func (h *Hub) emitTaskTurnPerf(task *state.BotTask, bot config.BotConfig, res *harness.TurnResult, err error, turnCtx context.Context, attemptStart time.Time, ttftMs int64, usedRunnerd bool, toolCalls int) {

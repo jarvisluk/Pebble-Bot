@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -163,3 +164,218 @@ func (a harnessAlias) RunTurn(ctx context.Context, opts harness.RunOptions) (*ha
 	return a.base.RunTurn(ctx, opts)
 }
 func (a harnessAlias) Close() {}
+
+func TestSessionContextReceipt_DistinctPrefixAndEnrichedFields(t *testing.T) {
+	t.Parallel()
+	wsAlpha := t.TempDir()
+	wsBeta := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsAlpha, "AGENTS.md"), []byte("# Alpha Rules\nUse Go idioms.\n"), 0o600); err != nil {
+		t.Fatalf("write alpha AGENTS.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsBeta, "AGENTS.md"), []byte("# Beta Rules\nUse TypeScript strict mode.\n"), 0o600); err != nil {
+		t.Fatalf("write beta AGENTS.md: %v", err)
+	}
+
+	fh := newWakeupTestHarness()
+	h, store := newWakeupTestHub(t, fh,
+		config.BotConfig{
+			ID:              "alpha",
+			Name:            "Alpha",
+			Harness:         fh.Kind(),
+			Workspace:       wsAlpha,
+			PrivateSessions: true,
+		},
+		config.BotConfig{
+			ID:              "beta",
+			Name:            "Beta",
+			Harness:         fh.Kind(),
+			Workspace:       wsBeta,
+			PrivateSessions: false,
+		},
+	)
+
+	// Turn 1 (cold) for both bots.
+	if _, err := h.HandleInput(context.Background(), "alpha", "hello alpha 1", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("alpha turn 1 failed: %v", err)
+	}
+	if _, err := h.HandleInput(context.Background(), "beta", "hello beta 1", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("beta turn 1 failed: %v", err)
+	}
+
+	sessAlpha, ok := store.Get("alpha")
+	if !ok || sessAlpha.ID == "" {
+		t.Fatalf("expected active session for alpha")
+	}
+	sessBeta, ok := store.Get("beta")
+	if !ok || sessBeta.ID == "" {
+		t.Fatalf("expected active session for beta")
+	}
+
+	alphaR1, err := h.ListBotContextReceipts("alpha", sessAlpha.ID, 10)
+	if err != nil || len(alphaR1) != 1 {
+		t.Fatalf("expected 1 receipt for alpha turn 1, got len=%d err=%v", len(alphaR1), err)
+	}
+	betaR1, err := h.ListBotContextReceipts("beta", sessBeta.ID, 10)
+	if err != nil || len(betaR1) != 1 {
+		t.Fatalf("expected 1 receipt for beta turn 1, got len=%d err=%v", len(betaR1), err)
+	}
+
+	if alphaR1[0].PrefixHash == "" || betaR1[0].PrefixHash == "" {
+		t.Fatalf("expected non-empty prefix hashes on turn 1: alpha=%q beta=%q", alphaR1[0].PrefixHash, betaR1[0].PrefixHash)
+	}
+	if alphaR1[0].PrefixHash == betaR1[0].PrefixHash {
+		t.Fatalf("expected distinct cold turn 1 prefix hashes for different AGENTS.md digests, both got %q", alphaR1[0].PrefixHash)
+	}
+
+	// Turn 2 (warm) for both bots.
+	if _, err := h.HandleInput(context.Background(), "alpha", "hello alpha 2", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("alpha turn 2 failed: %v", err)
+	}
+	if _, err := h.HandleInput(context.Background(), "beta", "hello beta 2", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("beta turn 2 failed: %v", err)
+	}
+
+	alphaR2, err := h.ListBotContextReceipts("alpha", sessAlpha.ID, 10)
+	if err != nil || len(alphaR2) < 2 {
+		t.Fatalf("expected >=2 receipts for alpha turn 2, got len=%d err=%v", len(alphaR2), err)
+	}
+	betaR2, err := h.ListBotContextReceipts("beta", sessBeta.ID, 10)
+	if err != nil || len(betaR2) < 2 {
+		t.Fatalf("expected >=2 receipts for beta turn 2, got len=%d err=%v", len(betaR2), err)
+	}
+
+	if alphaR2[0].PrefixHash != alphaR1[0].PrefixHash {
+		t.Fatalf("alpha warm turn 2 prefix hash drifted: got %q, want %q", alphaR2[0].PrefixHash, alphaR1[0].PrefixHash)
+	}
+	if betaR2[0].PrefixHash != betaR1[0].PrefixHash {
+		t.Fatalf("beta warm turn 2 prefix hash drifted: got %q, want %q", betaR2[0].PrefixHash, betaR1[0].PrefixHash)
+	}
+	if alphaR2[0].PrefixHash == betaR2[0].PrefixHash {
+		t.Fatalf("expected distinct warm turn 2 prefix hashes, both got %q", alphaR2[0].PrefixHash)
+	}
+
+	// Verify enriched receipt_json keys and values on alpha turn 1 and turn 2.
+	var meta1, meta2 map[string]any
+	if err := json.Unmarshal([]byte(alphaR1[0].ReceiptJSON), &meta1); err != nil {
+		t.Fatalf("unmarshal alpha turn 1 receipt_json: %v", err)
+	}
+	if err := json.Unmarshal([]byte(alphaR2[0].ReceiptJSON), &meta2); err != nil {
+		t.Fatalf("unmarshal alpha turn 2 receipt_json: %v", err)
+	}
+
+	requiredKeys := []string{
+		// Original 7 keys
+		"agentsDigest",
+		"agentsInstructionsChanged",
+		"projectsDelta",
+		"focusedProject",
+		"terminal",
+		"contextTokens",
+		"firstStepContextTokens",
+		// Additive scalar keys
+		"prefixHashCarriedForward",
+		"privateSession",
+		"memorySnapshot",
+		"memSnapshotBytes",
+		"receipts",
+		"tasks",
+		"semanticRecall",
+		"sysAppendBytes",
+		"toolSchemaEstTokens",
+		"loadedSkillsCount",
+		"cacheReadTokens",
+		"cacheWriteTokens",
+		"turnIdleSec",
+		"passiveRecorded",
+		"passiveSkipReason",
+		"rotateDecision",
+	}
+	for _, k := range requiredKeys {
+		if _, exists := meta2[k]; !exists {
+			t.Fatalf("alpha turn 2 receipt_json missing key %q: %s", k, alphaR2[0].ReceiptJSON)
+		}
+	}
+	if got, _ := meta1["prefixHashCarriedForward"].(bool); got {
+		t.Fatalf("expected turn 1 prefixHashCarriedForward=false, got true")
+	}
+	if got, _ := meta2["prefixHashCarriedForward"].(bool); !got {
+		t.Fatalf("expected warm turn 2 prefixHashCarriedForward=true, got false")
+	}
+	if got, _ := meta2["privateSession"].(bool); !got {
+		t.Fatalf("expected alpha privateSession=true, got %v", meta2["privateSession"])
+	}
+	var betaMeta2 map[string]any
+	if err := json.Unmarshal([]byte(betaR2[0].ReceiptJSON), &betaMeta2); err != nil {
+		t.Fatalf("unmarshal beta turn 2 receipt_json: %v", err)
+	}
+	if got, _ := betaMeta2["privateSession"].(bool); got {
+		t.Fatalf("expected beta privateSession=false, got %v", betaMeta2["privateSession"])
+	}
+}
+
+func TestSessionContextReceipt_HarnessChangeDoesNotCarryForwardPrefixHash(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("# Shared Rules\nKeep caches stable.\n"), 0o600); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+
+	fh := newWakeupTestHarness()
+	h, store := newWakeupTestHub(t, fh,
+		config.BotConfig{
+			ID:        "switchbot",
+			Name:      "SwitchBot",
+			Harness:   fh.Kind(),
+			Workspace: ws,
+		},
+	)
+	h.registry.Register(harnessAlias{base: fh, kind: "alt-harness"})
+
+	// Turn 1 on initial harness.
+	if _, err := h.HandleInput(context.Background(), "switchbot", "turn 1 on initial harness", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	sess, ok := store.Get("switchbot")
+	if !ok || sess.ID == "" {
+		t.Fatalf("expected active session after turn 1")
+	}
+	r1, err := h.ListBotContextReceipts("switchbot", sess.ID, 10)
+	if err != nil || len(r1) != 1 {
+		t.Fatalf("expected 1 receipt after turn 1, got len=%d err=%v", len(r1), err)
+	}
+	hash1 := r1[0].PrefixHash
+	if hash1 == "" {
+		t.Fatalf("expected non-empty prefix_hash on turn 1")
+	}
+
+	// Switch harness mid-session.
+	h.lanesMu.RLock()
+	lane := h.lanes["switchbot"]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		t.Fatalf("expected switchbot lane")
+	}
+	lane.bot.Harness = "alt-harness"
+
+	// Turn 2 on alt-harness must NOT carry forward hash1.
+	if _, err := h.HandleInput(context.Background(), "switchbot", "turn 2 on alt harness", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	r2, err := h.ListBotContextReceipts("switchbot", sess.ID, 10)
+	if err != nil || len(r2) < 2 {
+		t.Fatalf("expected >=2 receipts after turn 2, got len=%d err=%v", len(r2), err)
+	}
+	if r2[0].Harness != "alt-harness" {
+		t.Fatalf("expected turn 2 receipt harness=%q, got %q", "alt-harness", r2[0].Harness)
+	}
+	if r2[0].PrefixHash == hash1 {
+		t.Fatalf("mid-session harness change must NOT carry forward old prefix_hash %q", hash1)
+	}
+	var meta2 map[string]any
+	if err := json.Unmarshal([]byte(r2[0].ReceiptJSON), &meta2); err != nil {
+		t.Fatalf("unmarshal turn 2 receipt_json: %v", err)
+	}
+	if got, _ := meta2["prefixHashCarriedForward"].(bool); got {
+		t.Fatalf("expected prefixHashCarriedForward=false after harness change, got true")
+	}
+}
