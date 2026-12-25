@@ -164,8 +164,24 @@ func sha256Hex(_ data: Data) -> String {
     }
     return String(decoding: out, as: UTF8.self)
 }
+private let sha256StringCacheLock = NSLock()
+private var sha256StringCache: [String: String] = [:]
+private let sha256StringCacheLimit = 1024
 func sha256Hex(_ input: String) -> String {
-    sha256Hex(Data(input.utf8))
+    sha256StringCacheLock.lock()
+    if let hit = sha256StringCache[input] {
+        sha256StringCacheLock.unlock()
+        return hit
+    }
+    sha256StringCacheLock.unlock()
+    let computed = sha256Hex(Data(input.utf8))
+    sha256StringCacheLock.lock()
+    if sha256StringCache.count >= sha256StringCacheLimit {
+        sha256StringCache.removeAll(keepingCapacity: true)
+    }
+    sha256StringCache[input] = computed
+    sha256StringCacheLock.unlock()
+    return computed
 }
 private let maxCachedChatScopes = 24
 private let maxInMemoryCacheFingerprints = 256
