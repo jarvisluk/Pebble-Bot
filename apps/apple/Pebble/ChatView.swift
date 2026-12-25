@@ -66,7 +66,7 @@ struct ChatView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 ChatSidebarTitleView(botId: botId)
-                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                             }.hubTouchTarget()
                         }.menuIndicator(.hidden)
                         .buttonStyle(.plain)
@@ -74,7 +74,7 @@ struct ChatView: View {
                     } else { ChatSidebarTitleView(botId: botId) }
                     Spacer()
                     if let onCloseSidebar {
-                        Button { onCloseSidebar() } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("close")).help(hub.t("close"))
+                        Button { onCloseSidebar() } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).hubTouchTarget().accessibilityHidden(true) }.buttonStyle(.borderless).accessibilityLabel(hub.t("close")).help(hub.t("close"))
                     }
                 }.padding(.horizontal, 16).padding(.vertical, 8).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 0.5) }
             }
@@ -167,7 +167,7 @@ struct ChatView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 ChatSidebarTitleView(botId: botId)
-                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
                             }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
                         }.menuIndicator(.hidden)
                         .buttonStyle(.plain)
@@ -182,9 +182,6 @@ struct ChatView: View {
                     botId: botId,
                     name: name,
                     compact: compact,
-                    stageToolbarLabel: { stageLabel, hasUnread, subSummary in
-                        stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
-                    },
                     openSearch: openSearch,
                     toggleSearch: toggleSearch,
                     openBotDesktop: openBotDesktop,
@@ -301,34 +298,29 @@ struct ChatView: View {
         if let target = hub.takeovers.first(where: { $0.botId == botId })?.target { toTarget = target } else if let dt = bot?.desktopTarget, !dt.isEmpty { toTarget = dt } else if let target = hub.takeovers.first?.target { toTarget = target } else { let active = hub.activeDesktopTarget.target; toTarget = active.isEmpty ? "local" : active }
         router.openDesktop(toTarget, botId: botId)
     }
-    @ViewBuilder private func bottomComposerDock(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
-        VStack(spacing: 0) {
-            if !inDesktopSidebar {
-                BotChatTaskStrip(botId: botId, pal: pal, onSelectTask: { task in router.openTask(botId: botId, task: task) }, onSelectRipple: { ripple in router.openRipple(botId: botId, ripple: ripple) })
-            }
-            ChatComposerView(
-                botId: botId,
-                name: name,
-                isBusy: bot?.isBusy ?? false,
-                inDesktopSidebar: inDesktopSidebar,
-                pal: pal,
-                commands: commands,
-                pendingDrop: pendingDrop,
-                sendErr: $sendErr,
-                replyTo: $replyingTo,
-                onWillSend: {
-                    cancelJumpToLatest()
-                    scrollCtl.isPinnedToBottom = true
-                    scrollCtl.hasUserScrolledAway = false
-                    scrollCtl.isUserScrolling = false
-                    setAwayFromBottom(false)
-                    scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
-                    userSendSeq += 1
-                }
-            )
+    private func bottomComposerDock(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+        rowActions.onWillSend = {
+            cancelJumpToLatest()
+            scrollCtl.isPinnedToBottom = true
+            scrollCtl.hasUserScrolledAway = false
+            scrollCtl.isUserScrolling = false
+            setAwayFromBottom(false)
+            scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
+            userSendSeq += 1
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.composer.bar")
+        return ChatComposerDockView(
+            botId: botId,
+            name: name,
+            isBusy: bot?.isBusy ?? false,
+            inDesktopSidebar: inDesktopSidebar,
+            pal: pal,
+            commands: commands,
+            pendingDrop: pendingDrop,
+            sendErr: $sendErr,
+            replyTo: $replyingTo,
+            actions: rowActions
+        )
+        .equatable()
     }
     @ViewBuilder private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = effectiveUserQueuedCount(items: bot?.queuedItems ?? [], rawQueuedCount: bot?.queued ?? 0) > 0 || bot?.queueHeld == true || !hub.pendingWakeups(targetKind: "bot", targetId: botId).isEmpty
@@ -447,42 +439,52 @@ struct ChatView: View {
             .padding(.bottom, 24)
             .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)
             .frame(maxWidth: .infinity)
-        }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubSmoothScrollToBottom(trigger: jumpToBottomSeq, controller: scrollCtl, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: "bottom", fallbackProxy: proxy).hubChatScrollObserver(
-            onPinChanged: { pinned in
-                if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
-                    if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
-                    scrollCtl.isPinnedToBottom = pinned
-                    if pinned {
-                        scrollCtl.hasUserScrolledAway = false
-                        setAwayFromBottom(false)
-                    } else if scrollCtl.isUserScrolling {
-                        scrollCtl.hasUserScrolledAway = true
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubChatScrollEngine(
+            trigger: jumpToBottomSeq,
+            controller: scrollCtl,
+            prependAnchor: prependAnchor,
+            reduceMotion: reduceMotion,
+            bottomId: "bottom",
+            fallbackProxy: proxy,
+            observer: HubChatScrollObserverCallbacks(
+                onPinChanged: { pinned in
+                    if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
+                        if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
+                        scrollCtl.isPinnedToBottom = pinned
+                        if pinned {
+                            scrollCtl.hasUserScrolledAway = false
+                            setAwayFromBottom(false)
+                        } else if scrollCtl.isUserScrolling {
+                            scrollCtl.hasUserScrolledAway = true
+                        }
                     }
-                }
-            },
-            onContentHeightChanged: {
-                if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { emitScrollEdge(.bottom, animated: false) }
-            },
-            onScrollZoneChanged: { zone in
-                guard !scrollCtl.isJumpingToLatest else { return }
-                if zone == .far && Date() < scrollCtl.suppressAwayUntil { return }
-                setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
-            },
-            onUserScrollStart: {
-                scrollCtl.suppressAwayUntil = .distantPast
-                scrollCtl.cancelAutoScroll()
-                if scrollCtl.isJumpingToLatest { cancelJumpToLatest() }
-            },
-            onUserScrollStateChanged: { active in
-                scrollCtl.isUserScrolling = active
-                if active { scrollCtl.cancelAutoScroll() }
-            },
-            onNearTop: { contentHeight, normalizedY in
-                guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
-                expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
-            },
-            isProgrammaticSettling: { Date() < scrollCtl.suppressAwayUntil },
-            isKeyboardSettling: { scrollCtl.isKeyboardSettling }
+                },
+                onContentHeightChanged: {
+                    if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { emitScrollEdge(.bottom, animated: false) }
+                },
+                onScrollZoneChanged: { zone in
+                    guard !scrollCtl.isJumpingToLatest else { return }
+                    if zone == .far && Date() < scrollCtl.suppressAwayUntil { return }
+                    setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
+                },
+                onUserScrollStart: {
+                    scrollCtl.suppressAwayUntil = .distantPast
+                    scrollCtl.cancelAutoScroll()
+                    if scrollCtl.isJumpingToLatest { cancelJumpToLatest() }
+                },
+                onUserScrollStateChanged: { active in
+                    scrollCtl.isUserScrolling = active
+                    if active { scrollCtl.cancelAutoScroll() }
+                },
+                onNearTop: { contentHeight, normalizedY in
+                    guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
+                    expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
+                },
+                isProgrammaticSettling: { Date() < scrollCtl.suppressAwayUntil },
+                isKeyboardSettling: { scrollCtl.isKeyboardSettling }
+            )
         )
         .overlay(alignment: .bottom) {
             HStack(spacing: 0) {
@@ -648,26 +650,6 @@ struct ChatView: View {
         guard !live.isEmpty else { return [] }
         if existing.isEmpty { return live }
         return live.filter { !existing.contains($0.id) }
-    }
-    @ViewBuilder private func stageToolbarLabel(stageLabel: String, hasUnread: Bool, summary: SubBotHeaderSummary) -> some View {
-        if summary.blockedCount > 0 {
-            HStack(spacing: 4) {
-                Image(systemName: "macwindow")
-                Circle().fill(p.busy).frame(width: 6, height: 6)
-                Text(hub.t("subBotBlockedCount", ["n": "\(summary.blockedCount)"])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).monospacedDigit()
-            }
-        } else if summary.runningCount > 0 {
-            HStack(spacing: 4) {
-                Image(systemName: "macwindow")
-                Circle().fill(p.sageInk).frame(width: 6, height: 6)
-                Text("\(summary.runningCount)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).monospacedDigit()
-            }
-        } else {
-            ZStack(alignment: .topTrailing) {
-                Label(stageLabel, systemImage: "macwindow").labelStyle(.iconOnly)
-                if hasUnread { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) }
-            }
-        }
     }
     private var hasLiveTurnSection: Bool { bot?.isCompacting == true || hub.botLiveChannel(botId).liveTurnActive || bot?.isBusy == true }
     @ViewBuilder private var liveTurnSection: some View {
@@ -927,6 +909,60 @@ private final class ChatRowActions {
     var onSelectText: ((ChatMessage) -> Void)?
     var onJumpToMessage: ((String) -> Void)?
     var onToggleExpand: ((String) -> Void)?
+    var onWillSend: (() -> Void)?
+}
+
+private struct ChatComposerDockView: View, Equatable {
+    @Environment(Router.self) private var router
+    let botId: String
+    let name: String
+    let isBusy: Bool
+    let inDesktopSidebar: Bool
+    let pal: (accent: Color, text: Color, soft: Color)
+    let commands: [SlashCommandItem]
+    let pendingDrop: (seq: Int, urls: [URL])?
+    @Binding var sendErr: String
+    @Binding var replyTo: MessageReplyTo?
+    let actions: ChatRowActions
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.botId == rhs.botId
+            && lhs.name == rhs.name
+            && lhs.isBusy == rhs.isBusy
+            && lhs.inDesktopSidebar == rhs.inDesktopSidebar
+            && lhs.commands == rhs.commands
+            && lhs.pendingDrop?.seq == rhs.pendingDrop?.seq
+            && lhs.sendErr == rhs.sendErr
+            && lhs.replyTo == rhs.replyTo
+            && lhs.actions === rhs.actions
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !inDesktopSidebar {
+                BotChatTaskStrip(
+                    botId: botId,
+                    pal: pal,
+                    onSelectTask: { task in router.openTask(botId: botId, task: task) },
+                    onSelectRipple: { ripple in router.openRipple(botId: botId, ripple: ripple) }
+                )
+            }
+            ChatComposerView(
+                botId: botId,
+                name: name,
+                isBusy: isBusy,
+                inDesktopSidebar: inDesktopSidebar,
+                pal: pal,
+                commands: commands,
+                pendingDrop: pendingDrop,
+                sendErr: $sendErr,
+                replyTo: $replyTo,
+                onWillSend: { actions.onWillSend?() }
+            )
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.composer.bar")
+    }
 }
 
 private struct EquatableTimelineRow: View, Equatable {
@@ -1034,15 +1070,18 @@ private struct ChatLiveTurnObserver: View {
 extension ChatMessage: ChatSearchMessage {}
 
 @MainActor
-private func resolveChatHeaderAvatarState(hub: HubStore, botId: String, bot: BotStatus?) -> (busy: Bool, mood: PebbleMood?, subBusy: Int, subWait: Bool, hasLiveTurnSection: Bool) {
+private func resolveChatHeaderAvatarState(hub: HubStore, botId: String, bot: BotStatus?, suppressLiveMood: Bool = false) -> (busy: Bool, mood: PebbleMood?, subBusy: Int, subWait: Bool, hasLiveTurnSection: Bool) {
     let subSummary = hub.botTaskSummaryChannel(botId).headerSummary
     let subBusy = subSummary.runningCount + subSummary.blockedCount
     let subWait = subSummary.blockedCount > 0
     let busy = (bot?.isBusy ?? false) || (bot?.isCompacting ?? false)
     let liveCh = hub.botLiveChannel(botId)
+    let hasLiveTurnSection = bot?.isCompacting == true || liveCh.liveTurnActive || bot?.isBusy == true
+    if suppressLiveMood && hasLiveTurnSection {
+        return (false, subWait ? .wait : nil, subBusy, subWait, true)
+    }
     let activeTool = liveCh.activeTool.isEmpty ? (bot?.liveTurn?.lastTool ?? "") : liveCh.activeTool
     let mood: PebbleMood? = subWait ? .wait : ((bot?.isCompacting ?? false) ? .think : ((bot?.isBusy ?? false) ? pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveInterimKind, waiting: false) : nil))
-    let hasLiveTurnSection = bot?.isCompacting == true || liveCh.liveTurnActive || bot?.isBusy == true
     return (busy, mood, subBusy, subWait, hasLiveTurnSection)
 }
 
@@ -1053,12 +1092,15 @@ private struct ChatHeaderTitleView: View {
         let bot = hub.bot(for: botId)
         let index = hub.botIndex(for: botId) ?? -1
         let name = bot?.displayName ?? botId
-        let av = resolveChatHeaderAvatarState(hub: hub, botId: botId, bot: bot)
+        let av = resolveChatHeaderAvatarState(hub: hub, botId: botId, bot: bot, suppressLiveMood: true)
         HStack(spacing: 6) {
-            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy && !av.hasLiveTurnSection, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
+            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
             Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
             if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
-        }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .hubNavPrincipalPill()
+        .accessibilityElement(children: .ignore)
     }
 }
 
@@ -1079,14 +1121,51 @@ private struct ChatSidebarTitleView: View {
     }
 }
 
-private struct ChatWorkspaceToolbarModifier<StageLabel: View>: ViewModifier {
+private struct ChatStageToolbarLabel: View, Equatable {
+    @Environment(\.palette) private var p
+    let stageLabel: String
+    let hasUnread: Bool
+    let runningCount: Int
+    let blockedCount: Int
+    let blockedText: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.stageLabel == rhs.stageLabel
+            && lhs.hasUnread == rhs.hasUnread
+            && lhs.runningCount == rhs.runningCount
+            && lhs.blockedCount == rhs.blockedCount
+            && lhs.blockedText == rhs.blockedText
+    }
+
+    var body: some View {
+        if blockedCount > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: "macwindow").accessibilityHidden(true)
+                Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(blockedText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).monospacedDigit()
+            }
+        } else if runningCount > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: "macwindow").accessibilityHidden(true)
+                Circle().fill(p.sageInk).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text("\(runningCount)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).monospacedDigit()
+            }
+        } else {
+            ZStack(alignment: .topTrailing) {
+                Label(stageLabel, systemImage: "macwindow").labelStyle(.iconOnly)
+                if hasUnread { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2).accessibilityHidden(true) }
+            }
+        }
+    }
+}
+
+private struct ChatWorkspaceToolbarModifier: ViewModifier {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     let botId: String
     let name: String
     let compact: Bool
-    let stageToolbarLabel: (String, Bool, SubBotHeaderSummary) -> StageLabel
     let openSearch: () -> Void
     let toggleSearch: () -> Void
     let openBotDesktop: () -> Void
@@ -1104,19 +1183,22 @@ private struct ChatWorkspaceToolbarModifier<StageLabel: View>: ViewModifier {
                 }.hubSharedBackgroundHidden()
                 ToolbarItemGroup(placement: .hubTrailing) {
                     let hasUnread = router.hasUnreadLatestStage(botId); let subSummary = hub.botTaskSummaryChannel(botId).headerSummary; let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                    let blockedText = subSummary.blockedCount > 0 ? hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]) : ""
                     let stageLabel = subSummary.blockedCount > 0
-                        ? "\(baseStageLabel) · \(hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]))"
+                        ? "\(baseStageLabel) · \(blockedText)"
                         : (subSummary.runningCount > 0 ? "\(baseStageLabel) · \(hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]))" : baseStageLabel)
                     if compact {
                         if !hub.takeovers.isEmpty {
                             Button { openBotDesktop() } label: {
                                 ZStack(alignment: .topTrailing) {
                                     Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly)
-                                    Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2)
+                                    Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2).accessibilityHidden(true)
                                 }
                             }.help(hub.t("remoteDesktop")).accessibilityLabel(hub.t("remoteDesktop")).accessibilityValue(hub.t("takeoverWaitingBadge"))
                         } else {
-                            Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { stageToolbarLabel(stageLabel, hasUnread, subSummary) }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
+                            Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: {
+                                ChatStageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, runningCount: subSummary.runningCount, blockedCount: subSummary.blockedCount, blockedText: blockedText).equatable()
+                            }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
                         }
                         Menu {
                             Button { openSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }
@@ -1132,11 +1214,13 @@ private struct ChatWorkspaceToolbarModifier<StageLabel: View>: ViewModifier {
                         } label: { Label(hub.t("moreActions"), systemImage: "ellipsis") }
                     } else {
                         Button { toggleSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }.help(hub.t("chatSearch")).accessibilityLabel(hub.t("chatSearch")).accessibilityIdentifier("chat.toolbar.search")
-                        Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { stageToolbarLabel(stageLabel, hasUnread, subSummary) }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
+                        Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: {
+                            ChatStageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, runningCount: subSummary.runningCount, blockedCount: subSummary.blockedCount, blockedText: blockedText).equatable()
+                        }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
                         Button { openBotDesktop() } label: {
                             ZStack(alignment: .topTrailing) {
                                 Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly)
-                                if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) }
+                                if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2).accessibilityHidden(true) }
                             }
                         }.help(hub.t("remoteDesktopTitle")).accessibilityLabel(hub.t("remoteDesktop")).accessibilityValue(hub.takeovers.isEmpty ? "" : hub.t("takeoverWaitingBadge"))
                         Button { toggleDetailPanel() } label: { Label(hub.t("rightPanelTitle"), systemImage: "list.bullet") }.help(hub.t("rightPanelTitle")).accessibilityIdentifier("chat.toolbar.detail")

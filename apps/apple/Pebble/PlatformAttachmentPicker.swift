@@ -143,6 +143,41 @@ private func hubDroppedItemToImageURL(_ item: Any?) -> URL? { switch item { case
 @MainActor func hubPasteboardHasAttachments() -> Bool { guard let types = NSPasteboard.general.types else { return false }; return HubPasteboardMetadata.macHasAttachments(typeIdentifiers: types.map(\.rawValue)) }
 @MainActor func hubExtractPasteboardAttachments() -> ([URL], [HubPasteboardImageInput])? { let pb = NSPasteboard.general; if let read = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !read.isEmpty { return (read, []) }; guard let types = pb.types, HubPasteboardMetadata.macHasAttachments(typeIdentifiers: types.map(\.rawValue)) else { return nil }; let preferredTypes: [(NSPasteboard.PasteboardType, String)] = [(.png, "png"), (NSPasteboard.PasteboardType(UTType.jpeg.identifier), "jpg"), (NSPasteboard.PasteboardType(UTType.gif.identifier), "gif"), (NSPasteboard.PasteboardType(UTType.webP.identifier), "webp"), (NSPasteboard.PasteboardType(UTType.heic.identifier), "heic"), (.tiff, "tiff")]; for (ptype, ext) in preferredTypes { if let raw = pb.data(forType: ptype), !raw.isEmpty { return ([], [.rawData(raw, ext)]) } }; if let nsImg = NSImage(pasteboard: pb) { return ([], [.image(nsImg)]) }; return nil }
 #else
-@MainActor func hubPasteboardHasAttachments() -> Bool { UIPasteboard.general.hasImages }
+@MainActor
+private final class HubIOSPasteboardAttachmentCache {
+    static let shared = HubIOSPasteboardAttachmentCache()
+    private var started = false
+    private var cachedHasImages = false
+    private var refreshInFlight = false
+    private var tokens: [NSObjectProtocol] = []
+
+    func hasImagesNonBlocking() -> Bool {
+        if !started {
+            started = true
+            let nc = NotificationCenter.default
+            tokens.append(nc.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
+            })
+            tokens.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scheduleRefresh() }
+            })
+            scheduleRefresh()
+        }
+        return cachedHasImages
+    }
+
+    private func scheduleRefresh() {
+        guard !refreshInFlight else { return }
+        refreshInFlight = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let has = UIPasteboard.general.hasImages
+            DispatchQueue.main.async {
+                self.cachedHasImages = has
+                self.refreshInFlight = false
+            }
+        }
+    }
+}
+@MainActor func hubPasteboardHasAttachments() -> Bool { HubIOSPasteboardAttachmentCache.shared.hasImagesNonBlocking() }
 @MainActor func hubExtractPasteboardAttachments() -> ([URL], [HubPasteboardImageInput])? { let pb = UIPasteboard.general; guard pb.hasImages else { return nil }; let preferredTypes: [(String, String)] = [(UTType.jpeg.identifier, "jpg"), (UTType.png.identifier, "png"), (UTType.gif.identifier, "gif"), (UTType.webP.identifier, "webp"), (UTType.heic.identifier, "heic")]; for (tid, ext) in preferredTypes { if let raw = pb.data(forPasteboardType: tid), !raw.isEmpty { return ([], [.rawData(raw, ext)]) } }; if let imgs = pb.images, !imgs.isEmpty { return ([], imgs.map { .image($0) }) }; if let img = pb.image { return ([], [.image(img)]) }; return nil }
 #endif

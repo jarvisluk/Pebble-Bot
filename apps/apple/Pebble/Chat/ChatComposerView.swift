@@ -13,11 +13,9 @@ struct ChatComposerView: View {
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
     @State private var voiceController = VoiceInputController()
-    @State private var isInputFocused = false
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
     @State private var voiceButtonHoldActive = false
-    @State private var voiceLongPressTask: Task<Void, Never>?
     init(
         botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
@@ -219,51 +217,15 @@ struct ChatComposerView: View {
                     }
                 ).transition(.opacity)
             }
-            if case .error(let errMsg) = voiceController.state {
-                HStack(spacing: 8) {
-                    Image(systemName: "mic.slash.fill")
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.danger)
-                    Text(voiceErrorDisplayMessage(errMsg))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    if voiceController.lastPermissionErrorIsMic || voiceController.lastPermissionErrorIsSpeech {
-                        Button(hub.t("voiceOpenSettings")) {
-                            openVoiceSystemSettings()
-                        }
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .buttonStyle(.borderless)
-                    }
-                    Button {
-                        voiceController.dismissError()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(p.mute)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(hub.t("cancel"))
-                    .help(hub.t("cancel"))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.danger.opacity(0.45), lineWidth: 1))
-                .transition(.opacity)
-            } else if voiceController.isBusy || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible {
-                VoiceRecordingBarView(
-                    controller: voiceController,
-                    accent: pal.accent,
-                    onCancel: {
-                        Task { await voiceController.cancel() }
-                    },
-                    onDone: {
-                        Task { await commitVoiceDictation() }
-                    }
-                )
-                .transition(.opacity)
-            }
+            ComposerVoiceOverlaySlot(
+                voiceController: voiceController,
+                accent: pal.accent,
+                accentText: pal.text,
+                errorDisplayMessage: { voiceErrorDisplayMessage($0) },
+                onOpenSettings: { openVoiceSystemSettings() },
+                onCancel: { Task { await voiceController.cancel() } },
+                onDone: { Task { await commitVoiceDictation() } }
+            )
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
         }.onChange(of: replyTo) { _, next in
             if next != nil { focusRequestSeq += 1 }
@@ -331,18 +293,9 @@ struct ChatComposerView: View {
         }
         .onDisappear {
             stopGuardTask?.cancel()
-            voiceLongPressTask?.cancel()
-            voiceLongPressTask = nil
             voiceHoldActive = false
             if voiceController.isBusy {
                 Task { await voiceController.cancel() }
-            }
-        }
-        .onChange(of: voiceController.isBusy) { _, busy in
-            if !busy {
-                voiceLongPressTask?.cancel()
-                voiceLongPressTask = nil
-                voiceHoldActive = false
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
@@ -371,58 +324,37 @@ struct ChatComposerView: View {
                     if !urls.isEmpty { importFileURLs(urls) }
                     if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
                 },
-                onFocusChange: { focused in
-                    if isInputFocused != focused { isInputFocused = focused }
+                isUnfocusedLongPressEnabled: {
+                    VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy
+                },
+                onUnfocusedLongPressStart: {
+                    guard !voiceController.isBusy else { return }
+                    voiceHoldActive = true
+                    voiceFeedbackSeq &+= 1
+                    configureVoiceHandlers()
+                    Task {
+                        await voiceController.start(hotwords: mergedVoiceHotwords())
+                        if !voiceController.isBusy {
+                            voiceHoldActive = false
+                        }
+                    }
+                },
+                onUnfocusedLongPressDrag: { dy in
+                    guard voiceHoldActive else { return }
+                    voiceController.isCancelPending = dy < -60
+                },
+                onUnfocusedLongPressEnd: { dy in
+                    guard voiceHoldActive else { return }
+                    voiceHoldActive = false
+                    let shouldCancel = dy < -60 || voiceController.isCancelPending
+                    if shouldCancel {
+                        Task {
+                            await voiceController.cancel()
+                            hub.showToast(hub.t("voiceCancelled"))
+                        }
+                    }
                 }
             ).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .overlay {
-                if !isInputFocused && VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { value in
-                                    if voiceHoldActive {
-                                        voiceController.isCancelPending = value.translation.height < -60
-                                        return
-                                    }
-                                    if voiceLongPressTask == nil {
-                                        voiceLongPressTask = Task { @MainActor in
-                                            defer { voiceLongPressTask = nil }
-                                            try? await Task.sleep(for: .milliseconds(200))
-                                            guard !Task.isCancelled else { return }
-                                            voiceHoldActive = true
-                                            voiceFeedbackSeq &+= 1
-                                            configureVoiceHandlers()
-                                            await voiceController.start(hotwords: mergedVoiceHotwords())
-                                            if !voiceController.isBusy {
-                                                voiceHoldActive = false
-                                            }
-                                        }
-                                    }
-                                }
-                                .onEnded { value in
-                                    voiceLongPressTask?.cancel()
-                                    voiceLongPressTask = nil
-                                    if voiceHoldActive {
-                                        voiceHoldActive = false
-                                        let shouldCancel = value.translation.height < -60 || voiceController.isCancelPending
-                                        Task {
-                                            if shouldCancel {
-                                                await voiceController.cancel()
-                                                hub.showToast(hub.t("voiceCancelled"))
-                                            } else {
-                                                await commitVoiceDictation()
-                                            }
-                                        }
-                                    } else {
-                                        focusRequestSeq += 1
-                                    }
-                                }
-                        )
-                        .accessibilityHidden(true)
-                }
-            }
             .onChange(of: input) { _, v in
                     acDismissed = false
                     if v.utf8.count > 8000 && v.count > 8000 { input = String(v.prefix(8000)) }
@@ -499,21 +431,21 @@ struct ChatComposerView: View {
                             Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
                             if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
                             if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
-                            Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                            Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                         }
                         if activeThinkingLabel != nil {
                             HStack(spacing: 6) {
                                 if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
                                 Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
                                 if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
-                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                             }
                         }
                         Group {
                             if !effectiveHarness.isEmpty {
                                 HarnessIconView(id: effectiveHarness, size: 16)
                             } else {
-                                Image(systemName: "cpu").font(AppFont.font(.secondary, weight: .medium))
+                                Image(systemName: "cpu").font(AppFont.font(.secondary, weight: .medium)).accessibilityHidden(true)
                             }
                         }
                     }
@@ -557,70 +489,57 @@ struct ChatComposerView: View {
                         : hub.t("runningSendModeQueue")
                     return "\(sendLabel) · \(hub.t("steerModifierHint", ["mode": opp]))"
                 }()
-                Button {
-                    if voiceButtonHoldActive {
-                        voiceButtonHoldActive = false
-                        return
-                    }
-                    Task {
-                        if voiceController.isRecording {
-                            await commitVoiceDictation()
-                        } else if !voiceController.isBusy {
-                            voiceFeedbackSeq &+= 1
-                            configureVoiceHandlers()
-                            await voiceController.start(hotwords: mergedVoiceHotwords())
-                        }
-                    }
-                } label: {
-                    Image(systemName: voiceController.isRecording ? "waveform" : "mic")
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(voiceController.isRecording ? pal.accent : p.text2)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            Circle().fill(voiceController.isRecording ? pal.accent.opacity(0.14) : Color.clear)
-                        )
-                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(hub.t("voiceBtnAccessibility"))
-                .help(hub.t("voiceHoldHint"))
-                .accessibilityIdentifier("chat.composer.voice")
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.2)
-                        .onEnded { _ in
-                            guard !voiceController.isBusy else { return }
-                            voiceButtonHoldActive = true
-                            voiceFeedbackSeq &+= 1
-                            configureVoiceHandlers()
-                            Task { await voiceController.start(hotwords: mergedVoiceHotwords()) }
-                        }
-                )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 10)
-                        .onChanged { value in
-                            guard voiceButtonHoldActive, voiceController.isRecording else { return }
-                            voiceController.isCancelPending = value.translation.height < -60
-                        }
-                        .onEnded { value in
-                            guard voiceButtonHoldActive else { return }
+                ComposerVoiceButton(
+                    voiceController: voiceController,
+                    accent: pal.accent,
+                    voiceButtonHoldActive: $voiceButtonHoldActive,
+                    onTap: {
+                        if voiceButtonHoldActive {
                             voiceButtonHoldActive = false
-                            let shouldCancel = value.translation.height < -60 || voiceController.isCancelPending
+                            let shouldCancel = voiceController.isCancelPending
                             Task {
                                 if shouldCancel {
                                     await voiceController.cancel()
                                     hub.showToast(hub.t("voiceCancelled"))
-                                } else {
+                                } else if voiceController.isRecording {
                                     await commitVoiceDictation()
                                 }
                             }
+                            return
                         }
+                        Task {
+                            if voiceController.isRecording {
+                                await commitVoiceDictation()
+                            } else if !voiceController.isBusy {
+                                voiceFeedbackSeq &+= 1
+                                configureVoiceHandlers()
+                                await voiceController.start(hotwords: mergedVoiceHotwords())
+                            }
+                        }
+                    },
+                    onHoldStart: {
+                        guard !voiceController.isBusy else { return }
+                        voiceButtonHoldActive = true
+                        voiceFeedbackSeq &+= 1
+                        configureVoiceHandlers()
+                        Task { await voiceController.start(hotwords: mergedVoiceHotwords()) }
+                    },
+                    onHoldEnd: { shouldCancel in
+                        Task {
+                            if shouldCancel {
+                                await voiceController.cancel()
+                                hub.showToast(hub.t("voiceCancelled"))
+                            } else {
+                                await commitVoiceDictation()
+                            }
+                        }
+                    }
                 )
                 Button {
                     if showStop {
                         if !stopGuardActive { interrupt() }
                     } else if showResume { resumeQueue() } else if runningWithContent { submit(mode: effectiveRunningMode) } else { submit() }
-                } label: { Image(systemName: sendModeIcon).font(AppFont.font(showStop || showResume ? .secondary : .cardTitle, weight: .bold)) }.composerInlineSendButton(accent: sendAccent).disabled(showStop ? stopGuardActive : !(showResume || (hasContent && !hasUploading && !sending))).keyboardShortcut(.return, modifiers: .command).accessibilityLabel(sendLabel).help(sendHelp).accessibilityIdentifier("chat.composer.send")
+                } label: { Image(systemName: sendModeIcon).font(AppFont.font(showStop || showResume ? .secondary : .cardTitle, weight: .bold)).accessibilityHidden(true) }.composerInlineSendButton(accent: sendAccent).disabled(showStop ? stopGuardActive : !(showResume || (hasContent && !hasUploading && !sending))).keyboardShortcut(.return, modifiers: .command).accessibilityLabel(sendLabel).help(sendHelp).accessibilityIdentifier("chat.composer.send")
                 .contextMenu {
                     if canFlipMode {
                         Button { submit(mode: "steer") } label: { Label(effectiveSupportsSteer ? hub.t("sendSteer") : hub.t("sendSteerQueuedFront"), systemImage: "arrow.up") }
@@ -979,7 +898,7 @@ struct ChatComposerView: View {
         input += (needsSpace ? " " : "") + text
         if VoiceSettings.shared.autoSendAfterDictate && !pendingAttachments.contains(where: \.uploading) {
             submit()
-        } else {
+        } else if !platformIsTouch {
             focusRequestSeq += 1
         }
     }
@@ -994,5 +913,115 @@ struct ChatComposerView: View {
     }
     private func openVoiceSystemSettings() {
         platformOpenVoicePrivacySettings()
+    }
+}
+
+private struct ComposerVoiceOverlaySlot: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let voiceController: VoiceInputController
+    let accent: Color
+    let accentText: Color
+    let errorDisplayMessage: (String) -> String
+    let onOpenSettings: () -> Void
+    let onCancel: () -> Void
+    let onDone: () -> Void
+
+    var body: some View {
+        if case .error(let errMsg) = voiceController.state {
+            HStack(spacing: 8) {
+                Image(systemName: "mic.slash.fill")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.danger)
+                    .accessibilityHidden(true)
+                Text(errorDisplayMessage(errMsg))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if voiceController.lastPermissionErrorIsMic || voiceController.lastPermissionErrorIsSpeech {
+                    Button(hub.t("voiceOpenSettings"), action: onOpenSettings)
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .buttonStyle(.borderless)
+                }
+                Button {
+                    voiceController.dismissError()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hub.t("cancel"))
+                .help(hub.t("cancel"))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.danger.opacity(0.45), lineWidth: 1))
+            .transition(.opacity)
+        } else if voiceController.isBusy || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible {
+            VoiceRecordingBarView(
+                controller: voiceController,
+                accent: accent,
+                accentText: accentText,
+                onCancel: onCancel,
+                onDone: onDone
+            )
+            .transition(.opacity)
+        }
+    }
+}
+
+private struct ComposerVoiceButton: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    let voiceController: VoiceInputController
+    let accent: Color
+    @Binding var voiceButtonHoldActive: Bool
+    let onTap: () -> Void
+    let onHoldStart: () -> Void
+    let onHoldEnd: (Bool) -> Void
+
+    var body: some View {
+        let recording = voiceController.isRecording
+        Button(action: onTap) {
+            Image(systemName: recording ? "waveform" : "mic")
+                .font(AppFont.font(.secondary, weight: .semibold))
+                .foregroundStyle(recording ? accent : p.text2)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle().fill(recording ? accent.opacity(0.14) : Color.clear)
+                )
+                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                .contentShape(Circle())
+                .accessibilityHidden(true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hub.t("voiceBtnAccessibility"))
+        .help(hub.t("voiceHoldHint"))
+        .accessibilityIdentifier("chat.composer.voice")
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.2)
+                .onEnded { _ in onHoldStart() }
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    guard voiceButtonHoldActive, voiceController.isRecording else { return }
+                    let next = value.translation.height < -60
+                    if voiceController.isCancelPending != next {
+                        voiceController.isCancelPending = next
+                    }
+                }
+                .onEnded { value in
+                    guard voiceButtonHoldActive else { return }
+                    voiceButtonHoldActive = false
+                    let shouldCancel = value.translation.height < -60 || voiceController.isCancelPending
+                    onHoldEnd(shouldCancel)
+                }
+        )
     }
 }

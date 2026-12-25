@@ -6,6 +6,7 @@ struct VoiceRecordingBarView: View {
 
     let controller: VoiceInputController
     let accent: Color
+    var accentText: Color? = nil
     let onCancel: () -> Void
     let onDone: () -> Void
 
@@ -16,6 +17,7 @@ struct VoiceRecordingBarView: View {
                     Image(systemName: "info.circle.fill")
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
                     Text(hub.t(controller.fallbackNoticeKey))
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
@@ -27,6 +29,7 @@ struct VoiceRecordingBarView: View {
                     Image(systemName: "info.circle.fill")
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
                     Text(hub.t("voicePolishFallbackNotice"))
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.text2)
@@ -35,8 +38,9 @@ struct VoiceRecordingBarView: View {
             }
 
             HStack(spacing: 10) {
-                VoiceLevelBars(level: controller.audioLevel, tint: controller.isCancelPending ? p.danger : accent)
+                VoiceLevelBars(controller: controller, accent: accent)
                     .frame(width: 24, height: 18)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -74,6 +78,7 @@ struct VoiceRecordingBarView: View {
                             .background(p.s1, in: Circle())
                             .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                             .contentShape(Circle())
+                            .accessibilityHidden(true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("cancel"))
@@ -83,11 +88,12 @@ struct VoiceRecordingBarView: View {
                     Button(action: onDone) {
                         Image(systemName: "checkmark")
                             .font(AppFont.font(.secondary, weight: .bold))
-                            .foregroundStyle(contrastText(colorToHex(accent) ?? "#171717"))
+                            .foregroundStyle(accentText ?? contrastText(colorToHex(accent) ?? "#171717"))
                             .frame(width: 28, height: 28)
                             .background(accent, in: Circle())
                             .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                             .contentShape(Circle())
+                            .accessibilityHidden(true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("done"))
@@ -133,17 +139,21 @@ struct VoiceRecordingBarView: View {
 }
 
 private struct VoiceLevelBars: View {
-    let level: Double
-    let tint: Color
+    @Environment(\.palette) private var p
+    let controller: VoiceInputController
+    let accent: Color
 
     var body: some View {
+        let level = controller.audioLevel
+        let tint = controller.isCancelPending ? p.danger : accent
         HStack(spacing: 2.5) {
             ForEach(0..<4, id: \.self) { idx in
                 let scale = factor(for: idx)
-                let height = max(4, CGFloat(18 * min(1.0, max(0.18, level * scale))))
+                let scaleY = CGFloat(min(1.0, max(0.22, level * scale)))
                 Capsule()
                     .fill(tint)
-                    .frame(width: 3, height: height)
+                    .frame(width: 3, height: 18)
+                    .scaleEffect(y: scaleY, anchor: .center)
             }
         }
         .animation(.easeOut(duration: 0.08), value: level)

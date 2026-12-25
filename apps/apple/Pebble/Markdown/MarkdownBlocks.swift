@@ -21,6 +21,13 @@ struct DetailsBlockView<Content: View>: View {
 }
 struct TableBlockView<Cell: View>: View {
     @Environment(\.palette) private var p; var headers: [String]; var aligns: [MarkdownText.TableAlign]; var rows: [[String]]; var inlineBuilder: (String, Bool, Bool) -> Cell
+    private var accessibleTableSummary: String {
+        var lines: [String] = []
+        lines.reserveCapacity(rows.count + 1)
+        if !headers.isEmpty { lines.append(headers.joined(separator: ", ")) }
+        for row in rows { lines.append(row.joined(separator: ", ")) }
+        return lines.joined(separator: "\n")
+    }
     var body: some View {
         let colCount = max(headers.count, aligns.count)
         ScrollView(.horizontal, showsIndicators: false) {
@@ -50,6 +57,8 @@ struct TableBlockView<Cell: View>: View {
                 }
             }.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 0.5)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }.fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibleTableSummary)
     }
 }
 struct MarkdownImageView: View {
@@ -145,8 +154,11 @@ func isRunnableShellLang(_ lang: String) -> Bool {
         return false
     }
 }
-struct CodeCard: View {
+struct CodeCard: View, Equatable {
     @Environment(\.palette) private var p; @Environment(\.runCodeBlock) private var runCodeBlock; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var lang: String; var code: String; @State private var copied = false; @State private var copyFeedbackSeq = 0; @State private var runFeedbackSeq = 0
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.lang == rhs.lang && lhs.code == rhs.code
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
@@ -209,7 +221,11 @@ struct CodeCard: View {
                     .font(AppFont.font(.secondary, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(12)
-            }.fixedSize(horizontal: false, vertical: true)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(code)
+            .accessibilityAddTraits(.isStaticText)
         }.background(p.s2.opacity(p.dark ? 0.6 : 0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

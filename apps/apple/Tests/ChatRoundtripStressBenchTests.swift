@@ -57,7 +57,7 @@ struct MarkdownImageView: View {
     var alt: String; var urlString: String
     var body: some View { Text(alt) }
 }
-struct CodeCard: View {
+struct CodeCard: View, Equatable {
     var lang: String; var code: String
     var body: some View { Text(code) }
 }

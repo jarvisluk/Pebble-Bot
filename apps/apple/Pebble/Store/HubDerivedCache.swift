@@ -329,9 +329,16 @@ extension HubStore {
             warmed += 1
         }
         guard !toWarm.isEmpty else { return }
+        let isDark = PlatformAppearance.shared.resolvedDark(themePref: themePref)
+        let pal = Palette.resolved(dark: isDark)
         Task.detached(priority: .utility) {
             for body in toWarm {
-                if !MarkdownText.hasCachedBlocks(body) { _ = MarkdownText.parse(body, useCache: true) }
+                let blocks = MarkdownText.parse(body, useCache: true)
+                for b in blocks {
+                    if case let .code(lang, code) = b {
+                        _ = SyntaxHighlighter.highlight(code, language: lang, palette: pal)
+                    }
+                }
             }
         }
     }

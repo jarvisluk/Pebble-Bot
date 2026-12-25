@@ -112,7 +112,7 @@ private struct SubBotTaskCardContent: View, Equatable {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 2) {
                     Text(actionLabel)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
                 }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 10)
@@ -124,6 +124,7 @@ private struct SubBotTaskCardContent: View, Equatable {
         }
         .buttonStyle(PressStyle())
         .transaction { $0.animation = nil }
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat.subBotCard.task")
     }
 }
@@ -179,7 +180,7 @@ struct SubBotTimelineCard: View {
                     if !(idle && !rippleId.isEmpty) {
                         HStack(spacing: 2) {
                             Text(blockedMembers.isEmpty ? hub.t("stageOpenAction") : hub.t("subBotHandleAction"))
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
                         }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle())
