@@ -60,12 +60,13 @@ object L {
         return normalizeLangTag(lang) ?: "en"
     }
 
-    @Volatile var lang: String = systemLang
+    private data class ActiveLocale(val lang: String, val dict: Map<String, String>)
+    @Volatile private var activeLocale: ActiveLocale = systemLang.let { ActiveLocale(it, dictsByLang[it] ?: enStrings) }
+    var lang: String
+        get() = activeLocale.lang
         set(value) {
-            field = value
-            activeDict = dictsByLang[value] ?: enStrings
+            activeLocale = ActiveLocale(value, dictsByLang[value] ?: enStrings)
         }
-    @Volatile private var activeDict: Map<String, String> = dictsByLang[lang] ?: enStrings
     val systemLang: String
         get() = resolveSystemLang(Locale.getDefault())
 
@@ -207,8 +208,9 @@ object L {
     }
 
     fun t(key: String, vars: Map<String, Any> = emptyMap()): String {
-        val activeLang = lang
-        val s = activeDict[key] ?: enStrings[key] ?: zhStrings[key] ?: key
+        val locale = activeLocale
+        val activeLang = locale.lang
+        val s = locale.dict[key] ?: enStrings[key] ?: zhStrings[key] ?: key
         if (vars.isEmpty()) return s
         val compiled = getCompiled(s)
         val parts = compiled.parts ?: return s
