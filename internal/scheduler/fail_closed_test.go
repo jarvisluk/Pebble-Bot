@@ -337,12 +337,12 @@ func TestMeshRoutineSlotLegacyLeaseTTLCompatibility(t *testing.T) {
 func TestHealthProbeTimeoutTreatedAsUnreachableNotHandshakeMismatch(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
-	defer close(release)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
+	defer close(release)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
