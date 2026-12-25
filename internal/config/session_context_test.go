@@ -94,7 +94,7 @@ func TestSessionContextConfigLoadAndUpdateRaw(t *testing.T) {
 }
 func TestPlatformInstructionsMentionSearchHistoryAndAutoRotate(t *testing.T) {
 	text := PlatformInstructionsText()
-	for _, want := range []string{"search_history(", "recall_session", "compact_context(", "after_turn", "auto-rotate defaults off", "pre-expiry warm compaction", "Prompt cache"} {
+	for _, want := range []string{"search_history(", "recall_session", "compact_context(", "after_turn", "auto-rotate defaults off", "Prompt cache"} {
 		tbFailIf(t, !strings.Contains(text, want), "PlatformInstructionsText missing %q", want)
 	}
 }
