@@ -1,8 +1,8 @@
 package ai.pebble.android.ui.settings
 import android.Manifest; import android.content.Intent; import android.os.Build; import android.provider.Settings; import android.widget.Toast; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.LinearProgressIndicator; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.collectAsState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.input.VisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.data.errText; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.pebbleFieldColors
+import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.LinearProgressIndicator; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.collectAsState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.input.VisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.data.errText; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.pebbleFieldColors
 import ai.pebble.android.voice.DeviceVoiceCapabilities; import ai.pebble.android.voice.VoiceEngineMode; import ai.pebble.android.voice.VoiceLanguage; import ai.pebble.android.voice.VoiceModelAvailability; import ai.pebble.android.voice.VoiceModelCatalog; import ai.pebble.android.voice.VoiceModelDownloadState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms
 import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import java.time.Instant; import kotlin.math.roundToInt
 
@@ -235,10 +235,13 @@ fun GeneralSettingsTab(store: PebbleStore) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VoiceInputSettingsSection(store: PebbleStore) {
+internal fun VoiceInputSettingsSection(
+    store: PebbleStore,
+    voiceSettingsStoreOverride: VoiceSettingsStore? = null,
+) {
     val p = LocalPalette.current
     val context = LocalContext.current
-    val voiceSettingsStore = remember(context) { VoiceSettingsStore.fromContext(context) }
+    val voiceSettingsStore = voiceSettingsStoreOverride ?: remember(context) { VoiceSettingsStore.fromContext(context) }
     val modelManager = remember(context) { VoiceModelManager.fromContext(context) }
     val capabilities = remember(context) { DeviceVoiceCapabilities.detect(context) }
     val settings by voiceSettingsStore.settings.collectAsState()
@@ -321,6 +324,18 @@ private fun VoiceInputSettingsSection(store: PebbleStore) {
 
             CardDivider()
             val customTerms = remember(settings.customVocabularyRaw) { settings.customVocabularyTerms() }
+            var newVocabTerm by remember { mutableStateOf("") }
+            fun addVocabTerm() {
+                val trimmed = newVocabTerm.trim()
+                if (trimmed.isEmpty()) return
+                val updatedRaw = if (settings.customVocabularyRaw.isBlank()) trimmed else "${settings.customVocabularyRaw}\n$trimmed"
+                voiceSettingsStore.update { it.copy(customVocabularyRaw = updatedRaw) }
+                newVocabTerm = ""
+            }
+            fun removeVocabTerm(termToRemove: String) {
+                val remaining = customTerms.filterNot { it.equals(termToRemove, ignoreCase = true) }
+                voiceSettingsStore.update { it.copy(customVocabularyRaw = remaining.joinToString("\n")) }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -348,16 +363,70 @@ private fun VoiceInputSettingsSection(store: PebbleStore) {
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = settings.customVocabularyRaw,
-                    onValueChange = { next -> voiceSettingsStore.update { it.copy(customVocabularyRaw = next) } },
-                    placeholder = { Text(store.t("voiceDictionaryPh"), fontSize = PebbleFont.secondary) },
-                    minLines = 3,
-                    maxLines = 5,
-                    shape = PebbleDimens.rowShape,
-                    colors = pebbleFieldColors(),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newVocabTerm,
+                        onValueChange = { newVocabTerm = it },
+                        placeholder = { Text(store.t("voiceDictionaryPh"), fontSize = PebbleFont.secondary) },
+                        singleLine = true,
+                        shape = PebbleDimens.rowShape,
+                        colors = pebbleFieldColors(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("voice_settings_vocab_input"),
+                    )
+                    OutlinedButton(
+                        onClick = { addVocabTerm() },
+                        enabled = newVocabTerm.isNotBlank(),
+                        modifier = Modifier.testTag("voice_settings_vocab_add"),
+                    ) {
+                        Text(store.t("addShort"), fontSize = PebbleFont.secondary)
+                    }
+                }
+                if (customTerms.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        customTerms.forEach { term ->
+                            Surface(
+                                color = p.s1,
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("voice_settings_vocab_chip_$term"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(start = 12.dp),
+                                ) {
+                                    Text(
+                                        text = term,
+                                        color = p.text,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    IconButton(
+                                        onClick = { removeVocabTerm(term) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.Close),
+                                            contentDescription = store.t("removeBtn"),
+                                            tint = p.mute,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Text(
                     text = store.t("voiceDictionaryDesc"),
                     color = p.mute,
@@ -624,6 +693,10 @@ private fun VoicePolishSettingsSubSection(
                             }
                         },
                         shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                        modifier = Modifier.testTag(
+                            if (isDed) "voice_settings_polish_mode_dedicated"
+                            else "voice_settings_polish_mode_follow",
+                        ),
                         label = {
                             Text(
                                 text = label,
@@ -679,23 +752,25 @@ private fun VoicePolishSettingsSubSection(
                     }
                 }
                 if (draft.provider == "harness") {
-                    HarnessModelInputWithMenu(
-                        harness = draft.harness,
-                        model = draft.model,
-                        placeholder = store.t("bgModelModelPh"),
-                        store = store,
-                        onSelect = { nextH, nextM ->
-                            if (nextH != draft.harness || nextM != draft.model) {
-                                testOk = null
-                                testMessage = ""
-                                draft = draft.copy(harness = nextH, model = nextM)
-                            }
-                        },
-                        label = store.t("bgModelModel"),
-                        title = store.t("bgModelModel"),
-                        allowFollowParent = true,
-                        followParentLabel = store.t("bgModelHarnessAuto"),
-                    )
+                    Box(modifier = Modifier.fillMaxWidth().testTag("voice_settings_polish_model_input")) {
+                        HarnessModelInputWithMenu(
+                            harness = draft.harness,
+                            model = draft.model,
+                            placeholder = store.t("bgModelModelPh"),
+                            store = store,
+                            onSelect = { nextH, nextM ->
+                                if (nextH != draft.harness || nextM != draft.model) {
+                                    testOk = null
+                                    testMessage = ""
+                                    draft = draft.copy(harness = nextH, model = nextM)
+                                }
+                            },
+                            label = store.t("bgModelModel"),
+                            title = store.t("bgModelModel"),
+                            allowFollowParent = true,
+                            followParentLabel = store.t("bgModelHarnessAuto"),
+                        )
+                    }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(store.t("bgModelBaseUrl"), color = p.text2, fontSize = PebbleFont.caption)
@@ -726,7 +801,9 @@ private fun VoicePolishSettingsSubSection(
                             textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
                             shape = PebbleDimens.rowShape,
                             colors = pebbleFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_settings_polish_model_input"),
                         )
                         Text(store.t("bgModelApiKey"), color = p.text2, fontSize = PebbleFont.caption)
                         OutlinedTextField(

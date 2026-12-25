@@ -252,7 +252,41 @@ struct SettingsGeneralTab: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
+                    .accessibilityIdentifier("voice.settings.customVocabClearButton")
                 }
+            }
+
+            let parsedTerms = VoiceSettings.parseVocabularyTerms(customVocabularyRaw.wrappedValue)
+            if !parsedTerms.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(parsedTerms, id: \.self) { term in
+                            HStack(spacing: 4) {
+                                Text(term)
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                Button {
+                                    let remaining = parsedTerms.filter { $0 != term }
+                                    customVocabularyRaw.wrappedValue = remaining.joined(separator: ", ")
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(AppFont.font(.caption))
+                                        .foregroundStyle(p.mute)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(hub.t("removeBtn"))
+                                .help(hub.t("removeBtn"))
+                                .accessibilityIdentifier("voice.settings.customVocabRemove.\(term)")
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(p.s1, in: Capsule())
+                        }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("voice.settings.customVocabList")
             }
 
             ZStack(alignment: .topLeading) {
@@ -263,6 +297,7 @@ struct SettingsGeneralTab: View {
                     .frame(minHeight: 76, maxHeight: 120)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
+                    .accessibilityIdentifier("voice.settings.customVocabInput")
                 if isEmpty {
                     Text(hub.t("voiceDictionaryPh"))
                         .font(AppFont.font(.secondary, design: .monospaced))
@@ -305,6 +340,7 @@ struct SettingsGeneralTab: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(hub.t("voicePolishToggle"), isOn: polishEnabled)
                 .tint(p.sageInk)
+                .accessibilityIdentifier("voice.settings.polishToggle")
             Text(hub.t("voicePolishDesc"))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
@@ -344,6 +380,8 @@ struct SettingsGeneralTab: View {
                         ("dedicated", hub.t("voicePolishModeDedicated")),
                     ]
                 )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("voice.settings.polishModePicker")
 
                 if vpMode == "followBg" {
                     Text(
@@ -377,6 +415,8 @@ struct SettingsGeneralTab: View {
                             ("openai", hub.t("bgModelProviderOpenAI")),
                         ]
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("voice.settings.polishProviderPicker")
 
                     if vpProvider == "harness" {
                         HubFormField(label: hub.t("bgModelModel")) {

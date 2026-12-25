@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +67,8 @@ internal fun VoiceRecordingHud(
             shadowElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, borderColor, RoundedCornerShape(16.dp)),
+                .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                .testTag("voice_recording_hud"),
         ) {
             when (state) {
                 is VoiceInputUiState.Listening -> {
@@ -111,6 +113,7 @@ internal fun VoiceRecordingHud(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("voice_recording_cancel_zone"),
                                 ) {
                                     TagPill(
                                         text = store.t(
@@ -147,7 +150,8 @@ internal fun VoiceRecordingHud(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(if (state.willCancel) p.danger else p.accent),
+                                    .background(if (state.willCancel) p.danger else p.accent)
+                                    .testTag("voice_recording_stop_button"),
                             ) {
                                 Icon(
                                     painter = painterResource(PebbleIcons.Stop),

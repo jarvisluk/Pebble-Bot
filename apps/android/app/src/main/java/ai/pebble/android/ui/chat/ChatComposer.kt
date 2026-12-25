@@ -37,7 +37,8 @@ internal fun BoxScope.ChatComposer(
     store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
     replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null,
     wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
-    contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true
+    contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true,
+    voiceControllerOverride: VoiceInputController? = null
 ) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
     LaunchedEffect(showStop) { if (showStop && !prevShowStop) { stopGuardActive = true; delay(500); stopGuardActive = false } else if (!showStop) { stopGuardActive = false }; prevShowStop = showStop }
@@ -72,7 +73,7 @@ internal fun BoxScope.ChatComposer(
     val latestStore by rememberUpdatedState(store)
     val latestBotName by rememberUpdatedState(botName)
     val voicePermissionLauncherHolder = remember { arrayOf<(() -> Unit)?>(null) }
-    val voiceController = remember(context, botId) {
+    val voiceController = voiceControllerOverride ?: remember(context, botId) {
         VoiceInputController(
             settingsProvider = { voiceSettingsStore.current },
             systemEngine = SystemSpeechEngine(context),
@@ -117,8 +118,12 @@ internal fun BoxScope.ChatComposer(
         voiceController.onPermissionResult(granted = granted, permanentlyDenied = !granted)
     }
     voicePermissionLauncherHolder[0] = { voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-    DisposableEffect(voiceController) {
-        onDispose { voiceController.release() }
+    DisposableEffect(voiceController, voiceControllerOverride) {
+        onDispose {
+            if (voiceControllerOverride == null) {
+                voiceController.release()
+            }
+        }
     }
     val voiceState by voiceController.state.collectAsState()
     val voiceHaptic = LocalHapticFeedback.current
@@ -324,7 +329,7 @@ onRemoveAttachment(att.id) },
                                     }
                                 } else { false }
                             }
-                            .testTag("chat.composer.input"),
+                            .testTag("voice_composer_input"),
                     )
                     if (!isInputFocused && voiceSettings.unfocusedLongPressEnabled) {
                         Box(
@@ -372,7 +377,7 @@ onRemoveAttachment(att.id) },
                                         }
                                     }
                                 }
-                                .testTag("chat.composer.unfocusedVoiceOverlay"),
+                                .testTag("voice_composer_unfocused_overlay"),
                         )
                     }
                     }
@@ -474,8 +479,13 @@ onRemoveAttachment(att.id) },
                             else -> store.t("sendMsg")
                         }
                         val isVoiceListening = voiceState is VoiceInputUiState.Listening
+                        var micHoldActive by remember(botId) { mutableStateOf(false) }
                         IconButton(
                             onClick = {
+                                if (micHoldActive) {
+                                    micHoldActive = false
+                                    return@IconButton
+                                }
                                 if (isVoiceListening) {
                                     voiceController.stopAndCommit()
                                 } else {
@@ -483,7 +493,7 @@ onRemoveAttachment(att.id) },
                                 }
                             },
                             modifier = Modifier
-                                .testTag("chat.composer.voice")
+                                .testTag("voice_composer_mic_button")
                                 .pointerInput(cancelDragThresholdPx) {
                                     awaitPointerEventScope {
                                         while (true) {
@@ -498,6 +508,7 @@ onRemoveAttachment(att.id) },
                                             }
                                             if (releasedEarly == null) {
                                                 // Hold-to-talk mode
+                                                micHoldActive = true
                                                 voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 voiceController.start()
                                                 var totalDragY = 0f

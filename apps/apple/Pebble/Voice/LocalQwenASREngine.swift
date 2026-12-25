@@ -91,6 +91,7 @@ final class LocalQwenASREngine: VoiceRecognitionEngine, @unchecked Sendable {
         self.audioEngine = engine
         self.isActive = true
 
+        inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
             let level = VoiceAudioMeter.rmsLevel(from: buffer)
