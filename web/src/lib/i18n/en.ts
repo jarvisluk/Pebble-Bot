@@ -1021,6 +1021,7 @@ export const en: Record<string, string> = {
   envRefsEmpty: 'No API / env items in Vault yet',
   envRefsHint: 'Decrypted from synced Vault into memory at runtime',
   envRefsLabel: 'Vault env vars',
+  expand: 'Expand',
   expandSide: 'Expand sidebar',
   expandSideTitle: 'Sidebar (⌘B)',
   failed: 'Failed',

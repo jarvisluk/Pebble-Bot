@@ -1021,6 +1021,7 @@ export const zhCN: Record<string, string> = {
   envRefsEmpty: '密钥库中暂无环境变量条目',
   envRefsHint: '运行时从同步密钥库解密注入内存，不落盘 .env',
   envRefsLabel: '密钥库环境变量',
+  expand: '展开',
   expandSide: '展开侧边栏',
   expandSideTitle: '侧边栏 (⌘B)',
   failed: '失败',

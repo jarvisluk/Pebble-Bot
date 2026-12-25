@@ -1,9 +1,9 @@
 package ai.pebble.android.ui.chat
 import android.content.Intent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
+import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.defaultMinSize; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.saveable.rememberSaveable; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.saveable.rememberSaveable; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.layout.layout; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag; import androidx.compose.ui.text.LinkAnnotation; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.TextLinkStyles; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextDecoration; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.text.withLink; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.window.Dialog; import androidx.compose.ui.window.DialogProperties; import androidx.core.content.FileProvider; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.normalizeToolLabel; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens
 import android.graphics.BitmapFactory; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.io.File; import java.util.Locale; import androidx.compose.ui.res.painterResource; import ai.pebble.android.data.StageRef; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.scaledIconDp; internal val ChatThreadMaxWidth = 760.dp; internal val ChatBubbleMaxWidth = 540.dp; internal fun chatHorizontalPadding(compact: Boolean, inDesktopSidebar: Boolean) = if (inDesktopSidebar || compact) 12.dp else 24.dp
 internal fun chatBubbleMaxWidthFraction(inSidebar: Boolean, compact: Boolean = false, isUser: Boolean = false): Float = when {
@@ -19,6 +19,139 @@ internal fun shouldCollapseBubbleText(text: String): Boolean {
     if (text.isEmpty()) return false
     return text.length > BUBBLE_COLLAPSE_CHAR_THRESHOLD ||
         text.count { it == '\n' } >= BUBBLE_COLLAPSE_NEWLINE_THRESHOLD
+}
+
+@Composable
+private fun CollapsibleAssistantBody(
+    expanded: Boolean,
+    expandLabel: String,
+    collapseLabel: String,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val p = LocalPalette.current
+    val fadeColor = p.card
+    val underlineColor = p.text2.copy(alpha = 0.45f)
+    if (!expanded) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = BUBBLE_COLLAPSED_MAX_HEIGHT)
+                .clipToBounds(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight(align = Alignment.Top, unbounded = true),
+            ) {
+                content()
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to fadeColor.copy(alpha = 0f),
+                            0.55f to fadeColor.copy(alpha = 0.86f),
+                            0.82f to fadeColor,
+                            1f to fadeColor,
+                        ),
+                    ),
+            )
+            Box(
+                contentAlignment = Alignment.BottomEnd,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = onToggle)
+                    .testTag("chat.bubble.expandToggle")
+                    .semantics {
+                        stateDescription = "collapsed"
+                    },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(
+                            Brush.horizontalGradient(
+                                0f to fadeColor.copy(alpha = 0f),
+                                0.36f to fadeColor.copy(alpha = 0.96f),
+                                1f to fadeColor,
+                            ),
+                        )
+                        .padding(start = 28.dp, top = 2.dp),
+                ) {
+                    Text(
+                        text = expandLabel,
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .padding(bottom = 1.dp)
+                            .drawBehind {
+                                val stroke = 1.dp.toPx()
+                                val y = size.height - stroke / 2f
+                                drawLine(
+                                    color = underlineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = stroke,
+                                )
+                            },
+                    )
+                }
+            }
+        }
+    } else {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            content()
+            Box(
+                contentAlignment = Alignment.CenterEnd,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    contentAlignment = Alignment.CenterEnd,
+                    modifier = Modifier
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val visualHeight = (placeable.height - 20.dp.roundToPx()).coerceAtLeast(24.dp.roundToPx())
+                            layout(placeable.width, visualHeight) {
+                                placeable.placeRelative(0, (visualHeight - placeable.height) / 2)
+                            }
+                        }
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onToggle)
+                        .padding(start = 12.dp)
+                        .testTag("chat.bubble.expandToggle")
+                        .semantics {
+                            stateDescription = "expanded"
+                        },
+                ) {
+                    Text(
+                        text = collapseLabel,
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .padding(bottom = 1.dp)
+                            .drawBehind {
+                                val stroke = 1.dp.toPx()
+                                val y = size.height - stroke / 2f
+                                drawLine(
+                                    color = underlineColor,
+                                    start = Offset(0f, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = stroke,
+                                )
+                            },
+                    )
+                }
+            }
+        }
+    }
 }
 
 internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp = if (inSidebar) Dp.Unspecified else ChatBubbleMaxWidth
@@ -118,68 +251,19 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     val toggleExpanded: () -> Unit = {
                                         if (onToggleBodyExpanded != null) onToggleBodyExpanded() else localExpanded = !localExpanded
                                     }
-                                    val clamped = !expanded
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .then(
-                                                    if (clamped) {
-                                                        Modifier.heightIn(max = BUBBLE_COLLAPSED_MAX_HEIGHT).clipToBounds()
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                ),
+                                    CollapsibleAssistantBody(
+                                        expanded = expanded,
+                                        expandLabel = store.t("expand"),
+                                        collapseLabel = store.t("collapse"),
+                                        onToggle = toggleExpanded,
+                                    ) {
+                                        androidx.compose.runtime.CompositionLocalProvider(
+                                            LocalMarkdownMessageContext provides MarkdownMessageContext(
+                                                role = msg.role,
+                                                originHost = msg.originHost,
+                                            ),
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .then(
-                                                        if (clamped) {
-                                                            Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true)
-                                                        } else {
-                                                            Modifier
-                                                        },
-                                                    ),
-                                            ) {
-                                                androidx.compose.runtime.CompositionLocalProvider(
-                                                    LocalMarkdownMessageContext provides MarkdownMessageContext(
-                                                        role = msg.role,
-                                                        originHost = msg.originHost,
-                                                    ),
-                                                ) {
-                                                    MarkdownText(text = msg.body, selectable = !hasActionMenu)
-                                                }
-                                            }
-                                            if (clamped) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomCenter)
-                                                        .fillMaxWidth()
-                                                        .height(48.dp)
-                                                        .background(
-                                                            Brush.verticalGradient(
-                                                                colors = listOf(p.card.copy(alpha = 0f), p.card),
-                                                            ),
-                                                        ),
-                                                )
-                                            }
-                                        }
-                                        TextButton(
-                                            onClick = toggleExpanded,
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                            modifier = Modifier
-                                                .testTag("chat.bubble.expandToggle")
-                                                .semantics {
-                                                    stateDescription = if (expanded) "expanded" else "collapsed"
-                                                },
-                                        ) {
-                                            Text(
-                                                text = store.t(if (expanded) "collapse" else "collabShowMore"),
-                                                color = p.accent,
-                                                fontSize = PebbleFont.caption,
-                                                fontWeight = FontWeight.Medium,
-                                            )
+                                            MarkdownText(text = msg.body, selectable = !hasActionMenu)
                                         }
                                     }
                                 }
