@@ -43,11 +43,19 @@ final class VoiceInputController {
 
     init(
         settings: VoiceSettings? = nil,
-        systemEngineFactory: @escaping () -> any VoiceRecognitionEngine = { SystemSpeechEngine() },
+        systemEngineFactory: @escaping () -> any VoiceRecognitionEngine = {
+            if ProcessInfo.processInfo.environment["PEBBLE_UITEST_VOICE_STUB"] == "1" {
+                return UITestStubVoiceEngine()
+            }
+            return SystemSpeechEngine()
+        },
         localEngineFactory: (@MainActor (String) -> (any VoiceRecognitionEngine)?)? = nil,
         customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)? = nil,
         permissionRequester: @escaping () async -> Result<Void, VoiceRecognitionError> = {
-            await SystemSpeechEngine.requestPermissions()
+            if ProcessInfo.processInfo.environment["PEBBLE_UITEST_VOICE_STUB"] == "1" {
+                return .success(())
+            }
+            return await SystemSpeechEngine.requestPermissions()
         },
         micPermissionRequester: (() async -> Result<Void, VoiceRecognitionError>)? = nil,
         polishHandler: ((String, String, [String]) async throws -> String)? = nil
@@ -379,5 +387,54 @@ final class VoiceInputController {
         lastPermissionErrorIsMic = false
         lastPermissionErrorIsSpeech = false
         polishFallbackNoticeVisible = false
+    }
+}
+
+/// Deterministic zero-hardware voice recognition engine activated strictly when
+/// `PEBBLE_UITEST_VOICE_STUB=1` is set in XCUITest launch environment.
+/// Drives real `VoiceRecordingBarView` waveform & partial transcript animations
+/// without requiring Simulator microphone permissions or audio hardware.
+private final class UITestStubVoiceEngine: VoiceRecognitionEngine, @unchecked Sendable {
+    var engineBadgeLabel: String { "Stub" }
+
+    private var driveTask: Task<Void, Never>?
+    private let phrases: [String] = [
+        "Testing voice",
+        "Testing voice overlay",
+        "Testing voice overlay animation smoothness",
+    ]
+
+    func start(
+        language: VoiceLanguageOption,
+        hotwords: [String],
+        onPartial: @escaping @Sendable (String) -> Void,
+        onLevel: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        driveTask?.cancel()
+        let phrases = self.phrases
+        driveTask = Task {
+            var step = 0
+            while !Task.isCancelled {
+                let level = 0.25 + 0.65 * abs(sin(Double(step) * 0.45))
+                onLevel(level)
+                if step == 3 || step == 10 || step == 18 {
+                    let idx = step == 3 ? 0 : (step == 10 ? 1 : 2)
+                    onPartial(phrases[idx])
+                }
+                step += 1
+                try? await Task.sleep(for: .milliseconds(33))
+            }
+        }
+    }
+
+    func stopAndFinalize() async throws -> String {
+        driveTask?.cancel()
+        driveTask = nil
+        return phrases.last ?? "Testing voice overlay animation smoothness"
+    }
+
+    func cancel() async {
+        driveTask?.cancel()
+        driveTask = nil
     }
 }

@@ -4,6 +4,8 @@
 #
 # Usage:
 #   ./scripts/run-ios-ui-tests.sh
+#   ./scripts/run-ios-ui-tests.sh --suite perf --assert-mode baseline
+#   ./scripts/run-ios-ui-tests.sh --suite keyboard
 #   ./scripts/run-ios-ui-tests.sh --only-testing PebbleUITests/PebbleChatKeyboardUITests/testTapBlankSpaceDismissesKeyboardAndThreadSettlesDuringLiveTurn
 #   ./scripts/run-ios-ui-tests.sh --device "iPad Pro 11-inch (M5)" --result-bundle /tmp/pebble-ui.xcresult
 set -euo pipefail
@@ -14,6 +16,8 @@ cd "$ROOT"
 DEVICE_NAME="${PEBBLE_IOS_SIM_NAME:-iPhone Air}"
 UDID="${PEBBLE_IOS_SIM_UDID:-}"
 ONLY_TESTING=""
+SUITE="all"
+ASSERT_MODE="${PEBBLE_PERF_ASSERT_MODE:-baseline}"
 RESULT_BUNDLE=""
 KEEP_SIM=0
 
@@ -22,10 +26,12 @@ while [ "$#" -gt 0 ]; do
     --device) DEVICE_NAME="${2:?missing value for --device}"; shift 2 ;;
     --udid) UDID="${2:?missing value for --udid}"; shift 2 ;;
     --only-testing) ONLY_TESTING="${2:?missing value for --only-testing}"; shift 2 ;;
+    --suite) SUITE="${2:?missing value for --suite}"; shift 2 ;;
+    --assert-mode) ASSERT_MODE="${2:?missing value for --assert-mode}"; shift 2 ;;
     --result-bundle) RESULT_BUNDLE="${2:?missing value for --result-bundle}"; shift 2 ;;
     --keep-sim) KEEP_SIM=1; shift ;;
     -h|--help)
-      sed -n '2,9p' "$0"
+      sed -n '2,11p' "$0"
       exit 0
       ;;
     *)
@@ -110,6 +116,7 @@ if [ "$SIM_PREV_STATE" != "Booted" ]; then
   echo "[ios-ui-tests] Booting simulator: $SIM_NAME ($SIM_UDID)"
   xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1 || true
   xcrun simctl bootstatus "$SIM_UDID" -b
+  sleep 3
   BOOTED_BY_US=1
 else
   echo "[ios-ui-tests] Reusing already-booted simulator: $SIM_NAME ($SIM_UDID)"
@@ -162,7 +169,15 @@ xcode_args=(
 if [ -n "$ONLY_TESTING" ]; then
   xcode_args+=(-only-testing:"$ONLY_TESTING")
 else
-  xcode_args+=(-only-testing:PebbleUITests)
+  case "$SUITE" in
+    all) xcode_args+=(-only-testing:PebbleUITests) ;;
+    keyboard) xcode_args+=(-only-testing:PebbleUITests/PebbleChatKeyboardUITests) ;;
+    perf) xcode_args+=(-only-testing:PebbleUITests/PebbleAnimationHitchUITests) ;;
+    *)
+      echo "[ios-ui-tests] ERROR: unknown --suite '$SUITE' (expected: all|keyboard|perf)" >&2
+      exit 2
+      ;;
+  esac
 fi
 
 if [ -n "$RESULT_BUNDLE" ]; then
@@ -170,5 +185,5 @@ if [ -n "$RESULT_BUNDLE" ]; then
   xcode_args+=(-resultBundlePath "$RESULT_BUNDLE")
 fi
 
-echo "[ios-ui-tests] Running PebbleUITests on $SIM_NAME ($SIM_UDID)..."
-nice -n 10 xcodebuild "${xcode_args[@]}" test
+echo "[ios-ui-tests] Running PebbleUITests (suite=$SUITE, assert_mode=$ASSERT_MODE) on $SIM_NAME ($SIM_UDID)..."
+TEST_RUNNER_PEBBLE_PERF_ASSERT_MODE="$ASSERT_MODE" nice -n 10 xcodebuild "${xcode_args[@]}" test
