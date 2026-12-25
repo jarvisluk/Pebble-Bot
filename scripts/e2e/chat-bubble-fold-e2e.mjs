@@ -299,7 +299,7 @@ async function startPebbleSandbox(opts) {
     } catch {
       // retry
     }
-    await sleep(100);
+    await sleep(30);
   }
   if (!ready) {
     try { proc.kill('SIGKILL'); } catch {}
@@ -308,9 +308,9 @@ async function startPebbleSandbox(opts) {
 
   const cleanup = () => {
     try { proc.kill('SIGTERM'); } catch {}
-    try { execFileSync('pkill', ['-TERM', '-f', sandboxDir], { stdio: 'ignore' }); } catch {}
-    try { execFileSync('pkill', ['-KILL', '-f', sandboxDir], { stdio: 'ignore' }); } catch {}
-    try { proc.kill('SIGKILL'); } catch {}
+    if (proc.exitCode === null) {
+      try { proc.kill('SIGKILL'); } catch {}
+    }
     try { fs.closeSync(logStream); } catch {}
     try { fs.rmSync(sandboxDir, { recursive: true, force: true }); } catch {}
   };
@@ -395,7 +395,16 @@ async function launchBrowser(browserBin, headed) {
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-sync',
+    '--disable-default-apps',
+    '--disable-component-update',
     '--disable-background-networking',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=Translate,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion',
+    '--mute-audio',
     '--disable-gpu-sandbox',
     '--disable-dev-shm-usage',
     'about:blank',
@@ -443,7 +452,19 @@ async function launchBrowser(browserBin, headed) {
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   };
 
-  return { pageWsUrl: pageTarget.webSocketDebuggerUrl, cleanup };
+  return { debugPort, pageWsUrl: pageTarget.webSocketDebuggerUrl, cleanup };
+}
+
+async function openNewPageWsUrl(debugPort) {
+  const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' });
+  if (!res.ok) {
+    throw new Error(`Failed to open CDP tab: HTTP ${res.status}`);
+  }
+  const target = await res.json();
+  if (!target?.webSocketDebuggerUrl) {
+    throw new Error('New CDP tab missing webSocketDebuggerUrl');
+  }
+  return target.webSocketDebuggerUrl;
 }
 
 async function saveScreenshot(cdp, outPath) {
@@ -451,21 +472,27 @@ async function saveScreenshot(cdp, outPath) {
   fs.writeFileSync(outPath, Buffer.from(data, 'base64'));
 }
 
-async function loginToHub(cdp, baseUrl, token) {
-  await cdp.send('Page.navigate', { url: `${baseUrl}/healthz` });
-  await sleep(150);
-  const ok = await cdp.eval(`(async () => {
-    const r = await fetch('/api/login', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: ${JSON.stringify(token)} }),
-    });
-    return r.ok;
-  })()`);
-  if (!ok) {
-    throw new Error('POST /api/login failed inside browser');
+async function loginToHubViaCookie(baseUrl, token) {
+  const res = await fetch(`${baseUrl}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  if (!res.ok) {
+    throw new Error(`POST /api/login failed: HTTP ${res.status}`);
   }
+  const setCookies = typeof res.headers.getSetCookie === 'function'
+    ? res.headers.getSetCookie()
+    : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')] : []);
+  const parsed = [];
+  for (const raw of setCookies) {
+    const first = String(raw).split(';')[0] || '';
+    const idx = first.indexOf('=');
+    if (idx > 0) {
+      parsed.push({ name: first.slice(0, idx).trim(), value: first.slice(idx + 1).trim(), url: baseUrl });
+    }
+  }
+  return parsed;
 }
 
 async function runViewportChecks(cdp, opts, baseUrl, vp) {
@@ -495,20 +522,22 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
       return Boolean(s && l && c);
     })()`);
     if (loaded) break;
-    await sleep(150);
+    await sleep(30);
   }
   assert('seeded_messages_loaded', loaded, { botId: opts.botId, shortMsgId: SHORT_MSG_ID, longMsgId: LONG_MSG_ID });
   if (!loaded) {
     return { viewport: vp.name, width: vp.width, height: vp.height, ok: false, checks };
   }
 
-  // Wait a frame for ResizeObserver (--composer-h) and auto-scroll to settle.
-  await sleep(300);
-  await cdp.eval(`(() => {
+  // Settle layout (ResizeObserver --composer-h + scroll to bottom) without blind long sleeps.
+  await cdp.eval(`(async () => {
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+    await tick();
+    await tick();
     const sc = document.querySelector('.scroll');
     if (sc) sc.scrollTop = sc.scrollHeight;
+    await tick();
   })()`);
-  await sleep(150);
 
   // Measure initial state.
   const initial = await cdp.eval(`(() => {
@@ -576,14 +605,18 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
     await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_1_collapsed.png`));
   }
 
-  // Click expand toggle.
-  await cdp.eval(`(() => {
+  // Click expand toggle and wait for DOM state flip + layout settle.
+  const expanded = await cdp.eval(`(async () => {
     const btn = document.querySelector('[data-mid="${LONG_MSG_ID}"] [data-testid="chat.bubble.expandToggle"]');
     if (btn) btn.click();
-  })()`);
-  await sleep(150);
-
-  const expanded = await cdp.eval(`(() => {
+    const deadline = performance.now() + 3000;
+    while (performance.now() < deadline) {
+      const longEl = document.querySelector('[data-mid="${LONG_MSG_ID}"]');
+      const longBody = longEl ? longEl.querySelector('[data-collapsed]') : null;
+      if (longBody && longBody.getAttribute('data-collapsed') === 'false') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await new Promise((r) => setTimeout(r, 15));
     const longEl = document.querySelector('[data-mid="${LONG_MSG_ID}"]');
     const longBody = longEl ? longEl.querySelector('[data-collapsed]') : null;
     const longToggle = longEl ? longEl.querySelector('[data-testid="chat.bubble.expandToggle"]') : null;
@@ -620,14 +653,18 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
     await saveScreenshot(cdp, path.join(opts.outDir, `${vp.name}_2_expanded.png`));
   }
 
-  // Click collapse toggle again.
-  await cdp.eval(`(() => {
+  // Click collapse toggle again and wait for DOM state flip + layout settle.
+  const recollapsed = await cdp.eval(`(async () => {
     const btn = document.querySelector('[data-mid="${LONG_MSG_ID}"] [data-testid="chat.bubble.expandToggle"]');
     if (btn) btn.click();
-  })()`);
-  await sleep(150);
-
-  const recollapsed = await cdp.eval(`(() => {
+    const deadline = performance.now() + 3000;
+    while (performance.now() < deadline) {
+      const longEl = document.querySelector('[data-mid="${LONG_MSG_ID}"]');
+      const longBody = longEl ? longEl.querySelector('[data-collapsed]') : null;
+      if (longBody && longBody.getAttribute('data-collapsed') === 'true') break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await new Promise((r) => setTimeout(r, 15));
     const longEl = document.querySelector('[data-mid="${LONG_MSG_ID}"]');
     const longBody = longEl ? longEl.querySelector('[data-collapsed]') : null;
     const longToggle = longEl ? longEl.querySelector('[data-testid="chat.bubble.expandToggle"]') : null;
@@ -670,35 +707,46 @@ async function runViewportChecks(cdp, opts, baseUrl, vp) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   fs.mkdirSync(opts.outDir, { recursive: true });
+  const tStart = performance.now();
 
   let sandbox = null;
   let browser = null;
-  let cdp = null;
+  const cdps = [];
 
   try {
-    let baseUrl = opts.url;
-    let token = opts.token;
-    if (!baseUrl) {
-      sandbox = await startPebbleSandbox(opts);
-      baseUrl = sandbox.baseUrl;
-      token = sandbox.token;
-    }
-
     const browserBin = findBrowser(opts.browser);
-    browser = await launchBrowser(browserBin, opts.headed);
-    cdp = new CDPClient(browser.pageWsUrl);
-    await cdp.connect();
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
+    const tBoot = performance.now();
+    const [sb, br] = await Promise.all([
+      opts.url ? Promise.resolve(null) : startPebbleSandbox(opts),
+      launchBrowser(browserBin, opts.headed),
+    ]);
+    sandbox = sb;
+    browser = br;
+    const bootMs = round2(performance.now() - tBoot);
 
-    if (token) {
-      await loginToHub(cdp, baseUrl, token);
-    }
+    const baseUrl = opts.url || sandbox.baseUrl;
+    const token = opts.token || sandbox.token;
 
-    const results = [];
-    for (const vp of VIEWPORTS) {
-      results.push(await runViewportChecks(cdp, opts, baseUrl, vp));
-    }
+    const cookies = token ? await loginToHubViaCookie(baseUrl, token) : [];
+    const extraWsUrls = await Promise.all(
+      VIEWPORTS.slice(1).map(() => openNewPageWsUrl(browser.debugPort))
+    );
+    const pageWsUrls = [browser.pageWsUrl, ...extraWsUrls];
+
+    const tChecks = performance.now();
+    const results = await Promise.all(
+      VIEWPORTS.map(async (vp, idx) => {
+        const client = new CDPClient(pageWsUrls[idx]);
+        cdps.push(client);
+        await client.connect();
+        await Promise.all([client.send('Page.enable'), client.send('Runtime.enable')]);
+        for (const c of cookies) {
+          await client.send('Network.setCookie', c);
+        }
+        return runViewportChecks(client, opts, baseUrl, vp);
+      })
+    );
+    const checksMs = round2(performance.now() - tChecks);
 
     const report = {
       suite: 'chat-bubble-fold-e2e',
@@ -706,6 +754,11 @@ async function main() {
       baseUrl,
       botId: opts.botId,
       ok: results.every((r) => r.ok),
+      timingsMs: {
+        bootParallel: bootMs,
+        viewportsParallel: checksMs,
+        total: round2(performance.now() - tStart),
+      },
       viewports: results,
     };
 
@@ -721,12 +774,12 @@ async function main() {
           console.log(`  ${c.ok ? '✓' : '✗'} ${c.name} ${JSON.stringify(c.details)}`);
         }
       }
-      console.log(`Report saved to ${reportPath}`);
+      console.log(`Timings: ${JSON.stringify(report.timingsMs)} | Report saved to ${reportPath}`);
     }
 
     process.exitCode = report.ok ? 0 : 1;
   } finally {
-    cdp?.close();
+    for (const c of cdps) c?.close();
     browser?.cleanup();
     sandbox?.cleanup();
   }

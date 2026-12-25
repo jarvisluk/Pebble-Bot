@@ -292,9 +292,12 @@ def list_window_ids(desktop_bin: str, *, min_width: float = 0.0, min_height: flo
     return out
 
 
-def ad_snapshot(desktop_bin: str, win_id: str) -> dict[str, Any] | None:
+def ad_snapshot(desktop_bin: str, win_id: str, *, include_bounds: bool = True) -> dict[str, Any] | None:
+    cmd = [desktop_bin, "snapshot", "--window-id", win_id, "-i", "--compact", "--max-depth", "22"]
+    if include_bounds:
+        cmd.append("--include-bounds")
     cp = subprocess.run(
-        [desktop_bin, "snapshot", "--window-id", win_id, "-i", "--include-bounds", "--compact", "--max-depth", "25"],
+        cmd,
         capture_output=True,
         text=True,
         timeout=8,
@@ -305,6 +308,30 @@ def ad_snapshot(desktop_bin: str, win_id: str) -> dict[str, Any] | None:
         return json.loads(cp.stdout)
     except Exception:
         return None
+
+
+def wait_for_toggle_value(
+    desktop_bin: str,
+    win_id: str,
+    expected: str,
+    *,
+    timeout: float = 3.0,
+    poll_sec: float = 0.05,
+) -> tuple[dict[str, Any] | None, str]:
+    deadline = time.monotonic() + timeout
+    last_toggle: dict[str, Any] | None = None
+    last_val = ""
+    while time.monotonic() < deadline:
+        snap = ad_snapshot(desktop_bin, win_id, include_bounds=False)
+        nodes = walk_ax_nodes(snap)
+        toggle = (find_toggle_nodes(nodes) or [None])[-1]
+        val = str(toggle.get("value") or "") if toggle else ""
+        last_toggle = toggle
+        last_val = val
+        if val.lower() == expected.lower():
+            return toggle, val
+        time.sleep(poll_sec)
+    return last_toggle, last_val
 
 
 def ad_press_ref(desktop_bin: str, ref: str) -> bool:
@@ -380,6 +407,7 @@ def run_live_e2e(
     hub_url: str = "",
     token: str = "",
     bot_id: str = DEFAULT_BOT_ID,
+    keep_screenshots: bool = False,
 ) -> int:
     if sys.platform != "darwin":
         print("ERROR: live macOS E2E requires Darwin host", file=sys.stderr)
@@ -397,6 +425,8 @@ def run_live_e2e(
     pebble_proc: subprocess.Popen[bytes] | None = None
     spawned_pid: int | None = None
     checks: list[dict[str, Any]] = []
+    timings_ms: dict[str, float] = {}
+    t_total_start = time.monotonic()
 
     def record(name: str, ok: bool, details: dict[str, Any]) -> None:
         checks.append({"name": name, "ok": bool(ok), "details": details})
@@ -450,6 +480,7 @@ def run_live_e2e(
                 stdout=log_fp,
                 stderr=subprocess.STDOUT,
             )
+            t_hub = time.monotonic()
             deadline = time.monotonic() + 15.0
             ready = False
             while time.monotonic() < deadline:
@@ -457,20 +488,21 @@ def run_live_e2e(
                     tail = (sandbox_dir / "pebble.log").read_text(encoding="utf-8", errors="replace")[-1000:]
                     raise RuntimeError(f"isolated pebble serve exited prematurely: {tail}")
                 try:
-                    with urllib.request.urlopen(f"{base_url}/healthz", timeout=1.0) as resp:
+                    with urllib.request.urlopen(f"{base_url}/healthz", timeout=0.5) as resp:
                         if resp.status == 200:
                             ready = True
                             break
                 except Exception:
-                    time.sleep(0.1)
+                    time.sleep(0.03)
             if not ready:
                 raise RuntimeError(f"timed out waiting for {base_url}/healthz")
+            timings_ms["hubReady"] = round((time.monotonic() - t_hub) * 1000, 1)
 
         report["baseUrl"] = base_url
+        t_app = time.monotonic()
         app_abs = str(app_path.resolve())
         exec_prefix = f"{app_abs}/Contents/MacOS/"
         before_pids = list_app_pids(exec_prefix)
-        before_wids = list_window_ids(desktop_bin)
 
         cmd_file = (sandbox_dir or out_dir) / "macos_cmd.json"
         ack_file = (sandbox_dir or out_dir) / "macos_ack.json"
@@ -478,7 +510,7 @@ def run_live_e2e(
         ack_file.write_text('{"seq":0,"ok":true,"url":""}\n', encoding="utf-8")
 
         open_cmd = [
-            "open", "-g", "-n", "-F", app_abs,
+            "open", "-n", "-F", app_abs,
             "--env", f"PEBBLE_REGRESSION_URL={base_url}",
             "--env", f"PEBBLE_REGRESSION_TOKEN={api_token}",
             "--env", "PEBBLE_REGRESSION_THEME=dark",
@@ -490,25 +522,27 @@ def run_live_e2e(
         subprocess.run(open_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         win_id = ""
+        activated = False
         wait_deadline = time.monotonic() + 20.0
         while time.monotonic() < wait_deadline:
             if spawned_pid is None:
                 new_pids = list_app_pids(exec_prefix) - before_pids
                 if new_pids:
                     spawned_pid = sorted(new_pids)[0]
-                    activate_app_window(spawned_pid)
-            new_wids = list_window_ids(desktop_bin, pid=spawned_pid) - before_wids
-            if new_wids:
-                win_id = sorted(new_wids)[0]
-                break
-            time.sleep(0.25)
+            if spawned_pid is not None:
+                new_wids = list_window_ids(desktop_bin, pid=spawned_pid)
+                if new_wids:
+                    win_id = sorted(new_wids)[0]
+                    break
+                if not activated and (time.monotonic() - t_app) > 1.2:
+                    activated = activate_app_window(spawned_pid)
+            time.sleep(0.06)
         if not win_id:
             raise RuntimeError("timed out locating spawned main Pebble.app window")
+        timings_ms["appWindow"] = round((time.monotonic() - t_app) * 1000, 1)
 
-        if spawned_pid is not None:
-            activate_app_window(spawned_pid)
-            time.sleep(0.6)
         report["windowId"] = win_id
+        t_ax = time.monotonic()
         snap1 = None
         nodes1: list[dict[str, Any]] = []
         toggles1: list[dict[str, Any]] = []
@@ -521,10 +555,12 @@ def run_live_e2e(
             composer1 = find_composer_node(nodes1)
             if toggles1 and composer1:
                 break
-            time.sleep(0.4)
+            time.sleep(0.1)
         toggle1 = toggles1[-1] if toggles1 else None
+        timings_ms["axReady"] = round((time.monotonic() - t_ax) * 1000, 1)
 
-        capture_screenshot(desktop_bin, win_id, out_dir / "apple_1_collapsed.png")
+        if keep_screenshots:
+            capture_screenshot(desktop_bin, win_id, out_dir / "apple_1_collapsed.png")
         record(
             "only_long_bubble_has_toggle",
             len(toggles1) == 1,
@@ -542,38 +578,36 @@ def run_live_e2e(
         )
         record("composer_non_occlusion_toggle", bool(non_occ["ok"]), non_occ)
 
+        t_expand = time.monotonic()
         toggle1_rect = extract_node_rect(toggle1)
         initial_y = toggle1_rect["y"] if toggle1_rect else 0.0
         ref1 = str((toggle1 or {}).get("ref_id") or (toggle1 or {}).get("ref") or (toggle1 or {}).get("id") or "")
         pressed_expand = bool(ref1 and ad_press_ref(desktop_bin, ref1))
-        time.sleep(0.5)
-
-        snap2 = ad_snapshot(desktop_bin, win_id)
-        nodes2 = walk_ax_nodes(snap2)
-        toggle2 = (find_toggle_nodes(nodes2) or [None])[-1]
-        capture_screenshot(desktop_bin, win_id, out_dir / "apple_2_expanded.png")
-        expanded_val = str(toggle2.get("value") or "") if toggle2 else ""
+        toggle2, expanded_val = wait_for_toggle_value(desktop_bin, win_id, "expanded") if pressed_expand else (None, "")
+        timings_ms["expand"] = round((time.monotonic() - t_expand) * 1000, 1)
+        if keep_screenshots:
+            capture_screenshot(desktop_bin, win_id, out_dir / "apple_2_expanded.png")
         record(
             "expand_ax_value_expanded",
             pressed_expand and expanded_val.lower() == "expanded",
             {"pressed": pressed_expand, "axValue": expanded_val, "initialY": initial_y},
         )
 
+        t_collapse = time.monotonic()
         ref2 = str((toggle2 or {}).get("ref_id") or (toggle2 or {}).get("ref") or (toggle2 or {}).get("id") or "")
         pressed_collapse = bool(ref2 and ad_press_ref(desktop_bin, ref2))
-        time.sleep(0.5)
-
-        snap3 = ad_snapshot(desktop_bin, win_id)
-        nodes3 = walk_ax_nodes(snap3)
-        toggle3 = (find_toggle_nodes(nodes3) or [None])[-1]
-        capture_screenshot(desktop_bin, win_id, out_dir / "apple_3_recollapsed.png")
-        recollapsed_val = str(toggle3.get("value") or "") if toggle3 else ""
+        _, recollapsed_val = wait_for_toggle_value(desktop_bin, win_id, "collapsed") if pressed_collapse else (None, "")
+        timings_ms["collapse"] = round((time.monotonic() - t_collapse) * 1000, 1)
+        if keep_screenshots:
+            capture_screenshot(desktop_bin, win_id, out_dir / "apple_3_recollapsed.png")
         record(
             "recollapse_ax_value_collapsed",
             pressed_collapse and recollapsed_val.lower() == "collapsed",
             {"pressed": pressed_collapse, "axValue": recollapsed_val},
         )
 
+        timings_ms["total"] = round((time.monotonic() - t_total_start) * 1000, 1)
+        report["timingsMs"] = timings_ms
         report["ok"] = all(c["ok"] for c in checks)
     except Exception as exc:
         report["error"] = str(exc)
@@ -611,6 +645,7 @@ def main() -> int:
     parser.add_argument("--token", default="", help="API token for --hub-url")
     parser.add_argument("--bot-id", default=DEFAULT_BOT_ID, help="Seeded bot ID")
     parser.add_argument("--out-dir", type=Path, default=Path("/tmp/pebble-apple-fold-report"), help="Output directory")
+    parser.add_argument("--keep-screenshots", action="store_true", help="Capture PNG screenshots for each state")
     args = parser.parse_args()
 
     if args.self_test:
@@ -622,6 +657,7 @@ def main() -> int:
         hub_url=args.hub_url,
         token=args.token,
         bot_id=args.bot_id,
+        keep_screenshots=args.keep_screenshots,
     )
 
 
