@@ -83,7 +83,7 @@ func NewQwenHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "qwen", Label: "Qwen Code", Binaries: []string{"qwen"}, Args: []string{"--acp"}, EnvPrefix: "QWEN", ConfigDir: ".qwen", DefaultModels: []string{"qwen3-coder-plus", "qwen3-coder-flash"}})
 }
 func NewMinimaxHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "minimax", Label: "MiniMax Code", Binaries: []string{"mcode", "minimax-code", "minimax"}, Args: []string{"acp"}, EnvPrefix: "MINIMAX", ConfigDir: ".minimax", DefaultModels: []string{"MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"}})
+	return NewACPHarness(ACPOptions{Kind: "minimax", Label: "MiniMax Code", Binaries: []string{"mcode", "minimax-code", "minimax"}, Args: []string{"acp"}, EnvPrefix: "MINIMAX", ConfigDir: ".minimax", DefaultModels: []string{"MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"}})
 }
 func NewCustomACPHarness(cfg config.CustomHarnessConfig, stateDir string) *ACPHarness {
 	return NewACPHarness(ACPOptions{

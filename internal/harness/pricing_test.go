@@ -49,8 +49,10 @@ func TestLookupModelPricingNormalizationAndPrefixes(t *testing.T) {
 		{raw: "qwen3.6-flash", wantOK: true, wantIn: 0.15, wantOut: 0.47, wantRead: 0.016},
 		{raw: "hunyuan-turbos", wantOK: true, wantIn: 0.11, wantOut: 0.28, wantRead: 0},
 		{raw: "hunyuan-t1", wantOK: true, wantIn: 0.14, wantOut: 0.56, wantRead: 0},
+		{raw: "minimax-m4", wantOK: true, wantIn: 0.80, wantOut: 3.10, wantRead: 0.05},
+		{raw: "minimax-m4-highspeed", wantOK: true, wantIn: 1.60, wantOut: 6.20, wantRead: 0.10},
 		{raw: "minimax-m3", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
-		{raw: "minimax-m3.1-flash", wantOK: true, wantIn: 0.15, wantOut: 0.60, wantRead: 0},
+		{raw: "minimax-m3.1-flash", wantOK: true, wantIn: 0.15, wantOut: 0.60, wantRead: 0.015},
 		{raw: "minimax-m2.5", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "minimax-m2.5-highspeed", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "minimax-m2.7", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
@@ -221,6 +223,30 @@ func TestEstimateUsageCostUSDLongContextTiers(t *testing.T) {
 	// 512001 * 0.60/M + 10k * 2.40/M = 0.3072006 + 0.024 = 0.3312006
 	if !almostEqualCost(mmLong, 0.3312006) {
 		t.Fatalf("minimax-m3 at 512001 = %.9f, want 0.3312006", mmLong)
+	}
+
+	// gpt-6.3-astra: > 272K switches from $8/$40/$0.40/$10 to $16/$60/$0.80/$20.
+	astraStd := EstimateUsageCostUSD("gpt-6.3-astra", Usage{InputTokens: 272_000, OutputTokens: 10_000, CacheReadTokens: 100_000, InputIncludesCache: true})
+	// uncached=172k * 8/M (1.376) + read=100k * 0.40/M (0.04) + out=10k * 40/M (0.40) = 1.816
+	if !almostEqualCost(astraStd, 1.816) {
+		t.Fatalf("gpt-6.3-astra at 272k = %.9f, want 1.816", astraStd)
+	}
+	astraLong := EstimateUsageCostUSD("gpt-6.3-astra", Usage{InputTokens: 272_001, OutputTokens: 10_000, CacheReadTokens: 100_000, InputIncludesCache: true})
+	// uncached=172001 * 16/M (2.752016) + read=100k * 0.80/M (0.08) + out=10k * 60/M (0.60) = 3.432016
+	if !almostEqualCost(astraLong, 3.432016) {
+		t.Fatalf("gpt-6.3-astra at 272001 = %.9f, want 3.432016", astraLong)
+	}
+
+	// gemini-2.5-pro: > 200K switches from $1.25/$10/$0.125 to $2.50/$15/$0.25.
+	gem25Std := EstimateUsageCostUSD("gemini-2.5-pro", Usage{InputTokens: 200_000, OutputTokens: 10_000})
+	// 200k * 1.25/M + 10k * 10/M = 0.25 + 0.10 = 0.35
+	if !almostEqualCost(gem25Std, 0.35) {
+		t.Fatalf("gemini-2.5-pro at 200k = %.9f, want 0.35", gem25Std)
+	}
+	gem25Long := EstimateUsageCostUSD("gemini-2.5-pro", Usage{InputTokens: 200_001, OutputTokens: 10_000})
+	// 200001 * 2.50/M + 10k * 15/M = 0.5000025 + 0.15 = 0.6500025
+	if !almostEqualCost(gem25Long, 0.6500025) {
+		t.Fatalf("gemini-2.5-pro at 200001 = %.9f, want 0.6500025", gem25Long)
 	}
 }
 

@@ -67,17 +67,47 @@ var modelPricingTable = map[string]ModelPricing{
 	"claude-sonnet-4":   {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.30, CacheWritePerMTok: 3.75},
 	"claude-haiku-4.5":  {InputPerMTok: 1, OutputPerMTok: 5, CacheReadPerMTok: 0.10, CacheWritePerMTok: 1.25},
 
-	// OpenAI
-	"gpt-6.3-astra": {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.40},
-	"gpt-6.2-astra": {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.40},
-	"gpt-6-astra":   {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1},
-	"gpt-6.2-sol":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
-	"gpt-6.1-sol":   {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
-	"gpt-6-sol":     {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
-	"gpt-6.1-terra": {InputPerMTok: 1, OutputPerMTok: 5, CacheReadPerMTok: 0.05},
-	"gpt-6-luna":    {InputPerMTok: 0.10, OutputPerMTok: 0.50, CacheReadPerMTok: 0.01},
-	"gpt-5.6-sol":   {InputPerMTok: 5, OutputPerMTok: 30, CacheReadPerMTok: 0.50},
-	"gpt-5.4":       {InputPerMTok: 2.50, OutputPerMTok: 15, CacheReadPerMTok: 0.25},
+	// OpenAI (GPT-6 / GPT-5.6 / GPT-5.4 apply >272K whole-request long-context tiers: 2x input/cache, 1.5x output)
+	"gpt-6.3-astra": {
+		InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.40, CacheWritePerMTok: 10,
+		LongContextThreshold: 272_000, LongInputPerMTok: 16, LongOutputPerMTok: 60, LongCacheReadPerMTok: 0.80, LongCacheWritePerMTok: 20,
+	},
+	"gpt-6.2-astra": {
+		InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.40, CacheWritePerMTok: 10,
+		LongContextThreshold: 272_000, LongInputPerMTok: 16, LongOutputPerMTok: 60, LongCacheReadPerMTok: 0.80, LongCacheWritePerMTok: 20,
+	},
+	"gpt-6-astra": {
+		InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 1, CacheWritePerMTok: 12.50,
+		LongContextThreshold: 272_000, LongInputPerMTok: 20, LongOutputPerMTok: 75, LongCacheReadPerMTok: 2, LongCacheWritePerMTok: 25,
+	},
+	"gpt-6.2-sol": {
+		InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50,
+		LongContextThreshold: 272_000, LongInputPerMTok: 4, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.20, LongCacheWritePerMTok: 5,
+	},
+	"gpt-6.1-sol": {
+		InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50,
+		LongContextThreshold: 272_000, LongInputPerMTok: 4, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.20, LongCacheWritePerMTok: 5,
+	},
+	"gpt-6-sol": {
+		InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10, CacheWritePerMTok: 2.50,
+		LongContextThreshold: 272_000, LongInputPerMTok: 4, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.20, LongCacheWritePerMTok: 5,
+	},
+	"gpt-6.1-terra": {
+		InputPerMTok: 1, OutputPerMTok: 5, CacheReadPerMTok: 0.05, CacheWritePerMTok: 1.25,
+		LongContextThreshold: 272_000, LongInputPerMTok: 2, LongOutputPerMTok: 7.50, LongCacheReadPerMTok: 0.10, LongCacheWritePerMTok: 2.50,
+	},
+	"gpt-6-luna": {
+		InputPerMTok: 0.10, OutputPerMTok: 0.50, CacheReadPerMTok: 0.01, CacheWritePerMTok: 0.125,
+		LongContextThreshold: 272_000, LongInputPerMTok: 0.20, LongOutputPerMTok: 0.75, LongCacheReadPerMTok: 0.02, LongCacheWritePerMTok: 0.25,
+	},
+	"gpt-5.6-sol": {
+		InputPerMTok: 5, OutputPerMTok: 30, CacheReadPerMTok: 0.50,
+		LongContextThreshold: 272_000, LongInputPerMTok: 10, LongOutputPerMTok: 45, LongCacheReadPerMTok: 1,
+	},
+	"gpt-5.4": {
+		InputPerMTok: 2.50, OutputPerMTok: 15, CacheReadPerMTok: 0.25,
+		LongContextThreshold: 272_000, LongInputPerMTok: 5, LongOutputPerMTok: 22.50, LongCacheReadPerMTok: 0.50,
+	},
 	"gpt-5.4-mini":  {InputPerMTok: 0.75, OutputPerMTok: 4.50, CacheReadPerMTok: 0.075},
 	"gpt-5.4-nano":  {InputPerMTok: 0.20, OutputPerMTok: 1.25, CacheReadPerMTok: 0.02},
 	"gpt-5.4-pro":   {InputPerMTok: 30, OutputPerMTok: 180},
@@ -108,7 +138,10 @@ var modelPricingTable = map[string]ModelPricing{
 	},
 	"gemini-3.1-flash-lite": {InputPerMTok: 0.25, OutputPerMTok: 1.50, CacheReadPerMTok: 0.025},
 	"gemini-3-flash":        {InputPerMTok: 0.50, OutputPerMTok: 3, CacheReadPerMTok: 0.05},
-	"gemini-2.5-pro":        {InputPerMTok: 1.25, OutputPerMTok: 10, CacheReadPerMTok: 0.125},
+	"gemini-2.5-pro": {
+		InputPerMTok: 1.25, OutputPerMTok: 10, CacheReadPerMTok: 0.125,
+		LongContextThreshold: 200_000, LongInputPerMTok: 2.50, LongOutputPerMTok: 15, LongCacheReadPerMTok: 0.25,
+	},
 	"gemini-2.5-flash":      {InputPerMTok: 0.30, OutputPerMTok: 2.50, CacheReadPerMTok: 0.03},
 	"gemini-2.5-flash-lite": {InputPerMTok: 0.10, OutputPerMTok: 0.40, CacheReadPerMTok: 0.01},
 
@@ -175,11 +208,13 @@ var modelPricingTable = map[string]ModelPricing{
 	"hunyuan-t1":     {InputPerMTok: 0.14, OutputPerMTok: 0.56},
 
 	// MiniMax
+	"minimax-m4":           {InputPerMTok: 0.80, OutputPerMTok: 3.10, CacheReadPerMTok: 0.05},
+	"minimax-m4-highspeed": {InputPerMTok: 1.60, OutputPerMTok: 6.20, CacheReadPerMTok: 0.10},
 	"minimax-m3": {
 		InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06,
 		LongContextThreshold: 512_000, LongInputPerMTok: 0.60, LongOutputPerMTok: 2.40, LongCacheReadPerMTok: 0.12,
 	},
-	"minimax-m3.1-flash":     {InputPerMTok: 0.15, OutputPerMTok: 0.60},
+	"minimax-m3.1-flash":     {InputPerMTok: 0.15, OutputPerMTok: 0.60, CacheReadPerMTok: 0.015},
 	"minimax-m2.7":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
 	"minimax-m2.5-highspeed": {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
 	"minimax-m2.5":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
