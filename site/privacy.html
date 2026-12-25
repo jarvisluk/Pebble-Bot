@@ -56,20 +56,20 @@
     <li>Pebble does not require a developer cloud account, central login, or third-party registration.</li>
     <li>We do not collect analytics, usage telemetry, crash logs, advertising identifiers (IDFA), or personal information on any developer-operated server.</li>
     <li>All workspace conversations, Git worktrees, Markdown memory files, remote desktop streams, and Vault secrets stay strictly on your own paired hosts and devices.</li>
-    <li>When you run coding agent CLIs or configure model providers on your own host machine, traffic flows directly between your host and your chosen provider—never proxied through us.</li>
+    <li>When you run coding agent CLIs or configure model providers on your own host machine, traffic flows directly between your host and your chosen provider without passing through developer servers.</li>
   </ul>
 
   <h2>2. End-to-End Encryption &amp; Local Storage</h2>
   <ul>
     <li>Device-to-device Mesh connections and Vault sync are encrypted using hybrid post-quantum cryptography (X25519 + ML-KEM-1024, Ed25519 + ML-DSA-65, HKDF-SHA512, and XChaCha20-Poly1305) over QUIC/TLS.</li>
-    <li>Pairing keys, host addresses, and Vault credentials are stored locally in your device's Keychain / encrypted keyring and never transmitted to the developer.</li>
+    <li>Pairing keys, host addresses, and Vault credentials are stored locally in your device's Keychain / encrypted keyring and are not transmitted to the developer.</li>
   </ul>
 
   <h2>3. Device Permissions</h2>
   <ul>
     <li><strong>Local Network</strong>: Used solely to discover and connect directly to your own Pebble hosts on your LAN.</li>
     <li><strong>Camera &amp; Photos</strong>: Used solely when you scan a pairing QR code or explicitly attach an image to your self-hosted workspace.</li>
-    <li><strong>Face ID / Touch ID</strong>: Handled entirely by Apple's LocalAuthentication framework on-device to protect Vault secret reveals, AutoFill, and pairing confirmations. Biometric data never leaves your device.</li>
+    <li><strong>Face ID / Touch ID</strong>: Handled entirely by Apple's LocalAuthentication framework on-device to protect Vault secret reveals, AutoFill, and pairing confirmations. Biometric data remains strictly on your device.</li>
     <li><strong>Notifications &amp; Live Activities</strong>: Optional push notifications and Live Activities are triggered solely by your own paired Pebble host for task progress and approval alerts.</li>
   </ul>
 

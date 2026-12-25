@@ -338,7 +338,7 @@ export function initPebbleDemo(container, hooks) {
               <span class="pb-secret-title"><span class="pb-amber-ico">${ICONS.key}</span>${isZh ? '请求私密凭据' : 'Secret Requested'}</span>
               <span class="pb-lilac-pill">Mac mini</span>
             </div>
-            <div class="pb-card-sub">${isZh ? '用于续签证书的 App Store Connect API Key（绝不进入聊天记录与 LLM 上下文）' : 'App Store Connect API Key for cert renewal (never enters chat history or LLM context)'}</div>
+            <div class="pb-card-sub">${isZh ? '用于续签证书的 App Store Connect API Key（仅本地隔离注入，不进入对话上下文）' : 'App Store Connect API Key for cert renewal (injected locally outside chat history and LLM context)'}</div>
             <div class="pb-sc-meta">
               <span class="pb-sc-url">developer.apple.com</span>
               <button type="button" class="pb-sc-provider" data-action="submit-secret"><span class="pb-lilac-pill">Vault</span> ${isZh ? 'Apple Developer Key' : 'Apple Developer Key'}</button>

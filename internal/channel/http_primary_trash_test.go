@@ -161,7 +161,7 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 		t.Fatalf("chief permanent purge secret = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	// Raw vault plaintext reveal remains owner-only (403 vault_forbidden with reason even for Chief).
-	assertForbiddenWithReason(doReq(http.MethodPost, "/api/vault/items/any-id/reveal", chiefTok, ""), "chief POST /api/vault/items/any-id/reveal", "owners")
+	assertForbiddenWithReason(doReq(http.MethodPost, "/api/vault/items/any-id/reveal", chiefTok, ""), "chief POST /api/vault/items/any-id/reveal", "owner")
 	// Chief can reassign primaryBotId via PUT /api/settings, and immediately loses Chief admin access afterward
 	// (while keeping regular-bot GET /api/settings access).
 	recSet := doReq(http.MethodPut, "/api/settings", chiefTok, `{"primaryBotId":"worker"}`)
