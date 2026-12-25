@@ -1065,6 +1065,9 @@ extension HubStore {
         Task { guard seq == self.connSeq else { return }; await self.refreshLANJoinRequests() }
     }
     func resume() async {
+        if !ephemeralPrefs {
+            Task { [weak self] in await self?.refreshDistributionChannelAndStoreVersion() }
+        }
         guard !baseURL.isEmpty, (managedMode || activeServer != nil) else { return }
         if resumeInFlight { resumePending = true; return }
         resumeInFlight = true

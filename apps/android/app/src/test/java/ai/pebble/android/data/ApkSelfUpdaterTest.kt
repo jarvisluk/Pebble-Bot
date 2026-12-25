@@ -66,9 +66,49 @@ class ApkSelfUpdaterTest {
         assertFalse(candidates[1].attachAuth)
         assertFalse(candidates[1].allowHttp)
         assertEquals(
-            "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.42/Pebble-Android-0.3.42-arm64-v8a.apk",
+            "https://github.com/jarvisluk/Pebble-Bot/releases/download/v0.3.42/Pebble_0.3.42_android.apk",
             candidates[1].url,
         )
+    }
+
+    @Test
+    fun resolvePublishedClientUpdateVersionIgnoresUnpublishedYankedAndOlderReleases() {
+        assertEquals("", PebbleStore.resolvePublishedClientUpdateVersion("0.3.79", null))
+
+        val older = UpdateStatus(
+            currentVersion = "0.4.0",
+            hasUpdate = false,
+            latest = UpdateReleaseInfo(version = "0.3.70", tag = "v0.3.70"),
+        )
+        assertEquals("", PebbleStore.resolvePublishedClientUpdateVersion("0.3.79", older))
+
+        val equal = UpdateStatus(
+            currentVersion = "0.3.79",
+            hasUpdate = false,
+            latest = UpdateReleaseInfo(version = "0.3.79", tag = "v0.3.79"),
+        )
+        assertEquals("", PebbleStore.resolvePublishedClientUpdateVersion("0.3.79", equal))
+
+        val yanked = UpdateStatus(
+            currentVersion = "0.3.79",
+            hasUpdate = true,
+            latest = UpdateReleaseInfo(version = "0.4.0", tag = "v0.4.0", yanked = true),
+        )
+        assertEquals("", PebbleStore.resolvePublishedClientUpdateVersion("0.3.79", yanked))
+
+        val untagged = UpdateStatus(
+            currentVersion = "0.3.79",
+            hasUpdate = true,
+            latest = UpdateReleaseInfo(version = "0.4.0", tag = ""),
+        )
+        assertEquals("", PebbleStore.resolvePublishedClientUpdateVersion("0.3.79", untagged))
+
+        val published = UpdateStatus(
+            currentVersion = "0.3.79",
+            hasUpdate = true,
+            latest = UpdateReleaseInfo(version = "0.4.0", tag = "v0.4.0"),
+        )
+        assertEquals("0.4.0", PebbleStore.resolvePublishedClientUpdateVersion("0.3.79", published))
     }
 
     @Test

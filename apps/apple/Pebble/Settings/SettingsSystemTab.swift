@@ -371,6 +371,7 @@ struct SettingsSystemTab: View {
         let showDev = hub.resolvedUIMode.showDeveloperSettings
         let clientTargetVer = hub.clientUpdateTargetVersion
         let isHardGate = hub.isClientHardGatedByUpdate
+        let updateAction = hub.clientUpdateAction
         return Section {
             LabeledContent(hub.t("appVersionLbl")) {
                 Text(platformAppVersionString).foregroundStyle(p.text2).textSelection(.enabled)
@@ -384,17 +385,19 @@ struct SettingsSystemTab: View {
                 .foregroundStyle(isHardGate ? p.danger : p.accent)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            Link(destination: platformClientUpdateURL) {
-                HStack {
-                    Text(hub.t(platformClientUpdateBtnKey)).foregroundStyle(p.accent)
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .accessibilityHidden(true)
+            if let updateAction {
+                Link(destination: updateAction.url) {
+                    HStack {
+                        Text(hub.t(updateAction.buttonKey)).foregroundStyle(p.accent)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                .contentShape(Rectangle())
             }
             if showDev {
                 LabeledContent(hub.t("serverVersionLbl")) {

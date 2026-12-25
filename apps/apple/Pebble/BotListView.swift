@@ -298,11 +298,14 @@ struct BotListView: View {
         .controlSize(platformControlSize)
     }
     private var compatBanner: some View {
-        HubAdaptiveBannerRow {
+        let action = hub.clientUpdateAction
+        return HubAdaptiveBannerRow {
             Text(hub.compatBannerText).font(AppFont.font(.secondary)).foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2).lineLimit(3)
         } actions: {
-            Button(hub.t(platformClientUpdateBtnKey)) { openExternalURL(platformClientUpdateURL) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
-            .controlSize(platformControlSize)
+            if let action {
+                Button(hub.t(action.buttonKey)) { openExternalURL(action.url) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
+                .controlSize(platformControlSize)
+            }
             if !hub.isClientUpgradeRequired {
                 Button(hub.t("dismiss")) { hub.dismissCompatBanner() }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)

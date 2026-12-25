@@ -37,17 +37,39 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 	checkI18n("i18n/en.json", "Host Update", "Update on App Store", "Download Update")
 	checkI18n("i18n/zh-CN.json", "主机更新", "前往 App Store 更新", "下载更新")
 
-	// 2. Apple OS-specific client update link/key must live in Platform.swift with #if os(iOS) + App Store URL.
+	// 2. Apple channel-aware client update detection & action mapping must live in Platform.swift + ClientUpdatePolicy.swift.
 	const appStoreURL = "https://apps.apple.com/app/id6847233705"
+	const appStoreLookupURL = "https://itunes.apple.com/lookup?id=6847233705"
 	platBytes, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
 	if err != nil {
 		t.Fatalf("read Platform.swift: %v", err)
 	}
 	platSrc := string(platBytes)
-	for _, needle := range []string{"#if os(iOS)", "platformClientUpdateURL", "platformClientUpdateBtnKey", "clientUpdateAppStoreBtn", appStoreURL, "clientUpdateDownloadBtn"} {
+	for _, needle := range []string{"#if os(iOS)", "import StoreKit", "AppTransaction.shared", "targetEnvironment(simulator)", "#if DEBUG", "mobileprovision", "resolveAppleDistributionChannel", "platformAppleDistributionChannel"} {
 		if !strings.Contains(platSrc, needle) {
 			t.Errorf("apps/apple/Pebble/Platform.swift: missing %q", needle)
 		}
+	}
+	policyBytes, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Store/ClientUpdatePolicy.swift"))
+	if err != nil {
+		t.Fatalf("read ClientUpdatePolicy.swift: %v", err)
+	}
+	policySrc := string(policyBytes)
+	for _, needle := range []string{appStoreURL, appStoreLookupURL, "clientUpdateAppStoreBtn", "clientUpdateDownloadBtn", "platformClientUpdateAction", "AppStoreVersionLookup", "publishedReleaseVersion", "ClientUpdatePolicy"} {
+		if !strings.Contains(policySrc, needle) {
+			t.Errorf("apps/apple/Pebble/Store/ClientUpdatePolicy.swift: missing %q", needle)
+		}
+	}
+	storeBytes, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Store.swift"))
+	if err != nil {
+		t.Fatalf("read Store.swift: %v", err)
+	}
+	storeSrc := string(storeBytes)
+	if !strings.Contains(storeSrc, "ClientUpdatePolicy.evaluate") {
+		t.Errorf("apps/apple/Pebble/Store.swift: must delegate client update decisions to ClientUpdatePolicy.evaluate")
+	}
+	if strings.Contains(storeSrc, "isHostVersionNewerThanClient") {
+		t.Errorf("apps/apple/Pebble/Store.swift: must not treat unpublished serverInfo.version as a client update target")
 	}
 	for _, rel := range []string{
 		"apps/apple/Pebble/Settings/SettingsSystemTab.swift",
@@ -58,14 +80,13 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		src := string(b)
-		for _, needle := range []string{"platformClientUpdateURL", "platformClientUpdateBtnKey"} {
-			if !strings.Contains(src, needle) {
-				t.Errorf("%s: missing %q", rel, needle)
-			}
+		if !strings.Contains(src, "hub.clientUpdateAction") {
+			t.Errorf("%s: missing hub.clientUpdateAction", rel)
 		}
 	}
 
-	// 3. Android must expose clientUpdateDownloadBtn in SystemSettingsTab, BotListScreen, and NetworkSettingsTab.
+	// 3. Android must expose clientUpdateDownloadBtn in SystemSettingsTab, BotListScreen, and NetworkSettingsTab,
+	//    align HTTPS fallback APK filename with release assets, and avoid using unpublished serverInfo.version.
 	for _, rel := range []string{
 		"apps/android/app/src/main/java/ai/pebble/android/ui/settings/SystemSettingsTab.kt",
 		"apps/android/app/src/main/java/ai/pebble/android/ui/bots/BotListScreen.kt",
@@ -78,6 +99,24 @@ func TestHostVsClientUpdateSplitGuards(t *testing.T) {
 		if !strings.Contains(string(b), "clientUpdateDownloadBtn") {
 			t.Errorf("%s: missing clientUpdateDownloadBtn", rel)
 		}
+	}
+	apkUpdaterBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/data/ApkSelfUpdater.kt"))
+	if err != nil {
+		t.Fatalf("read ApkSelfUpdater.kt: %v", err)
+	}
+	apkUpdaterSrc := string(apkUpdaterBytes)
+	if !strings.Contains(apkUpdaterSrc, "Pebble_${cleanVer}_android.apk") {
+		t.Errorf("ApkSelfUpdater.kt: HTTPS fallback URL must use Pebble_${cleanVer}_android.apk")
+	}
+	if strings.Contains(apkUpdaterSrc, "Pebble-Android-") {
+		t.Errorf("ApkSelfUpdater.kt: must not use obsolete Pebble-Android-* filename template")
+	}
+	androidStoreBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/data/PebbleStore.kt"))
+	if err != nil {
+		t.Fatalf("read PebbleStore.kt: %v", err)
+	}
+	if !strings.Contains(string(androidStoreBytes), "resolvePublishedClientUpdateVersion") {
+		t.Errorf("PebbleStore.kt: latestClientUpdateVersion must resolve only published releases via resolvePublishedClientUpdateVersion")
 	}
 
 	// 4. Web SystemTab must expose clientUpdateDownloadBtn alongside appVersionLbl.

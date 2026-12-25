@@ -55,6 +55,11 @@ final class HubStore {
     var serverInfo: ServerInfo?
     var unsupportedCaps: Set<String> = []; var dismissedCompatProto = 0; var dismissedCompatClientVer = ""
     var updateStatus: UpdateStatus?
+    var appleDistributionChannel: AppleDistributionChannel = platformAppleDistributionChannel
+    var appStorePublishedVersion: String? = nil
+    @ObservationIgnored var distributionChannelResolved = false
+    @ObservationIgnored var lastAppStoreLookupFailedAt: TimeInterval = 0
+    @ObservationIgnored var appStoreLookupTask: Task<Void, Never>? = nil
     var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }; var wakeupsByTarget: [String: [DeferredWakeup]] = [:]
     @ObservationIgnored var taskEvents: [String: [BotTaskEvent]] = [:]
     @ObservationIgnored var taskTools: [String: String] = [:]
@@ -148,69 +153,93 @@ final class HubStore {
     private static let explicitOptInCaps: Set<String> = ["desktop.v2", "desktop.v2_hevc", "desktop.v2_remote_video"]
     func supports(_ cap: String) -> Bool { if unsupportedCaps.contains(cap) { return false }; if let info = serverInfo { return info.capabilities?.contains(cap) ?? false }; if Self.explicitOptInCaps.contains(cap) { return false }; return true }
     func markUnsupported(_ cap: String) { unsupportedCaps.insert(cap) }
-    var requiredMinClientVersion: String {
-        (updateStatus?.latest?.compat?.minClientVersion ?? updateStatus?.latest?.minClientVersion ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    private var clientUpdateEvaluation: ClientUpdateEvaluation {
+        ClientUpdatePolicy.evaluate(
+            channel: appleDistributionChannel,
+            currentVersion: platformCurrentShortVersion,
+            clientProtocol: ClientProtocol.current,
+            serverInfo: serverInfo,
+            updateStatus: updateStatus,
+            appStorePublishedVersion: appStorePublishedVersion,
+            dismissedCompatProto: dismissedCompatProto,
+            dismissedCompatClientVer: dismissedCompatClientVer
+        )
     }
-    var isClientHardGatedByUpdate: Bool {
-        let minVer = requiredMinClientVersion
-        guard !minVer.isEmpty, isSemVerNewer(minVer, than: platformCurrentShortVersion) else { return false }
-        return updateStatus?.latest?.compat?.hardGate == true
-    }
-    var isHostVersionNewerThanClient: Bool {
-        guard let sv = serverInfo?.version?.trimmingCharacters(in: .whitespacesAndNewlines), !sv.isEmpty else { return false }
-        return isSemVerNewer(sv, than: platformCurrentShortVersion)
-    }
-    var clientUpdateTargetVersion: String {
-        let minVer = requiredMinClientVersion
-        if !minVer.isEmpty && isSemVerNewer(minVer, than: platformCurrentShortVersion) {
-            return minVer
-        }
-        if let sv = serverInfo?.version?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !sv.isEmpty,
-           isSemVerNewer(sv, than: platformCurrentShortVersion) {
-            return sv
-        }
-        return ""
-    }
-    var isClientOutdated: Bool { (serverInfo?.protocolVersion ?? 0) > ClientProtocol.current || isHostVersionNewerThanClient || (!requiredMinClientVersion.isEmpty && isSemVerNewer(requiredMinClientVersion, than: platformCurrentShortVersion)) }
-    var isClientUpgradeRequired: Bool { (serverInfo?.minClientProtocol ?? 1) > ClientProtocol.current || isClientHardGatedByUpdate }
-    var isVersionMismatched: Bool {
-        guard let info = serverInfo, let sv = info.version?.trimmingCharacters(in: .whitespacesAndNewlines), !sv.isEmpty else { return false }
-        let cv = platformCurrentShortVersion.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cv.isEmpty else { return false }
-        let sParts = sv.split(separator: "."), cParts = cv.split(separator: ".")
-        guard sParts.count >= 2, cParts.count >= 2 else { return false }
-        return sParts[0] != cParts[0] || sParts[1] != cParts[1]
-    }
-    var showCompatBanner: Bool {
-        if isClientHardGatedByUpdate { return true }
-        let targetVer = clientUpdateTargetVersion
-        if !targetVer.isEmpty {
-            return dismissedCompatClientVer != targetVer
-        }
-        guard let info = serverInfo else { return false }
-        if info.protocolVersion > ClientProtocol.current { return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion }
-        if info.protocolVersion > 0 && info.protocolVersion < ClientProtocol.current { return dismissedCompatProto != info.protocolVersion }
-        if isVersionMismatched { return dismissedCompatProto != -1 }
-        return false
-    }
+    var requiredMinClientVersion: String { clientUpdateEvaluation.requiredMinClientVersion }
+    var isClientHardGatedByUpdate: Bool { clientUpdateEvaluation.isClientHardGatedByUpdate }
+    var clientUpdateTargetVersion: String { clientUpdateEvaluation.clientUpdateTargetVersion }
+    var clientUpdateAction: ClientUpdateAction? { clientUpdateEvaluation.action }
+    var isClientOutdated: Bool { clientUpdateEvaluation.isClientOutdated }
+    var isClientUpgradeRequired: Bool { clientUpdateEvaluation.isClientUpgradeRequired }
+    var showCompatBanner: Bool { clientUpdateEvaluation.showCompatBanner }
     var compatBannerText: String {
-        let minVer = requiredMinClientVersion
-        let minNewer = !minVer.isEmpty && isSemVerNewer(minVer, than: platformCurrentShortVersion)
-        if isClientHardGatedByUpdate { return t("updateCompatHard", ["version": minVer]) }
-        if minNewer { return t("updateCompatSoft", ["version": minVer]) }
-        if isClientUpgradeRequired { return t("clientUpgradeRequired") }
-        let targetVer = clientUpdateTargetVersion
-        if !targetVer.isEmpty { return t("clientUpdateNewerAvailable", ["version": targetVer]) }
-        if isClientOutdated { return t("clientUpdateHint") }
-        let sv = serverInfo?.version ?? "?"
-        return t("serverVersionMismatchHint", ["client": platformCurrentShortVersion, "server": sv])
+        switch clientUpdateEvaluation.bannerReason {
+        case .hardCompatGate(let minVer):
+            return t("updateCompatHard", ["version": minVer])
+        case .protocolUpgradeRequired:
+            return t("clientUpgradeRequired")
+        case .softCompatGate(let minVer):
+            return t("updateCompatSoft", ["version": minVer])
+        case .clientUpdateAvailable(let targetVer):
+            return t("clientUpdateNewerAvailable", ["version": targetVer])
+        case .protocolNewerOnServer:
+            return t("clientUpdateHint")
+        case .protocolOlderOnServer:
+            let sv = serverInfo?.version ?? "?"
+            return t("serverVersionMismatchHint", ["client": platformCurrentShortVersion, "server": sv])
+        case .none:
+            return ""
+        }
     }
     func dismissCompatBanner() {
         let targetVer = clientUpdateTargetVersion
         if !targetVer.isEmpty { dismissedCompatClientVer = targetVer }
         if let proto = serverInfo?.protocolVersion, proto != ClientProtocol.current { dismissedCompatProto = proto } else { dismissedCompatProto = -1 }
+    }
+    func refreshDistributionChannelAndStoreVersion(force: Bool = false) async {
+        guard !ephemeralPrefs else { return }
+        if !distributionChannelResolved {
+            let resolvedEnv = await platformResolveStoreKitEnvironment()
+            distributionChannelResolved = true
+            let nextChannel = detectPlatformAppleDistributionChannel(storeKitEnvironment: resolvedEnv)
+            if appleDistributionChannel != nextChannel {
+                appleDistributionChannel = nextChannel
+            }
+        }
+        guard appleDistributionChannel == .appStore else {
+            if appStorePublishedVersion != nil { appStorePublishedVersion = nil }
+            return
+        }
+        if !force {
+            let now = Date().timeIntervalSince1970
+            if lastAppStoreLookupFailedAt > 0 && (now - lastAppStoreLookupFailedAt) < AppStoreVersionLookup.errorRetryCooldown {
+                return
+            }
+        }
+        guard appStoreLookupTask == nil else { return }
+        let task = Task<Void, Never> { [weak self] in
+            let outcome = await AppStoreVersionLookup.fetchPublishedVersion(force: force)
+            await MainActor.run {
+                guard let self else { return }
+                self.appStoreLookupTask = nil
+                guard self.appleDistributionChannel == .appStore else {
+                    self.appStorePublishedVersion = nil
+                    return
+                }
+                switch outcome {
+                case .published(let ver):
+                    self.lastAppStoreLookupFailedAt = 0
+                    if self.appStorePublishedVersion != ver { self.appStorePublishedVersion = ver }
+                case .notPublished:
+                    self.lastAppStoreLookupFailedAt = 0
+                    if self.appStorePublishedVersion != nil { self.appStorePublishedVersion = nil }
+                case .failed:
+                    self.lastAppStoreLookupFailedAt = Date().timeIntervalSince1970
+                }
+            }
+        }
+        appStoreLookupTask = task
+        await task.value
     }
     var effectiveHasUpdate: Bool { guard let st = updateStatus else { return false }; if st.hasUpdate { return true }; if let ver = st.latest?.version, !ver.isEmpty, !st.currentVersion.isEmpty { return isSemVerNewer(ver, than: st.currentVersion) }; return false }
     var showUpdateBanner: Bool {
@@ -261,6 +290,9 @@ final class HubStore {
         }
         #endif
         if managedMode && !ephemeralPrefs { let env = ProcessInfo.processInfo.environment; let customDataDir = !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty; if !customDataDir, let savedScope = d.string(forKey: "pebble.mac.lastCacheScope"), !savedScope.isEmpty { prehydrateCachedScope(savedScope) }; if !customDataDir, let savedMode = d.string(forKey: "pebble.mac.lastMode"), !savedMode.isEmpty { connState = .connecting } }
+        if !ephemeralPrefs {
+            Task { [weak self] in await self?.refreshDistributionChannelAndStoreVersion() }
+        }
         if autoConnect { if let data = SecureStore.read("servers"), let list = try? SharedJSONCodec.decode([ServerProfile].self, from: data) { servers = list }; let savedActive = UserDefaults.standard.string(forKey: "bothub.active"); let target = servers.first { $0.id == savedActive } ?? servers.first; activeServerId = target?.id; if tsBound { Task { _ = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); await refreshMobileTailscale(includePeers: true) } }; if let target { if !ephemeralPrefs { prehydrateCachedScope("profile:\(target.id)") }; connState = .connecting; Task { await connectProfile(target) } } }
     }
     var lang: String { langPref == "zh-CN" || langPref == "en" ? langPref : L.systemLang }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.t(key, vars) }; var activeServer: ServerProfile? { ephemeralServer ?? servers.first { $0.id == activeServerId } }; var api: APIClient { APIClient(base: baseURL, token: authToken) }; var isConnected: Bool { connState == .connected }; var showContextStatsInChat: Bool { settings?.sessionContext?.showContextStats == true }

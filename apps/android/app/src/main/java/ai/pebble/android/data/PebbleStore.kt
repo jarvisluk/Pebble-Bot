@@ -208,7 +208,6 @@ class PebbleStore(context: Context) {
             val info = serverInfo ?: return false
             if (info.protocolVersion > CLIENT_PROTOCOL) return isClientUpgradeRequired || dismissedCompatProto != info.protocolVersion
             if (info.protocolVersion in 1 until CLIENT_PROTOCOL) return dismissedCompatProto != info.protocolVersion
-            if (isVersionMismatched) return dismissedCompatProto != -1
             return false
         }
     val compatBannerText: String
@@ -227,18 +226,10 @@ class PebbleStore(context: Context) {
         get() { if (isClientUpgradeRequired || !effectiveHasUpdate) return false; val ver = updateStatus?.latest?.version.orEmpty(); return ver.isNotEmpty() && dismissedUpdateVersion != ver }
     fun dismissUpdateBanner() { val ver = updateStatus?.latest?.version.orEmpty(); if (ver.isEmpty()) return; dismissedUpdateVersion = ver; if (!isEphemeralSession) { prefs.edit().putString("pebble.dismissedUpdate", ver).apply() } }
     val latestClientUpdateVersion: String
-        get() {
-            val current = ai.pebble.android.BuildConfig.VERSION_NAME.trim()
-            val latestVer = updateStatus?.latest?.version?.trim().orEmpty()
-            if (latestVer.isNotEmpty() && current.isNotEmpty() && isSemVerNewer(latestVer, current)) {
-                return latestVer
-            }
-            val serverVer = serverInfo?.version?.trim().orEmpty()
-            if (serverVer.isNotEmpty() && current.isNotEmpty() && isSemVerNewer(serverVer, current)) {
-                return serverVer
-            }
-            return ""
-        }
+        get() = Companion.resolvePublishedClientUpdateVersion(
+            currentVersion = ai.pebble.android.BuildConfig.VERSION_NAME,
+            updateStatus = updateStatus,
+        )
     val hasClientApkUpdate: Boolean
         get() = latestClientUpdateVersion.isNotEmpty()
     val showClientApkBanner: Boolean
@@ -285,6 +276,16 @@ class PebbleStore(context: Context) {
     fun desktopTargetDisplayName(target: DesktopTarget): String { val raw = target.name?.trim().orEmpty(); if (raw.isNotEmpty() && raw != "This Device") { return raw }; return if (target.id == "local") effectiveSelfDeviceName.ifEmpty { target.id } else target.id }
     companion object {
         internal val DEFAULT_ACTIVE_CHAT_OWNER = Any(); fun isSemVerNewer(candidate: String, current: String): Boolean = isSemVerNewerImpl(candidate, current)
+        fun resolvePublishedClientUpdateVersion(currentVersion: String, updateStatus: UpdateStatus?): String {
+            val current = currentVersion.trim()
+            if (current.isEmpty()) return ""
+            val latest = updateStatus?.latest ?: return ""
+            if (latest.yanked == true) return ""
+            val tag = latest.tag.trim()
+            if (!tag.startsWith("v", ignoreCase = true)) return ""
+            val candidate = latest.version.trim().ifEmpty { tag.drop(1).trim() }
+            return if (candidate.isNotEmpty() && isSemVerNewer(candidate, current)) candidate else ""
+        }
         fun supportsCapability(cap: String, serverInfo: ServerInfo?, unsupportedCaps: Set<String> = emptySet()): Boolean { if (cap in unsupportedCaps) return false; if (serverInfo != null) { return serverInfo.capabilities?.contains(cap) == true }; if (cap == "desktop.v2" || cap.startsWith("desktop.v2_")) { return false }; return true }
         fun isLocalDesktopTarget(target: String, selfHostId: String? = null, targets: List<DesktopTarget> = emptyList()): Boolean { val trimmed = target.trim(); if (trimmed.isEmpty() || trimmed == "local" || trimmed.startsWith("virtual:") || trimmed.startsWith("local:virtual:")) { return true }; val matched = targets.firstOrNull { it.id == trimmed }; if (matched?.local != null) { return matched.local }; val hostId = selfHostId?.trim().orEmpty(); if (hostId.isNotEmpty()) { val canonicalHost = "host:$hostId"; if (trimmed == canonicalHost || trimmed.startsWith("$canonicalHost:virtual:")) { return true } }; return false }
     }

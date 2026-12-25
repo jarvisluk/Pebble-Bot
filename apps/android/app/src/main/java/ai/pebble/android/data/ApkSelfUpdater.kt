@@ -100,12 +100,11 @@ object ApkSelfUpdater {
 
     internal fun buildHttpsFallbackUrl(
         version: String,
-        abi: String = pickAndroidAbi(),
+        @Suppress("UNUSED_PARAMETER") abi: String = pickAndroidAbi(),
     ): String? {
         val cleanVer = normalizeVersion(version)
-        val cleanAbi = abi.trim().lowercase().ifEmpty { "universal" }
         if (cleanVer.isEmpty()) return null
-        return "$GITHUB_RELEASES_DOWNLOAD_BASE/v$cleanVer/Pebble-Android-$cleanVer-$cleanAbi.apk"
+        return "$GITHUB_RELEASES_DOWNLOAD_BASE/v$cleanVer/Pebble_${cleanVer}_android.apk"
     }
 
     internal fun resolveDownloadCandidates(

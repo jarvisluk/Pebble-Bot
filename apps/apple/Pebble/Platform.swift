@@ -1,5 +1,8 @@
 import AVFAudio; import AVKit; import Darwin.malloc; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
 import VideoToolbox; import WebKit
+#if os(iOS)
+import StoreKit
+#endif
 #if canImport(UIKit)
 import UIKit; typealias PlatformImage = UIImage
 typealias PlatformColor = UIColor
@@ -27,34 +30,68 @@ extension Image {
     #endif
 }
 #if os(iOS)
-enum AppleDistributionChannel: String {
-    case appStore
-    case testFlight
-    case sideload
+func detectPlatformAppleDistributionChannel(storeKitEnvironment: StoreKitAppEnvironment? = nil) -> AppleDistributionChannel {
+    let isSimulator: Bool = {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }()
+    let isDebug: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }()
+    let hasProvision = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil
+    let receiptName = Bundle.main.appStoreReceiptURL?.lastPathComponent
+    return resolveAppleDistributionChannel(
+        isMacOS: false,
+        isSimulator: isSimulator,
+        isDebug: isDebug,
+        hasEmbeddedMobileProvision: hasProvision,
+        appTransactionEnvironment: storeKitEnvironment,
+        receiptLastPathComponent: receiptName
+    )
 }
 
 var platformAppleDistributionChannel: AppleDistributionChannel {
-    #if targetEnvironment(simulator)
-    return .sideload
-    #else
-    if let receiptName = Bundle.main.appStoreReceiptURL?.lastPathComponent, receiptName == "sandboxReceipt" {
-        return .testFlight
-    }
-    if Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil {
-        return .sideload
-    }
-    return .appStore
-    #endif
+    detectPlatformAppleDistributionChannel(storeKitEnvironment: nil)
 }
 
-let platformAppStoreURL = URL(string: "https://apps.apple.com/app/id6847233705")!
-
-let platformClientUpdateURL: URL = platformAppStoreURL
-
-let platformClientUpdateBtnKey: String = "clientUpdateAppStoreBtn"
+func platformResolveStoreKitEnvironment() async -> StoreKitAppEnvironment? {
+    #if targetEnvironment(simulator) || DEBUG
+    return nil
+    #else
+    guard Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") == nil else {
+        return nil
+    }
+    guard let result = try? await AppTransaction.shared else {
+        return nil
+    }
+    let tx: AppTransaction
+    switch result {
+    case .verified(let verified): tx = verified
+    case .unverified(let unverified, _): tx = unverified
+    }
+    switch tx.environment {
+    case .production: return .production
+    case .sandbox: return .sandbox
+    case .xcode: return .xcode
+    default: return nil
+    }
+    #endif
+}
 #else
-let platformClientUpdateURL = URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
-let platformClientUpdateBtnKey = "clientUpdateDownloadBtn"
+func detectPlatformAppleDistributionChannel(storeKitEnvironment _: StoreKitAppEnvironment? = nil) -> AppleDistributionChannel {
+    .macOS
+}
+
+var platformAppleDistributionChannel: AppleDistributionChannel { .macOS }
+
+func platformResolveStoreKitEnvironment() async -> StoreKitAppEnvironment? { nil }
 #endif
 enum AppFont {
     enum Role {
@@ -489,45 +526,6 @@ var platformAppVersionString: String {
     return ver
 }
 var platformCurrentShortVersion: String { let info = Bundle.main.infoDictionary; let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; return ver.isEmpty ? "0.1.0" : ver }
-func isSemVerNewer(_ candidate: String, than current: String) -> Bool {
-    func parse(_ raw: String) -> (Int, Int, Int, [String])? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
-        if s.isEmpty { return nil }
-        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
-    let core: String; let pre: [String]
-        if let dash = s.firstIndex(of: "-") {
-            core = String(s[..<dash]); let p = String(s[s.index(after: dash)...])
-            if p.isEmpty { return nil }
-            pre = p.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-            if pre.contains(where: { $0.isEmpty }) { return nil }
-        } else { core = s; pre = [] }
-        let nums = core.split(separator: ".", omittingEmptySubsequences: false)
-        guard nums.count == 3,
-              let maj = Int(nums[0]), let min = Int(nums[1]), let pat = Int(nums[2]),
-              maj >= 0, min >= 0, pat >= 0 else { return nil }
-        return (maj, min, pat, pre)
-    }
-    guard let a = parse(candidate), let b = parse(current) else { return false }
-    if a.0 != b.0 { return a.0 > b.0 }
-    if a.1 != b.1 { return a.1 > b.1 }
-    if a.2 != b.2 { return a.2 > b.2 }
-    if a.3.isEmpty && b.3.isEmpty { return false }
-    if a.3.isEmpty != b.3.isEmpty { return a.3.isEmpty }
-    let limit = min(a.3.count, b.3.count)
-    for i in 0..<limit {
-        let ai = a.3[i], bi = b.3[i]
-        if ai == bi { continue }
-        let an = Int(ai), bn = Int(bi)
-        switch (an, bn) {
-        case let (x?, y?): return x > y
-        case (_?, nil): return false
-        case (nil, _?): return true
-        default: return ai > bi
-        }
-    }
-    return a.3.count > b.3.count
-}
 @MainActor func platformManagedHostLabel(hub: HubStore) -> String? {
     #if os(macOS)
     guard hub.managedMode else { return nil }; let label = hub.t("macModeLocalTag")
