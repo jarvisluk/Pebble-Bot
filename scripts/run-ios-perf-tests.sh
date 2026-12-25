@@ -35,14 +35,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$HAS_ONLY_TESTING" = "0" ]; then
-  PASS_ARGS=(--suite perf "${PASS_ARGS[@]}")
+  PASS_ARGS=(--suite perf ${PASS_ARGS[@]+"${PASS_ARGS[@]}"})
 fi
 
 mkdir -p "$(dirname "$OUT_JSON")" "$(dirname "$LOG_FILE")"
 : > "$LOG_FILE"
 
 set +e
-"$ROOT/scripts/run-ios-ui-tests.sh" "${PASS_ARGS[@]}" 2>&1 | tee "$LOG_FILE"
+"$ROOT/scripts/run-ios-ui-tests.sh" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"} 2>&1 | tee "$LOG_FILE"
 RC=${PIPESTATUS[0]}
 set -e
 

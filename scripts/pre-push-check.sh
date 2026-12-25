@@ -361,16 +361,16 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
     go_test_timeout="${PRE_PUSH_GO_TEST_TIMEOUT:-420s}"
     start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
     go_test_ran_all=1
-    start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} ./...
+    start_job "go-test" go test ${go_p_args[@]+"${go_p_args[@]}"} -race ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
   elif has_match '(^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$)'; then
     start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./...
     fast_pkgs=()
     while IFS= read -r pkg_line; do
       [[ -n "$pkg_line" ]] && fast_pkgs+=("$pkg_line")
-    done < <(go list ${go_tag_args[@]+"${go_tag_args[@]}"} ./... | grep -Ev '/internal/stress(/|$)' || true)
+    done < <(go list ${vet_tag_args[@]+"${vet_tag_args[@]}"} ./... | grep -Ev '/internal/stress(/|$)' || true)
     if [[ "${#fast_pkgs[@]}" -gt 0 ]]; then
       go_test_ran_all=1
-      start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} "${fast_pkgs[@]}"
+      start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${fast_pkgs[@]}"
     fi
   else
     go_dirs="$(printf '%s\n' "$changed_files" | grep -E '\.go$' | xargs -r -n1 dirname 2>/dev/null | grep -Ev '^internal/stress(/|$)' | sort -u || true)"
@@ -387,7 +387,7 @@ if has_match '(\.go$|^go\.mod$|^go\.sum$|^scripts/go-build-tags\.txt$|^internal/
       if [[ "${#go_pkgs_arr[@]}" -gt 0 ]]; then
         go_test_covered_pkgs="$(printf '%s\n' "${go_pkgs_arr[@]}")"
         start_job "go-vet" go vet ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
-        start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${go_tag_args[@]+"${go_tag_args[@]}"} "${go_pkgs_arr[@]}"
+        start_job "go-test-short" go test ${go_p_args[@]+"${go_p_args[@]}"} -short ${go_cache_args[@]+"${go_cache_args[@]}"} -timeout="$go_test_timeout" ${vet_tag_args[@]+"${vet_tag_args[@]}"} "${go_pkgs_arr[@]}"
       fi
     fi
   fi
