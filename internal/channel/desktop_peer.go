@@ -1488,7 +1488,7 @@ func (s *HTTPServer) getOrCreatePeerDesktopStateEntryLocked(slot string) (*peerD
 }
 
 func (s *HTTPServer) computePeerDesktopState(ctx context.Context, slot string) (peerDesktopStateSnap, error) {
-	eng, err := s.localDeskPool().ForSlot(slot)
+	eng, err := s.localDeskEngineForRead(slot)
 	if err != nil {
 		return peerDesktopStateSnap{}, err
 	}
@@ -1514,7 +1514,7 @@ func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fres
 	slot = strings.TrimSpace(slot)
 	// Reject invalid/arbitrary slots before touching the cache so unbounded
 	// caller-supplied keys can never grow peerDesktopStateCache.
-	if _, err := s.localDeskPool().ForSlot(slot); err != nil {
+	if _, err := s.localDeskEngineForRead(slot); err != nil {
 		return peerDesktopStateSnap{}, err
 	}
 	if fresh {
@@ -1798,7 +1798,7 @@ func (s *HTTPServer) handlePeerDesktopPermissions(w http.ResponseWriter, r *http
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	eng, err := s.localDeskPool().ForSlot(slot)
+	eng, err := s.localDeskEngineForRead(slot)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

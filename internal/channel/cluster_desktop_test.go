@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
@@ -25,6 +26,11 @@ func TestDesktopTargetsMachinesControlAndGridWS(t *testing.T) {
 		"bots":[{"id":"ops","name":"Ops"}]
 	}`,
 	)
+	srv.v2LocalHooks = &desktopV2LocalHooks{
+		frame: func(context.Context, string, int, int) (*desktop.FrameResult, error) {
+			return &desktop.FrameResult{JPEGBase64: "dGVzdA==", ImageWidth: 480, ImageHeight: 270, LogicalWidth: 1280, LogicalHeight: 720, Backend: "fake-grid"}, nil
+		},
+	}
 	mux, req := srv.srv.Handler, httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok")

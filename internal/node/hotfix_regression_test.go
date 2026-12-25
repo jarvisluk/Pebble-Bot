@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"context"
 	"encoding/json"
@@ -103,7 +104,22 @@ func TestOpenPermHardeningCrossOSAndDesktopThumbRegistration(t *testing.T) {
 	}
 	agent := NewAgent(AgentOptions{NodeID: "thumb-node", Permissions: []string{PermDesktop}, Enabled: false})
 	defer agent.Close()
+	if caps := agent.capabilities(); len(caps) == 0 {
+		t.Fatal("expected non-empty node capabilities")
+	}
+	agent.deskMu.Lock()
+	eagerPool := agent.desk
+	agent.deskMu.Unlock()
+	tbFailIf(t, eagerPool != nil, "capabilities() must not eagerly initialize desktop EnginePool")
+	var thumbCalled bool
+	agent.SetDesktopTestHooks(&NodeDesktopTestHooks{
+		Frame: func(_ context.Context, _ string, _ string, maxDim, quality int) (*desktop.FrameResult, error) {
+			thumbCalled = true
+			return &desktop.FrameResult{JPEGBase64: "dGVzdA==", ImageWidth: maxDim, ImageHeight: 360, LogicalWidth: 1280, LogicalHeight: 720, Backend: "fake-thumb"}, nil
+		},
+	})
 	res := agent.execute(context.Background(), Command{Action: "desktop_thumb", Args: json.RawMessage(`{}`)})
+	tbFailIf(t, !res.OK || !thumbCalled, "desktop_thumb was not dispatched in Agent.execute: ok=%v called=%v res=%+v", res.OK, thumbCalled, res)
 	tbFailIf(t, strings.Contains(strings.ToLower(res.Error), "unsupported") || strings.Contains(strings.ToLower(res.Error), "unknown desktop action"), "desktop_thumb was not dispatched in Agent.execute: %+v", res)
 }
 func TestNodeAuthBlocksOfflineAdminTakeoverDotIDsAndEnforcesAllowedNodeID(t *testing.T) {

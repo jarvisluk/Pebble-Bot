@@ -231,6 +231,27 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 func (s *HTTPServer) fetchGridThumb(ctx context.Context, selfHostID, target string, maxDim, quality int, ifNoneMatchHash string) (jpegBytes []byte, hash string, stateStr string, unchanged bool, err error) {
 	spec := desktop.ParseTarget(target)
 	if spec.IsLocalFor(selfHostID) {
+		if hooks := s.v2LocalHooks; hooks != nil && hooks.frame != nil {
+			fr, ferr := hooks.frame(ctx, spec.VirtualSlot, maxDim, quality)
+			if ferr != nil {
+				if desktop.IsScreenRecordingDeniedError(ferr) {
+					return nil, "", "permission_denied", false, ferr
+				}
+				return nil, "", "offline", false, ferr
+			}
+			if fr == nil {
+				return nil, "", "offline", false, errors.New("empty frame")
+			}
+			h := desktop.FrameHash(fr.JPEGBase64)
+			if ifNoneMatchHash != "" && h == ifNoneMatchHash {
+				return nil, h, "live", true, nil
+			}
+			raw, derr := desktop.DecodeFrameBytes(fr)
+			if derr != nil {
+				return nil, "", "live", false, derr
+			}
+			return raw, h, "live", false, nil
+		}
 		eng, eerr := s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if eerr != nil {
 			return nil, "", "offline", false, eerr

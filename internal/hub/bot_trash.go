@@ -271,8 +271,8 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	h.CancelSecretsByBot(botID)
 	h.clearSessionAllow(botID)
 	h.RevokeBotToken(botID)
-	if h.localDeskPool != nil {
-		h.localDeskPool.RemoveSlot(botID)
+	if pool := h.PeekLocalDesktopPool(); pool != nil {
+		pool.RemoveSlot(botID)
 	}
 	go closeBotBrowserSession(botID)
 	lane.waitStopped()

@@ -379,7 +379,7 @@ func (h *Hub) canOfferSecretTakeover(bot config.BotConfig, taskID, nodeID, prese
 		_, ok := h.findRemoteDesktopNode(nodeID)
 		return ok
 	}
-	if h.localDeskPool != nil || isDesktopTask {
+	if h.LocalDesktopStatusEngine() != nil || isDesktopTask {
 		return true
 	}
 	return strings.TrimSpace(bot.DesktopTarget) != ""

@@ -240,7 +240,11 @@ type Hub struct {
 	registry                                                     *harness.Registry
 	nodes                                                        *node.Registry
 	mirrors                                                      *project.MirrorManager
+	localDeskCfg                                                 desktop.VirtualConfig
+	localDeskMu                                                  sync.Mutex
 	localDeskPool                                                *desktop.EnginePool
+	localDeskProbe                                               *desktop.Engine
+	localDeskClosed                                              bool
 	desktop                                                      *desktop.Coordinator
 	terminalsOnce                                                sync.Once
 	terminals                                                    *terminal.Manager
@@ -530,7 +534,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
-		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskPool: desktop.NewEnginePool(deskCfg), bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
+		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
 		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), taskRuns: make(map[string]*activeTaskRun), taskOutboundSent: make(map[string]int), taskQueueHeld: make(map[string]bool), taskWaiters: make(map[string][]chan struct{}), remoteTasks: make(map[string]*remoteTaskBridge), rollingBackTasks: make(map[string]chan struct{}),
 		taskOps: make(map[string]string), taskOpDone: make(map[string]chan struct{}), inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
@@ -588,15 +592,6 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.nodes.SetLifecycleHooks(node.NodeLifecycleHooks{OnNodeReconnected: h.handleRemoteNodeReconnected, OnNodeOffline: h.handleRemoteNodeOffline, OnProjectSyncPushed: h.handleProjectSyncPushed})
 	h.desktop = desktop.NewCoordinator(func(st desktop.ScreenState) { h.broadcast(Event{Type: "desktop", Payload: st}) }, func(items []desktop.TakeoverRequest) {
 		h.broadcastTakeovers(items)
-	})
-	h.localDeskPool.SetHasTakeover(func(target string) bool {
-		t := desktop.NormalizeTarget(target)
-		for _, item := range h.desktop.ListTakeovers() {
-			if desktop.NormalizeTarget(item.Target) == t {
-				return true
-			}
-		}
-		return false
 	})
 	for i := range cfg.Bots {
 		h.startLaneLocked(cfg.Bots[i])
@@ -796,7 +791,19 @@ func (h *Hub) Close() {
 		h.activeDesktopTimer = nil
 	}
 	h.desktopTargetMu.Unlock()
-	h.localDeskPool.Close()
+	h.localDeskMu.Lock()
+	h.localDeskClosed = true
+	deskPool := h.localDeskPool
+	h.localDeskPool = nil
+	deskProbe := h.localDeskProbe
+	h.localDeskProbe = nil
+	h.localDeskMu.Unlock()
+	if deskPool != nil {
+		deskPool.Close()
+	}
+	if deskProbe != nil {
+		deskProbe.Close()
+	}
 	h.registry.Close()
 	if h.push != nil {
 		h.push.Close()
@@ -838,25 +845,88 @@ func (h *Hub) ShrinkMemory(ctx context.Context) {
 	if el := h.EventLog(); el != nil {
 		el.ShrinkMemory(ctx)
 	}
-	if h.localDeskPool != nil {
-		if eng := h.localDeskPool.Default(); eng != nil {
+	if pool := h.PeekLocalDesktopPool(); pool != nil {
+		if eng := pool.Default(); eng != nil {
 			eng.PurgeIdleCaches()
 		}
-		for _, slot := range h.localDeskPool.ListSlots() {
-			if eng := h.localDeskPool.PeekSlot(slot.Slot); eng != nil {
+		for _, slot := range pool.ListSlots() {
+			if eng := pool.PeekSlot(slot.Slot); eng != nil {
 				eng.PurgeIdleCaches()
 			}
 		}
 	}
 }
+func (h *Hub) hasTakeoverForTarget(target string) bool {
+	if h == nil || h.desktop == nil {
+		return false
+	}
+	t := desktop.NormalizeTarget(target)
+	for _, item := range h.desktop.ListTakeovers() {
+		if desktop.NormalizeTarget(item.Target) == t {
+			return true
+		}
+	}
+	return false
+}
 func (h *Hub) LocalDesktop() *desktop.Engine {
-	if h.localDeskPool == nil {
+	pool := h.LocalDesktopPool()
+	if pool == nil {
 		return nil
 	}
-	return h.localDeskPool.Default()
+	return pool.Default()
 }
-func (h *Hub) LocalDesktopPool() *desktop.EnginePool { return h.localDeskPool }
-func (h *Hub) Desktop() *desktop.Coordinator         { return h.desktop }
+func (h *Hub) LocalDesktopPool() *desktop.EnginePool {
+	if h == nil {
+		return nil
+	}
+	h.localDeskMu.Lock()
+	defer h.localDeskMu.Unlock()
+	if h.localDeskClosed {
+		return nil
+	}
+	if h.localDeskPool == nil {
+		pool := desktop.NewEnginePool(h.localDeskCfg)
+		pool.SetHasTakeover(h.hasTakeoverForTarget)
+		h.localDeskPool = pool
+	}
+	return h.localDeskPool
+}
+func (h *Hub) PeekLocalDesktopPool() *desktop.EnginePool {
+	if h == nil {
+		return nil
+	}
+	h.localDeskMu.Lock()
+	defer h.localDeskMu.Unlock()
+	return h.localDeskPool
+}
+
+// LocalDesktopStatusEngine returns a lightweight desktop Engine for read-only
+// status, permissions, and virtual-display capability queries without eagerly
+// constructing an EnginePool (which triggers macOS SCStream prewarm).
+func (h *Hub) LocalDesktopStatusEngine() *desktop.Engine {
+	if h == nil {
+		return nil
+	}
+	h.localDeskMu.Lock()
+	defer h.localDeskMu.Unlock()
+	if h.localDeskClosed {
+		return nil
+	}
+	if h.localDeskPool != nil {
+		return h.localDeskPool.Default()
+	}
+	if h.localDeskProbe == nil {
+		h.localDeskProbe = desktop.NewEngineWithConfig(h.localDeskCfg)
+	}
+	return h.localDeskProbe
+}
+func (h *Hub) LocalDesktopVirtualSupported() bool {
+	if eng := h.LocalDesktopStatusEngine(); eng != nil {
+		return eng.VirtualSupported()
+	}
+	return false
+}
+func (h *Hub) Desktop() *desktop.Coordinator { return h.desktop }
 func (h *Hub) syncBotWorkspaceTokenLocked(bot *config.BotConfig) {
 	if h == nil || h.cfg == nil || bot == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return

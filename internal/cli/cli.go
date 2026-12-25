@@ -149,7 +149,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if (autoDesktop != nil && *autoDesktop) || h.Config().Desktop.AutoInstall {
-			go maybeAutoSetupDesktop(ctx, h.LocalDesktop())
+			go maybeAutoSetupDesktop(ctx, h)
 		}
 		restartReq, err := runServe(ctx, h, cfgPath)
 		h.Close()
@@ -666,12 +666,20 @@ func ServeWithRestart(ctx context.Context, root string, onRestart func(update.Re
 	}
 	return nil
 }
-func maybeAutoSetupDesktop(ctx context.Context, eng *desktop.Engine) {
-	if eng == nil {
+func maybeAutoSetupDesktop(ctx context.Context, h *hub.Hub) {
+	if h == nil {
 		return
 	}
-	st, err := eng.Status(ctx)
+	statusEng := h.LocalDesktopStatusEngine()
+	if statusEng == nil {
+		return
+	}
+	st, err := statusEng.Status(ctx)
 	if err != nil || st == nil || !st.Virtual || !st.Installable || len(st.MissingDeps) == 0 {
+		return
+	}
+	eng := h.LocalDesktop()
+	if eng == nil {
 		return
 	}
 	log.Printf("[desktop] headless virtual desktop missing deps (%s); attempting auto-install...", strings.Join(st.MissingDeps, ", "))
