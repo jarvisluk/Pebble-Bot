@@ -580,10 +580,20 @@ func (l *botLane) inFlightSeedSnapshot() (string, int) {
 	l.liveMu.Unlock()
 	return sid, tok
 }
+func formatLiveTurnID(sessionID string, turnNum int, startedAtMs int64) string {
+	var buf [64]byte
+	b := append(buf[:0], sessionID...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(turnNum), 10)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, startedAtMs, 10)
+	return string(b)
+}
 func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, startedAt time.Time) {
-	turnID := fmt.Sprintf("%s:%d:%d", sessionID, turnNum, startedAt.UnixMilli())
+	startedMs := startedAt.UnixMilli()
+	turnID := formatLiveTurnID(sessionID, turnNum, startedMs)
 	lane.liveMu.Lock()
-	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedAt.UnixMilli()}
+	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs}
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {
@@ -601,8 +611,9 @@ func (h *Hub) ensureLiveTurn(lane *botLane, sessionID string, turnNum int, start
 		lane.liveMu.Unlock()
 		return false
 	}
-	turnID := fmt.Sprintf("%s:%d:%d", sessionID, turnNum, startedAt.UnixMilli())
-	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedAt.UnixMilli()}
+	startedMs := startedAt.UnixMilli()
+	turnID := formatLiveTurnID(sessionID, turnNum, startedMs)
+	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs}
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {

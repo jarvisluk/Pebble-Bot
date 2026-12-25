@@ -584,6 +584,9 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 	return h.buildBotStatusWithActiveCount(snap, h.activeTaskCountForBot(snap.bot.ID))
 }
 func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCount int) BotStatus {
+	return h.buildBotStatusFromSnapPtr(&snap, activeTaskCount, nil, nil)
+}
+func (h *Hub) buildBotStatusFromSnapPtr(snap *botLaneSnapshot, activeTaskCount int, lastMsgDst *state.ChatMessage, sessRecDst *state.SessionRecord) BotStatus {
 	var sessPtr *state.SessionRecord
 	var lastMsgPtr *state.ChatMessage
 	archivedCount, routineErrorCount := 0, 0
@@ -593,11 +596,23 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 		archivedCount, routineErrorCount = stats.archivedCount, stats.routineErrorCount
 		pendingWakeups = cloneDeferredWakeups(stats.pendingWakeups)
 		if stats.hasLastMessage {
-			cp := stats.lastMessage
-			lastMsgPtr = &cp
+			if lastMsgDst != nil {
+				*lastMsgDst = stats.lastMessage
+				lastMsgPtr = lastMsgDst
+			} else {
+				cp := stats.lastMessage
+				lastMsgPtr = &cp
+			}
 		}
 		if stats.hasSession {
-			recCopy := stats.session
+			var recCopy *state.SessionRecord
+			if sessRecDst != nil {
+				*sessRecDst = stats.session
+				recCopy = sessRecDst
+			} else {
+				rc := stats.session
+				recCopy = &rc
+			}
 			var prof cachewindow.Profile
 			if stats.profileFound {
 				prof = stats.profile
@@ -621,7 +636,7 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 				modelForWindow = strings.TrimSpace(recCopy.Model)
 			}
 			recCopy.ContextWindowTokens = effectiveContextWindowTokensForModel(snap.effectiveSC, modelForWindow, recCopy.LastContextWindowTokens)
-			sessPtr = &recCopy
+			sessPtr = recCopy
 		}
 	}
 	// snap.bot.AllowedProjects, EnvRefs, RequiresBins, SessionContext, CoordinatorCanApprove
@@ -702,8 +717,10 @@ func (h *Hub) Status(botID string) ([]BotStatus, error) {
 		return out, nil
 	}
 	activeCounts := h.activeTaskCountsByBot()
-	for i, snap := range snaps {
-		out[i] = h.buildBotStatusWithActiveCount(snap, activeCounts[snap.bot.ID])
+	lastMsgs := make([]state.ChatMessage, len(snaps))
+	sessRecs := make([]state.SessionRecord, len(snaps))
+	for i := range snaps {
+		out[i] = h.buildBotStatusFromSnapPtr(&snaps[i], activeCounts[snaps[i].bot.ID], &lastMsgs[i], &sessRecs[i])
 	}
 	return out, nil
 }
