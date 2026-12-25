@@ -277,7 +277,18 @@ struct SettingsVaultTab: View {
                     .controlSize(platformControlSize)
                     .disabled(hub.vaultLoading)
                 }
-                HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("vaultFilterAll")), (.personal_info, hub.t("vaultFilterPersonal")), (.system_key, hub.t("vaultFilterSystem")), (.ssh_key, hub.t("vaultFilterSsh")), (.website_login, hub.t("vaultFilterLogin")), (.passkey, hub.t("vaultFilterPasskey"))])
+                HubOptionGrid(
+                    selection: $filter,
+                    options: [
+                        (.all, hub.t("vaultFilterAll")),
+                        (.personal_info, hub.t("vaultFilterPersonal")),
+                        (.system_key, hub.t("vaultFilterSystem")),
+                        (.ssh_key, hub.t("vaultFilterSsh")),
+                        (.website_login, hub.t("vaultFilterLogin")),
+                        (.passkey, hub.t("vaultFilterPasskey")),
+                    ],
+                    columns: 3
+                )
                 if !compact {
                     HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
                 }

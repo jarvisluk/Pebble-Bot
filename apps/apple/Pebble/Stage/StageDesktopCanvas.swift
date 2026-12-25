@@ -1074,13 +1074,14 @@ struct StageDesktopCanvas: View {
                         }
 
                         Section(hub.t("deskQualityPreset")) {
-                            Picker(hub.t("deskQualityPreset"), selection: $qualityPresetRaw) {
-                                ForEach(DesktopQualityPreset.allCases) { item in
-                                    Text(hub.t(item.i18nKey)).tag(item.rawValue)
-                                }
+                            HubOptionGrid(
+                                selection: $qualityPresetRaw,
+                                options: DesktopQualityPreset.allCases.map { ($0.rawValue, hub.t($0.i18nKey)) },
+                                columns: 2
+                            ) { _ in
+                                feedbackCount += 1
                             }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
+                            .padding(.vertical, 2)
 
                             if controlClient.displays.count > 1 {
                                 Picker(hub.t("deskSwitchDisplay"), selection: Binding(
@@ -1096,12 +1097,23 @@ struct StageDesktopCanvas: View {
                                 }
                             }
 
-                            Picker(hub.t("deskKeyRemap"), selection: $keyRemapModeRaw) {
-                                Text(hub.t("deskKeyRemapAuto")).tag(DesktopKeyRemapMode.auto.rawValue)
-                                Text(hub.t("deskKeyRemapSwap")).tag(DesktopKeyRemapMode.swapCmdCtrl.rawValue)
-                                Text(hub.t("deskKeyRemapRaw")).tag(DesktopKeyRemapMode.raw.rawValue)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(hub.t("deskKeyRemap"))
+                                    .font(AppFont.font(.body))
+                                    .foregroundStyle(p.text)
+                                HubOptionGrid(
+                                    selection: $keyRemapModeRaw,
+                                    options: [
+                                        (DesktopKeyRemapMode.auto.rawValue, hub.t("deskKeyRemapAuto")),
+                                        (DesktopKeyRemapMode.swapCmdCtrl.rawValue, hub.t("deskKeyRemapSwap")),
+                                        (DesktopKeyRemapMode.raw.rawValue, hub.t("deskKeyRemapRaw")),
+                                    ],
+                                    columns: 2
+                                ) { _ in
+                                    feedbackCount += 1
+                                }
                             }
-                            .pickerStyle(.segmented)
+                            .padding(.vertical, 2)
                         }
 
                         Section {

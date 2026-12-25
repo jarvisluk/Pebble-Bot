@@ -95,7 +95,7 @@ extension SettingsModelsTab {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HubSegmentedPicker(
+            HubOptionGrid(
                 selection: Binding(
                     get: { bgProvider },
                     set: { next in
@@ -125,7 +125,8 @@ extension SettingsModelsTab {
                 options: [
                     ("harness", hub.t("bgModelProviderHarness")),
                     ("openai", hub.t("bgModelProviderOpenAI")),
-                ]
+                ],
+                columns: compact ? 1 : 2
             )
             if bgProvider == "harness" {
                 HubFormField(label: hub.t("bgModelModel")) {

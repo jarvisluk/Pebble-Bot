@@ -23,6 +23,7 @@ extension HubStore {
 struct SettingsGeneralTab: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     @State private var uiModeCustomExpanded = false
     @State private var showSyncAllConfirm = false
     @State private var chatDetailSliderValue: Double = 1
@@ -127,7 +128,7 @@ struct SettingsGeneralTab: View {
         let modelManager = VoiceModelManager.shared
         let caps = VoiceDeviceCapabilities.current()
         return Section {
-            HubSegmentedPicker(
+            HubOptionGrid(
                 selection: Binding(
                     get: { vs.engineMode.rawValue },
                     set: { vs.engineMode = VoiceEngineMode(rawValue: $0) ?? .system }
@@ -135,7 +136,8 @@ struct SettingsGeneralTab: View {
                 options: [
                     (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
                     (VoiceEngineMode.local.rawValue, hub.t("voiceEngineLocal")),
-                ]
+                ],
+                columns: compact ? 1 : 2
             )
             Text(vs.engineMode == .system ? hub.t("voiceEngineSystemDesc") : hub.t("voiceEngineLocalDesc"))
                 .font(AppFont.font(.caption))
@@ -316,7 +318,7 @@ struct SettingsGeneralTab: View {
                     .foregroundStyle(p.text2)
                     .padding(.top, 2)
 
-                HubSegmentedPicker(
+                HubOptionGrid(
                     selection: Binding(
                         get: { vpMode },
                         set: { next in
@@ -342,7 +344,8 @@ struct SettingsGeneralTab: View {
                     options: [
                         ("followBg", hub.t("voicePolishModeFollowBg")),
                         ("dedicated", hub.t("voicePolishModeDedicated")),
-                    ]
+                    ],
+                    columns: compact ? 1 : 2
                 )
 
                 if vpMode == "followBg" {
@@ -360,7 +363,7 @@ struct SettingsGeneralTab: View {
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HubSegmentedPicker(
+                    HubOptionGrid(
                         selection: Binding(
                             get: { vpProvider },
                             set: { next in
@@ -375,7 +378,8 @@ struct SettingsGeneralTab: View {
                         options: [
                             ("harness", hub.t("bgModelProviderHarness")),
                             ("openai", hub.t("bgModelProviderOpenAI")),
-                        ]
+                        ],
+                        columns: compact ? 1 : 2
                     )
 
                     if vpProvider == "harness" {
