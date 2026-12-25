@@ -1,4 +1,4 @@
-import type { ActiveDesktopTarget, AttachProjectRequest, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, WorkspaceFileContent, WorkspaceListResult } from '../types'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
+import type { ActiveDesktopTarget, AttachProjectRequest, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
 const SAFE_HTTPS_URL_CACHE_MAX = 256;
 const safeHttpsUrlCache = new Map<string, string>();
 
@@ -721,4 +721,67 @@ export async function listBotContextReceipts(
 export async function getTaskContextReceipt(taskId: string): Promise<ContextReceipt | null> {
   const res = await api<ContextReceipt | null>(`/api/tasks/${encodeURIComponent(taskId)}/context-receipt`);
   return res ?? null;
+}
+
+export async function transcribeVoiceAudio(
+  audio: Blob,
+  opts: { filename?: string; language?: string; prompt?: string; hotwords?: string[]; signal?: AbortSignal } = {},
+): Promise<VoiceTranscribeResult> {
+  const attemptSig = createAttemptSignal(opts.signal, 65000);
+  try {
+    const res = await fetchWithLoopbackAuthRetry('/api/voice/transcribe', () => {
+      const form = new FormData();
+      form.append('file', audio, opts.filename || 'dictation.wav');
+      if (opts.language && opts.language.trim() && opts.language.trim() !== 'auto') {
+        form.append('language', opts.language.trim());
+      }
+      if (opts.prompt && opts.prompt.trim()) {
+        form.append('prompt', opts.prompt.trim());
+      }
+      if (opts.hotwords && opts.hotwords.length > 0) {
+        form.append('hotwords', opts.hotwords.join(', '));
+      }
+      return {
+        method: 'POST',
+        headers: {
+          'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+          'X-Pebble-Client': 'web',
+          'X-Pebble-App': 'pebble',
+        },
+        body: form,
+        signal: attemptSig.signal,
+      };
+    });
+    if (res.status === 401) {
+      unauthorizedHandler?.();
+      throw new APIError('unauthorized', 401);
+    }
+    let data: unknown = undefined;
+    try {
+      data = await res.json();
+    } catch {
+      data = undefined;
+    }
+    if (!res.ok) throw buildAPIError(res.status, data);
+    return (data ?? { text: '' }) as VoiceTranscribeResult;
+  } catch (err) {
+    if (attemptSig.timedOut()) throw new APIError('transcription timed out', 408, 'voice_asr_timeout');
+    throw err;
+  } finally {
+    attemptSig.cleanup();
+  }
+}
+
+export async function polishVoiceTranscript(
+  text: string,
+  opts: { language?: string; hotwords?: string[] } = {},
+): Promise<VoicePolishResult> {
+  return api<VoicePolishResult>('/api/voice/polish', {
+    method: 'POST',
+    body: {
+      text,
+      language: opts.language || 'auto',
+      hotwords: opts.hotwords || [],
+    },
+  });
 }

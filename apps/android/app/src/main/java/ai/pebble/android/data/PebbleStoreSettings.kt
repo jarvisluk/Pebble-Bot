@@ -464,6 +464,28 @@ internal suspend fun PebbleStore.polishVoiceTranscriptImpl(
         ),
     )
 
+internal suspend fun PebbleStore.testVoiceASRImpl(override: Map<String, Any?>? = null): VoiceASRTestResp =
+    api.call(
+        "/api/settings/voice-asr/test",
+        method = "POST",
+        body = override ?: emptyMap<String, Any?>(),
+    )
+
+internal suspend fun PebbleStore.transcribeVoiceAudioImpl(
+    bytes: ByteArray,
+    filename: String = "dictation.wav",
+    mimeType: String = "audio/wav",
+    language: String = "auto",
+    hotwords: List<String> = emptyList(),
+): VoiceTranscribeResult =
+    api.transcribeVoice(
+        bytes = bytes,
+        filename = filename,
+        mimeType = mimeType,
+        language = language,
+        hotwords = hotwords,
+    )
+
 @Immutable
 @Serializable
 data class ContextReceipt(

@@ -114,8 +114,11 @@ internal fun VoiceRecordingHud(
                                 ) {
                                     TagPill(
                                         text = store.t(
-                                            if (state.engine == VoiceEngineMode.LOCAL) "voiceEngineLocal"
-                                            else "voiceEngineSystem",
+                                            when (state.engine) {
+                                                VoiceEngineMode.LOCAL -> "voiceEngineLocal"
+                                                VoiceEngineMode.CUSTOM_API -> "voiceEngineCustomApi"
+                                                VoiceEngineMode.SYSTEM -> "voiceEngineSystem"
+                                            },
                                         ),
                                         bg = p.s1,
                                         fg = p.text2,

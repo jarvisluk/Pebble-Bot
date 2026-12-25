@@ -45,10 +45,12 @@ class VoiceInputController(
     private val settingsProvider: () -> VoiceSettings,
     private val systemEngine: VoiceRecognitionEngine,
     private val localEngine: VoiceRecognitionEngine,
+    private val customApiEngine: VoiceRecognitionEngine? = null,
     private val hasAudioPermission: () -> Boolean,
     private val onRequestAudioPermission: () -> Unit,
     private val onCommitText: (text: String, autoSend: Boolean) -> Unit,
     private val fallbackNoticeText: () -> String = { "Local model unavailable; switched to system speech recognition." },
+    private val customApiFallbackNoticeText: () -> String = { "Custom ASR unavailable; switched to system speech recognition." },
     private val permissionRequiredText: () -> String = { "Microphone permission is required for voice input." },
     private val noSpeechText: () -> String = { "No speech detected" },
     private val polishTranscript: (suspend (text: String, language: String, hotwords: List<String>) -> String)? = null,
@@ -82,21 +84,49 @@ class VoiceInputController(
         }
 
         val settings = settingsProvider()
-        val preferLocal = settings.engineMode == VoiceEngineMode.LOCAL
-        if (preferLocal) {
-            startEngine(
-                engine = localEngine,
-                language = settings.language,
-                allowFallbackToSystem = settings.autoFallbackToSystem,
-                isFallback = false,
-            )
-        } else {
-            startEngine(
-                engine = systemEngine,
-                language = settings.language,
-                allowFallbackToSystem = false,
-                isFallback = false,
-            )
+        when (settings.engineMode) {
+            VoiceEngineMode.CUSTOM_API -> {
+                if (customApiEngine != null) {
+                    startEngine(
+                        engine = customApiEngine,
+                        language = settings.language,
+                        allowFallbackToSystem = settings.autoFallbackToSystem,
+                        isFallback = false,
+                        fallbackTextProvider = customApiFallbackNoticeText,
+                    )
+                } else if (settings.autoFallbackToSystem) {
+                    startEngine(
+                        engine = systemEngine,
+                        language = settings.language,
+                        allowFallbackToSystem = false,
+                        isFallback = true,
+                        fallbackTextProvider = customApiFallbackNoticeText,
+                    )
+                } else {
+                    _state.value = VoiceInputUiState.Error(
+                        code = VoiceEngineErrorCode.UNAVAILABLE,
+                        message = customApiFallbackNoticeText(),
+                    )
+                }
+            }
+            VoiceEngineMode.LOCAL -> {
+                startEngine(
+                    engine = localEngine,
+                    language = settings.language,
+                    allowFallbackToSystem = settings.autoFallbackToSystem,
+                    isFallback = false,
+                    fallbackTextProvider = fallbackNoticeText,
+                )
+            }
+            VoiceEngineMode.SYSTEM -> {
+                startEngine(
+                    engine = systemEngine,
+                    language = settings.language,
+                    allowFallbackToSystem = false,
+                    isFallback = false,
+                    fallbackTextProvider = fallbackNoticeText,
+                )
+            }
         }
     }
 
@@ -160,6 +190,7 @@ class VoiceInputController(
         activeEngine = null
         systemEngine.release()
         localEngine.release()
+        customApiEngine?.release()
         _state.value = VoiceInputUiState.Idle
     }
 
@@ -168,11 +199,12 @@ class VoiceInputController(
         language: VoiceLanguage,
         allowFallbackToSystem: Boolean,
         isFallback: Boolean,
+        fallbackTextProvider: () -> String = fallbackNoticeText,
     ) {
         activeEngine?.cancel()
         activeEngine = engine
         usedFallbackInSession = isFallback
-        sessionFallbackNotice = if (isFallback) fallbackNoticeText() else null
+        sessionFallbackNotice = if (isFallback) fallbackTextProvider() else null
 
         val sessionId = ++activeSessionId
         _state.value = VoiceInputUiState.Listening(
@@ -262,12 +294,13 @@ class VoiceInputController(
 
                 override fun onError(code: String, message: String, recoverable: Boolean) {
                     if (sessionId != activeSessionId) return
-                    if (allowFallbackToSystem && !isFallback && engine.kind == VoiceEngineMode.LOCAL && recoverable) {
+                    if (allowFallbackToSystem && !isFallback && (engine.kind == VoiceEngineMode.LOCAL || engine.kind == VoiceEngineMode.CUSTOM_API) && recoverable) {
                         startEngine(
                             engine = systemEngine,
                             language = language,
                             allowFallbackToSystem = false,
                             isFallback = true,
+                            fallbackTextProvider = fallbackTextProvider,
                         )
                         return
                     }

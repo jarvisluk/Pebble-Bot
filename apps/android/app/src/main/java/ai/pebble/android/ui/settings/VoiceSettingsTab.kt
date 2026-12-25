@@ -88,6 +88,7 @@ fun VoiceSettingsTab(
             val engines = listOf(
                 VoiceEngineMode.SYSTEM to store.t("voiceEngineSystem"),
                 VoiceEngineMode.LOCAL to store.t("voiceEngineLocal"),
+                VoiceEngineMode.CUSTOM_API to store.t("voiceEngineCustomApi"),
             )
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 engines.forEachIndexed { idx, (mode, label) ->
@@ -101,8 +102,11 @@ fun VoiceSettingsTab(
             }
             Text(
                 text = store.t(
-                    if (settings.engineMode == VoiceEngineMode.LOCAL) "voiceEngineLocalDesc"
-                    else "voiceEngineSystemDesc",
+                    when (settings.engineMode) {
+                        VoiceEngineMode.LOCAL -> "voiceEngineLocalDesc"
+                        VoiceEngineMode.CUSTOM_API -> "voiceEngineCustomApiDesc"
+                        VoiceEngineMode.SYSTEM -> "voiceEngineSystemDesc"
+                    },
                 ),
                 color = p.mute,
                 fontSize = PebbleFont.caption,
@@ -149,6 +153,15 @@ fun VoiceSettingsTab(
                 )
             }
             Text(store.t("voiceSectionDesc"), color = p.mute, fontSize = PebbleFont.caption)
+        }
+    }
+
+    if (store.isConnected) {
+        SectionHeader(store.t("voiceAsrSectionTitle"))
+        SectionCard {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                VoiceASRSettingsSubSection(store = store)
+            }
         }
     }
 
@@ -360,6 +373,238 @@ fun VoiceSettingsTab(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoiceASRSettingsSubSection(
+    store: PebbleStore,
+) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    val savedAsr = store.settings?.voiceAsr
+
+    var baseUrl by remember(savedAsr?.baseUrl) { mutableStateOf(savedAsr?.baseUrl.orEmpty()) }
+    var model by remember(savedAsr?.model) { mutableStateOf(savedAsr?.model.orEmpty()) }
+    var apiKey by remember(savedAsr?.hasApiKey) { mutableStateOf("") }
+    var clearApiKey by remember(savedAsr?.hasApiKey) { mutableStateOf(false) }
+    var showApiKey by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var testOk by remember { mutableStateOf<Boolean?>(null) }
+    var testMessage by remember { mutableStateOf("") }
+
+    val hasSavedKey = (savedAsr?.hasApiKey == true) && !clearApiKey
+    val hasAnyValue = baseUrl.isNotBlank() || model.isNotBlank() || apiKey.isNotBlank() || hasSavedKey
+    val isDirty = baseUrl.trim() != savedAsr?.baseUrl.orEmpty().trim() ||
+        model.trim() != savedAsr?.model.orEmpty().trim() ||
+        apiKey.trim().isNotEmpty() ||
+        clearApiKey
+
+    fun buildPayload(clearAll: Boolean = false): Map<String, Any?> {
+        if (clearAll) {
+            return mapOf(
+                "baseUrl" to "",
+                "model" to "",
+                "clearApiKey" to true,
+            )
+        }
+        val body = linkedMapOf<String, Any?>(
+            "baseUrl" to baseUrl.trim(),
+            "model" to model.trim(),
+        )
+        if (clearApiKey) {
+            body["clearApiKey"] = true
+        } else if (apiKey.trim().isNotEmpty()) {
+            body["apiKey"] = apiKey.trim()
+        }
+        return body
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(store.t("voiceAsrSectionDesc"), color = p.mute, fontSize = PebbleFont.caption)
+        val readyLabel = savedAsr?.effectiveLabel?.trim().orEmpty()
+        if (savedAsr?.configured == true && readyLabel.isNotEmpty()) {
+            Text(
+                text = store.t("voiceAsrReadySummary", mapOf("label" to readyLabel)),
+                color = p.sageInk,
+                fontSize = PebbleFont.caption,
+            )
+        }
+
+        Text(store.t("voiceAsrBaseUrl"), color = p.text2, fontSize = PebbleFont.caption)
+        OutlinedTextField(
+            value = baseUrl,
+            onValueChange = {
+                testOk = null
+                testMessage = ""
+                baseUrl = it
+            },
+            placeholder = { Text(store.t("voiceAsrBaseUrlPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+            shape = PebbleDimens.rowShape,
+            colors = pebbleFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text(store.t("voiceAsrModel"), color = p.text2, fontSize = PebbleFont.caption)
+        OutlinedTextField(
+            value = model,
+            onValueChange = {
+                testOk = null
+                testMessage = ""
+                model = it
+            },
+            placeholder = { Text(store.t("voiceAsrModelPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) },
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
+            shape = PebbleDimens.rowShape,
+            colors = pebbleFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text(store.t("voiceAsrApiKey"), color = p.text2, fontSize = PebbleFont.caption)
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = {
+                testOk = null
+                testMessage = ""
+                apiKey = it
+                clearApiKey = false
+            },
+            placeholder = {
+                Text(
+                    store.t(if (hasSavedKey) "voiceAsrApiKeySetPh" else "voiceAsrApiKeyPh"),
+                    fontSize = PebbleFont.secondary,
+                )
+            },
+            singleLine = true,
+            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showApiKey = !showApiKey }) {
+                    Icon(
+                        painter = painterResource(if (showApiKey) PebbleIcons.VisibilityOff else PebbleIcons.Visibility),
+                        contentDescription = store.t(if (showApiKey) "hide" else "show"),
+                        tint = p.mute,
+                    )
+                }
+            },
+            shape = PebbleDimens.rowShape,
+            colors = pebbleFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (hasSavedKey) {
+            OutlinedButton(onClick = {
+                testOk = null
+                testMessage = ""
+                apiKey = ""
+                clearApiKey = true
+            }) {
+                Text(store.t("bgModelApiKeyClear"), color = p.text, fontSize = PebbleFont.secondary)
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    saving = true
+                    testOk = null
+                    testMessage = ""
+                    val payload = buildPayload()
+                    scope.launch {
+                        try {
+                            store.saveSettings(mapOf("voiceAsr" to payload))
+                            apiKey = ""
+                            clearApiKey = false
+                        } catch (e: Throwable) {
+                            testOk = false
+                            testMessage = store.t("voiceAsrTestFailed", mapOf("err" to errText(e, store.t("opFailed"))))
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+                enabled = !saving && !testing && isDirty,
+                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.onAccent)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(store.t("save"), fontSize = PebbleFont.secondary)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    testing = true
+                    testOk = null
+                    testMessage = ""
+                    val payload = buildPayload()
+                    scope.launch {
+                        try {
+                            val res = store.testVoiceASR(payload)
+                            if (res.ok) {
+                                testOk = true
+                                testMessage = store.t("voiceAsrTestOk", mapOf("ms" to (res.latencyMs ?: 0L).toString()))
+                            } else {
+                                testOk = false
+                                testMessage = store.t("voiceAsrTestFailed", mapOf("err" to (res.error ?: "unknown error")))
+                            }
+                        } catch (e: Throwable) {
+                            testOk = false
+                            testMessage = store.t("voiceAsrTestFailed", mapOf("err" to errText(e, store.t("opFailed"))))
+                        } finally {
+                            testing = false
+                        }
+                    }
+                },
+                enabled = !testing && !saving && baseUrl.isNotBlank(),
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text(store.t("voiceAsrTesting"), color = p.text, fontSize = PebbleFont.secondary)
+                } else {
+                    Text(store.t("voiceAsrTestBtn"), color = p.text, fontSize = PebbleFont.secondary)
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    saving = true
+                    testOk = null
+                    testMessage = ""
+                    scope.launch {
+                        try {
+                            store.saveSettings(mapOf("voiceAsr" to buildPayload(clearAll = true)))
+                            baseUrl = ""
+                            model = ""
+                            apiKey = ""
+                            clearApiKey = false
+                        } catch (e: Throwable) {
+                            testOk = false
+                            testMessage = store.t("voiceAsrTestFailed", mapOf("err" to errText(e, store.t("opFailed"))))
+                        } finally {
+                            saving = false
+                        }
+                    }
+                },
+                enabled = !testing && !saving && hasAnyValue,
+            ) {
+                Text(store.t("voiceAsrClearBtn"), color = p.text, fontSize = PebbleFont.secondary)
+            }
+        }
+
+        if (testMessage.isNotEmpty()) {
+            Text(text = testMessage, color = if (testOk == true) p.sageInk else p.danger, fontSize = PebbleFont.caption)
         }
     }
 }

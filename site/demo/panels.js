@@ -34,8 +34,12 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-group-lbl">${isZh ? '语音识别与输入' : 'Recognition & Input'}</div>
       <div class="pb-set-card">
         <div class="pb-set-row">
-          <div><div class="pb-set-k">${isZh ? '识别引擎' : 'Recognition Engine'}</div><div class="pb-set-d">${isZh ? '设备端本地模型与系统自带语音识别切换' : 'Switch between on-device local ASR and system dictation'}</div></div>
-          <span class="pb-sem-ok">${isZh ? 'Qwen3-ASR 0.6B' : 'Qwen3-ASR 0.6B'}</span>
+          <div><div class="pb-set-k">${isZh ? '识别引擎' : 'Recognition Engine'}</div><div class="pb-set-d">${isZh ? '支持系统自带、设备端本地模型与自定义 OpenAI 兼容 ASR API' : 'Switch between system dictation, on-device ASR, and custom OpenAI-compatible ASR API'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '自定义 API' : 'Custom API'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '自定义语音识别 API' : 'Custom ASR API'}</div><div class="pb-set-d">${isZh ? '在 Hub 配置本机 whisper.cpp / faster-whisper / FunASR，手机与 Web 直接复用' : 'Configure local whisper.cpp / faster-whisper / FunASR on Hub and share across mobile & Web'}</div></div>
+          <span class="pb-sem-ok">127.0.0.1:8000</span>
         </div>
         <div class="pb-set-row">
           <div><div class="pb-set-k">${isZh ? '语音润色代理' : 'Voice Polish Agent'}</div><div class="pb-set-d">${isZh ? '识别后自动修正标点、同音字并结合自定义词表润色' : 'Fixes punctuation, homophones, and code vocabulary after dictation'}</div></div>

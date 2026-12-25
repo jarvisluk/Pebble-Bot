@@ -15,6 +15,7 @@ import UIKit; typealias PlatformImage = UIImage
 //     apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift \
 //     apps/apple/Pebble/Voice/SystemSpeechEngine.swift \
 //     apps/apple/Pebble/Voice/LocalQwenASREngine.swift \
+//     apps/apple/Pebble/Voice/CustomAPISpeechEngine.swift \
 //     apps/apple/Pebble/Voice/VoiceInputController.swift \
 //     -o /tmp/voice_input_tests && /tmp/voice_input_tests
 
@@ -597,6 +598,74 @@ struct VoiceInputTestsRunner {
         let expectedDual = ["Pebble Hub", "Qwen3-ASR", "VoicePolishModel", "MyBot", "coreml"]
         check(dualEngine.lastHotwords == expectedDual, "dual-path forwards merged hotwords to ASR engine")
         check(dualPolishHotwords == expectedDual, "dual-path forwards merged hotwords to polishHandler")
+
+        // 16. Custom ASR API engine mode, WAV encoding, transcription & fallback
+        let asrSettings = VoiceSettings(defaults: defaults)
+        asrSettings.engineMode = .customApi
+        asrSettings.language = .zh
+        asrSettings.polishEnabled = false
+        let asrReloaded = VoiceSettings(defaults: defaults)
+        check(asrReloaded.engineMode == .customApi, "persisted engineMode is .customApi")
+
+        let encodedWav = WavAudioEncoder.encodePCM16(samples: Array(repeating: 0.25, count: 2000), sampleRate: 16_000)
+        let decodedWav = try! WavFixtureReader.read(data: encodedWav)
+        check(decodedWav.sampleRate == 16_000 && decodedWav.channels == 1 && decodedWav.bitsPerSample == 16 && decodedWav.samples.count == 2000, "WavAudioEncoder produces valid 16kHz mono PCM16 WAV")
+
+        final class StaticCaptureSource: VoiceAudioCaptureSource, @unchecked Sendable {
+            let samples: [Float]
+            init(samples: [Float]) { self.samples = samples }
+            func start(onSamples: @escaping @Sendable ([Float]) -> Void, onLevel: @escaping @Sendable (Double) -> Void) async throws {
+                onLevel(0.4)
+                onSamples(samples)
+            }
+            func stop() async -> [Float] { samples }
+            func cancel() async {}
+        }
+
+        final class CaptureBox: @unchecked Sendable {
+            var wavBytes = 0
+            var lang = ""
+            var hotwords: [String] = []
+        }
+        let box = CaptureBox()
+        let customEngine = CustomAPISpeechEngine(
+            captureSource: StaticCaptureSource(samples: Array(repeating: 0.1, count: 3200)),
+            transcribeHandler: { data, _, _, lang, hw in
+                box.wavBytes = data.count
+                box.lang = lang
+                box.hotwords = hw
+                return "hello from custom api"
+            }
+        )
+        let customCtrl = VoiceInputController(
+            settings: asrSettings,
+            systemEngineFactory: { MockVoiceEngine(badge: "Sys", finalText: "sys fallback") },
+            localEngineFactory: { _ in nil },
+            customApiEngineFactory: { customEngine },
+            permissionRequester: { .failure(.speechPermissionDenied) },
+            micPermissionRequester: { .success(()) }
+        )
+        await customCtrl.start(hotwords: ["Pebble Hub", "SenseVoice"])
+        check(customCtrl.activeEngineBadge == "Custom API" && customCtrl.isRecording, "customApi mode starts without SFSpeechRecognizer permission")
+        let customText = await customCtrl.stopAndCommit()
+        check(customText == "hello from custom api", "customApi mode commits transcribed text")
+        check(box.wavBytes == 44 + 3200 * 2 && box.lang == "zh" && box.hotwords == ["Pebble Hub", "SenseVoice"], "CustomAPISpeechEngine forwards WAV, language, and hotwords")
+
+        // Unconfigured customApi falls back to system when autoFallbackToSystem is enabled
+        asrSettings.autoFallbackToSystem = true
+        let asrFallbackSys = MockVoiceEngine(badge: "SysFB", finalText: "system rescue")
+        let fbCtrl = VoiceInputController(
+            settings: asrSettings,
+            systemEngineFactory: { asrFallbackSys },
+            localEngineFactory: { _ in nil },
+            permissionRequester: { .success(()) },
+            micPermissionRequester: { .success(()) }
+        )
+        fbCtrl.isCustomApiConfigured = { false }
+        await fbCtrl.start(hotwords: [])
+        check(fbCtrl.fallbackNoticeVisible && fbCtrl.fallbackNoticeKey == "voiceAsrFallbackNotice" && fbCtrl.activeEngineBadge == "SysFB", "unconfigured customApi falls back to system with voiceAsrFallbackNotice")
+        let fbText = await fbCtrl.stopAndCommit()
+        check(fbText == "system rescue", "customApi fallback commits system transcript")
 
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

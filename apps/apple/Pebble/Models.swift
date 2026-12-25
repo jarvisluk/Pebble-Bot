@@ -563,6 +563,7 @@ struct SettingsData: Codable {
     var subagentHarness: String? = nil; var subagentModel: String? = nil
     var backgroundModel: BackgroundModelConfig? = nil
     var voicePolishModel: VoicePolishModelConfig? = nil
+    var voiceAsr: VoiceASRConfig? = nil
     var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var strictHarnessIsolation: Bool?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil

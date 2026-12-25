@@ -4,11 +4,26 @@ import type {
   BackgroundModelTestResult,
   ResolvedLang,
   SettingsData,
+  VoiceASRTestResult,
 } from '../../types';
 import { api } from '../../lib/api';
 import { installedHarnesses as getInstalledHarnesses, isHarnessAvailableInMesh } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
+import {
+  loadWebVoicePrefs,
+  parseVoiceVocabularyTerms,
+  saveWebVoicePrefs,
+  type WebVoiceLanguage,
+  type WebVoicePrefs,
+} from '../../lib/voiceAudio';
 import { ModelPickerField } from '../ModelPickerField';
+
+interface VoiceASRDraft {
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  clearApiKey: boolean;
+}
 
 interface VoicePolishDraft {
   provider: BackgroundModelProvider;
@@ -34,6 +49,13 @@ interface VoiceTabProps {
   resetRef?: React.MutableRefObject<(() => void) | null>;
 }
 
+const EMPTY_ASR_DRAFT: VoiceASRDraft = {
+  baseUrl: '',
+  model: '',
+  apiKey: '',
+  clearApiKey: false,
+};
+
 const EMPTY_DRAFT: VoicePolishDraft = {
   provider: 'harness',
   harness: '',
@@ -42,6 +64,19 @@ const EMPTY_DRAFT: VoicePolishDraft = {
   apiKey: '',
   clearApiKey: false,
 };
+
+function buildAsrPayload(draft: VoiceASRDraft): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    baseUrl: draft.baseUrl.trim(),
+    model: draft.model.trim(),
+  };
+  if (draft.clearApiKey) {
+    body.clearApiKey = true;
+  } else if (draft.apiKey.trim()) {
+    body.apiKey = draft.apiKey.trim();
+  }
+  return body;
+}
 
 function buildPayload(draft: VoicePolishDraft): Record<string, unknown> {
   const body: Record<string, unknown> = {
@@ -81,6 +116,60 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   const installedHarnesses = useMemo(() => getInstalledHarnesses(settings), [settings]);
   const defaultHarness = settings?.defaultHarness || installedHarnesses[0]?.id || '';
 
+  // Custom ASR API (OpenAI-Compatible) state
+  const asrBaseline = useMemo<VoiceASRDraft>(() => {
+    const cfg = settings?.voiceAsr;
+    return {
+      baseUrl: (cfg?.baseUrl || '').trim(),
+      model: (cfg?.model || '').trim(),
+      apiKey: '',
+      clearApiKey: false,
+    };
+  }, [settings?.voiceAsr]);
+
+  const [asrDraft, setAsrDraft] = useState<VoiceASRDraft>(() => ({ ...asrBaseline }));
+  const [asrTouched, setAsrTouched] = useState(false);
+  const [asrSaving, setAsrSaving] = useState(false);
+  const [asrTesting, setAsrTesting] = useState(false);
+  const [asrTestMsg, setAsrTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [asrErr, setAsrErr] = useState('');
+
+  useEffect(() => {
+    if (!settings || asrTouched) return;
+    setAsrDraft({ ...asrBaseline });
+  }, [settings, asrBaseline, asrTouched]);
+
+  const savedAsr = settings?.voiceAsr;
+  const hasSavedAsrKey = Boolean(savedAsr?.hasApiKey) && !asrDraft.clearApiKey;
+  const hasAnyAsrValue = Boolean(
+    asrDraft.baseUrl.trim() || asrDraft.model.trim() || asrDraft.apiKey.trim() || hasSavedAsrKey,
+  );
+
+  const isAsrDirty = useMemo(() => {
+    if (!settings || !asrTouched) return false;
+    return (
+      asrDraft.baseUrl.trim() !== asrBaseline.baseUrl ||
+      asrDraft.model.trim() !== asrBaseline.model ||
+      Boolean(asrDraft.apiKey.trim()) ||
+      asrDraft.clearApiKey
+    );
+  }, [settings, asrTouched, asrDraft, asrBaseline]);
+
+  // Web local dictation preferences (language, polish toggle, custom vocabulary)
+  const [webPrefs, setWebPrefs] = useState<WebVoicePrefs>(() => loadWebVoicePrefs());
+  const updateWebPrefs = useCallback((patch: Partial<WebVoicePrefs>) => {
+    setWebPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveWebVoicePrefs(next);
+      return next;
+    });
+  }, []);
+  const vocabTerms = useMemo(
+    () => parseVoiceVocabularyTerms(webPrefs.customVocabularyRaw),
+    [webPrefs.customVocabularyRaw],
+  );
+
+  // Voice Polish Agent state
   const baseline = useMemo(() => {
     const cfg = settings?.voicePolishModel;
     const isDedicated = Boolean(cfg && (cfg.inheritsBackground === false || (cfg.configured && cfg.inheritsBackground !== true)));
@@ -135,8 +224,77 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   }, [settings, touched, mode, draft, baseline.draft]);
 
   useEffect(() => {
-    onDirtyChange?.(isOpenAIDirty);
-  }, [isOpenAIDirty, onDirtyChange]);
+    onDirtyChange?.(isAsrDirty || isOpenAIDirty);
+  }, [isAsrDirty, isOpenAIDirty, onDirtyChange]);
+
+  const saveVoiceAsr = useCallback(
+    async (nextDraft: VoiceASRDraft): Promise<boolean> => {
+      setAsrSaving(true);
+      setAsrErr('');
+      try {
+        const updated = await api<SettingsData>('/api/settings', {
+          method: 'PATCH',
+          body: { voiceAsr: buildAsrPayload(nextDraft) },
+        });
+        onSettingsUpdated(updated);
+        setAsrTouched(false);
+        setAsrDraft((cur) => ({ ...cur, apiKey: '', clearApiKey: false }));
+        return true;
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          setAsrErr(e.message);
+        }
+        return false;
+      } finally {
+        setAsrSaving(false);
+      }
+    },
+    [onSettingsUpdated],
+  );
+
+  const saveCurrentAsr = useCallback(async (): Promise<boolean> => {
+    const ok = await saveVoiceAsr(asrDraft);
+    if (ok) onToast(t('saved'));
+    return ok;
+  }, [asrDraft, saveVoiceAsr, onToast, t]);
+
+  const clearAsr = useCallback(async () => {
+    setAsrDraft({ ...EMPTY_ASR_DRAFT });
+    setAsrTouched(false);
+    setAsrTestMsg(null);
+    setAsrErr('');
+    const ok = await saveVoiceAsr({ ...EMPTY_ASR_DRAFT, clearApiKey: true });
+    if (ok) onToast(t('saved'));
+  }, [saveVoiceAsr, onToast, t]);
+
+  const runAsrTest = async () => {
+    if (!asrDraft.baseUrl.trim()) {
+      setAsrTestMsg({ ok: false, text: t('voiceAsrNotConfigured') });
+      return;
+    }
+    setAsrTesting(true);
+    setAsrTestMsg(null);
+    setAsrErr('');
+    try {
+      const res = await api<VoiceASRTestResult>('/api/settings/voice-asr/test', {
+        method: 'POST',
+        body: buildAsrPayload(asrDraft),
+      });
+      if (res.ok) {
+        const msg = t('voiceAsrTestOk', { ms: res.latencyMs ?? 0 });
+        setAsrTestMsg({ ok: true, text: msg });
+        onToast(msg);
+      } else {
+        setAsrTestMsg({ ok: false, text: t('voiceAsrTestFailed', { err: res.error || 'unknown error' }) });
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message !== 'unauthorized') {
+        setAsrTestMsg({ ok: false, text: t('voiceAsrTestFailed', { err: e.message }) });
+      }
+    } finally {
+      setAsrTesting(false);
+    }
+  };
 
   const saveVoicePolish = useCallback(
     async (nextDraft: VoicePolishDraft): Promise<boolean> => {
@@ -177,22 +335,47 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
     return ok;
   }, [draft, saveVoicePolish, onToast, t]);
 
+  const saveAllDirty = useCallback(async (): Promise<boolean> => {
+    let ok = true;
+    if (isAsrDirty) {
+      ok = (await saveVoiceAsr(asrDraft)) && ok;
+    }
+    if (isOpenAIDirty) {
+      ok = (await saveVoicePolish(draft)) && ok;
+    }
+    if (ok && (isAsrDirty || isOpenAIDirty)) {
+      onToast(t('saved'));
+    }
+    return ok;
+  }, [isAsrDirty, isOpenAIDirty, asrDraft, draft, saveVoiceAsr, saveVoicePolish, onToast, t]);
+
   const resetForm = useCallback(() => {
+    setAsrTouched(false);
+    setAsrErr('');
+    setAsrTestMsg(null);
+    setAsrDraft({ ...asrBaseline });
     setTouched(false);
     setErr('');
     setTestMsg(null);
     setMode(baseline.isDedicated ? 'dedicated' : 'followBg');
     setDraft({ ...baseline.draft });
-  }, [baseline]);
+  }, [asrBaseline, baseline]);
 
   useEffect(() => {
-    if (saveRef) saveRef.current = saveCurrentOpenAI;
+    if (saveRef) saveRef.current = saveAllDirty;
     if (resetRef) resetRef.current = resetForm;
     return () => {
       if (saveRef) saveRef.current = null;
       if (resetRef) resetRef.current = null;
     };
-  }, [saveRef, resetRef, saveCurrentOpenAI, resetForm]);
+  }, [saveRef, resetRef, saveAllDirty, resetForm]);
+
+  const updateAsrDraft = (patch: Partial<VoiceASRDraft>) => {
+    setAsrTouched(true);
+    setAsrTestMsg(null);
+    setAsrErr('');
+    setAsrDraft((prev) => ({ ...prev, ...patch }));
+  };
 
   const updateDraft = (patch: Partial<VoicePolishDraft>) => {
     setTouched(true);
@@ -227,9 +410,109 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
   };
 
   const bgLabel = (settings?.backgroundModel?.effectiveLabel || '').trim();
+  const asrLabel = (savedAsr?.effectiveLabel || '').trim();
 
   return (
     <div id="sTabVoice" className="tab-pane tab-anim">
+      <div className="set-group">
+        <div className="set-group-hd">
+          <h2>{t('voiceAsrSectionTitle')}</h2>
+        </div>
+
+        <section id="sVoiceAsrCard" className="set-card">
+          <div className="set-stack">
+            <div className="set-card-desc">{t('voiceAsrSectionDesc')}</div>
+            {savedAsr?.configured && asrLabel && (
+              <div className="bg-model-summary">
+                <div className="bg-model-summary-meta">
+                  <span className="bg-model-summary-val">{t('voiceAsrReadySummary', { label: asrLabel })}</span>
+                </div>
+              </div>
+            )}
+            <div className="two">
+              <div className="fld">
+                <label htmlFor="sVoiceAsrBaseUrl">{t('voiceAsrBaseUrl')}</label>
+                <input
+                  id="sVoiceAsrBaseUrl"
+                  className="mono"
+                  spellCheck={false}
+                  placeholder={t('voiceAsrBaseUrlPh')}
+                  value={asrDraft.baseUrl}
+                  onChange={(e) => updateAsrDraft({ baseUrl: e.target.value })}
+                />
+              </div>
+              <div className="fld">
+                <label htmlFor="sVoiceAsrModel">{t('voiceAsrModel')}</label>
+                <input
+                  id="sVoiceAsrModel"
+                  className="mono"
+                  spellCheck={false}
+                  placeholder={t('voiceAsrModelPh')}
+                  value={asrDraft.model}
+                  onChange={(e) => updateAsrDraft({ model: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="fld">
+              <label htmlFor="sVoiceAsrApiKey">{t('voiceAsrApiKey')}</label>
+              <div className="bg-model-key-row">
+                <input
+                  id="sVoiceAsrApiKey"
+                  type="password"
+                  className="mono"
+                  autoComplete="off"
+                  placeholder={hasSavedAsrKey ? t('voiceAsrApiKeySetPh') : t('voiceAsrApiKeyPh')}
+                  value={asrDraft.apiKey}
+                  onChange={(e) => updateAsrDraft({ apiKey: e.target.value, clearApiKey: false })}
+                />
+                {hasSavedAsrKey && (
+                  <button
+                    type="button"
+                    className="mp"
+                    onClick={() => updateAsrDraft({ apiKey: '', clearApiKey: true })}
+                  >
+                    {t('bgModelApiKeyClear')}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-model-actions">
+              <button
+                type="button"
+                id="sVoiceAsrSaveBtn"
+                className="mp go"
+                disabled={!isAsrDirty || asrSaving}
+                onClick={() => void saveCurrentAsr()}
+              >
+                {asrSaving ? t('saving') : t('save')}
+              </button>
+              <button
+                type="button"
+                id="sVoiceAsrTestBtn"
+                className="mp"
+                disabled={asrTesting || !asrDraft.baseUrl.trim()}
+                onClick={() => void runAsrTest()}
+              >
+                {asrTesting ? t('voiceAsrTesting') : t('voiceAsrTestBtn')}
+              </button>
+              <button
+                type="button"
+                id="sVoiceAsrClearBtn"
+                className="mp"
+                disabled={asrTesting || asrSaving || !hasAnyAsrValue}
+                onClick={() => void clearAsr()}
+              >
+                {t('voiceAsrClearBtn')}
+              </button>
+            </div>
+
+            {asrErr && <div className="err">{asrErr}</div>}
+            {asrTestMsg && <div className={asrTestMsg.ok ? 'bg-model-test-ok' : 'err'}>{asrTestMsg.text}</div>}
+          </div>
+        </section>
+      </div>
+
       <div className="set-group">
         <div className="set-group-hd">
           <h2>{t('voicePolishModeLabel')}</h2>
@@ -435,6 +718,70 @@ export const VoiceTab: React.FC<VoiceTabProps> = ({
         </section>
 
         <div className="set-group-ft">{t('voicePolishDesc')}</div>
+      </div>
+
+      <div className="set-group">
+        <div className="set-group-hd">
+          <h2>{t('voiceDictionaryTitle')}</h2>
+        </div>
+        <section className="set-card">
+          <div className="set-stack">
+            <div className="set-row">
+              <div className="set-row-k">
+                <label htmlFor="sVoiceWebLang">{t('voiceLanguageLabel')}</label>
+              </div>
+              <div className="set-sub-bar" role="radiogroup" aria-label={t('voiceLanguageLabel')}>
+                {(['auto', 'zh', 'en'] as WebVoiceLanguage[]).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    role="radio"
+                    aria-checked={webPrefs.language === opt}
+                    className={`set-sub-btn${webPrefs.language === opt ? ' on' : ''}`}
+                    onClick={() => updateWebPrefs({ language: opt })}
+                  >
+                    {t(opt === 'auto' ? 'voiceLangAuto' : opt === 'zh' ? 'voiceLangZh' : 'voiceLangEn')}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="set-row set-toggle-row">
+              <span>{t('voicePolishToggle')}</span>
+              <input
+                type="checkbox"
+                checked={webPrefs.polishEnabled}
+                onChange={(e) => updateWebPrefs({ polishEnabled: e.target.checked })}
+              />
+            </label>
+
+            <div className="fld">
+              <div className="bg-model-key-row">
+                <label htmlFor="sVoiceWebVocab">
+                  {t('voiceDictionaryTitle')} · {t('voiceDictionaryCount', { n: vocabTerms.length })}
+                </label>
+                {webPrefs.customVocabularyRaw.trim() && (
+                  <button
+                    type="button"
+                    className="mp"
+                    onClick={() => updateWebPrefs({ customVocabularyRaw: '' })}
+                  >
+                    {t('voiceDictionaryClearBtn')}
+                  </button>
+                )}
+              </div>
+              <textarea
+                id="sVoiceWebVocab"
+                className="mono"
+                rows={3}
+                placeholder={t('voiceDictionaryPh')}
+                value={webPrefs.customVocabularyRaw}
+                onChange={(e) => updateWebPrefs({ customVocabularyRaw: e.target.value })}
+              />
+            </div>
+            <div className="set-card-desc">{t('voiceDictionaryDesc')}</div>
+          </div>
+        </section>
       </div>
 
       <div className="set-group">

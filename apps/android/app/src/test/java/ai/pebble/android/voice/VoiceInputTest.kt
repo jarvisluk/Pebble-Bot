@@ -1,7 +1,9 @@
 package ai.pebble.android.voice
 
+import ai.pebble.android.data.VoiceASRConfig
 import ai.pebble.android.data.VoicePolishModelConfig
 import ai.pebble.android.data.VoicePolishResult
+import ai.pebble.android.data.VoiceTranscribeResult
 import android.content.SharedPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
@@ -725,6 +727,122 @@ class VoiceInputTest {
         assertEquals(0f, silenceRms, 0.0001f)
         assertTrue("Expected tone RMS > 0.2f but got $toneRms", toneRms > 0.2f)
         assertTrue("Expected noisy RMS in (0f, 1f) but got $noisyRms", noisyRms > 0f && noisyRms < 1f)
+    }
+
+    @Test
+    fun customApiEngine_encodesWavAndTranscribesFromPcmSource() = runTest {
+        val prefs = InMemorySharedPreferences()
+        val settingsStore = VoiceSettingsStore(prefs)
+        settingsStore.update { it.copy(engineMode = VoiceEngineMode.CUSTOM_API, language = VoiceLanguage.ZH) }
+        assertEquals(VoiceEngineMode.CUSTOM_API, VoiceSettingsStore(prefs).current.engineMode)
+
+        val pcm = ByteArray(6400) // 200 ms of 16 kHz mono 16-bit PCM
+        val wav = encodePcm16ToWav(pcm, 16_000)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+
+        val tmpWav = File.createTempFile("pebble-asr-test", ".wav")
+        try {
+            tmpWav.writeBytes(wav)
+            WavPcmFixtureSource(tmpWav).use { parsed ->
+                assertEquals(16_000, parsed.sampleRate)
+                assertEquals(1, parsed.channels)
+                assertEquals(16, parsed.bitsPerSample)
+            }
+        } finally {
+            tmpWav.delete()
+        }
+
+        val audioFile = File(findRepoRoot(), "testdata/voice/audio/tone_500ms.wav")
+        var capturedWavSize = 0
+        var capturedLang = ""
+        var capturedHotwords: List<String> = emptyList()
+        val committed = CompletableDeferred<String>()
+
+        val customEngine = CustomApiSpeechEngine(
+            isConfiguredProvider = { true },
+            transcribeHandler = { wavBytes, _, _, language, hotwords ->
+                capturedWavSize = wavBytes.size
+                capturedLang = language
+                capturedHotwords = hotwords
+                "custom api transcript"
+            },
+            pcmSourceFactory = { WavPcmFixtureSource(audioFile) },
+            scope = this,
+        )
+        val sysEngine = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        val ctrl = VoiceInputController(
+            settingsProvider = { settingsStore.current },
+            systemEngine = sysEngine,
+            localEngine = localEngine,
+            customApiEngine = customEngine,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committed.complete(text) },
+            hotwordsProvider = { listOf("Pebble Hub", "SenseVoice") },
+            coroutineScope = this,
+        )
+
+        ctrl.start()
+        assertEquals("custom api transcript", committed.await())
+        assertTrue("Expected WAV bytes > 44, got $capturedWavSize", capturedWavSize > 44 + 3200)
+        assertEquals("zh", capturedLang)
+        assertEquals(listOf("Pebble Hub", "SenseVoice"), capturedHotwords)
+        assertEquals(0, sysEngine.startCalls)
+    }
+
+    @Test
+    fun customApiEngine_unconfiguredFallsBackToSystemWhenAutoFallbackEnabled() {
+        val prefs = InMemorySharedPreferences()
+        val settingsStore = VoiceSettingsStore(prefs)
+        settingsStore.update {
+            it.copy(
+                engineMode = VoiceEngineMode.CUSTOM_API,
+                autoFallbackToSystem = true,
+            )
+        }
+        val sysEngine = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        val unconfiguredCustom = FakeVoiceEngine(VoiceEngineMode.CUSTOM_API).apply {
+            failOnStart = Triple(VoiceEngineErrorCode.UNAVAILABLE, "not configured", true)
+        }
+        val ctrl = VoiceInputController(
+            settingsProvider = { settingsStore.current },
+            systemEngine = sysEngine,
+            localEngine = localEngine,
+            customApiEngine = unconfiguredCustom,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> },
+            customApiFallbackNoticeText = { "custom-fallback-notice" },
+        )
+
+        ctrl.start()
+        assertEquals(1, unconfiguredCustom.startCalls)
+        assertEquals(1, sysEngine.startCalls)
+        val state = ctrl.state.value as VoiceInputUiState.Listening
+        assertEquals(VoiceEngineMode.SYSTEM, state.engine)
+        assertTrue(state.usedFallback)
+        assertEquals("custom-fallback-notice", state.fallbackNotice)
+    }
+
+    @Test
+    fun voiceAsrModels_deserializeRedactedSettingsAndResult() {
+        val json = Json { ignoreUnknownKeys = true }
+        val cfg = json.decodeFromString<VoiceASRConfig>(
+            """{"baseUrl":"http://127.0.0.1:8000/v1","model":"large-v3","hasApiKey":false,"configured":true,"effectiveLabel":"127.0.0.1:8000 · large-v3"}""",
+        )
+        assertTrue(cfg.configured)
+        assertFalse(cfg.hasApiKey)
+        assertEquals("large-v3", cfg.model)
+
+        val res = json.decodeFromString<VoiceTranscribeResult>(
+            """{"text":"hello pebble","model":"large-v3","language":"en","durationMs":180}""",
+        )
+        assertEquals("hello pebble", res.text)
+        assertEquals(180L, res.durationMs)
     }
 
     private fun findRepoRoot(): File {

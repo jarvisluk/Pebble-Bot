@@ -5,6 +5,17 @@ struct SettingsVoiceTab: View {
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
 
+    @State private var asrBaseUrl = ""
+    @State private var asrModel = ""
+    @State private var asrApiKey = ""
+    @State private var asrClearApiKey = false
+    @State private var asrTouched = false
+    @State private var asrSaving = false
+    @State private var asrTesting = false
+    @State private var asrTestOk: Bool? = nil
+    @State private var asrTestMessage = ""
+    @State private var asrError = ""
+
     @State private var vpMode = "followBg"
     @State private var vpProvider = "harness"
     @State private var vpHarness = ""
@@ -22,6 +33,9 @@ struct SettingsVoiceTab: View {
 
     var body: some View {
         recognitionSection
+        if hub.isConnected {
+            customAsrSection
+        }
         polishSection
         dictionarySection
         localModelsSection
@@ -30,16 +44,20 @@ struct SettingsVoiceTab: View {
             .listRowBackground(Color.clear)
             .hubChromelessFormRow()
             .onAppear {
+                syncVoiceASR()
                 syncVoicePolishModel()
                 registerHandlers()
             }
             .onDisappear {
                 router.clearSettingsHandlers(for: .voice)
             }
+            .onChange(of: hub.settings?.voiceAsr) { _, _ in
+                syncVoiceASR()
+            }
             .onChange(of: hub.settings?.voicePolishModel) { _, _ in
                 syncVoicePolishModel()
             }
-            .onChange(of: vpOpenAIDirty) { _, dirty in
+            .onChange(of: voiceTabDirty) { _, dirty in
                 if dirty {
                     registerHandlers()
                 } else {
@@ -60,9 +78,10 @@ struct SettingsVoiceTab: View {
                 options: [
                     (VoiceEngineMode.system.rawValue, hub.t("voiceEngineSystem")),
                     (VoiceEngineMode.local.rawValue, hub.t("voiceEngineLocal")),
+                    (VoiceEngineMode.customApi.rawValue, hub.t("voiceEngineCustomApi")),
                 ]
             )
-            Text(vs.engineMode == .system ? hub.t("voiceEngineSystemDesc") : hub.t("voiceEngineLocalDesc"))
+            Text(engineModeDescription(vs.engineMode))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
 
@@ -89,6 +108,170 @@ struct SettingsVoiceTab: View {
             Text(hub.t("voiceRecognitionSection"))
         } footer: {
             Text(hub.t("voiceSectionDesc"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+        }
+    }
+
+    private func engineModeDescription(_ mode: VoiceEngineMode) -> String {
+        switch mode {
+        case .system: return hub.t("voiceEngineSystemDesc")
+        case .local: return hub.t("voiceEngineLocalDesc")
+        case .customApi: return hub.t("voiceEngineCustomApiDesc")
+        }
+    }
+
+    private var customAsrSection: some View {
+        let savedAsr = hub.settings?.voiceAsr
+        let hasSavedAsrKey = (savedAsr?.hasApiKey == true) && !asrClearApiKey
+        let hasAnyAsrValue = !asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || hasSavedAsrKey
+        let asrLabel = (savedAsr?.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return Section {
+            if savedAsr?.configured == true && !asrLabel.isEmpty {
+                Text(hub.t("voiceAsrReadySummary", ["label": asrLabel]))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.sageInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HubFormField(label: hub.t("voiceAsrBaseUrl")) {
+                TextField(
+                    hub.t("voiceAsrBaseUrl"),
+                    text: Binding(
+                        get: { asrBaseUrl },
+                        set: {
+                            guard $0 != asrBaseUrl else { return }
+                            asrBaseUrl = $0
+                            asrTouched = true
+                            asrTestOk = nil
+                            asrTestMessage = ""
+                            asrError = ""
+                        }
+                    ),
+                    prompt: Text(hub.t("voiceAsrBaseUrlPh"))
+                )
+                .monoInput()
+                .urlKeyboard()
+            }
+
+            HubFormField(label: hub.t("voiceAsrModel")) {
+                TextField(
+                    hub.t("voiceAsrModel"),
+                    text: Binding(
+                        get: { asrModel },
+                        set: {
+                            guard $0 != asrModel else { return }
+                            asrModel = $0
+                            asrTouched = true
+                            asrTestOk = nil
+                            asrTestMessage = ""
+                            asrError = ""
+                        }
+                    ),
+                    prompt: Text(hub.t("voiceAsrModelPh"))
+                )
+                .monoInput()
+            }
+
+            HubFormField(label: hub.t("voiceAsrApiKey")) {
+                HStack(spacing: 8) {
+                    SecureField(
+                        hub.t("voiceAsrApiKey"),
+                        text: Binding(
+                            get: { asrApiKey },
+                            set: {
+                                guard $0 != asrApiKey else { return }
+                                asrApiKey = $0
+                                asrClearApiKey = false
+                                asrTouched = true
+                                asrTestOk = nil
+                                asrTestMessage = ""
+                                asrError = ""
+                            }
+                        ),
+                        prompt: Text(hub.t(hasSavedAsrKey ? "voiceAsrApiKeySetPh" : "voiceAsrApiKeyPh"))
+                    )
+                    .monoInput()
+                    if hasSavedAsrKey {
+                        Button(hub.t("bgModelApiKeyClear")) {
+                            asrApiKey = ""
+                            asrClearApiKey = true
+                            asrTouched = true
+                            asrTestOk = nil
+                            asrTestMessage = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { _ = await saveVoiceASR() }
+                } label: {
+                    HubLoadingLabel(loading: asrSaving) { Text(hub.t("save")) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: !asrDirty || asrSaving)
+                .controlSize(platformControlSize)
+                .disabled(!asrDirty || asrSaving)
+
+                Button {
+                    runVoiceASRTest()
+                } label: {
+                    if asrTesting {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(platformInlineProgressControlSize)
+                            Text(hub.t("voiceAsrTesting"))
+                        }
+                    } else {
+                        Text(hub.t("voiceAsrTestBtn"))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(asrTesting || asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button(hub.t("voiceAsrClearBtn")) {
+                    asrBaseUrl = ""
+                    asrModel = ""
+                    asrApiKey = ""
+                    asrClearApiKey = true
+                    asrTouched = false
+                    asrTestOk = nil
+                    asrTestMessage = ""
+                    asrError = ""
+                    Task { _ = await clearVoiceASROnHub() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(asrTesting || asrSaving || !hasAnyAsrValue)
+
+                Spacer(minLength: 0)
+            }
+
+            if !asrError.isEmpty {
+                Text(asrError)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !asrTestMessage.isEmpty {
+                Text(asrTestMessage)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(asrTestOk == true ? p.sageInk : p.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text(hub.t("voiceAsrSectionTitle"))
+        } footer: {
+            Text(hub.t("voiceAsrSectionDesc"))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
         }
@@ -482,6 +665,21 @@ struct SettingsVoiceTab: View {
         }
     }
 
+    private var asrDirty: Bool {
+        guard hub.settings != nil, asrTouched else { return false }
+        let saved = hub.settings?.voiceAsr
+        let baseUrl = (saved?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseModel = (saved?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return asrBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines) != baseUrl
+            || asrModel.trimmingCharacters(in: .whitespacesAndNewlines) != baseModel
+            || !asrApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || asrClearApiKey
+    }
+
+    private var voiceTabDirty: Bool {
+        asrDirty || vpOpenAIDirty
+    }
+
     private var vpOpenAIDirty: Bool {
         guard hub.settings != nil, vpTouched, vpMode == "dedicated", vpProvider == "openai" else { return false }
         let saved = hub.settings?.voicePolishModel
@@ -498,9 +696,19 @@ struct SettingsVoiceTab: View {
     private func registerHandlers() {
         router.registerSettingsHandlers(
             for: .voice,
-            dirty: vpOpenAIDirty,
-            save: { await saveOpenAIVoicePolishModel() },
+            dirty: voiceTabDirty,
+            save: {
+                var ok = true
+                if asrDirty { ok = (await saveVoiceASR()) && ok }
+                if vpOpenAIDirty { ok = (await saveOpenAIVoicePolishModel()) && ok }
+                return ok
+            },
             discard: {
+                asrTouched = false
+                asrTestOk = nil
+                asrTestMessage = ""
+                asrError = ""
+                syncVoiceASR()
                 vpTouched = false
                 vpTestOk = nil
                 vpTestMessage = ""
@@ -508,6 +716,94 @@ struct SettingsVoiceTab: View {
                 syncVoicePolishModel()
             }
         )
+    }
+
+    private func buildVoiceASRPayload(baseUrl: String, model: String, apiKey: String, clearApiKey: Bool) -> [String: Any] {
+        var body: [String: Any] = [
+            "baseUrl": baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if clearApiKey {
+            body["clearApiKey"] = true
+        } else {
+            let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty { body["apiKey"] = k }
+        }
+        return body
+    }
+
+    private func syncVoiceASR() {
+        guard hub.settings != nil, !asrTouched else { return }
+        let cfg = hub.settings?.voiceAsr
+        asrBaseUrl = (cfg?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        asrModel = (cfg?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        asrApiKey = ""
+        asrClearApiKey = false
+    }
+
+    private func saveVoiceASR() async -> Bool {
+        let payload = buildVoiceASRPayload(
+            baseUrl: asrBaseUrl,
+            model: asrModel,
+            apiKey: asrApiKey,
+            clearApiKey: asrClearApiKey
+        )
+        return await saveVoiceASRPayload(payload)
+    }
+
+    private func clearVoiceASROnHub() async -> Bool {
+        let payload = buildVoiceASRPayload(baseUrl: "", model: "", apiKey: "", clearApiKey: true)
+        return await saveVoiceASRPayload(payload)
+    }
+
+    private func saveVoiceASRPayload(_ payload: [String: Any]) async -> Bool {
+        hubDismissKeyboard()
+        asrSaving = true
+        asrError = ""
+        defer { asrSaving = false }
+        do {
+            _ = try await hub.updateVoiceASR(payload)
+            asrTouched = false
+            asrApiKey = ""
+            asrClearApiKey = false
+            syncVoiceASR()
+            router.updateSettingsDirty(for: .voice, dirty: voiceTabDirty)
+            saveFeedbackSeq += 1
+            return true
+        } catch {
+            asrError = errText(error, hub.t("saveFailed"))
+            return false
+        }
+    }
+
+    private func runVoiceASRTest() {
+        hubDismissKeyboard()
+        asrTesting = true
+        asrTestOk = nil
+        asrTestMessage = ""
+        asrError = ""
+        let payload = buildVoiceASRPayload(
+            baseUrl: asrBaseUrl,
+            model: asrModel,
+            apiKey: asrApiKey,
+            clearApiKey: asrClearApiKey
+        )
+        Task {
+            do {
+                let res = try await hub.testVoiceASR(payload)
+                if res.ok {
+                    asrTestOk = true
+                    asrTestMessage = hub.t("voiceAsrTestOk", ["ms": "\(res.latencyMs ?? 0)"])
+                } else {
+                    asrTestOk = false
+                    asrTestMessage = hub.t("voiceAsrTestFailed", ["err": res.error ?? "unknown error"])
+                }
+            } catch {
+                asrTestOk = false
+                asrTestMessage = hub.t("voiceAsrTestFailed", ["err": errText(error, hub.t("saveFailed"))])
+            }
+            asrTesting = false
+        }
     }
 
     private func buildVoicePolishPayload(
@@ -582,7 +878,7 @@ struct SettingsVoiceTab: View {
             vpApiKey = ""
             vpClearApiKey = false
             syncVoicePolishModel()
-            router.updateSettingsDirty(for: .voice, dirty: false)
+            router.updateSettingsDirty(for: .voice, dirty: voiceTabDirty)
             saveFeedbackSeq += 1
             return true
         } catch {

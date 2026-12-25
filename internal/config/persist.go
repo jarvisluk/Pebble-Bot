@@ -242,6 +242,14 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		cfg.VoicePolishModel.BaseURL = strings.TrimSpace(expandEnv(cfg.VoicePolishModel.BaseURL))
 		cfg.VoicePolishModel.APIKey = strings.TrimSpace(expandEnv(cfg.VoicePolishModel.APIKey))
 	}
+	if cfg.VoiceASR != nil {
+		if err := ValidateVoiceASRConfig(cfg.VoiceASR); err != nil {
+			return nil, cfgPath, err
+		}
+		cfg.VoiceASR.BaseURL = strings.TrimSpace(expandEnv(cfg.VoiceASR.BaseURL))
+		cfg.VoiceASR.Model = strings.TrimSpace(expandEnv(cfg.VoiceASR.Model))
+		cfg.VoiceASR.APIKey = strings.TrimSpace(expandEnv(cfg.VoiceASR.APIKey))
+	}
 	cfg.OpenCodeServerURL = expandEnv(cfg.OpenCodeServerURL)
 	cfg.HTTP.WebhookSecret = expandEnv(cfg.HTTP.WebhookSecret)
 	cfg.HTTP.APIToken = expandEnv(cfg.HTTP.APIToken)
@@ -478,6 +486,9 @@ type rawTokenDoc struct {
 	VoicePolishModel *struct {
 		APIKey string `json:"apiKey"`
 	} `json:"voicePolishModel"`
+	VoiceASR *struct {
+		APIKey string `json:"apiKey"`
+	} `json:"voiceAsr"`
 }
 
 type cachedRawTokenDoc struct {
@@ -571,6 +582,16 @@ func RawVoicePolishModelAPIKeyEnvRef(configPath string) string {
 		return ""
 	}
 	if key := strings.TrimSpace(doc.VoicePolishModel.APIKey); ContainsEnvRef(key) {
+		return key
+	}
+	return ""
+}
+func RawVoiceASRAPIKeyEnvRef(configPath string) string {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.VoiceASR == nil {
+		return ""
+	}
+	if key := strings.TrimSpace(doc.VoiceASR.APIKey); ContainsEnvRef(key) {
 		return key
 	}
 	return ""

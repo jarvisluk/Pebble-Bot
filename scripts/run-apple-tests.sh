@@ -165,14 +165,14 @@ CONTRACT_TESTS=(
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "StreamSyncTests|apps/apple/Tests/StreamSyncTests.swift apps/apple/Pebble/Store/StreamSyncHelpers.swift"
-  "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
+  "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/CustomAPISpeechEngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
   "VoiceModelManagerTests|apps/apple/Tests/VoiceModelManagerTests.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift"
   "WorktreeContractTests|apps/apple/Tests/WorktreeContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO @HUB_ERROR"
 )
 
 if [[ "$SUITE" == "voice" ]]; then
   SELECTED_TESTS=(
-    "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
+    "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/CustomAPISpeechEngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
     "VoiceModelManagerTests|apps/apple/Tests/VoiceModelManagerTests.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift"
   )
 else

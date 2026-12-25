@@ -135,6 +135,15 @@ func backgroundModelEqualHub(a, b *config.BackgroundModelConfig) bool {
 	}
 	return *a == *b
 }
+func voiceASREqualHub(a, b *config.VoiceASRConfig) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
 func upstreamConfigEqualHub(a, b *project.UpstreamConfig) bool {
 	if a == b {
 		return true
@@ -1126,6 +1135,8 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
 		Memory:                          cloneMemoryConfig(h.cfg.Memory),
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
+		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
+		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
 		Projects:                        config.CloneProjects(h.cfg.Projects),
 		Bots:                            cloneBotsSlice(h.cfg.Bots),
 		Sync:                            cloneSyncConfig(h.cfg.Sync),
@@ -1167,6 +1178,8 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
 		Memory:                          cloneMemoryConfig(h.cfg.Memory),
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
+		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
+		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
 		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
 	}
 	h.lanesMu.RUnlock()
@@ -1283,6 +1296,8 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
 		Memory:                          cloneMemoryConfig(h.cfg.Memory),
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
+		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
+		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
 		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
 		Projects:                        config.CloneProjects(h.cfg.Projects),
 		Bots:                            cloneBotsSlice(h.cfg.Bots),
@@ -1398,6 +1413,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	prevSubHarness, prevSubModel, prevSubWorkerAt := h.cfg.SubagentHarness, h.cfg.SubagentModel, h.cfg.SubagentWorkerUpdatedAt
 	prevBackgroundModel := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
 	prevVoicePolishModel := config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel)
+	prevVoiceASR := config.CloneVoiceASRConfig(h.cfg.VoiceASR)
 	prevSessionCtx := cloneSessionContextConfig(h.cfg.SessionContext)
 	prevDefPerm, prevDefPermAt := h.cfg.DefaultPermissionMode, h.cfg.DefaultPermissionModeUpdatedAt
 	prevDefRunSend, prevDefRunSendAt := h.cfg.DefaultRunningSendMode, h.cfg.DefaultRunningSendModeUpdatedAt
@@ -1484,6 +1500,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.cfg.Memory = prevMem
 		h.cfg.BackgroundModel = prevBackgroundModel
 		h.cfg.VoicePolishModel = prevVoicePolishModel
+		h.cfg.VoiceASR = prevVoiceASR
 		h.cfg.SessionContext = prevSessionCtx
 		h.cfg.DefaultPermissionMode = prevDefPerm
 		h.cfg.DefaultPermissionModeUpdatedAt = prevDefPermAt
@@ -1527,6 +1544,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	coordApproveChanged := !boolPtrEqualHub(prevCoordApprove, h.cfg.CoordinatorCanApprove) || prevCoordApproveAt != h.cfg.CoordinatorCanApproveUpdatedAt
 	bgModelChanged := !backgroundModelEqualHub(prevBackgroundModel, h.cfg.BackgroundModel)
 	voicePolishModelChanged := !backgroundModelEqualHub(prevVoicePolishModel, h.cfg.VoicePolishModel)
+	voiceASRChanged := !voiceASREqualHub(prevVoiceASR, h.cfg.VoiceASR)
 	projectsChanged := !settingsOnlyFast && hasProjectUpdates && !projectsSliceEqualHub(prevProjects, h.cfg.Projects)
 	meshScheduleChanged := !meshConfigEqualHub(prevMesh, h.cfg.Mesh)
 	primaryChanged := h.cfg.PrimaryBotID != prevPrimary
@@ -1929,7 +1947,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if customHarnessesChanged {
 		harness.InvalidateDetectCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged || voicePolishModelChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()

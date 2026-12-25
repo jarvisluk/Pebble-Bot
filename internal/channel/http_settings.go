@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -73,6 +74,7 @@ type settingsBody struct {
 	SubagentModel          *string                         `json:"subagentModel,omitempty"`
 	BackgroundModel        *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
 	VoicePolishModel       *hub.BackgroundModelConfigPatch `json:"voicePolishModel,omitempty"`
+	VoiceASR               *hub.VoiceASRConfigPatch        `json:"voiceAsr,omitempty"`
 	SharedUserMD           *string                         `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted    *bool                           `json:"onboardingCompleted,omitempty"`
 	LocalSetupCompleted    *bool                           `json:"localSetupCompleted,omitempty"`
@@ -471,7 +473,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 			"meshMs":      strconv.FormatInt(meshMs, 10),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "subagentHarness": subHarness, "subagentModel": subModel, "backgroundModel": s.hub.BackgroundModelConfig(), "voicePolishModel": s.hub.VoicePolishModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
+	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "subagentHarness": subHarness, "subagentModel": subModel, "backgroundModel": s.hub.BackgroundModelConfig(), "voicePolishModel": s.hub.VoicePolishModelConfig(), "voiceAsr": s.hub.VoiceASRConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
 }
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
@@ -533,6 +535,9 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.VoicePolishModel != nil {
 		fields = append(fields, "voicePolishModel")
+	}
+	if body.VoiceASR != nil {
+		fields = append(fields, "voiceAsr")
 	}
 	if body.SharedUserMD != nil {
 		fields = append(fields, "sharedUserMd")
@@ -718,6 +723,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.VoiceASR != nil {
+		if err := s.hub.ValidateVoiceASRPatch(*body.VoiceASR); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.Memory != nil {
 		if err := s.hub.ValidateMemoryConfigPatch(*body.Memory); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -875,6 +886,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.VoicePolishModel != nil {
 		if err := s.hub.SetVoicePolishModelConfig(*body.VoicePolishModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.VoiceASR != nil {
+		if err := s.hub.SetVoiceASRConfig(*body.VoiceASR); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1050,6 +1067,105 @@ func (s *HTTPServer) handleVoicePolish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+func (s *HTTPServer) handleTestVoiceASR(w http.ResponseWriter, r *http.Request) {
+	var patch *hub.VoiceASRConfigPatch
+	if r.Body != nil && r.ContentLength != 0 {
+		var body hub.VoiceASRConfigPatch
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		zzSet(body.BaseURL != nil || body.Model != nil || body.APIKey != nil || body.ClearAPIKey != nil, &patch, &body)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	res := s.hub.TestVoiceASR(ctx, patch)
+	writeJSON(w, http.StatusOK, res)
+}
+func (s *HTTPServer) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
+	const maxRequestBytes = 26 << 20 // 25 MiB audio + multipart overhead
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": hub.ErrVoiceASRAudioTooLarge.Error(), "code": "voice_asr_audio_too_large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart form", "code": "invalid_multipart"})
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "audio file is required", "code": "voice_asr_audio_empty"})
+		return
+	}
+	defer file.Close()
+
+	audioBytes, err := io.ReadAll(io.LimitReader(file, (25<<20)+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read audio file", "code": "voice_asr_read_failed"})
+		return
+	}
+	if len(audioBytes) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": hub.ErrVoiceASRAudioEmpty.Error(), "code": "voice_asr_audio_empty"})
+		return
+	}
+	if len(audioBytes) > (25 << 20) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": hub.ErrVoiceASRAudioTooLarge.Error(), "code": "voice_asr_audio_too_large"})
+		return
+	}
+
+	filename := ""
+	contentType := ""
+	if header != nil {
+		filename = header.Filename
+		contentType = header.Header.Get("Content-Type")
+	}
+	var hotwords []string
+	if r.MultipartForm != nil {
+		for _, raw := range r.MultipartForm.Value["hotwords"] {
+			for _, part := range strings.FieldsFunc(raw, func(c rune) bool {
+				return c == '\n' || c == '\r' || c == ',' || c == ';'
+			}) {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					hotwords = append(hotwords, trimmed)
+				}
+			}
+		}
+	}
+	res, err := s.hub.TranscribeVoice(r.Context(), hub.VoiceTranscribeRequest{
+		Audio:       audioBytes,
+		Filename:    filename,
+		ContentType: contentType,
+		Language:    r.FormValue("language"),
+		Prompt:      r.FormValue("prompt"),
+		Hotwords:    hotwords,
+	})
+	if err != nil {
+		if errors.Is(err, hub.ErrVoiceASRAudioEmpty) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "voice_asr_audio_empty"})
+			return
+		}
+		if errors.Is(err, hub.ErrVoiceASRAudioTooLarge) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "code": "voice_asr_audio_too_large"})
+			return
+		}
+		if errors.Is(err, hub.ErrVoiceASRNotConfigured) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "voice_asr_not_configured"})
+			return
+		}
+		if errors.Is(err, hub.ErrHubDraining) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "hub_draining"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "code": "voice_asr_upstream_error"})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
