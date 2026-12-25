@@ -2,6 +2,27 @@ import AVFAudio
 import Foundation
 import Observation
 
+private final class UITestMockVoiceEngine: VoiceRecognitionEngine {
+    let engineBadgeLabel: String = "Mock"
+    private let mockTranscript = "Mock voice transcript"
+
+    func start(
+        language: VoiceLanguageOption,
+        hotwords: [String],
+        onPartial: @escaping @Sendable (String) -> Void,
+        onLevel: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        onLevel(0.45)
+        onPartial(mockTranscript)
+    }
+
+    func stopAndFinalize() async throws -> String {
+        mockTranscript
+    }
+
+    func cancel() async {}
+}
+
 enum VoiceInputState: Equatable, Sendable {
     case idle
     case listening
@@ -32,6 +53,7 @@ final class VoiceInputController {
     private let systemEngineFactory: () -> any VoiceRecognitionEngine
     private let localEngineFactory: @MainActor (String) -> (any VoiceRecognitionEngine)?
     private let customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)?
+    private let permissionStatusProvider: () -> Result<Void, VoiceRecognitionError>?
     private let permissionRequester: () async -> Result<Void, VoiceRecognitionError>
     private let micPermissionRequester: () async -> Result<Void, VoiceRecognitionError>
 
@@ -41,34 +63,50 @@ final class VoiceInputController {
     private var activeSessionId: UInt64 = 0
     private var polishTask: Task<String, Error>?
 
+    static var isUITestMockEnabled: Bool {
+        ProcessInfo.processInfo.arguments.contains("--uitest-voice-mock")
+    }
+
+    static var isUITestStubEnabled: Bool {
+        ProcessInfo.processInfo.environment["PEBBLE_UITEST_VOICE_STUB"] == "1"
+    }
+
     init(
         settings: VoiceSettings? = nil,
-        systemEngineFactory: @escaping () -> any VoiceRecognitionEngine = {
-            if ProcessInfo.processInfo.environment["PEBBLE_UITEST_VOICE_STUB"] == "1" {
-                return UITestStubVoiceEngine()
-            }
-            return SystemSpeechEngine()
-        },
+        systemEngineFactory: (() -> any VoiceRecognitionEngine)? = nil,
         localEngineFactory: (@MainActor (String) -> (any VoiceRecognitionEngine)?)? = nil,
         customApiEngineFactory: (@MainActor () -> (any VoiceRecognitionEngine)?)? = nil,
-        permissionRequester: @escaping () async -> Result<Void, VoiceRecognitionError> = {
-            if ProcessInfo.processInfo.environment["PEBBLE_UITEST_VOICE_STUB"] == "1" {
-                return .success(())
-            }
-            return await SystemSpeechEngine.requestPermissions()
-        },
+        permissionStatusProvider: (() -> Result<Void, VoiceRecognitionError>?)? = nil,
+        permissionRequester: (() async -> Result<Void, VoiceRecognitionError>)? = nil,
         micPermissionRequester: (() async -> Result<Void, VoiceRecognitionError>)? = nil,
         polishHandler: ((String, String, [String]) async throws -> String)? = nil
     ) {
+        let useUITestMock = Self.isUITestMockEnabled
+        let useUITestStub = Self.isUITestStubEnabled
         self.settings = settings ?? VoiceSettings.shared
-        self.systemEngineFactory = systemEngineFactory
+        self.systemEngineFactory = systemEngineFactory ?? {
+            if useUITestStub { return UITestStubVoiceEngine() }
+            if useUITestMock { return UITestMockVoiceEngine() }
+            return SystemSpeechEngine()
+        }
         self.localEngineFactory = localEngineFactory ?? { modelId in
+            if useUITestStub { return UITestStubVoiceEngine() }
+            if useUITestMock { return UITestMockVoiceEngine() }
             guard let url = VoiceModelManager.shared.installedURL(for: modelId) else { return nil }
             return LocalQwenASREngine(modelId: modelId, modelURL: url)
         }
         self.customApiEngineFactory = customApiEngineFactory
-        self.permissionRequester = permissionRequester
+        self.permissionStatusProvider = permissionStatusProvider ?? {
+            if useUITestStub || useUITestMock { return .success(()) }
+            if permissionRequester != nil { return nil }
+            return SystemSpeechEngine.cachedPermissionsStatus()
+        }
+        self.permissionRequester = permissionRequester ?? {
+            if useUITestStub || useUITestMock { return .success(()) }
+            return await SystemSpeechEngine.requestPermissions()
+        }
         self.micPermissionRequester = micPermissionRequester ?? {
+            if useUITestStub || useUITestMock { return .success(()) }
             let granted: Bool = await withCheckedContinuation { cont in
                 AVAudioApplication.requestRecordPermission { ok in
                     cont.resume(returning: ok)
@@ -113,6 +151,9 @@ final class VoiceInputController {
         let permResult: Result<Void, VoiceRecognitionError>
         if settings.engineMode == .customApi {
             permResult = await micPermissionRequester()
+        } else if let cachedPerm = permissionStatusProvider() {
+            // Fast-path already-granted / already-denied permissions synchronously to avoid IPC lag.
+            permResult = cachedPerm
         } else {
             permResult = await permissionRequester()
         }
@@ -131,6 +172,10 @@ final class VoiceInputController {
         }
 
         guard activeSessionId == sessionId else { return }
+
+        // Transition immediately to .listening so VoiceRecordingBarView mounts on the very next frame
+        // before AVAudioSession.setActive(true) / AVAudioEngine.start() completes.
+        state = .listening
 
         let language = settings.language
         let onPartial: @Sendable (String) -> Void = { [weak self] text in
@@ -166,6 +211,9 @@ final class VoiceInputController {
                         onPartial: onPartial,
                         onLevel: onLevel
                     )
+                    if activeSessionId != sessionId {
+                        await customEngine.cancel()
+                    }
                     return
                 } catch {
                     await customEngine.cancel()
@@ -234,6 +282,9 @@ final class VoiceInputController {
                     onPartial: onPartial,
                     onLevel: onLevel
                 )
+                if activeSessionId != sessionId {
+                    await localEngine.cancel()
+                }
                 return
             } catch {
                 await localEngine.cancel()
@@ -277,6 +328,7 @@ final class VoiceInputController {
         onPartial: @escaping @Sendable (String) -> Void,
         onLevel: @escaping @Sendable (Double) -> Void
     ) async {
+        let sessionId = activeSessionId
         let sys = systemEngineFactory()
         activeEngine = sys
         activeEngineBadge = sys.engineBadgeLabel
@@ -290,7 +342,14 @@ final class VoiceInputController {
                 onPartial: onPartial,
                 onLevel: onLevel
             )
+            if activeSessionId != sessionId {
+                await sys.cancel()
+            }
         } catch {
+            guard activeSessionId == sessionId else {
+                await sys.cancel()
+                return
+            }
             activeEngine = nil
             state = .error(message: error.localizedDescription)
         }

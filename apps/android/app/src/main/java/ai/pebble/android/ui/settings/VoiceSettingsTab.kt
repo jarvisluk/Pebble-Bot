@@ -1,6 +1,7 @@
 package ai.pebble.android.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -67,15 +71,28 @@ import ai.pebble.android.voice.VoiceSettingsStore
 import ai.pebble.android.voice.customVocabularyTerms
 import kotlinx.coroutines.launch
 
+@Composable
+internal fun VoiceInputSettingsSection(
+    store: PebbleStore,
+    voiceSettingsStoreOverride: VoiceSettingsStore? = null,
+) {
+    VoiceSettingsTab(
+        store = store,
+        router = null,
+        voiceSettingsStoreOverride = voiceSettingsStoreOverride,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceSettingsTab(
     store: PebbleStore,
-    router: PebbleRouter,
+    router: PebbleRouter? = null,
+    voiceSettingsStoreOverride: VoiceSettingsStore? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
-    val voiceSettingsStore = remember(context) { VoiceSettingsStore.fromContext(context) }
+    val voiceSettingsStore = voiceSettingsStoreOverride ?: remember(context) { VoiceSettingsStore.fromContext(context) }
     val modelManager = remember(context) { VoiceModelManager.fromContext(context) }
     val capabilities = remember(context) { DeviceVoiceCapabilities.detect(context) }
     val settings by voiceSettingsStore.settings.collectAsState()
@@ -180,6 +197,18 @@ fun VoiceSettingsTab(
     SectionHeader(store.t("voiceDictionaryTitle"))
     SectionCard {
         val customTerms = remember(settings.customVocabularyRaw) { settings.customVocabularyTerms() }
+        var newVocabTerm by remember { mutableStateOf("") }
+        fun addVocabTerm() {
+            val trimmed = newVocabTerm.trim()
+            if (trimmed.isEmpty()) return
+            val updatedRaw = if (settings.customVocabularyRaw.isBlank()) trimmed else "${settings.customVocabularyRaw}\n$trimmed"
+            voiceSettingsStore.update { it.copy(customVocabularyRaw = updatedRaw) }
+            newVocabTerm = ""
+        }
+        fun removeVocabTerm(termToRemove: String) {
+            val remaining = customTerms.filterNot { it.equals(termToRemove, ignoreCase = true) }
+            voiceSettingsStore.update { it.copy(customVocabularyRaw = remaining.joinToString("\n")) }
+        }
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -200,16 +229,70 @@ fun VoiceSettingsTab(
                     }
                 }
             }
-            OutlinedTextField(
-                value = settings.customVocabularyRaw,
-                onValueChange = { next -> voiceSettingsStore.update { it.copy(customVocabularyRaw = next) } },
-                placeholder = { Text(store.t("voiceDictionaryPh"), fontSize = PebbleFont.secondary) },
-                minLines = 3,
-                maxLines = 5,
-                shape = PebbleDimens.rowShape,
-                colors = pebbleFieldColors(),
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = newVocabTerm,
+                    onValueChange = { newVocabTerm = it },
+                    placeholder = { Text(store.t("voiceDictionaryPh"), fontSize = PebbleFont.secondary) },
+                    singleLine = true,
+                    shape = PebbleDimens.rowShape,
+                    colors = pebbleFieldColors(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("voice_settings_vocab_input"),
+                )
+                OutlinedButton(
+                    onClick = { addVocabTerm() },
+                    enabled = newVocabTerm.isNotBlank(),
+                    modifier = Modifier.testTag("voice_settings_vocab_add"),
+                ) {
+                    Text(store.t("addShort"), fontSize = PebbleFont.secondary)
+                }
+            }
+            if (customTerms.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    customTerms.forEach { term ->
+                        Surface(
+                            color = p.s1,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("voice_settings_vocab_chip_$term"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(start = 12.dp),
+                            ) {
+                                Text(
+                                    text = term,
+                                    color = p.text,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { removeVocabTerm(term) },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Close),
+                                        contentDescription = store.t("removeBtn"),
+                                        tint = p.mute,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Text(
                 text = store.t("voiceDictionaryDesc"),
                 color = p.mute,
@@ -613,7 +696,7 @@ private fun VoiceASRSettingsSubSection(
 @Composable
 private fun VoicePolishSettingsSubSection(
     store: PebbleStore,
-    router: PebbleRouter,
+    router: PebbleRouter?,
     polishEnabled: Boolean,
     onTogglePolish: (Boolean) -> Unit,
 ) {
@@ -704,6 +787,10 @@ private fun VoicePolishSettingsSubSection(
                             }
                         },
                         shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                        modifier = Modifier.testTag(
+                            if (isDed) "voice_settings_polish_mode_dedicated"
+                            else "voice_settings_polish_mode_follow",
+                        ),
                         label = {
                             Text(
                                 text = label,
@@ -733,7 +820,7 @@ private fun VoicePolishSettingsSubSection(
                         fontSize = PebbleFont.caption,
                         modifier = Modifier.weight(1f),
                     )
-                    if (bgLabel.isEmpty()) {
+                    if (bgLabel.isEmpty() && router != null) {
                         OutlinedButton(onClick = {
                             router.modelsSubTab = ModelsSubTab.ROUTING
                             router.requestSelectSettingsTab(SettingsTab.MODELS)
@@ -774,23 +861,25 @@ private fun VoicePolishSettingsSubSection(
                     }
                 }
                 if (draft.provider == "harness") {
-                    HarnessModelInputWithMenu(
-                        harness = draft.harness,
-                        model = draft.model,
-                        placeholder = store.t("bgModelModelPh"),
-                        store = store,
-                        onSelect = { nextH, nextM ->
-                            if (nextH != draft.harness || nextM != draft.model) {
-                                testOk = null
-                                testMessage = ""
-                                draft = draft.copy(harness = nextH, model = nextM)
-                            }
-                        },
-                        label = store.t("bgModelModel"),
-                        title = store.t("bgModelModel"),
-                        allowFollowParent = true,
-                        followParentLabel = store.t("bgModelHarnessAuto"),
-                    )
+                    Box(modifier = Modifier.fillMaxWidth().testTag("voice_settings_polish_model_input")) {
+                        HarnessModelInputWithMenu(
+                            harness = draft.harness,
+                            model = draft.model,
+                            placeholder = store.t("bgModelModelPh"),
+                            store = store,
+                            onSelect = { nextH, nextM ->
+                                if (nextH != draft.harness || nextM != draft.model) {
+                                    testOk = null
+                                    testMessage = ""
+                                    draft = draft.copy(harness = nextH, model = nextM)
+                                }
+                            },
+                            label = store.t("bgModelModel"),
+                            title = store.t("bgModelModel"),
+                            allowFollowParent = true,
+                            followParentLabel = store.t("bgModelHarnessAuto"),
+                        )
+                    }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(store.t("bgModelBaseUrl"), color = p.text2, fontSize = PebbleFont.caption)
@@ -821,7 +910,9 @@ private fun VoicePolishSettingsSubSection(
                             textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
                             shape = PebbleDimens.rowShape,
                             colors = pebbleFieldColors(),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("voice_settings_polish_model_input"),
                         )
                         Text(store.t("bgModelApiKey"), color = p.text2, fontSize = PebbleFont.caption)
                         OutlinedTextField(

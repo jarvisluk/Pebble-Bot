@@ -912,7 +912,7 @@ func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
 	}
 	maxOpen := min(max(4, runtime.NumCPU()/3), 6)
 	db.SetMaxOpenConns(maxOpen)
-	db.SetMaxIdleConns(1)
+	db.SetMaxIdleConns(maxOpen)
 	db.SetConnMaxIdleTime(30 * time.Second)
 	return db, nil
 }

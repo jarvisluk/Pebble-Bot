@@ -195,6 +195,24 @@ type botRoutineRef struct {
 	id       string
 	hasWatch bool
 }
+
+func buildEnabledRoutines(schedules []config.ScheduleConfig) []botRoutineRef {
+	if len(schedules) == 0 {
+		return nil
+	}
+	var out []botRoutineRef
+	for _, sc := range schedules {
+		if !sc.IsEnabled() {
+			continue
+		}
+		rid := sc.EffectiveID()
+		if rid == "" {
+			continue
+		}
+		out = append(out, botRoutineRef{id: rid, hasWatch: strings.TrimSpace(sc.WatchCommand) != ""})
+	}
+	return out
+}
 type botStatusStats struct {
 	hasSession                       bool
 	session                          state.SessionRecord
@@ -540,17 +558,7 @@ func (h *Hub) snapshotLaneLockedWithCaches(lane *botLane, defaultSC *config.Sess
 	botCopy.EnvRefs = config.CloneEnvRefs(lane.bot.EnvRefs)
 	botCopy.RequiresBins = config.CloneStringSlice(lane.bot.RequiresBins)
 	botCopy.SessionContext = cloneSessionContextConfig(lane.bot.SessionContext)
-	var enabledRoutines []botRoutineRef
-	for _, sc := range lane.bot.Schedules {
-		if !sc.IsEnabled() {
-			continue
-		}
-		rid := sc.EffectiveID()
-		if rid == "" {
-			continue
-		}
-		enabledRoutines = append(enabledRoutines, botRoutineRef{id: rid, hasWatch: strings.TrimSpace(sc.WatchCommand) != ""})
-	}
+	enabledRoutines := lane.enabledRoutines
 	effectiveSC := defaultSC
 	if effectiveSC == nil || lane.bot.SessionContext != nil {
 		effectiveSC = lane.bot.EffectiveSessionContext(h.cfg)
@@ -1293,6 +1301,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		}
 	}
 	lane.bot = bot
+	lane.enabledRoutines = buildEnabledRoutines(bot.Schedules)
 	for i := range h.cfg.Bots {
 		if h.cfg.Bots[i].ID == botID {
 			h.cfg.Bots[i] = bot

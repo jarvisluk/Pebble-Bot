@@ -77,6 +77,7 @@ struct VoiceRecordingBarView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("cancel"))
+                    .accessibilityIdentifier("voice.recording.cancelZone")
                     .help(hub.t("cancel"))
 
                     Button(action: onDone) {
@@ -90,6 +91,7 @@ struct VoiceRecordingBarView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(hub.t("done"))
+                    .accessibilityIdentifier("voice.recording.stopButton")
                     .help(hub.t("done"))
                 } else if controller.state == .transcribing || controller.state == .polishing {
                     ProgressView()
@@ -107,6 +109,8 @@ struct VoiceRecordingBarView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(controller.isCancelPending ? p.danger.opacity(0.55) : p.s2, lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voice.recording.bar")
     }
 
     private var statusText: String {

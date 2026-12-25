@@ -563,7 +563,7 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 		if roDSN, rerr := buildSQLiteReadOnlyDSN(dbPath); rerr == nil {
 			if rdb, oerr := sql.Open("sqlite", roDSN); oerr == nil {
 				rdb.SetMaxOpenConns(4)
-				rdb.SetMaxIdleConns(1)
+				rdb.SetMaxIdleConns(4)
 				rdb.SetConnMaxIdleTime(30 * time.Second)
 				if rdb.Ping() == nil {
 					readDB = rdb

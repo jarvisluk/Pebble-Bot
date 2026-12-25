@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 #if os(macOS)
 import AppKit; typealias PlatformImage = NSImage
@@ -666,6 +667,95 @@ struct VoiceInputTestsRunner {
         check(fbCtrl.fallbackNoticeVisible && fbCtrl.fallbackNoticeKey == "voiceAsrFallbackNotice" && fbCtrl.activeEngineBadge == "SysFB", "unconfigured customApi falls back to system with voiceAsrFallbackNotice")
         let fbText = await fbCtrl.stopAndCommit()
         check(fbText == "system rescue", "customApi fallback commits system transcript")
+
+        // 17. Regression: convertOrCopyPCMBuffer (48kHz Float32 -> 16kHz Int16/Float32 + same-format deep copy)
+        if let srcFmt48 = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false),
+           let dstFmt16Int = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+           let dstFmt16Float = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+           let srcBuf = AVAudioPCMBuffer(pcmFormat: srcFmt48, frameCapacity: 1024) {
+            srcBuf.frameLength = 1024
+            if let ch = srcBuf.floatChannelData?[0] {
+                for i in 0..<1024 {
+                    ch[i] = sinf(Float(i) * 0.1) * 0.25
+                }
+            }
+
+            let convInt = AVAudioConverter(from: srcFmt48, to: dstFmt16Int)
+            let outInt = SystemSpeechEngine.convertOrCopyPCMBuffer(srcBuf, converter: convInt, targetFormat: dstFmt16Int)
+            check(
+                outInt != nil && outInt!.frameLength > 0 && outInt!.format == dstFmt16Int,
+                "convertOrCopyPCMBuffer converts 48kHz Float32 -> 16kHz Int16 owned buffer"
+            )
+
+            let convFloat = AVAudioConverter(from: srcFmt48, to: dstFmt16Float)
+            let outFloat = SystemSpeechEngine.convertOrCopyPCMBuffer(srcBuf, converter: convFloat, targetFormat: dstFmt16Float)
+            check(
+                outFloat != nil && outFloat!.frameLength > 0 && outFloat!.format == dstFmt16Float,
+                "convertOrCopyPCMBuffer converts 48kHz Float32 -> 16kHz Float32 owned buffer"
+            )
+
+            let copied = SystemSpeechEngine.convertOrCopyPCMBuffer(srcBuf, converter: nil, targetFormat: srcFmt48)
+            check(
+                copied != nil && copied !== srcBuf && copied!.frameLength == srcBuf.frameLength,
+                "convertOrCopyPCMBuffer deep-copies same-format buffer into distinct owned instance"
+            )
+            if let orig = srcBuf.floatChannelData?[0], let dup = copied?.floatChannelData?[0] {
+                let firstMatch = orig[0] == dup[0] && orig[512] == dup[512]
+                orig[0] = 0.99
+                check(firstMatch && dup[0] != 0.99, "deep-copied buffer is isolated from source buffer reuse")
+            }
+        } else {
+            check(false, "failed to construct AVAudioFormat fixtures for convertOrCopyPCMBuffer regression test")
+        }
+
+        // 18. Regression: optimistic .listening state before slow engine.start() + cancel mid-start
+        final class SlowStartMockEngine: VoiceRecognitionEngine, @unchecked Sendable {
+            let engineBadgeLabel = "SlowMock"
+            var startGate: CheckedContinuation<Void, Never>?
+            var startEntered = false
+            var cancelled = false
+            func start(
+                language: VoiceLanguageOption,
+                hotwords: [String],
+                onPartial: @escaping @Sendable (String) -> Void,
+                onLevel: @escaping @Sendable (Double) -> Void
+            ) async throws {
+                startEntered = true
+                await withCheckedContinuation { cont in
+                    startGate = cont
+                }
+            }
+            func stopAndFinalize() async throws -> String { "" }
+            func cancel() async {
+                cancelled = true
+                startGate?.resume()
+                startGate = nil
+            }
+        }
+
+        let slowSettings = VoiceSettings(defaults: defaults)
+        slowSettings.engineMode = .system
+        let slowEngine = SlowStartMockEngine()
+        let slowCtrl = VoiceInputController(
+            settings: slowSettings,
+            systemEngineFactory: { slowEngine },
+            localEngineFactory: { _ in nil },
+            permissionStatusProvider: { .success(()) },
+            permissionRequester: {
+                check(false, "permissionRequester must NOT be called when cached permission is .success")
+                return .success(())
+            }
+        )
+        let startTask = Task { @MainActor in
+            await slowCtrl.start()
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        check(slowCtrl.state == .listening, "controller enters .listening immediately while engine.start() is suspended")
+        check(slowEngine.startEntered, "slow engine.start() was entered asynchronously")
+
+        await slowCtrl.cancel()
+        await startTask.value
+        check(slowCtrl.state == .idle && slowEngine.cancelled, "canceling during slow engine.start() resets state to .idle and cancels engine")
 
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }

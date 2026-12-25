@@ -153,7 +153,11 @@ private fun mergeInterimFields(
         } else if (normKind == "thought" && normText.isNotEmpty() && normText != curText) {
             nextText = normText
         } else if (nextKind == "prose" && normText.isEmpty() && deltaChunk.isNotEmpty()) {
-            nextText = (curText + deltaChunk).take(MAX_LIVE_TEXT_CHARS)
+            nextText = when {
+                curText.length >= MAX_LIVE_TEXT_CHARS -> curText
+                curText.length + deltaChunk.length <= MAX_LIVE_TEXT_CHARS -> curText + deltaChunk
+                else -> curText + deltaChunk.substring(0, MAX_LIVE_TEXT_CHARS - curText.length)
+            }
         }
         if (inInterimOrder > 0L) {
             nextOrder = maxOf(nextOrder, inInterimOrder)

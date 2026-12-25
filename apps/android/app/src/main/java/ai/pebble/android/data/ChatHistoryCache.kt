@@ -53,61 +53,68 @@ internal fun prepareMessagesForCache(messages: List<ChatMessage>, limit: Int = M
     return rev
 }
 internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
-    val botId = if (incoming.botId.isNullOrEmpty() && !existing.botId.isNullOrEmpty()) existing.botId else incoming.botId
-    val sessionId = if (incoming.sessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty()) existing.sessionId else incoming.sessionId
-    val turn = incoming.turn ?: existing.turn
-    val from = if (incoming.from.isNullOrEmpty() && !existing.from.isNullOrEmpty()) existing.from else incoming.from
-    val to = if (incoming.to.isNullOrEmpty() && !existing.to.isNullOrEmpty()) existing.to else incoming.to
-    val text = if (incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()) existing.text else incoming.text
-    val media = if (incoming.media.isNullOrEmpty() && !existing.media.isNullOrEmpty()) existing.media else incoming.media
-    val stage = incoming.stage ?: existing.stage
-    val card = incoming.card ?: existing.card
-    val nextSteps = incoming.nextSteps ?: existing.nextSteps
-    val replyTo = incoming.replyTo ?: existing.replyTo
-    val createdAt = if (incoming.createdAt.isNullOrEmpty() && !existing.createdAt.isNullOrEmpty()) existing.createdAt else incoming.createdAt
-    val tools = if (incoming.tools.isNullOrEmpty() && !existing.tools.isNullOrEmpty()) existing.tools else incoming.tools
-    val durationMs = incoming.durationMs ?: existing.durationMs
-    val generationDurationMs = incoming.generationDurationMs ?: existing.generationDurationMs
-    val costUsd = incoming.costUsd ?: existing.costUsd
-    val outputTokens = incoming.outputTokens ?: existing.outputTokens
-    val contextTokens = incoming.contextTokens ?: existing.contextTokens
-    val cacheReadTokens = incoming.cacheReadTokens ?: existing.cacheReadTokens
-    val cacheWriteTokens = incoming.cacheWriteTokens ?: existing.cacheWriteTokens
-    val cacheHitRate = incoming.cacheHitRate ?: existing.cacheHitRate
-    val coldReason = if (incoming.coldReason.isNullOrEmpty() && !existing.coldReason.isNullOrEmpty()) existing.coldReason else incoming.coldReason
-    val rotation = incoming.rotation ?: existing.rotation
-    val steered = incoming.steered ?: existing.steered
-    val botReadAt = if (incoming.botReadAt.isNullOrBlank() && !existing.botReadAt.isNullOrBlank()) existing.botReadAt else incoming.botReadAt
-    val originHost = if (incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()) existing.originHost else incoming.originHost
-    val merged = incoming.copy(
-        botId = botId,
-        sessionId = sessionId,
-        turn = turn,
-        from = from,
-        to = to,
-        text = text,
-        media = media,
-        stage = stage,
-        card = card,
-        nextSteps = nextSteps,
-        replyTo = replyTo,
-        createdAt = createdAt,
-        tools = tools,
-        durationMs = durationMs,
-        generationDurationMs = generationDurationMs,
-        costUsd = costUsd,
-        outputTokens = outputTokens,
-        contextTokens = contextTokens,
-        cacheReadTokens = cacheReadTokens,
-        cacheWriteTokens = cacheWriteTokens,
-        cacheHitRate = cacheHitRate,
-        coldReason = coldReason,
-        rotation = rotation,
-        steered = steered,
-        botReadAt = botReadAt,
-        originHost = originHost,
+    val useBotId = incoming.botId.isNullOrEmpty() && !existing.botId.isNullOrEmpty()
+    val useSessionId = incoming.sessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty()
+    val useTurn = incoming.turn == null && existing.turn != null
+    val useFrom = incoming.from.isNullOrEmpty() && !existing.from.isNullOrEmpty()
+    val useTo = incoming.to.isNullOrEmpty() && !existing.to.isNullOrEmpty()
+    val useText = incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()
+    val useMedia = incoming.media.isNullOrEmpty() && !existing.media.isNullOrEmpty()
+    val useStage = incoming.stage == null && existing.stage != null
+    val useCard = incoming.card == null && existing.card != null
+    val useNextSteps = incoming.nextSteps == null && existing.nextSteps != null
+    val useReplyTo = incoming.replyTo == null && existing.replyTo != null
+    val useCreatedAt = incoming.createdAt.isNullOrEmpty() && !existing.createdAt.isNullOrEmpty()
+    val useTools = incoming.tools.isNullOrEmpty() && !existing.tools.isNullOrEmpty()
+    val useDurationMs = incoming.durationMs == null && existing.durationMs != null
+    val useGenerationDurationMs = incoming.generationDurationMs == null && existing.generationDurationMs != null
+    val useCostUsd = incoming.costUsd == null && existing.costUsd != null
+    val useOutputTokens = incoming.outputTokens == null && existing.outputTokens != null
+    val useContextTokens = incoming.contextTokens == null && existing.contextTokens != null
+    val useCacheReadTokens = incoming.cacheReadTokens == null && existing.cacheReadTokens != null
+    val useCacheWriteTokens = incoming.cacheWriteTokens == null && existing.cacheWriteTokens != null
+    val useCacheHitRate = incoming.cacheHitRate == null && existing.cacheHitRate != null
+    val useColdReason = incoming.coldReason.isNullOrEmpty() && !existing.coldReason.isNullOrEmpty()
+    val useRotation = incoming.rotation == null && existing.rotation != null
+    val useSteered = incoming.steered == null && existing.steered != null
+    val useBotReadAt = incoming.botReadAt.isNullOrBlank() && !existing.botReadAt.isNullOrBlank()
+    val useOriginHost = incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()
+    if (!useBotId && !useSessionId && !useTurn && !useFrom && !useTo && !useText &&
+        !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useCreatedAt &&
+        !useTools && !useDurationMs && !useGenerationDurationMs && !useCostUsd && !useOutputTokens &&
+        !useContextTokens && !useCacheReadTokens && !useCacheWriteTokens && !useCacheHitRate &&
+        !useColdReason && !useRotation && !useSteered && !useBotReadAt && !useOriginHost
+    ) {
+        return incoming
+    }
+    return incoming.copy(
+        botId = if (useBotId) existing.botId else incoming.botId,
+        sessionId = if (useSessionId) existing.sessionId else incoming.sessionId,
+        turn = if (useTurn) existing.turn else incoming.turn,
+        from = if (useFrom) existing.from else incoming.from,
+        to = if (useTo) existing.to else incoming.to,
+        text = if (useText) existing.text else incoming.text,
+        media = if (useMedia) existing.media else incoming.media,
+        stage = if (useStage) existing.stage else incoming.stage,
+        card = if (useCard) existing.card else incoming.card,
+        nextSteps = if (useNextSteps) existing.nextSteps else incoming.nextSteps,
+        replyTo = if (useReplyTo) existing.replyTo else incoming.replyTo,
+        createdAt = if (useCreatedAt) existing.createdAt else incoming.createdAt,
+        tools = if (useTools) existing.tools else incoming.tools,
+        durationMs = if (useDurationMs) existing.durationMs else incoming.durationMs,
+        generationDurationMs = if (useGenerationDurationMs) existing.generationDurationMs else incoming.generationDurationMs,
+        costUsd = if (useCostUsd) existing.costUsd else incoming.costUsd,
+        outputTokens = if (useOutputTokens) existing.outputTokens else incoming.outputTokens,
+        contextTokens = if (useContextTokens) existing.contextTokens else incoming.contextTokens,
+        cacheReadTokens = if (useCacheReadTokens) existing.cacheReadTokens else incoming.cacheReadTokens,
+        cacheWriteTokens = if (useCacheWriteTokens) existing.cacheWriteTokens else incoming.cacheWriteTokens,
+        cacheHitRate = if (useCacheHitRate) existing.cacheHitRate else incoming.cacheHitRate,
+        coldReason = if (useColdReason) existing.coldReason else incoming.coldReason,
+        rotation = if (useRotation) existing.rotation else incoming.rotation,
+        steered = if (useSteered) existing.steered else incoming.steered,
+        botReadAt = if (useBotReadAt) existing.botReadAt else incoming.botReadAt,
+        originHost = if (useOriginHost) existing.originHost else incoming.originHost,
     )
-    return if (merged == incoming) incoming else merged
 }
 internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessage) {
     if (isSyntheticLocalMessage(msg) && list.isNotEmpty()) {

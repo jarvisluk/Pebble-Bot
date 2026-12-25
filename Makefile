@@ -536,7 +536,7 @@ release-ios-ipa:
 release-checksums:
 	./scripts/release/checksums.sh
 
-.PHONY: test-stream-lab test-stream-lab-fast test-voice-contracts test-voice-fast
+.PHONY: test-stream-lab test-stream-lab-fast test-voice-contracts test-voice-fast test-voice-e2e test-voice-ui-apple test-voice-ui-android
 test-stream-lab:
 	python3 scripts/streamlab/run.py $(STREAMLAB_ARGS)
 
@@ -590,3 +590,12 @@ test-voice-fast:
 	echo "=== Android Voice Tests ==="; cat "$$log_dir/android.log"; \
 	awk -v s="$$t_all" -v e="$$t_end" 'BEGIN{printf "=== Total: %.2fs ===\n", e-s}'; \
 	exit "$$rc"
+
+test-voice-e2e:
+	./scripts/test-voice-e2e.sh
+
+test-voice-ui-apple:
+	./scripts/run-ios-ui-tests.sh --only-testing PebbleUITests/VoiceInputUITests
+
+test-voice-ui-android:
+	cd apps/android && ./gradlew :app:testDebugUnitTest --tests "ai.pebble.android.voice.*" :app:compileDebugAndroidTestKotlin

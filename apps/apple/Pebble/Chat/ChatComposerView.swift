@@ -333,8 +333,16 @@ struct ChatComposerView: View {
             stopGuardTask?.cancel()
             voiceLongPressTask?.cancel()
             voiceLongPressTask = nil
+            voiceHoldActive = false
             if voiceController.isBusy {
                 Task { await voiceController.cancel() }
+            }
+        }
+        .onChange(of: voiceController.isBusy) { _, busy in
+            if !busy {
+                voiceLongPressTask?.cancel()
+                voiceLongPressTask = nil
+                voiceHoldActive = false
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
@@ -380,12 +388,16 @@ struct ChatComposerView: View {
                                     }
                                     if voiceLongPressTask == nil {
                                         voiceLongPressTask = Task { @MainActor in
-                                            try? await Task.sleep(for: .milliseconds(300))
+                                            defer { voiceLongPressTask = nil }
+                                            try? await Task.sleep(for: .milliseconds(200))
                                             guard !Task.isCancelled else { return }
                                             voiceHoldActive = true
                                             voiceFeedbackSeq &+= 1
                                             configureVoiceHandlers()
                                             await voiceController.start(hotwords: mergedVoiceHotwords())
+                                            if !voiceController.isBusy {
+                                                voiceHoldActive = false
+                                            }
                                         }
                                     }
                                 }
@@ -575,7 +587,7 @@ struct ChatComposerView: View {
                 .help(hub.t("voiceHoldHint"))
                 .accessibilityIdentifier("chat.composer.voice")
                 .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.3)
+                    LongPressGesture(minimumDuration: 0.2)
                         .onEnded { _ in
                             guard !voiceController.isBusy else { return }
                             voiceButtonHoldActive = true

@@ -12,10 +12,20 @@ export interface LiveTurnMeta {
   hasOutput: boolean;
 }
 
+function hasNonWhitespace(s?: string): boolean {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c > 32) return true;
+    if (c !== 32 && c !== 10 && c !== 13 && c !== 9 && c !== 11 && c !== 12) return true;
+  }
+  return false;
+}
+
 function computeLiveTurnHasOutput(lt: LiveTurnState | undefined): boolean {
   if (!lt) return false;
-  if (lt.text && /\S/.test(lt.text)) return true;
-  if (lt.interimText && /\S/.test(lt.interimText)) return true;
+  if (hasNonWhitespace(lt.text)) return true;
+  if (hasNonWhitespace(lt.interimText)) return true;
   if ((lt.toolCount ?? 0) > 0) return true;
   if (lt.steps && lt.steps.length > 0) return true;
   if (lt.segments && lt.segments.length > 0) return true;

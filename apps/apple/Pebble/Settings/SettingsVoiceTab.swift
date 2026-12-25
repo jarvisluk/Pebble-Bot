@@ -298,6 +298,7 @@ struct SettingsVoiceTab: View {
         return Section {
             Toggle(hub.t("voicePolishToggle"), isOn: $vs.polishEnabled)
                 .tint(p.sageInk)
+                .accessibilityIdentifier("voice.settings.polishToggle")
 
             if vs.polishEnabled && hub.isConnected {
                 HubOptionGrid(
@@ -329,6 +330,8 @@ struct SettingsVoiceTab: View {
                     ],
                     columns: compact ? 1 : 2
                 )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("voice.settings.polishModePicker")
 
                 if vpMode == "followBg" {
                     HStack(alignment: .center, spacing: 10) {
@@ -374,6 +377,8 @@ struct SettingsVoiceTab: View {
                         ],
                         columns: compact ? 1 : 2
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("voice.settings.polishProviderPicker")
 
                     if vpProvider == "harness" {
                         HubFormField(label: hub.t("bgModelModel")) {
@@ -570,7 +575,41 @@ struct SettingsVoiceTab: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
+                        .accessibilityIdentifier("voice.settings.customVocabClearButton")
                     }
+                }
+
+                let parsedTerms = VoiceSettings.parseVocabularyTerms(vs.customVocabularyRaw)
+                if !parsedTerms.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(parsedTerms, id: \.self) { term in
+                                HStack(spacing: 4) {
+                                    Text(term)
+                                        .font(AppFont.font(.caption, weight: .medium))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                    Button {
+                                        let remaining = parsedTerms.filter { $0 != term }
+                                        vs.customVocabularyRaw = remaining.joined(separator: ", ")
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.mute)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(hub.t("removeBtn"))
+                                    .help(hub.t("removeBtn"))
+                                    .accessibilityIdentifier("voice.settings.customVocabRemove.\(term)")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(p.s1, in: Capsule())
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("voice.settings.customVocabList")
                 }
 
                 ZStack(alignment: .topLeading) {
@@ -581,6 +620,7 @@ struct SettingsVoiceTab: View {
                         .frame(minHeight: 76, maxHeight: 120)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
+                        .accessibilityIdentifier("voice.settings.customVocabInput")
                     if isEmpty {
                         Text(hub.t("voiceDictionaryPh"))
                             .font(AppFont.font(.secondary, design: .monospaced))
