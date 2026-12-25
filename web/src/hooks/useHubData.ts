@@ -15,7 +15,7 @@ export interface BootstrapHydrationSnapshot {
   secrets: boolean;
 }
 export function useHubData(opts: UseHubDataOpts) {
-  const { t, showToast, botsRef, msgsMapRef, lastMapRef, tasksMapRef, sseOnlineRef, sseGenRef, activeBotIdRef, activeBotDesktopTargetRef, activeDeskTargetRef, panelOpenRef, panelDetailRef, seenIdsRef, modelsRef, modelNamesRef, modelsInFlightRef, setBots, setTasksMap, setTaskChunksMap, setTaskToolMap, setTaskEventSeqMap, setTaskLiveEventsMap, setBotStages, setRipplesMap, setNodes, setActiveBotId, setMsgsMap, setLastMap, setUnreadMap, setToolMap, setSettings, setModelsMap, setModelNamesMap, setTakeovers, setApprovals, setQuestions, setSecrets, setServerInfo, setActiveDeskTarget, setDesktopTargets, setDeskTarget, setPanelOpen } = opts; const lastBootstrapRef = useRef<BootstrapHydrationSnapshot | null>(null); const msgLoadSeqRef = useRef<Record<string, number>>({}); const [messageSyncSeqMap, setMessageSyncSeqMap] = useState<Record<string, number>>({}); const [loadingMessagesMap, setLoadingMessagesMap] = useState<Record<string, boolean>>({}); const previewLoadSeqRef = useRef<Record<string, number>>({}); const taskLoadSeqRef = useRef<Record<string, number>>({}); const rippleLoadSeqRef = useRef<Record<string, number>>({});
+  const { t, showToast, botsRef, msgsMapRef, lastMapRef, tasksMapRef, sseOnlineRef, sseGenRef, activeBotIdRef, activeBotDesktopTargetRef, activeDeskTargetRef, panelOpenRef, panelDetailRef, seenIdsRef, modelsRef, modelNamesRef, modelsInFlightRef, setBots, setTasksMap, setTaskChunksMap, setTaskToolMap, setTaskEventSeqMap, setTaskLiveEventsMap, setBotStages, setRipplesMap, setNodes, setActiveBotId, setMsgsMap, setLastMap, setUnreadMap, setToolMap, setSettings, setModelsMap, setModelNamesMap, setTakeovers, setApprovals, setQuestions, setSecrets, setServerInfo, setActiveDeskTarget, setDesktopTargets, setDeskTarget, setPanelOpen } = opts; const msgLoadSeqRef = useRef<Record<string, number>>({}); const [messageSyncSeqMap, setMessageSyncSeqMap] = useState<Record<string, number>>({}); const [loadingMessagesMap, setLoadingMessagesMap] = useState<Record<string, boolean>>({}); const previewLoadSeqRef = useRef<Record<string, number>>({}); const taskLoadSeqRef = useRef<Record<string, number>>({}); const rippleLoadSeqRef = useRef<Record<string, number>>({});
   const tasksInFlightRef = useRef<Map<string, Promise<void>>>(new Map()); const tasksFetchedAtRef = useRef<Map<string, number>>(new Map()); const ripplesInFlightRef = useRef<Map<string, Promise<void>>>(new Map()); const ripplesFetchedAtRef = useRef<Map<string, number>>(new Map()); const msgUpdateSeqRef = useRef(0); const msgUpdatedVerRef = useRef<Map<string, number>>(new Map()); const cacheScopeRef = useRef<string>(''); const hydratedBotsRef = useRef<Set<string>>(new Set()); const syncedBotsRef = useRef<Set<string>>(new Set()); const syncedTasksBotsRef = useRef<Set<string>>(new Set()); const syncedRipplesBotsRef = useRef<Set<string>>(new Set()); const etagMapRef = useRef<Map<string, string>>(new Map()); const persistTimersRef = useRef<Map<string, number>>(new Map()); const clearPersistTimer = useCallback((botId: string) => { const tId = persistTimersRef.current.get(botId); if (tId !== undefined) { window.clearTimeout(tId); persistTimersRef.current.delete(botId); } }, []);
   const clearAllPersistTimers = useCallback(() => { persistTimersRef.current.forEach((tId) => window.clearTimeout(tId)); persistTimersRef.current.clear(); }, []); useEffect(() => clearAllPersistTimers, [clearAllPersistTimers]); const invalidateSyncedBots = useCallback((clearEtags = false) => { syncedBotsRef.current.clear(); if (clearEtags) { etagMapRef.current.clear(); } syncedTasksBotsRef.current.clear(); syncedRipplesBotsRef.current.clear(); tasksFetchedAtRef.current.clear(); ripplesFetchedAtRef.current.clear(); }, []); const persistBotCacheImmediate = useCallback((botId: string, messages: ChatMessage[], etag: string) => { const scope = cacheScopeRef.current; if (!scope || !botId) return; clearPersistTimer(botId); void chatHistoryCache.writeBot(scope, botId, messages, etag); }, [clearPersistTimer]);
   const onBotMessagesMutated = useCallback((botId: string) => { if (!botId) return; etagMapRef.current.delete(botId); if (!hydratedBotsRef.current.has(botId)) return; const scope = cacheScopeRef.current; if (!scope) return; clearPersistTimer(botId); const timerId = window.setTimeout(() => { persistTimersRef.current.delete(botId); if (cacheScopeRef.current !== scope || !hydratedBotsRef.current.has(botId)) return; const latest = msgsMapRef?.current[botId]; if (!latest) return; void chatHistoryCache.writeBot(scope, botId, latest, etagMapRef.current.get(botId) || ''); }, 300); persistTimersRef.current.set(botId, timerId); }, [clearPersistTimer, msgsMapRef]);
@@ -53,8 +53,7 @@ export function useHubData(opts: UseHubDataOpts) {
     [setRipplesMap, sseGenRef, sseOnlineRef]
   );
   const refreshNodes = useCallback(async () => { try { const list = await fetchNodes(); setNodes(list); } catch {} }, []);
-  const loadBots = useCallback(async () => {
-    lastBootstrapRef.current = null;
+  const loadBots = useCallback(async (): Promise<BootstrapHydrationSnapshot> => {
     let boot: BootstrapResp | null = null;
     let data: { bots?: BotStatus[]; server?: ServerInfo; botPreviewsIncluded?: boolean; };
     try {
@@ -64,7 +63,7 @@ export function useHubData(opts: UseHubDataOpts) {
       if (!isUnsupportedCapabilityError(err)) throw err;
       data = await api<{ bots?: BotStatus[]; server?: ServerInfo; botPreviewsIncluded?: boolean; }>('/api/bots');
     }
-    lastBootstrapRef.current = {
+    const snapshot: BootstrapHydrationSnapshot = {
       usedBootstrap: Boolean(boot),
       settings: boot?.settings ?? null,
       nodes: Array.isArray(boot?.nodes),
@@ -113,6 +112,7 @@ export function useHubData(opts: UseHubDataOpts) {
           })
       );
     }
+    return snapshot;
   }, [activeBotIdRef, clearAllPersistTimers, lastMapRef, loadBotRipples, loadBotTasks, loadMessages, msgsMapRef, persistBotCacheImmediate, seenIdsRef, setActiveBotId, setBots, setLastMap, setMsgsMap, setServerInfo]);
   const loadSettings = useCallback(async (fresh = false) => { const s = await api<SettingsData>(fresh ? '/api/settings?fresh=1' : '/api/settings'); setSettings(s); return s; }, []);
   const loadModels = useCallback(async (harness: string, force = false): Promise<string[]> => {
@@ -165,5 +165,5 @@ export function useHubData(opts: UseHubDataOpts) {
     },
     [botsRef, clearPersistTimer, msgsMapRef, setMsgsMap]
   );
-  return { lastBootstrapRef, loadMessages, messageSyncSeqMap, loadingMessagesMap, markMessageUpdated, onBotMessagesMutated, invalidateSyncedBots, evictInactiveMessages, loadBotTasks, loadBotRipples, loadBots, loadSettings, loadModels, resetModels, refreshNodes, refreshTakeovers, applyActiveDesktopTarget, refreshActiveDesktopTarget, selectDesktopTarget, refreshQuestions, refreshApprovals, refreshSecrets, removeBotLocally };
+  return { loadMessages, messageSyncSeqMap, loadingMessagesMap, markMessageUpdated, onBotMessagesMutated, invalidateSyncedBots, evictInactiveMessages, loadBotTasks, loadBotRipples, loadBots, loadSettings, loadModels, resetModels, refreshNodes, refreshTakeovers, applyActiveDesktopTarget, refreshActiveDesktopTarget, selectDesktopTarget, refreshQuestions, refreshApprovals, refreshSecrets, removeBotLocally };
 }

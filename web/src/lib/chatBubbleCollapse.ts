@@ -19,9 +19,29 @@ export interface BubbleBodyClickContext {
 
 export function shouldCollapseBubbleText(text: string): boolean {
   if (!text) return false;
-  if (Array.from(text).length > BUBBLE_COLLAPSE_CHAR_THRESHOLD) return true;
-  const newlines = text.match(/\n/g);
-  return (newlines?.length ?? 0) >= BUBBLE_COLLAPSE_NEWLINE_THRESHOLD;
+  const len = text.length;
+  // Each Unicode code point occupies 1 or 2 UTF-16 code units.
+  if (len > BUBBLE_COLLAPSE_CHAR_THRESHOLD * 2) return true;
+  if (len > BUBBLE_COLLAPSE_CHAR_THRESHOLD) {
+    let cp = 0;
+    for (let i = 0; i < len; i += 1) {
+      const code = text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+      }
+      cp += 1;
+      if (cp > BUBBLE_COLLAPSE_CHAR_THRESHOLD) return true;
+    }
+  }
+  let nl = 0;
+  let pos = text.indexOf('\n');
+  while (pos !== -1) {
+    nl += 1;
+    if (nl >= BUBBLE_COLLAPSE_NEWLINE_THRESHOLD) return true;
+    pos = text.indexOf('\n', pos + 1);
+  }
+  return false;
 }
 
 export function shouldToggleBubbleOnBodyClick(ctx: BubbleBodyClickContext): boolean {
