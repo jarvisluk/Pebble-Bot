@@ -83,17 +83,23 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
+	var pktBuf []byte
 	writeBinaryFrame := func(targetIdx uint8, seq uint32, flags byte, jpegBytes []byte) error {
-		pkt := make([]byte, 7+len(jpegBytes))
-		pkt[0], pkt[1] = wsGridFrameJPEG, targetIdx
-		binary.BigEndian.PutUint32(pkt[2:6], seq)
-		pkt[6] = flags
-		copy(pkt[7:], jpegBytes)
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		needLen := 7 + len(jpegBytes)
+		if cap(pktBuf) < needLen {
+			pktBuf = make([]byte, needLen)
+		} else {
+			pktBuf = pktBuf[:needLen]
+		}
+		pktBuf[0], pktBuf[1] = wsGridFrameJPEG, targetIdx
+		binary.BigEndian.PutUint32(pktBuf[2:6], seq)
+		pktBuf[6] = flags
+		copy(pktBuf[7:], jpegBytes)
 		wctx, wcancel := context.WithTimeout(ctx, 3*time.Second)
 		defer wcancel()
-		return conn.Write(wctx, websocket.MessageBinary, pkt)
+		return conn.Write(wctx, websocket.MessageBinary, pktBuf)
 	}
 	go func() {
 		defer cancel()

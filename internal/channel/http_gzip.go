@@ -209,14 +209,19 @@ func statusAllowsBody(code int) bool {
 	return code != http.StatusNoContent && code != http.StatusNotModified
 }
 func addVaryAcceptEncoding(h http.Header) {
-	for _, existing := range h.Values("Vary") {
-		for part := range strings.SplitSeq(existing, ",") {
+	existing := h[canonicalHeaderVary]
+	if len(existing) == 0 {
+		h[canonicalHeaderVary] = headerValAcceptEncoding
+		return
+	}
+	for _, v := range existing {
+		for part := range strings.SplitSeq(v, ",") {
 			if strings.EqualFold(strings.TrimSpace(part), "Accept-Encoding") {
 				return
 			}
 		}
 	}
-	h.Add("Vary", "Accept-Encoding")
+	h.Add(canonicalHeaderVary, "Accept-Encoding")
 }
 
 type gzipResponseWriter struct {

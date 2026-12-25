@@ -436,8 +436,9 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		}
 	}
 
+	sameHost := s.isSameHostInteractiveClient(r)
 	desktopTargetsKey := "desktopTargets:remote"
-	if s.isSameHostInteractiveClient(r) {
+	if sameHost {
 		desktopTargetsKey = "desktopTargets:sameHost"
 	}
 
@@ -546,7 +547,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 
 	resp := &bootstrapResponse{
 		Bots:                      sts,
-		Server:                    s.serverInfoForRequest(r),
+		Server:                    s.serverInfoForSameHost(sameHost),
 		BotPreviewsIncluded:       true,
 		TasksByBot:                tasksByBot,
 		RipplesByBot:              ripplesByBot,
@@ -681,12 +682,12 @@ func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
 	etag := formatWeakSHA256ETag(sha256.Sum256(body))
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Cache-Control", "no-cache")
+	h[canonicalHeaderCacheControl] = headerValNoCache
 	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	h.Set("Content-Type", "application/json")
+	h[canonicalHeaderContentType] = headerValJSON
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)

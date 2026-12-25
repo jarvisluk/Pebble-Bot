@@ -1270,15 +1270,22 @@ func originHostMatches(origin, reqHost string) bool {
 }
 
 var (
-	canonicalHeaderProtocol   = http.CanonicalHeaderKey(protocol.HeaderProtocol)
-	canonicalHeaderVersion    = http.CanonicalHeaderKey(protocol.HeaderVersion)
-	canonicalHeaderApp        = http.CanonicalHeaderKey(compat.HeaderApp)
-	canonicalHeaderH2C        = http.CanonicalHeaderKey("X-Pebble-H2C")
-	canonicalHeaderAcceptGzip = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
-	headerValProtocol         = []string{currentProtocolHeaderVal}
-	headerValVersion          = []string{protocol.AppVersion}
-	headerValApp              = []string{compat.AppPebble}
-	headerValOne              = []string{"1"}
+	canonicalHeaderProtocol     = http.CanonicalHeaderKey(protocol.HeaderProtocol)
+	canonicalHeaderVersion      = http.CanonicalHeaderKey(protocol.HeaderVersion)
+	canonicalHeaderApp          = http.CanonicalHeaderKey(compat.HeaderApp)
+	canonicalHeaderH2C          = http.CanonicalHeaderKey("X-Pebble-H2C")
+	canonicalHeaderAcceptGzip   = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
+	canonicalHeaderContentType  = "Content-Type"
+	canonicalHeaderCacheControl = "Cache-Control"
+	canonicalHeaderVary         = "Vary"
+	headerValProtocol           = []string{currentProtocolHeaderVal}
+	headerValVersion            = []string{protocol.AppVersion}
+	headerValApp                = []string{compat.AppPebble}
+	headerValOne                = []string{"1"}
+	headerValJSONUTF8           = []string{"application/json; charset=utf-8"}
+	headerValJSON               = []string{"application/json"}
+	headerValNoCache            = []string{"no-cache"}
+	headerValAcceptEncoding     = []string{"Accept-Encoding"}
 )
 
 func isLoopbackRequestHost(host string) bool {
@@ -1770,10 +1777,13 @@ func (s *HTTPServer) serverInfo() protocol.ServerInfo {
 	info.HostID = s.selfHostID()
 	return info
 }
-func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
-	info, same := s.serverInfo(), s.isSameHostInteractiveClient(r)
+func (s *HTTPServer) serverInfoForSameHost(same bool) protocol.ServerInfo {
+	info := s.serverInfo()
 	info.ClientSameHost = &same
 	return info
+}
+func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
+	return s.serverInfoForSameHost(s.isSameHostInteractiveClient(r))
 }
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if !viaTailcat(r) && !viaTailscale(r) {
@@ -1809,7 +1819,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	p := jsonBufPool.Get().(*pooledJSONEncoder)
 	p.buf.Reset()
 	err := p.enc.Encode(payload)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header()[canonicalHeaderContentType] = headerValJSONUTF8
 	w.WriteHeader(status)
 	_, _ = w.Write(p.buf.Bytes())
 	if err == nil && p.buf.Cap() <= maxPooledJSONBufCap {

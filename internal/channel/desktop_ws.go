@@ -463,15 +463,21 @@ func (s *HTTPServer) serveRemoteDesktopWS(parentCtx context.Context, conn *webso
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
+	var jpegBuf []byte
 	writeJPEG := func(jpegBytes []byte) error {
-		pkt := make([]byte, 1+len(jpegBytes))
-		pkt[0] = wsSoloFrameJPEG
-		copy(pkt[1:], jpegBytes)
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		needLen := 1 + len(jpegBytes)
+		if cap(jpegBuf) < needLen {
+			jpegBuf = make([]byte, needLen)
+		} else {
+			jpegBuf = jpegBuf[:needLen]
+		}
+		jpegBuf[0] = wsSoloFrameJPEG
+		copy(jpegBuf[1:], jpegBytes)
 		wctx, wcancel := context.WithTimeout(ctx, 8*time.Second)
 		defer wcancel()
-		return conn.Write(wctx, websocket.MessageBinary, pkt)
+		return conn.Write(wctx, websocket.MessageBinary, jpegBuf)
 	}
 	sendRemoteInput := func(ictx context.Context, ev desktop.UnifiedInput) error {
 		if spec.IsPeerHost(selfHostID) {
