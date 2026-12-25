@@ -166,7 +166,7 @@ func (s *HTTPServer) localDefaultIsVirtual() bool {
 	if s == nil {
 		return false
 	}
-	eng := s.localDesk()
+	eng := s.localDeskStatusEngine()
 	if eng == nil {
 		return false
 	}

@@ -237,7 +237,7 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 		return ActiveDesktopTarget{Target: h.canonicalLocalDesktopTarget(), Name: h.localDesktopHostName(), Temporary: false}
 	}
 	if spec.IsLocalFor(selfHostID) && spec.IsVirtualSlot() {
-		if supported := h.localDeskPool != nil && h.localDeskPool.VirtualSupported(); supported {
+		if supported := h.LocalDesktopVirtualSupported(); supported {
 			h.desktopTargetMu.Unlock()
 			return ActiveDesktopTarget{Target: desktop.CanonicalTarget(spec.Raw, selfHostID), Name: formatVirtualTargetName(h.localDesktopHostName(), spec.VirtualSlot), Temporary: false}
 		}
@@ -268,7 +268,7 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	} else {
 		curNow := strings.TrimSpace(h.activeDesktopTarget)
 		if specNow := desktop.ParseTarget(curNow); specNow.IsLocalFor(selfHostID) && specNow.IsVirtualSlot() {
-			if h.localDeskPool != nil && h.localDeskPool.VirtualSupported() {
+			if h.LocalDesktopVirtualSupported() {
 				h.desktopTargetMu.Unlock()
 				return ActiveDesktopTarget{Target: desktop.CanonicalTarget(specNow.Raw, selfHostID), Name: formatVirtualTargetName(h.localDesktopHostName(), specNow.VirtualSlot), Temporary: false}
 			}
@@ -305,7 +305,7 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 		return snap, nil
 	}
 	if spec.IsLocalFor(selfHostID) && spec.IsVirtualSlot() {
-		if h.localDeskPool == nil || !h.localDeskPool.VirtualSupported() {
+		if !h.LocalDesktopVirtualSupported() {
 			return ActiveDesktopTarget{}, errors.New("this host does not support dedicated virtual screens")
 		}
 		h.desktopTargetMu.Lock()
@@ -415,7 +415,7 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	}
 	spec := desktop.ParseTarget(raw)
 	if spec.IsLocalFor(h.HostID()) {
-		if spec.IsVirtualSlot() && (h.localDeskPool == nil || !h.localDeskPool.VirtualSupported()) {
+		if spec.IsVirtualSlot() && !h.LocalDesktopVirtualSupported() {
 			return "", errors.New("this host does not support dedicated virtual screens")
 		}
 		return spec.Raw, nil
@@ -517,12 +517,14 @@ func (h *Hub) botBrowserEnv(bot config.BotConfig) map[string]string {
 			env["AGENT_BROWSER_PROFILE"] = dir
 		}
 	}
-	if strings.TrimSpace(bot.DesktopTarget) != "" && h.localDeskPool != nil {
-		if spec := desktop.ParseTarget(bot.DesktopTarget); spec.IsLocalFor(h.HostID()) && spec.IsVirtualSlot() {
-			for _, kv := range h.localDeskPool.SlotEnv(spec.VirtualSlot) {
-				if k, v, ok := strings.Cut(kv, "="); ok && v != "" {
-					if _, exists := bot.Env[k]; !exists {
-						env[k] = v
+	if strings.TrimSpace(bot.DesktopTarget) != "" {
+		if pool := h.PeekLocalDesktopPool(); pool != nil {
+			if spec := desktop.ParseTarget(bot.DesktopTarget); spec.IsLocalFor(h.HostID()) && spec.IsVirtualSlot() {
+				for _, kv := range pool.SlotEnv(spec.VirtualSlot) {
+					if k, v, ok := strings.Cut(kv, "="); ok && v != "" {
+						if _, exists := bot.Env[k]; !exists {
+							env[k] = v
+						}
 					}
 				}
 			}
@@ -824,14 +826,16 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		taskEnv = map[string]string{"AGENT_BROWSER_SESSION": browserSession}
 		if isLocalTarget {
 			h.trackBrowserSession(browserSession)
-			if spec.IsVirtualSlot() && h.localDeskPool != nil {
-				if eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot); err == nil {
-					releaseEngineLease = eng.AcquireTaskLease()
-					_ = eng.PrepareForTask(ctx)
-					if envs := eng.Env(); len(envs) > 0 {
-						for _, kv := range envs {
-							if k, v, ok := strings.Cut(kv, "="); ok {
-								taskEnv[k] = v
+			if spec.IsVirtualSlot() {
+				if pool := h.LocalDesktopPool(); pool != nil {
+					if eng, err := pool.ForSlot(spec.VirtualSlot); err == nil {
+						releaseEngineLease = eng.AcquireTaskLease()
+						_ = eng.PrepareForTask(ctx)
+						if envs := eng.Env(); len(envs) > 0 {
+							for _, kv := range envs {
+								if k, v, ok := strings.Cut(kv, "="); ok {
+									taskEnv[k] = v
+								}
 							}
 						}
 					}
@@ -858,7 +862,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 				return err
 			}
 			if isLocalTarget && !spec.IsVirtualSlot() {
-				if h.localDeskPool != nil && h.localDeskPool.VirtualSupported() {
+				if h.LocalDesktopVirtualSupported() {
 					return fmt.Errorf("local physical desktop is busy (%w); retry on an isolated virtual:<slot> display (e.g. target=\"virtual:%s\"), use mode=\"browser\" for web tasks, or call send_card(kind='choice') to let the user choose", err, botID)
 				}
 				return fmt.Errorf("local physical desktop is busy (%w); use mode=\"browser\" for web tasks or call send_card(kind='choice') to ask the user when to proceed", err)
@@ -886,7 +890,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			return nil, err
 		}
 		if h.desktop != nil && isLocalTarget && !spec.IsVirtualSlot() {
-			if isVirtualDefault := h.localDeskPool != nil && h.localDeskPool.Default().VirtualStatus().Virtual; !isVirtualDefault {
+			if stEng := h.LocalDesktopStatusEngine(); stEng == nil || !stEng.VirtualStatus().Virtual {
 				if err := h.desktop.WaitPhysicalUserIdle(waitCtx, desktopPhysicalIdleMin(), desktopPhysicalIdlePoll()); err != nil {
 					if cancelWait != nil {
 						cancelWait()
@@ -914,36 +918,38 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if h.desktop != nil {
 			h.desktop.BeginAITask(coordTarget, botID, h.BotName(botID), "", selfHostID)
 		}
-		if isLocalTarget && h.localDeskPool != nil {
-			eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot)
-			if err != nil {
-				return nil, err
-			}
-			releaseEngineLease = eng.AcquireTaskLease()
-			if err := eng.PrepareForTask(ctx); err != nil && spec.IsVirtualSlot() {
-				return nil, err
-			}
-			if spec.IsVirtualSlot() {
-				virtualSlotEng = eng
-				if appName := strings.TrimSpace(req.App); appName != "" {
-					if bw, berr := eng.BorrowWindow(ctx, appName, ""); berr == nil && bw != nil {
-						borrowedWin = bw
+		if isLocalTarget {
+			if pool := h.LocalDesktopPool(); pool != nil {
+				eng, err := pool.ForSlot(spec.VirtualSlot)
+				if err != nil {
+					return nil, err
+				}
+				releaseEngineLease = eng.AcquireTaskLease()
+				if err := eng.PrepareForTask(ctx); err != nil && spec.IsVirtualSlot() {
+					return nil, err
+				}
+				if spec.IsVirtualSlot() {
+					virtualSlotEng = eng
+					if appName := strings.TrimSpace(req.App); appName != "" {
+						if bw, berr := eng.BorrowWindow(ctx, appName, ""); berr == nil && bw != nil {
+							borrowedWin = bw
+						}
 					}
 				}
-			}
-			if envs := eng.Env(); len(envs) > 0 {
-				taskEnv = make(map[string]string, len(envs))
-				for _, kv := range envs {
-					if k, v, ok := strings.Cut(kv, "="); ok {
-						taskEnv[k] = v
+				if envs := eng.Env(); len(envs) > 0 {
+					taskEnv = make(map[string]string, len(envs))
+					for _, kv := range envs {
+						if k, v, ok := strings.Cut(kv, "="); ok {
+							taskEnv[k] = v
+						}
 					}
 				}
-			}
-			if borrowedWin != nil {
-				if taskEnv == nil {
-					taskEnv = make(map[string]string, 1)
+				if borrowedWin != nil {
+					if taskEnv == nil {
+						taskEnv = make(map[string]string, 1)
+					}
+					taskEnv["PEBBLE_BORROWED_WINDOW_ID"] = borrowedWin.ID
 				}
-				taskEnv["PEBBLE_BORROWED_WINDOW_ID"] = borrowedWin.ID
 			}
 		}
 	}
@@ -1143,10 +1149,12 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			if h.desktop != nil {
 				h.desktop.BeginAITask(coordTarget, task.BotID, h.BotName(task.BotID), task.ID, selfHostID)
 			}
-			if isLocalTarget && h.localDeskPool != nil {
-				if eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot); err == nil {
-					if releaseEngineLease = eng.AcquireTaskLease(); spec.IsVirtualSlot() {
-						virtualSlotEng = eng
+			if isLocalTarget {
+				if pool := h.LocalDesktopPool(); pool != nil {
+					if eng, err := pool.ForSlot(spec.VirtualSlot); err == nil {
+						if releaseEngineLease = eng.AcquireTaskLease(); spec.IsVirtualSlot() {
+							virtualSlotEng = eng
+						}
 					}
 				}
 			}

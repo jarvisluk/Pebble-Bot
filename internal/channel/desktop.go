@@ -30,7 +30,7 @@ const (
 )
 
 type localDeskStatusSnapshot struct {
-	pool          *desktop.EnginePool
+	eng           *desktop.Engine
 	status        *desktop.HostStatus
 	expiresAtNano int64
 }
@@ -38,12 +38,12 @@ type localDeskStatusSnapshot struct {
 type localDeskStatusCacheState struct {
 	mu      sync.Mutex
 	snap    *localDeskStatusSnapshot
-	sf      singleflightGroup[*desktop.EnginePool, *desktop.HostStatus]
+	sf      singleflightGroup[*desktop.Engine, *desktop.HostStatus]
 	probeFn func(context.Context) (*desktop.HostStatus, error)
 	nowFn   func() time.Time
 }
 
-func (s *HTTPServer) cachedLocalDeskStatus(ctx context.Context, pool *desktop.EnginePool) *desktop.HostStatus {
+func (s *HTTPServer) cachedLocalDeskStatus(ctx context.Context, eng *desktop.Engine) *desktop.HostStatus {
 	nowFn := time.Now
 	s.localDeskStatus.mu.Lock()
 	if s.localDeskStatus.nowFn != nil {
@@ -51,23 +51,23 @@ func (s *HTTPServer) cachedLocalDeskStatus(ctx context.Context, pool *desktop.En
 	}
 	probeFn := s.localDeskStatus.probeFn
 	now := nowFn()
-	if snap := s.localDeskStatus.snap; snap != nil && snap.pool == pool && now.UnixNano() < snap.expiresAtNano {
+	if snap := s.localDeskStatus.snap; snap != nil && snap.eng == eng && now.UnixNano() < snap.expiresAtNano {
 		st := snap.status
 		s.localDeskStatus.mu.Unlock()
 		return st
 	}
 	s.localDeskStatus.mu.Unlock()
 
-	val, _, _ := s.localDeskStatus.sf.Do(ctx, pool, func() (*desktop.HostStatus, error) {
+	val, _, _ := s.localDeskStatus.sf.Do(ctx, eng, func() (*desktop.HostStatus, error) {
 		s.localDeskStatus.mu.Lock()
 		now := nowFn()
-		if snap := s.localDeskStatus.snap; snap != nil && snap.pool == pool && now.UnixNano() < snap.expiresAtNano {
+		if snap := s.localDeskStatus.snap; snap != nil && snap.eng == eng && now.UnixNano() < snap.expiresAtNano {
 			st := snap.status
 			s.localDeskStatus.mu.Unlock()
 			return st, nil
 		}
 		var prev *desktop.HostStatus
-		if snap := s.localDeskStatus.snap; snap != nil && snap.pool == pool {
+		if snap := s.localDeskStatus.snap; snap != nil && snap.eng == eng {
 			prev = snap.status
 		}
 		s.localDeskStatus.mu.Unlock()
@@ -79,8 +79,8 @@ func (s *HTTPServer) cachedLocalDeskStatus(ctx context.Context, pool *desktop.En
 		)
 		if probeFn != nil {
 			st, err = probeFn(stCtx)
-		} else if pool != nil {
-			st, err = pool.Default().Status(stCtx)
+		} else if eng != nil {
+			st, err = eng.Status(stCtx)
 		}
 		stCancel()
 
@@ -101,7 +101,7 @@ func (s *HTTPServer) cachedLocalDeskStatus(ctx context.Context, pool *desktop.En
 
 		s.localDeskStatus.mu.Lock()
 		s.localDeskStatus.snap = &localDeskStatusSnapshot{
-			pool:          pool,
+			eng:           eng,
 			status:        stored,
 			expiresAtNano: nowFn().Add(ttl).UnixNano(),
 		}
@@ -174,6 +174,40 @@ func (s *HTTPServer) desktopSessionCoord(slot string) *desktop.SessionCoordinato
 	sc := desktop.NewSessionCoordinator(nil, nil)
 	s.desktopSessionCoords[key] = sc
 	return sc
+}
+func (s *HTTPServer) peekLocalDeskPool() *desktop.EnginePool {
+	if s.hub != nil {
+		if pool := s.hub.PeekLocalDesktopPool(); pool != nil {
+			return pool
+		}
+	}
+	s.fallbackEngineMu.Lock()
+	defer s.fallbackEngineMu.Unlock()
+	return s.fallbackEngine
+}
+func (s *HTTPServer) localDeskStatusEngine() *desktop.Engine {
+	if s.hub != nil {
+		if eng := s.hub.LocalDesktopStatusEngine(); eng != nil {
+			return eng
+		}
+	}
+	s.fallbackEngineMu.Lock()
+	defer s.fallbackEngineMu.Unlock()
+	if s.fallbackEngine != nil {
+		return s.fallbackEngine.Default()
+	}
+	if s.fallbackStatusEngine == nil {
+		s.fallbackStatusEngine = desktop.NewEngine()
+	}
+	return s.fallbackStatusEngine
+}
+func (s *HTTPServer) localDeskEngineForRead(slot string) (*desktop.Engine, error) {
+	if strings.TrimSpace(slot) == "" {
+		if eng := s.localDeskStatusEngine(); eng != nil {
+			return eng, nil
+		}
+	}
+	return s.localDeskPool().ForSlot(slot)
 }
 func (s *HTTPServer) localDeskPool() *desktop.EnginePool {
 	if s.hub != nil && s.hub.LocalDesktopPool() != nil {
@@ -374,13 +408,13 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	coord, selfHostID := s.desktopCoord(), s.selfHostID()
-	localCanonical, pool := desktop.CanonicalTarget("local", selfHostID), s.localDeskPool()
-	localSt := s.cachedLocalDeskStatus(ctx, pool)
+	localCanonical, statusEng := desktop.CanonicalTarget("local", selfHostID), s.localDeskStatusEngine()
+	localSt := s.cachedLocalDeskStatus(ctx, statusEng)
 	backend := ""
 	if localSt != nil {
 		backend = localSt.Backend
 	}
-	localVirtualSupported := pool.VirtualSupported()
+	localVirtualSupported := statusEng != nil && statusEng.VirtualSupported()
 	localHostName := cmp.Or(s.localDeviceDisplayName(), selfHostID)
 	localAllowView, localAllowControl := s.peerDesktopViewAllowed(), s.peerDesktopControlAllowed()
 	localEntry, localSelfControl := map[string]any{"id": localCanonical, "canonicalId": localCanonical, "name": localHostName, "local": true, "isSelf": true, "hostId": selfHostID, "os": runtime.GOOS, "arch": runtime.GOARCH, "supported": localSt == nil || localSt.Supported, "backend": backend, "virtualSupported": localVirtualSupported, "allowPeerView": localAllowView, "allowPeerControl": localAllowControl, "screen": coord.ScreenState("local")}, s.isSelfControlTarget(r, localCanonical)
@@ -426,15 +460,17 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	}
 	localVirtualList := make([]map[string]any, 0)
 	if localVirtualSupported {
-		for _, slot := range pool.ListSlots() {
-			if seenTargets[slot.Target] {
-				continue
+		if pool := s.peekLocalDeskPool(); pool != nil {
+			for _, slot := range pool.ListSlots() {
+				if seenTargets[slot.Target] {
+					continue
+				}
+				seenTargets[slot.Target] = true
+				canonSlot := desktop.CanonicalTarget(slot.Target, selfHostID)
+				seenTargets[canonSlot] = true
+				entry := map[string]any{"id": slot.Target, "canonicalId": canonSlot, "name": "Virtual Screen · " + slot.Slot, "local": true, "hostId": selfHostID, "slot": slot.Slot, "virtual": true, "selfControl": false, "supported": true, "powerState": string(slot.PowerState), "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(slot.Target)}
+				targets, localVirtualList = append(targets, entry), append(localVirtualList, entry)
 			}
-			seenTargets[slot.Target] = true
-			canonSlot := desktop.CanonicalTarget(slot.Target, selfHostID)
-			seenTargets[canonSlot] = true
-			entry := map[string]any{"id": slot.Target, "canonicalId": canonSlot, "name": "Virtual Screen · " + slot.Slot, "local": true, "hostId": selfHostID, "slot": slot.Slot, "virtual": true, "selfControl": false, "supported": true, "powerState": string(slot.PowerState), "boundBotIds": boundByCanonical[canonSlot], "screen": coord.ScreenState(slot.Target)}
-			targets, localVirtualList = append(targets, entry), append(localVirtualList, entry)
 		}
 	}
 	machines := []map[string]any{{"machineId": localCanonical, "kind": "host", "hostId": selfHostID, "priority": localPriority, "roleState": "active", "name": localHostName, "os": runtime.GOOS, "arch": runtime.GOARCH, "online": true, "powerState": localPower, "capabilities": localCaps, "primaryTargetId": localCanonical, "canonicalId": localCanonical, "isSelf": true, "allowPeerView": localAllowView, "allowPeerControl": localAllowControl, "boundBotIds": boundByCanonical[localCanonical], "screen": coord.ScreenState("local"), "virtualScreens": localVirtualList}}
@@ -614,7 +650,7 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		allowPeerView = s.peerDesktopViewAllowed()
 		allowPeerControl = s.peerDesktopControlAllowed()
 		var eng *desktop.Engine
-		if eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
+		if eng, err = s.localDeskEngineForRead(spec.VirtualSlot); err == nil {
 			var lp *desktop.HostStatus
 			stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			lp, err = eng.Status(stCtx)
@@ -673,7 +709,7 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 	defer cancel()
 	var resp desktop.PermissionsResponse
 	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
-		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
+		eng, err := s.localDeskEngineForRead(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -756,7 +792,7 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 	defer cancel()
 	var res desktop.PermissionRequestResult
 	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
-		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
+		eng, err := s.localDeskEngineForRead(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -881,7 +917,7 @@ func (s *HTTPServer) handleDesktopFocus(w http.ResponseWriter, r *http.Request) 
 	var err error
 	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		var eng *desktop.Engine
-		if eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
+		if eng, err = s.localDeskEngineForRead(spec.VirtualSlot); err == nil {
 			err = eng.Focus(ctx, body.App, body.WindowID)
 		}
 	} else if spec.IsPeerHost(selfHostID) {

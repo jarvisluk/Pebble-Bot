@@ -77,6 +77,7 @@ type HTTPServer struct {
 	deskPoolOnce                                        sync.Once
 	fallbackEngineMu                                    sync.Mutex
 	fallbackEngine                                      *desktop.EnginePool
+	fallbackStatusEngine                                *desktop.Engine
 	syncOnce                                            sync.Once
 	syncSvc                                             *syncer.Syncer
 	portableCache                                       portableExportCache
@@ -946,9 +947,14 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.fallbackEngineMu.Lock()
 	eng := s.fallbackEngine
 	s.fallbackEngine = nil
+	statusEng := s.fallbackStatusEngine
+	s.fallbackStatusEngine = nil
 	s.fallbackEngineMu.Unlock()
 	if eng != nil {
 		eng.Close()
+	}
+	if statusEng != nil {
+		statusEng.Close()
 	}
 	return mainErr
 }
@@ -1732,8 +1738,8 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 func (s *HTTPServer) virtualSupported() bool {
 	s.virtualSupOnce.Do(func() {
-		if pool := s.localDeskPool(); pool != nil {
-			s.virtualSup = pool.VirtualSupported()
+		if eng := s.localDeskStatusEngine(); eng != nil {
+			s.virtualSup = eng.VirtualSupported()
 		}
 	})
 	return s.virtualSup

@@ -158,6 +158,7 @@ type Agent struct {
 	pendingQuestions                                      map[string]chan AgentQuestionResponse
 	deskMu                                                sync.Mutex
 	desk                                                  *desktop.EnginePool
+	deskProbe                                             *desktop.Engine
 	deskHooks                                             *NodeDesktopTestHooks
 	deskInputWorkers                                      map[string]*nodeFastInputWorker
 	secretsMu                                             sync.Mutex
@@ -359,10 +360,26 @@ func (a *Agent) Close() {
 	a.deskMu.Lock()
 	d := a.desk
 	a.desk = nil
+	dp := a.deskProbe
+	a.deskProbe = nil
 	a.deskMu.Unlock()
 	if d != nil {
 		d.Close()
 	}
+	if dp != nil {
+		dp.Close()
+	}
+}
+func (a *Agent) desktopStatusEngine() *desktop.Engine {
+	a.deskMu.Lock()
+	defer a.deskMu.Unlock()
+	if a.desk != nil {
+		return a.desk.Default()
+	}
+	if a.deskProbe == nil {
+		a.deskProbe = desktop.NewEngine()
+	}
+	return a.deskProbe
 }
 func (a *Agent) desktopPool() *desktop.EnginePool {
 	a.deskMu.Lock()
@@ -791,7 +808,7 @@ func (a *Agent) capabilities() []string {
 	if a.hasPerm(PermFiles) {
 		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
 	}
-	if a.desktopPool().VirtualSupported() {
+	if a.desktopStatusEngine().VirtualSupported() {
 		caps = append(caps, protocol.CapNodeVirtualSlots)
 	}
 	if a.autoUpdate && a.nodeInstallTarget().Supported {

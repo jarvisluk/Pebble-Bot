@@ -284,3 +284,40 @@ func TestDesktopTargetsLocalStatusCacheAndSingleflight(t *testing.T) {
 		t.Fatalf("expected 4 probes after error TTL expiry, got %d", got)
 	}
 }
+
+func TestDesktopEnginePoolRemainsLazyAcrossReadOnlyStartupEndpoints(t *testing.T) {
+	t.Parallel()
+	s, h := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "lazy-tok"},
+		"desktop": {"allowPeerView": true},
+		"bots": [{"id": "a", "name": "A"}]
+	}`)
+	if h.PeekLocalDesktopPool() != nil {
+		t.Fatal("hub.New must not eagerly initialize local desktop EnginePool")
+	}
+	mux := s.srv.Handler
+	for _, path := range []string{
+		"/api/meta",
+		"/api/bots",
+		"/api/desktop/targets",
+		"/api/desktop/state?target=local",
+		"/api/desktop/permissions?target=local",
+		"/api/peer/desktop/state",
+		"/api/peer/desktop/permissions",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer lazy-tok")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if h.PeekLocalDesktopPool() != nil {
+			t.Fatalf("GET %s eagerly initialized local desktop EnginePool", path)
+		}
+	}
+	if s.localDeskPool() == nil || h.PeekLocalDesktopPool() == nil {
+		t.Fatal("expected explicit localDeskPool() call to lazily initialize EnginePool")
+	}
+}

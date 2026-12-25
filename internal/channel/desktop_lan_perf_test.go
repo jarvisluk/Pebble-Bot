@@ -237,6 +237,13 @@ func TestDesktopMeshBridgeSessionIDPreventsStaleStopAndDropsCongestedDeltas(t *t
 	defer h.Close()
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(t.Context())
+	fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), _ func(desktop.H264Chunk) error) error {
+		_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, BitrateKbps: 2500, Preset: preset, Codec: codec, Backend: "fake-mesh-session"})
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	defer fakeHub.Close()
+	srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: fakeHub}
 
 	bridge := srv.DesktopMeshBridge()
 	tbFailNowIf(t, bridge == nil, "expected desktop mesh bridge")

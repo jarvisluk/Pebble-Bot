@@ -23,10 +23,9 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		Slot string `json:"slot"`
 	}
 	zzIf(len(raw) > 0, func() { _ = json.Unmarshal(raw, &slotArgs) })
-	eng, err := a.desktopPool().ForSlot(slotArgs.Slot)
-	if err != nil {
-		return Result{OK: false, Error: err.Error()}
-	}
+	a.deskMu.Lock()
+	hooks := a.deskHooks
+	a.deskMu.Unlock()
 	jsonOut := func(v any, err error) Result {
 		if err != nil {
 			a.emitDiag("warn", "desktop", "node desktop action failed", map[string]string{"action": action, "slot": slotArgs.Slot, "err": err.Error()})
@@ -37,6 +36,49 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 			return Result{OK: false, Error: merr.Error()}
 		}
 		return Result{OK: true, Output: string(b)}
+	}
+	if hooks != nil && hooks.Frame != nil {
+		switch action {
+		case "desktop_frame":
+			var args struct {
+				WindowID string `json:"windowId"`
+				MaxDim   int    `json:"maxDim"`
+				Quality  int    `json:"quality"`
+			}
+			_ = json.Unmarshal(raw, &args)
+			fr, ferr := hooks.Frame(ctx, slotArgs.Slot, args.WindowID, args.MaxDim, args.Quality)
+			return jsonOut(fr, ferr)
+		case "desktop_thumb":
+			var args struct {
+				MaxDim          int    `json:"maxDim"`
+				Quality         int    `json:"quality"`
+				IfNoneMatchHash string `json:"ifNoneMatchHash"`
+			}
+			_ = json.Unmarshal(raw, &args)
+			zzIf(args.MaxDim <= 0, func() { args.MaxDim = 640 })
+			zzIf(args.Quality <= 0, func() { args.Quality = 62 })
+			fr, ferr := hooks.Frame(ctx, slotArgs.Slot, "", args.MaxDim, args.Quality)
+			if ferr != nil {
+				return Result{OK: false, Error: ferr.Error()}
+			}
+			hash := desktop.FrameHash(fr.JPEGBase64)
+			if args.IfNoneMatchHash != "" && hash == args.IfNoneMatchHash {
+				return jsonOut(map[string]any{"unchanged": true, "hash": hash, "powerState": string(desktop.PowerRunning)}, nil)
+			}
+			return jsonOut(map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(desktop.PowerRunning), "timestamp": fr.Timestamp}, nil)
+		}
+	}
+	var (
+		eng *desktop.Engine
+		err error
+	)
+	if strings.TrimSpace(slotArgs.Slot) == "" && (action == "desktop_status" || action == "desktop_permissions") {
+		eng = a.desktopStatusEngine()
+	} else {
+		eng, err = a.desktopPool().ForSlot(slotArgs.Slot)
+	}
+	if err != nil {
+		return Result{OK: false, Error: err.Error()}
 	}
 	switch action {
 	case "desktop_status":

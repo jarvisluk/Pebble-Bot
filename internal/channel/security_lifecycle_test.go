@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/scheduler"
@@ -416,6 +417,11 @@ func TestDesktopGridWSConcurrentResumeRace(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"grid-sec"},"bots":[{"id":"a","name":"A"}]}`)
+	srv.v2LocalHooks = &desktopV2LocalHooks{
+		frame: func(context.Context, string, int, int) (*desktop.FrameResult, error) {
+			return &desktop.FrameResult{JPEGBase64: "dGVzdA==", ImageWidth: 320, ImageHeight: 180, LogicalWidth: 1280, LogicalHeight: 720, Backend: "fake-grid-race"}, nil
+		},
+	}
 	ts := httptest.NewServer(srv.srv.Handler)
 	defer ts.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

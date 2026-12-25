@@ -36,6 +36,7 @@ type DesktopFastInputFrame struct {
 type NodeDesktopTestHooks struct {
 	SubscribeV2 func(ctx context.Context, slot, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onPacket func(desktop.VideoPacketV2) error) error
 	SendInput   func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
+	Frame       func(ctx context.Context, slot, windowID string, maxDim, quality int) (*desktop.FrameResult, error)
 	HEVCOK      *bool
 }
 

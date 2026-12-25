@@ -1917,8 +1917,8 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.CancelSecretsByBot(rem.botID)
 		h.clearSessionAllow(rem.botID)
 		h.RevokeBotToken(rem.botID)
-		if h.localDeskPool != nil {
-			h.localDeskPool.RemoveSlot(rem.botID)
+		if pool := h.PeekLocalDesktopPool(); pool != nil {
+			pool.RemoveSlot(rem.botID)
 		}
 		rem.lane.waitStopped()
 		h.InvalidateBotStatusCache(rem.botID)
