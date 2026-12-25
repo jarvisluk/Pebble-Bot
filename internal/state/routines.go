@@ -401,10 +401,10 @@ func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
 	if key == "" {
 		return false
 	}
-	if cached, _, hit := s.routineSlotDoneCache.get(key); hit {
+	cached, ver, hit := s.routineSlotDoneCache.get(key)
+	if hit {
 		return cached
 	}
-	_, ver, _ := s.routineSlotDoneCache.get(key)
 	var dummy int
 	err := s.reader().QueryRow(
 		`
