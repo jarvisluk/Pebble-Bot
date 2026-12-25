@@ -460,6 +460,8 @@ type Hub struct {
 	meshBotTrashSyncMu                                           sync.Mutex
 	meshBotTrashSyncCursor                                       eventlog.HLC
 	meshBotTrashSyncLog                                          *eventlog.Log
+	meshBotTrashSyncEvGen                                        uint64
+	meshBotTrashSyncHasEvGen                                     bool
 	botHostAffinityMu                                            sync.Mutex
 	botHostAffinityGen                                           uint64
 	botHostAffinityCache                                         map[string]botHostAffinityCursorEntry

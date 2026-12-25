@@ -122,6 +122,8 @@ func (h *Hub) invalidateMeshBotTrashCache() {
 	h.meshBotTrashSyncMu.Lock()
 	h.meshBotTrashSyncCursor = eventlog.HLC{}
 	h.meshBotTrashSyncLog = nil
+	h.meshBotTrashSyncEvGen = 0
+	h.meshBotTrashSyncHasEvGen = false
 	h.meshBotTrashSyncMu.Unlock()
 }
 
@@ -136,16 +138,26 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	evGen := evLog.LocalAppendGen()
 	h.meshBotTrashSyncMu.Lock()
 	defer h.meshBotTrashSyncMu.Unlock()
 	if h.meshBotTrashSyncLog != evLog {
 		h.meshBotTrashSyncLog = evLog
 		h.meshBotTrashSyncCursor = eventlog.HLC{}
+		h.meshBotTrashSyncEvGen = 0
+		h.meshBotTrashSyncHasEvGen = false
+	} else if h.meshBotTrashSyncHasEvGen && h.meshBotTrashSyncEvGen == evGen {
+		return
 	}
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	events, err := evLog.QueryStream(qCtx, meshBotTrashStreamID, h.meshBotTrashSyncCursor, 0)
-	if err != nil || len(events) == 0 {
+	if err != nil {
+		return
+	}
+	if len(events) == 0 {
+		h.meshBotTrashSyncEvGen = evGen
+		h.meshBotTrashSyncHasEvGen = true
 		return
 	}
 	maxHLC := h.meshBotTrashSyncCursor
@@ -236,7 +248,11 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 			}
 		}
 	}
-	if !skippedActive && !maxHLC.IsZero() && maxHLC.Compare(h.meshBotTrashSyncCursor) > 0 {
-		h.meshBotTrashSyncCursor = maxHLC
+	if !skippedActive {
+		if !maxHLC.IsZero() && maxHLC.Compare(h.meshBotTrashSyncCursor) > 0 {
+			h.meshBotTrashSyncCursor = maxHLC
+		}
+		h.meshBotTrashSyncEvGen = evGen
+		h.meshBotTrashSyncHasEvGen = true
 	}
 }
