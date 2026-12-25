@@ -2118,6 +2118,9 @@ func groupTimelineOverlays(
     questions: [PendingQuestion],
     secrets: [PendingSecretRequest]
 ) -> TimelineOverlayPlan {
+    if tasks.isEmpty && approvals.isEmpty && questions.isEmpty && secrets.isEmpty {
+        return TimelineOverlayPlan(byRowIndex: [:], trailing: [])
+    }
     let clampedStart = max(0, min(startIdx, count))
     let parsedDates: [Date?] = (0..<count).map(entryDateAt)
     var candidates: [TimelineAnchoredOverlay] = []

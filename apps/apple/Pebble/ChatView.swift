@@ -378,14 +378,14 @@ struct ChatView: View {
                 }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap()
             }.hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
         } else {
-            let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = Array(allRows[startIdx..<splitGlobalIdx]); let afterRows = Array(allRows[splitGlobalIdx..<allRows.count])
+            let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = allRows[startIdx..<splitGlobalIdx]; let afterRows = allRows[splitGlobalIdx..<allRows.count]
             ScrollViewReader { proxy in
                 let baseScroll = threadScrollBody(entries: entries, startIdx: startIdx, splitGlobalIdx: splitGlobalIdx, beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, pal: pal, composerFade: composerFade, proxy: proxy)
                 applyLiveScrollObservers(to: applyCoreScrollObservers(to: baseScroll, proxy: proxy))
             }
         }
     }
-    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let readUserMsgIds = hub.cachedReadUserMessageIds(for: botId, messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let overlayPlan = groupTimelineOverlays(count: entries.count, entryDateAt: { parseISO(entries[$0].endCreatedAt ?? entries[$0].createdAt) }, startIdx: startIdx, tasks: standaloneLiveTasks, approvals: botApprovals, questions: botQuestions, secrets: botSecrets)
@@ -915,7 +915,7 @@ private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: 
     let toggleSearch: () -> Void
     let openBotDesktop: () -> Void
     let toggleDetailPanel: () -> Void
-    private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
+    private var bot: BotStatus? { hub.bot(for: botId) }
     func body(content: Content) -> some View {
         content.toolbar {
             if compact || (!router.inSettings && router.botInfoBotId == nil) {

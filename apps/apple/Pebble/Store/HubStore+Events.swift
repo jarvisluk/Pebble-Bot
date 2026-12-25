@@ -227,23 +227,25 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
-        var list = msgs[botId] ?? []
-        if !msg.id.isEmpty {
-            for i in stride(from: list.count - 1, through: 0, by: -1) where list[i].id == msg.id { return }
+        if let existing = msgs[botId], !msg.id.isEmpty {
+            for i in stride(from: existing.count - 1, through: 0, by: -1) where existing[i].id == msg.id { return }
         }
         let inMs = fastEpochMs(msg.createdAt)
-        if let tail = list.last,
-           let inMs,
-           let tailMs = fastEpochMs(tail.createdAt),
-           inMs < tailMs {
-            var idx = list.count
-            while idx > 0 {
-                if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
-            }
-            list.insert(msg, at: idx)
-        } else { list.append(msg) }
+        if msgs[botId] != nil {
+            if let tail = msgs[botId]!.last,
+               let inMs,
+               let tailMs = fastEpochMs(tail.createdAt),
+               inMs < tailMs {
+                let list = msgs[botId]!
+                var idx = list.count
+                while idx > 0 {
+                    if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
+                }
+                msgs[botId]!.insert(msg, at: idx)
+            } else { msgs[botId]!.append(msg) }
+        } else { msgs[botId] = [msg] }
         if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
-        msgs[botId] = list; if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
+        if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
         if msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal" {
             let existingLastIsNewer: Bool = {
                 guard let cur = last[botId],
@@ -263,10 +265,10 @@ extension HubStore {
     }
     func updateIncoming(_ botId: String, _ msg: ChatMessage) {
         markMessageUpdated(msg.id)
-        if var list = msgs[botId], let idx = list.lastIndex(where: { $0.id == msg.id }) {
-            let merged = mergeMessageUpdate(existing: list[idx], incoming: msg)
-            if merged != list[idx] {
-                list[idx] = merged; msgs[botId] = list
+        if let existing = msgs[botId], let idx = existing.lastIndex(where: { $0.id == msg.id }) {
+            let merged = mergeMessageUpdate(existing: existing[idx], incoming: msg)
+            if merged != existing[idx] {
+                msgs[botId]![idx] = merged
                 if last[botId]?.id == msg.id { last[botId] = merged }
                 messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
             }
