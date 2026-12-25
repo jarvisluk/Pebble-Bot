@@ -31,6 +31,7 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
+	lane.clearInFlightSeedContext()
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
 	lane.cancelMu.Unlock()
@@ -72,6 +73,7 @@ func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
 	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
+	lane.clearInFlightSeedContext()
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
 	lane.cancelMu.Unlock()
@@ -118,6 +120,7 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
+	lane.clearInFlightSeedContext()
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
 	prev, existed, err := h.store.ArchiveActive(botID, "reset", "", note)

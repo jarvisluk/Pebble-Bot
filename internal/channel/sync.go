@@ -1491,6 +1491,19 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	if msgIns > 0 {
 		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, msgIns)
 	}
+	if sessIns > 0 {
+		seenSessionBots := make(map[string]struct{}, len(delta.Sessions))
+		for _, sr := range delta.Sessions {
+			if bid := strings.TrimSpace(sr.BotID); bid != "" {
+				seenSessionBots[bid] = struct{}{}
+			}
+		}
+		for bid := range seenSessionBots {
+			if sts, sErr := s.hub.Status(bid); sErr == nil && len(sts) == 1 {
+				s.hub.BroadcastLocalSSE("bot_status", bid, sts[0])
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns})
 }
 func (s *HTTPServer) handleSyncPeerPull(w http.ResponseWriter, r *http.Request) {

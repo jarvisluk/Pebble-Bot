@@ -46,3 +46,59 @@ export function formatRotationDisplay(rot: ContextRotationRecord): RotationDispl
 export function ttlSourceKey(source?: string): string | null { switch (source) { case 'response_1h': return 'ctxTtlSourceResponse1h'; case 'manual': return 'ctxTtlSourceManual'; case 'probed': return 'ctxTtlSourceProbed'; case 'learned': return 'ctxTtlSourceLearned'; case 'prior': return 'ctxTtlSourcePrior'; case 'fallback': return 'ctxTtlSourceFallback'; default: return null; } }
 export function coldReasonKey(reason?: string): string | null { switch (reason) { case 'new_session': return 'msgCacheColdNewSession'; case 'implicit_cache_miss': return 'msgCacheColdImplicitMiss'; case 'provider_ttl_expired': return 'msgCacheColdTtlExpired'; case 'cross_host_superseded': return 'msgCacheColdCrossHost'; case 'harness_switched': return 'msgCacheColdHarnessSwitched'; case 'model_switched': return 'msgCacheColdModelSwitched'; case 'auto_rotated': return 'msgCacheColdAutoRotated'; case 'auto_compacted': return 'msgCacheColdAutoCompacted'; case 'resume_failed_fallback': return 'msgCacheColdResumeFailed'; case 'pool_env_digest_changed': return 'msgCacheColdEnvChanged'; case 'proc_idle_reaped': return 'msgCacheColdProcReaped'; case 'missing_runtime_session': return 'msgCacheColdMissingSession'; case 'context_overflow_reset': return 'msgCacheColdOverflowReset'; default: return null; } }
 export function clampPercent(ratio?: number): number | null { if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return null; return Math.round(Math.max(0, Math.min(1, ratio)) * 100); }
+export function applyContextRotationToSession(session: BotSessionInfo | undefined, rot: ContextRotationRecord | undefined): BotSessionInfo | undefined {
+  if (!rot) return session;
+  const curId = (session?.id || session?.sessionId || '').trim();
+  const oldId = (rot.oldSessionId || '').trim();
+  const newId = (rot.newSessionId || '').trim();
+  const hasExplicitId = Boolean((session?.id || '').trim());
+  if (hasExplicitId && oldId && curId !== oldId && (!newId || curId !== newId)) {
+    return session;
+  }
+  const reason = (rot.reason || '').trim().toLowerCase();
+  const actual = rot.actualFirstTurnContextTokens || 0;
+  const est = rot.estSeedTokens || 0;
+  const switchedSession = Boolean(newId && newId !== oldId);
+  if (switchedSession && curId === newId && actual <= 0 && (session?.lastContextTokens || 0) > 0) {
+    return session;
+  }
+  if (actual > 0) {
+    return {
+      ...session,
+      id: newId || session?.id || oldId || undefined,
+      sessionId: newId || session?.sessionId || oldId || undefined,
+      turnCount: switchedSession ? 1 : session?.turnCount,
+      lastContextTokens: actual,
+      lastCacheTouchAt: undefined,
+    };
+  }
+  if (reason === 'auto_compact') {
+    if (!session) return undefined;
+    return {
+      ...session,
+      lastContextTokens: 0,
+      lastCacheTouchAt: undefined,
+    };
+  }
+  if (reason !== 'manual' && est > 0) {
+    return {
+      ...session,
+      id: newId || session?.id || undefined,
+      sessionId: newId || session?.sessionId || undefined,
+      turnCount: switchedSession ? 0 : session?.turnCount,
+      lastContextTokens: est,
+      lastCacheTouchAt: undefined,
+    };
+  }
+  if (switchedSession) {
+    return {
+      ...session,
+      id: newId,
+      sessionId: newId,
+      turnCount: 0,
+      lastContextTokens: 0,
+      lastCacheTouchAt: undefined,
+    };
+  }
+  return undefined;
+}

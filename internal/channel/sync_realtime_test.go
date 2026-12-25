@@ -238,3 +238,81 @@ func TestFastPeerSyncSessionContextAndGlobalSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleSyncDeltaPostBroadcastsBotStatusOnSessionSync(t *testing.T) {
+	t.Parallel()
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {"autoSync": true}
+}`
+	hubB, _, tsB := setupRealtimeSyncNode(t, "node-b", rawB)
+	oldSess, err := hubB.Store().EnsureActiveSession("alpha", "opencode", "m1")
+	tbMust(t, err)
+	oldTouch := time.Now().UTC().Add(-10 * time.Minute).Format(state.FixedWidthUTCFormat)
+	_, err = hubB.Store().RecordTurnDetail(oldSess.ID, state.TurnRecordUpdate{
+		Harness:             "opencode",
+		Model:               "m1",
+		TouchAt:             oldTouch,
+		IncrementTurn:       true,
+		ContextTokens:       103000,
+		ContextWindowTokens: 400000,
+	})
+	tbMust(t, err)
+	hubB.InvalidateBotStatusCache("alpha")
+
+	subID, evCh := hubB.Subscribe()
+	defer hubB.Unsubscribe(subID)
+
+	nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	delta := state.SyncDelta{
+		Sessions: []state.SyncSessionRow{
+			{
+				ID:           oldSess.ID,
+				BotID:        "alpha",
+				Status:       "cache_rotated",
+				CreatedAt:    oldSess.CreatedAt,
+				LastActiveAt: nowStr,
+				EndedAt:      nowStr,
+				TurnCount:    1,
+			},
+			{
+				ID:                  "ses_synced_new",
+				BotID:               "alpha",
+				Status:              "active",
+				Harness:             "opencode",
+				Model:               "m1",
+				CreatedAt:           nowStr,
+				LastActiveAt:        nowStr,
+				LastContextTokens:   34000,
+				LastContextWindowTokens: 400000,
+			},
+		},
+	}
+	body, err := json.Marshal(delta)
+	tbMust(t, err)
+	req, err := http.NewRequest(http.MethodPost, tsB.URL+"/api/sync/delta", bytes.NewReader(body))
+	tbMust(t, err)
+	req.Header.Set("Authorization", "Bearer sync-tok")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	tbMust(t, err)
+	_ = resp.Body.Close()
+	tbFailIf(t, resp.StatusCode != http.StatusOK, "POST /api/sync/delta status = %d", resp.StatusCode)
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "bot_status" && ev.BotID == "alpha" {
+				if st, ok := ev.Payload.(hub.BotStatus); ok && st.Session != nil && st.Session.ID == "ses_synced_new" && st.Session.LastContextTokens == 34000 {
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for bot_status SSE after synced session rotation delta")
+		}
+	}
+}

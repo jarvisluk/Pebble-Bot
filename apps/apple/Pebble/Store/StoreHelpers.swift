@@ -3400,3 +3400,57 @@ enum TaskStreamItem: Identifiable, Equatable {
         }
     }
 }
+
+func applyContextRotationToSession(session: SessionRecord?, rotation rot: ContextRotationRecord?) -> SessionRecord? {
+    guard let rot else { return session }
+    let explicitId = (session?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let curId = explicitId.isEmpty ? (session?.sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : explicitId
+    let oldId = (rot.oldSessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let newId = (rot.newSessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !explicitId.isEmpty && !oldId.isEmpty && curId != oldId && (newId.isEmpty || curId != newId) {
+        return session
+    }
+    let reason = rot.reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let actual = rot.actualFirstTurnContextTokens
+    let est = rot.estSeedTokens
+    let switchedSession = !newId.isEmpty && newId != oldId
+    if switchedSession && curId == newId && actual <= 0 && (session?.lastContextTokens ?? 0) > 0 {
+        return session
+    }
+    if actual > 0 {
+        var next = session ?? SessionRecord()
+        next.id = !newId.isEmpty ? newId : (session?.id ?? (oldId.isEmpty ? nil : oldId))
+        next.sessionId = !newId.isEmpty ? newId : (session?.sessionId ?? (oldId.isEmpty ? nil : oldId))
+        if switchedSession { next.turnCount = 1 }
+        next.lastContextTokens = actual
+        next.lastCacheTouchAt = nil
+        return next
+    }
+    if reason == "auto_compact" {
+        guard var next = session else { return nil }
+        next.lastContextTokens = 0
+        next.lastCacheTouchAt = nil
+        return next
+    }
+    if reason != "manual" && est > 0 {
+        var next = session ?? SessionRecord()
+        if !newId.isEmpty {
+            next.id = newId
+            next.sessionId = newId
+        }
+        if switchedSession { next.turnCount = 0 }
+        next.lastContextTokens = est
+        next.lastCacheTouchAt = nil
+        return next
+    }
+    if switchedSession {
+        var next = session ?? SessionRecord()
+        next.id = newId
+        next.sessionId = newId
+        next.turnCount = 0
+        next.lastContextTokens = 0
+        next.lastCacheTouchAt = nil
+        return next
+    }
+    return nil
+}

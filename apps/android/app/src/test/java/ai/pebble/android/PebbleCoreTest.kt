@@ -1,6 +1,6 @@
 package ai.pebble.android
 import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.BotsResp; import ai.pebble.android.data.CreateBotRequest; import ai.pebble.android.data.CANONICAL_PERMISSION_MODES; import ai.pebble.android.data.CLIENT_PROTOCOL; import ai.pebble.android.data.CacheProbeCancelResp; import ai.pebble.android.data.CacheProbeJob; import ai.pebble.android.data.CacheProfileDeleteResp; import ai.pebble.android.data.CacheWindowProfile; import ai.pebble.android.data.CacheWindowsResponse; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.CompactModelDisplay; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.ContextRotationRecord; import ai.pebble.android.data.ContextStatsSummary; import ai.pebble.android.data.DEFAULT_CONTEXT_WINDOW_TOKENS; import ai.pebble.android.data.HarnessInfo; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.NodeInfo; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingApproval; import ai.pebble.android.data.PendingChatInsert; import ai.pebble.android.data.PendingQuestion; import ai.pebble.android.data.PermissionCapabilities; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.SessionContextConfig; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SettingsData; import ai.pebble.android.data.StageKind
-import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.TaskPlacementView; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.applyBotSessionContextPatch; import ai.pebble.android.data.buildPairingLink; import ai.pebble.android.data.clampPermissionModeFor; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.computeContextThermal; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.effectiveNewContextTokens; import ai.pebble.android.data.effectiveSavedTokens; import ai.pebble.android.data.findGroupedModel; import ai.pebble.android.data.formatCacheBounds; import ai.pebble.android.data.formatCacheDurationSec; import ai.pebble.android.data.formatCacheTargetLabel; import ai.pebble.android.data.formatCacheWindowTtl; import ai.pebble.android.data.formatCompactModelName; import ai.pebble.android.data.formatCompactModelSummary; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatModelDisplayName; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.groupModelVariants; import ai.pebble.android.data.humanizeModelSlug; import ai.pebble.android.data.localizedRotationReason
+import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.TaskPlacementView; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.applyBotSessionContextPatch; import ai.pebble.android.data.applyContextRotationToSession; import ai.pebble.android.data.buildPairingLink; import ai.pebble.android.data.clampPermissionModeFor; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.computeContextThermal; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.effectiveNewContextTokens; import ai.pebble.android.data.effectiveSavedTokens; import ai.pebble.android.data.findGroupedModel; import ai.pebble.android.data.formatCacheBounds; import ai.pebble.android.data.formatCacheDurationSec; import ai.pebble.android.data.formatCacheTargetLabel; import ai.pebble.android.data.formatCacheWindowTtl; import ai.pebble.android.data.formatCompactModelName; import ai.pebble.android.data.formatCompactModelSummary; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatModelDisplayName; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.groupModelVariants; import ai.pebble.android.data.humanizeModelSlug; import ai.pebble.android.data.localizedRotationReason
 import ai.pebble.android.data.mapToJsonObject; import ai.pebble.android.data.maskedPairingLink; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.normalizePermissionMode; import ai.pebble.android.data.normalizeSupportedPermissionModes; import ai.pebble.android.data.pickLastPreviewMessage; import ai.pebble.android.data.pickModelVariant; import ai.pebble.android.data.resolveCatalogForModel; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.data.resolveGroupDisplayName; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.data.splitThinkingLevelSuffix; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.shouldSuppressAgentReplyPreview; import ai.pebble.android.data.stripLinkFragment; import ai.pebble.android.data.supportedPermissionModesFor; import ai.pebble.android.ui.chat.buildChatSettingsPatch; import ai.pebble.android.ui.chat.formatAgentReplyPillMeta; import ai.pebble.android.ui.chat.formatContextFillText; import ai.pebble.android.ui.chat.formatReplyContextMeta; import ai.pebble.android.ui.chat.formatRotationSummary; import kotlinx.serialization.encodeToString; import java.time.Instant; import ai.pebble.android.ui.desktop.BotStageState; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.chat.MarkdownBlock; import ai.pebble.android.ui.chat.MarkdownParser
 import ai.pebble.android.ui.chat.TableAlign; import ai.pebble.android.ui.chat.buildInlineMarkdown; import ai.pebble.android.ui.chat.parseChatError; import ai.pebble.android.ui.chat.renderMathAnnotated; import ai.pebble.android.ui.theme.PebblePalette; import ai.pebble.android.ui.theme.botColorHex; import ai.pebble.android.ui.theme.pebbleHash; import ai.pebble.android.ui.theme.normalizePebbleAvatar; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertTrue; import org.junit.Test
 class PebbleCoreTest {
@@ -508,5 +508,44 @@ class PebbleCoreTest {
         } finally {
             ai.pebble.android.i18n.L.lang = prev
         }
+    }
+    @Test fun applyContextRotationToSessionSyncsCleanStartCompactAndManualRotate() {
+        val oldSess = HubJson.decodeFromString<SessionRecord>(
+            """
+            {
+              "id": "ses_old",
+              "sessionId": "rt_old",
+              "turnCount": 4,
+              "lastContextTokens": 103000,
+              "contextWindowTokens": 400000,
+              "lastCacheTouchAt": "2026-12-25T04:00:00Z",
+              "effectiveTtlSec": 3600
+            }
+            """.trimIndent(),
+        )
+        assertEquals("ses_old", oldSess.id)
+        val cleanStart = ContextRotationRecord(
+            id = "rot_1", botId = "amber", oldSessionId = "ses_old", newSessionId = "ses_new",
+            reason = "cache_expired", prevContextTokens = 103_000, estSeedTokens = 34_000,
+        )
+        val afterClean = applyContextRotationToSession(oldSess, cleanStart)!!
+        assertEquals("ses_new", afterClean.id)
+        assertEquals("ses_new", afterClean.sessionId)
+        assertEquals(34_000, afterClean.lastContextTokens)
+        assertEquals(400_000, afterClean.contextWindowTokens)
+        assertEquals(null, afterClean.lastCacheTouchAt)
+        assertEquals(0, afterClean.turnCount)
+        val liveNew = afterClean.copy(lastContextTokens = 38_500)
+        assertEquals(38_500, applyContextRotationToSession(liveNew, cleanStart)?.lastContextTokens)
+        val stale = cleanStart.copy(oldSessionId = "ses_other", newSessionId = "ses_other_2")
+        assertEquals(oldSess, applyContextRotationToSession(oldSess, stale))
+        assertEquals(null, applyContextRotationToSession(oldSess, cleanStart.copy(reason = "manual", newSessionId = "", estSeedTokens = 0)))
+        assertEquals(null, applyContextRotationToSession(oldSess, cleanStart.copy(reason = "pebble_compact", newSessionId = "", estSeedTokens = 0)))
+        val acZero = applyContextRotationToSession(oldSess, cleanStart.copy(reason = "auto_compact", newSessionId = "ses_old", estSeedTokens = 0, actualFirstTurnContextTokens = 0))!!
+        assertEquals(0, acZero.lastContextTokens)
+        assertEquals(null, acZero.lastCacheTouchAt)
+        val acActual = applyContextRotationToSession(oldSess, cleanStart.copy(reason = "auto_compact", newSessionId = "ses_old", estSeedTokens = 0, actualFirstTurnContextTokens = 42_000))!!
+        assertEquals(42_000, acActual.lastContextTokens)
+        assertEquals(null, acActual.lastCacheTouchAt)
     }
 }
