@@ -296,6 +296,7 @@ def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = Fals
     })
     print(f"OK: Attached Build {cand_mver} ({cand_bnum}) to AppStoreVersion {ver_id}")
 
+    prev_mver = target_ver["attributes"].get("versionString") if target_ver else None
     if live_ver is not None:
         locs_resp = client.req(
             "GET",
@@ -303,7 +304,9 @@ def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = Fals
         )
         for loc in locs_resp.get("data", []):
             loc_attrs = loc.get("attributes") or {}
-            if (loc_attrs.get("whatsNew") or "").strip():
+            cur_whats_new = (loc_attrs.get("whatsNew") or "").strip()
+            stale_prev = bool(prev_mver and prev_mver != cand_mver and prev_mver in cur_whats_new)
+            if cur_whats_new and not stale_prev:
                 continue
             loc_id = loc["id"]
             locale = loc_attrs.get("locale") or ""
@@ -343,10 +346,20 @@ def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = Fals
         sub_id = sub["data"]["id"]
 
     existing_items = client.req("GET", f"/v1/reviewSubmissions/{sub_id}/items?include=appStoreVersion&limit=50")
-    has_ver_item = any(
-        (((item.get("relationships") or {}).get("appStoreVersion") or {}).get("data") or {}).get("id") == ver_id
-        for item in existing_items.get("data", [])
-    )
+    has_ver_item = False
+    for item in existing_items.get("data", []):
+        item_ver_id = (((item.get("relationships") or {}).get("appStoreVersion") or {}).get("data") or {}).get("id")
+        if item_ver_id == ver_id:
+            has_ver_item = True
+        if (item.get("attributes") or {}).get("state") == "REJECTED":
+            client.req("PATCH", f"/v1/reviewSubmissionItems/{item['id']}", {
+                "data": {
+                    "type": "reviewSubmissionItems",
+                    "id": item["id"],
+                    "attributes": {"resolved": True},
+                }
+            })
+            print(f"OK: Resolved previously REJECTED ReviewSubmissionItem {item['id']}")
     if not has_ver_item:
         client.req("POST", "/v1/reviewSubmissionItems", {
             "data": {
