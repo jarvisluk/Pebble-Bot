@@ -235,7 +235,7 @@ class AndroidPerfRound7BenchmarkTest {
         }
 
         // Parity for auxiliary control & grid builders
-        assertEquals(mapToJsonObject(mapOf("type" to "ping", "ts" to 123456789L)).toString(), buildControlPingJson(123456789L))
+        assertEquals(mapToJsonObject(mapOf("type" to "ping", "ts" to 123456789L, "clientTs" to 123456789L)).toString(), buildControlPingJson(123456789L))
         assertEquals(mapToJsonObject(mapOf("type" to "clipboard_get", "id" to 7L)).toString(), buildControlClipboardGetJson(7L))
         assertEquals(
             mapToJsonObject(mapOf("type" to "clipboard_set", "id" to 8L, "text" to "hi \"there\"\n")).toString(),

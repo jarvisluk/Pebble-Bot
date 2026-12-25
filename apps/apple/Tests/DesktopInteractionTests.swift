@@ -397,7 +397,7 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(sent[2]["id"] as? Int, 3)
 
         let recentTs = Int64(Date().timeIntervalSince1970 * 1000) - 25
-        client.applyControlMessage(["type": "pong", "ts": recentTs])
+        client.applyControlMessage(["type": "pong", "ts": recentTs, "clientTs": recentTs])
         XCTAssertNotNil(client.rttMs)
         XCTAssertGreaterThanOrEqual(client.rttMs ?? -1, 0)
         XCTAssertLessThan(client.rttMs ?? 9999, 5000)
