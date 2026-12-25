@@ -1677,6 +1677,7 @@ struct RootView: View {
             hub.setAppActive(new == .active)
             if new == .background {
                 ClientDiagnosticsLogger.shared.markCleanBackground()
+                if StreamTelemetryProbe.shared.isEnabled { StreamTelemetryProbe.shared.flush() }
                 hub.trimMemoryForBackground(aggressive: true)
             } else if new == .active {
                 ClientDiagnosticsLogger.shared.markActive()
@@ -1698,6 +1699,9 @@ struct RootView: View {
             }
         }
         .onAppear {
+            if StreamTelemetryProbe.shared.isEnabled {
+                StreamTelemetryProbe.shared.startDisplaySampling()
+            }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(250))
                 ClientDiagnosticsLogger.shared.startSession()

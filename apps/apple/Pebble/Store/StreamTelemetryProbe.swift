@@ -71,6 +71,7 @@ final class StreamTelemetryProbe: @unchecked Sendable {
 
     // Display-link state (accessed on MainActor).
     private var lastDisplayTimestampSec: Double = 0
+    private var displayAutoFlushCounter: Int = 0
     #if os(iOS)
     private var displayLink: CADisplayLink?
     private var displayLinkProxy: DisplayLinkProxy?
@@ -407,20 +408,47 @@ final class StreamTelemetryProbe: @unchecked Sendable {
 
     // MARK: - Display Frame Sampling
 
+    #if os(iOS) || os(macOS)
+    @available(macOS 14.0, *)
+    @MainActor
+    private func recordDisplayLinkTick(_ link: CADisplayLink) {
+        let ts = link.timestamp
+        let rawDurMs = link.duration * 1000.0
+        let nominalMs: Double = (rawDurMs >= 4.0 && rawDurMs <= 34.0) ? rawDurMs : 16.667
+        if lastDisplayTimestampSec > 0 && ts > lastDisplayTimestampSec {
+            let deltaMs = (ts - lastDisplayTimestampSec) * 1000.0
+            let hitchThresholdMs = max(nominalMs * 1.5, 22.0)
+            let hitchMs = deltaMs > hitchThresholdMs ? max(0.0, deltaMs - nominalMs) : 0.0
+            let epochMs = Date().timeIntervalSince1970 * 1000.0
+            recordFrame(
+                deltaMs: deltaMs,
+                longTaskMs: deltaMs > 50.0 ? deltaMs : 0.0,
+                meta: [
+                    "source": "displayLink",
+                    "epochMs": String(format: "%.2f", epochMs),
+                    "nominalMs": String(format: "%.3f", nominalMs),
+                    "hitchMs": String(format: "%.3f", hitchMs),
+                ]
+            )
+            displayAutoFlushCounter += 1
+            if displayAutoFlushCounter >= 12 {
+                displayAutoFlushCounter = 0
+                flush()
+            }
+        }
+        lastDisplayTimestampSec = ts
+    }
+    #endif
+
     @MainActor
     func startDisplaySampling() {
         guard isEnabled else { return }
         #if os(iOS)
         guard displayLink == nil else { return }
         lastDisplayTimestampSec = 0
+        displayAutoFlushCounter = 0
         let proxy = DisplayLinkProxy { [weak self] link in
-            guard let self else { return }
-            let ts = link.timestamp
-            if self.lastDisplayTimestampSec > 0 && ts > self.lastDisplayTimestampSec {
-                let deltaMs = (ts - self.lastDisplayTimestampSec) * 1000.0
-                self.recordFrame(deltaMs: deltaMs)
-            }
-            self.lastDisplayTimestampSec = ts
+            self?.recordDisplayLinkTick(link)
         }
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.handleTick(_:)))
         link.add(to: .main, forMode: .common)
@@ -430,14 +458,9 @@ final class StreamTelemetryProbe: @unchecked Sendable {
         guard displayLink == nil && legacyDisplayLink == nil else { return }
         if #available(macOS 14.0, *), let screen = NSScreen.main ?? NSScreen.screens.first {
             lastDisplayTimestampSec = 0
+            displayAutoFlushCounter = 0
             let proxy = DisplayLinkProxy { [weak self] link in
-                guard let self else { return }
-                let ts = link.timestamp
-                if self.lastDisplayTimestampSec > 0 && ts > self.lastDisplayTimestampSec {
-                    let deltaMs = (ts - self.lastDisplayTimestampSec) * 1000.0
-                    self.recordFrame(deltaMs: deltaMs)
-                }
-                self.lastDisplayTimestampSec = ts
+                self?.recordDisplayLinkTick(link)
             }
             let link = screen.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.handleTick(_:)))
             link.add(to: .main, forMode: .common)
@@ -461,7 +484,18 @@ final class StreamTelemetryProbe: @unchecked Sendable {
                 let freq = CVGetHostClockFrequency()
                 if freq > 0 {
                     let deltaMs = (Double(nowHost - prevHost) / freq) * 1000.0
-                    probe.recordFrame(deltaMs: deltaMs)
+                    let epochMs = Date().timeIntervalSince1970 * 1000.0
+                    let hitchMs = deltaMs > 25.0 ? max(0.0, deltaMs - 16.667) : 0.0
+                    probe.recordFrame(
+                        deltaMs: deltaMs,
+                        longTaskMs: deltaMs > 50.0 ? deltaMs : 0.0,
+                        meta: [
+                            "source": "displayLink",
+                            "epochMs": String(format: "%.2f", epochMs),
+                            "nominalMs": "16.667",
+                            "hitchMs": String(format: "%.3f", hitchMs),
+                        ]
+                    )
                 }
             }
             return kCVReturnSuccess
@@ -487,17 +521,22 @@ final class StreamTelemetryProbe: @unchecked Sendable {
         displayLink = nil
         displayLinkProxy = nil
         lastDisplayTimestampSec = 0
+        displayAutoFlushCounter = 0
         #elseif os(macOS)
         displayLink?.invalidate()
         displayLink = nil
         displayLinkProxy = nil
         lastDisplayTimestampSec = 0
+        displayAutoFlushCounter = 0
         if let link = legacyDisplayLink {
             CVDisplayLinkStop(link)
             legacyDisplayLink = nil
         }
         displayCallbackState.reset()
         #endif
+        if isEnabled {
+            flush()
+        }
     }
 }
 
