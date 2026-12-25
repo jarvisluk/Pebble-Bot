@@ -140,8 +140,8 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtInsertCacheWindowObs: {query: `
 		INSERT INTO cache_window_observations(
 			profile_key, bot_id, session_id, harness, provider, model, source,
-			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, rotate_decision, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, isRead: false},
 	lazyStmtMarkMessageBotRead: {query: `UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, isRead: false},
 	lazyStmtUpdateInFlightRunProgress: {query: `

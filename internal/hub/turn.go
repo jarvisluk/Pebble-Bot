@@ -4064,6 +4064,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
+		rotateDecision := "none"
+		if rotDecRan {
+			if rotDec.ShouldRotate {
+				rotateDecision = "rotated:" + rotDec.Reason
+			} else {
+				rotateDecision = "skip:" + rotDec.Reason
+			}
+		}
 		passiveRecorded := false
 		passiveSkipReason := ""
 		switch {
@@ -4098,7 +4106,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else if usable, hit, _ := cachewindow.ClassifyHitWithPrior(cachewindow.LookupPrior(target), prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
 				shortMissFloor := cachewindow.ImplicitShortMissFloorSec(target)
 				if hit || shortMissFloor <= 0 || idleSec >= shortMissFloor {
-					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
+					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite, rotateDecision)
 					passiveRecorded = true
 				} else {
 					passiveSkipReason = "implicit_short_idle_miss"
@@ -4181,14 +4189,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
 					h.maybeHandlePostTurnUniversalCompact(lane, bot, sc, postSess, target, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
 				}
-			}
-		}
-		rotateDecision := "none"
-		if rotDecRan {
-			if rotDec.ShouldRotate {
-				rotateDecision = "rotated:" + rotDec.Reason
-			} else {
-				rotateDecision = "skip:" + rotDec.Reason
 			}
 		}
 		effectiveTTLSec := rotDec.EffectiveTTLSec

@@ -1019,3 +1019,105 @@ func TestBackfillPendingRotationAndDividerForCheckpointAndPebbleCompact(t *testi
 	tbFailIf(t, updatedPC.Rotation.NewSessionID != s3.ID || updatedPC.Rotation.ActualFirstTurnContextTokens != 25000 || updatedPC.Rotation.SavedTokens != 110000 || updatedPC.Rotation.CompletedAt == "",
 		"unexpected backfilled pebble_compact divider: %+v", updatedPC.Rotation)
 }
+
+func TestContextStatsMissedColdTurnsExcludesIntentionalSkipDecisions(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	now := time.Now().UTC()
+	profileKey := "agy::google::gemini-4-neon-medium"
+	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{
+		ProfileKey:      profileKey,
+		Harness:         "agy",
+		Provider:        "google",
+		Model:           "gemini-4-neon-medium",
+		Status:          "probed",
+		LowerBoundSec:   240,
+		UpperBoundSec:   600,
+		EstimatedTTLSec: 420,
+	}))
+
+	// Empirical cold-start base = 18000 -> rotatable floor = ceil(18000 * 1.6) = 28800.
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+		BotID: "echo", OldSessionID: "e1", NewSessionID: "e2", Harness: "agy",
+		Reason: "cache_expired", ActualFirstTurnContextTokens: 18000,
+		CreatedAt:   now.Add(-2 * time.Hour).Format(time.RFC3339Nano),
+		CompletedAt: now.Add(-119 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	intentionalSkips := []string{
+		"skip:insufficient_token_savings",
+		"skip:below_min_rotate_tokens",
+		"skip:skipped_for_ttl_exploration",
+		"skip:auto_rotate_disabled",
+		"skip:telemetry_unsupported",
+		"skip:warm_rotation_retired",
+		"skip:active_session",
+	}
+	for i, dec := range intentionalSkips {
+		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+			ProfileKey: profileKey, BotID: "echo", SessionID: "e2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+			Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 35000 + i*100, RotateDecision: dec,
+			CreatedAt: now.Add(-time.Duration(30-i) * time.Minute).Format(time.RFC3339Nano),
+		})))
+	}
+
+	// Verify RotateDecision round-trip through ListCacheWindowObservations.
+	listed := tbVal(store.ListCacheWindowObservations(profileKey, 20))(t)
+	tbFailIf(t, len(listed) != len(intentionalSkips), "expected %d listed observations, got %d", len(intentionalSkips), len(listed))
+	tbFailIf(t, listed[0].RotateDecision != intentionalSkips[len(intentionalSkips)-1],
+		"expected newest observation RotateDecision=%q, got %q", intentionalSkips[len(intentionalSkips)-1], listed[0].RotateDecision)
+	tbFailIf(t, listed[len(listed)-1].RotateDecision != intentionalSkips[0],
+		"expected oldest observation RotateDecision=%q, got %q", intentionalSkips[0], listed[len(listed)-1].RotateDecision)
+
+	// All intentional skips stay in CacheEvalCount but are excluded from MissedColdTurns/MissedColdTokens and diagnostics.
+	echoStats := tbVal(store.GetContextStats("echo", 7, 10))(t)
+	tbFailIf(t, echoStats.CacheEvalCount != len(intentionalSkips) || echoStats.CacheHitCount != 0,
+		"expected CacheEvalCount=%d CacheHitCount=0, got %+v", len(intentionalSkips), echoStats)
+	tbFailIf(t, echoStats.MissedColdTurns != 0 || echoStats.MissedColdTokens != 0,
+		"expected intentional skips excluded from MissedColdTurns/Tokens, got turns=%d tokens=%d", echoStats.MissedColdTurns, echoStats.MissedColdTokens)
+	for _, d := range echoStats.Diagnostics {
+		tbFailIf(t, d.Code == "missed_cold_turns", "unexpected missed_cold_turns diagnostic: %+v", echoStats.Diagnostics)
+	}
+
+	// Decisions that must still be evaluated against the empirical rotatable floor (>= 28800 counted, < 28800 excluded).
+	evalDecisions := []struct {
+		decision string
+		tokens   int
+		wantHit  bool
+	}{
+		{decision: "skip:cache_likely_warm", tokens: 34000, wantHit: true},
+		{decision: "skip:cache_hot_lower_bound", tokens: 36000, wantHit: true},
+		{decision: "skip:cache_hot_response_ttl", tokens: 38000, wantHit: true},
+		{decision: "none", tokens: 40000, wantHit: true},
+		{decision: "", tokens: 42000, wantHit: true},
+		{decision: "skip:cache_likely_warm", tokens: 28000, wantHit: false}, // below 28800 floor
+	}
+	wantMissedTurns, wantMissedTokens := 0, 0
+	for i, tc := range evalDecisions {
+		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+			ProfileKey: profileKey, BotID: "echo", SessionID: "e2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+			Source: "passive", IdleSec: 300, Hit: false, ContextTokens: tc.tokens, RotateDecision: tc.decision,
+			CreatedAt: now.Add(-time.Duration(10-i) * time.Minute).Format(time.RFC3339Nano),
+		})))
+		if tc.wantHit {
+			wantMissedTurns++
+			wantMissedTokens += tc.tokens
+		}
+	}
+
+	afterStats := tbVal(store.GetContextStats("echo", 7, 10))(t)
+	tbFailIf(t, afterStats.CacheEvalCount != len(intentionalSkips)+len(evalDecisions),
+		"expected CacheEvalCount=%d, got %d", len(intentionalSkips)+len(evalDecisions), afterStats.CacheEvalCount)
+	tbFailIf(t, afterStats.MissedColdTurns != wantMissedTurns || afterStats.MissedColdTokens != wantMissedTokens,
+		"expected MissedColdTurns=%d MissedColdTokens=%d, got turns=%d tokens=%d",
+		wantMissedTurns, wantMissedTokens, afterStats.MissedColdTurns, afterStats.MissedColdTokens)
+	var hasMissedDiag bool
+	for _, d := range afterStats.Diagnostics {
+		if d.Code == "missed_cold_turns" {
+			hasMissedDiag = true
+		}
+	}
+	tbFailIf(t, !hasMissedDiag, "expected missed_cold_turns diagnostic in %+v", afterStats.Diagnostics)
+}

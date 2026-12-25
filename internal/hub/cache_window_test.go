@@ -1221,3 +1221,109 @@ func TestEstimateSeedTokensProjectContextEmpiricalVsFallback(t *testing.T) {
 	tbFailIf(t, memChars != 360 || estEmpirical != wantEmpirical,
 		"empirical estimateSeedTokens = (%d, mem=%d), want (%d, 360) without double-counting projTokens=%d", estEmpirical, memChars, wantEmpirical, projTokens)
 }
+
+func TestPassiveObservationPersistsRotateDecision(t *testing.T) {
+	t.Parallel()
+	autoOn := true
+	target := cachewindow.NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "claude-sonnet-4-6")
+
+	t.Run("insufficient_token_savings_persisted_and_excluded_from_missed_cold_turns", func(t *testing.T) {
+		t.Parallel()
+		mock := &cacheTestHarness{
+			kind: "claude",
+			nextSpecs: []cacheTestTurnSpec{
+				// Turn 1 builds 30000 context tokens (>= minRotateTokens 24000, < EstSeedTokens*1.6).
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1 reply", usage: harness.Usage{InputTokens: 2000, OutputTokens: 100, CacheWriteTokens: 28000}},
+				// Turn 2 misses after 900s idle with post-turn context 36000 (>= empirical base * 1.6 = 35200).
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2 cold miss", usage: harness.Usage{InputTokens: 4000, OutputTokens: 100, CacheReadTokens: 0, CacheWriteTokens: 32000}},
+			},
+		}
+		h, clock, clockMu := newCacheTestHub(t, mock, []config.BotConfig{
+			{ID: "echo", Name: "Echo", Harness: "claude", Model: "claude-sonnet-4-6"},
+		}, &config.SessionContextConfig{AutoRotate: &autoOn, MinRotateTokens: 24000, FallbackTTLSec: 300})
+		tbMust(t, h.store.UpsertCacheWindowProfile(state.CacheWindowProfile{
+			ProfileKey: target.Key(), Harness: target.Harness, Provider: target.Provider, Model: target.Model,
+			Status: cachewindow.StatusProbed, LowerBoundSec: 240, UpperBoundSec: 600, EstimatedTTLSec: 420, Confidence: 0.9, SampleCount: 6,
+		}))
+		// Seed empirical cold-start base = 22000 (rotatable floor = 35200, EstSeedTokens >= 22000).
+		now := time.Now().UTC()
+		clockMu.Lock()
+		*clock = now.Add(-1 * time.Hour)
+		clockMu.Unlock()
+		tbMust(t, tbDrop1(h.store.InsertContextRotation(state.ContextRotationRecord{
+			BotID: "echo", OldSessionID: "old_1", NewSessionID: "old_2", Harness: "claude",
+			Reason: "cache_expired", ActualFirstTurnContextTokens: 22000,
+			CreatedAt:   now.Add(-2 * time.Hour).Format(time.RFC3339Nano),
+			CompletedAt: now.Add(-119 * time.Minute).Format(time.RFC3339Nano),
+		})))
+
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "echo", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+		s1, ok := h.store.Get("echo")
+		tbFailNowIf(t, !ok, "expected active session after turn 1")
+
+		clockMu.Lock()
+		t0 := *clock
+		*clock = t0.Add(900 * time.Second)
+		clockMu.Unlock()
+		setSessionTouchAt(t, h.store, s1.ID, t0)
+
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "echo", "turn 2 after idle", SendOptions{Source: "web"})), "turn 2: %v")
+		s2, ok := h.store.Get("echo")
+		tbFailIf(t, !ok || s2.ID != s1.ID, "expected turn 2 to skip rotation and stay on session %s, got %s", s1.ID, s2.ID)
+
+		obs := tbVal(h.store.ListCacheWindowObservations(target.Key(), 10))(t, "ListCacheWindowObservations: %v")
+		tbFailIf(t, len(obs) != 1, "expected 1 passive observation, got %+v", obs)
+		tbFailIf(t, obs[0].Hit || obs[0].RotateDecision != "skip:insufficient_token_savings",
+			"expected passive miss with RotateDecision=skip:insufficient_token_savings, got %+v", obs[0])
+
+		stats := tbVal(h.store.GetContextStats("echo", 30, 10))(t, "GetContextStats: %v")
+		tbFailIf(t, stats.CacheEvalCount != 1 || stats.MissedColdTurns != 0 || stats.MissedColdTokens != 0,
+			"expected intentional skip excluded from MissedColdTurns while counted in CacheEvalCount, got %+v", stats)
+	})
+
+	t.Run("cache_likely_warm_persisted_and_counted_in_missed_cold_turns", func(t *testing.T) {
+		t.Parallel()
+		mock := &cacheTestHarness{
+			kind: "claude",
+			nextSpecs: []cacheTestTurnSpec{
+				// Turn 1 builds 60000 context tokens (well above EstSeedTokens * 1.6).
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1 reply", usage: harness.Usage{InputTokens: 2000, OutputTokens: 100, CacheWriteTokens: 58000}},
+				// Turn 2 misses at 260s idle (between LowerBoundSec=240 and EstimatedTTLSec=420 -> skip:cache_likely_warm).
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2 unexpected miss", usage: harness.Usage{InputTokens: 2000, OutputTokens: 100, CacheReadTokens: 0, CacheWriteTokens: 60000}},
+			},
+		}
+		h, clock, clockMu := newCacheTestHub(t, mock, []config.BotConfig{
+			{ID: "slate", Name: "Slate", Harness: "claude", Model: "claude-sonnet-4-6"},
+		}, &config.SessionContextConfig{AutoRotate: &autoOn, MinRotateTokens: 24000, FallbackTTLSec: 300})
+		clockMu.Lock()
+		*clock = time.Now().UTC().Add(-1 * time.Hour)
+		clockMu.Unlock()
+		tbMust(t, h.store.UpsertCacheWindowProfile(state.CacheWindowProfile{
+			ProfileKey: target.Key(), Harness: target.Harness, Provider: target.Provider, Model: target.Model,
+			Status: cachewindow.StatusProbed, LowerBoundSec: 240, UpperBoundSec: 600, EstimatedTTLSec: 420, Confidence: 0.9, SampleCount: 6,
+		}))
+
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "slate", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+		s1, ok := h.store.Get("slate")
+		tbFailNowIf(t, !ok, "expected active session after turn 1")
+
+		clockMu.Lock()
+		t0 := *clock
+		*clock = t0.Add(260 * time.Second)
+		clockMu.Unlock()
+		setSessionTouchAt(t, h.store, s1.ID, t0)
+
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "slate", "turn 2 while predicted warm", SendOptions{Source: "web"})), "turn 2: %v")
+		s2, ok := h.store.Get("slate")
+		tbFailIf(t, !ok || s2.ID != s1.ID, "expected turn 2 to stay on session %s, got %s", s1.ID, s2.ID)
+
+		obs := tbVal(h.store.ListCacheWindowObservations(target.Key(), 10))(t, "ListCacheWindowObservations: %v")
+		tbFailIf(t, len(obs) != 1, "expected 1 passive observation, got %+v", obs)
+		tbFailIf(t, obs[0].Hit || obs[0].RotateDecision != "skip:cache_likely_warm",
+			"expected passive miss with RotateDecision=skip:cache_likely_warm, got %+v", obs[0])
+
+		stats := tbVal(h.store.GetContextStats("slate", 30, 10))(t, "GetContextStats: %v")
+		tbFailIf(t, stats.CacheEvalCount != 1 || stats.MissedColdTurns != 1 || stats.MissedColdTokens != 62000,
+			"expected skip:cache_likely_warm miss to be counted in MissedColdTurns, got %+v", stats)
+	})
+}
