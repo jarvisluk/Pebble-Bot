@@ -1299,6 +1299,7 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
 		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
+		HTTP:                            config.HTTPConfig{DeviceTokens: append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)},
 		Projects:                        config.CloneProjects(h.cfg.Projects),
 		Bots:                            cloneBotsSlice(h.cfg.Bots),
 	}
@@ -1318,7 +1319,12 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		projectMeta = conv.projMeta
 		primaryBotUpdatedAt = conv.primaryBotUpdatedAt
 	}
-	return config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{BotMeta: botMeta, ProjectMeta: projectMeta, PrimaryBotUpdatedAt: primaryBotUpdatedAt})
+	b := config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{BotMeta: botMeta, ProjectMeta: projectMeta, PrimaryBotUpdatedAt: primaryBotUpdatedAt})
+	if meshID, explicit := h.GenesisMeshIDWithAuthority(); meshID != "" {
+		b.MeshIdentity = &config.PortableMeshIdentity{MeshID: meshID, Explicit: explicit}
+		b.ContentHash = config.ComputePortableContentHash(&b)
+	}
+	return b
 }
 func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error) {
 	res, snap, err := h.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
@@ -1406,6 +1412,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		}
 	}
 	prevPrimary, prevPinned, prevPinnedAt, prevMem, prevMesh := h.cfg.PrimaryBotID, append([]string(nil), h.cfg.PinnedBots...), h.cfg.PinnedBotsUpdatedAt, cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh)
+	prevDeviceTokens := append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
 	prevDefHarness, prevDefHarnessAt := h.cfg.DefaultHarness, h.cfg.DefaultHarnessUpdatedAt
 	prevCustomHarnesses, prevCustomHarnessesAt := config.CloneCustomHarnesses(h.cfg.CustomHarnesses), h.cfg.CustomHarnessesUpdatedAt
 	prevDefModel, prevDefModels, prevDefModelsAt := h.cfg.DefaultModel, maps.Clone(h.cfg.DefaultModels), h.cfg.DefaultModelsUpdatedAt
@@ -1509,6 +1516,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.cfg.CoordinatorCanApprove = prevCoordApprove
 		h.cfg.CoordinatorCanApproveUpdatedAt = prevCoordApproveAt
 		h.cfg.Mesh = prevMesh
+		h.cfg.HTTP.DeviceTokens = prevDeviceTokens
 		h.lanesMu.Unlock()
 		return config.PortableApplyResult{}, nil, err
 	}
@@ -1526,6 +1534,11 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.lanesMu.Unlock()
 		if pendingInit && len(bundle.Bots) > 0 {
 			h.clearPendingInitialMeshSync()
+		}
+		if bundle.MeshIdentity != nil && strings.TrimSpace(bundle.MeshIdentity.MeshID) != "" {
+			if _, converged := h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit); converged {
+				res.Changed = true
+			}
 		}
 		return res, cfgSnap, nil
 	}
@@ -1699,7 +1712,14 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	} else {
 		cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), PrimaryBotID: h.cfg.PrimaryBotID}
 	}
+	deviceTokensChanged := !config.DeviceTokensEqual(prevDeviceTokens, h.cfg.HTTP.DeviceTokens)
 	h.lanesMu.Unlock()
+	if deviceTokensChanged {
+		h.rebuildMeshTrustSnapshot()
+	}
+	if bundle.MeshIdentity != nil && strings.TrimSpace(bundle.MeshIdentity.MeshID) != "" {
+		_, _ = h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit)
+	}
 	if res.Changed && strings.TrimSpace(cfgPath) != "" {
 		persistOpts := opts
 		persistOpts.SkipDiskPersist = true

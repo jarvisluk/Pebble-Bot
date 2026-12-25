@@ -234,6 +234,31 @@ func (s *HTTPServer) revokeDeviceTokenInIndexLocked(dt config.DeviceTokenConfig)
 	s.rebuildAuthTokenIndexLocked()
 }
 
+// syncAuthDeviceTokensFromHub refreshes HTTPServer's in-memory DeviceTokens and
+// lock-free auth index from Hub's merged config (used after portable peer sync
+// adopts peer-minted hashed device tokens or revocation tombstones).
+func (s *HTTPServer) syncAuthDeviceTokensFromHub() {
+	if s == nil || s.hub == nil {
+		return
+	}
+	snap := s.hub.DeviceTokensSnapshot()
+	s.cfgMu.Lock()
+	if !config.DeviceTokensEqual(s.cfg.DeviceTokens, snap) {
+		s.cfg.DeviceTokens = snap
+		s.dynamicTokens.Range(func(k, _ any) bool {
+			s.dynamicTokens.Delete(k)
+			return true
+		})
+		s.dynamicTrustedPeers.Range(func(k, _ any) bool {
+			s.dynamicTrustedPeers.Delete(k)
+			return true
+		})
+		s.hasDynamicTokens.Store(false)
+		s.rebuildAuthTokenIndexLocked()
+	}
+	s.cfgMu.Unlock()
+}
+
 func (s *HTTPServer) loadAuthTokenIndex() *authTokenIndex {
 	if idx := s.authIdx.Load(); idx != nil {
 		return idx

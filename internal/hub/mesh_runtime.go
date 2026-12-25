@@ -30,6 +30,11 @@ const (
 	// current mesh membership so all peers in a cluster report the same meshId
 	// across topology changes while legacy nodes preserve their existing ID.
 	GenesisMeshIDMetaKey = "mesh_id"
+	// GenesisMeshIDAutoConvergedMetaKey records that the persisted meshId was
+	// auto-converged from legacy peer sync (rather than explicitly joined or
+	// configured) so an authoritative explicit peer or lexicographically smaller
+	// legacy peer can still converge deterministically.
+	GenesisMeshIDAutoConvergedMetaKey = "mesh_id_auto_converged"
 )
 
 type MeshSecurityStatus struct {
@@ -1048,6 +1053,7 @@ func (h *Hub) SetGenesisMeshID(raw string) (string, error) {
 		if err := h.store.SetMeta(GenesisMeshIDMetaKey, clean); err != nil {
 			return "", err
 		}
+		_ = h.store.SetMeta(GenesisMeshIDAutoConvergedMetaKey, "")
 	}
 	h.lanesMu.Lock()
 	var cfgPath string
@@ -1071,6 +1077,108 @@ func (h *Hub) SetGenesisMeshID(raw string) (string, error) {
 	return clean, nil
 }
 
+// GenesisMeshIDWithAuthority returns this node's genesis meshId along with
+// whether it was explicitly configured or adopted via join/enroll (as opposed
+// to lazily derived from the node's own identity or auto-converged from legacy
+// peer sync).
+func (h *Hub) GenesisMeshIDWithAuthority() (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	id := h.GenesisMeshID()
+	if id == "" {
+		return "", false
+	}
+	h.lanesMu.RLock()
+	cfgExplicit := h.cfg != nil && h.cfg.Mesh != nil && h.cfg.Mesh.EffectiveMeshID() != ""
+	h.lanesMu.RUnlock()
+	if !cfgExplicit {
+		return id, false
+	}
+	if h.store != nil && strings.TrimSpace(h.store.GetMeta(GenesisMeshIDAutoConvergedMetaKey)) == "1" {
+		return id, false
+	}
+	return id, true
+}
+
+// ConvergeLegacyMeshID reconciles a legacy node's self-derived meshId with an
+// authenticated sync peer's meshId. Explicitly configured/joined nodes are
+// never overwritten; legacy self-derived nodes adopt any explicit peer's meshId
+// immediately, or deterministically converge to the lexicographically smallest
+// meshId when both peers are legacy self-derived.
+func (h *Hub) ConvergeLegacyMeshID(peerMeshID string, peerExplicit bool) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	peerClean, err := mesh.SanitizeProfileID(strings.TrimSpace(peerMeshID))
+	if err != nil || peerClean == "" {
+		return "", false
+	}
+	localID, localExplicit := h.GenesisMeshIDWithAuthority()
+	if localExplicit {
+		return localID, false
+	}
+	if peerClean == localID {
+		if peerExplicit {
+			if adopted, err := h.SetGenesisMeshID(peerClean); err == nil {
+				return adopted, true
+			}
+		}
+		return localID, false
+	}
+	if peerExplicit {
+		if adopted, err := h.SetGenesisMeshID(peerClean); err == nil {
+			return adopted, true
+		}
+		return localID, false
+	}
+	// Both nodes are legacy non-explicit: converge via commutative, associative,
+	// idempotent min(localID, peerClean) so all peers reach the same meshId
+	// regardless of sync order.
+	if localID != "" && peerClean >= localID {
+		return localID, false
+	}
+	if h.store != nil {
+		if err := h.store.SetMeta(GenesisMeshIDMetaKey, peerClean); err != nil {
+			return localID, false
+		}
+		_ = h.store.SetMeta(GenesisMeshIDAutoConvergedMetaKey, "1")
+	}
+	h.lanesMu.Lock()
+	var cfgPath string
+	if h.cfg != nil {
+		if h.cfg.Mesh == nil {
+			h.cfg.Mesh = &config.MeshConfig{}
+		}
+		h.cfg.Mesh.MeshID = peerClean
+		cfgPath = strings.TrimSpace(h.cfg.ConfigPath)
+	}
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		_ = h.cfgPersist.updateRawNoSync(h.cfg, func(rawCfg *config.HubConfig) error {
+			if rawCfg.Mesh == nil {
+				rawCfg.Mesh = &config.MeshConfig{}
+			}
+			rawCfg.Mesh.MeshID = peerClean
+			return nil
+		})
+	}
+	return peerClean, true
+}
+
+// DeviceTokensSnapshot returns a copy of the hub's configured device tokens.
+func (h *Hub) DeviceTokensSnapshot() []config.DeviceTokenConfig {
+	if h == nil {
+		return nil
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil || len(h.cfg.HTTP.DeviceTokens) == 0 {
+		return nil
+	}
+	return append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+}
+
 // ClearGenesisMeshID clears the persisted genesis meshId (used on leave so a
 // newly-standalone node derives a fresh standalone genesis ID).
 func (h *Hub) ClearGenesisMeshID() {
@@ -1079,6 +1187,7 @@ func (h *Hub) ClearGenesisMeshID() {
 	}
 	if h.store != nil {
 		_ = h.store.SetMeta(GenesisMeshIDMetaKey, "")
+		_ = h.store.SetMeta(GenesisMeshIDAutoConvergedMetaKey, "")
 	}
 	h.lanesMu.Lock()
 	var cfgPath string

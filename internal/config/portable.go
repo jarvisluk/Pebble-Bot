@@ -125,12 +125,19 @@ type PortableUIMode struct {
 	UpdatedAt          string                        `json:"updatedAt,omitempty"`
 	UpdatedBy          string                        `json:"updatedBy,omitempty"`
 }
+type PortableMeshIdentity struct {
+	MeshID   string `json:"meshId,omitempty"`
+	Explicit bool   `json:"explicit,omitempty"`
+}
+
 type PortableBundle struct {
 	Version                         int                      `json:"version"`
 	SettingsOnly                    bool                     `json:"settingsOnly,omitempty"`
 	ContentHash                     string                   `json:"contentHash,omitempty"`
 	UpdatedAt                       string                   `json:"updatedAt"`
 	SourceHost                      string                   `json:"sourceHost,omitempty"`
+	MeshIdentity                    *PortableMeshIdentity    `json:"meshIdentity,omitempty"`
+	DeviceTokens                    []DeviceTokenConfig      `json:"deviceTokens,omitempty"`
 	PrimaryBotID                    string                   `json:"primaryBotId,omitempty"`
 	PrimaryBotUpdatedAt             string                   `json:"primaryBotUpdatedAt,omitempty"`
 	PinnedBots                      []string                 `json:"pinnedBots,omitempty"`
@@ -973,6 +980,7 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
 		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
+		DeviceTokens:                    ExportPortableDeviceTokens(cfg.HTTP.DeviceTokens),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
 	}
@@ -1091,6 +1099,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		VoicePolishModel:                exportPortableBackgroundModel(cfg.VoicePolishModel),
 		VoiceASR:                        exportPortableVoiceASR(cfg.VoiceASR),
 		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
+		DeviceTokens:                    ExportPortableDeviceTokens(cfg.HTTP.DeviceTokens),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
 		Projects:                        exportPortableProjects(cfg.Projects),
@@ -2298,6 +2307,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			cfg.Mesh, res.Changed = nextMesh, true
 		}
 	}
+	if len(bundle.DeviceTokens) > 0 {
+		if nextTokens, tokensChanged := MergePortableDeviceTokens(cfg.HTTP.DeviceTokens, bundle.DeviceTokens); tokensChanged {
+			cfg.HTTP.DeviceTokens, res.Changed = nextTokens, true
+		}
+	}
 	if bundle.VaultSecurity != nil {
 		if nextVS, vsChanged := applyPortableVaultSecurity(cfg.VaultSecurity, bundle.VaultSecurity, remoteHost, localHost); vsChanged {
 			cfg.VaultSecurity, res.Changed = nextVS, true
@@ -2427,6 +2441,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.MeshSchedule != nil {
 			if nextMesh, meshChanged := applyPortableMeshSchedule(raw.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 				raw.Mesh = nextMesh
+			}
+		}
+		if len(bundle.DeviceTokens) > 0 {
+			if nextTokens, tokensChanged := MergePortableDeviceTokens(raw.HTTP.DeviceTokens, bundle.DeviceTokens); tokensChanged {
+				raw.HTTP.DeviceTokens = nextTokens
 			}
 		}
 		if bundle.VaultSecurity != nil {

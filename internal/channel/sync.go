@@ -81,6 +81,7 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 			s.syncSvc.SetApplyPortableFunc(func(bundle config.PortableBundle) (bool, []string, []string, *config.HubConfig, error) {
 				changed, added, updated, cfgSnap, err := s.hub.ApplyPortableBundle(bundle)
 				if err == nil && changed {
+					s.syncAuthDeviceTokensFromHub()
 					s.invalidatePortableExportCache()
 				}
 				return changed, added, updated, cfgSnap, err
@@ -739,6 +740,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if res.Changed {
+		s.syncAuthDeviceTokensFromHub()
 		s.invalidatePortableExportCache()
 	}
 	s.hub.RecordAppliedPortablePayloadHash(payloadHash)

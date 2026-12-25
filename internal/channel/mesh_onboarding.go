@@ -623,6 +623,7 @@ func (s *HTTPServer) mintPairedDeviceToken(peerID, deviceName, platform, role st
 			return "", config.DeviceTokenConfig{}, err
 		}
 	}
+	s.invalidatePortableExportCache()
 	return rawToken, dt, nil
 }
 func (s *HTTPServer) buildMeshBootstrapPayload(role, deviceToken string) meshJoinBootstrap {
@@ -908,6 +909,7 @@ func (s *HTTPServer) handleMeshDeviceDelete(w http.ResponseWriter, r *http.Reque
 		}
 		s.hub.BroadcastEvent("mesh_device_revoked", "", map[string]any{"id": id, "peerId": peerIDStr})
 	}
+	s.invalidatePortableExportCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "revoked": true})
 }
 func toLANJoinRequestView(rec *lanJoinRequestRecord) lanJoinRequestView {
