@@ -333,3 +333,21 @@ func TestMeshRoutineSlotLegacyLeaseTTLCompatibility(t *testing.T) {
 		t.Fatal("expected modern running slot with leaseTtlSec=300 to expire after 10m without renewal")
 	}
 }
+
+func TestHealthProbeTimeoutTreatedAsUnreachableNotHandshakeMismatch(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	res := probeHealthzWithMeshStatus(ctx, srv.URL, nil, nil)
+	if res.status != probeUnreachable {
+		t.Fatalf("expected timeout on alive listener to return probeUnreachable (not handshake_mismatch), got status=%v detail=%q", res.status, res.detail)
+	}
+}

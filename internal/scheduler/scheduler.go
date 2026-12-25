@@ -1598,6 +1598,16 @@ func checkTransportAlive(ctx context.Context, target parsedPeerTarget, tsDial fu
 		return false
 	}
 }
+func isProbeTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
 func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) probeResult {
 	target, err := classifyPeerTarget(peerURL)
 	if err != nil {
@@ -1641,7 +1651,7 @@ func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		if checkTransportAlive(ctx, target, tsDial, meshNode) {
+		if !isProbeTimeoutError(err) && checkTransportAlive(ctx, target, tsDial, meshNode) {
 			return probeResult{status: probeMismatch, detail: fmt.Sprintf("handshake_mismatch: higher-priority peer %q transport alive but health probe failed: %v", target.cleanLink, err)}
 		}
 		return probeResult{status: probeUnreachable}
