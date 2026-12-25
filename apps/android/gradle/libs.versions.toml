@@ -15,6 +15,8 @@ mlkitBarcode = "17.3.0"
 junit = "4.13.2"
 androidxTestExtJunit = "1.2.1"
 robolectric = "4.14.1"
+robolectricAndroidAllSdk34 = "14-robolectric-10818077-i7"
+robolectricAndroidAllSdk35 = "15-robolectric-12650502-i7"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -49,6 +51,8 @@ androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-te
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+robolectric-android-all-sdk34 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllSdk34" }
+robolectric-android-all-sdk35 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllSdk35" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

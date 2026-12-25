@@ -2,12 +2,20 @@ import java.io.File
 import java.io.StringReader
 import java.util.Properties
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskAction
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
     alias(libs.plugins.android.application)
@@ -187,6 +195,42 @@ androidComponents {
             GenerateGitCommitAssetTask::outputDir,
         )
     }
+}
+
+class RobolectricOfflineArgsProvider(
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    val sdkDir: Provider<Directory>,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf(
+        "-Drobolectric.offline=true",
+        "-Drobolectric.dependency.dir=${sdkDir.get().asFile.absolutePath}",
+    )
+}
+
+val robolectricSdkConfigs = listOf(
+    "robolectricSdk34" to libs.robolectric.android.all.sdk34,
+    "robolectricSdk35" to libs.robolectric.android.all.sdk35,
+).map { (name, dep) ->
+    configurations.create(name) {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        isTransitive = false
+    }.also { cfg ->
+        dependencies.add(cfg.name, dep)
+    }
+}
+
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdks")
+
+val syncRobolectricSdks = tasks.register<Sync>("syncRobolectricSdks") {
+    robolectricSdkConfigs.forEach { from(it) }
+    into(robolectricSdkDir)
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricSdks)
+    jvmArgumentProviders.add(RobolectricOfflineArgsProvider(robolectricSdkDir))
 }
 
 dependencies {
