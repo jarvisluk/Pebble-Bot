@@ -220,13 +220,35 @@ def find_node(
     return None
 
 
-def find_nodes(nodes: list[dict[str, Any]], *, identifier: str) -> list[dict[str, Any]]:
+def find_toggle_nodes(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for n in nodes:
-        nid = str(n.get("identifier") or n.get("id") or "")
-        if identifier in nid:
+        nid = str(n.get("identifier") or n.get("id") or n.get("ax_identifier") or "")
+        if "chat.bubble.expandToggle" in nid:
+            out.append(n)
+            continue
+        role = str(n.get("role") or "").lower()
+        name = str(n.get("name") or "").strip().lower()
+        val = str(n.get("value") or "").strip().lower()
+        if role == "button" and (val in ("collapsed", "expanded") or name in ("expand", "collapse", "展开", "收起")):
             out.append(n)
     return out
+
+
+def find_composer_node(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for n in nodes:
+        nid = str(n.get("identifier") or n.get("id") or n.get("ax_identifier") or "")
+        if "chat.composer" in nid:
+            return n
+    send_candidates = [
+        n for n in nodes
+        if str(n.get("role") or "").lower() == "button"
+        and str(n.get("name") or "").strip().lower() in ("send", "发送")
+        and extract_node_rect(n) is not None
+    ]
+    if send_candidates:
+        return max(send_candidates, key=lambda n: extract_node_rect(n)["y"])  # type: ignore[index]
+    return None
 
 
 def list_app_pids(exec_prefix: str) -> set[int]:
@@ -242,7 +264,7 @@ def list_app_pids(exec_prefix: str) -> set[int]:
     return out
 
 
-def list_window_ids(desktop_bin: str) -> set[str]:
+def list_window_ids(desktop_bin: str, *, min_width: float = 0.0, min_height: float = 0.0, pid: int | None = None) -> set[str]:
     cp = subprocess.run([desktop_bin, "list-windows", "--app", "Pebble"], capture_output=True, text=True)
     if cp.returncode != 0:
         return set()
@@ -255,15 +277,27 @@ def list_window_ids(desktop_bin: str) -> set[str]:
         items = parsed.get("windows")
     if not isinstance(items, list):
         return set()
-    return {str(w["id"]) for w in items if isinstance(w, dict) and w.get("id") is not None}
+    out: set[str] = set()
+    for w in items:
+        if not isinstance(w, dict) or w.get("id") is None:
+            continue
+        if pid is not None and w.get("pid") is not None and int(w["pid"]) != pid:
+            continue
+        bounds = w.get("bounds") if isinstance(w.get("bounds"), dict) else {}
+        bw = float(bounds.get("width", 0.0) or 0.0)
+        bh = float(bounds.get("height", 0.0) or 0.0)
+        if bw < min_width or bh < min_height:
+            continue
+        out.add(str(w["id"]))
+    return out
 
 
 def ad_snapshot(desktop_bin: str, win_id: str) -> dict[str, Any] | None:
     cp = subprocess.run(
-        [desktop_bin, "snapshot", "--window-id", win_id, "-i"],
+        [desktop_bin, "snapshot", "--window-id", win_id, "-i", "--include-bounds", "--compact", "--max-depth", "25"],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=8,
     )
     if cp.returncode != 0:
         return None
@@ -276,6 +310,18 @@ def ad_snapshot(desktop_bin: str, win_id: str) -> dict[str, Any] | None:
 def ad_press_ref(desktop_bin: str, ref: str) -> bool:
     cp = subprocess.run([desktop_bin, "click", ref], capture_output=True, text=True, timeout=5)
     return cp.returncode == 0
+
+
+def activate_app_window(pid: int | None, *, timeout: float = 5.0) -> bool:
+    """Bring the spawned Pebble.app out of Stage Manager strip / background."""
+    if pid is None or int(pid) <= 0:
+        return False
+    script = f'tell application "System Events" to set frontmost of (first process whose unix id is {int(pid)}) to true'
+    try:
+        cp = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout, check=False)
+        return cp.returncode == 0
+    except Exception:
+        return False
 
 
 def capture_screenshot(desktop_bin: str, win_id: str, out_path: Path) -> bool:
@@ -450,20 +496,33 @@ def run_live_e2e(
                 new_pids = list_app_pids(exec_prefix) - before_pids
                 if new_pids:
                     spawned_pid = sorted(new_pids)[0]
-            new_wids = list_window_ids(desktop_bin) - before_wids
+                    activate_app_window(spawned_pid)
+            new_wids = list_window_ids(desktop_bin, pid=spawned_pid) - before_wids
             if new_wids:
                 win_id = sorted(new_wids)[0]
                 break
             time.sleep(0.25)
         if not win_id:
-            raise RuntimeError("timed out locating spawned regression Pebble.app window")
+            raise RuntimeError("timed out locating spawned main Pebble.app window")
 
-        time.sleep(2.0)
-        snap1 = ad_snapshot(desktop_bin, win_id)
-        nodes1 = walk_ax_nodes(snap1)
-        toggles1 = find_nodes(nodes1, identifier="chat.bubble.expandToggle")
+        if spawned_pid is not None:
+            activate_app_window(spawned_pid)
+            time.sleep(0.6)
+        report["windowId"] = win_id
+        snap1 = None
+        nodes1: list[dict[str, Any]] = []
+        toggles1: list[dict[str, Any]] = []
+        composer1 = None
+        ax_deadline = time.monotonic() + 12.0
+        while time.monotonic() < ax_deadline:
+            snap1 = ad_snapshot(desktop_bin, win_id)
+            nodes1 = walk_ax_nodes(snap1)
+            toggles1 = find_toggle_nodes(nodes1)
+            composer1 = find_composer_node(nodes1)
+            if toggles1 and composer1:
+                break
+            time.sleep(0.4)
         toggle1 = toggles1[-1] if toggles1 else None
-        composer1 = find_node(nodes1, identifier="chat.composer", roles=("textarea", "textfield", "text area"))
 
         capture_screenshot(desktop_bin, win_id, out_dir / "apple_1_collapsed.png")
         record(
@@ -485,13 +544,13 @@ def run_live_e2e(
 
         toggle1_rect = extract_node_rect(toggle1)
         initial_y = toggle1_rect["y"] if toggle1_rect else 0.0
-        ref1 = str((toggle1 or {}).get("ref") or (toggle1 or {}).get("id") or "")
+        ref1 = str((toggle1 or {}).get("ref_id") or (toggle1 or {}).get("ref") or (toggle1 or {}).get("id") or "")
         pressed_expand = bool(ref1 and ad_press_ref(desktop_bin, ref1))
         time.sleep(0.5)
 
         snap2 = ad_snapshot(desktop_bin, win_id)
         nodes2 = walk_ax_nodes(snap2)
-        toggle2 = (find_nodes(nodes2, identifier="chat.bubble.expandToggle") or [None])[-1]
+        toggle2 = (find_toggle_nodes(nodes2) or [None])[-1]
         capture_screenshot(desktop_bin, win_id, out_dir / "apple_2_expanded.png")
         expanded_val = str(toggle2.get("value") or "") if toggle2 else ""
         record(
@@ -500,13 +559,13 @@ def run_live_e2e(
             {"pressed": pressed_expand, "axValue": expanded_val, "initialY": initial_y},
         )
 
-        ref2 = str((toggle2 or {}).get("ref") or (toggle2 or {}).get("id") or "")
+        ref2 = str((toggle2 or {}).get("ref_id") or (toggle2 or {}).get("ref") or (toggle2 or {}).get("id") or "")
         pressed_collapse = bool(ref2 and ad_press_ref(desktop_bin, ref2))
         time.sleep(0.5)
 
         snap3 = ad_snapshot(desktop_bin, win_id)
         nodes3 = walk_ax_nodes(snap3)
-        toggle3 = (find_nodes(nodes3, identifier="chat.bubble.expandToggle") or [None])[-1]
+        toggle3 = (find_toggle_nodes(nodes3) or [None])[-1]
         capture_screenshot(desktop_bin, win_id, out_dir / "apple_3_recollapsed.png")
         recollapsed_val = str(toggle3.get("value") or "") if toggle3 else ""
         record(
