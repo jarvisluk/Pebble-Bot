@@ -1,0 +1,335 @@
+package ai.pebble.android
+
+import ai.pebble.android.data.ChatMessage
+import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.ui.chat.MessageBubble
+import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.PebbleTheme
+import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h915dp-xxhdpi")
+class MessageBubbleCollapseUiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun newStore(): PebbleStore {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        return PebbleStore(ctx).apply {
+            updateLangPref("en")
+        }
+    }
+
+    private fun makeAssistantMessage(id: String, text: String): ChatMessage = ChatMessage(
+        id = id,
+        botId = "alpha",
+        sessionId = "ses-1",
+        turn = 1,
+        role = "assistant",
+        text = text,
+        createdAt = "2026-12-25T10:15:00Z",
+    )
+
+    private val longPlainText: String =
+        (1..16).joinToString("\n") { "Paragraph line $it with enough detail to exceed fold height cleanly." }
+
+    @Test
+    fun shortAssistantMessageDoesNotRenderFoldControls() {
+        val store = newStore()
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                MessageBubble(
+                    store = store,
+                    msg = makeAssistantMessage("short-1", "Short reply."),
+                    soft = LocalPalette.current.s1,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.foldBody").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat.bubble.expandToggle").assertDoesNotExist()
+    }
+
+    @Test
+    fun tappingBubbleBodyTogglesCollapsedAndExpandedAndButtonDoesNotDoubleToggle() {
+        val store = newStore()
+        var expanded by mutableStateOf(false)
+        var toggleCount = 0
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                MessageBubble(
+                    store = store,
+                    msg = makeAssistantMessage("long-1", longPlainText),
+                    soft = LocalPalette.current.s1,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                    onReply = { _, _ -> },
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
+
+        // Tap body in collapsed state -> expands once.
+        composeRule.onNodeWithTag("chat.bubble.foldBody", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(1, toggleCount)
+        assertEquals(true, expanded)
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))
+
+        // Tap body in expanded state -> collapses once.
+        composeRule.onNodeWithTag("chat.bubble.foldBody", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(2, toggleCount)
+        assertEquals(false, expanded)
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
+
+        // Tap explicit expand button -> toggles once (not twice).
+        composeRule.onNodeWithTag("chat.bubble.expandToggle").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, toggleCount)
+        assertEquals(true, expanded)
+
+        // Tap explicit collapse button -> toggles once (not twice).
+        composeRule.onNodeWithTag("chat.bubble.expandToggle").performClick()
+        composeRule.waitForIdle()
+        assertEquals(4, toggleCount)
+        assertEquals(false, expanded)
+    }
+
+    @Test
+    fun clickingCodeCopyButtonDoesNotToggleCollapsibleBubble() {
+        val store = newStore()
+        var expanded by mutableStateOf(true)
+        var toggleCount = 0
+        val longWithCode = buildString {
+            appendLine("```kotlin")
+            appendLine("val sample = 42")
+            appendLine("```")
+            appendLine()
+            append(longPlainText)
+        }
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                MessageBubble(
+                    store = store,
+                    msg = makeAssistantMessage("code-1", longWithCode),
+                    soft = LocalPalette.current.s1,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Copy").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Copy button click must not toggle bubble fold", 0, toggleCount)
+        assertEquals(true, expanded)
+    }
+
+    @Test
+    fun clickingMarkdownLinkOpensUriWithoutTogglingBubble() {
+        val store = newStore()
+        var expanded by mutableStateOf(true)
+        var toggleCount = 0
+        val openedUris = mutableListOf<String>()
+        val fakeUriHandler = object : UriHandler {
+            override fun openUri(uri: String) {
+                openedUris.add(uri)
+            }
+        }
+        val longWithLink = buildString {
+            appendLine("[OpenPebbleDocs](https://pebble.dev/docs)")
+            appendLine()
+            append(longPlainText)
+        }
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                CompositionLocalProvider(LocalUriHandler provides fakeUriHandler) {
+                    MessageBubble(
+                        store = store,
+                        msg = makeAssistantMessage("link-1", longWithLink),
+                        soft = LocalPalette.current.s1,
+                        onPreviewMedia = {},
+                        botId = "alpha",
+                        botName = "Alpha",
+                        isBodyExpanded = expanded,
+                        onToggleBodyExpanded = {
+                            toggleCount += 1
+                            expanded = !expanded
+                        },
+                    )
+                }
+            }
+        }
+
+        // Tap directly near the start of the link line so LinkAnnotation handles the click.
+        composeRule.onNodeWithText("OpenPebbleDocs").performTouchInput {
+            click(Offset(16f, centerY))
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("https://pebble.dev/docs"), openedUris)
+        assertEquals("Link click must not toggle bubble fold", 0, toggleCount)
+        assertEquals(true, expanded)
+    }
+
+    @Test
+    fun longPressOpensActionMenuWithoutTogglingAndSelectionContainerStillTogglesOnTap() {
+        val store = newStore()
+        var expanded by mutableStateOf(false)
+        var toggleCount = 0
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                MessageBubble(
+                    store = store,
+                    msg = makeAssistantMessage("longpress-1", longPlainText),
+                    soft = LocalPalette.current.s1,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                    onReply = { _, _ -> },
+                    onSelectText = {},
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.foldBody", useUnmergedTree = true).performTouchInput {
+            longClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Long press must not toggle bubble fold", 0, toggleCount)
+        assertEquals(false, expanded)
+        composeRule.onNodeWithText(store.t("msgReply")).assertIsDisplayed()
+    }
+
+    @Test
+    fun clickingMarkdownLinkWithActionMenuOpensUriWithoutTogglingBubble() {
+        val store = newStore()
+        var expanded by mutableStateOf(true)
+        var toggleCount = 0
+        val openedUris = mutableListOf<String>()
+        val fakeUriHandler = object : UriHandler {
+            override fun openUri(uri: String) {
+                openedUris.add(uri)
+            }
+        }
+        val longWithLink = buildString {
+            appendLine("[OpenPebbleDocs](https://pebble.dev/docs)")
+            appendLine()
+            append(longPlainText)
+        }
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                CompositionLocalProvider(LocalUriHandler provides fakeUriHandler) {
+                    MessageBubble(
+                        store = store,
+                        msg = makeAssistantMessage("link-menu-1", longWithLink),
+                        soft = LocalPalette.current.s1,
+                        onPreviewMedia = {},
+                        botId = "alpha",
+                        botName = "Alpha",
+                        onReply = { _, _ -> },
+                        onSelectText = {},
+                        isBodyExpanded = expanded,
+                        onToggleBodyExpanded = {
+                            toggleCount += 1
+                            expanded = !expanded
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("OpenPebbleDocs", useUnmergedTree = true).performTouchInput {
+            click(Offset(16f, centerY))
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("https://pebble.dev/docs"), openedUris)
+        assertEquals("Link click must not toggle bubble fold even with action menu", 0, toggleCount)
+        assertEquals(true, expanded)
+    }
+
+    @Test
+    fun collapsibleBodyWorksInsideSelectionContainerWhenNoActionMenu() {
+        val store = newStore()
+        var expanded by mutableStateOf(false)
+        var toggleCount = 0
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                MessageBubble(
+                    store = store,
+                    msg = makeAssistantMessage("selectable-1", longPlainText),
+                    soft = LocalPalette.current.s1,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.foldBody").performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(1, toggleCount)
+        assertEquals(true, expanded)
+    }
+}

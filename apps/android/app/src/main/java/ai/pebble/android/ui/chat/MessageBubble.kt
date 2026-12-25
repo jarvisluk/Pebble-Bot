@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.chat
 import android.content.Intent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.defaultMinSize; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
+import androidx.compose.foundation.combinedClickable; import androidx.compose.foundation.gestures.detectTapGestures; import androidx.compose.foundation.gestures.detectTransformGestures; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.IntrinsicSize; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.defaultMinSize; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.wrapContentHeight; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton; import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.saveable.rememberSaveable; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.clipToBounds; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.stateDescription; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.layout.layout; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag; import androidx.compose.ui.text.LinkAnnotation; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.TextLinkStyles; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextDecoration; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.text.withLink; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.window.Dialog; import androidx.compose.ui.window.DialogProperties; import androidx.core.content.FileProvider; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.normalizeToolLabel; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens
@@ -21,17 +21,27 @@ internal fun shouldCollapseBubbleText(text: String): Boolean {
         text.count { it == '\n' } >= BUBBLE_COLLAPSE_NEWLINE_THRESHOLD
 }
 
+internal fun shouldCollapseAssistantMessage(role: String, text: String): Boolean =
+    role == "assistant" && shouldCollapseBubbleText(text)
+
 @Composable
 private fun CollapsibleAssistantBody(
     expanded: Boolean,
     expandLabel: String,
     collapseLabel: String,
     onToggle: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val p = LocalPalette.current
     val fadeColor = p.card
     val underlineColor = p.text2.copy(alpha = 0.45f)
+    val bodyToggleModifier = Modifier.pointerInput(onToggle, onLongClick) {
+        detectTapGestures(
+            onTap = { onToggle() },
+            onLongPress = onLongClick?.let { cb -> { cb() } },
+        )
+    }
     if (!expanded) {
         Box(
             modifier = Modifier
@@ -42,7 +52,9 @@ private fun CollapsibleAssistantBody(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .wrapContentHeight(align = Alignment.Top, unbounded = true),
+                    .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                    .testTag("chat.bubble.foldBody")
+                    .then(bodyToggleModifier),
             ) {
                 content()
             }
@@ -106,7 +118,14 @@ private fun CollapsibleAssistantBody(
         }
     } else {
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            content()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat.bubble.foldBody")
+                    .then(bodyToggleModifier),
+            ) {
+                content()
+            }
             Box(
                 contentAlignment = Alignment.CenterEnd,
                 modifier = Modifier.fillMaxWidth(),
@@ -256,6 +275,14 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         expandLabel = store.t("expand"),
                                         collapseLabel = store.t("collapse"),
                                         onToggle = toggleExpanded,
+                                        onLongClick = if (hasActionMenu) {
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                menuOpen = true
+                                            }
+                                        } else {
+                                            null
+                                        },
                                     ) {
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalMarkdownMessageContext provides MarkdownMessageContext(

@@ -1,5 +1,6 @@
 package ai.pebble.android
 
+import ai.pebble.android.ui.chat.shouldCollapseAssistantMessage
 import ai.pebble.android.ui.chat.shouldCollapseBubbleText
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,5 +27,14 @@ class MessageBubbleCollapseTest {
     fun newlineThresholdBoundary() {
         assertFalse(shouldCollapseBubbleText("line\n".repeat(11) + "last"))
         assertTrue(shouldCollapseBubbleText("line\n".repeat(12) + "last"))
+    }
+
+    @Test
+    fun onlyLongAssistantMessagesCollapse() {
+        val longText = "a".repeat(460)
+        assertTrue(shouldCollapseAssistantMessage("assistant", longText))
+        assertFalse(shouldCollapseAssistantMessage("assistant", "short reply"))
+        assertFalse(shouldCollapseAssistantMessage("user", longText))
+        assertFalse(shouldCollapseAssistantMessage("system", longText))
     }
 }

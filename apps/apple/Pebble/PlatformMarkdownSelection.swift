@@ -6,10 +6,30 @@ import UIKit
 #endif
 struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)? }
 private struct MessageActionCallbacksKey: EnvironmentKey { static let defaultValue: MessageActionCallbacks? = nil }
+private struct BubbleBodyPlainClickActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues {
     var messageActionCallbacks: MessageActionCallbacks? {
         get { self[MessageActionCallbacksKey.self] }
         set { self[MessageActionCallbacksKey.self] = newValue }
+    }
+    var bubbleBodyPlainClickAction: (() -> Void)? {
+        get { self[BubbleBodyPlainClickActionKey.self] }
+        set { self[BubbleBodyPlainClickActionKey.self] = newValue }
+    }
+}
+extension View {
+    @ViewBuilder func hubCollapsibleBodyTap(_ onToggle: (() -> Void)?) -> some View {
+        if let onToggle {
+            self
+                .environment(\.bubbleBodyPlainClickAction, onToggle)
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { onToggle() }
+                }
+        } else {
+            self
+        }
     }
 }
 enum MarkdownRenderSegment: Hashable {
@@ -21,12 +41,12 @@ extension MarkdownText {
     static func groupRenderSegments(_ blocks: [Block]) -> [MarkdownRenderSegment] { var out: [MarkdownRenderSegment] = []; var buf: [Block] = []; for b in blocks { if isProseSelectableBlock(b) { buf.append(b) } else { if !buf.isEmpty { out.append(.prose(buf)); buf = [] }; out.append(.widget(b)) } }; if !buf.isEmpty { out.append(.prose(buf)) }; return out }
 }
 struct HubSelectableMarkdownProse<Fallback: View>: View {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; @Environment(\.messageActionCallbacks) private var messageActions; var blocks: [MarkdownText.Block]; var baseColor: Color?; var useInlineCache: Bool
+    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; @Environment(\.messageActionCallbacks) private var messageActions; @Environment(\.bubbleBodyPlainClickAction) private var bubbleBodyPlainClickAction; var blocks: [MarkdownText.Block]; var baseColor: Color?; var useInlineCache: Bool
     @ViewBuilder var fallback: () -> Fallback
     var body: some View {
         #if os(macOS)
         let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let (built, renderKey) = cachedMacMarkdownRenderPair(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache)
-        HubMacSelectableTextView(attributedText: built, renderKey: renderKey, quoteBarColor: NSColor(p.s3), cacheMeasure: useInlineCache, actions: messageActions, onOpenURL: { url in handleMarkdownURL(url) })
+        HubMacSelectableTextView(attributedText: built, renderKey: renderKey, quoteBarColor: NSColor(p.s3), cacheMeasure: useInlineCache, actions: messageActions, onPlainClick: bubbleBodyPlainClickAction, onOpenURL: { url in handleMarkdownURL(url) })
         #else
         if messageActions != nil { fallback().textSelection(.disabled) } else { fallback().textSelection(.enabled) }
         #endif
@@ -611,9 +631,51 @@ internal final class HubSelectableNSTextView: NSTextView {
         return result
     }
     var quoteBarColor: NSColor = .separatorColor
-    var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
+    var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?; var onPlainClick: (() -> Void)?
+    private var didHandleLinkDuringMouseDown = false
+    func markLinkHandledDuringMouseDown() { didHandleLinkDuringMouseDown = true }
+    internal func hasLink(at viewPoint: NSPoint) -> Bool {
+        guard let lm = layoutManager, let tc = textContainer, let storage = textStorage, storage.length > 0 else { return false }
+        lm.ensureLayout(for: tc)
+        let containerPoint = NSPoint(x: viewPoint.x - textContainerOrigin.x, y: viewPoint.y - textContainerOrigin.y)
+        var fraction: CGFloat = 0
+        let glyphIndex = lm.glyphIndex(for: containerPoint, in: tc, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < lm.numberOfGlyphs else { return false }
+        let glyphRect = lm.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: tc)
+        guard glyphRect.insetBy(dx: -2, dy: -2).contains(containerPoint) else { return false }
+        let charIndex = lm.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < storage.length else { return false }
+        return storage.attribute(.link, at: charIndex, effectiveRange: nil) != nil
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }; Self.activeSelectionOwner = self; super.mouseDown(with: event) }
+    override func mouseDown(with event: NSEvent) {
+        if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }
+        Self.activeSelectionOwner = self
+        let hadSelectionBefore = selectedRange().length > 0
+        let downPoint = convert(event.locationInWindow, from: nil)
+        let clickedLinkAtDown = hasLink(at: downPoint)
+        let hasModifier = !event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+        didHandleLinkDuringMouseDown = false
+        super.mouseDown(with: event)
+        guard let onPlainClick else { return }
+        let upPoint: NSPoint = {
+            if let cur = window?.currentEvent {
+                return convert(cur.locationInWindow, from: nil)
+            }
+            return downPoint
+        }()
+        let dragDistance = hypot(Double(upPoint.x - downPoint.x), Double(upPoint.y - downPoint.y))
+        if ChatBubbleFold.shouldToggleOnPlainClick(
+            clickCount: event.clickCount,
+            hasModifier: hasModifier,
+            hadSelectionBefore: hadSelectionBefore,
+            hasSelectionAfter: selectedRange().length > 0,
+            clickedLink: clickedLinkAtDown || didHandleLinkDuringMouseDown,
+            dragDistance: dragDistance
+        ) {
+            onPlainClick()
+        }
+    }
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         syncTextContainerWidthIfNeeded()
@@ -684,14 +746,14 @@ internal final class HubSelectableNSTextView: NSTextView {
     @objc private func handleCopyAllAction() { messageActions?.onCopy?() }
 }
 private struct HubMacSelectableTextView: NSViewRepresentable {
-    var attributedText: NSAttributedString; var renderKey: MacSelectableRenderKey; var quoteBarColor: NSColor; var cacheMeasure: Bool = true; var actions: MessageActionCallbacks?; var onOpenURL: (URL) -> Void
+    var attributedText: NSAttributedString; var renderKey: MacSelectableRenderKey; var quoteBarColor: NSColor; var cacheMeasure: Bool = true; var actions: MessageActionCallbacks?; var onPlainClick: (() -> Void)? = nil; var onOpenURL: (URL) -> Void
     final class Coordinator: NSObject, NSTextViewDelegate {
     var onOpenURL: ((URL) -> Void)?
-        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool { if let url = link as? URL { onOpenURL?(url); return true }; if let str = link as? String, let url = URL(string: str) { onOpenURL?(url); return true }; return false }
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool { (textView as? HubSelectableNSTextView)?.markLinkHandledDuringMouseDown(); if let url = link as? URL { onOpenURL?(url); return true }; if let str = link as? String, let url = URL(string: str) { onOpenURL?(url); return true }; return false }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
-    func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
+    func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onPlainClick = onPlainClick; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
+    func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onPlainClick = onPlainClick; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? {
         nsView.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false)
         return nsView.measureForSwiftUI(proposedWidth: proposal.width, cacheMeasure: cacheMeasure)

@@ -330,4 +330,25 @@ enum ChatBubbleFold {
         guard !isLive, role == "assistant" else { return false }
         return shouldCollapseText(text)
     }
+
+    static func shouldToggleOnPlainClick(
+        clickCount: Int,
+        hasModifier: Bool,
+        hadSelectionBefore: Bool,
+        hasSelectionAfter: Bool,
+        clickedLink: Bool,
+        dragDistance: Double,
+        maxDragDistance: Double = 4.0
+    ) -> Bool {
+        guard clickCount == 1,
+              !hasModifier,
+              !hadSelectionBefore,
+              !hasSelectionAfter,
+              !clickedLink,
+              dragDistance.isFinite,
+              dragDistance <= maxDragDistance else {
+            return false
+        }
+        return true
+    }
 }

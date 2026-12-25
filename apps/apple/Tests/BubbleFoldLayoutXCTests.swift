@@ -164,4 +164,94 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertGreaterThan(shortH, 10)
         XCTAssertLessThan(shortH, 100, "short content must keep natural height instead of stretching to 240pt (\(shortH))")
     }
+
+    func testPlainClickToggleGuardsAndLinkHitDetection() {
+        XCTAssertTrue(
+            ChatBubbleFold.shouldToggleOnPlainClick(
+                clickCount: 1,
+                hasModifier: false,
+                hadSelectionBefore: false,
+                hasSelectionAfter: false,
+                clickedLink: false,
+                dragDistance: 0
+            )
+        )
+        XCTAssertFalse(
+            ChatBubbleFold.shouldToggleOnPlainClick(
+                clickCount: 1,
+                hasModifier: false,
+                hadSelectionBefore: false,
+                hasSelectionAfter: true,
+                clickedLink: false,
+                dragDistance: 12
+            )
+        )
+        XCTAssertFalse(
+            ChatBubbleFold.shouldToggleOnPlainClick(
+                clickCount: 1,
+                hasModifier: false,
+                hadSelectionBefore: true,
+                hasSelectionAfter: false,
+                clickedLink: false,
+                dragDistance: 0
+            )
+        )
+        XCTAssertFalse(
+            ChatBubbleFold.shouldToggleOnPlainClick(
+                clickCount: 1,
+                hasModifier: false,
+                hadSelectionBefore: false,
+                hasSelectionAfter: false,
+                clickedLink: true,
+                dragDistance: 0
+            )
+        )
+        XCTAssertFalse(
+            ChatBubbleFold.shouldToggleOnPlainClick(
+                clickCount: 2,
+                hasModifier: false,
+                hadSelectionBefore: false,
+                hasSelectionAfter: false,
+                clickedLink: false,
+                dragDistance: 0
+            )
+        )
+        XCTAssertFalse(
+            ChatBubbleFold.shouldToggleOnPlainClick(
+                clickCount: 1,
+                hasModifier: true,
+                hadSelectionBefore: false,
+                hasSelectionAfter: false,
+                clickedLink: false,
+                dragDistance: 0
+            )
+        )
+
+        let tv = HubSelectableNSTextView.makeTextKit1()
+        let attr = NSMutableAttributedString(string: "Plain prefix and ")
+        let linkStart = attr.length
+        attr.append(NSAttributedString(string: "PebbleDocs", attributes: [
+            .link: URL(string: "https://pebble.dev")!,
+        ]))
+        attr.append(NSAttributedString(string: " plain suffix"))
+        attr.addAttribute(.font, value: NSFont.systemFont(ofSize: 13), range: NSRange(location: 0, length: attr.length))
+
+        tv.frame = NSRect(x: 0, y: 0, width: 320, height: 60)
+        tv.applyAttributedTextIfNeeded(attr, renderKey: MacSelectableRenderKey(id: "link-hit-test", textLength: attr.length), invalidateIntrinsic: false)
+        tv.layoutSubtreeIfNeeded()
+        guard let lm = tv.layoutManager, let tc = tv.textContainer else {
+            XCTFail("Expected TextKit 1 layoutManager and textContainer")
+            return
+        }
+        lm.ensureLayout(for: tc)
+        let plainGlyph = lm.glyphRange(forCharacterRange: NSRange(location: 2, length: 1), actualCharacterRange: nil)
+        let plainRect = lm.boundingRect(forGlyphRange: plainGlyph, in: tc)
+        let plainCenter = NSPoint(x: plainRect.midX + tv.textContainerOrigin.x, y: plainRect.midY + tv.textContainerOrigin.y)
+        XCTAssertFalse(tv.hasLink(at: plainCenter), "plain text point must not be classified as link")
+
+        let linkGlyph = lm.glyphRange(forCharacterRange: NSRange(location: linkStart + 2, length: 1), actualCharacterRange: nil)
+        let linkRect = lm.boundingRect(forGlyphRange: linkGlyph, in: tc)
+        let linkCenter = NSPoint(x: linkRect.midX + tv.textContainerOrigin.x, y: linkRect.midY + tv.textContainerOrigin.y)
+        XCTAssertTrue(tv.hasLink(at: linkCenter), "link text point must be classified as link")
+    }
 }

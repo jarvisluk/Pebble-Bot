@@ -106,9 +106,11 @@ private struct CollapsibleAssistantBody<BodyContent: View>: View {
         if !isExpanded {
             CollapsedHeightClampLayout(maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight)) {
                 content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .clipped()
             .contentShape(Rectangle())
+            .hubCollapsibleBodyTap(onToggle)
             .overlay(alignment: .bottom) {
                     LinearGradient(
                         stops: [
@@ -154,6 +156,8 @@ private struct CollapsibleAssistantBody<BodyContent: View>: View {
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .hubCollapsibleBodyTap(onToggle)
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     Button {

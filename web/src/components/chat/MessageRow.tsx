@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { shouldCollapseBubbleText } from '../../lib/chatBubbleCollapse';
+import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { shouldCollapseBubbleText, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { StageJumpCard } from '../stage/StageJumpCard'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; import { NextStepCard } from './NextStepCard'; import { SubBotCard } from './SubBotCard'; const ActionCard = lazy(() => import('../ActionCard').then((m) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => import('./ChatErrorCard').then((m) => ({ default: m.ChatErrorCard }))); const EMPTY_BOTS: BotStatus[] = [];
 const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const NOOP_HL_SUBSCRIBE = () => () => {}; const ZERO_HL_VERSION = () => 0; interface CollabRowProps { peerId: string; peerName: string; peerColor?: string; peerAvatar?: string; midsAttr: string; itemCount: number; createdAt: string; showStamp: boolean; freshClass: string; lang: ResolvedLang; onOpenCollab?: (peerId: string) => void; }
 const CollabRowInner: React.FC<CollabRowProps> = ({ peerId, peerName, peerColor, peerAvatar, midsAttr, itemCount, createdAt, showStamp, freshClass, lang, onOpenCollab }) => {
@@ -58,6 +58,20 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const handleToggleBubble = () => {
     if (onToggleBubbleExpand) onToggleBubbleExpand(m.id);
     else setLocalBubbleExpanded((prev) => !prev);
+  };
+  const handleBubbleBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const selectionText = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+    if (
+      !shouldToggleBubbleOnBodyClick({
+        target: e.target as (EventTarget & { closest?: (s: string) => Element | null; parentElement?: Element | null }) | null,
+        defaultPrevented: e.defaultPrevented,
+        selectionText,
+        hasModifierKey: e.metaKey || e.ctrlKey || e.altKey || e.shiftKey,
+      })
+    ) {
+      return;
+    }
+    handleToggleBubble();
   };
   const showTools = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.tools ?? true);
   const showThinking = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.thinking ?? true);
@@ -136,7 +150,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           {rt}
           {hasBubbleContent && (
             <div className="msg-bubble-row is-bot">
-              <div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {m.text ? (collapsible ? (<div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}><div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} dangerouslySetInnerHTML={{ __html: renderedHtml }} /><button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}><span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span></button></div>) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}{assistantFiles.length > 0 && (<MessageAttachments media={assistantFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} />)}{taskStage && (<button type="button" className="msg-task-footer" onClick={() => onOpenStageRef?.(taskStage)}><span className="msg-task-footer-main"><BotAvatar id={`${activeBotId}:${taskStage.taskId}`} bots={EMPTY_BOTS} color={activeBotColor} subBot parentBotId={activeBotId} className="msg-task-footer-av" /><span className="msg-task-footer-title">{taskStage.title || taskStage.taskId}</span><span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>{taskStageStatusLabel}</span></span><span className="msg-task-footer-open">{t('stageOpenAction')} ›</span></button>)}</div>
+              <div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {m.text ? (collapsible ? (<div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}><div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} /><button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}><span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span></button></div>) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}{assistantFiles.length > 0 && (<MessageAttachments media={assistantFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} />)}{taskStage && (<button type="button" className="msg-task-footer" onClick={() => onOpenStageRef?.(taskStage)}><span className="msg-task-footer-main"><BotAvatar id={`${activeBotId}:${taskStage.taskId}`} bots={EMPTY_BOTS} color={activeBotColor} subBot parentBotId={activeBotId} className="msg-task-footer-av" /><span className="msg-task-footer-title">{taskStage.title || taskStage.taskId}</span><span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>{taskStageStatusLabel}</span></span><span className="msg-task-footer-open">{t('stageOpenAction')} ›</span></button>)}</div>
               {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
             </div>
           )}
