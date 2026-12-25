@@ -484,6 +484,37 @@ func textNgramHashes(s string) []uint64 {
 		return nil
 	}
 	out := make([]uint64, 0, 32)
+	out = appendTextNgramHashes(out, s)
+	if len(out) <= 1 {
+		return out
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func textNgramHashesPair(a, b string) []uint64 {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" {
+		if b == "" {
+			return nil
+		}
+		return textNgramHashes(b)
+	}
+	if b == "" {
+		return textNgramHashes(a)
+	}
+	out := make([]uint64, 0, 32)
+	out = appendTextNgramHashes(out, a)
+	out = appendTextNgramHashes(out, b)
+	if len(out) <= 1 {
+		return out
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func appendTextNgramHashes(out []uint64, s string) []uint64 {
 	var runeScratch [32]rune
 	var utf8Buf [4]byte
 	i := 0
@@ -591,11 +622,7 @@ func textNgramHashes(s string) []uint64 {
 			out = append(out, wh)
 		}
 	}
-	if len(out) <= 1 {
-		return out
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return out
 }
 
 func jaccardHashes(a, b []uint64) float64 {

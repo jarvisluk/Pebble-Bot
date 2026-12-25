@@ -100,27 +100,48 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 	zzSet(maxScore <= 0, &maxScore, 1)
 	selected, used := make([]*searchCandidate, 0, min(limit, len(pool))), make([]bool, len(pool))
 	maxSims := make([]float64, len(pool))
+	compared := make([]int, len(pool))
 	selected, used[0] = append(selected, pool[0]), true
-	lastSel := pool[0]
 	for len(selected) < limit && len(selected) < len(pool) {
 		bestIdx, bestVal := -1, -math.MaxFloat64
 		for i, cand := range pool {
 			if used[i] {
 				continue
 			}
-			if sim := candidateSimilarity(cand, lastSel); sim > maxSims[i] {
-				maxSims[i] = sim
-			}
 			rel := cand.finalScore / maxScore
-			if val := lambda*rel - (1.0-lambda)*maxSims[i]; val > bestVal {
+			baseUpper := lambda * rel
+			// pool is sorted descending by finalScore; since maxSims[i] >= 0,
+			// no later candidate can beat bestVal once lambda*rel <= bestVal.
+			if baseUpper <= bestVal {
+				break
+			}
+			ms := maxSims[i]
+			if baseUpper-(1.0-lambda)*ms <= bestVal {
+				continue
+			}
+			k := compared[i]
+			for k < len(selected) {
+				if sim := candidateSimilarity(cand, selected[k]); sim > ms {
+					ms = sim
+				}
+				k++
+				if baseUpper-(1.0-lambda)*ms <= bestVal {
+					break
+				}
+			}
+			maxSims[i] = ms
+			compared[i] = k
+			if k < len(selected) {
+				continue
+			}
+			if val := baseUpper - (1.0-lambda)*ms; val > bestVal {
 				bestVal, bestIdx = val, i
 			}
 		}
 		if bestIdx < 0 {
 			break
 		}
-		lastSel = pool[bestIdx]
-		used[bestIdx], selected = true, append(selected, lastSel)
+		used[bestIdx], selected = true, append(selected, pool[bestIdx])
 	}
 	return selected
 }
@@ -247,7 +268,7 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 		return nil, err
 	}
 	zzSet(limit <= 0, &limit, 5)
-	targetHashes := textNgramHashes(title + " " + text)
+	targetHashes := textNgramHashesPair(title, text)
 	if len(targetHashes) == 0 {
 		return nil, nil
 	}
@@ -288,7 +309,7 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 		if err != nil {
 			continue
 		}
-		if sim := jaccardHashes(targetHashes, textNgramHashes(it.Title+" "+it.Text)); sim >= 0.45 {
+		if sim := jaccardHashes(targetHashes, textNgramHashesPair(it.Title, it.Text)); sim >= 0.45 {
 			it.Score = math.Round(sim*1000) / 1000
 			it.Snippet = buildSnippet(it.Text, "", 200)
 			hits = append(hits, scored{item: it, sim: sim})
@@ -621,11 +642,11 @@ func candidateSimilarity(a, b *searchCandidate) float64 {
 		return math.Max(0, CosineSimilarity(a.vec, b.vec))
 	}
 	if !a.hasNgramHashes {
-		a.ngramHashes = textNgramHashes(a.item.Title + " " + a.item.Text)
+		a.ngramHashes = textNgramHashesPair(a.item.Title, a.item.Text)
 		a.hasNgramHashes = true
 	}
 	if !b.hasNgramHashes {
-		b.ngramHashes = textNgramHashes(b.item.Title + " " + b.item.Text)
+		b.ngramHashes = textNgramHashesPair(b.item.Title, b.item.Text)
 		b.hasNgramHashes = true
 	}
 	return jaccardHashes(a.ngramHashes, b.ngramHashes)

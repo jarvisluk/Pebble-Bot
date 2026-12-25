@@ -31,127 +31,91 @@ var secretRules = []secretRule{
 }
 var secretPlaceholders = []string{"redacted", "example", "placeholder", "changeme", "your_api_key", "your-api-key", "your_token", "your-token", "replace_me", "xxxxxxxx", "00000000"}
 
-// secretCandidateMask scans text using rare-byte SIMD IndexByte probes and
-// returns a bitmask of rules in secretRules that could possibly match.
+// secretCandidateMask scans text in a single pass and returns a bitmask of
+// rules in secretRules that could possibly match.
 func secretCandidateMask(s string) uint16 {
 	var mask uint16
-	// Dash-anchored rules: private_key (0), anthropic_key (1), openai_key (2), tavily_key (7).
-	for off := 0; off < len(s); {
-		rel := strings.IndexByte(s[off:], '-')
-		if rel < 0 {
-			break
-		}
-		i := off + rel
-		if i+11 <= len(s) && s[i:i+11] == "-----BEGIN " {
-			mask |= 1 << 0
-		}
-		if i >= 2 && s[i-2] == 's' && s[i-1] == 'k' {
-			mask |= 1 << 2
-			if i+5 <= len(s) && s[i+1:i+5] == "ant-" {
-				mask |= 1 << 1
-			}
-		}
-		if i >= 4 && s[i-4:i] == "tvly" {
-			mask |= 1 << 7
-		}
-		off = i + 1
-	}
-	// Underscore-anchored rules: stripe_key (3), github_token (4), github_pat (5).
-	for off := 0; off < len(s); {
-		rel := strings.IndexByte(s[off:], '_')
-		if rel < 0 {
-			break
-		}
-		i := off + rel
-		if i+6 <= len(s) && s[i:i+6] == "_live_" {
-			mask |= 1 << 3
-		}
-		if i >= 3 && s[i-3] == 'g' && s[i-2] == 'h' {
-			switch s[i-1] {
-			case 'p', 'o', 'u', 's', 'r':
-				mask |= 1 << 4
-			}
-		}
-		if i >= 6 && i+5 <= len(s) && s[i-6:i+5] == "github_pat_" {
-			mask |= 1 << 5
-		}
-		off = i + 1
-	}
-	// 'A'-anchored rules: google_api_key (6: AIza), aws_access_key (8: AKIA/ASIA).
-	for off := 0; off <= len(s)-4; {
-		rel := strings.IndexByte(s[off:len(s)-3], 'A')
-		if rel < 0 {
-			break
-		}
-		i := off + rel
-		switch s[i+1] {
-		case 'I':
-			if s[i+2] == 'z' && s[i+3] == 'a' {
-				mask |= 1 << 6
-			}
-		case 'K', 'S':
-			if s[i+2] == 'I' && s[i+3] == 'A' {
-				mask |= 1 << 8
-			}
-		}
-		off = i + 1
-	}
-	// 'x'-anchored rule: slack_token (9: xox).
-	for off := 0; off <= len(s)-3; {
-		rel := strings.IndexByte(s[off:len(s)-2], 'x')
-		if rel < 0 {
-			break
-		}
-		i := off + rel
-		if s[i+1] == 'o' && s[i+2] == 'x' {
-			mask |= 1 << 9
-			break
-		}
-		off = i + 1
-	}
-	// Colon-anchored rules: telegram_token (10) and ':' credential_assignment (12).
-	for off := 0; off < len(s); {
-		rel := strings.IndexByte(s[off:], ':')
-		if rel < 0 {
-			break
-		}
-		pos := off + rel
-		if mask&(1<<10) == 0 && pos >= 8 && len(s)-pos-1 >= 30 && isAllDigits(s[pos-8:pos]) {
-			mask |= 1 << 10
-		}
-		if mask&(1<<12) == 0 && len(s)-pos-1 >= 16 && hasCredKeyBefore(s, pos) {
-			mask |= 1 << 12
-		}
-		if mask&(1<<10|1<<12) == (1<<10 | 1<<12) {
-			break
-		}
-		off = pos + 1
-	}
-	if mask&(1<<12) == 0 && scanCredSep(s, '=') {
-		mask |= 1 << 12
-	}
-	if hasBearerHint(s) {
-		mask |= 1 << 11
-	}
-	// Digit-anchored PII rules: credit_card (13), cn_id_card (14), us_ssn (15).
-	if hasDigitRunHint(s) {
-		mask |= (1 << 13) | (1 << 14) | (1 << 15)
-	}
-	return mask
-}
-
-func hasDigitRunHint(s string) bool {
 	digits := 0
-	for i := range len(s) {
+	n := len(s)
+	for i := 0; i < n; i++ {
 		c := s[i]
 		if c >= '0' && c <= '9' {
 			digits++
-			if digits >= 9 {
-				return true
+			if digits == 9 {
+				mask |= (1 << 13) | (1 << 14) | (1 << 15)
+			}
+			continue
+		}
+		switch c {
+		case '-':
+			if mask&(1<<0) == 0 && i+11 <= n && s[i:i+11] == "-----BEGIN " {
+				mask |= 1 << 0
+			}
+			if i >= 2 && s[i-2] == 's' && s[i-1] == 'k' {
+				mask |= 1 << 2
+				if mask&(1<<1) == 0 && i+5 <= n && s[i+1:i+5] == "ant-" {
+					mask |= 1 << 1
+				}
+			}
+			if mask&(1<<7) == 0 && i >= 4 && s[i-4:i] == "tvly" {
+				mask |= 1 << 7
+			}
+		case '_':
+			if mask&(1<<3) == 0 && i+6 <= n && s[i:i+6] == "_live_" {
+				mask |= 1 << 3
+			}
+			if mask&(1<<4) == 0 && i >= 3 && s[i-3] == 'g' && s[i-2] == 'h' {
+				switch s[i-1] {
+				case 'p', 'o', 'u', 's', 'r':
+					mask |= 1 << 4
+				}
+			}
+			if mask&(1<<5) == 0 && i >= 6 && i+5 <= n && s[i-6:i+5] == "github_pat_" {
+				mask |= 1 << 5
+			}
+		case 'A':
+			if i+4 <= n {
+				switch s[i+1] {
+				case 'I':
+					if mask&(1<<6) == 0 && s[i+2] == 'z' && s[i+3] == 'a' {
+						mask |= 1 << 6
+					}
+				case 'K', 'S':
+					if mask&(1<<8) == 0 && s[i+2] == 'I' && s[i+3] == 'A' {
+						mask |= 1 << 8
+					}
+				}
+			}
+		case 'x':
+			if mask&(1<<9) == 0 && i+3 <= n && s[i+1] == 'o' && s[i+2] == 'x' {
+				mask |= 1 << 9
+			}
+		case ':':
+			if mask&(1<<10) == 0 && i >= 8 && n-i-1 >= 30 && isAllDigits(s[i-8:i]) {
+				mask |= 1 << 10
+			}
+			if mask&(1<<12) == 0 && n-i-1 >= 16 && hasCredKeyBefore(s, i) {
+				mask |= 1 << 12
+			}
+		case '=':
+			if mask&(1<<12) == 0 && n-i-1 >= 16 && hasCredKeyBefore(s, i) {
+				mask |= 1 << 12
+			}
+		case 'b', 'B':
+			if mask&(1<<11) == 0 && i+27 <= n &&
+				(s[i+1]|0x20) == 'e' &&
+				(s[i+2]|0x20) == 'a' &&
+				(s[i+3]|0x20) == 'r' &&
+				(s[i+4]|0x20) == 'e' &&
+				(s[i+5]|0x20) == 'r' {
+				ws := s[i+6]
+				if ws == ' ' || ws == '\t' || ws == '\n' || ws == '\r' || ws == '\f' {
+					mask |= 1 << 11
+				}
 			}
 		}
 	}
-	return false
+	return mask
 }
 
 func isValidLuhn(raw string) bool {
@@ -243,36 +207,6 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-func hasBearerHint(s string) bool {
-	limit := len(s) - 27
-	if limit < 0 {
-		return false
-	}
-	return scanBearerByte(s, limit, 'b') || scanBearerByte(s, limit, 'B')
-}
-
-func scanBearerByte(s string, limit int, ch byte) bool {
-	for off := 0; off <= limit; {
-		rel := strings.IndexByte(s[off:limit+1], ch)
-		if rel < 0 {
-			return false
-		}
-		i := off + rel
-		if (s[i+1]|0x20) == 'e' &&
-			(s[i+2]|0x20) == 'a' &&
-			(s[i+3]|0x20) == 'r' &&
-			(s[i+4]|0x20) == 'e' &&
-			(s[i+5]|0x20) == 'r' {
-			c := s[i+6]
-			if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' {
-				return true
-			}
-		}
-		off = i + 1
-	}
-	return false
-}
-
 func hasASCIISuffixFold(s string, end int, suffixLower string) bool {
 	n := len(suffixLower)
 	if end < n {
@@ -311,22 +245,6 @@ func hasCredKeyBefore(s string, sepIdx int) bool {
 	default:
 		return false
 	}
-}
-
-func scanCredSep(s string, sep byte) bool {
-	limit := len(s) - 16
-	for off := 0; off < limit; {
-		rel := strings.IndexByte(s[off:limit], sep)
-		if rel < 0 {
-			return false
-		}
-		i := off + rel
-		if hasCredKeyBefore(s, i) {
-			return true
-		}
-		off = i + 1
-	}
-	return false
 }
 
 func ContainsSecret(text string) (string, bool) {

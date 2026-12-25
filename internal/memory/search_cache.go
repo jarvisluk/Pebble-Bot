@@ -106,7 +106,7 @@ func (snap *searchCacheSnapshot) getDocNgramHashes(docIdx int32) []uint64 {
 		return *ptr
 	}
 	doc := &snap.docs[docIdx]
-	g := textNgramHashes(doc.item.Title + " " + doc.item.Text)
+	g := textNgramHashesPair(doc.item.Title, doc.item.Text)
 	snap.docNgrams[docIdx].Store(&g)
 	return g
 }
