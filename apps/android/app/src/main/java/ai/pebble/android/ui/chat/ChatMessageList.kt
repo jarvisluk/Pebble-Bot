@@ -405,6 +405,8 @@ private fun CollabEntryPill(
     }
 }
 internal sealed class TimelineAnchoredOverlay(val key: String, val contentType: String, val createdAt: String?) {
+    var cachedEpochMs: Long = 0L
+    var hasCachedEpochMs: Boolean = false
     class Task(val task: ai.pebble.android.data.BotTask) : TimelineAnchoredOverlay("live_task_${task.id}", "live_task", task.createdAt)
     class Approval(val approval: ai.pebble.android.data.PendingApproval) : TimelineAnchoredOverlay("apr_${approval.id}", "approval", approval.createdAt)
     class Question(val question: ai.pebble.android.data.PendingQuestion) : TimelineAnchoredOverlay("q_${question.id}", "question", question.createdAt)
@@ -414,6 +416,10 @@ internal data class TimelineOverlayPlan(
     val byRowIndex: Map<Int, List<TimelineAnchoredOverlay>>,
     val trailing: List<TimelineAnchoredOverlay>,
 )
+private val EMPTY_TIMELINE_OVERLAY_PLAN = TimelineOverlayPlan(emptyMap(), emptyList())
+private val TIMELINE_OVERLAY_COMPARATOR = Comparator<TimelineAnchoredOverlay> { a, b ->
+    if (a.hasCachedEpochMs && b.hasCachedEpochMs) a.cachedEpochMs.compareTo(b.cachedEpochMs) else 0
+}
 internal fun findTimelineOverlayInsertIndex(entries: List<TimelineEntry>, overlayCreatedAt: String?): Int {
     val total = entries.size
     val overlayMs = parseIsoInstant(overlayCreatedAt)?.toEpochMilli() ?: return total
@@ -426,6 +432,33 @@ internal fun findTimelineOverlayInsertIndex(entries: List<TimelineEntry>, overla
     }
     return if (sawAnyDate) 0 else total
 }
+private fun findTimelineOverlayInsertIndexCached(
+    entries: List<TimelineEntry>,
+    overlayMs: Long,
+    entryState: ByteArray,
+    entryMs: LongArray,
+): Int {
+    val total = entries.size
+    if (total == 0) return 0
+    var sawAnyDate = false
+    for (idx in total - 1 downTo 0) {
+        var state = entryState[idx]
+        if (state == 0.toByte()) {
+            val parsed = parseIsoInstant(entries[idx].createdAt)
+            if (parsed != null) {
+                entryMs[idx] = parsed.toEpochMilli()
+                state = 2
+            } else {
+                state = 1
+            }
+            entryState[idx] = state
+        }
+        if (state != 2.toByte()) continue
+        sawAnyDate = true
+        if (entryMs[idx] <= overlayMs) return idx + 1
+    }
+    return if (sawAnyDate) 0 else total
+}
 internal fun groupTimelineOverlays(
     entries: List<TimelineEntry>,
     tasks: List<ai.pebble.android.data.BotTask>,
@@ -433,29 +466,37 @@ internal fun groupTimelineOverlays(
     questions: List<ai.pebble.android.data.PendingQuestion>,
     secrets: List<ai.pebble.android.data.PendingSecretRequest>,
 ): TimelineOverlayPlan {
+    val candidateCount = tasks.size + approvals.size + questions.size + secrets.size
+    if (candidateCount == 0) return EMPTY_TIMELINE_OVERLAY_PLAN
     val total = entries.size
-    val candidates = ArrayList<TimelineAnchoredOverlay>(tasks.size + approvals.size + questions.size + secrets.size)
+    val candidates = ArrayList<TimelineAnchoredOverlay>(candidateCount)
     tasks.forEach { candidates.add(TimelineAnchoredOverlay.Task(it)) }
     approvals.forEach { candidates.add(TimelineAnchoredOverlay.Approval(it)) }
     questions.forEach { candidates.add(TimelineAnchoredOverlay.Question(it)) }
     secrets.forEach { candidates.add(TimelineAnchoredOverlay.Secret(it)) }
+    val entryState = ByteArray(total)
+    val entryMs = LongArray(total)
     val byRow = LinkedHashMap<Int, MutableList<TimelineAnchoredOverlay>>()
     val trailing = ArrayList<TimelineAnchoredOverlay>()
     for (item in candidates) {
-        val slot = findTimelineOverlayInsertIndex(entries, item.createdAt)
+        val parsed = parseIsoInstant(item.createdAt)
+        val slot: Int
+        if (parsed != null) {
+            val ms = parsed.toEpochMilli()
+            item.cachedEpochMs = ms
+            item.hasCachedEpochMs = true
+            slot = findTimelineOverlayInsertIndexCached(entries, ms, entryState, entryMs)
+        } else {
+            slot = total
+        }
         if (slot >= total) {
             trailing.add(item)
         } else {
             byRow.getOrPut(slot) { ArrayList() }.add(item)
         }
     }
-    val cmp = Comparator<TimelineAnchoredOverlay> { a, b ->
-        val am = parseIsoInstant(a.createdAt)?.toEpochMilli()
-        val bm = parseIsoInstant(b.createdAt)?.toEpochMilli()
-        if (am != null && bm != null) am.compareTo(bm) else 0
-    }
-    byRow.values.forEach { it.sortWith(cmp) }
-    trailing.sortWith(cmp)
+    byRow.values.forEach { if (it.size > 1) it.sortWith(TIMELINE_OVERLAY_COMPARATOR) }
+    if (trailing.size > 1) trailing.sortWith(TIMELINE_OVERLAY_COMPARATOR)
     return TimelineOverlayPlan(byRowIndex = byRow, trailing = trailing)
 }
 private enum class TimelineSide { USER, BOT, NEUTRAL }
