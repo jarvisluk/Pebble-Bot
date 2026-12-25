@@ -367,6 +367,138 @@ def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = Fals
     print(f"OK: Submitted AppStoreVersion {cand_mver} (build {cand_bnum}) for review (submission={sub_id})")
 
 
+def distribute_testflight_public(
+    client: ASCClient,
+    aid: str,
+    meta: dict,
+    group_name: str = "Public",
+    wait_version: str = "",
+    wait_minutes: int = 0,
+    dry_run: bool = False,
+):
+    """Attach the latest valid iOS TestFlight build to the external beta group and submit for Beta App Review."""
+    target_mver = wait_version.lstrip("vV").strip()
+    groups_resp = client.req("GET", f"/v1/apps/{aid}/betaGroups?limit=50")
+    pub_group = next(
+        (
+            g
+            for g in groups_resp.get("data", [])
+            if not (g.get("attributes") or {}).get("isInternalGroup")
+            and (g.get("attributes") or {}).get("name") == group_name
+        ),
+        None,
+    )
+    if not pub_group:
+        raise RuntimeError(f"External TestFlight beta group '{group_name}' not found for app {aid}.")
+    pub_gid = pub_group["id"]
+
+    deadline = time.time() + max(0, wait_minutes) * 60
+    candidate = None
+    while True:
+        builds_resp = client.req(
+            "GET",
+            f"/v1/builds?filter[app]={aid}&sort=-uploadedDate&limit=20"
+            "&include=preReleaseVersion,betaGroups,buildBetaDetail,betaAppReviewSubmission",
+        )
+        inc = {(x["type"], x["id"]): x["attributes"] for x in builds_resp.get("included", [])}
+        valid_ios = []
+        for b in builds_resp.get("data", []):
+            ba = b["attributes"]
+            rels = b.get("relationships", {})
+            pr_id = ((rels.get("preReleaseVersion") or {}).get("data") or {}).get("id")
+            pr = inc.get(("preReleaseVersions", pr_id), {})
+            if pr.get("platform") == "IOS" and ba.get("processingState") == "VALID" and not ba.get("expired"):
+                valid_ios.append((b, ba, pr.get("version") or "", rels, inc))
+
+        if target_mver:
+            matched = next((x for x in valid_ios if x[2] == target_mver), None)
+            if matched:
+                candidate = matched
+                break
+            if time.time() < deadline:
+                print(f"Waiting for VALID iOS build {target_mver} to finish processing...")
+                time.sleep(45)
+                continue
+            print(f"WARN: Timed out waiting for build {target_mver}; falling back to latest VALID iOS build.")
+
+        if valid_ios:
+            candidate = valid_ios[0]
+        break
+
+    if not candidate:
+        print("SKIP: No valid, non-expired iOS TestFlight build found.")
+        return
+
+    b_obj, ba, cand_mver, rels, inc = candidate
+    bid = b_obj["id"]
+    bnum = ba.get("version")
+    bbd_id = ((rels.get("buildBetaDetail") or {}).get("data") or {}).get("id")
+    ext_state = inc.get(("buildBetaDetails", bbd_id), {}).get("externalBuildState")
+    bar_id = ((rels.get("betaAppReviewSubmission") or {}).get("data") or {}).get("id")
+    bar_state = inc.get(("betaAppReviewSubmissions", bar_id), {}).get("betaReviewState") if bar_id else None
+    attached_gids = {g["id"] for g in (rels.get("betaGroups") or {}).get("data", [])}
+
+    if pub_gid in attached_gids and (
+        ext_state in {"IN_BETA_TESTING", "WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW", "BETA_APPROVED"}
+        or bar_state in {"WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED"}
+    ):
+        print(
+            f"SKIP: Latest valid build {cand_mver} ({bnum}) is already in '{group_name}' "
+            f"(ext={ext_state}, betaReview={bar_state})."
+        )
+        return
+
+    if dry_run:
+        print(
+            f"DRY-RUN: Would distribute build {cand_mver} ({bnum}, id={bid}) to '{group_name}' "
+            f"(ext={ext_state}, betaReview={bar_state})."
+        )
+        return
+
+    if ba.get("usesNonExemptEncryption") is None:
+        client.req("PATCH", f"/v1/builds/{bid}", {
+            "data": {"type": "builds", "id": bid, "attributes": {"usesNonExemptEncryption": False}}
+        })
+
+    locs = client.req("GET", f"/v1/builds/{bid}/betaBuildLocalizations?limit=20").get("data", [])
+    existing_locs = {l["attributes"]["locale"]: l["id"] for l in locs}
+    for locale in ("en-US", "zh-Hans"):
+        whats_new = _default_whats_new(locale, cand_mver, meta)
+        if locale in existing_locs:
+            client.req("PATCH", f"/v1/betaBuildLocalizations/{existing_locs[locale]}", {
+                "data": {"type": "betaBuildLocalizations", "id": existing_locs[locale], "attributes": {"whatsNew": whats_new}}
+            })
+        else:
+            client.req("POST", "/v1/betaBuildLocalizations", {
+                "data": {
+                    "type": "betaBuildLocalizations",
+                    "attributes": {"locale": locale, "whatsNew": whats_new},
+                    "relationships": {"build": {"data": {"type": "builds", "id": bid}}},
+                }
+            })
+
+    if pub_gid not in attached_gids:
+        client.req("POST", f"/v1/betaGroups/{pub_gid}/relationships/builds", {
+            "data": [{"type": "builds", "id": bid}]
+        })
+        print(f"OK: Attached build {cand_mver} ({bnum}) to TestFlight group '{group_name}'")
+
+    if not bar_id and ext_state not in {"IN_BETA_TESTING", "BETA_APPROVED"}:
+        try:
+            sub = client.req("POST", "/v1/betaAppReviewSubmissions", {
+                "data": {
+                    "type": "betaAppReviewSubmissions",
+                    "relationships": {"build": {"data": {"type": "builds", "id": bid}}},
+                }
+            })
+            print(f"OK: Submitted build {cand_mver} ({bnum}) for Beta App Review ({sub['data']['attributes'].get('betaReviewState')})")
+        except RuntimeError as e:
+            if "HTTP 409" in str(e):
+                print(f"INFO: Beta App Review not required or already queued for {cand_mver} ({bnum}).")
+            else:
+                raise
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--metadata", default=str(Path(__file__).parent / "metadata.json"))
@@ -375,6 +507,10 @@ def main():
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--attach-latest-build", action="store_true")
     parser.add_argument("--submit-if-idle", action="store_true")
+    parser.add_argument("--distribute-testflight-public", action="store_true")
+    parser.add_argument("--beta-group", default="Public")
+    parser.add_argument("--wait-version", default="")
+    parser.add_argument("--wait-minutes", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--set-version", default="")
     args = parser.parse_args()
@@ -390,6 +526,18 @@ def main():
 
     if args.submit_if_idle:
         submit_if_idle(client, aid, meta, dry_run=args.dry_run)
+        return
+
+    if args.distribute_testflight_public:
+        distribute_testflight_public(
+            client,
+            aid,
+            meta,
+            group_name=args.beta_group,
+            wait_version=args.wait_version,
+            wait_minutes=args.wait_minutes,
+            dry_run=args.dry_run,
+        )
         return
 
     if args.check_only:

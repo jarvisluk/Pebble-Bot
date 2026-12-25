@@ -1,0 +1,69 @@
+name: TestFlight Public Sync
+
+on:
+  release:
+    types: [published]
+  schedule:
+    # Periodic fallback sync every 6 hours in case Xcode Cloud takes longer than the release wait window
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check without attaching or submitting to Public TestFlight"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: testflight-public-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure App Store Connect API credentials
+        env:
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ASC_KEY_BASE64: ${{ secrets.APPLE_ASC_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "$APPLE_ASC_KEY_ID" ] || [ -z "$APPLE_ASC_ISSUER_ID" ] || [ -z "$APPLE_ASC_KEY_BASE64" ]; then
+            echo "ERROR: APPLE_ASC_KEY_ID, APPLE_ASC_ISSUER_ID, and APPLE_ASC_KEY_BASE64 secrets are required." >&2
+            exit 1
+          fi
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
+          printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$KEY_PATH"
+          {
+            echo "ASC_KEY_ID=$APPLE_ASC_KEY_ID"
+            echo "ASC_ISSUER_ID=$APPLE_ASC_ISSUER_ID"
+            echo "ASC_KEY_PATH=$KEY_PATH"
+          } >> "$GITHUB_ENV"
+
+      - name: Sync latest valid TestFlight build to Public group
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          ARGS=(--distribute-testflight-public --beta-group Public)
+          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ]; then
+            ARGS+=(--wait-version "$RELEASE_TAG" --wait-minutes 15)
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python3 docs/appstore/upload_asc.py "${ARGS[@]}"
+
+      - name: Cleanup temporary ASC API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
