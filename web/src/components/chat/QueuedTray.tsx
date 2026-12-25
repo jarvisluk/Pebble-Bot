@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DeferredWakeup, QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
-import { effectiveUserQueuedCount, filterUserQueuedItems } from '../../lib/chatTimeline';
+import { filterUserQueuedItems } from '../../lib/chatTimeline';
 import { parseIsoMs } from '../../lib/theme';
 import { MessageReplyReference } from './MessageReplyUi';
 
@@ -155,7 +155,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   }, [hasTimedWakeup]);
 
   const userItems = useMemo(() => filterUserQueuedItems(items), [items]);
-  const effectiveQueuedCount = effectiveUserQueuedCount(items, queuedCount);
+  const effectiveQueuedCount = items.length === 0 ? Math.max(0, Math.floor(queuedCount || 0)) : userItems.length;
 
   useEffect(() => {
     const activeIds = new Set(userItems.map((item) => item.id));

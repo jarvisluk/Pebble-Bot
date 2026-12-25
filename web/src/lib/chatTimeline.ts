@@ -104,25 +104,21 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
       } else {
         let cur = tail;
         let cachedBefore = -1;
-        let cachedStop = -1;
         let cachedFound = false;
         const hasEarlierSameTurn = (beforeNode: number): boolean => {
           if (beforeNode === cachedBefore) return cachedFound;
-          let stop = -1;
           let found = false;
           for (let scan = beforeNode === -1 ? -1 : prevNode[beforeNode]; scan !== -1; scan = prevNode[scan]) {
             const item = messages[scan];
             const iRole = item.role;
-            if (iRole !== 'user' && iRole !== 'assistant' && iRole !== 'stage' && iRole !== 'card' && iRole !== 'bot_out' && iRole !== 'bot_in') { stop = scan; break; }
-            if (mSession && item.sessionId && item.sessionId !== mSession) { stop = scan; break; }
+            if (iRole !== 'user' && iRole !== 'assistant' && iRole !== 'stage' && iRole !== 'card' && iRole !== 'bot_out' && iRole !== 'bot_in') { break; }
+            if (mSession && item.sessionId && item.sessionId !== mSession) { break; }
             const itemTurn = item.turn ?? 0;
-            if (itemTurn === mTurn && (!mSession || (item.sessionId ?? '') === mSession || iRole === 'user')) { stop = scan; found = true; break; }
+            if (itemTurn === mTurn && (!mSession || (item.sessionId ?? '') === mSession || iRole === 'user')) { found = true; break; }
             if (iRole === 'user' && (itemTurn > mTurn || itemTurn === 0)) continue;
-            stop = scan;
             break;
           }
           cachedBefore = beforeNode;
-          cachedStop = stop;
           cachedFound = found;
           return found;
         };
