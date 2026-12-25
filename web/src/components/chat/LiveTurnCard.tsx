@@ -12,7 +12,7 @@ import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml, renderStreamingMarkdownParts } from '../../lib/markdown';
 import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader';
 import { pebbleMoodFor } from '../../lib/pebbleAvatar';
-import { useStreamDrip } from '../../lib/streamDrip';
+import { prefersReducedMotion, useStreamDrip } from '../../lib/streamDrip';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
 import { aggregateToolChips, formatToolChipLabel, formatToolSummary } from '../../lib/toolSummary';
 import { BotAvatar } from '../BotAvatar';
@@ -319,7 +319,7 @@ const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
 
       prevLenRef.current = displayedLen;
       if (delta <= 0 || !tailEl) return;
-      if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      if (prefersReducedMotion()) {
         return;
       }
 
@@ -403,9 +403,6 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
       liveTurn.steps,
       liveTurn.plan,
       liveTurn.startedAt,
-      liveTurn.interimKind,
-      liveTurn.segmentSeq,
-      liveTurn.interimOrder,
     ]
   );
 

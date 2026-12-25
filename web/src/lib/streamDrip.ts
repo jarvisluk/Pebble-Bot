@@ -74,9 +74,24 @@ export function advanceDripText(
   };
 }
 
-function prefersReducedMotion(): boolean {
+let cachedReducedMotionQuery: MediaQueryList | null | undefined;
+let cachedReducedMotionValue = false;
+
+export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (cachedReducedMotionQuery === undefined) {
+    cachedReducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    cachedReducedMotionValue = Boolean(cachedReducedMotionQuery.matches);
+    const onChange = (e: MediaQueryListEvent) => {
+      cachedReducedMotionValue = e.matches;
+    };
+    if (typeof cachedReducedMotionQuery.addEventListener === 'function') {
+      cachedReducedMotionQuery.addEventListener('change', onChange);
+    } else if (typeof cachedReducedMotionQuery.addListener === 'function') {
+      cachedReducedMotionQuery.addListener(onChange);
+    }
+  }
+  return cachedReducedMotionValue;
 }
 
 function isDocumentHidden(): boolean {
