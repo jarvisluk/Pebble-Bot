@@ -580,15 +580,16 @@ func (d *desktop) run() {
 	if isWin {
 		tray.OnClick(func() { d.openOrFocusWindow() })
 	}
+	trayText := resolveTrayLabels(os.Getenv)
 	menu := d.app.NewMenu()
-	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.openOrFocusWindow() })
-	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = d.app.Browser.OpenFile(d.dir) })
+	menu.Add(trayText.OpenPebble).OnClick(func(*application.Context) { d.openOrFocusWindow() })
+	menu.Add(trayText.OpenDataFolder).OnClick(func(*application.Context) { _ = d.app.Browser.OpenFile(d.dir) })
 	menu.AddSeparator()
 	autoPrefs := loadAutostartPrefs(d.dir)
 	autoEnabled := isAutostartEnabled()
 	var launchItem, hiddenItem *application.MenuItem
-	launchItem = menu.AddCheckbox("Launch at Login", autoEnabled)
-	hiddenItem = menu.AddCheckbox("Start Without Window", autoPrefs.StartWithoutWindow)
+	launchItem = menu.AddCheckbox(trayText.LaunchAtLogin, autoEnabled)
+	hiddenItem = menu.AddCheckbox(trayText.StartWithoutWindow, autoPrefs.StartWithoutWindow)
 	launchItem.OnClick(func(*application.Context) {
 		next := launchItem.Checked()
 		if err := setAutostartEnabled(next, autoPrefs.StartWithoutWindow); err != nil {
@@ -609,7 +610,7 @@ func (d *desktop) run() {
 		}
 	})
 	menu.AddSeparator()
-	menu.Add("Quit").OnClick(func(*application.Context) {
+	menu.Add(trayText.Quit).OnClick(func(*application.Context) {
 		d.quitting.Store(true)
 		d.app.Quit()
 	})

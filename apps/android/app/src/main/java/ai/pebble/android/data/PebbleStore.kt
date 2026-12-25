@@ -369,7 +369,7 @@ class PebbleStore(context: Context) {
         }
     }
     val resolvedLang: String
-        get() = if (langPref == "zh-CN" || langPref == "en") langPref else L.systemLang
+        get() = if (L.isSupportedLang(langPref)) langPref else L.systemLang
     fun t(key: String, vars: Map<String, Any> = emptyMap()): String {
         @Suppress("UNUSED_VARIABLE") val rev = langRevision
         return L.t(key, vars)

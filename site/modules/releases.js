@@ -133,7 +133,7 @@ export function createReleaseManager({ getLang, t }) {
   function renderDownloadTargets() {
     const dl = resolvePlatformDownload(detectedPlatform.os, detectedPlatform.arch); const heroBtn = document.getElementById('hero-download-btn'); const heroMeta = document.getElementById('hero-download-meta');
     if (heroBtn) {
-      heroBtn.textContent = dl.label[getLang()] || dl.label.en; heroBtn.href = dl.url;
+      heroBtn.textContent = dl.label[getLang()] || t('hero.cta.download') || dl.label.en; heroBtn.href = dl.url;
       if (dl.isExternal) {
         heroBtn.removeAttribute('download'); heroBtn.setAttribute('target', '_blank'); heroBtn.setAttribute('rel', 'noopener noreferrer');
       } else if (dl.isAnchor) {

@@ -668,9 +668,13 @@ fun formatStamp(iso: String?): String {
     }
     val inst = parseIsoInstant(iso) ?: return ""; val date = inst.atZone(zone).toLocalDate(); val t = formatHhMm(inst, zone)
     val out = when {
-        date == today -> "${L.t("today")} $t"; date == today.minusDays(1) -> "${L.t("yesterday")} $t"
-        lang == "en" -> "${date.monthValue}/${date.dayOfMonth} $t"
-        else -> "${date.monthValue}月${date.dayOfMonth}日 $t" // i18n:allow-cjk
+        date == today -> "${L.t("today")} $t"
+        date == today.minusDays(1) -> "${L.t("yesterday")} $t"
+        lang == "zh-CN" || lang == "zh-TW" -> "${date.monthValue}月${date.dayOfMonth}日 $t" // i18n:allow-cjk
+        lang == "de" -> "${date.dayOfMonth}.${date.monthValue}. $t"
+        lang == "ru" -> "${date.dayOfMonth}.${date.monthValue} $t"
+        lang == "es" || lang == "fr" -> "${date.dayOfMonth}/${date.monthValue} $t"
+        else -> "${date.monthValue}/${date.dayOfMonth} $t"
     }
     synchronized(stampTimeCache) {
         if (stampTimeLang == lang && stampTimeZoneId == zoneId && stampTimeEpochDay == epochDay) {

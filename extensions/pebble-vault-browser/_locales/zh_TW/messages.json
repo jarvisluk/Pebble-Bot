@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "從本機 Pebble Vault 自動填入網站登入憑證、即時 TOTP 驗證碼與通行金鑰。"
+  },
+  "statusDisconnected": {
+    "message": "未連線"
+  },
+  "statusConnectedVia": {
+    "message": "已透過 $1 連線"
+  },
+  "btnSaveLoginTitle": {
+    "message": "儲存登入憑證"
+  },
+  "btnSettingsTitle": {
+    "message": "設定"
+  },
+  "pendingTitle": {
+    "message": "儲存剛提交的登入資訊？"
+  },
+  "btnSave": {
+    "message": "儲存"
+  },
+  "btnDismiss": {
+    "message": "略過"
+  },
+  "emptyTitle": {
+    "message": "沒有相符的憑證"
+  },
+  "emptySub": {
+    "message": "為此網站儲存登入資訊，或檢查 Pebble Hub 連線狀態。"
+  },
+  "btnEmptyAdd": {
+    "message": "為此網站儲存登入憑證"
+  },
+  "saveHeading": {
+    "message": "儲存登入憑證"
+  },
+  "btnBack": {
+    "message": "返回"
+  },
+  "fieldTitle": {
+    "message": "標題"
+  },
+  "fieldUrl": {
+    "message": "網址"
+  },
+  "fieldUsername": {
+    "message": "使用者名稱 / 電子郵件"
+  },
+  "fieldPassword": {
+    "message": "密碼"
+  },
+  "fieldTotp": {
+    "message": "TOTP 金鑰（選填）"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... 或 Base32"
+  },
+  "btnSaveToVault": {
+    "message": "儲存至 Pebble Vault"
+  },
+  "settingsHeading": {
+    "message": "連線設定"
+  },
+  "fieldTransport": {
+    "message": "傳輸方式"
+  },
+  "transportAuto": {
+    "message": "自動（優先原生訊息，備援 HTTP）"
+  },
+  "transportNative": {
+    "message": "僅原生訊息（com.pebble.vault）"
+  },
+  "transportHttp": {
+    "message": "僅本機 Hub HTTP"
+  },
+  "fieldHubUrl": {
+    "message": "本機 Hub 網址"
+  },
+  "fieldToken": {
+    "message": "存取權杖（HTTP 備援）"
+  },
+  "tokenPlaceholder": {
+    "message": "裝置或使用者權杖"
+  },
+  "browserSourceLabel": {
+    "message": "瀏覽器來源"
+  },
+  "btnTest": {
+    "message": "測試"
+  },
+  "btnSaveSettings": {
+    "message": "儲存設定"
+  },
+  "transportLabel": {
+    "message": "傳輸：$1"
+  },
+  "transportNativeName": {
+    "message": "原生訊息"
+  },
+  "transportHttpName": {
+    "message": "本機 Hub HTTP"
+  },
+  "noPage": {
+    "message": "無頁面"
+  },
+  "accountFallback": {
+    "message": "帳號"
+  },
+  "badgePasskey": {
+    "message": "通行金鑰"
+  },
+  "btnFill": {
+    "message": "填入"
+  },
+  "bannerFilled": {
+    "message": "已填入憑證。"
+  },
+  "bannerNoForm": {
+    "message": "此頁面未找到登入表單。"
+  },
+  "btnCopyOtp": {
+    "message": "複製驗證碼"
+  },
+  "bannerOtpCopied": {
+    "message": "已複製 TOTP 驗證碼。"
+  },
+  "noUsername": {
+    "message": "（無使用者名稱）"
+  },
+  "bannerSaved": {
+    "message": "已儲存至 Pebble Vault。"
+  },
+  "bannerLoginSaved": {
+    "message": "登入憑證已儲存至 Pebble Vault。"
+  },
+  "bannerSettingsSaved": {
+    "message": "設定已儲存。"
+  },
+  "bannerPingOk": {
+    "message": "已透過 $1 連線（$2 筆憑證）。"
+  },
+  "errRequestFailed": {
+    "message": "請求失敗"
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "Autocompleta inicios de sesión, códigos TOTP en vivo y passkeys desde tu Pebble Vault local."
+  },
+  "statusDisconnected": {
+    "message": "Desconectado"
+  },
+  "statusConnectedVia": {
+    "message": "Conectado mediante $1"
+  },
+  "btnSaveLoginTitle": {
+    "message": "Guardar acceso"
+  },
+  "btnSettingsTitle": {
+    "message": "Ajustes"
+  },
+  "pendingTitle": {
+    "message": "¿Guardar el acceso enviado?"
+  },
+  "btnSave": {
+    "message": "Guardar"
+  },
+  "btnDismiss": {
+    "message": "Descartar"
+  },
+  "emptyTitle": {
+    "message": "Sin credenciales coincidentes"
+  },
+  "emptySub": {
+    "message": "Guarda un acceso para este sitio o revisa tu conexión con Pebble Hub."
+  },
+  "btnEmptyAdd": {
+    "message": "Guardar acceso para este sitio"
+  },
+  "saveHeading": {
+    "message": "Guardar acceso"
+  },
+  "btnBack": {
+    "message": "Volver"
+  },
+  "fieldTitle": {
+    "message": "Título"
+  },
+  "fieldUrl": {
+    "message": "URL"
+  },
+  "fieldUsername": {
+    "message": "Usuario / Correo"
+  },
+  "fieldPassword": {
+    "message": "Contraseña"
+  },
+  "fieldTotp": {
+    "message": "Secreto TOTP (opcional)"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... o Base32"
+  },
+  "btnSaveToVault": {
+    "message": "Guardar en Pebble Vault"
+  },
+  "settingsHeading": {
+    "message": "Conexión"
+  },
+  "fieldTransport": {
+    "message": "Transporte"
+  },
+  "transportAuto": {
+    "message": "Auto (Native Messaging, respaldo HTTP)"
+  },
+  "transportNative": {
+    "message": "Solo Native Messaging (com.pebble.vault)"
+  },
+  "transportHttp": {
+    "message": "Solo Hub local HTTP"
+  },
+  "fieldHubUrl": {
+    "message": "URL del Hub local"
+  },
+  "fieldToken": {
+    "message": "Token Bearer (respaldo HTTP)"
+  },
+  "tokenPlaceholder": {
+    "message": "Token de dispositivo o usuario"
+  },
+  "browserSourceLabel": {
+    "message": "Navegador"
+  },
+  "btnTest": {
+    "message": "Probar"
+  },
+  "btnSaveSettings": {
+    "message": "Guardar ajustes"
+  },
+  "transportLabel": {
+    "message": "Transporte: $1"
+  },
+  "transportNativeName": {
+    "message": "Native Messaging"
+  },
+  "transportHttpName": {
+    "message": "Hub local HTTP"
+  },
+  "noPage": {
+    "message": "Sin página"
+  },
+  "accountFallback": {
+    "message": "Cuenta"
+  },
+  "badgePasskey": {
+    "message": "Passkey"
+  },
+  "btnFill": {
+    "message": "Rellenar"
+  },
+  "bannerFilled": {
+    "message": "Credenciales rellenadas."
+  },
+  "bannerNoForm": {
+    "message": "No se encontró formulario de acceso."
+  },
+  "btnCopyOtp": {
+    "message": "Copiar OTP"
+  },
+  "bannerOtpCopied": {
+    "message": "Código TOTP copiado."
+  },
+  "noUsername": {
+    "message": "(sin usuario)"
+  },
+  "bannerSaved": {
+    "message": "Guardado en Pebble Vault."
+  },
+  "bannerLoginSaved": {
+    "message": "Acceso guardado en Pebble Vault."
+  },
+  "bannerSettingsSaved": {
+    "message": "Ajustes guardados."
+  },
+  "bannerPingOk": {
+    "message": "Conectado mediante $1 ($2 elementos)."
+  },
+  "errRequestFailed": {
+    "message": "Error en la solicitud"
+  }
+}

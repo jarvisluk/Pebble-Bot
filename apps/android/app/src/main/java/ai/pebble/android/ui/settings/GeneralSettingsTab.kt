@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.settings
 import android.Manifest; import android.content.Intent; import android.os.Build; import android.provider.Settings; import android.widget.Toast; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import java.time.Instant; import kotlin.math.roundToInt
 
@@ -99,20 +99,65 @@ fun GeneralSettingsTab(store: PebbleStore) {
                 }
             }
             CardDivider()
+            var langMenuOpen by remember { mutableStateOf(false) }
             val langs = listOf(
                 "system" to store.t("followSystem"),
-                "zh-CN" to "简体中文", // i18n:allow-cjk
                 "en" to "English",
+                "zh-CN" to "简体中文", // i18n:allow-cjk
+                "zh-TW" to "繁體中文", // i18n:allow-cjk
+                "ja" to "日本語", // i18n:allow-cjk
+                "ko" to "한국어", // i18n:allow-cjk
+                "ru" to "Русский",
+                "es" to "Español",
+                "fr" to "Français",
+                "de" to "Deutsch",
             )
-            Text(store.t("language"), color = p.text2, fontSize = PebbleFont.secondary)
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                langs.forEachIndexed { idx, (key, lbl) ->
-                    SegmentedButton(
-                        selected = store.langPref == key,
-                        onClick = { store.updateLangPref(key) },
-                        shape = SegmentedButtonDefaults.itemShape(idx, langs.size),
-                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            val currentLangLabel = langs.firstOrNull { it.first == store.langPref }?.second ?: store.t("followSystem")
+            Box {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(PebbleDimens.rowShape)
+                        .clickable { langMenuOpen = true }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(store.t("language"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                    Text(
+                        text = currentLangLabel,
+                        color = p.text2,
+                        fontSize = PebbleFont.body,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                }
+                DropdownMenu(
+                    expanded = langMenuOpen,
+                    onDismissRequest = { langMenuOpen = false },
+                    containerColor = p.card,
+                ) {
+                    langs.forEach { (key, lbl) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = lbl,
+                                    color = if (store.langPref == key) p.accent else p.text,
+                                    fontSize = PebbleFont.body,
+                                    fontWeight = if (store.langPref == key) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            onClick = {
+                                langMenuOpen = false
+                                if (store.langPref != key) {
+                                    store.updateLangPref(key)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

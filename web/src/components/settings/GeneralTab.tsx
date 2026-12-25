@@ -11,7 +11,7 @@ import type {
   UIModeConfig,
 } from '../../types';
 import { api } from '../../lib/api';
-import { translate } from '../../lib/i18n';
+import { LANG_OPTIONS, translate } from '../../lib/i18n';
 import { UIModeCard } from './UIModeCard';
 
 export interface PushCategoriesConfig {
@@ -152,8 +152,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             <div className="set-row-ctrl">
               <select id="sLang" value={langPref} onChange={(e) => onLangChange(e.target.value as LangPref)}>
                 <option value="system">{t('followSystem')}</option>
-                <option value="zh-CN">简体中文</option>{/* i18n:allow-cjk */}
-                <option value="en">English</option>
+                {LANG_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
               </select>
             </div>
           </div>

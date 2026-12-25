@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "로컬 Pebble Vault에서 웹사이트 로그인, 실시간 TOTP 코드 및 패스키를 자동 입력합니다."
+  },
+  "statusDisconnected": {
+    "message": "연결 끊김"
+  },
+  "statusConnectedVia": {
+    "message": "$1(으)로 연결됨"
+  },
+  "btnSaveLoginTitle": {
+    "message": "로그인 저장"
+  },
+  "btnSettingsTitle": {
+    "message": "설정"
+  },
+  "pendingTitle": {
+    "message": "제출한 로그인 정보를 저장할까요?"
+  },
+  "btnSave": {
+    "message": "저장"
+  },
+  "btnDismiss": {
+    "message": "닫기"
+  },
+  "emptyTitle": {
+    "message": "일치하는 자격 증명이 없습니다"
+  },
+  "emptySub": {
+    "message": "이 사이트의 로그인을 저장하거나 Pebble Hub 연결을 확인하세요."
+  },
+  "btnEmptyAdd": {
+    "message": "이 사이트에 로그인 저장"
+  },
+  "saveHeading": {
+    "message": "로그인 저장"
+  },
+  "btnBack": {
+    "message": "뒤로"
+  },
+  "fieldTitle": {
+    "message": "제목"
+  },
+  "fieldUrl": {
+    "message": "URL"
+  },
+  "fieldUsername": {
+    "message": "사용자 이름 / 이메일"
+  },
+  "fieldPassword": {
+    "message": "비밀번호"
+  },
+  "fieldTotp": {
+    "message": "TOTP 시크릿 (선택)"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... 또는 Base32"
+  },
+  "btnSaveToVault": {
+    "message": "Pebble Vault에 저장"
+  },
+  "settingsHeading": {
+    "message": "연결"
+  },
+  "fieldTransport": {
+    "message": "전송 방식"
+  },
+  "transportAuto": {
+    "message": "자동 (Native Messaging, HTTP 대체)"
+  },
+  "transportNative": {
+    "message": "Native Messaging 전용 (com.pebble.vault)"
+  },
+  "transportHttp": {
+    "message": "로컬 Hub HTTP 전용"
+  },
+  "fieldHubUrl": {
+    "message": "로컬 Hub URL"
+  },
+  "fieldToken": {
+    "message": "Bearer 토큰 (HTTP 대체)"
+  },
+  "tokenPlaceholder": {
+    "message": "기기 또는 사용자 토큰"
+  },
+  "browserSourceLabel": {
+    "message": "브라우저 소스"
+  },
+  "btnTest": {
+    "message": "테스트"
+  },
+  "btnSaveSettings": {
+    "message": "설정 저장"
+  },
+  "transportLabel": {
+    "message": "전송: $1"
+  },
+  "transportNativeName": {
+    "message": "Native Messaging"
+  },
+  "transportHttpName": {
+    "message": "로컬 Hub HTTP"
+  },
+  "noPage": {
+    "message": "페이지 없음"
+  },
+  "accountFallback": {
+    "message": "계정"
+  },
+  "badgePasskey": {
+    "message": "패스키"
+  },
+  "btnFill": {
+    "message": "채우기"
+  },
+  "bannerFilled": {
+    "message": "자격 증명을 입력했습니다."
+  },
+  "bannerNoForm": {
+    "message": "페이지에서 로그인 양식을 찾지 못했습니다."
+  },
+  "btnCopyOtp": {
+    "message": "OTP 복사"
+  },
+  "bannerOtpCopied": {
+    "message": "TOTP 코드를 복사했습니다."
+  },
+  "noUsername": {
+    "message": "(사용자 이름 없음)"
+  },
+  "bannerSaved": {
+    "message": "Pebble Vault에 저장했습니다."
+  },
+  "bannerLoginSaved": {
+    "message": "로그인이 Pebble Vault에 저장되었습니다."
+  },
+  "bannerSettingsSaved": {
+    "message": "설정을 저장했습니다."
+  },
+  "bannerPingOk": {
+    "message": "$1(으)로 연결됨 ($2개 항목)."
+  },
+  "errRequestFailed": {
+    "message": "요청 실패"
+  }
+}

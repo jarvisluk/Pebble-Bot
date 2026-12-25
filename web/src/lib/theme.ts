@@ -23,11 +23,49 @@ export function botColor(id: string, bots: BotStatus[], overrideColor?: string):
   const h = hashStr(id || '?');
   return BOT_COLORS[h % BOT_COLORS.length];
 }
-const TIME_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit' }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }) };
-const TIME_SEC_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) };
-const TIME_SEC_24_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) };
-const MONTH_DAY_TIME_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) };
-const SHORT_MONTH_DAY_TIME_24_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) };
+const INTL_LOCALE_BY_LANG: Record<ResolvedLang, string> = {
+  en: 'en-US',
+  'zh-CN': 'zh-CN',
+  'zh-TW': 'zh-TW',
+  ja: 'ja-JP',
+  ko: 'ko-KR',
+  ru: 'ru-RU',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  de: 'de-DE',
+};
+const timeFmtCache = new Map<string, Intl.DateTimeFormat>();
+const timeSecFmtCache = new Map<string, Intl.DateTimeFormat>();
+const timeSec24FmtCache = new Map<string, Intl.DateTimeFormat>();
+const monthDayTimeFmtCache = new Map<string, Intl.DateTimeFormat>();
+const shortMonthDayTime24FmtCache = new Map<string, Intl.DateTimeFormat>();
+function getDateTimeFmt(
+  cache: Map<string, Intl.DateTimeFormat>,
+  lang: ResolvedLang,
+  opts: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let fmt = cache.get(lang);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(INTL_LOCALE_BY_LANG[lang] ?? 'en-US', opts);
+    cache.set(lang, fmt);
+  }
+  return fmt;
+}
+function getTimeFmt(lang: ResolvedLang): Intl.DateTimeFormat {
+  return getDateTimeFmt(timeFmtCache, lang, { hour: '2-digit', minute: '2-digit' });
+}
+function getTimeSecFmt(lang: ResolvedLang): Intl.DateTimeFormat {
+  return getDateTimeFmt(timeSecFmtCache, lang, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function getTimeSec24Fmt(lang: ResolvedLang): Intl.DateTimeFormat {
+  return getDateTimeFmt(timeSec24FmtCache, lang, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+}
+function getMonthDayTimeFmt(lang: ResolvedLang): Intl.DateTimeFormat {
+  return getDateTimeFmt(monthDayTimeFmtCache, lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+function getShortMonthDayTime24Fmt(lang: ResolvedLang): Intl.DateTimeFormat {
+  return getDateTimeFmt(shortMonthDayTime24FmtCache, lang, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+}
 const ISO_MS_CACHE_MAX = 2048;
 const isoMsCache = new Map<string, number>();
 export function parseIsoMs(iso: string | undefined): number {
@@ -43,23 +81,25 @@ export function parseIsoMs(iso: string | undefined): number {
   return ms;
 }
 const TIME_ONLY_CACHE_MAX = 2048;
-const timeOnlyCacheEn = new Map<string, string>();
-const timeOnlyCacheZh = new Map<string, string>();
-const timeOnlySecCacheEn = new Map<string, string>();
-const timeOnlySecCacheZh = new Map<string, string>();
-const monthDayTimeCacheEn = new Map<string, string>();
-const monthDayTimeCacheZh = new Map<string, string>();
+const timeOnlyCaches = new Map<string, Map<string, string>>();
+const timeOnlySecCaches = new Map<string, Map<string, string>>();
+const monthDayTimeCaches = new Map<string, Map<string, string>>();
+function getLangMap(store: Map<string, Map<string, string>>, lang: ResolvedLang): Map<string, string> {
+  let m = store.get(lang);
+  if (!m) {
+    m = new Map<string, string>();
+    store.set(lang, m);
+  }
+  return m;
+}
 export function formatTimeOnly(iso: string | undefined, lang: ResolvedLang, withSeconds = false): string {
   if (!iso) return '';
-  const cache = lang === 'en'
-    ? (withSeconds ? timeOnlySecCacheEn : timeOnlyCacheEn)
-    : (withSeconds ? timeOnlySecCacheZh : timeOnlyCacheZh);
+  const cache = getLangMap(withSeconds ? timeOnlySecCaches : timeOnlyCaches, lang);
   const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
-  const map = withSeconds ? TIME_SEC_FMT : TIME_FMT;
-  const out = (map[lang] ?? map['zh-CN']).format(ts);
+  const out = (withSeconds ? getTimeSecFmt(lang) : getTimeFmt(lang)).format(ts);
   if (cache.size >= TIME_ONLY_CACHE_MAX) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
@@ -69,14 +109,14 @@ export function formatTimeOnly(iso: string | undefined, lang: ResolvedLang, with
 }
 export function formatMonthDayTime(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
-  const cache = lang === 'en' ? monthDayTimeCacheEn : monthDayTimeCacheZh;
+  const cache = getLangMap(monthDayTimeCaches, lang);
   const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return iso;
   let out: string;
   try {
-    out = (MONTH_DAY_TIME_FMT[lang] ?? MONTH_DAY_TIME_FMT['zh-CN']).format(ts);
+    out = getMonthDayTimeFmt(lang).format(ts);
   } catch {
     return iso;
   }
@@ -88,16 +128,14 @@ export function formatMonthDayTime(iso: string | undefined, lang: ResolvedLang):
   return out;
 }
 export function formatShortMonthDayTime24(dateOrMs: Date | number, lang: ResolvedLang): string {
-  return (SHORT_MONTH_DAY_TIME_24_FMT[lang] ?? SHORT_MONTH_DAY_TIME_24_FMT['zh-CN']).format(dateOrMs);
+  return getShortMonthDayTime24Fmt(lang).format(dateOrMs);
 }
 export function formatClockTimeWithSeconds24(dateOrMs: Date | number, lang: ResolvedLang): string {
-  return (TIME_SEC_24_FMT[lang] ?? TIME_SEC_24_FMT['zh-CN']).format(dateOrMs);
+  return getTimeSec24Fmt(lang).format(dateOrMs);
 }
 const TIME_STR_CACHE_MAX = 2048;
-const stampCacheEn = new Map<string, string>();
-const stampCacheZh = new Map<string, string>();
-const shortTimeCacheEn = new Map<string, string>();
-const shortTimeCacheZh = new Map<string, string>();
+const stampCaches = new Map<string, Map<string, string>>();
+const shortTimeCaches = new Map<string, Map<string, string>>();
 const clockTimeCache = new Map<string, string>();
 let cachedDayTodayStart = 0;
 let cachedDayTomorrowStart = 0;
@@ -114,20 +152,18 @@ function ensureDayBounds(): void {
   cachedDayTodayStart = new Date(y, m, day).getTime();
   cachedDayTomorrowStart = new Date(y, m, day + 1).getTime();
   cachedDayYesterdayStart = new Date(y, m, day - 1).getTime();
-  stampCacheEn.clear();
-  stampCacheZh.clear();
-  shortTimeCacheEn.clear();
-  shortTimeCacheZh.clear();
+  stampCaches.clear();
+  shortTimeCaches.clear();
 }
 export function formatStamp(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
   ensureDayBounds();
-  const cache = lang === 'en' ? stampCacheEn : stampCacheZh;
+  const cache = getLangMap(stampCaches, lang);
   const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
-  const timeStr = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts);
+  const timeStr = getTimeFmt(lang).format(ts);
   let out: string;
   if (ts >= cachedDayTodayStart && ts < cachedDayTomorrowStart) out = `${translate(lang, 'today')} ${timeStr}`;
   else if (ts >= cachedDayYesterdayStart && ts < cachedDayTodayStart) out = `${translate(lang, 'yesterday')} ${timeStr}`;
@@ -145,13 +181,13 @@ export function formatStamp(iso: string | undefined, lang: ResolvedLang): string
 export function formatShortTime(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
   ensureDayBounds();
-  const cache = lang === 'en' ? shortTimeCacheEn : shortTimeCacheZh;
+  const cache = getLangMap(shortTimeCaches, lang);
   const hit = cache.get(iso);
   if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
   let out: string;
-  if (ts >= cachedDayTodayStart && ts < cachedDayTomorrowStart) out = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts);
+  if (ts >= cachedDayTodayStart && ts < cachedDayTomorrowStart) out = getTimeFmt(lang).format(ts);
   else if (ts >= cachedDayYesterdayStart && ts < cachedDayTodayStart) out = translate(lang, 'yesterday');
   else {
     const d = new Date(ts);
@@ -169,8 +205,7 @@ const PREVIEW_MD_LINK_RE = /\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)
 const PREVIEW_WS_CHAR_RE = /\s/;
 const PLAIN_PREVIEW_CACHE_MAX = 512;
 const PLAIN_PREVIEW_CACHE_MAX_LEN = 2048;
-const plainPreviewCacheEn = new Map<string, string>();
-const plainPreviewCacheZh = new Map<string, string>();
+const plainPreviewCaches = new Map<string, Map<string, string>>();
 function stripMdPunctAndCollapseWs(src: string): string {
   const len = src.length;
   let out = '';
@@ -215,7 +250,7 @@ export function plainPreviewText(s: string | undefined, lang: ResolvedLang): str
   const raw = String(s || '');
   if (!raw) return '';
   const canCache = raw.length <= PLAIN_PREVIEW_CACHE_MAX_LEN;
-  const cache = lang === 'en' ? plainPreviewCacheEn : plainPreviewCacheZh;
+  const cache = getLangMap(plainPreviewCaches, lang);
   if (canCache) {
     const hit = cache.get(raw);
     if (hit !== undefined) return hit;

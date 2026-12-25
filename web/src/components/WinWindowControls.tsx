@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { resolveLang, translate } from '../lib/i18n';
+import { isResolvedLang, resolveLang, translate } from '../lib/i18n';
 import type { ResolvedLang } from '../types';
 import { WinWindowControls as WinWindowControlsCore } from './WinWindowControlsCore';
 
 function readDocumentLang(): ResolvedLang {
   const raw = document.documentElement.lang;
-  if (raw === 'zh-CN' || raw === 'en') return raw;
+  if (isResolvedLang(raw)) return raw;
   return resolveLang();
 }
 

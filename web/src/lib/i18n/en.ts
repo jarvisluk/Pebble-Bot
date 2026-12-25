@@ -3105,3 +3105,4 @@ export const en: Record<string, string> = {
   youPrefix: 'You: ',
   zoomReset: 'Reset zoom',
 };
+export default en;

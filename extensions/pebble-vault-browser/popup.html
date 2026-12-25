@@ -3,20 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Pebble Vault</title>
+    <title data-i18n="extName">Pebble Vault</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <div class="shell">
       <header class="topbar">
         <div class="brand">
-          <span class="status-dot" id="statusDot" title="Disconnected"></span>
-          <span class="brand-name">Pebble Vault</span>
+          <span class="status-dot" id="statusDot" data-i18n-title="statusDisconnected" title="Disconnected"></span>
+          <span class="brand-name" data-i18n="extName">Pebble Vault</span>
           <span class="domain-pill" id="domainLabel">—</span>
         </div>
         <div class="topbar-actions">
-          <button class="icon-btn" id="btnAdd" type="button" title="Save login">+</button>
-          <button class="icon-btn" id="btnSettings" type="button" title="Settings">⚙</button>
+          <button class="icon-btn" id="btnAdd" type="button" data-i18n-title="btnSaveLoginTitle" title="Save login">+</button>
+          <button class="icon-btn" id="btnSettings" type="button" data-i18n-title="btnSettingsTitle" title="Settings">⚙</button>
         </div>
       </header>
 
@@ -26,53 +26,53 @@
       <main id="viewMain">
         <section class="pending-card hidden" id="pendingCard">
           <div class="pending-copy">
-            <div class="pending-title">Save submitted login?</div>
+            <div class="pending-title" data-i18n="pendingTitle">Save submitted login?</div>
             <div class="pending-sub" id="pendingSub"></div>
           </div>
           <div class="pending-actions">
-            <button class="btn primary" id="btnSavePending" type="button">Save</button>
-            <button class="btn ghost" id="btnDismissPending" type="button">Dismiss</button>
+            <button class="btn primary" id="btnSavePending" type="button" data-i18n="btnSave">Save</button>
+            <button class="btn ghost" id="btnDismissPending" type="button" data-i18n="btnDismiss">Dismiss</button>
           </div>
         </section>
 
         <section class="list" id="accountsList"></section>
 
         <div class="empty hidden" id="emptyState">
-          <p class="empty-title">No matching credentials</p>
-          <p class="empty-sub">Save a login for this site or check your Pebble Hub connection.</p>
-          <button class="btn" id="btnEmptyAdd" type="button">Save login for this site</button>
+          <p class="empty-title" data-i18n="emptyTitle">No matching credentials</p>
+          <p class="empty-sub" data-i18n="emptySub">Save a login for this site or check your Pebble Hub connection.</p>
+          <button class="btn" id="btnEmptyAdd" type="button" data-i18n="btnEmptyAdd">Save login for this site</button>
         </div>
       </main>
 
       <!-- Quick Save View -->
       <section class="panel hidden" id="viewSave">
         <div class="panel-head">
-          <h2>Save Login</h2>
-          <button class="btn ghost small" id="btnCancelSave" type="button">Back</button>
+          <h2 data-i18n="saveHeading">Save Login</h2>
+          <button class="btn ghost small" id="btnCancelSave" type="button" data-i18n="btnBack">Back</button>
         </div>
         <form id="saveForm" class="form">
           <label class="field">
-            <span>Title</span>
+            <span data-i18n="fieldTitle">Title</span>
             <input id="saveTitle" type="text" required placeholder="GitHub" />
           </label>
           <label class="field">
-            <span>URL</span>
+            <span data-i18n="fieldUrl">URL</span>
             <input id="saveUrl" type="url" required placeholder="https://github.com/login" />
           </label>
           <label class="field">
-            <span>Username / Email</span>
+            <span data-i18n="fieldUsername">Username / Email</span>
             <input id="saveUsername" type="text" autocomplete="off" placeholder="user@example.com" />
           </label>
           <label class="field">
-            <span>Password</span>
+            <span data-i18n="fieldPassword">Password</span>
             <input id="savePassword" type="password" required autocomplete="new-password" />
           </label>
           <label class="field">
-            <span>TOTP Secret (optional)</span>
-            <input id="saveTotp" type="text" autocomplete="off" placeholder="otpauth://... or Base32" />
+            <span data-i18n="fieldTotp">TOTP Secret (optional)</span>
+            <input id="saveTotp" type="text" autocomplete="off" data-i18n-placeholder="totpPlaceholder" placeholder="otpauth://... or Base32" />
           </label>
           <div class="form-actions">
-            <button class="btn primary full" type="submit">Save to Pebble Vault</button>
+            <button class="btn primary full" type="submit" data-i18n="btnSaveToVault">Save to Pebble Vault</button>
           </div>
         </form>
       </section>
@@ -80,33 +80,33 @@
       <!-- Settings View -->
       <section class="panel hidden" id="viewSettings">
         <div class="panel-head">
-          <h2>Connection</h2>
-          <button class="btn ghost small" id="btnCancelSettings" type="button">Back</button>
+          <h2 data-i18n="settingsHeading">Connection</h2>
+          <button class="btn ghost small" id="btnCancelSettings" type="button" data-i18n="btnBack">Back</button>
         </div>
         <form id="settingsForm" class="form">
           <label class="field">
-            <span>Transport</span>
+            <span data-i18n="fieldTransport">Transport</span>
             <select id="cfgTransport">
-              <option value="auto">Auto (Native Messaging, fallback HTTP)</option>
-              <option value="native">Native Messaging only (com.pebble.vault)</option>
-              <option value="http">Local Hub HTTP only</option>
+              <option value="auto" data-i18n="transportAuto">Auto (Native Messaging, fallback HTTP)</option>
+              <option value="native" data-i18n="transportNative">Native Messaging only (com.pebble.vault)</option>
+              <option value="http" data-i18n="transportHttp">Local Hub HTTP only</option>
             </select>
           </label>
           <label class="field">
-            <span>Local Hub URL</span>
+            <span data-i18n="fieldHubUrl">Local Hub URL</span>
             <input id="cfgHubUrl" type="url" placeholder="http://127.0.0.1:3789" />
           </label>
           <label class="field">
-            <span>Bearer Token (HTTP fallback)</span>
-            <input id="cfgToken" type="password" autocomplete="off" placeholder="Device or user token" />
+            <span data-i18n="fieldToken">Bearer Token (HTTP fallback)</span>
+            <input id="cfgToken" type="password" autocomplete="off" data-i18n-placeholder="tokenPlaceholder" placeholder="Device or user token" />
           </label>
           <div class="meta-line">
-            <span>Browser source</span>
+            <span data-i18n="browserSourceLabel">Browser source</span>
             <code id="cfgBrowserSource">chrome</code>
           </div>
           <div class="form-actions row">
-            <button class="btn" id="btnTestConn" type="button">Test</button>
-            <button class="btn primary grow" type="submit">Save Settings</button>
+            <button class="btn" id="btnTestConn" type="button" data-i18n="btnTest">Test</button>
+            <button class="btn primary grow" type="submit" data-i18n="btnSaveSettings">Save Settings</button>
           </div>
         </form>
       </section>

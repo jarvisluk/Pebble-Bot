@@ -100,8 +100,15 @@ struct SettingsGeneralTab: View {
                 selection: $h.langPref,
                 options: [
                     ("system", hub.t("followSystem")),
-                    ("zh-CN", "简体中文"), // i18n:allow-cjk
                     ("en", "English"),
+                    ("zh-CN", "简体中文"), // i18n:allow-cjk
+                    ("zh-TW", "繁體中文"), // i18n:allow-cjk
+                    ("ja", "日本語"), // i18n:allow-cjk
+                    ("ko", "한국어"), // i18n:allow-cjk
+                    ("ru", "Русский"),
+                    ("es", "Español"),
+                    ("fr", "Français"),
+                    ("de", "Deutsch"),
                 ]
             )
             PlatformMacMenuBarRow()

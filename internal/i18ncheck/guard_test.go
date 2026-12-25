@@ -3,6 +3,7 @@ package i18ncheck
 import (
 	"bot-hub/internal/protocol"
 	"encoding/json"
+	"encoding/xml"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,29 @@ import (
 	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"testing"
 )
+
+type localeClientSpec struct {
+	Canonical  string
+	WebFile    string
+	WebExport  string
+	AppleFile  string
+	AndroidKt  string
+	AndroidVal string
+	AppleLproj string
+	AndroidRes string
+}
+
+var allLocaleSpecs = []localeClientSpec{
+	{Canonical: "en", WebFile: "en.ts", WebExport: "en", AppleFile: "strings-en.json", AndroidKt: "StringsEn.kt", AndroidVal: "enStrings", AppleLproj: "en", AndroidRes: "values"},
+	{Canonical: "zh-CN", WebFile: "zh-CN.ts", WebExport: "zhCN", AppleFile: "strings-zh.json", AndroidKt: "StringsZh.kt", AndroidVal: "zhStrings", AppleLproj: "zh-Hans", AndroidRes: "values-zh"},
+	{Canonical: "zh-TW", WebFile: "zh-TW.ts", WebExport: "zhTW", AppleFile: "strings-zh-TW.json", AndroidKt: "StringsZhTW.kt", AndroidVal: "zhTWStrings", AppleLproj: "zh-Hant", AndroidRes: "values-b+zh+Hant"},
+	{Canonical: "ja", WebFile: "ja.ts", WebExport: "ja", AppleFile: "strings-ja.json", AndroidKt: "StringsJa.kt", AndroidVal: "jaStrings", AppleLproj: "ja", AndroidRes: "values-ja"},
+	{Canonical: "ko", WebFile: "ko.ts", WebExport: "ko", AppleFile: "strings-ko.json", AndroidKt: "StringsKo.kt", AndroidVal: "koStrings", AppleLproj: "ko", AndroidRes: "values-ko"},
+	{Canonical: "ru", WebFile: "ru.ts", WebExport: "ru", AppleFile: "strings-ru.json", AndroidKt: "StringsRu.kt", AndroidVal: "ruStrings", AppleLproj: "ru", AndroidRes: "values-ru"},
+	{Canonical: "es", WebFile: "es.ts", WebExport: "es", AppleFile: "strings-es.json", AndroidKt: "StringsEs.kt", AndroidVal: "esStrings", AppleLproj: "es", AndroidRes: "values-es"},
+	{Canonical: "fr", WebFile: "fr.ts", WebExport: "fr", AppleFile: "strings-fr.json", AndroidKt: "StringsFr.kt", AndroidVal: "frStrings", AppleLproj: "fr", AndroidRes: "values-fr"},
+	{Canonical: "de", WebFile: "de.ts", WebExport: "de", AppleFile: "strings-de.json", AndroidKt: "StringsDe.kt", AndroidVal: "deStrings", AppleLproj: "de", AndroidRes: "values-de"},
+}
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
@@ -130,13 +154,19 @@ func TestNoClientCodeCJKLeaks(t *testing.T) {
 		[]string{"apps/apple", "apps/android/app/src/main", "web/src"},
 		map[string]bool{".swift": true, ".kt": true, ".java": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true},
 		func(rel string) bool {
-			return strings.Contains(rel, "Tests/") ||
+			if strings.Contains(rel, "Tests/") ||
 				strings.HasSuffix(rel, "Tests.swift") ||
-				strings.Contains(rel, ".test.") ||
-				rel == "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsZh.kt" ||
-				rel == "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt" ||
-				rel == "web/src/lib/i18n/zh-CN.ts" ||
-				rel == "web/src/lib/i18n/en.ts"
+				strings.Contains(rel, ".test.") {
+				return true
+			}
+			if strings.HasPrefix(rel, "apps/android/app/src/main/java/ai/pebble/android/i18n/Strings") &&
+				rel != "apps/android/app/src/main/java/ai/pebble/android/i18n/Strings.kt" {
+				return true
+			}
+			if strings.HasPrefix(rel, "web/src/lib/i18n/") && strings.HasSuffix(rel, ".ts") {
+				return true
+			}
+			return false
 		},
 	); len(violations) > 0 {
 		t.Fatalf("found hardcoded CJK in client UI/logic code (move to i18n dictionaries or mark intentional language names with i18n:allow-cjk):\n%s", strings.Join(violations, "\n"))
@@ -197,43 +227,44 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 func TestI18nKeyParity(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	zhApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-zh.json"))
-	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
-	assertSameKeys(t, "Apple strings-zh.json", zhApple, "Apple strings-en.json", enApple)
-	zhKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsZh.kt"))
-	if err != nil {
-		t.Fatalf("read StringsZh.kt: %v", err)
-	}
-	enKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
-	if err != nil {
-		t.Fatalf("read StringsEn.kt: %v", err)
-	}
-	zhKtBlock, _ := extractBlock(string(zhKtRawBytes), `internal val zhStrings: Map<String, String> = mapOf(`, "\n)")
-	enKtBlock, _ := extractBlock(string(enKtRawBytes), `internal val enStrings: Map<String, String> = mapOf(`, "\n)")
-	if zhKtBlock == "" || enKtBlock == "" {
-		t.Fatal("failed to extract zhStrings/enStrings from StringsZh.kt/StringsEn.kt")
-	}
+	enSpec := allLocaleSpecs[0]
+	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble", enSpec.AppleFile))
 	ktKeyRe := regexp.MustCompile(`"([^"]+)"\s+to\s+"`)
-	zhKt := extractRegexKeys(ktKeyRe, zhKtBlock)
-	enKt := extractRegexKeys(ktKeyRe, enKtBlock)
-	assertSameKeys(t, "Android zhStrings", zhKt, "Android enStrings", enKt)
-	zhTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/zh-CN.ts"))
-	if err != nil {
-		t.Fatalf("read web/src/lib/i18n/zh-CN.ts: %v", err)
-	}
-	enTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/en.ts"))
-	if err != nil {
-		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
-	}
-	zhTsBlock, _ := extractBlock(string(zhTsRawBytes), "export const zhCN: Record<string, string> = {", "\n};")
-	enTsBlock, _ := extractBlock(string(enTsRawBytes), "export const en: Record<string, string> = {", "\n};")
-	if zhTsBlock == "" || enTsBlock == "" {
-		t.Fatal("failed to extract zhCN/en blocks from web/src/lib/i18n/")
-	}
 	tsKeyRe := regexp.MustCompile(`(?m)^\s+([A-Za-z0-9_]+):`)
-	zhTs := extractRegexKeys(tsKeyRe, zhTsBlock)
-	enTs := extractRegexKeys(tsKeyRe, enTsBlock)
-	assertSameKeys(t, "Web zh-CN", zhTs, "Web en", enTs)
+
+	readAndroidKeys := func(spec localeClientSpec) map[string]bool {
+		raw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n", spec.AndroidKt))
+		if err != nil {
+			t.Fatalf("read %s: %v", spec.AndroidKt, err)
+		}
+		block, _ := extractBlock(string(raw), `internal val `+spec.AndroidVal+`: Map<String, String> = mapOf(`, "\n)")
+		if block == "" {
+			t.Fatalf("failed to extract %s from %s", spec.AndroidVal, spec.AndroidKt)
+		}
+		return extractRegexKeys(ktKeyRe, block)
+	}
+	readWebKeys := func(spec localeClientSpec) map[string]bool {
+		raw, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n", spec.WebFile))
+		if err != nil {
+			t.Fatalf("read web/src/lib/i18n/%s: %v", spec.WebFile, err)
+		}
+		block, _ := extractBlock(string(raw), "export const "+spec.WebExport+": Record<string, string> = {", "\n};")
+		if block == "" {
+			t.Fatalf("failed to extract %s block from web/src/lib/i18n/%s", spec.WebExport, spec.WebFile)
+		}
+		return extractRegexKeys(tsKeyRe, block)
+	}
+
+	enKt := readAndroidKeys(enSpec)
+	enTs := readWebKeys(enSpec)
+	for _, spec := range allLocaleSpecs[1:] {
+		appleKeys := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble", spec.AppleFile))
+		assertSameKeys(t, "Apple "+spec.AppleFile, appleKeys, "Apple "+enSpec.AppleFile, enApple)
+		ktKeys := readAndroidKeys(spec)
+		assertSameKeys(t, "Android "+spec.AndroidVal, ktKeys, "Android "+enSpec.AndroidVal, enKt)
+		tsKeys := readWebKeys(spec)
+		assertSameKeys(t, "Web "+spec.Canonical, tsKeys, "Web "+enSpec.Canonical, enTs)
+	}
 }
 func extractBlock(src, startMarker, endMarker string) (string, int) {
 	startIdx := strings.Index(src, startMarker)
@@ -295,9 +326,12 @@ func assertSameKeys(t *testing.T, nameA string, a map[string]bool, nameB string,
 func TestCanonicalI18nSync(t *testing.T) {
 	root := repoRoot(t)
 	enScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/en.json"))
-	zhScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/zh-CN.json"))
-	for _, scope := range []string{"shared", "native", "web_apple", "web_android", "web", "apple", "android"} {
-		assertSameKeys(t, "i18n/en.json:"+scope, enScopes[scope], "i18n/zh-CN.json:"+scope, zhScopes[scope])
+	for _, spec := range allLocaleSpecs[1:] {
+		rel := "i18n/" + spec.Canonical + ".json"
+		locScopes := readCanonicalScopes(t, filepath.Join(root, rel))
+		for _, scope := range []string{"shared", "native", "web_apple", "web_android", "web", "apple", "android"} {
+			assertSameKeys(t, "i18n/en.json:"+scope, enScopes[scope], rel+":"+scope, locScopes[scope])
+		}
 	}
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
@@ -668,18 +702,55 @@ func TestInfoPlistStringsLocalizationParity(t *testing.T) {
 		}
 		return out
 	}
-	en := parseStrings("apps/apple/Pebble/en.lproj/InfoPlist.strings")
-	zh := parseStrings("apps/apple/Pebble/zh-Hans.lproj/InfoPlist.strings")
-	for k := range en {
-		if _, ok := zh[k]; !ok {
-			t.Errorf("Pebble/zh-Hans.lproj/InfoPlist.strings missing key %q", k)
+
+	pebbleInfoByLproj := map[string]map[string]string{}
+	enPebbleInfo := parseStrings("apps/apple/Pebble/en.lproj/InfoPlist.strings")
+	enPebbleLoc := parseStrings("apps/apple/Pebble/en.lproj/Localizable.strings")
+	enDarwinInfo := parseStrings("build/darwin/en.lproj/InfoPlist.strings")
+	pebbleInfoByLproj["en"] = enPebbleInfo
+
+	for _, spec := range allLocaleSpecs[1:] {
+		lp := spec.AppleLproj
+		infoRel := "apps/apple/Pebble/" + lp + ".lproj/InfoPlist.strings"
+		locRel := "apps/apple/Pebble/" + lp + ".lproj/Localizable.strings"
+		darwinRel := "build/darwin/" + lp + ".lproj/InfoPlist.strings"
+		infoMap := parseStrings(infoRel)
+		locMap := parseStrings(locRel)
+		darwinMap := parseStrings(darwinRel)
+		pebbleInfoByLproj[lp] = infoMap
+
+		for k := range enPebbleInfo {
+			if v, ok := infoMap[k]; !ok || strings.TrimSpace(v) == "" {
+				t.Errorf("%s missing or empty key %q", infoRel, k)
+			}
+		}
+		for k := range infoMap {
+			if _, ok := enPebbleInfo[k]; !ok {
+				t.Errorf("%s has extra key %q missing from en.lproj", infoRel, k)
+			}
+		}
+		for k := range enPebbleLoc {
+			if v, ok := locMap[k]; !ok || strings.TrimSpace(v) == "" {
+				t.Errorf("%s missing or empty key %q", locRel, k)
+			}
+		}
+		for k := range locMap {
+			if _, ok := enPebbleLoc[k]; !ok {
+				t.Errorf("%s has extra key %q missing from en.lproj", locRel, k)
+			}
+		}
+		for k := range enDarwinInfo {
+			if v, ok := darwinMap[k]; !ok || strings.TrimSpace(v) == "" {
+				t.Errorf("%s missing or empty key %q", darwinRel, k)
+			}
+		}
+		for k := range darwinMap {
+			if _, ok := enDarwinInfo[k]; !ok {
+				t.Errorf("%s has extra key %q missing from build/darwin/en.lproj", darwinRel, k)
+			}
 		}
 	}
-	for k := range zh {
-		if _, ok := en[k]; !ok {
-			t.Errorf("Pebble/en.lproj/InfoPlist.strings missing key %q", k)
-		}
-	}
+
 	for _, rel := range []string{"apps/apple/Info.plist", "apps/apple/Info-macOS.plist"} {
 		raw, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
@@ -688,22 +759,20 @@ func TestInfoPlistStringsLocalizationParity(t *testing.T) {
 		src := string(raw)
 		for _, m := range usageRE.FindAllStringSubmatch(src, -1) {
 			k := m[1]
-			if _, ok := en[k]; !ok {
-				t.Errorf("%s declares %s missing from en.lproj/InfoPlist.strings", rel, k)
-			}
-			if _, ok := zh[k]; !ok {
-				t.Errorf("%s declares %s missing from zh-Hans.lproj/InfoPlist.strings", rel, k)
+			for _, spec := range allLocaleSpecs {
+				if _, ok := pebbleInfoByLproj[spec.AppleLproj][k]; !ok {
+					t.Errorf("%s declares %s missing from %s.lproj/InfoPlist.strings", rel, k, spec.AppleLproj)
+				}
 			}
 		}
 	}
 	if pbxRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble.xcodeproj/project.pbxproj")); err == nil {
 		for _, m := range pbxUsageRE.FindAllStringSubmatch(string(pbxRaw), -1) {
 			k := m[1]
-			if _, ok := en[k]; !ok {
-				t.Errorf("project.pbxproj declares %s missing from en.lproj/InfoPlist.strings", k)
-			}
-			if _, ok := zh[k]; !ok {
-				t.Errorf("project.pbxproj declares %s missing from zh-Hans.lproj/InfoPlist.strings", k)
+			for _, spec := range allLocaleSpecs {
+				if _, ok := pebbleInfoByLproj[spec.AppleLproj][k]; !ok {
+					t.Errorf("project.pbxproj declares %s missing from %s.lproj/InfoPlist.strings", k, spec.AppleLproj)
+				}
 			}
 		}
 	}
@@ -713,44 +782,70 @@ func TestCanonicalPlaceholderParity(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	phRE := regexp.MustCompile(`\{\{?[A-Za-z0-9_]+\}?\}|%[0-9]*\$?[@dfs]`)
+	pluralRE := regexp.MustCompile(`\{([A-Za-z0-9_]+)\|([^{}]+)\}`)
 	extract := func(s string) string {
 		m := phRE.FindAllString(s, -1)
 		sort.Strings(m)
 		return strings.Join(m, ",")
 	}
-	loadMaps := func(rel string) map[string]map[string]string {
+	type canonicalDoc struct {
+		Shared     map[string]string            `json:"shared"`
+		Native     map[string]string            `json:"native"`
+		WebApple   map[string]string            `json:"web_apple"`
+		WebAndroid map[string]string            `json:"web_android"`
+		Web        map[string]string            `json:"web"`
+		Apple      map[string]string            `json:"apple"`
+		Android    map[string]string            `json:"android"`
+		Overrides  map[string]map[string]string `json:"overrides"`
+	}
+	loadDoc := func(rel string) (map[string]map[string]string, map[string]map[string]string) {
 		raw, err := os.ReadFile(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		var doc struct {
-			Shared     map[string]string `json:"shared"`
-			Native     map[string]string `json:"native"`
-			WebApple   map[string]string `json:"web_apple"`
-			WebAndroid map[string]string `json:"web_android"`
-			Web        map[string]string `json:"web"`
-			Apple      map[string]string `json:"apple"`
-			Android    map[string]string `json:"android"`
-		}
+		var doc canonicalDoc
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatalf("parse %s: %v", rel, err)
 		}
 		return map[string]map[string]string{
 			"shared": doc.Shared, "native": doc.Native, "web_apple": doc.WebApple,
 			"web_android": doc.WebAndroid, "web": doc.Web, "apple": doc.Apple, "android": doc.Android,
-		}
+		}, doc.Overrides
 	}
-	enScopes := loadMaps("i18n/en.json")
-	zhScopes := loadMaps("i18n/zh-CN.json")
-	for scope, enMap := range enScopes {
-		zhMap := zhScopes[scope]
-		for k, ev := range enMap {
-			zv, ok := zhMap[k]
-			if !ok {
-				continue
+	enScopes, _ := loadDoc("i18n/en.json")
+	for _, spec := range allLocaleSpecs[1:] {
+		rel := "i18n/" + spec.Canonical + ".json"
+		locScopes, locOverrides := loadDoc(rel)
+		for scope, enMap := range enScopes {
+			locMap := locScopes[scope]
+			for k, ev := range enMap {
+				lv, ok := locMap[k]
+				if !ok {
+					continue
+				}
+				if strings.TrimSpace(ev) != "" && strings.TrimSpace(lv) == "" {
+					t.Errorf("empty translation in %s %s.%s", rel, scope, k)
+				}
+				if eph, lph := extract(ev), extract(lv); eph != lph {
+					t.Errorf("placeholder mismatch in %s %s.%s: en=[%s] %s=[%s]", rel, scope, k, eph, spec.Canonical, lph)
+				}
+				for _, pm := range pluralRE.FindAllStringSubmatch(lv, -1) {
+					forms := strings.Split(pm[2], "|")
+					if spec.Canonical == "ru" {
+						if len(forms) != 4 {
+							t.Errorf("Russian plural in %s %s.%s must have 4 forms (one|few|many|other), got %d: %q", rel, scope, k, len(forms), pm[0])
+						}
+					} else if len(forms) != 2 && len(forms) != 4 {
+						t.Errorf("invalid plural form count (%d) in %s %s.%s: %q", len(forms), rel, scope, k, pm[0])
+					}
+				}
 			}
-			if eph, zph := extract(ev), extract(zv); eph != zph {
-				t.Errorf("placeholder mismatch in %s.%s: en=[%s] zh=[%s]", scope, k, eph, zph)
+		}
+		for plat, ovMap := range locOverrides {
+			for k, lv := range ovMap {
+				if strings.TrimSpace(lv) == "" {
+					t.Errorf("empty override in %s overrides.%s.%s", rel, plat, k)
+				}
 			}
 		}
 	}
@@ -772,15 +867,29 @@ func TestLiveActivityStringsParityAndRefs(t *testing.T) {
 		return out
 	}
 	en := parseStrings("apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings")
-	zh := parseStrings("apps/apple/PebbleLiveActivity/zh-Hans.lproj/Localizable.strings")
-	for k := range en {
-		if _, ok := zh[k]; !ok {
-			t.Errorf("PebbleLiveActivity/zh-Hans.lproj/Localizable.strings missing key %q", k)
+	enInfo := parseStrings("apps/apple/PebbleLiveActivity/en.lproj/InfoPlist.strings")
+	byLproj := map[string]map[string]string{"en": en}
+	for _, spec := range allLocaleSpecs[1:] {
+		lp := spec.AppleLproj
+		locRel := "apps/apple/PebbleLiveActivity/" + lp + ".lproj/Localizable.strings"
+		infoRel := "apps/apple/PebbleLiveActivity/" + lp + ".lproj/InfoPlist.strings"
+		m := parseStrings(locRel)
+		infoMap := parseStrings(infoRel)
+		byLproj[lp] = m
+		for k := range en {
+			if v, ok := m[k]; !ok || strings.TrimSpace(v) == "" {
+				t.Errorf("%s missing or empty key %q", locRel, k)
+			}
 		}
-	}
-	for k := range zh {
-		if _, ok := en[k]; !ok {
-			t.Errorf("PebbleLiveActivity/en.lproj/Localizable.strings missing key %q", k)
+		for k := range m {
+			if _, ok := en[k]; !ok {
+				t.Errorf("%s has extra key %q missing from en.lproj", locRel, k)
+			}
+		}
+		for k := range enInfo {
+			if v, ok := infoMap[k]; !ok || strings.TrimSpace(v) == "" {
+				t.Errorf("%s missing or empty key %q", infoRel, k)
+			}
 		}
 	}
 	laRefRE := regexp.MustCompile(`"(la\.[A-Za-z0-9_.]+)"`)
@@ -804,11 +913,10 @@ func TestLiveActivityStringsParityAndRefs(t *testing.T) {
 		rel, _ := filepath.Rel(root, path)
 		for _, m := range laRefRE.FindAllStringSubmatch(string(raw), -1) {
 			k := m[1]
-			if _, ok := en[k]; !ok {
-				t.Errorf("%s references %q missing from PebbleLiveActivity/en.lproj/Localizable.strings", filepath.ToSlash(rel), k)
-			}
-			if _, ok := zh[k]; !ok {
-				t.Errorf("%s references %q missing from PebbleLiveActivity/zh-Hans.lproj/Localizable.strings", filepath.ToSlash(rel), k)
+			for _, spec := range allLocaleSpecs {
+				if _, ok := byLproj[spec.AppleLproj][k]; !ok {
+					t.Errorf("%s references %q missing from PebbleLiveActivity/%s.lproj/Localizable.strings", filepath.ToSlash(rel), k, spec.AppleLproj)
+				}
 			}
 		}
 		return nil
@@ -824,13 +932,104 @@ func TestAppleLocalizationResourcesNotExcluded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read project.pbxproj: %v", err)
 	}
+	pbxSrc := string(raw)
 	excRE := regexp.MustCompile(`(?s)membershipExceptions\s*=\s*\((.*?)\);`)
-	forbidden := []string{"strings-en.json", "strings-zh.json", "Localizable.strings", "InfoPlist.strings", "en.lproj", "zh-Hans.lproj"}
-	for _, m := range excRE.FindAllStringSubmatch(string(raw), -1) {
+	forbidden := []string{"Localizable.strings", "InfoPlist.strings"}
+	for _, spec := range allLocaleSpecs {
+		forbidden = append(forbidden, spec.AppleFile, spec.AppleLproj+".lproj")
+	}
+	for _, m := range excRE.FindAllStringSubmatch(pbxSrc, -1) {
 		body := m[1]
 		for _, f := range forbidden {
 			if strings.Contains(body, f) {
 				t.Errorf("project.pbxproj membershipExceptions excludes localization resource %q", f)
+			}
+		}
+	}
+
+	knownRE := regexp.MustCompile(`(?s)knownRegions\s*=\s*\((.*?)\);`)
+	km := knownRE.FindStringSubmatch(pbxSrc)
+	if len(km) < 2 {
+		t.Fatal("failed to locate knownRegions in project.pbxproj")
+	}
+	knownBody := km[1]
+	for _, spec := range allLocaleSpecs {
+		lp := spec.AppleLproj
+		if !strings.Contains(knownBody, lp) {
+			t.Errorf("project.pbxproj knownRegions missing locale %q", lp)
+		}
+	}
+
+	plistPaths := []string{
+		"apps/apple/Info.plist",
+		"apps/apple/Info-macOS.plist",
+		"apps/apple/PebbleLiveActivity/Info.plist",
+		"apps/apple/PebbleNotificationService/Info.plist",
+		"build/darwin/Info.plist",
+	}
+	locArrRE := regexp.MustCompile(`(?s)<key>CFBundleLocalizations</key>\s*<array>(.*?)</array>`)
+	for _, rel := range plistPaths {
+		plistRaw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		lm := locArrRE.FindStringSubmatch(string(plistRaw))
+		if len(lm) < 2 {
+			t.Errorf("%s missing CFBundleLocalizations array", rel)
+			continue
+		}
+		for _, spec := range allLocaleSpecs {
+			wantTag := "<string>" + spec.AppleLproj + "</string>"
+			if !strings.Contains(lm[1], wantTag) {
+				t.Errorf("%s CFBundleLocalizations missing %s", rel, spec.AppleLproj)
+			}
+		}
+	}
+}
+
+func TestAndroidStringsXMLParity(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	type xmlString struct {
+		Name  string `xml:"name,attr"`
+		Value string `xml:",chardata"`
+	}
+	type xmlResources struct {
+		Strings []xmlString `xml:"string"`
+	}
+	parseXML := func(rel string) map[string]string {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		var doc xmlResources
+		if err := xml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		out := make(map[string]string, len(doc.Strings))
+		for _, s := range doc.Strings {
+			out[s.Name] = s.Value
+		}
+		return out
+	}
+	en := parseXML("apps/android/app/src/main/res/values/strings.xml")
+	if len(en) == 0 {
+		t.Fatal("apps/android/app/src/main/res/values/strings.xml has no <string> entries")
+	}
+	for _, spec := range allLocaleSpecs[1:] {
+		rel := "apps/android/app/src/main/res/" + spec.AndroidRes + "/strings.xml"
+		loc := parseXML(rel)
+		for k, ev := range en {
+			lv, ok := loc[k]
+			if !ok {
+				t.Errorf("%s missing key %q", rel, k)
+			} else if strings.TrimSpace(ev) != "" && strings.TrimSpace(lv) == "" {
+				t.Errorf("%s has empty value for key %q", rel, k)
+			}
+		}
+		for k := range loc {
+			if _, ok := en[k]; !ok {
+				t.Errorf("%s has extra key %q missing from values/strings.xml", rel, k)
 			}
 		}
 	}

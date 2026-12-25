@@ -82,10 +82,12 @@ function parseThemePref(raw: string | null): ThemePref | undefined {
 
 function parseLangPref(raw: string | null): LangPref | undefined {
   if (!raw) return undefined;
-  const v = raw.trim().toLowerCase();
-  if (v === 'zh-cn') return 'zh-CN';
-  if (v === 'en') return 'en';
+  const v = raw.trim().replace(/_/g, '-').toLowerCase();
   if (v === 'system') return 'system';
+  if (v === 'en') return 'en';
+  if (v === 'zh-cn' || v === 'zh-hans' || v === 'zh') return 'zh-CN';
+  if (v === 'zh-tw' || v === 'zh-hant' || v === 'zh-hk' || v === 'zh-mo') return 'zh-TW';
+  if (v === 'ja' || v === 'ko' || v === 'ru' || v === 'es' || v === 'fr' || v === 'de') return v;
   return undefined;
 }
 
