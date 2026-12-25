@@ -753,5 +753,140 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertTrue(routerB.restoreLastSelectedBotIfNeeded(bots: bots, compact: false))
         XCTAssertEqual(routerB.selected, "bot-forge")
     }
+
+    func testSplitColumnLayoutClampingAndInitialStageWidth() throws {
+        let stage = HubSplitColumnLayout.stageChat
+        let main = HubSplitColumnLayout.mainSidebar
+
+        XCTAssertGreaterThanOrEqual(stage.minWidth, 340)
+        XCTAssertGreaterThanOrEqual(stage.idealWidth, stage.minWidth)
+        XCTAssertGreaterThanOrEqual(stage.detailMinWidth, 400)
+        XCTAssertLessThanOrEqual(stage.minWidth + stage.detailMinWidth, MacWindowFramePolicy.minMainSize.width)
+
+        XCTAssertGreaterThanOrEqual(main.minWidth, 260)
+        XCTAssertGreaterThanOrEqual(main.idealWidth, main.minWidth)
+        XCTAssertLessThanOrEqual(main.minWidth + main.detailMinWidth, MacWindowFramePolicy.minMainSize.width)
+
+        // Fresh open (e.g. clicking a sub-agent card into Stage) starts at idealWidth, never ~200pt.
+        XCTAssertEqual(stage.resolvedInitialWidth(saved: nil, containerWidth: 1220), 360)
+        // Stale narrow persisted widths clamp safely to minWidth.
+        XCTAssertEqual(stage.resolvedInitialWidth(saved: 197, containerWidth: 1220), 340)
+        XCTAssertEqual(stage.resolvedInitialWidth(saved: 203.5, containerWidth: 1220), 340)
+        XCTAssertEqual(main.resolvedInitialWidth(saved: 172, containerWidth: 1220), 264)
+
+        // Non-drag resting layout correction restores any narrow AppKit layout pass.
+        XCTAssertEqual(stage.needsRestCorrection(currentWidth: 197, containerWidth: 1220), 340)
+        XCTAssertNil(stage.needsRestCorrection(currentWidth: 360, containerWidth: 1220))
+        XCTAssertEqual(stage.needsRestCorrection(currentWidth: 520, containerWidth: 1220), 480)
+
+        // Elastic drag release behavior.
+        XCTAssertEqual(stage.resolveDragRelease(width: 230, velocity: 0, containerWidth: 1220), .collapse)
+        XCTAssertEqual(stage.resolveDragRelease(width: 290, velocity: 0, containerWidth: 1220), .snapToMin(340))
+        XCTAssertEqual(stage.resolveDragRelease(width: 410, velocity: 0, containerWidth: 1220), .settle(410))
+        XCTAssertEqual(stage.resolveDragRelease(width: 520, velocity: 0, containerWidth: 1220), .snapToMax(480))
+
+        // Persistence clamps corrupted/legacy narrow values in UserDefaults.
+        let suiteName = "com.jarvislu.pebble.tests.splitColumn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = SplitColumnWidthStore(defaults: defaults)
+        defaults.set(200.0, forKey: stage.storageKey)
+        XCTAssertEqual(store.loadWidth(for: stage, containerWidth: 1220), 340)
+
+        store.saveWidth(408, for: stage, containerWidth: 1220)
+        XCTAssertEqual(store.loadWidth(for: stage, containerWidth: 1220), 408)
+        XCTAssertEqual(store.loadWidth(for: stage, containerWidth: 760), 360)
+    }
+
+    @MainActor
+    func testStageNavigationSplitViewInitialWidthNotCrampedOnMac() throws {
+        // Clear any saved stage width so we verify the fresh sub-agent card open path.
+        SplitColumnWidthStore.shared.clearWidth(for: HubSplitColumnLayout.stageChat)
+        defer { SplitColumnWidthStore.shared.clearWidth(for: HubSplitColumnLayout.stageChat) }
+
+        struct TestStageSplitHost: View {
+            @State private var visibility: NavigationSplitViewVisibility = .all
+            @State private var motion = HubStageSidebarMotionState.liveForPlatform()
+            var body: some View {
+                NavigationSplitView(columnVisibility: $visibility) {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .hubNativeElasticSplitColumn(
+                            HubSplitColumnLayout.stageChat,
+                            columnVisibility: $visibility,
+                            motionState: motion,
+                            velocitySign: 1
+                        )
+                } detail: {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .navigationSplitViewColumnWidth(
+                            min: HubSplitColumnLayout.stageChat.detailMinWidth,
+                            ideal: 760
+                        )
+                }
+                .navigationSplitViewStyle(.balanced)
+            }
+        }
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 1220, height: 780),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let hosting = NSHostingController(rootView: TestStageSplitHost())
+        hosting.sizingOptions = []
+        win.contentViewController = hosting
+        win.setFrame(NSRect(x: 100, y: 100, width: 1220, height: 780), display: true)
+        win.layoutIfNeeded()
+
+        // Allow viewDidMoveToWindow + async split coordinator settlement passes to run.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        win.layoutIfNeeded()
+
+        func findSplitView(in root: NSView) -> NSSplitView? {
+            if let sv = root as? NSSplitView, sv.isVertical, sv.arrangedSubviews.count >= 2 {
+                return sv
+            }
+            for child in root.subviews {
+                if let hit = findSplitView(in: child) { return hit }
+            }
+            return nil
+        }
+
+        let contentView = try XCTUnwrap(win.contentView)
+        let splitView = try XCTUnwrap(findSplitView(in: contentView), "Expected live NSSplitView inside NavigationSplitView")
+        let sidebarWidth = splitView.arrangedSubviews[0].frame.width
+        let detailWidth = splitView.arrangedSubviews[1].frame.width
+
+        XCTAssertGreaterThanOrEqual(
+            sidebarWidth,
+            HubSplitColumnLayout.stageChat.minWidth - 1,
+            "Stage left chat sidebar must never open cramped (~200pt); got \(sidebarWidth)pt"
+        )
+        XCTAssertEqual(
+            sidebarWidth,
+            HubSplitColumnLayout.stageChat.idealWidth,
+            accuracy: 16,
+            "Fresh Stage open should settle near idealWidth (360pt), got \(sidebarWidth)pt"
+        )
+        XCTAssertGreaterThanOrEqual(
+            detailWidth,
+            HubSplitColumnLayout.stageChat.detailMinWidth,
+            "Right Stage detail pane must stay >= detailMinWidth; got \(detailWidth)pt"
+        )
+
+        if let svc = splitView.delegate as? NSSplitViewController, let firstItem = svc.splitViewItems.first {
+            XCTAssertGreaterThanOrEqual(
+                firstItem.minimumThickness,
+                HubSplitColumnLayout.stageChat.minWidth - 0.5,
+                "Resting sidebar minimumThickness must not leak drag hardMin (~197pt)"
+            )
+        }
+
+        win.contentViewController = nil
+    }
     #endif
 }

@@ -120,7 +120,7 @@ struct DesktopView: View {
     private var toolbarTabMaxWidth: CGFloat {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
-            : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : 340), 360)
+            : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : HubSplitColumnLayout.stageChat.idealWidth), HubSplitColumnLayout.stageChat.detailMinWidth)
         let leadingReserve: CGFloat = if isSidebarCollapsed {
             platformIsTouch
                 ? (hasBotSwitcher ? 216 : 156)
@@ -210,7 +210,7 @@ struct DesktopView: View {
                                 .safeAreaInset(edge: .top, spacing: 0) {
                                     if !chromeHidden && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
                                 }
-                                .hubNativeElasticSplitColumn(min: 300, ideal: 340, max: 440, collapseThreshold: 215, columnVisibility: $columnVisibility, motionState: stageSplitMotion, velocitySign: 1)
+                                .hubNativeElasticSplitColumn(HubSplitColumnLayout.stageChat, columnVisibility: $columnVisibility, motionState: stageSplitMotion, velocitySign: 1)
                                 .navigationTitle("").inlineNavTitle().hubRemoveSidebarToggle()
                                 .toolbar { sidebarStageToolbar }
                         } detail: {
@@ -236,6 +236,7 @@ struct DesktopView: View {
                                 }.background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !chromeHidden && !hideWideDetailNavBar).hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar || fileFs, hideWindowToolbar: fileFs).hubRemoveSidebarToggle()
                                 .toolbar { detailStageToolbar }
                             }
+                            .navigationSplitViewColumnWidth(min: HubSplitColumnLayout.stageChat.detailMinWidth, ideal: 760)
                         }.navigationSplitViewStyle(.balanced).hubRemoveSidebarToggle().hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().hubDesktopChromeHidden(desktopFullscreen, hideNavBar: fileFs, hideWindowToolbar: fileFs).hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
                         .onKeyPress(.escape) {
                             if isFileFullscreen { setFileFullscreen(false); return .handled }

@@ -1,0 +1,115 @@
+import CoreGraphics
+import Foundation
+
+@main
+enum SplitColumnLayoutTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expectEqual<T: Equatable>(
+        _ actual: T,
+        _ expected: T,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if actual == expected {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr)
+        }
+    }
+
+    private static func expectTrue(
+        _ condition: Bool,
+        _ label: String,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) {
+        if condition {
+            passed += 1
+        } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n", stderr)
+        }
+    }
+
+    static func main() {
+        let stage = HubSplitColumnLayout.stageChat
+        let main = HubSplitColumnLayout.mainSidebar
+
+        // 1. Comfortable minimum & default bounds.
+        expectTrue(stage.minWidth >= 340, "stage_min_width_comfortable")
+        expectTrue(stage.idealWidth >= stage.minWidth, "stage_ideal_ge_min")
+        expectTrue(stage.maxWidth > stage.idealWidth, "stage_max_gt_ideal")
+        expectTrue(stage.detailMinWidth >= 400, "stage_detail_min_comfortable")
+        expectTrue(
+            stage.minWidth + stage.detailMinWidth <= MacWindowFramePolicy.minMainSize.width,
+            "stage_columns_fit_min_window_width"
+        )
+
+        expectTrue(main.minWidth >= 260, "main_min_width_comfortable")
+        expectTrue(main.idealWidth >= main.minWidth, "main_ideal_ge_min")
+        expectTrue(main.maxWidth > main.idealWidth, "main_max_gt_ideal")
+        expectTrue(main.detailMinWidth >= 400, "main_detail_min_comfortable")
+        expectTrue(
+            main.minWidth + main.detailMinWidth <= MacWindowFramePolicy.minMainSize.width,
+            "main_columns_fit_min_window_width"
+        )
+
+        // 2. Initial Stage open (clicking a sub-agent card) uses idealWidth = 360pt when no width saved.
+        expectEqual(stage.resolvedInitialWidth(saved: nil, containerWidth: 1220), 360, "stage_fresh_initial_width")
+        expectEqual(main.resolvedInitialWidth(saved: nil, containerWidth: 1220), 300, "main_fresh_initial_width")
+
+        // 3. Stale narrow cached widths (e.g. 197pt / 203.5pt / 220pt) are always clamped up to minWidth.
+        expectEqual(stage.resolvedInitialWidth(saved: 197, containerWidth: 1220), 340, "stage_stale_197_clamped")
+        expectEqual(stage.resolvedInitialWidth(saved: 203.5, containerWidth: 1220), 340, "stage_stale_203_clamped")
+        expectEqual(stage.resolvedInitialWidth(saved: 280, containerWidth: 1220), 340, "stage_stale_280_clamped")
+        expectEqual(main.resolvedInitialWidth(saved: 172, containerWidth: 1220), 264, "main_stale_172_clamped")
+
+        // 4. Tight window container respects detailMinWidth without violating minWidth.
+        expectEqual(stage.effectiveMaxWidth(containerWidth: 760), 360, "stage_effective_max_at_760")
+        expectEqual(stage.clampedWidth(440, containerWidth: 760), 360, "stage_clamped_at_760_preserves_detail_min")
+        expectEqual(stage.clampedWidth(200, containerWidth: 760), 340, "stage_clamped_min_at_760")
+
+        // 5. Non-drag resting layout correction catches AppKit laying out at ~197-203pt.
+        expectEqual(stage.needsRestCorrection(currentWidth: 197, containerWidth: 1220), 340, "stage_rest_corrects_197")
+        expectEqual(stage.needsRestCorrection(currentWidth: 203.5, containerWidth: 1220), 340, "stage_rest_corrects_203")
+        expectEqual(stage.needsRestCorrection(currentWidth: 360, containerWidth: 1220), nil, "stage_rest_accepts_360")
+        expectEqual(stage.needsRestCorrection(currentWidth: 520, containerWidth: 1220), 480, "stage_rest_corrects_oversized")
+        expectEqual(stage.needsRestCorrection(currentWidth: 0, containerWidth: 1220), nil, "stage_rest_ignores_collapsed_zero")
+
+        // 6. Elastic drag release policy.
+        expectEqual(stage.resolveDragRelease(width: 230, velocity: 0, containerWidth: 1220), .collapse, "drag_below_threshold_collapses")
+        expectEqual(stage.resolveDragRelease(width: 350, velocity: -1100, containerWidth: 1220), .collapse, "fast_flick_left_collapses")
+        expectEqual(stage.resolveDragRelease(width: 290, velocity: 0, containerWidth: 1220), .snapToMin(340), "drag_between_threshold_and_min_rebounds")
+        expectEqual(stage.resolveDragRelease(width: 510, velocity: 0, containerWidth: 1220), .snapToMax(480), "drag_above_max_rebounds")
+        expectEqual(stage.resolveDragRelease(width: 410, velocity: 0, containerWidth: 1220), .settle(410), "drag_in_range_settles")
+
+        // 7. UserDefaults persistence clamps both legacy narrow writes and reload.
+        let suite = "com.jarvislu.pebble.tests.splitWidth.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = SplitColumnWidthStore(defaults: defaults)
+        expectEqual(store.loadWidth(for: stage), nil, "initially_empty_store")
+
+        // Simulate corrupted/legacy narrow persisted value in UserDefaults.
+        defaults.set(197.0, forKey: stage.storageKey)
+        expectEqual(store.loadWidth(for: stage, containerWidth: 1220), 340, "legacy_narrow_defaults_clamped_on_load")
+
+        store.saveWidth(412, for: stage, containerWidth: 1220)
+        expectEqual(store.loadWidth(for: stage, containerWidth: 1220), 412, "valid_width_persisted_and_reloaded")
+        expectEqual(store.loadWidth(for: stage, containerWidth: 760), 360, "reloaded_width_clamped_to_tight_window")
+
+        store.clearWidth(for: stage)
+        expectEqual(store.loadWidth(for: stage), nil, "cleared_width_returns_nil")
+
+        if failed > 0 {
+            fputs("SplitColumnLayoutTests: \(passed) passed, \(failed) failed\n", stderr)
+            exit(1)
+        }
+        print("SplitColumnLayoutTests: \(passed) passed, 0 failed")
+    }
+}

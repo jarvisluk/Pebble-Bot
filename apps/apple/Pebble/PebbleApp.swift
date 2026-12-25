@@ -1705,7 +1705,7 @@ struct RootView: View {
                     .hubSplitInspector(isPresented: inspectorPresented) {
                         Group {
                             if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
-                        }.frame(minHeight: 0).inspectorColumnWidth(min: 320, ideal: 360, max: 440)
+                        }.frame(minHeight: 0).inspectorColumnWidth(min: HubSplitColumnLayout.inspectorMinWidth, ideal: HubSplitColumnLayout.inspectorIdealWidth, max: HubSplitColumnLayout.inspectorMaxWidth)
                         .environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
                     }.onChange(of: selectedBotId) { _, id in
                         if id == nil && router.detailOpen { router.detailOpen = false }
@@ -1743,7 +1743,7 @@ struct RootView: View {
                                 .animation(sidebarMotion, value: router.inSettings)
                             }
                             .frame(minHeight: 0)
-                            .hubNativeElasticSplitColumn(min: 260, ideal: 300, max: 400, collapseThreshold: 190, columnVisibility: $columnVisibility, motionState: mainSplitMotion, velocitySign: -1)
+                            .hubNativeElasticSplitColumn(HubSplitColumnLayout.mainSidebar, columnVisibility: $columnVisibility, motionState: mainSplitMotion, velocitySign: -1)
                     } detail: {
                         let detailBody = Group {
                             if let id = selectedBotId { ChatView(botId: id) } else {
@@ -1789,7 +1789,7 @@ struct RootView: View {
                     .hubSplitInspector(isPresented: inspectorPresented) {
                         Group {
                             if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
-                        }.frame(minHeight: 0).inspectorColumnWidth(min: 320, ideal: 360, max: 440)
+                        }.frame(minHeight: 0).inspectorColumnWidth(min: HubSplitColumnLayout.inspectorMinWidth, ideal: HubSplitColumnLayout.inspectorIdealWidth, max: HubSplitColumnLayout.inspectorMaxWidth)
                         .overlay(alignment: .leading) {
                             Rectangle().fill(platformSeparatorColor).frame(width: 0.5).ignoresSafeArea()
                         }.environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, workspaceVisible).environment(\.hubDesktopKeepalive, desktopKeepalive && !router.inSettings).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)

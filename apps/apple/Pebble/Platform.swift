@@ -3021,15 +3021,16 @@ struct HubStageSplitContainer<Sidebar: View, Detail: View>: View {
     @ViewBuilder var detail: () -> Detail
 
     #if os(macOS)
-    private let minWidth: CGFloat = 300
-    private let idealWidth: CGFloat = 340
-    private let maxWidth: CGFloat = 440
+    private let bounds = HubSplitColumnLayout.stageChat
+    private var minWidth: CGFloat { bounds.minWidth }
+    private var idealWidth: CGFloat { bounds.idealWidth }
+    private var maxWidth: CGFloat { bounds.maxWidth }
     private let rubberBandCoefficient: CGFloat = 0.32
-    private let collapseThreshold: CGFloat = 215
+    private var collapseThreshold: CGFloat { bounds.collapseThreshold }
     private var springAnimation: Animation { .spring(response: 0.30, dampingFraction: 0.80) }
 
-    @State private var sidebarWidth: CGFloat = 340
-    @State private var lastOpenWidth: CGFloat = 340
+    @State private var sidebarWidth: CGFloat = HubSplitColumnLayout.stageChat.idealWidth
+    @State private var lastOpenWidth: CGFloat = HubSplitColumnLayout.stageChat.idealWidth
     @State private var dragStartWidth: CGFloat? = nil
     @State private var lastDragX: CGFloat = 0
     @State private var lastDragTime: TimeInterval = 0
@@ -3101,22 +3102,27 @@ struct HubStageSplitContainer<Sidebar: View, Detail: View>: View {
         isRubberBanding = false
         collapseArmed = false
 
-        let fastFlickLeft = vel < -950 && sidebarWidth < minWidth + 25
+        let action = bounds.resolveDragRelease(width: sidebarWidth, velocity: vel)
         withAnimation(springAnimation) {
-            if sidebarWidth <= collapseThreshold || fastFlickLeft {
+            switch action {
+            case .collapse:
                 columnVisibility = .detailOnly
                 sidebarWidth = 0
-            } else if sidebarWidth < minWidth {
+            case .snapToMin(let target):
                 columnVisibility = .all
-                lastOpenWidth = minWidth
-                sidebarWidth = minWidth
-            } else if sidebarWidth > maxWidth {
+                lastOpenWidth = target
+                sidebarWidth = target
+                SplitColumnWidthStore.shared.saveWidth(target, for: bounds)
+            case .snapToMax(let target):
                 columnVisibility = .all
-                lastOpenWidth = maxWidth
-                sidebarWidth = maxWidth
-            } else {
+                lastOpenWidth = target
+                sidebarWidth = target
+                SplitColumnWidthStore.shared.saveWidth(target, for: bounds)
+            case .settle(let target):
                 columnVisibility = .all
-                lastOpenWidth = sidebarWidth
+                lastOpenWidth = target
+                sidebarWidth = target
+                SplitColumnWidthStore.shared.saveWidth(target, for: bounds)
             }
         }
 
@@ -3204,8 +3210,10 @@ struct HubStageSplitContainer<Sidebar: View, Detail: View>: View {
                 }
         }
         .onAppear {
-            sidebarWidth = columnVisibility == .detailOnly ? 0 : idealWidth
-            lastOpenWidth = idealWidth
+            let saved = SplitColumnWidthStore.shared.loadWidth(for: bounds)
+            let initial = bounds.resolvedInitialWidth(saved: saved)
+            sidebarWidth = columnVisibility == .detailOnly ? 0 : initial
+            lastOpenWidth = initial
             onSidebarWidthChange?(sidebarWidth)
         }
         .onChange(of: sidebarWidth) { _, next in
@@ -3235,11 +3243,7 @@ struct HubStageSplitContainer<Sidebar: View, Detail: View>: View {
 
 #if os(macOS)
 private final class MacNativeElasticSplitCoordinatorView: NSView {
-    var minWidth: CGFloat = 300
-    var maxWidth: CGFloat = 440
-    var hardMinWidth: CGFloat = 200
-    var hardMaxWidth: CGFloat = 496
-    var collapseThreshold: CGFloat = 215
+    var boundsPolicy: SplitColumnBounds = HubSplitColumnLayout.stageChat
     var velocitySign: CGFloat = 1
     var motionState: HubStageSidebarMotionState = .idle
     var onRequestCollapse: (() -> Void)?
@@ -3258,8 +3262,12 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var resizeObserver: NSObjectProtocol?
     private var docFrameObserver: NSObjectProtocol?
     private var liveScrollObserver: NSObjectProtocol?
+    private var mouseDownMonitor: Any?
     private var mouseUpMonitor: Any?
+    private var isDividerMouseDown = false
     private var isDragging = false
+    private var hasAppliedInitialWidth = false
+    private var pendingRestEnforcement = false
     private var lastWidth: CGFloat = 0
     private var lastTime: TimeInterval = 0
     private var smoothedVelocity: CGFloat = 0
@@ -3276,11 +3284,16 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var springStartTime: TimeInterval = 0
     private var springTarget: CGFloat = 0
     private var springMinBound: CGFloat = 160
-    private var springMaxBound: CGFloat = 484
+    private var springMaxBound: CGFloat = 524
     private var springA: CGFloat = 0
     private var springB: CGFloat = 0
     private let springResponse: Double = 0.34
     private let springDamping: Double = 0.72
+
+    private var minWidth: CGFloat { boundsPolicy.minWidth }
+    private var maxWidth: CGFloat { boundsPolicy.effectiveMaxWidth(containerWidth: splitView?.bounds.width ?? 0) }
+    private var hardMinWidth: CGFloat { boundsPolicy.dragHardMinWidth }
+    private var hardMaxWidth: CGFloat { boundsPolicy.dragHardMaxWidth }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -3302,12 +3315,19 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             NotificationCenter.default.removeObserver(obs)
             resizeObserver = nil
         }
+        if let mon = mouseDownMonitor {
+            NSEvent.removeMonitor(mon)
+            mouseDownMonitor = nil
+        }
         if let mon = mouseUpMonitor {
             NSEvent.removeMonitor(mon)
             mouseUpMonitor = nil
         }
         splitView = nil
+        isDividerMouseDown = false
         isDragging = false
+        hasAppliedInitialWidth = false
+        pendingRestEnforcement = false
     }
 
     private func attachToSplitViewIfNeeded() {
@@ -3330,7 +3350,9 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         guard splitView !== sv else { return }
         detach()
         splitView = sv
-        syncSplitItemBounds()
+        hasAppliedInitialWidth = false
+        pendingRestEnforcement = false
+        syncSplitItemBounds(allowElasticOverpull: false)
         if let first = sv.arrangedSubviews.first {
             lastWidth = first.frame.width
         }
@@ -3341,21 +3363,89 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         ) { [weak self] _ in
             self?.handleSplitDidResize()
         }
+        mouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            self?.handleMouseDown(event)
+            return event
+        }
         mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
             self?.handleMouseUp()
             return event
         }
+        // Defer setPosition off the current AppKit layout pass to avoid layout recursion,
+        // and verify once more after SwiftUI NavigationSplitView toolbar/layout settles.
+        scheduleRestingWidthEnforcement()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.scheduleRestingWidthEnforcement()
+        }
     }
 
-    func syncSplitItemBounds() {
+    private func scheduleRestingWidthEnforcement() {
+        guard !pendingRestEnforcement else { return }
+        pendingRestEnforcement = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingRestEnforcement = false
+            self.applyInitialWidthIfNeeded()
+            self.enforceRestingWidthIfNeeded()
+        }
+    }
+
+    func syncSplitItemBounds(allowElasticOverpull: Bool? = nil) {
         guard let sv = splitView,
               let svc = sv.delegate as? NSSplitViewController,
               let item = svc.splitViewItems.first else { return }
-        if abs(item.minimumThickness - hardMinWidth) > 0.5 {
-            item.minimumThickness = hardMinWidth
+        let elastic = allowElasticOverpull ?? (isDividerMouseDown || isDragging || isSpringRunning)
+        let targetMin = elastic ? hardMinWidth : boundsPolicy.minWidth
+        let targetMax = elastic ? hardMaxWidth : boundsPolicy.maxWidth
+        if abs(item.minimumThickness - targetMin) > 0.5 {
+            item.minimumThickness = targetMin
         }
-        if abs(item.maximumThickness - hardMaxWidth) > 0.5 {
-            item.maximumThickness = hardMaxWidth
+        if abs(item.maximumThickness - targetMax) > 0.5 {
+            item.maximumThickness = targetMax
+        }
+        if boundsPolicy.detailMinWidth > 0, svc.splitViewItems.count >= 2 {
+            let detailItem = svc.splitViewItems[1]
+            if abs(detailItem.minimumThickness - boundsPolicy.detailMinWidth) > 0.5 {
+                detailItem.minimumThickness = boundsPolicy.detailMinWidth
+            }
+        }
+    }
+
+    private func applyInitialWidthIfNeeded() {
+        guard !hasAppliedInitialWidth, !isCollapsed, !isDragging, !isDividerMouseDown, !isSpringRunning,
+              let sv = splitView else { return }
+        let containerW = sv.bounds.width
+        guard containerW > 1 else { return }
+        syncSplitItemBounds(allowElasticOverpull: false)
+        let saved = SplitColumnWidthStore.shared.loadWidth(for: boundsPolicy, containerWidth: containerW)
+        let target = boundsPolicy.resolvedInitialWidth(saved: saved, containerWidth: containerW)
+        hasAppliedInitialWidth = true
+        if let cur = currentSidebarWidth(), abs(cur - target) > 1 {
+            snapDivider(to: target)
+        } else if let cur = currentSidebarWidth() {
+            lastWidth = cur
+        }
+    }
+
+    private func enforceRestingWidthIfNeeded() {
+        guard !isCollapsed, !isDragging, !isDividerMouseDown, !isSpringRunning,
+              let sv = splitView, let width = currentSidebarWidth(), width > 1 else { return }
+        syncSplitItemBounds(allowElasticOverpull: false)
+        if let corrected = boundsPolicy.needsRestCorrection(currentWidth: width, containerWidth: sv.bounds.width) {
+            snapDivider(to: corrected)
+        }
+    }
+
+    private func handleMouseDown(_ event: NSEvent) {
+        guard let sv = splitView, let win = sv.window, event.window === win,
+              !isCollapsed, let first = sv.arrangedSubviews.first, !sv.isSubviewCollapsed(first) else { return }
+        let pt = sv.convert(event.locationInWindow, from: nil)
+        guard pt.y >= sv.bounds.minY && pt.y <= sv.bounds.maxY else { return }
+        let dividerX = first.frame.maxX
+        let slop: CGFloat = 10
+        if pt.x >= dividerX - slop && pt.x <= dividerX + max(1, sv.dividerThickness) + slop {
+            isDividerMouseDown = true
+            syncSplitItemBounds(allowElasticOverpull: true)
         }
     }
 
@@ -3375,6 +3465,13 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
                 handleMouseUp()
                 return
             }
+            if !isCollapsed, !isSpringRunning, width > 1 {
+                let containerW = sv.bounds.width
+                if (!hasAppliedInitialWidth && containerW > 1) ||
+                    boundsPolicy.needsRestCorrection(currentWidth: width, containerWidth: containerW) != nil {
+                    scheduleRestingWidthEnforcement()
+                }
+            }
             lastWidth = width
             return
         }
@@ -3384,6 +3481,8 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             guard abs(width - lastWidth) >= 0.5 else { return }
             cancelSpring(resetMotion: false)
             isDragging = true
+            isDividerMouseDown = true
+            syncSplitItemBounds(allowElasticOverpull: true)
             smoothedVelocity = 0
             lastAppliedLagX = 0
             lastAppliedStretchX = 0
@@ -3407,51 +3506,52 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     }
 
     private func handleMouseUp() {
-        guard isDragging else { return }
+        let wasDividerDown = isDividerMouseDown
+        isDividerMouseDown = false
+        guard isDragging else {
+            if wasDividerDown && !isSpringRunning {
+                syncSplitItemBounds(allowElasticOverpull: false)
+                enforceRestingWidthIfNeeded()
+            }
+            return
+        }
         isDragging = false
+        let containerW = splitView?.bounds.width ?? 0
         let width = currentSidebarWidth() ?? lastWidth
         let vel = smoothedVelocity
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
-        let fastFlickLeft = vel < -950 && width < minWidth + 25
-        if width <= collapseThreshold || fastFlickLeft {
+        switch boundsPolicy.resolveDragRelease(width: width, velocity: vel, containerWidth: containerW) {
+        case .collapse:
+            syncSplitItemBounds(allowElasticOverpull: false)
             settleMotionState()
             onRequestCollapse?()
-            return
-        }
-
-        if width < minWidth {
+        case .snapToMin(let target), .snapToMax(let target):
+            SplitColumnWidthStore.shared.saveWidth(target, for: boundsPolicy, containerWidth: containerW)
             if reduceMotion {
-                snapDivider(to: minWidth)
+                snapDivider(to: target)
+                syncSplitItemBounds(allowElasticOverpull: false)
                 settleMotionState()
             } else {
-                startSpring(from: width, to: minWidth, initialVelocity: vel * 0.35)
+                startSpring(from: width, to: target, initialVelocity: vel * 0.35)
             }
-        } else if width > maxWidth {
-            if reduceMotion {
-                snapDivider(to: maxWidth)
-                settleMotionState()
-            } else {
-                startSpring(from: width, to: maxWidth, initialVelocity: vel * 0.35)
-            }
-        } else {
+        case .settle(let settled):
+            syncSplitItemBounds(allowElasticOverpull: false)
+            SplitColumnWidthStore.shared.saveWidth(settled, for: boundsPolicy, containerWidth: containerW)
             settleMotionState()
         }
     }
 
     private func ensureWidthWithinBoundsAfterExpand() {
-        guard !isDragging, !isSpringRunning, let width = currentSidebarWidth(), width > 1 else { return }
-        if width < minWidth {
+        guard !isDragging, !isDividerMouseDown, !isSpringRunning,
+              let sv = splitView, let width = currentSidebarWidth(), width > 1 else { return }
+        syncSplitItemBounds(allowElasticOverpull: false)
+        if let corrected = boundsPolicy.needsRestCorrection(currentWidth: width, containerWidth: sv.bounds.width) {
             if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                snapDivider(to: minWidth)
+                snapDivider(to: corrected)
             } else {
-                startSpring(from: width, to: minWidth, initialVelocity: 0)
-            }
-        } else if width > maxWidth {
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                snapDivider(to: maxWidth)
-            } else {
-                startSpring(from: width, to: maxWidth, initialVelocity: 0)
+                syncSplitItemBounds(allowElasticOverpull: true)
+                startSpring(from: width, to: corrected, initialVelocity: 0)
             }
         }
     }
@@ -3541,6 +3641,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         springDisplayLink = nil
         isSpringRunning = false
         if resetMotion {
+            syncSplitItemBounds(allowElasticOverpull: false)
             settleMotionState()
         }
     }
@@ -3742,11 +3843,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 }
 
 private struct MacNativeElasticSplitBridge: NSViewRepresentable {
-    var minWidth: CGFloat
-    var maxWidth: CGFloat
-    var hardMinWidth: CGFloat
-    var hardMaxWidth: CGFloat
-    var collapseThreshold: CGFloat
+    var boundsPolicy: SplitColumnBounds
     @Binding var columnVisibility: NavigationSplitViewVisibility
     var motionState: HubStageSidebarMotionState
     var velocitySign: CGFloat
@@ -3762,12 +3859,8 @@ private struct MacNativeElasticSplitBridge: NSViewRepresentable {
     }
 
     private func configure(_ v: MacNativeElasticSplitCoordinatorView) {
-        v.minWidth = minWidth
-        v.maxWidth = maxWidth
-        v.hardMinWidth = hardMinWidth
-        v.hardMaxWidth = hardMaxWidth
+        v.boundsPolicy = boundsPolicy
         v.syncSplitItemBounds()
-        v.collapseThreshold = collapseThreshold
         v.motionState = motionState
         v.velocitySign = velocitySign
         v.isCollapsed = (columnVisibility == .detailOnly)
@@ -3788,26 +3881,17 @@ extension View {
 
     @ViewBuilder
     func hubNativeElasticSplitColumn(
-        min minWidth: CGFloat,
-        ideal idealWidth: CGFloat,
-        max maxWidth: CGFloat,
-        collapseThreshold: CGFloat,
+        _ bounds: SplitColumnBounds,
         columnVisibility: Binding<NavigationSplitViewVisibility>,
         motionState: HubStageSidebarMotionState,
         velocitySign: CGFloat
     ) -> some View {
         #if os(macOS)
-        let hardMin = max(160, collapseThreshold - 18)
-        let hardMax = maxWidth + 44
         self
-            .navigationSplitViewColumnWidth(min: hardMin, ideal: idealWidth, max: hardMax)
+            .navigationSplitViewColumnWidth(min: bounds.minWidth, ideal: bounds.idealWidth, max: bounds.maxWidth)
             .background(
                 MacNativeElasticSplitBridge(
-                    minWidth: minWidth,
-                    maxWidth: maxWidth,
-                    hardMinWidth: hardMin,
-                    hardMaxWidth: hardMax,
-                    collapseThreshold: collapseThreshold,
+                    boundsPolicy: bounds,
                     columnVisibility: columnVisibility,
                     motionState: motionState,
                     velocitySign: velocitySign
@@ -3815,7 +3899,7 @@ extension View {
                 .allowsHitTesting(false)
             )
         #else
-        self.navigationSplitViewColumnWidth(min: minWidth, ideal: idealWidth, max: maxWidth)
+        self.navigationSplitViewColumnWidth(min: bounds.minWidth, ideal: bounds.idealWidth, max: bounds.maxWidth)
         #endif
     }
 }

@@ -294,7 +294,7 @@ struct BotInfoSidebarView: View {
 
             bottomStatusSummary
         }
-        .frame(width: 204)
+        .frame(width: HubSplitColumnLayout.botInfoNavWidth)
         .frame(maxHeight: .infinity)
         .sensoryFeedback(.selection, trigger: router.botInfoSection)
         }
