@@ -29,6 +29,21 @@ export function renderSettingsMain(ctx) {
       </div>
       <div class="pb-set-foot">${isZh ? 'Pebble v0.3.28 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.28 · Preferences stay local on device.'}</div>
     `;
+  } else if (state.settingsTab === 'voice') {
+    body = `
+      <div class="pb-set-group-lbl">${isZh ? '语音识别与输入' : 'Recognition & Input'}</div>
+      <div class="pb-set-card">
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '识别引擎' : 'Recognition Engine'}</div><div class="pb-set-d">${isZh ? '设备端本地模型与系统自带语音识别切换' : 'Switch between on-device local ASR and system dictation'}</div></div>
+          <span class="pb-sem-ok">${isZh ? 'Qwen3-ASR 0.6B' : 'Qwen3-ASR 0.6B'}</span>
+        </div>
+        <div class="pb-set-row">
+          <div><div class="pb-set-k">${isZh ? '语音润色代理' : 'Voice Polish Agent'}</div><div class="pb-set-d">${isZh ? '识别后自动修正标点、同音字并结合自定义词表润色' : 'Fixes punctuation, homophones, and code vocabulary after dictation'}</div></div>
+          <span class="pb-sem-ok">${isZh ? '跟随后台模型' : 'Follow Background'}</span>
+        </div>
+      </div>
+      <div class="pb-set-foot">${isZh ? '未聚焦输入框时长按，或点击独立麦克风按钮即可启用语音识别。' : 'Long-press the unfocused input box or tap the mic button to dictate.'}</div>
+    `;
   } else if (state.settingsTab === 'models') {
     body = `
       <div class="pb-set-group-lbl">${isZh ? '已登录的本地 Harness 订阅' : 'Authenticated Local Harnesses'}</div>
@@ -182,7 +197,7 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-foot">${isZh ? '纯 Go 用户态 QUIC + Ed25519 后量子 mTLS，无需安装外部 Tailscale / VPN。' : 'Pure-Go userland QUIC + Ed25519 post-quantum mTLS. No external VPN required.'}</div>
     `;
   }
-  const titles = { general: isZh ? '通用' : 'General', system: isZh ? '系统' : 'System', models: isZh ? '模型' : 'Models', quota: isZh ? '额度' : 'Quota', context: isZh ? '上下文' : 'Context', memory: isZh ? '记忆' : 'Memory', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', remote: isZh ? '设备与网络' : 'Devices & Network', desktop: isZh ? '桌面操控' : 'Desktop Control' };
+  const titles = { general: isZh ? '通用' : 'General', voice: isZh ? '语音输入' : 'Voice Input', system: isZh ? '系统' : 'System', models: isZh ? '模型' : 'Models', quota: isZh ? '额度' : 'Quota', context: isZh ? '上下文' : 'Context', memory: isZh ? '记忆' : 'Memory', bots: isZh ? '机器人' : 'Bots', projects: isZh ? '项目' : 'Projects', routines: isZh ? '定时任务' : 'Routines', vault: isZh ? '密钥库' : 'Vault', remote: isZh ? '设备与网络' : 'Devices & Network', desktop: isZh ? '桌面操控' : 'Desktop Control' };
   return `
     <div class="pb-set-main">
       <div class="pb-set-hd">

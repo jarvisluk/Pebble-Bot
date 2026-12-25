@@ -749,7 +749,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     }
     var tabs: [SettingsTab] {
         switch self {
-        case .app: return [.general, .system]
+        case .app: return [.general, .voice, .system]
         case .agent: return [.models, .quota, .context, .memory]
         case .workspace: return [.bots, .projects, .routines, .vault]
         case .devices: return [.remote, .desktop]
@@ -794,6 +794,7 @@ enum RemoteSubTab: String, CaseIterable, Identifiable, Hashable {
 }
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
+    case voice
     case system
     case models
     case quota
@@ -808,7 +809,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var group: SettingsGroup {
         switch self {
-        case .general, .system: return .app
+        case .general, .voice, .system: return .app
         case .models, .quota, .context, .memory: return .agent
         case .bots, .projects, .routines, .vault: return .workspace
         case .remote, .desktop: return .devices
@@ -817,6 +818,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var titleKey: String {
         switch self {
         case .general: return "tabGeneral"
+        case .voice: return "tabVoice"
         case .system: return "tabSystem"
         case .models: return "tabModels"
         case .quota: return "tabQuota"
@@ -833,6 +835,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .general: return "slider.horizontal.3"
+        case .voice: return "mic"
         case .system: return "checkmark.shield"
         case .models: return "cpu"
         case .quota: return "gauge.with.dots.needle.67percent"

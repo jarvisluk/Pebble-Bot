@@ -408,6 +408,7 @@ internal val PebbleStore.resolvedUIModeImpl: ResolvedUIMode
 internal val PebbleStore.visibleSettingsTabsImpl: Set<String>
     get() = setOf(
         "general",
+        "voice",
         "system",
         "models",
         "quota",

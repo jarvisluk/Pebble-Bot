@@ -39,6 +39,7 @@ const QuotaTab = lazy(() => import('./QuotaTab').then((m) => ({ default: m.Quota
 const RoutinesTab = lazy(() => import('./RoutinesTab').then((m) => ({ default: m.RoutinesTab })));
 const SystemTab = lazy(() => import('./SystemTab').then((m) => ({ default: m.SystemTab })));
 const VaultTab = lazy(() => import('./VaultTab').then((m) => ({ default: m.VaultTab })));
+const VoiceTab = lazy(() => import('./VoiceTab').then((m) => ({ default: m.VoiceTab })));
 
 interface SettingsViewProps {
   hidden: boolean;
@@ -102,6 +103,7 @@ const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
 
 const TAB_TITLE_KEY: Record<SettingsTab, string> = {
   general: 'tabGeneral',
+  voice: 'tabVoice',
   system: 'tabSystem',
   models: 'tabModels',
   quota: 'tabQuota',
@@ -169,6 +171,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [modelsDirty, setModelsDirty] = useState(false);
+  const [voiceDirty, setVoiceDirty] = useState(false);
   const [contextDirty, setContextDirty] = useState(false);
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [, setModelsSaving] = useState(false);
@@ -212,13 +215,23 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 
   const modelsSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const modelsResetRef = useRef<(() => void) | null>(null);
+  const voiceSaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const voiceResetRef = useRef<(() => void) | null>(null);
   const contextSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const contextResetRef = useRef<(() => void) | null>(null);
   const memorySaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const memoryResetRef = useRef<(() => void) | null>(null);
 
   const activeDirty =
-    tab === 'models' ? modelsDirty : tab === 'context' ? contextDirty : tab === 'memory' ? memoryDirty : false;
+    tab === 'models'
+      ? modelsDirty
+      : tab === 'voice'
+        ? voiceDirty
+        : tab === 'context'
+          ? contextDirty
+          : tab === 'memory'
+            ? memoryDirty
+            : false;
 
   useEffect(() => {
     onDirtyChange?.(activeDirty);
@@ -226,6 +239,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 
   const activeSave = useCallback(async (): Promise<boolean> => {
     if (tab === 'models' && modelsSaveRef.current) return modelsSaveRef.current();
+    if (tab === 'voice' && voiceSaveRef.current) return voiceSaveRef.current();
     if (tab === 'context' && contextSaveRef.current) return contextSaveRef.current();
     if (tab === 'memory' && memorySaveRef.current) return memorySaveRef.current();
     return true;
@@ -233,6 +247,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
 
   const activeReset = useCallback(() => {
     modelsResetRef.current?.();
+    voiceResetRef.current?.();
     contextResetRef.current?.();
     memoryResetRef.current?.();
   }, []);
@@ -413,6 +428,23 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               onRunningSendModeChange={handleRunningSendModeChange}
               onConfirm={onConfirm}
               onToast={onToast}
+            />
+          )}
+
+          {tab === 'voice' && (
+            <VoiceTab
+              active={activePane}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
+              lang={lang}
+              onToast={onToast}
+              onSettingsUpdated={onSettingsUpdated}
+              onLoadModels={onLoadModels}
+              onOpenModelsSettings={onSelectTab ? handleOpenModelsRouting : undefined}
+              onDirtyChange={setVoiceDirty}
+              saveRef={voiceSaveRef}
+              resetRef={voiceResetRef}
             />
           )}
 

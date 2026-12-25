@@ -187,6 +187,7 @@ export interface VisibleTabsInput {
 export function getVisibleSettingsTabs(_input: VisibleTabsInput): Set<SettingsTab> {
   return new Set<SettingsTab>([
     'general',
+    'voice',
     'system',
     'models',
     'quota',
