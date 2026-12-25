@@ -27,7 +27,7 @@ export function renderSettingsMain(ctx) {
           </div>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.28 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.28 · Preferences stay local on device.'}</div>
+      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.70 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.70 · Preferences stay local on device.'}</div>
     `;
   } else if (state.settingsTab === 'voice') {
     body = `
@@ -148,7 +148,7 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-group-lbl">${isZh ? '主机更新与诊断' : 'Host Update & Diagnostics'}</div>
       <div class="pb-set-card">
         <div class="pb-set-row">
-          <div><div class="pb-set-k">Pebble v0.3.28</div><div class="pb-set-d">${isZh ? '自动检查更新 · 同步更新其他设备' : 'Auto-check · Update peer devices automatically'}</div></div>
+          <div><div class="pb-set-k">Pebble v0.3.70</div><div class="pb-set-d">${isZh ? '自动检查更新 · 同步更新其他设备' : 'Auto-check · Update peer devices automatically'}</div></div>
           <span class="pb-sem-ok">${isZh ? '已是最新版本' : 'Up to date'}</span>
         </div>
         <div class="pb-set-row">
