@@ -61,7 +61,7 @@
         "基于独立 Git Worktree 的多分支并发分身（Ripples），实时审 Diff 与一键合入/回滚",
         "一项目一常驻 Bot（1 Bot = 1 工作区），本地 Markdown 记忆、每日 Dream 整理与定时巡检（Routines）",
         "内置纯 Go 多协议私有内网，支持扫码与跨版本兼容配对（读写分离同步）、免开端口、离线编辑自动合并、主机休眠备机接力与零代理登录态隔离",
-        "后量子加密 Pebble Vault（ML-KEM-1024 + XChaCha20-Poly1305）与本地/跨节点联邦宿主 MCP 聚合网关，密钥永不进提示词",
+        "后量子加密 Pebble Vault（ML-KEM-1024 + XChaCha20-Poly1305）与本地/跨节点联邦宿主 MCP 聚合网关，凭据在对话上下文之外隔离注入",
         "低干扰原生 4K60 远程桌面，优先隔离浏览器与虚拟屏幕，键鼠一动即让位，遇 2FA 自动暂停接管",
         "支持 Ed25519 签名校验、防降级、回滚保护与空闲自动应用的自更新，以及按账号额度/燃尽率与每日上限告警、推送分类开关和项目同步分叉提醒",
         "全端原生客户端：macOS（Apple 公证直装 .dmg）、iOS & iPadOS（App Store 全球 174 区与 TestFlight）、Android、Linux、Windows 与内嵌 Web"
@@ -114,7 +114,7 @@
           "name": "我的登录态、API Key 或密码会离开本机或进入大模型上下文吗？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "不会。各 CLI 的 OAuth 会话与 API Key 严格留在登录所在的机器上，Pebble Vault 托管的密码与 Token 也绝不以明文进入对话记录或大模型提示词。底层采用每条凭据独立 HKDF-SHA512 + XChaCha20-Poly1305 加密、X25519 + ML-KEM-1024 混合后量子密钥环同步，依托系统钥匙串/Keystore 无主密码解锁，并通过 pebble mcp 或 0600 临时文件按最小权限注入。"
+            "text": "不会。各 CLI 的 OAuth 会话与 API Key 仅保留在登录所在的机器上，Pebble Vault 托管的密码与 Token 在对话记录和大模型上下文之外隔离注入。底层采用每条凭据独立 HKDF-SHA512 + XChaCha20-Poly1305 加密、X25519 + ML-KEM-1024 混合后量子密钥环同步，依托系统钥匙串/Keystore 无主密码解锁，并通过 pebble mcp 或 0600 临时文件按最小权限注入。"
           }
         },
         {
@@ -351,7 +351,7 @@ Bot 优先在隔离浏览器或虚拟屏操作，你一动键鼠立刻让位，�
 </div>
 </article>
 <article class="card carousel-card">
-<h3 data-i18n="card.secrets.title">06 · 密钥永不进提示词</h3>
+<h3 data-i18n="card.secrets.title">06 · 凭据隔离注入</h3>
 <p data-i18n="card.secrets.desc">
 Pebble Vault 面容/指纹解锁隔离托管账号与密钥，Bot 按最小权限调用，明文不入上下文。
 </p>
@@ -394,7 +394,7 @@ macOS 菜单栏常驻，iPad 分屏审 Diff，iPhone 灵动岛盯进度，另有
 <div class="section-head-row">
 <div class="section-head">
 <div class="section-kicker" data-i18n="mesh.kicker">私有内网与多机路由</div>
-<h2 data-i18n="mesh.title">内置私有内网，登录态永不离机。</h2>
+<h2 data-i18n="mesh.title">内置私有内网，登录态留在本机。</h2>
 <p data-i18n="mesh.sub">
 免外部 VPN，免开 22 端口。跨网自动择优直连，把 Bot 调度到最合适的机器运行。
 </p>
@@ -659,7 +659,7 @@ iPad 调度审 Diff，iPhone 灵动岛盯进度。App Store（全球 174 区，�
 <article class="card">
 <h3 data-i18n="sec.2.title">登录态留本机</h3>
 <p data-i18n="sec.2.desc">
-各 CLI 的 OAuth 与 API Key 严格留在登录设备，绝不跨机代理。
+各 CLI 的 OAuth 与 API Key 仅保留在登录设备本地，按需在原机执行。
 </p>
 </article>
 <article class="card card-has-peek">
@@ -687,7 +687,7 @@ Pebble Vault 隔离注入凭据，明文不入上下文；桌面操作白名单�
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q3">我的登录态、API Key 或密码会离开本机或进入提示词吗？</summary>
-<div class="faq-a"><p data-i18n="faq.a3">不会，CLI 登录态严格留本机，Vault 凭据明文永不进大模型上下文。底层采用 HKDF-SHA512 + XChaCha20-Poly1305 加密、X25519 + ML-KEM-1024 密钥环同步、系统钥匙串解锁与 pebble mcp / 0600 临时文件注入。</p></div>
+<div class="faq-a"><p data-i18n="faq.a3">不会。CLI 登录态仅保留在登录设备本地，Vault 凭据在对话上下文之外隔离注入。底层采用 HKDF-SHA512 + XChaCha20-Poly1305 加密、X25519 + ML-KEM-1024 密钥环同步、系统钥匙串解锁与 pebble mcp / 0600 临时文件注入。</p></div>
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q4">多分支并发（Ripples）和 MCP 怎么配合使用？</summary>
@@ -707,7 +707,7 @@ Pebble Vault 隔离注入凭据，明文不入上下文；桌面操作白名单�
 <footer class="wrap footer">
 <div style="display:flex;align-items:center;gap:10px;">
 <span data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="20"></span>
-<span data-i18n="footer.copy">MIT-NC + No Claude 许可（禁止商用与 Claude 使用） · 基于 Go、SwiftUI、Jetpack Compose 与 React 构建。</span>
+<span data-i18n="footer.copy">MIT-NC + No Claude 许可 · 基于 Go、SwiftUI、Jetpack Compose 与 React 构建。</span>
 </div>
 <div class="footer-links">
 <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-i18n="footer.github">GitHub</a>

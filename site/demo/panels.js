@@ -60,7 +60,7 @@ export function renderSettingsMain(ctx) {
           </div>`
         ).join('')}
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble 直接调用本机 CLI 会话，绝不跨机代理或复制 OAuth Token。' : 'Pebble invokes your local CLI sessions directly—never proxying OAuth tokens across peers.'}</div>
+      <div class="pb-set-foot">${isZh ? 'Pebble 直接调用本机 CLI 会话，登录态仅保留在原设备本地。' : 'Pebble invokes your local CLI sessions directly, keeping OAuth tokens on the host device.'}</div>
     `;
   } else if (state.settingsTab === 'quota') {
     body = `
@@ -99,7 +99,7 @@ export function renderSettingsMain(ctx) {
           <span class="pb-lilac-pill">TOTP</span>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? '明文密钥绝不进入对话记录或 LLM 上下文。' : 'Plaintext secrets never enter chat history or LLM context.'}</div>
+      <div class="pb-set-foot">${isZh ? '密钥仅在本地隔离注入，不进入对话记录或 LLM 上下文。' : 'Secrets are injected locally outside chat history and LLM context.'}</div>
     `;
   } else if (state.settingsTab === 'routines') {
     body = `

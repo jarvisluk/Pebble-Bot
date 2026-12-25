@@ -408,7 +408,7 @@ func (h *Hub) materializeVaultCheckout(ctx context.Context, svc *vault.Service, 
 			CredentialID: rec.PasskeyCredentialID,
 			Username:     rec.Username,
 		}}
-		out.Note = "Passkey private keys are never written to disk; call /api/vault/passkey/assert or use_vault_passkey to sign a WebAuthn assertion."
+		out.Note = "Passkey signing runs in memory; call /api/vault/passkey/assert or use_vault_passkey to sign a WebAuthn assertion."
 	case vault.KindPersonalInfo:
 		vals := make(map[string]string, len(sec.CustomFields)+1)
 		for k, v := range sec.CustomFields {

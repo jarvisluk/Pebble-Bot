@@ -245,7 +245,7 @@ func (s *HTTPServer) handleVaultRevealItem(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if p := authPrincipalFromRequest(r); p.IsChief {
-		writeForbidden(w, "vault_forbidden", "vault plaintext reveal is restricted to owners (even Chief/Primary Bot cannot reveal plaintext secrets)")
+		writeForbidden(w, "vault_forbidden", "vault plaintext reveal requires owner authentication")
 		return
 	}
 	svc, err := s.ensureVaultWithMirror()

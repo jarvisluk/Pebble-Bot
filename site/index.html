@@ -61,7 +61,7 @@
         "Parallel Git worktree Ripples with live diff review, test verification, and one-click land or rollback",
         "Persistent project bots (1 Bot = 1 Workspace) with local Markdown memory, nightly Dream consolidation, and Scheduled Routines",
         "Built-in pure-Go multi-protocol private mesh with QR & cross-version pairing (read/write sync split), zero open ports, offline sync, standby failover, and zero-proxy OAuth isolation",
-        "Post-quantum Pebble Vault (ML-KEM-1024 + XChaCha20-Poly1305) and federated local/cross-node host MCP aggregator gateway—secrets never enter LLM prompts",
+        "Post-quantum Pebble Vault (ML-KEM-1024 + XChaCha20-Poly1305) and federated local/cross-node host MCP aggregator gateway with off-prompt credential injection",
         "Non-intrusive 4K60 native remote desktop with isolated browsers, mouse-yield leases, and 2FA takeover pause",
         "Ed25519-signed auto-updates (anti-downgrade, rollback guard, idle auto-apply), per-account quota burn-rate & daily-cap alerts, push notification category toggles, and repo sync divergence alerts",
         "Native clients for macOS (Apple notarized .dmg), iOS & iPadOS (App Store 174 regions & TestFlight), Android, Linux, Windows, and embedded Web UI"
@@ -114,7 +114,7 @@
           "name": "Do my CLI logins, API keys, or Vault passwords ever leave my machine or enter LLM prompts?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Your CLI OAuth sessions and API keys stay strictly on the host where you signed in, and Pebble Vault never exposes plaintext to chat history or LLM context. Technically, Vault encrypts items with HKDF-SHA512 + XChaCha20-Poly1305, syncs keyrings via X25519 + ML-KEM-1024 hybrid post-quantum KEM, unlocks via OS Keychain/Keystore, and injects scoped secrets via pebble mcp or 0600 TTL files."
+            "text": "No. Your CLI OAuth sessions and API keys stay local on the host where you signed in, and Pebble Vault injects scoped credentials outside chat history and LLM context. Vault encrypts items with HKDF-SHA512 + XChaCha20-Poly1305, syncs keyrings via X25519 + ML-KEM-1024 hybrid post-quantum KEM, unlocks via OS Keychain/Keystore, and delivers secrets via pebble mcp or 0600 TTL files."
           }
         },
         {
@@ -367,9 +367,9 @@ Bots work in isolated windows or virtual displays—yielding the instant you tou
 </div>
 </article>
 <article class="card carousel-card">
-<h3 data-i18n="card.secrets.title">06 · Secrets never enter prompts.</h3>
+<h3 data-i18n="card.secrets.title">06 · Off-prompt secret injection.</h3>
 <p data-i18n="card.secrets.desc">
-Pebble Vault locks logins, tokens, SSH keys, and TOTP behind Face ID—scoped to bots, never in LLM context.
+Pebble Vault locks logins, tokens, SSH keys, and TOTP behind Face ID, injecting scoped credentials outside LLM context.
 </p>
 <div class="card-meta-row">
 <span class="chip">Pebble Vault</span>
@@ -675,7 +675,7 @@ Short-lived QR pairing with live device revocation—no static passwords or open
 <article class="card">
 <h3 data-i18n="sec.2.title">Logins stay on host</h3>
 <p data-i18n="sec.2.desc">
-CLI OAuth sessions and API keys never leave the machine where you signed in.
+CLI OAuth sessions and API keys stay strictly on the machine where you signed in.
 </p>
 </article>
 <article class="card card-has-peek">
@@ -703,7 +703,7 @@ Pebble Vault injects scoped secrets off-prompt; desktop actions use a tool allow
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q3">Do my logins, API keys, or Vault passwords ever leave my machine or enter prompts?</summary>
-<div class="faq-a"><p data-i18n="faq.a3">No—CLI OAuth stays strictly on your host and Vault plaintext never enters LLM context. Vault uses HKDF-SHA512 + XChaCha20-Poly1305, X25519 + ML-KEM-1024 keyring sync, OS Keychain/Keystore unlock, and pebble mcp / 0600 TTL injection.</p></div>
+<div class="faq-a"><p data-i18n="faq.a3">No—CLI OAuth stays local on your host, and Pebble Vault injects credentials outside LLM context using HKDF-SHA512 + XChaCha20-Poly1305, X25519 + ML-KEM-1024 keyring sync, OS Keychain/Keystore unlock, and pebble mcp / 0600 TTL injection.</p></div>
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q4">How do parallel branches (Ripples) and MCP work together?</summary>
