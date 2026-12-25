@@ -134,6 +134,7 @@ func v2InputEventToUnified(ev V2InputEvent, m V2DisplayMetrics) desktop.UnifiedI
 		Gesture:     ev.Gesture,
 		Scale:       ev.Scale,
 		Rotation:    ev.Rotation,
+		Phase:       ev.Phase,
 		Pressure:    ev.Pressure,
 		TiltX:       ev.TiltX,
 		TiltY:       ev.TiltY,

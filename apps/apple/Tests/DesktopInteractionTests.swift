@@ -292,6 +292,20 @@ final class DesktopInteractionTests: XCTestCase {
     }
 
     func testGestureEventBuildersAndSwipeClassification() {
+        #if os(macOS)
+        XCTAssertEqual(DesktopGestureMode.platformDefault, .remoteGestures)
+        #else
+        XCTAssertEqual(DesktopGestureMode.platformDefault, .localZoom)
+        #endif
+        XCTAssertEqual(DesktopGestureEventBuilder.pinchFactor(fromMagnification: 0.25), 1.25, accuracy: 0.001)
+        XCTAssertEqual(DesktopGestureEventBuilder.pinchFactor(fromMagnification: -2.0), 0.1, accuracy: 0.001)
+        XCTAssertEqual(DesktopGestureEventBuilder.pinchFactor(fromMagnification: 20.0), 10.0, accuracy: 0.001)
+        XCTAssertEqual(DesktopGestureEventBuilder.pinchFactor(fromMagnification: .nan), 1.0, accuracy: 0.001)
+        XCTAssertEqual(DesktopGestureEventBuilder.phaseString(began: true, ended: false, cancelled: false), "began")
+        XCTAssertEqual(DesktopGestureEventBuilder.phaseString(began: false, ended: false, cancelled: false), "changed")
+        XCTAssertEqual(DesktopGestureEventBuilder.phaseString(began: false, ended: true, cancelled: false), "ended")
+        XCTAssertEqual(DesktopGestureEventBuilder.phaseString(began: false, ended: true, cancelled: true), "cancelled")
+
         let pinch = DesktopGestureEventBuilder.pinch(scale: 1.4, phase: "changed", nx: 0.25, ny: 0.75)
         XCTAssertEqual(pinch["kind"] as? String, "gesture")
         XCTAssertEqual(pinch["gesture"] as? String, "pinch")

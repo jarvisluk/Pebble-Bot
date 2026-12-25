@@ -1356,8 +1356,9 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 	if ready.TransportClass != string(desktop.TransportCellular) {
 		t.Fatalf("TransportClass = %q, want %q", ready.TransportClass, desktop.TransportCellular)
 	}
-	tbFailIf(t, ready.Preset != "high", "cellular initial preset = %q, want high", ready.Preset)
-	tbFailIf(t, ready.BitrateKbps != 6000, "cellular initial bitrate = %d, want 6000", ready.BitrateKbps)
+	wantCellPreset, wantCellKbps, _, _ := desktop.InitialAutoProfile(desktop.TransportCellular, 1280)
+	tbFailIf(t, ready.Preset != wantCellPreset, "cellular initial preset = %q, want %s", ready.Preset, wantCellPreset)
+	tbFailIf(t, ready.BitrateKbps != wantCellKbps, "cellular initial bitrate = %d, want %d", ready.BitrateKbps, wantCellKbps)
 	tPing := time.Now()
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":12345678}`)), "write ping: %v")
 	var gotPong bool

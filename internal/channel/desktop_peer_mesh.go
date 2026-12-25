@@ -350,6 +350,7 @@ func unifiedToV2InputEvent(ev desktop.UnifiedInput) *V2InputEvent {
 		Gesture:     ev.Gesture,
 		Scale:       ev.Scale,
 		Rotation:    ev.Rotation,
+		Phase:       ev.Phase,
 		Pressure:    ev.Pressure,
 		TiltX:       ev.TiltX,
 		TiltY:       ev.TiltY,

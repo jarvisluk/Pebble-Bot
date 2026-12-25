@@ -198,3 +198,242 @@ export function createDesktopInputCoalescer(
     dispose: reset,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Desktop Trackpad Pinch / Magnify Classifier & Phase Lifecycle Controller
+// ---------------------------------------------------------------------------
+
+/**
+ * Pinch gesture routing mode for desktop canvases:
+ * - `'remote_gestures'` (default on desktop Web/Wails): two-finger trackpad pinch
+ *   forwards directly to the remote host instead of zooming the local canvas.
+ * - `'local_zoom'`: zooms the local viewport (used on touchscreens or explicit opt-in).
+ */
+export type DesktopGestureMode = 'remote_gestures' | 'local_zoom';
+
+export const DEFAULT_DESKTOP_GESTURE_MODE: DesktopGestureMode = 'remote_gestures';
+
+export type DesktopWheelAction = 'remote_pinch' | 'viewport_zoom' | 'remote_scroll';
+
+export type DesktopPinchPhase = 'began' | 'changed' | 'ended' | 'cancelled';
+
+export interface ClassifyDesktopWheelOptions {
+  /** Browser `WheelEvent.ctrlKey` (true for synthetic trackpad pinch-to-zoom AND physical Ctrl+wheel). */
+  ctrlKey: boolean;
+  /** True when the user is physically holding the Ctrl key on the keyboard. */
+  physicalCtrlHeld?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  /** `WheelEvent.deltaMode` (`0` = DOM_DELTA_PIXEL). */
+  deltaMode?: number;
+  /** Explicit gesture routing mode; defaults to `'remote_gestures'` on desktop, `'local_zoom'` on touch devices. */
+  gestureMode?: DesktopGestureMode;
+  /** True on touchscreen mobile/tablet layouts where pinch should default to local viewport zoom. */
+  isTouchDevice?: boolean;
+}
+
+/**
+ * Classifies a DOM `wheel` event on the remote desktop canvas:
+ * - Synthetic trackpad pinch (`ctrlKey && !physicalCtrlHeld && !altKey && !metaKey && deltaMode === 0`):
+ *   routes to `'remote_pinch'` by default on desktop (or `'viewport_zoom'` when explicitly set to `'local_zoom'`).
+ * - Physical `Ctrl + Wheel` (`physicalCtrlHeld === true`) or regular scroll:
+ *   routes to `'remote_scroll'` (with modifier flags forwarded to the remote host).
+ *
+ * Callers MUST attach the DOM `wheel` listener with `{ passive: false }` and call
+ * `event.preventDefault()` so the local browser / WebView2 does not zoom the page.
+ */
+export function classifyDesktopWheelEvent(opts: ClassifyDesktopWheelOptions): DesktopWheelAction {
+  const deltaMode = opts.deltaMode ?? 0;
+  if (
+    opts.ctrlKey &&
+    !opts.physicalCtrlHeld &&
+    !opts.altKey &&
+    !opts.metaKey &&
+    deltaMode === 0
+  ) {
+    const effectiveMode: DesktopGestureMode =
+      opts.gestureMode ?? (opts.isTouchDevice ? 'local_zoom' : DEFAULT_DESKTOP_GESTURE_MODE);
+    return effectiveMode === 'local_zoom' ? 'viewport_zoom' : 'remote_pinch';
+  }
+  return 'remote_scroll';
+}
+
+/**
+ * Converts a browser trackpad pinch `WheelEvent.deltaY` (when `ctrlKey === true`)
+ * into a smooth incremental multiplicative scale factor (`> 1.0` zooms in, `< 1.0` zooms out).
+ */
+export function computePinchScaleFromWheelDelta(deltaY: number): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
+  const clamped = Math.max(-120, Math.min(120, deltaY));
+  return Math.max(0.1, Math.min(10.0, Math.exp(-clamped * 0.01)));
+}
+
+export interface DesktopPinchSample {
+  scale: number;
+  phase: DesktopPinchPhase;
+  nx?: number;
+  ny?: number;
+}
+
+export interface DesktopPinchControllerOptions {
+  /** Idle timeout (ms) after the last `wheel` pinch frame before emitting `phase: 'ended'`. Default: 140. */
+  endDelayMs?: number;
+  /** Invoked for each remote pinch gesture frame (`began`, `changed`, `ended`, `cancelled`). */
+  onEmit: (sample: DesktopPinchSample) => void;
+  /** Optional custom timer scheduler (for deterministic tests). Defaults to `globalThis.setTimeout`. */
+  schedule?: (fn: () => void, delayMs: number) => unknown;
+  /** Optional custom timer cancellation (for deterministic tests). Defaults to `globalThis.clearTimeout`. */
+  cancel?: (handle: unknown) => void;
+}
+
+export interface DesktopPinchController {
+  /**
+   * Handles a browser/WebView2 synthetic pinch `wheel` frame (`ctrlKey === true`).
+   * Emits `began` on the first frame, `changed` on subsequent frames, and arms a
+   * trailing idle timer to emit `ended`. Returns `true` if a sample was emitted.
+   */
+  handleWheelPinch(deltaY: number, coords?: { nx: number; ny: number }): boolean;
+  /**
+   * Handles Safari/WebKit `gesturestart`/`gesturechange`/`gestureend` events,
+   * converting cumulative `event.scale` into incremental per-frame scale factors.
+   */
+  handleSafariGesture(
+    phase: 'began' | 'changed' | 'ended',
+    cumulativeScale: number,
+    coords?: { nx: number; ny: number }
+  ): boolean;
+  /** Immediately terminates an active pinch gesture (call on blur, pointerdown, non-pinch scroll, or disconnect). */
+  end(phase?: 'ended' | 'cancelled'): boolean;
+  /** Returns whether a remote pinch gesture is currently active. */
+  isActive(): boolean;
+  /** Cancels timers and clears state without emitting an end frame. */
+  reset(): void;
+  /** Disposes timers and clears state. */
+  dispose(): void;
+}
+
+export const DEFAULT_PINCH_END_DELAY_MS = 140;
+
+export function createDesktopPinchController(
+  options: DesktopPinchControllerOptions
+): DesktopPinchController {
+  const endDelayMs = Math.max(16, options.endDelayMs ?? DEFAULT_PINCH_END_DELAY_MS);
+  const scheduleFn =
+    options.schedule ?? ((fn: () => void, delayMs: number) => globalThis.setTimeout(fn, delayMs));
+  const cancelFn =
+    options.cancel ??
+    ((handle: unknown) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+
+  let active = false;
+  let lastCoords: { nx: number; ny: number } | undefined;
+  let lastSafariScale = 1.0;
+  let endTimer: unknown = null;
+
+  function clearEndTimer(): void {
+    if (endTimer !== null) {
+      cancelFn(endTimer);
+      endTimer = null;
+    }
+  }
+
+  function sanitizeCoords(coords?: { nx: number; ny: number }): { nx: number; ny: number } | undefined {
+    if (!coords || !Number.isFinite(coords.nx) || !Number.isFinite(coords.ny)) return undefined;
+    return {
+      nx: Math.max(0, Math.min(1, coords.nx)),
+      ny: Math.max(0, Math.min(1, coords.ny)),
+    };
+  }
+
+  function emit(scale: number, phase: DesktopPinchPhase, coords?: { nx: number; ny: number }): void {
+    const sample: DesktopPinchSample = { scale, phase };
+    if (coords) {
+      sample.nx = coords.nx;
+      sample.ny = coords.ny;
+    }
+    options.onEmit(sample);
+  }
+
+  function armEndTimer(): void {
+    clearEndTimer();
+    endTimer = scheduleFn(() => {
+      endTimer = null;
+      if (!active) return;
+      active = false;
+      const coords = lastCoords;
+      lastCoords = undefined;
+      emit(1.0, 'ended', coords);
+    }, endDelayMs);
+  }
+
+  function handleWheelPinch(deltaY: number, coords?: { nx: number; ny: number }): boolean {
+    const scale = computePinchScaleFromWheelDelta(deltaY);
+    if (scale === 1) return false;
+    const clean = sanitizeCoords(coords) ?? lastCoords;
+    lastCoords = clean;
+    const phase: DesktopPinchPhase = active ? 'changed' : 'began';
+    active = true;
+    emit(scale, phase, clean);
+    armEndTimer();
+    return true;
+  }
+
+  function handleSafariGesture(
+    phase: 'began' | 'changed' | 'ended',
+    cumulativeScale: number,
+    coords?: { nx: number; ny: number }
+  ): boolean {
+    clearEndTimer();
+    const clean = sanitizeCoords(coords) ?? lastCoords;
+    lastCoords = clean;
+    const safeScale = Number.isFinite(cumulativeScale) && cumulativeScale > 0 ? cumulativeScale : 1.0;
+
+    if (phase === 'began') {
+      active = true;
+      lastSafariScale = safeScale;
+      emit(1.0, 'began', clean);
+      return true;
+    }
+    if (phase === 'ended') {
+      if (!active) return false;
+      active = false;
+      lastSafariScale = 1.0;
+      lastCoords = undefined;
+      emit(1.0, 'ended', clean);
+      return true;
+    }
+    const prev = lastSafariScale > 0 ? lastSafariScale : 1.0;
+    const step = Math.max(0.1, Math.min(10.0, safeScale / prev));
+    lastSafariScale = safeScale;
+    const outPhase: DesktopPinchPhase = active ? 'changed' : 'began';
+    active = true;
+    emit(step, outPhase, clean);
+    return true;
+  }
+
+  function end(phase: 'ended' | 'cancelled' = 'ended'): boolean {
+    clearEndTimer();
+    if (!active) return false;
+    active = false;
+    lastSafariScale = 1.0;
+    const coords = lastCoords;
+    lastCoords = undefined;
+    emit(1.0, phase, coords);
+    return true;
+  }
+
+  function reset(): void {
+    clearEndTimer();
+    active = false;
+    lastSafariScale = 1.0;
+    lastCoords = undefined;
+  }
+
+  return {
+    handleWheelPinch,
+    handleSafariGesture,
+    end,
+    isActive: () => active,
+    reset,
+    dispose: reset,
+  };
+}

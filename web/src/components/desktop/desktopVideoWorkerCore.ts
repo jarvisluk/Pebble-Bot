@@ -155,6 +155,28 @@ export function encodeMouseWheelControl(
 }
 
 /**
+ * Fast-path JSON encoder for flat Desktop V2 pinch gesture control messages
+ * (`{"id":...,"type":"gesture","gesture":"pinch",...}`).
+ */
+export function encodePinchGestureControl(
+  id: number,
+  nx: number | undefined,
+  ny: number | undefined,
+  scale: number,
+  phase?: string
+): string {
+  let out = `{"id":${id},"type":"gesture","gesture":"pinch"`;
+  if (nx !== undefined && ny !== undefined) {
+    out += `,"nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)}`;
+  }
+  out += `,"scale":${encodeJsonNumberFast(scale)}`;
+  if (phase !== undefined && phase !== '') {
+    out += `,"phase":${escapeJsonStringFast(phase)}`;
+  }
+  return out + '}';
+}
+
+/**
  * Fast-path JSON encoder for mouse_down / mouse_up control messages without
  * intermediate object spread or JSON.stringify reflection.
  */
@@ -224,6 +246,7 @@ export interface WrappedDesktopInputEventLike {
   relative?: boolean;
   gesture?: string;
   scale?: number;
+  phase?: string;
   pressure?: number;
   tiltX?: number;
   tiltY?: number;
@@ -294,6 +317,27 @@ export function encodeWrappedMouseWheelControl(
 }
 
 /**
+ * Zero-allocation fast-path JSON encoder for wrapped pinch gesture input events
+ * (`{"type":"input","id":...,"event":{"kind":"gesture","gesture":"pinch",...}}`).
+ */
+export function encodeWrappedPinchGestureControl(
+  id: number,
+  scale: number,
+  nx?: number,
+  ny?: number,
+  phase?: string
+): string {
+  let out = `{"type":"input","id":${id},"event":{"kind":"gesture","gesture":"pinch","scale":${encodeJsonNumberFast(scale)}`;
+  if (nx !== undefined && ny !== undefined) {
+    out += `,"nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)}`;
+  }
+  if (phase !== undefined && phase !== '') {
+    out += `,"phase":${escapeJsonStringFast(phase)}`;
+  }
+  return out + '}}';
+}
+
+/**
  * Zero-allocation fast-path JSON encoder for wrapped pointer button input events
  * (`down`, `up`, `click`, `double_click`, `right_click`).
  */
@@ -351,6 +395,7 @@ export function encodeWrappedInputEventControl(
   if (event.relative !== undefined) out += `,"relative":${event.relative}`;
   if (event.gesture !== undefined) out += `,"gesture":${escapeJsonStringFast(event.gesture)}`;
   if (event.scale !== undefined) out += `,"scale":${encodeJsonNumberFast(event.scale)}`;
+  if (event.phase !== undefined) out += `,"phase":${escapeJsonStringFast(event.phase)}`;
   if (event.pressure !== undefined) out += `,"pressure":${encodeJsonNumberFast(event.pressure)}`;
   if (event.tiltX !== undefined) out += `,"tiltX":${encodeJsonNumberFast(event.tiltX)}`;
   if (event.tiltY !== undefined) out += `,"tiltY":${encodeJsonNumberFast(event.tiltY)}`;

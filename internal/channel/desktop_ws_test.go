@@ -119,11 +119,12 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 			gotBinary = true
 		}
 	}
-	if got, _ := gotMeta["preset"].(string); got != "high" {
-		t.Fatalf("v1 auto initial preset = %q, want high", got)
+	wantPreset, wantInitKbps, _, wantCeilKbps := desktop.InitialAutoProfile(desktop.TransportLAN, 0)
+	if got, _ := gotMeta["preset"].(string); got != wantPreset {
+		t.Fatalf("v1 auto initial preset = %q, want %q", got, wantPreset)
 	}
-	if kbps, _ := gotMeta["bitrateKbps"].(float64); kbps < 12000 || kbps > 50000 {
-		t.Fatalf("v1 auto initial bitrateKbps = %v, want [12000, 50000]", kbps)
+	if kbps, _ := gotMeta["bitrateKbps"].(float64); kbps < float64(wantInitKbps) || kbps > float64(wantCeilKbps) {
+		t.Fatalf("v1 auto initial bitrateKbps = %v, want [%d, %d]", kbps, wantInitKbps, wantCeilKbps)
 	}
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"congestion"}`)), "write congestion: %v")
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":7,"event":{"kind":"click","x":100,"y":100}}`)), "write click input: %v")

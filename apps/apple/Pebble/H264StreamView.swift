@@ -436,7 +436,7 @@ final class SampleBufferCanvasNSView: NSView {
             applyRemoteCursor()
         }
     }
-    var gestureMode: DesktopGestureMode = .localZoom
+    var gestureMode: DesktopGestureMode = .platformDefault
     var relativeMouseMode: Bool = false {
         didSet {
             guard oldValue != relativeMouseMode else { return }
@@ -851,10 +851,14 @@ final class SampleBufferCanvasNSView: NSView {
     override func magnify(with event: NSEvent) {
         guard !isHidden else { return }
         let pt = convert(event.locationInWindow, from: nil)
-        let factor = max(0.1, 1.0 + event.magnification)
+        let factor = CGFloat(DesktopGestureEventBuilder.pinchFactor(fromMagnification: Double(event.magnification)))
         let ended = event.phase == .ended || event.phase == .cancelled
         if gestureMode == .remoteGestures && isInputActive {
-            let phaseStr = event.phase == .began ? "began" : (ended ? "ended" : "changed")
+            let phaseStr = DesktopGestureEventBuilder.phaseString(
+                began: event.phase == .began,
+                ended: event.phase == .ended,
+                cancelled: event.phase == .cancelled
+            )
             let mappedPt = mapPoint?(pt, bounds.size, true)
             onInput?(DesktopGestureEventBuilder.pinch(scale: Double(factor), phase: phaseStr, nx: mappedPt?.nx ?? 0.5, ny: mappedPt?.ny ?? 0.5))
             return
@@ -864,8 +868,11 @@ final class SampleBufferCanvasNSView: NSView {
     override func rotate(with event: NSEvent) {
         guard !isHidden, isInputActive, gestureMode == .remoteGestures else { super.rotate(with: event); return }
         let pt = convert(event.locationInWindow, from: nil)
-        let ended = event.phase == .ended || event.phase == .cancelled
-        let phaseStr = event.phase == .began ? "began" : (ended ? "ended" : "changed")
+        let phaseStr = DesktopGestureEventBuilder.phaseString(
+            began: event.phase == .began,
+            ended: event.phase == .ended,
+            cancelled: event.phase == .cancelled
+        )
         let mappedPt = mapPoint?(pt, bounds.size, true)
         onInput?(DesktopGestureEventBuilder.rotate(rotation: Double(event.rotation), phase: phaseStr, nx: mappedPt?.nx ?? 0.5, ny: mappedPt?.ny ?? 0.5))
     }
@@ -1054,7 +1061,7 @@ extension SampleBufferCanvasNSView: NSTextInputClient {
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 }
 struct H264DisplayView: NSViewRepresentable {
-    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onPointerHover: ((CGPoint) -> Void)? = nil; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
+    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .platformDefault; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onPointerHover: ((CGPoint) -> Void)? = nil; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
     final class Coordinator {
         weak var controller: H264StreamController?
         weak var attachedLayer: AVSampleBufferDisplayLayer?
@@ -2174,7 +2181,7 @@ func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
     return out
 }
 struct HubDesktopStageSurface: View {
-    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; var previewImage: PlatformImage? = nil; var isShowingPreviewOnly: Bool = false; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
+    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .platformDefault; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; var previewImage: PlatformImage? = nil; var isShowingPreviewOnly: Bool = false; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
     let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
     let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil; var keyboardBottomInset: CGFloat = 0; var onThreeFingerTap: (() -> Void)? = nil
     private var displayedStillImage: PlatformImage? {

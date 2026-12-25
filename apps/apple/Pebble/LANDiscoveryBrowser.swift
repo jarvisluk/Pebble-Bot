@@ -401,6 +401,14 @@ public final class LANDiscoveryBrowser: NSObject {
             guard !trimmed.isEmpty else { continue }
             if let pid = extractPeerID(trimmed), !pid.isEmpty {
                 targetPeerIds.insert(pid)
+            } else if PebbleMeshURL.isTailcat(trimmed) {
+                // `tailcat://connect/<id>?peer=...` uses "connect" as URL host — never match it as a hostname.
+                if let comps = URLComponents(string: trimmed),
+                   let peerParam = comps.queryItems?.first(where: { $0.name.lowercased() == "peer" })?.value?
+                       .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                   !peerParam.isEmpty {
+                    targetPeerIds.insert(peerParam)
+                }
             } else if let u = URL(string: trimmed), let host = u.host?.lowercased(), !host.isEmpty {
                 targetHosts.insert(host)
             }
@@ -482,24 +490,65 @@ public final class LANDiscoveryBrowser: NSObject {
         return nil
     }
 
+    @ObservationIgnored public nonisolated static let defaultRemoteDesktopPort = 7890
+    @ObservationIgnored public nonisolated static let defaultMeshPort = 4433
+
+    private nonisolated static func formattedMeshHost(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return (trimmed.contains(":") && !trimmed.hasPrefix("[")) ? "[\(trimmed)]" : trimmed
+    }
+
     private nonisolated static func canonicalLANMeshLink(
         for peer: LANDiscoveredPeer,
         peerId: String
     ) -> String? {
-        guard !peer.isRemoteDesktopService else { return nil }
         let pid = peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !pid.isEmpty else { return nil }
+
+        if peer.isRemoteDesktopService {
+            // When `deduplicate` merges `_pebble._tcp` into `_pebble-remote._tcp`, the mesh port
+            // survives inside `alternateURLs` (e.g. `http://<ip>:4433` or `?mport=4433`).
+            // Never derive a mesh link using the remote-desktop HTTP port (7890).
+            guard let mid = peer.meshId?.trimmingCharacters(in: .whitespacesAndNewlines), !mid.isEmpty else {
+                return nil
+            }
+            var meshAddrs: [String] = []
+            for alt in peer.alternateURLs {
+                guard let comps = URLComponents(string: alt),
+                      let ah = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !ah.isEmpty else { continue }
+                let queryMPort = comps.queryItems?
+                    .first(where: { $0.name.lowercased() == "mport" })?
+                    .value
+                    .flatMap { Int($0) }
+                let candidatePort = queryMPort ?? comps.port
+                guard let ap = candidatePort,
+                      ap > 0,
+                      ap != defaultRemoteDesktopPort,
+                      ap != peer.port else { continue }
+                let entry = "\(formattedMeshHost(ah)):\(ap)"
+                if !meshAddrs.contains(entry) { meshAddrs.append(entry) }
+            }
+            guard !meshAddrs.isEmpty else { return nil }
+            if meshAddrs.count == 1 {
+                return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(meshAddrs[0])"
+            }
+            let extras = meshAddrs.dropFirst().joined(separator: ",")
+            let encoded = extras.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? extras
+            return "\(PebbleMeshURL.canonicalPrefix)\(pid)@\(meshAddrs[0])?a=\(encoded)"
+        }
+
         let h = peer.host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pid.isEmpty, !h.isEmpty, peer.port > 0 else { return nil }
-        let primaryHost = (h.contains(":") && !h.hasPrefix("[")) ? "[\(h)]" : h
-        var addrs: [String] = ["\(primaryHost):\(peer.port)"]
+        guard !h.isEmpty, peer.port > 0, peer.port != defaultRemoteDesktopPort else { return nil }
+        var addrs: [String] = ["\(formattedMeshHost(h)):\(peer.port)"]
         for alt in peer.alternateURLs {
             guard let comps = URLComponents(string: alt),
                   let ah = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !ah.isEmpty else { continue }
             let ap = comps.port ?? peer.port
-            guard ap > 0 else { continue }
-            let fmtHost = (ah.contains(":") && !ah.hasPrefix("[")) ? "[\(ah)]" : ah
-            let entry = "\(fmtHost):\(ap)"
+            guard ap > 0, ap != defaultRemoteDesktopPort else { continue }
+            let entry = "\(formattedMeshHost(ah)):\(ap)"
             if !addrs.contains(entry) { addrs.append(entry) }
         }
         if addrs.count == 1 {
@@ -511,13 +560,21 @@ public final class LANDiscoveryBrowser: NSObject {
     }
 
     /// Extracts peer IDs and hosts referenced by profile addresses and returns matching
-    /// canonical LAN `pebble://mesh/<peerID>@<host>:<port>` multi-addr links from `cachedPeers`
-    /// (excluding remote-desktop-only `_pebble-remote._tcp` / `_pebble-desktop._tcp` services).
-    /// Direct peer matches are prioritized before sibling peers sharing the same `meshId`.
+    /// canonical LAN `pebble://mesh/<peerID>@<host>:<port>` multi-addr links from `cachedPeers`.
+    /// Direct `_pebble._tcp` entries are preferred; when only a merged `_pebble-remote._tcp`
+    /// record is cached, a mesh link is derived from `alternateURLs` carrying a non-7890 mesh port
+    /// (e.g. `:4433` or `mport=`). Direct peer matches precede sibling peers sharing the same `meshId`.
     public nonisolated static func matchingLANMeshLinks(
         forProfileAddresses addresses: [String],
         cachedPeers: [LANDiscoveredPeer]
     ) -> [String] {
+        // Order direct `_pebble._tcp` records ahead of `_pebble-remote._tcp` fallbacks.
+        let orderedPeers = cachedPeers.sorted { lhs, rhs in
+            if lhs.isRemoteDesktopService != rhs.isRemoteDesktopService {
+                return !lhs.isRemoteDesktopService
+            }
+            return false
+        }
         func appendLink(_ link: String?, to bucket: inout [String], seen: inout Set<String>) {
             guard let clean = link?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return }
             if seen.insert(clean.lowercased()).inserted {
@@ -526,7 +583,7 @@ public final class LANDiscoveryBrowser: NSObject {
         }
         return matchCachedPeers(
             forProfileAddresses: addresses,
-            cachedPeers: cachedPeers,
+            cachedPeers: orderedPeers,
             extractPeerID: { PebbleMeshURL.extractPeerID($0) },
             matchPeerID: { resolveMatchedPeerID($0, targetPeerIds: $1) },
             emitExact: { peer, resolvedPID, bucket, seen in
