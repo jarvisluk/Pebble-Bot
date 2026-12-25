@@ -12,6 +12,12 @@ struct ChatComposerView: View {
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
+    @State private var voiceController = VoiceInputController()
+    @State private var isInputFocused = false
+    @State private var voiceFeedbackSeq = 0
+    @State private var voiceHoldActive = false
+    @State private var voiceButtonHoldActive = false
+    @State private var voiceLongPressTask: Task<Void, Never>?
     init(
         botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
@@ -210,11 +216,57 @@ struct ChatComposerView: View {
                     }
                 ).transition(.opacity)
             }
+            if case .error(let errMsg) = voiceController.state {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash.fill")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.danger)
+                    Text(voiceErrorDisplayMessage(errMsg))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if voiceController.lastPermissionErrorIsMic || voiceController.lastPermissionErrorIsSpeech {
+                        Button(hub.t("voiceOpenSettings")) {
+                            openVoiceSystemSettings()
+                        }
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .buttonStyle(.borderless)
+                    }
+                    Button {
+                        voiceController.dismissError()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(p.mute)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hub.t("cancel"))
+                    .help(hub.t("cancel"))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.danger.opacity(0.45), lineWidth: 1))
+                .transition(.opacity)
+            } else if voiceController.isBusy || voiceController.fallbackNoticeVisible || voiceController.polishFallbackNoticeVisible {
+                VoiceRecordingBarView(
+                    controller: voiceController,
+                    accent: pal.accent,
+                    onCancel: {
+                        Task { await voiceController.cancel() }
+                    },
+                    onDone: {
+                        Task { await commitVoiceDictation() }
+                    }
+                )
+                .transition(.opacity)
+            }
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
         }.onChange(of: replyTo) { _, next in
             if next != nil { focusRequestSeq += 1 }
         }
         .onKeyPress(.escape) {
+            if voiceController.isBusy { Task { await voiceController.cancel() }; return .handled }
             if replyTo != nil { replyTo = nil; return .handled }
             return .ignored
         }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.top, inDesktopSidebar ? 8 : 6).padding(.bottom, inDesktopSidebar ? 10 : 8).frame(maxWidth: .infinity)
@@ -274,7 +326,15 @@ struct ChatComposerView: View {
                 }
             } else if !isNowStop { stopGuardActive = false }
         }
-        .onDisappear { stopGuardTask?.cancel() }
+        .onDisappear {
+            stopGuardTask?.cancel()
+            voiceLongPressTask?.cancel()
+            voiceLongPressTask = nil
+            if voiceController.isBusy {
+                Task { await voiceController.cancel() }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
     }
     @ViewBuilder private func composerInputBar(hasContent: Bool, hasUploading: Bool) -> some View {
         let effectiveHarness = effectiveHarnessId; let botPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? currentBot?.permissionMode, harnessId: effectiveHarness)
@@ -299,8 +359,54 @@ struct ChatComposerView: View {
                 onPasteAttachments: { urls, images, cursor in
                     if !urls.isEmpty { importFileURLs(urls) }
                     if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
+                },
+                onFocusChange: { focused in
+                    if isInputFocused != focused { isInputFocused = focused }
                 }
             ).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .overlay {
+                if !isInputFocused && VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    if voiceHoldActive {
+                                        voiceController.isCancelPending = value.translation.height < -60
+                                        return
+                                    }
+                                    if voiceLongPressTask == nil {
+                                        voiceLongPressTask = Task { @MainActor in
+                                            try? await Task.sleep(for: .milliseconds(300))
+                                            guard !Task.isCancelled else { return }
+                                            voiceHoldActive = true
+                                            voiceFeedbackSeq &+= 1
+                                            await voiceController.start(hotwords: mergedVoiceHotwords())
+                                        }
+                                    }
+                                }
+                                .onEnded { value in
+                                    voiceLongPressTask?.cancel()
+                                    voiceLongPressTask = nil
+                                    if voiceHoldActive {
+                                        voiceHoldActive = false
+                                        let shouldCancel = value.translation.height < -60 || voiceController.isCancelPending
+                                        Task {
+                                            if shouldCancel {
+                                                await voiceController.cancel()
+                                                hub.showToast(hub.t("voiceCancelled"))
+                                            } else {
+                                                await commitVoiceDictation()
+                                            }
+                                        }
+                                    } else {
+                                        focusRequestSeq += 1
+                                    }
+                                }
+                        )
+                        .accessibilityHidden(true)
+                }
+            }
             .onChange(of: input) { _, v in
                     acDismissed = false
                     if v.utf8.count > 8000 && v.count > 8000 { input = String(v.prefix(8000)) }
@@ -435,6 +541,63 @@ struct ChatComposerView: View {
                         : hub.t("runningSendModeQueue")
                     return "\(sendLabel) · \(hub.t("steerModifierHint", ["mode": opp]))"
                 }()
+                Button {
+                    if voiceButtonHoldActive {
+                        voiceButtonHoldActive = false
+                        return
+                    }
+                    Task {
+                        if voiceController.isRecording {
+                            await commitVoiceDictation()
+                        } else if !voiceController.isBusy {
+                            voiceFeedbackSeq &+= 1
+                            await voiceController.start(hotwords: mergedVoiceHotwords())
+                        }
+                    }
+                } label: {
+                    Image(systemName: voiceController.isRecording ? "waveform" : "mic")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(voiceController.isRecording ? pal.accent : p.text2)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            Circle().fill(voiceController.isRecording ? pal.accent.opacity(0.14) : Color.clear)
+                        )
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(hub.t("voiceBtnAccessibility"))
+                .help(hub.t("voiceHoldHint"))
+                .accessibilityIdentifier("chat.composer.voice")
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.3)
+                        .onEnded { _ in
+                            guard !voiceController.isBusy else { return }
+                            voiceButtonHoldActive = true
+                            voiceFeedbackSeq &+= 1
+                            Task { await voiceController.start(hotwords: mergedVoiceHotwords()) }
+                        }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { value in
+                            guard voiceButtonHoldActive, voiceController.isRecording else { return }
+                            voiceController.isCancelPending = value.translation.height < -60
+                        }
+                        .onEnded { value in
+                            guard voiceButtonHoldActive else { return }
+                            voiceButtonHoldActive = false
+                            let shouldCancel = value.translation.height < -60 || voiceController.isCancelPending
+                            Task {
+                                if shouldCancel {
+                                    await voiceController.cancel()
+                                    hub.showToast(hub.t("voiceCancelled"))
+                                } else {
+                                    await commitVoiceDictation()
+                                }
+                            }
+                        }
+                )
                 Button {
                     if showStop {
                         if !stopGuardActive { interrupt() }
@@ -712,5 +875,55 @@ struct ChatComposerView: View {
                 if let onCustomStop { try await onCustomStop() } else { _ = try await hub.interruptBot(botId) }
             } catch { sendErr = errText(error, hub.t("stopFailed")) }
         }
+    }
+    private func voiceHotwords() -> [String] {
+        var words: [String] = []
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { words.append(trimmedName) }
+        if let ws = currentBot?.workspace?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+            let last = URL(fileURLWithPath: ws).lastPathComponent
+            if !last.isEmpty { words.append(last) }
+        }
+        return words
+    }
+    private func mergedVoiceHotwords() -> [String] {
+        VoiceSettings.mergeHotwords(
+            custom: VoiceSettings.shared.customVocabularyTerms,
+            contextual: voiceHotwords()
+        )
+    }
+    @MainActor private func commitVoiceDictation() async {
+        voiceController.polishHandler = { text, language, hotwords in
+            let effectiveHotwords = VoiceSettings.mergeHotwords(
+                custom: VoiceSettings.shared.customVocabularyTerms,
+                contextual: hotwords.isEmpty ? voiceHotwords() : hotwords
+            )
+            return try await hub.polishVoiceTranscript(text: text, language: language, hotwords: effectiveHotwords).text
+        }
+        guard let text = await voiceController.stopAndCommit(), !text.isEmpty else {
+            return
+        }
+        if voiceController.polishFallbackNoticeVisible {
+            hub.showToast(hub.t("voicePolishFallbackNotice"))
+        }
+        let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false)
+        input += (needsSpace ? " " : "") + text
+        if VoiceSettings.shared.autoSendAfterDictate && !pendingAttachments.contains(where: \.uploading) {
+            submit()
+        } else {
+            focusRequestSeq += 1
+        }
+    }
+    private func voiceErrorDisplayMessage(_ raw: String) -> String {
+        if voiceController.lastPermissionErrorIsMic {
+            return hub.t("voicePermissionRequired")
+        }
+        if voiceController.lastPermissionErrorIsSpeech {
+            return hub.t("voiceSpeechPermissionRequired")
+        }
+        return raw
+    }
+    private func openVoiceSystemSettings() {
+        platformOpenVoicePrivacySettings()
     }
 }

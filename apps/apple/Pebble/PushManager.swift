@@ -215,6 +215,9 @@ final class PushManager {
 }
 final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     @MainActor var onReopenWindow: (() -> Void)?
+    @MainActor var onDidFinishLaunchingMain: (() -> Void)?
+    @MainActor var onOpenURLs: (([URL]) -> Void)?
+    @MainActor private var didFinishLaunching = false
     func applicationWillFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
             let isReg = RegressionLaunchConfig.fromProcessEnvironment() != nil
@@ -230,6 +233,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
             if let reg = RegressionLaunchConfig.fromProcessEnvironment() {
                 let effectiveTheme = reg.initialRoute?.theme ?? reg.theme ?? normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme"))
                 PlatformAppearance.shared.apply(themePref: effectiveTheme)
+                didFinishLaunching = true
+                onDidFinishLaunchingMain?()
                 return
             }
             if MacLaunchAtLoginManager.shared.evaluateInitialLaunch(isRegressionMode: false) {
@@ -238,6 +243,19 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
             MacLaunchAtLoginManager.shared.refreshStatus()
             PlatformAppearance.shared.apply(themePref: normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme")))
             DesktopHostManager.shared.startDaemonIfNeeded()
+            didFinishLaunching = true
+            onDidFinishLaunchingMain?()
+        }
+    }
+    @MainActor
+    func notifyDidFinishLaunchingIfNeeded() {
+        if didFinishLaunching {
+            onDidFinishLaunchingMain?()
+        }
+    }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            onOpenURLs?(urls)
         }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -249,10 +267,25 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         return MainActor.assumeIsolated {
             if MacLaunchAtLoginManager.shared.isWindowlessSession || !flag {
-                MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: onReopenWindow)
+                MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { [weak self] in
+                    self?.triggerOpenMainWindow()
+                })
                 return false
             }
             return true
+        }
+    }
+    @MainActor
+    private func triggerOpenMainWindow() {
+        if let onReopenWindow {
+            onReopenWindow()
+            return
+        }
+        if let windowMenu = NSApp.windowsMenu ?? NSApp.mainMenu?.items.first(where: { $0.title == "Window" })?.submenu,
+           let item = windowMenu.items.first(where: { $0.title == "Pebble" }) {
+            if let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            }
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
@@ -277,7 +310,13 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         let deepLink = resolveNotificationDeepLink(from: response.notification.request.content.userInfo)
         let finish: @MainActor () -> Void = {
-            if let deepLink { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: self.onReopenWindow); PushManager.shared.deliverDeepLink(deepLink) }; completionHandler()
+            if let deepLink {
+                MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { [weak self] in
+                    self?.triggerOpenMainWindow()
+                })
+                PushManager.shared.deliverDeepLink(deepLink)
+            }
+            completionHandler()
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated { finish() }

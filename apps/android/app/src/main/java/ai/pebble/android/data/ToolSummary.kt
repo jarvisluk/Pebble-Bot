@@ -297,6 +297,69 @@ internal fun aggregateToolChips(steps: List<LiveTurnStep>, fallbackTools: List<S
     return out
 }
 internal fun formatToolSummary(tools: List<String>?, t: (String, Map<String, Any>) -> String): String {
-    if (tools.isNullOrEmpty()) return ""; var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0; for (raw in tools) { val trimmed = raw.trim(); if (trimmed.isEmpty()) continue; val idx = trimmed.lastIndexOf('\u00d7'); val name: String; val count: Int; if (idx >= 0) { val parsed = trimmed.substring(idx + 1).trim().toIntOrNull(); name = trimmed.substring(0, idx).trim(); count = if (parsed != null && parsed > 0) parsed else 1 } else { name = trimmed; count = 1 }; if (name.isEmpty()) continue; when (classifyToolName(name)) { ToolSummaryCategory.READ -> readCount += count; ToolSummaryCategory.EDIT -> editCount += count; ToolSummaryCategory.RUN -> runCount += count; ToolSummaryCategory.SEARCH -> searchCount += count; ToolSummaryCategory.OTHER -> otherCount += count } }
-    val parts = buildList { if (readCount > 0) { add(if (readCount == 1) t("toolSummaryReadOne", emptyMap()) else t("toolSummaryRead", mapOf("count" to readCount))) }; if (editCount > 0) { add(if (editCount == 1) t("toolSummaryEditOne", emptyMap()) else t("toolSummaryEdit", mapOf("count" to editCount))) }; if (runCount > 0) { add(if (runCount == 1) t("toolSummaryRunOne", emptyMap()) else t("toolSummaryRun", mapOf("count" to runCount))) }; if (searchCount > 0) { add(if (searchCount == 1) t("toolSummarySearchOne", emptyMap()) else t("toolSummarySearch", mapOf("count" to searchCount))) }; if (otherCount > 0) { add(if (otherCount == 1) t("toolSummaryOtherOne", emptyMap()) else t("toolSummaryOther", mapOf("count" to otherCount))) } }; if (parts.isEmpty()) return ""; val joined = parts.joinToString(t("toolSummaryListSep", emptyMap())); return joined.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
+    if (tools.isNullOrEmpty()) return ""
+    var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0
+    for (i in tools.indices) {
+        val raw = tools[i]
+        val len = raw.length
+        var start = 0
+        while (start < len && raw[start].isWhitespace()) start += 1
+        var end = len
+        while (end > start && raw[end - 1].isWhitespace()) end -= 1
+        if (start >= end) continue
+        var idx = -1
+        for (j in end - 1 downTo start) {
+            if (raw[j] == '\u00d7') {
+                idx = j
+                break
+            }
+        }
+        val name: String
+        val count: Int
+        if (idx >= 0) {
+            var nameEnd = idx
+            while (nameEnd > start && raw[nameEnd - 1].isWhitespace()) nameEnd -= 1
+            if (nameEnd <= start) continue
+            name = raw.substring(start, nameEnd)
+            var numStart = idx + 1
+            while (numStart < end && raw[numStart].isWhitespace()) numStart += 1
+            var parsed = 0
+            var validNum = numStart < end
+            if (validNum) {
+                for (k in numStart until end) {
+                    val ch = raw[k]
+                    if (ch !in '0'..'9') {
+                        validNum = false
+                        break
+                    }
+                    val digit = ch - '0'
+                    if (parsed > (Int.MAX_VALUE - digit) / 10) {
+                        validNum = false
+                        break
+                    }
+                    parsed = parsed * 10 + digit
+                }
+            }
+            count = if (validNum && parsed > 0) parsed else 1
+        } else {
+            name = if (start == 0 && end == len) raw else raw.substring(start, end)
+            count = 1
+        }
+        when (classifyToolName(name)) {
+            ToolSummaryCategory.READ -> readCount += count
+            ToolSummaryCategory.EDIT -> editCount += count
+            ToolSummaryCategory.RUN -> runCount += count
+            ToolSummaryCategory.SEARCH -> searchCount += count
+            ToolSummaryCategory.OTHER -> otherCount += count
+        }
+    }
+    val parts = ArrayList<String>(5)
+    if (readCount > 0) parts.add(if (readCount == 1) t("toolSummaryReadOne", emptyMap()) else t("toolSummaryRead", mapOf("count" to readCount)))
+    if (editCount > 0) parts.add(if (editCount == 1) t("toolSummaryEditOne", emptyMap()) else t("toolSummaryEdit", mapOf("count" to editCount)))
+    if (runCount > 0) parts.add(if (runCount == 1) t("toolSummaryRunOne", emptyMap()) else t("toolSummaryRun", mapOf("count" to runCount)))
+    if (searchCount > 0) parts.add(if (searchCount == 1) t("toolSummarySearchOne", emptyMap()) else t("toolSummarySearch", mapOf("count" to searchCount)))
+    if (otherCount > 0) parts.add(if (otherCount == 1) t("toolSummaryOtherOne", emptyMap()) else t("toolSummaryOther", mapOf("count" to otherCount)))
+    if (parts.isEmpty()) return ""
+    val joined = if (parts.size == 1) parts[0] else parts.joinToString(t("toolSummaryListSep", emptyMap()))
+    return joined.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
 }

@@ -250,11 +250,10 @@ func NewStore(filePath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fromTemplate {
-		if err := ensureCompactionBlocksSchema(db); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("init compaction_blocks schema: %w", err)
-		}
+	_ = fromTemplate
+	if err := ensureCompactionBlocksSchema(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init compaction_blocks schema: %w", err)
 	}
 	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64), msgRewriteVers: make(map[string]*atomic.Uint64)}
 	s.pushDevicesDirty.Store(true)

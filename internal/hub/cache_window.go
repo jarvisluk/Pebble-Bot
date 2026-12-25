@@ -556,12 +556,12 @@ func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 		_, _ = h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32)
 	}()
 }
-func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int) {
+func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int, rotateDecision string) {
 	if h.store == nil {
 		return
 	}
 	now := h.now().UTC()
-	if _, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: target.Key(), BotID: botID, SessionID: sessionID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Source: cachewindow.SourcePassive, IdleSec: idleSec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, CreatedAt: now.Format(time.RFC3339Nano)}); err != nil {
+	if _, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: target.Key(), BotID: botID, SessionID: sessionID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Source: cachewindow.SourcePassive, IdleSec: idleSec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, RotateDecision: rotateDecision, CreatedAt: now.Format(time.RFC3339Nano)}); err != nil {
 		return
 	}
 	h.recomputeAndUpsertProfile(target, false, now)

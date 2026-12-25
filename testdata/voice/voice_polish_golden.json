@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "configs": {
+    "unconfigured": {
+      "provider": "harness",
+      "configured": false,
+      "inheritsBackground": false
+    },
+    "inherited": {
+      "provider": "harness",
+      "configured": false,
+      "inheritsBackground": true,
+      "effectiveLabel": "claude · haiku"
+    },
+    "dedicated_harness": {
+      "provider": "harness",
+      "harness": "codex",
+      "model": "gpt-5-mini",
+      "configured": true,
+      "inheritsBackground": false,
+      "effectiveLabel": "codex · gpt-5-mini"
+    },
+    "dedicated_openai": {
+      "provider": "openai",
+      "model": "qwen-turbo",
+      "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "hasApiKey": true,
+      "configured": true,
+      "inheritsBackground": false,
+      "effectiveLabel": "OpenAI API · qwen-turbo"
+    },
+    "dedicated_envref": {
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "baseUrl": "https://api.openai.com/v1",
+      "hasApiKey": true,
+      "apiKeyEnvRef": "${VOICE_POLISH_KEY}",
+      "configured": true,
+      "inheritsBackground": false,
+      "effectiveLabel": "OpenAI API · gpt-4o-mini"
+    }
+  },
+  "polishRequests": {
+    "bilingual_hotwords": {
+      "text": "um 帮我看看 pebble hub 的 voice polish model 配置",
+      "language": "zh-CN",
+      "hotwords": ["Pebble Hub", "VoicePolishModel"]
+    }
+  },
+  "polishResults": {
+    "changed": {
+      "text": "帮我看看 Pebble Hub 的 VoicePolishModel 配置。",
+      "rawText": "um 帮我看看 pebble hub 的 voice polish model 配置",
+      "changed": true,
+      "provider": "openai",
+      "model": "qwen-turbo",
+      "durationMs": 240
+    },
+    "unchanged": {
+      "text": "Hello Pebble.",
+      "rawText": "Hello Pebble.",
+      "changed": false,
+      "provider": "harness",
+      "harness": "claude",
+      "model": "haiku",
+      "durationMs": 185
+    }
+  }
+}

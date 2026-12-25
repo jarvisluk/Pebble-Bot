@@ -25,6 +25,7 @@ const (
 	acpControlRPCTimeout      = 30 * time.Second
 	acpSessionOpenTimeout     = 60 * time.Second
 	acpCloseRPCTimeout        = 3 * time.Second
+	acpCancelAckTimeout       = 1500 * time.Millisecond
 	acpMaxInlineAudioSize     = 10 << 20
 	acpMaxFSReadBytes         = 4 << 20
 	acpStopReasonSilentSettle = "silent_settle_fallback"
@@ -2896,7 +2897,7 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 			c.cancelAllPerms()
 			var cancelOut acpPromptResult
 			if c.sessionID != "" && c.alive() {
-				if sendACPCancel(c.lineProc, c.sessionID) == nil && drainCancelAcks(c.lines, pending, 250*time.Millisecond) && c.alive() {
+				if sendACPCancel(c.lineProc, c.sessionID) == nil && drainCancelAcks(c.lines, pending, acpCancelAckTimeout) && c.alive() {
 					cancelOut.StopReason = "cancelled"
 				}
 			}

@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-ios-ui test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
 _USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
 _USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
@@ -429,6 +429,9 @@ check:
 test-web: ensure-web-deps
 	cd web && npm test
 
+test-ios-ui:
+	./scripts/run-ios-ui-tests.sh $(IOS_UI_TEST_ARGS)
+
 test-chat-roundtrip: web build
 	node scripts/chat-roundtrip-e2e.mjs $(ROUNDTRIP_ARGS)
 
@@ -530,10 +533,57 @@ release-ios-ipa:
 release-checksums:
 	./scripts/release/checksums.sh
 
-.PHONY: test-stream-lab test-stream-lab-fast
+.PHONY: test-stream-lab test-stream-lab-fast test-voice-contracts test-voice-fast
 test-stream-lab:
 	python3 scripts/streamlab/run.py $(STREAMLAB_ARGS)
 
 test-stream-lab-fast:
 	python3 scripts/streamlab/run.py --self-test
 	python3 scripts/streamlab/run.py --targets web,macos --mode dual --dry-run $(STREAMLAB_FAST_ARGS)
+
+test-voice-contracts:
+	go test $(GO_JOBS_FLAG) -race -count=1 ./internal/nativecheck ./internal/hub -run 'TestVoicePermissions|TestVoicePolishGoldenContract'
+
+test-voice-fast:
+	@set -e; \
+	log_dir="$$(mktemp -d)"; \
+	trap 'rm -rf "$$log_dir"' EXIT; \
+	t_all=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+	(t0=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+	 rc_go=0; \
+	 go test $(GO_JOBS_FLAG) -race -count=1 ./internal/nativecheck ./internal/config ./internal/hub ./internal/channel -run 'TestVoicePermissions|VoicePolish|TestBackgroundModel|TestSanitizeVoicePolish|TestTrimVoicePolish|TestValidateVoicePolish|TestHTTPVoicePolish|TestHTTPBackgroundModel' || rc_go=$$?; \
+	 t1=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+	 awk -v s="$$t0" -v e="$$t1" 'BEGIN{printf "[go-voice] %.2fs\n", e-s}'; \
+	 exit "$$rc_go") >"$$log_dir/go.log" 2>&1 & pid_go=$$!; \
+	pid_apple=""; \
+	if [ -x ./scripts/run-apple-tests.sh ] && command -v swiftc >/dev/null 2>&1; then \
+		(t0=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+		 rc_ap=0; \
+		 ./scripts/run-apple-tests.sh voice || rc_ap=$$?; \
+		 t1=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+		 awk -v s="$$t0" -v e="$$t1" 'BEGIN{printf "[apple-voice] %.2fs\n", e-s}'; \
+		 exit "$$rc_ap") >"$$log_dir/apple.log" 2>&1 & pid_apple=$$!; \
+	else \
+		echo "[apple-voice] skipped (scripts/run-apple-tests.sh or swiftc unavailable)" >"$$log_dir/apple.log"; \
+	fi; \
+	pid_android=""; \
+	if [ -x ./apps/android/gradlew ]; then \
+		(t0=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+		 rc_an=0; \
+		 (cd apps/android && ./gradlew :app:testDebugUnitTest --tests 'ai.pebble.android.voice.*' --parallel --build-cache --configuration-cache --console=plain) || rc_an=$$?; \
+		 t1=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+		 awk -v s="$$t0" -v e="$$t1" 'BEGIN{printf "[android-voice] %.2fs\n", e-s}'; \
+		 exit "$$rc_an") >"$$log_dir/android.log" 2>&1 & pid_android=$$!; \
+	else \
+		echo "[android-voice] skipped (apps/android/gradlew unavailable)" >"$$log_dir/android.log"; \
+	fi; \
+	rc=0; \
+	wait "$$pid_go" || rc=1; \
+	if [ -n "$$pid_apple" ]; then wait "$$pid_apple" || rc=1; fi; \
+	if [ -n "$$pid_android" ]; then wait "$$pid_android" || rc=1; fi; \
+	t_end=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
+	echo "=== Go Voice Tests ==="; cat "$$log_dir/go.log"; \
+	echo "=== Apple Voice Tests ==="; cat "$$log_dir/apple.log"; \
+	echo "=== Android Voice Tests ==="; cat "$$log_dir/android.log"; \
+	awk -v s="$$t_all" -v e="$$t_end" 'BEGIN{printf "=== Total: %.2fs ===\n", e-s}'; \
+	exit "$$rc"

@@ -252,7 +252,12 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
   flushPara(); flushList(); return out;
 }
 const MD_CACHE_MAX = 512; const mdCacheByLabels = new Map<string, Map<string, string>>(); let mdCacheTotal = 0; const STREAM_MD_CACHE_MAX = 16; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
-onSyntaxHighlighterReady(() => { mdCacheByLabels.clear(); mdCacheTotal = 0; streamMdCache.length = 0; });
+export function clearMarkdownCache(): void {
+  mdCacheByLabels.clear();
+  mdCacheTotal = 0;
+  streamMdCache.length = 0;
+}
+onSyntaxHighlighterReady(() => { clearMarkdownCache(); });
 function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: string): string {
   const showRun = Boolean(runLabel) && isRunnableShellLang(lang);
   const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`;
@@ -260,17 +265,42 @@ function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: stri
 }
 interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; inMath: boolean; inDetails: boolean; }
 interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastTailHtml: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; openFenceHasMultiline: boolean; inMath: boolean; inDetails: boolean; }
+const SLASH_COMMENT_LANGS = new Set([
+  'js', 'jsx', 'mjs', 'cjs', 'javascript',
+  'ts', 'tsx', 'mts', 'cts', 'typescript',
+  'go', 'golang', 'rs', 'rust', 'java',
+  'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hxx', 'hh',
+  'swift', 'kt', 'kts', 'kotlin', 'jsonc', 'json5', 'scss', 'less',
+]);
+const HASH_COMMENT_LANGS = new Set([
+  'py', 'python', 'python3', 'sh', 'bash', 'zsh', 'shell', 'fish', 'console',
+  'yaml', 'yml', 'toml', 'dockerfile', 'docker', 'makefile', 'make', 'mk',
+]);
 function hasMultilineHighlightRisk(text: string, lang: string): boolean {
   const lower = lang.toLowerCase();
   if (lower === 'html' || lower === 'htm' || lower === 'xml' || lower === 'svg' || lower === 'xhtml') return true;
   if (text.includes('/*') || text.includes('"""') || text.includes("'''") || text.includes('`')) return true;
-  // Detect unclosed single/double quotes spanning across newlines (e.g. partial bash/JS strings)
+  // Detect unclosed single/double quotes spanning across newlines (e.g. partial bash/JS strings),
+  // ignoring apostrophes inside single-line comments so incremental O(delta) highlighting stays active.
+  const slashComments = SLASH_COMMENT_LANGS.has(lower);
+  const hashComments = HASH_COMMENT_LANGS.has(lower);
   let quote = 0;
+  let inLineComment = false;
   for (let i = 0; i < text.length; i += 1) {
     const c = text.charCodeAt(i);
+    if (c === 10) {
+      inLineComment = false;
+      continue;
+    }
+    if (inLineComment) continue;
     if (quote !== 0) {
       if (c === 92 && i + 1 < text.length) { i += 1; continue; }
       if (c === quote) quote = 0;
+    } else if (slashComments && c === 47 && i + 1 < text.length && text.charCodeAt(i + 1) === 47) {
+      inLineComment = true;
+      i += 1;
+    } else if (hashComments && c === 35 && (i === 0 || isSpaceCode(text.charCodeAt(i - 1)))) {
+      inLineComment = true;
     } else if (c === 34 || c === 39) {
       quote = c;
     }

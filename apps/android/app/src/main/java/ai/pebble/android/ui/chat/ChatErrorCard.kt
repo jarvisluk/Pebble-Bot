@@ -11,6 +11,7 @@ private const val CHAT_ERROR_CACHE_MAX = 128
 private val chatErrorCache = object : LinkedHashMap<String, ParsedChatError>(CHAT_ERROR_CACHE_MAX, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedChatError>?): Boolean = size > CHAT_ERROR_CACHE_MAX
 }
+internal fun clearChatErrorCache() { synchronized(chatErrorCache) { chatErrorCache.clear() } }
 private val HTTP_PHRASE_SUFFIXES = arrayOf(
     "Bad Request",
     "Unauthorized",

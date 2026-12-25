@@ -246,7 +246,8 @@ public enum DesktopAnchoredZoomHelper: Sendable {
         _ proposed: CGSize,
         scale: CGFloat,
         containerSize: CGSize,
-        remoteAspect: CGFloat
+        remoteAspect: CGFloat,
+        bottomInset: CGFloat = 0
     ) -> CGSize {
         let fitRect = DesktopLetterboxCoordinateMapper.fittedVideoRect(
             in: containerSize,
@@ -256,7 +257,8 @@ public enum DesktopAnchoredZoomHelper: Sendable {
             proposed,
             scale: clampedScale(scale),
             contentSize: fitRect.size,
-            containerSize: containerSize
+            containerSize: containerSize,
+            bottomInset: bottomInset
         )
     }
 
@@ -265,7 +267,8 @@ public enum DesktopAnchoredZoomHelper: Sendable {
         toScale rawScale: CGFloat,
         anchor: CGPoint,
         containerSize: CGSize,
-        remoteAspect: CGFloat
+        remoteAspect: CGFloat,
+        bottomInset: CGFloat = 0
     ) -> DesktopViewportState {
         let fitRect = DesktopLetterboxCoordinateMapper.fittedVideoRect(
             in: containerSize,
@@ -276,7 +279,8 @@ public enum DesktopAnchoredZoomHelper: Sendable {
             newScale: rawScale,
             anchorInContainer: anchor,
             containerSize: containerSize,
-            contentRect: fitRect
+            contentRect: fitRect,
+            bottomInset: bottomInset
         )
         return next
     }
@@ -286,14 +290,16 @@ public enum DesktopAnchoredZoomHelper: Sendable {
         factor: CGFloat,
         anchor: CGPoint,
         containerSize: CGSize,
-        remoteAspect: CGFloat
+        remoteAspect: CGFloat,
+        bottomInset: CGFloat = 0
     ) -> DesktopViewportState {
         zoomed(
             state: state,
             toScale: state.scale * factor,
             anchor: anchor,
             containerSize: containerSize,
-            remoteAspect: remoteAspect
+            remoteAspect: remoteAspect,
+            bottomInset: bottomInset
         )
     }
 
@@ -301,14 +307,15 @@ public enum DesktopAnchoredZoomHelper: Sendable {
         state: DesktopViewportState,
         by delta: CGSize,
         containerSize: CGSize,
-        remoteAspect: CGFloat
+        remoteAspect: CGFloat,
+        bottomInset: CGFloat = 0
     ) -> DesktopViewportState {
         let fitRect = DesktopLetterboxCoordinateMapper.fittedVideoRect(
             in: containerSize,
             aspect: remoteAspect
         )
         var next = state
-        next.applyPan(delta: delta, contentSize: fitRect.size, containerSize: containerSize)
+        next.applyPan(delta: delta, contentSize: fitRect.size, containerSize: containerSize, bottomInset: bottomInset)
         return next
     }
 

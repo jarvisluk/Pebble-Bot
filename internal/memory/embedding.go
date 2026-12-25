@@ -301,9 +301,38 @@ func DecodeFloat32s(b []byte) []float32 {
 	}
 	n := len(b) / 4
 	out := make([]float32, n)
+	decodeFloat32sInto(b, out)
+	return out
+}
+
+func decodeFloat32sInto(b []byte, out []float32) {
+	n := len(out)
 	for i := 0; i < n; i++ {
 		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
 	}
+}
+
+// float32Slab packs read-only embedding vectors into contiguous 64K-float chunks
+// so cache loads avoid one heap allocation per vector row.
+type float32Slab struct {
+	buf []float32
+}
+
+const float32SlabChunkCap = 65536
+
+func (s *float32Slab) decode(b []byte) []float32 {
+	if len(b) == 0 || len(b)%4 != 0 {
+		return nil
+	}
+	n := len(b) / 4
+	if cap(s.buf)-len(s.buf) < n {
+		alloc := max(float32SlabChunkCap, n)
+		s.buf = make([]float32, 0, alloc)
+	}
+	off := len(s.buf)
+	out := s.buf[off : off+n]
+	s.buf = s.buf[:off+n]
+	decodeFloat32sInto(b, out)
 	return out
 }
 func vecNorm(v []float32) float64 {
@@ -587,22 +616,25 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 		return nil, err
 	}
 	defer rows.Close()
-	var docs []cachedDocMeta
-	var chunks []cachedChunkVec
-	var vecBlob sql.RawBytes
+	docs := make([]cachedDocMeta, 0, 64)
+	chunks := make([]cachedChunkVec, 0, 64)
+	var slab float32Slab
+	var docIDBuf, docTypeBuf, scopeBuf, botIDBuf, projectIDBuf, kindBuf, statusBuf sql.RawBytes
+	var createdAtBuf, updatedAtBuf, tagsJSONBuf, vecBlob sql.RawBytes
+	var pinInt int
+	var chunkID string
 	for rows.Next() {
-		var docID, docType, scope, botID, projectID, kind, status string
-		var pinInt int
-		var createdAt, updatedAt, tagsJSON, chunkID string
-		if err := rows.Scan(&docID, &docType, &scope, &botID, &projectID, &kind, &status, &pinInt, &createdAt, &updatedAt, &tagsJSON, &chunkID, &vecBlob); err != nil {
+		if err := rows.Scan(&docIDBuf, &docTypeBuf, &scopeBuf, &botIDBuf, &projectIDBuf, &kindBuf, &statusBuf, &pinInt, &createdAtBuf, &updatedAtBuf, &tagsJSONBuf, &chunkID, &vecBlob); err != nil {
 			continue
 		}
-		vec := DecodeFloat32s(vecBlob)
+		vec := slab.decode(vecBlob)
 		if len(vec) == 0 {
 			continue
 		}
 		chunkIdx := len(chunks)
-		if chunks = append(chunks, cachedChunkVec{chunkID: chunkID, vec: vec, norm: vecNorm(vec)}); len(docs) == 0 || docs[len(docs)-1].docID != docID {
+		chunks = append(chunks, cachedChunkVec{chunkID: chunkID, vec: vec, norm: vecNorm(vec)})
+		if len(docs) == 0 || docs[len(docs)-1].docID != string(docIDBuf) {
+			tagsJSON := string(tagsJSONBuf)
 			var normTags []string
 			if rawTags := decodeTagsJSON(tagsJSON); len(rawTags) > 0 {
 				normTags = make([]string, 0, len(rawTags))
@@ -612,8 +644,10 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 					}
 				}
 			}
+			createdAt := string(createdAtBuf)
+			updatedAt := string(updatedAtBuf)
 			recTime, hasRecTime := parseRecencyTime(updatedAt, createdAt)
-			docs = append(docs, cachedDocMeta{docID: docID, docType: docType, scope: scope, botID: botID, projectID: projectID, kind: kind, status: status, pin: pinInt != 0, createdAt: createdAt, updatedAt: updatedAt, recencyTime: recTime, hasRecencyTime: hasRecTime, tags: normTags, chunkStart: chunkIdx, chunkEnd: chunkIdx + 1})
+			docs = append(docs, cachedDocMeta{docID: string(docIDBuf), docType: string(docTypeBuf), scope: string(scopeBuf), botID: string(botIDBuf), projectID: string(projectIDBuf), kind: string(kindBuf), status: string(statusBuf), pin: pinInt != 0, createdAt: createdAt, updatedAt: updatedAt, recencyTime: recTime, hasRecencyTime: hasRecTime, tags: normTags, chunkStart: chunkIdx, chunkEnd: chunkIdx + 1})
 		} else {
 			docs[len(docs)-1].chunkEnd = chunkIdx + 1
 		}

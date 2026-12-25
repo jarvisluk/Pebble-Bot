@@ -61,4 +61,20 @@ class MarkdownPerfRegressionTest {
         assertTrue(out.text.contains("[1]"))
         assertTrue(out.text.contains("img"))
     }
+
+    @Test
+    fun clearCachesPreservesSubsequentParseOutput() {
+        val pal = PebblePalette.of(false)
+        val doc = "# Heading\n\nSome **bold** and `code`."
+        val beforeBlocks = MarkdownParser.parse(doc, useCache = true)
+        val beforeInline = buildInlineMarkdown("Some **bold** text", pal, pal.text, useCache = true, alreadySanitized = true)
+        MarkdownParser.clearCache()
+        ai.pebble.android.ui.chat.clearInlineMarkdownCache()
+        ai.pebble.android.ui.chat.clearChatErrorCache()
+        ai.pebble.android.ui.desktop.SyntaxHighlighter.clearCache()
+        val afterBlocks = MarkdownParser.parse(doc, useCache = true)
+        val afterInline = buildInlineMarkdown("Some **bold** text", pal, pal.text, useCache = true, alreadySanitized = true)
+        assertEquals(beforeBlocks, afterBlocks)
+        assertEquals(beforeInline.text, afterInline.text)
+    }
 }

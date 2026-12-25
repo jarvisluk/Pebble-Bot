@@ -2,6 +2,31 @@ import Foundation
 struct PendingTurnChunkBatch {
     var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var rawSegmentsData: Data?
 }
+@inline(__always)
+private func mergePendingTurnChunk(
+    _ existing: inout PendingTurnChunkBatch,
+    turnId: String,
+    sessionId: String?,
+    turnNum: Int?,
+    startedAt: Int64?,
+    chunk: String,
+    segSeq: Int?,
+    interimKind: String?,
+    interimText: String?,
+    interimOrder: Int64?,
+    rawSegmentsData: Data?
+) {
+    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }
+    if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }
+    if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }
+    if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }
+    if !chunk.isEmpty { existing.chunk.append(chunk) }
+    if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }
+    if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }
+    if let interimText, !interimText.isEmpty { existing.interimText = interimText }
+    if let interimOrder, interimOrder > 0, (existing.interimOrder ?? 0) <= 0 { existing.interimOrder = interimOrder }
+    if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }
+}
 extension HubStore {
     var totalBadgeCount: Int { computeAppBadgeCount(unread: unread, takeoverCount: takeovers.count, approvalCount: approvals.count, questionCount: questions.count, secretCount: secrets.count) }
     func syncAppBadge(force: Bool = false) {
@@ -19,6 +44,95 @@ extension HubStore {
             if (unread[botId] ?? 0) > 0 { unread[botId] = nil }; PushManager.shared.clearDeliveredNotifications(for: botId)
         }
         syncAppBadge()
+    }
+    func trimMemoryForBackground(aggressive: Bool = false, windowClosed: Bool = false) {
+        flushPendingCachePersists()
+        chatCacheHydrationTask?.cancel()
+        chatCacheHydrationTask = nil
+        mediaCache.removeAllObjects()
+        AuthMediaImageCache.removeAll()
+        MarkdownText.clearCaches()
+        SyntaxHighlighter.clearCache()
+        clearPlatformMarkdownCaches()
+        clearBotAvatarMenuImageCache()
+        clearChatErrorCache()
+        clearStoreHelperCaches()
+        clearFastTimeCaches()
+        TaskStreamItemsCache.shared.clear()
+        desktopStream.releaseIdleResources()
+        URLCache.shared.removeAllCachedResponses()
+        guard aggressive else { return }
+        groupedModelsCache.removeAll(keepingCapacity: false)
+        modelCatalogRowsCache.removeAll(keepingCapacity: false)
+        modelCatalogIndexCache.removeAll(keepingCapacity: false)
+        compactModelDisplayCache.removeAll(keepingCapacity: false)
+        let busyBotIds = Set(bots.filter { $0.isBusy || $0.isCompacting }.map(\.id))
+        let keepBotId: String? = windowClosed ? nil : activeChat
+        if windowClosed && busyBotIds.isEmpty {
+            msgs.removeAll(keepingCapacity: false)
+            liveMessageIds.removeAll(keepingCapacity: false)
+            hydratedMessageBots.removeAll(keepingCapacity: false)
+            syncedMessageBots.removeAll(keepingCapacity: false)
+            messageEtags.removeAll(keepingCapacity: false)
+        } else {
+            let evictIds = msgs.keys.filter { bid in
+                bid != keepBotId && !busyBotIds.contains(bid)
+            }
+            for bid in evictIds {
+                msgs.removeValue(forKey: bid)
+                liveMessageIds.removeValue(forKey: bid)
+                hydratedMessageBots.remove(bid)
+                syncedMessageBots.remove(bid)
+                messageEtags.removeValue(forKey: bid)
+                derivedCache.removeBot(bid)
+            }
+        }
+        let cacheToClear = chatCache
+        Task(priority: .utility) {
+            await cacheToClear.clearInMemoryFingerprints()
+            await MainActor.run { platformReleaseMallocMemory() }
+        }
+        if windowClosed {
+            derivedCache.activeChatOwners.removeAll(keepingCapacity: false)
+            activeChat = nil
+            derivedCache.trimForBackground(keepBotIds: busyBotIds)
+            var activeTaskIds = Set<String>()
+            for list in tasks.values {
+                for tk in list where tk.status == "running" || tk.status == "queued" {
+                    activeTaskIds.insert(tk.id)
+                }
+            }
+            if activeTaskIds.isEmpty {
+                taskEvents.removeAll(keepingCapacity: false)
+                taskTools.removeAll(keepingCapacity: false)
+                taskStreamText.removeAll(keepingCapacity: false)
+                taskLiveChannels.removeAll(keepingCapacity: false)
+                taskUnsequencedToolTick.removeAll(keepingCapacity: false)
+                taskFetchedMaxSeq.removeAll(keepingCapacity: false)
+            } else {
+                taskEvents = taskEvents.filter { activeTaskIds.contains($0.key) }
+                taskTools = taskTools.filter { activeTaskIds.contains($0.key) }
+                taskStreamText = taskStreamText.filter { activeTaskIds.contains($0.key) }
+                taskLiveChannels = taskLiveChannels.filter { activeTaskIds.contains($0.key) }
+                taskUnsequencedToolTick = taskUnsequencedToolTick.filter { activeTaskIds.contains($0.key) }
+                taskFetchedMaxSeq = taskFetchedMaxSeq.filter { activeTaskIds.contains($0.key) }
+            }
+            ripplePosts.removeAll(keepingCapacity: false)
+            rippleEventSeq.removeAll(keepingCapacity: false)
+            rippleFetchedMaxSeq.removeAll(keepingCapacity: false)
+            projects.removeAll(keepingCapacity: false)
+            projectStatuses.removeAll(keepingCapacity: false)
+            projectsEtag = ""
+            vaultItems.removeAll(keepingCapacity: false)
+            contextStats = nil
+            trashedBots.removeAll(keepingCapacity: false)
+            cacheWindowProfiles.removeAll(keepingCapacity: false)
+            #if os(macOS)
+            MacStatusBarController.shared.clearIdleCaches()
+            #endif
+            hubAPISession.flush {}
+        }
+        platformReleaseMallocMemory()
     }
     func setActiveChat(_ botId: String?) {
         activeChat = botId
@@ -113,23 +227,25 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
-        var list = msgs[botId] ?? []
-        if !msg.id.isEmpty {
-            for i in stride(from: list.count - 1, through: 0, by: -1) where list[i].id == msg.id { return }
+        if let existing = msgs[botId], !msg.id.isEmpty {
+            for i in stride(from: existing.count - 1, through: 0, by: -1) where existing[i].id == msg.id { return }
         }
         let inMs = fastEpochMs(msg.createdAt)
-        if let tail = list.last,
-           let inMs,
-           let tailMs = fastEpochMs(tail.createdAt),
-           inMs < tailMs {
-            var idx = list.count
-            while idx > 0 {
-                if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
-            }
-            list.insert(msg, at: idx)
-        } else { list.append(msg) }
+        if msgs[botId] != nil {
+            if let tail = msgs[botId]!.last,
+               let inMs,
+               let tailMs = fastEpochMs(tail.createdAt),
+               inMs < tailMs {
+                let list = msgs[botId]!
+                var idx = list.count
+                while idx > 0 {
+                    if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
+                }
+                msgs[botId]!.insert(msg, at: idx)
+            } else { msgs[botId]!.append(msg) }
+        } else { msgs[botId] = [msg] }
         if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
-        msgs[botId] = list; if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
+        if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
         if msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal" {
             let existingLastIsNewer: Bool = {
                 guard let cur = last[botId],
@@ -149,10 +265,10 @@ extension HubStore {
     }
     func updateIncoming(_ botId: String, _ msg: ChatMessage) {
         markMessageUpdated(msg.id)
-        if var list = msgs[botId], let idx = list.lastIndex(where: { $0.id == msg.id }) {
-            let merged = mergeMessageUpdate(existing: list[idx], incoming: msg)
-            if merged != list[idx] {
-                list[idx] = merged; msgs[botId] = list
+        if let existing = msgs[botId], let idx = existing.lastIndex(where: { $0.id == msg.id }) {
+            let merged = mergeMessageUpdate(existing: existing[idx], incoming: msg)
+            if merged != existing[idx] {
+                msgs[botId]![idx] = merged
                 if last[botId]?.id == msg.id { last[botId] = merged }
                 messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
             }
@@ -400,8 +516,20 @@ extension HubStore {
                 if inSeq > curSeq {
                     flushPendingTurnChunks(for: bid)
                     applyTurnChunkBatch(botId: bid, batch: incomingBatch)
-                } else if var existing = pendingTurnChunks[bid] {
-                    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }; if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }; if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }; if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }; if !chunk.isEmpty { existing.chunk += chunk }; if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }; if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }; if let interimText, !interimText.isEmpty { existing.interimText = interimText }; if let interimOrder, interimOrder > 0, (existing.interimOrder ?? 0) <= 0 { existing.interimOrder = interimOrder }; if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }; pendingTurnChunks[bid] = existing
+                } else if pendingTurnChunks[bid] != nil {
+                    mergePendingTurnChunk(
+                        &pendingTurnChunks[bid]!,
+                        turnId: turnId,
+                        sessionId: sessionId,
+                        turnNum: turnNum,
+                        startedAt: startedAt,
+                        chunk: chunk,
+                        segSeq: segSeq,
+                        interimKind: interimKind,
+                        interimText: interimText,
+                        interimOrder: interimOrder,
+                        rawSegmentsData: rawSegmentsData
+                    )
                     scheduleTurnChunkFlush()
                 } else { pendingTurnChunks[bid] = incomingBatch; scheduleTurnChunkFlush() }
             } else {
@@ -423,6 +551,7 @@ extension HubStore {
             lastMeshInviteUsed = ev; let name = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
             showToast(t("meshInviteJoinedToast", ["name": name.isEmpty ? "Pebble" : name]))
         case let .projectChanged(projectId, action):
+            guard isMainWindowOpen || !projects.isEmpty else { break }
             let seq = connSeq
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }

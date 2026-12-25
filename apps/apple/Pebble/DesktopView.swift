@@ -62,7 +62,11 @@ struct DesktopView: View {
     private func openStandaloneDesktopWindow() {
         #if os(macOS)
         let hostKey = DesktopWindowSizing.normalizeHostKey(target)
-        openWindow(id: "remote-desktop", value: hostKey)
+        if let openStandalone = router.onOpenStandaloneDesktopWindow {
+            openStandalone(hostKey)
+        } else {
+            openWindow(id: "remote-desktop", value: hostKey)
+        }
         #else
         applyFullscreen(.togglePage)
         #endif

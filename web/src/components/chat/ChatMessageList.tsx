@@ -52,7 +52,8 @@ const SecretRequestCard = lazy(() =>
   import('../SecretRequestCard').then((m) => ({ default: m.SecretRequestCard }))
 );
 import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
-import { LiveTurnCard } from './LiveTurnCard';
+const loadLiveTurnCard = () => import('./LiveTurnCard').then((m) => ({ default: m.LiveTurnCard }));
+const LiveTurnCard = lazy(loadLiveTurnCard);
 import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
 import { CollabRow, MessageRow } from './MessageRow';
 const QueuedTray = lazy(() =>
@@ -164,19 +165,37 @@ const LiveTurnSlot: React.FC<LiveTurnSlotProps> = React.memo(({
   expanded,
   onToggle,
 }) => {
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => {
+        void loadLiveTurnCard();
+      }, { timeout: 2500 });
+      return () => { win.cancelIdleCallback?.(id); };
+    }
+    const timer = window.setTimeout(() => {
+      void loadLiveTurnCard();
+    }, 800);
+    return () => { window.clearTimeout(timer); };
+  }, []);
   const storeLiveTurn = useLiveTurn(liveTurnOverride ? undefined : botId);
   const resolved = liveTurnOverride ?? storeLiveTurn;
   if (!resolved) return null;
   return (
-    <LiveTurnCard
-      liveTurn={resolved}
-      botId={botId}
-      bots={bots}
-      waiting={waiting}
-      lang={lang}
-      expanded={expanded}
-      onToggle={onToggle}
-    />
+    <Suspense fallback={null}>
+      <LiveTurnCard
+        liveTurn={resolved}
+        botId={botId}
+        bots={bots}
+        waiting={waiting}
+        lang={lang}
+        expanded={expanded}
+        onToggle={onToggle}
+      />
+    </Suspense>
   );
 });
 

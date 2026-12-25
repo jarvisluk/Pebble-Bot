@@ -353,6 +353,8 @@ struct ChatView: View {
                 }
             )
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.composer.bar")
     }
     @ViewBuilder private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = effectiveUserQueuedCount(items: bot?.queuedItems ?? [], rawQueuedCount: bot?.queued ?? 0) > 0 || bot?.queueHeld == true || !hub.pendingWakeups(targetKind: "bot", targetId: botId).isEmpty
@@ -376,14 +378,14 @@ struct ChatView: View {
                 }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap()
             }.hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
         } else {
-            let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = Array(allRows[startIdx..<splitGlobalIdx]); let afterRows = Array(allRows[splitGlobalIdx..<allRows.count])
+            let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = allRows[startIdx..<splitGlobalIdx]; let afterRows = allRows[splitGlobalIdx..<allRows.count]
             ScrollViewReader { proxy in
                 let baseScroll = threadScrollBody(entries: entries, startIdx: startIdx, splitGlobalIdx: splitGlobalIdx, beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, pal: pal, composerFade: composerFade, proxy: proxy)
                 applyLiveScrollObservers(to: applyCoreScrollObservers(to: baseScroll, proxy: proxy))
             }
         }
     }
-    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let readUserMsgIds = hub.cachedReadUserMessageIds(for: botId, messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let overlayPlan = groupTimelineOverlays(count: entries.count, entryDateAt: { parseISO(entries[$0].endCreatedAt ?? entries[$0].createdAt) }, startIdx: startIdx, tasks: standaloneLiveTasks, approvals: botApprovals, questions: botQuestions, secrets: botSecrets)
@@ -508,9 +510,27 @@ struct ChatView: View {
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
+                } else if !inDesktopSidebar,
+                          let saved = router.savedChatScrollStates[botId],
+                          !saved.pinnedToBottom,
+                          saved.normalizedY > 1,
+                          !list.isEmpty {
+                    if saved.visibleRowLimit > visibleRowLimit { visibleRowLimit = saved.visibleRowLimit }
+                    scrollCtl.didInitialScroll = true
+                    scrollCtl.isPinnedToBottom = false
+                    scrollCtl.hasUserScrolledAway = true
+                    scrollCtl.pendingRestoreY = saved.normalizedY
+                    scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
             .onDisappear {
+                if !inDesktopSidebar && scrollCtl.didInitialScroll {
+                    router.savedChatScrollStates[botId] = SavedChatScrollState(
+                        normalizedY: scrollCtl.lastNormalizedY,
+                        pinnedToBottom: scrollCtl.isPinnedToBottom,
+                        visibleRowLimit: visibleRowLimit
+                    )
+                }
                 scrollCtl.cancelAllTasks()
                 expandResetTask?.cancel()
                 expandResetTask = nil; isExpandingHistory = false
@@ -550,12 +570,31 @@ struct ChatView: View {
             .onChange(of: pendingPromptCount) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.isBusy) { _, _ in requestScrollToBottom(animated: false, force: false) }.onChange(of: bot?.isCompacting) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: visibleUserQueuedItems(bot?.queuedItems ?? [])) { _, _ in requestScrollToBottom(animated: true, force: false) }
             .background {
                 ChatLiveTurnObserver(botId: botId) { requestScrollToBottom(animated: false, force: false) }
-            }.onChange(of: botId) { _, _ in
+            }.onChange(of: botId) { oldBotId, nextBotId in
+                if !inDesktopSidebar && scrollCtl.didInitialScroll {
+                    router.savedChatScrollStates[oldBotId] = SavedChatScrollState(
+                        normalizedY: scrollCtl.lastNormalizedY,
+                        pinnedToBottom: scrollCtl.isPinnedToBottom,
+                        visibleRowLimit: visibleRowLimit
+                    )
+                }
                 scrollCtl.cancelAllTasks()
+                scrollCtl.pendingRestoreY = nil
                 scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
-                if let req = router.pendingChatScroll, req.botId == botId {
+                if let req = router.pendingChatScroll, req.botId == nextBotId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
+                } else if !inDesktopSidebar,
+                          let saved = router.savedChatScrollStates[nextBotId],
+                          !saved.pinnedToBottom,
+                          saved.normalizedY > 1,
+                          !list.isEmpty {
+                    if saved.visibleRowLimit > visibleRowLimit { visibleRowLimit = saved.visibleRowLimit }
+                    scrollCtl.didInitialScroll = true
+                    scrollCtl.isPinnedToBottom = false
+                    scrollCtl.hasUserScrolledAway = true
+                    scrollCtl.pendingRestoreY = saved.normalizedY
+                    scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
     }
@@ -885,7 +924,7 @@ private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: 
     let toggleSearch: () -> Void
     let openBotDesktop: () -> Void
     let toggleDetailPanel: () -> Void
-    private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
+    private var bot: BotStatus? { hub.bot(for: botId) }
     func body(content: Content) -> some View {
         content.toolbar {
             if compact || (!router.inSettings && router.botInfoBotId == nil) {

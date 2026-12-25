@@ -136,6 +136,8 @@ func isEventTieBreakWinner(cand, base eventlog.Event) bool {
 }
 type meshScheduleCursorCache struct {
 	evLog      *eventlog.Log
+	evGen      uint64
+	hasEvGen   bool
 	selfHostID string
 	cursor     eventlog.HLC
 	best       MeshDeviceSchedule
@@ -158,6 +160,7 @@ func (h *Hub) invalidateMeshScheduleCache() {
 		return
 	}
 	h.meshSchedCacheMu.Lock()
+	h.meshSchedCacheGen++
 	h.meshSchedCache = meshScheduleCursorCache{}
 	h.meshSchedCacheMu.Unlock()
 }
@@ -170,10 +173,16 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 	if evLog == nil {
 		return MeshDeviceSchedule{}, false
 	}
+	evGen := evLog.LocalAppendGen()
 	h.meshSchedCacheMu.Lock()
+	gen := h.meshSchedCacheGen
 	cache := h.meshSchedCache
 	if cache.evLog != evLog || cache.selfHostID != selfHostID {
 		cache = meshScheduleCursorCache{evLog: evLog, selfHostID: selfHostID}
+	} else if cache.hasEvGen && cache.evGen == evGen {
+		best, found := cloneMeshDeviceSchedule(cache.best), cache.found
+		h.meshSchedCacheMu.Unlock()
+		return best, found
 	}
 	cursor := cache.cursor
 	best := cloneMeshDeviceSchedule(cache.best)
@@ -184,7 +193,7 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	events, err := evLog.QueryStream(ctx, meshDeviceScheduleStreamID, cursor, 0)
-	if err != nil || len(events) == 0 {
+	if err != nil {
 		return best, found
 	}
 	maxHLC := cursor
@@ -206,9 +215,11 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 		}
 	}
 	h.meshSchedCacheMu.Lock()
-	if h.meshSchedCache.evLog != evLog || h.meshSchedCache.selfHostID != selfHostID || maxHLC.Compare(h.meshSchedCache.cursor) >= 0 {
+	if h.meshSchedCacheGen == gen && (h.meshSchedCache.evLog != evLog || h.meshSchedCache.selfHostID != selfHostID || maxHLC.Compare(h.meshSchedCache.cursor) >= 0) {
 		h.meshSchedCache = meshScheduleCursorCache{
 			evLog:      evLog,
+			evGen:      evGen,
+			hasEvGen:   true,
 			selfHostID: selfHostID,
 			cursor:     maxHLC,
 			best:       cloneMeshDeviceSchedule(best),

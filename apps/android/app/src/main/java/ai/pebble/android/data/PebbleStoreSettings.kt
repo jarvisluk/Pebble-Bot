@@ -1,5 +1,6 @@
 package ai.pebble.android.data
-import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
 internal fun PebbleStore.syncPinnedBotsToServer(nextPinned: List<String>) { if (baseURL.isEmpty()) return; pendingPinnedSync = nextPinned; if (pinnedSyncJob != null) return; val seq = connSeq; val token = ++pinnedSyncRunToken; pinnedSyncJob = scope.launch { try { while (true) { val batch = pendingPinnedSync ?: break; pendingPinnedSync = null; if (seq != connSeq || baseURL.isEmpty()) break; val updated = runCatching { api.call<SettingsData>("/api/settings", method = "PATCH", body = mapOf("pinnedBots" to batch)) }.getOrNull(); if (updated != null && seq == connSeq && pendingPinnedSync == null) { settings = updated; updated.mesh?.let { meshStatus = it }; val serverPinned = updated.pinnedBots ?: batch; if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) } } } } finally { if (pinnedSyncRunToken == token) { pinnedSyncJob = null } } } }; internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData { val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings"); applySettingsFromServer(s); return s }
 internal suspend fun PebbleStore.loadModelsImpl(harness: String, force: Boolean = false): List<String> { if (harness.isEmpty()) return emptyList(); val cached = models[harness]; if (!force && !cached.isNullOrEmpty()) return cached; if (force) { modelLoadJobs.remove(harness)?.cancel() } else { modelLoadJobs[harness]?.let { return it.await() } }; val job = scope.async { val resp = api.call<ModelsResp>("/api/models?harness=${encodeURIComponent(harness)}"); val names = resp.modelNames; if (!names.isNullOrEmpty()) { modelNames[harness] = names } else if (force) { modelNames.remove(harness) }; resp.models.orEmpty() }; modelLoadJobs[harness] = job; return try { val list = job.await(); if (list.isNotEmpty() || force || models[harness] == null) { models[harness] = list }; models[harness].orEmpty() } finally { if (modelLoadJobs[harness] === job) { modelLoadJobs.remove(harness) } } }; internal fun PebbleStore.resetModelsCacheImpl() { modelLoadJobs.values.forEach { it.cancel() }; modelLoadJobs.clear(); models.clear(); modelNames.clear(); modelsGeneration += 1 }
 data class BotModelUpdatePatch(val botId: String, val harness: String, val model: String, val subagentHarness: String, val subagentModel: String)
@@ -13,7 +14,11 @@ internal suspend fun PebbleStore.saveSessionContextPatchImpl(patch: Map<String, 
     if (patch.isEmpty()) return
     applySettingsFromServer(api.call("/api/settings", method = "PUT", body = mapOf("sessionContext" to patch)))
 }
-internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) { val norm = if (mode == "queue") "queue" else "steer"; settings = api.call("/api/settings", method = "PATCH", body = mapOf("defaultRunningSendMode" to norm)) }; internal suspend fun PebbleStore.setStrictHarnessIsolationImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("strictHarnessIsolation" to enabled)) }; internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) { val trimmed = botId.trim(); if (trimmed.isEmpty()) return; settings = api.call("/api/settings", method = "PATCH", body = mapOf("primaryBotId" to trimmed)); runCatching { refreshBots() } }; internal suspend fun PebbleStore.loadContextStatsImpl(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary { val params = mutableListOf("days=${days.coerceAtLeast(1)}", "limit=${limit.coerceAtLeast(1)}"); botId?.trim()?.takeIf { it.isNotEmpty() }?.let { params.add("botId=${encodeURIComponent(it)}") }; val resp = api.call<ContextStatsSummary>("/api/context-stats?${params.joinToString("&")}"); if (botId.isNullOrBlank()) { contextStats = resp }; return resp }; internal fun PebbleStore.upsertCacheProbeJob(job: CacheProbeJob) { lastCacheProbeEvent = job; val list = activeCacheProbes.toMutableList(); val idx = list.indexOfFirst { it.profileKey == job.profileKey }; if (job.isTerminal) { if (idx >= 0) list.removeAt(idx) } else if (idx >= 0) { list[idx] = job } else { list.add(0, job) }; activeCacheProbes = list }
+internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) { val norm = if (mode == "queue") "queue" else "steer"; settings = api.call("/api/settings", method = "PATCH", body = mapOf("defaultRunningSendMode" to norm)) }; internal suspend fun PebbleStore.setStrictHarnessIsolationImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("strictHarnessIsolation" to enabled)) }; internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) { val trimmed = botId.trim(); if (trimmed.isEmpty()) return; settings = api.call("/api/settings", method = "PATCH", body = mapOf("primaryBotId" to trimmed)); runCatching { refreshBots() } }; internal suspend fun PebbleStore.loadContextStatsImpl(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary { val params = mutableListOf("days=${days.coerceAtLeast(1)}", "limit=${limit.coerceAtLeast(1)}"); botId?.trim()?.takeIf { it.isNotEmpty() }?.let { params.add("botId=${encodeURIComponent(it)}") }; val resp = api.call<ContextStatsSummary>("/api/context-stats?${params.joinToString("&")}"); if (botId.isNullOrBlank()) { contextStats = resp }; return resp }
+internal suspend fun PebbleStore.loadContextStatusImpl(botId: String): ContextStatusResponse { return api.call("/api/bots/${encodeURIComponent(botId.trim())}/context-status") }
+internal suspend fun PebbleStore.loadCompactionBlocksImpl(botId: String, activeOnly: Boolean = true, limit: Int = 20): CompactionBlocksResponse { val params = listOf("activeOnly=$activeOnly", "limit=${limit.coerceAtLeast(1)}"); return api.call("/api/bots/${encodeURIComponent(botId.trim())}/compaction-blocks?${params.joinToString("&")}") }
+internal suspend fun PebbleStore.loadContextReceiptsImpl(botId: String, limit: Int = 20): ContextReceiptsResponse { val clamped = limit.coerceIn(1, 50); return api.call("/api/bots/${encodeURIComponent(botId.trim())}/context-receipts?limit=$clamped") }
+internal suspend fun PebbleStore.loadTaskContextReceiptImpl(taskId: String): ContextReceipt? { return api.call<ContextReceipt?>("/api/tasks/${encodeURIComponent(taskId.trim())}/context-receipt") }; internal fun PebbleStore.upsertCacheProbeJob(job: CacheProbeJob) { lastCacheProbeEvent = job; val list = activeCacheProbes.toMutableList(); val idx = list.indexOfFirst { it.profileKey == job.profileKey }; if (job.isTerminal) { if (idx >= 0) list.removeAt(idx) } else if (idx >= 0) { list[idx] = job } else { list.add(0, job) }; activeCacheProbes = list }
 internal suspend fun PebbleStore.loadCacheWindowsImpl(): CacheWindowsResponse { val resp = api.call<CacheWindowsResponse>("/api/cache-windows"); cacheWindowProfiles = resp.profiles; activeCacheProbes = resp.activeProbes.filterNot { it.isTerminal }; return resp }; internal suspend fun PebbleStore.startCacheProbeImpl(harness: String, model: String, provider: String? = null, botId: String? = null): CacheProbeJob { val body = mutableMapOf<String, Any?>("harness" to harness.trim(), "model" to model.trim()); provider?.trim()?.takeIf { it.isNotEmpty() }?.let { body["provider"] = it }; botId?.trim()?.takeIf { it.isNotEmpty() }?.let { body["botId"] = it }; val job = api.call<CacheProbeJob>("/api/cache-windows/probe", method = "POST", body = body); upsertCacheProbeJob(job); return job }; internal suspend fun PebbleStore.cancelCacheProbeImpl(profileKey: String): Boolean { val resp = api.call<CacheProbeCancelResp>("/api/cache-windows/probe/cancel", method = "POST", body = mapOf("profileKey" to profileKey)); activeCacheProbes = activeCacheProbes.filterNot { it.profileKey == profileKey }; return resp.cancelled }; internal suspend fun PebbleStore.deleteCacheProfileImpl(profileKey: String): Boolean { val resp = api.call<CacheProfileDeleteResp>("/api/cache-windows/profile/delete", method = "POST", body = mapOf("profileKey" to profileKey)); cacheWindowProfiles = cacheWindowProfiles.filterNot { it.profileKey == profileKey }; return resp.deleted }
 internal suspend fun PebbleStore.saveSharedUserMdImpl(content: String) { settings = api.call("/api/settings", method = "PUT", body = mapOf("sharedUserMd" to content)) }; internal suspend fun PebbleStore.loadPeerHarnessesImpl(peerId: String? = null, fresh: Boolean = false): PeerHarnessesResponse { val parts = buildList { if (!peerId.isNullOrBlank()) add("peerId=${encodeURIComponent(peerId)}"); if (fresh) add("fresh=1") }; val q = if (parts.isEmpty()) "" else "?" + parts.joinToString("&"); return api.call("/api/harnesses$q") }; internal suspend fun PebbleStore.startHarnessInstallImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/install$q", method = "POST", body = emptyMap()) }; internal suspend fun PebbleStore.getHarnessInstallStatusImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/install$q") }
 internal suspend fun PebbleStore.startHarnessInstallAllImpl(harness: String): BatchHarnessInstallStatus = api.call("/api/harnesses/${encodeURIComponent(harness)}/install-all", method = "POST", body = emptyMap()); internal suspend fun PebbleStore.getHarnessInstallAllStatusImpl(harness: String): BatchHarnessInstallStatus = api.call("/api/harnesses/${encodeURIComponent(harness)}/install-all"); internal suspend fun PebbleStore.startHarnessLoginImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/login$q", method = "POST", body = emptyMap()) }; internal suspend fun PebbleStore.getHarnessLoginStatusImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/login$q") }; internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: String) { settings = api.call("/api/settings", method = "PUT", body = mapOf("desktopHarness" to harness.trim(), "desktopModel" to model.trim())) }; internal suspend fun PebbleStore.setSubagentWorkerImpl(harness: String, model: String) { settings = api.call("/api/settings", method = "PUT", body = mapOf("subagentHarness" to harness.trim(), "subagentModel" to model.trim())) }; internal suspend fun PebbleStore.testBackgroundModelImpl(body: Map<String, Any?>): BackgroundModelTestResp = api.call("/api/settings/background-model/test", method = "POST", body = body)
@@ -425,3 +430,129 @@ internal suspend fun PebbleStore.saveUIModeImpl(next: UIModeConfig): SettingsDat
     applySettingsFromServer(updated)
     return updated
 }
+
+internal suspend fun PebbleStore.saveSettingsImpl(patch: Map<String, Any?>): SettingsData {
+    val updated: SettingsData = api.call(
+        "/api/settings",
+        method = "PATCH",
+        body = patch,
+    )
+    applySettingsFromServer(updated)
+    return updated
+}
+
+internal suspend fun PebbleStore.testVoicePolishModelImpl(override: Map<String, Any?>? = null): BackgroundModelTestResp =
+    api.call(
+        "/api/settings/voice-polish-model/test",
+        method = "POST",
+        body = override ?: emptyMap<String, Any?>(),
+    )
+
+internal suspend fun PebbleStore.polishVoiceTranscriptImpl(
+    text: String,
+    language: String,
+    hotwords: List<String>,
+): VoicePolishResult =
+    api.call(
+        "/api/voice/polish",
+        method = "POST",
+        body = mapOf(
+            "text" to text,
+            "language" to language,
+            "hotwords" to hotwords,
+        ),
+    )
+
+@Immutable
+@Serializable
+data class ContextReceipt(
+    val id: Long = 0,
+    val ownerKind: String = "",
+    val ownerId: String = "",
+    val botId: String = "",
+    val sessionId: String? = null,
+    val turn: Int = 0,
+    val harness: String = "",
+    val prefixHash: String? = null,
+    val warmCacheHit: Int = 0,
+    val coldReason: String? = null,
+    val receiptJson: String = "",
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class CompactionBlock(
+    val id: String = "",
+    val botId: String = "",
+    val sessionId: String = "",
+    val tier: Int = 1,
+    val topic: String = "",
+    val goal: String? = null,
+    val summary: String = "",
+    val confirmedDecisions: List<String>? = null,
+    val keyFiles: List<String>? = null,
+    val activeErrors: List<String>? = null,
+    val openTasks: List<String>? = null,
+    val fromMsgId: String? = null,
+    val toMsgId: String? = null,
+    val msgCount: Int = 0,
+    val tokenBefore: Int = 0,
+    val tokenAfter: Int = 0,
+    val childBlockIds: List<String>? = null,
+    val supersededBy: String? = null,
+    val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class ContextStatusResponse(
+    val botId: String = "",
+    val sessionId: String = "",
+    val harness: String = "",
+    val compactionMode: String = "",
+    val contextTokens: Int = 0,
+    val estimatedGrowthTokens: Int = 0,
+    val contextWindowTokens: Int = 0,
+    val softThresholdTokens: Int = 0,
+    val hardThresholdTokens: Int = 0,
+    val gateState: String = "",
+    val activeBlocks: List<CompactionBlock> = emptyList(),
+    val lastReceipt: ContextReceipt? = null,
+    val queueHeld: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class ExpandedMessageIndex(
+    val index: Int = 0,
+    val messageId: String = "",
+    val role: String = "",
+    val createdAt: String = "",
+    val startLine: Int = 0,
+    val endLine: Int = 0,
+)
+
+@Immutable
+@Serializable
+data class ExpandCompactedBlockResponse(
+    val block: CompactionBlock? = null,
+    val mode: String = "",
+    val filePath: String? = null,
+    val totalMessages: Int = 0,
+    val returnedMessages: Int = 0,
+    val lineIndex: List<ExpandedMessageIndex>? = null,
+    val truncated: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class CompactionBlocksResponse(
+    val blocks: List<CompactionBlock> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class ContextReceiptsResponse(
+    val receipts: List<ContextReceipt> = emptyList(),
+)

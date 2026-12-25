@@ -1,6 +1,8 @@
 package ai.pebble.android.ui.chat
 import android.content.Context; import android.graphics.BitmapFactory; import android.net.Uri; import android.provider.OpenableColumns; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.runtime.snapshotFlow; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.geometry.CornerRadius; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.TextStyle
@@ -301,7 +303,7 @@ private fun CollabEntryPill(
         }
     }
 }
-@Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 128.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
+@Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onDismissKeyboard: (() -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 128.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
     val p = LocalPalette.current
     val expandedBubbleIds = remember(botId) { mutableStateMapOf<String, Boolean>() }
     val stageTaskIds = remember(timelineEntries) { buildSet { for (e in timelineEntries) { val m = (e as? TimelineEntry.Message)?.msg ?: continue; val st = m.stage ?: continue; if (m.role == "stage" && st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) { add(st.taskId) } } } }
@@ -364,7 +366,7 @@ private fun CollabEntryPill(
             is TimelineAnchoredOverlay.Secret -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { SecretRequestCardView(store = store, request = overlay.secret, showTaskOrigin = true, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
         }
     }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (onDismissKeyboard != null) Modifier.pointerInput(onDismissKeyboard) { detectTapGestures(onTap = { onDismissKeyboard() }) } else Modifier), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (messagesIsEmpty) {
             item(key = "empty_state", contentType = "empty_state") {
                 if (isSyncingMessages) { if (showSyncIndicator) { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = 80.dp, bottom = 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute.copy(alpha = 0.78f)); Spacer(Modifier.size(6.dp)); Text(text = store.t("loading"), color = p.mute.copy(alpha = 0.78f), fontSize = PebbleFont.caption, textAlign = TextAlign.Center) } } else { Spacer(Modifier.height(1.dp)) } } else {
@@ -404,6 +406,8 @@ private fun CollabEntryPill(
     }
 }
 internal sealed class TimelineAnchoredOverlay(val key: String, val contentType: String, val createdAt: String?) {
+    var cachedEpochMs: Long = 0L
+    var hasCachedEpochMs: Boolean = false
     class Task(val task: ai.pebble.android.data.BotTask) : TimelineAnchoredOverlay("live_task_${task.id}", "live_task", task.createdAt)
     class Approval(val approval: ai.pebble.android.data.PendingApproval) : TimelineAnchoredOverlay("apr_${approval.id}", "approval", approval.createdAt)
     class Question(val question: ai.pebble.android.data.PendingQuestion) : TimelineAnchoredOverlay("q_${question.id}", "question", question.createdAt)
@@ -413,6 +417,10 @@ internal data class TimelineOverlayPlan(
     val byRowIndex: Map<Int, List<TimelineAnchoredOverlay>>,
     val trailing: List<TimelineAnchoredOverlay>,
 )
+private val EMPTY_TIMELINE_OVERLAY_PLAN = TimelineOverlayPlan(emptyMap(), emptyList())
+private val TIMELINE_OVERLAY_COMPARATOR = Comparator<TimelineAnchoredOverlay> { a, b ->
+    if (a.hasCachedEpochMs && b.hasCachedEpochMs) a.cachedEpochMs.compareTo(b.cachedEpochMs) else 0
+}
 internal fun findTimelineOverlayInsertIndex(entries: List<TimelineEntry>, overlayCreatedAt: String?): Int {
     val total = entries.size
     val overlayMs = parseIsoInstant(overlayCreatedAt)?.toEpochMilli() ?: return total
@@ -425,6 +433,33 @@ internal fun findTimelineOverlayInsertIndex(entries: List<TimelineEntry>, overla
     }
     return if (sawAnyDate) 0 else total
 }
+private fun findTimelineOverlayInsertIndexCached(
+    entries: List<TimelineEntry>,
+    overlayMs: Long,
+    entryState: ByteArray,
+    entryMs: LongArray,
+): Int {
+    val total = entries.size
+    if (total == 0) return 0
+    var sawAnyDate = false
+    for (idx in total - 1 downTo 0) {
+        var state = entryState[idx]
+        if (state == 0.toByte()) {
+            val parsed = parseIsoInstant(entries[idx].createdAt)
+            if (parsed != null) {
+                entryMs[idx] = parsed.toEpochMilli()
+                state = 2
+            } else {
+                state = 1
+            }
+            entryState[idx] = state
+        }
+        if (state != 2.toByte()) continue
+        sawAnyDate = true
+        if (entryMs[idx] <= overlayMs) return idx + 1
+    }
+    return if (sawAnyDate) 0 else total
+}
 internal fun groupTimelineOverlays(
     entries: List<TimelineEntry>,
     tasks: List<ai.pebble.android.data.BotTask>,
@@ -432,29 +467,37 @@ internal fun groupTimelineOverlays(
     questions: List<ai.pebble.android.data.PendingQuestion>,
     secrets: List<ai.pebble.android.data.PendingSecretRequest>,
 ): TimelineOverlayPlan {
+    val candidateCount = tasks.size + approvals.size + questions.size + secrets.size
+    if (candidateCount == 0) return EMPTY_TIMELINE_OVERLAY_PLAN
     val total = entries.size
-    val candidates = ArrayList<TimelineAnchoredOverlay>(tasks.size + approvals.size + questions.size + secrets.size)
+    val candidates = ArrayList<TimelineAnchoredOverlay>(candidateCount)
     tasks.forEach { candidates.add(TimelineAnchoredOverlay.Task(it)) }
     approvals.forEach { candidates.add(TimelineAnchoredOverlay.Approval(it)) }
     questions.forEach { candidates.add(TimelineAnchoredOverlay.Question(it)) }
     secrets.forEach { candidates.add(TimelineAnchoredOverlay.Secret(it)) }
+    val entryState = ByteArray(total)
+    val entryMs = LongArray(total)
     val byRow = LinkedHashMap<Int, MutableList<TimelineAnchoredOverlay>>()
     val trailing = ArrayList<TimelineAnchoredOverlay>()
     for (item in candidates) {
-        val slot = findTimelineOverlayInsertIndex(entries, item.createdAt)
+        val parsed = parseIsoInstant(item.createdAt)
+        val slot: Int
+        if (parsed != null) {
+            val ms = parsed.toEpochMilli()
+            item.cachedEpochMs = ms
+            item.hasCachedEpochMs = true
+            slot = findTimelineOverlayInsertIndexCached(entries, ms, entryState, entryMs)
+        } else {
+            slot = total
+        }
         if (slot >= total) {
             trailing.add(item)
         } else {
             byRow.getOrPut(slot) { ArrayList() }.add(item)
         }
     }
-    val cmp = Comparator<TimelineAnchoredOverlay> { a, b ->
-        val am = parseIsoInstant(a.createdAt)?.toEpochMilli()
-        val bm = parseIsoInstant(b.createdAt)?.toEpochMilli()
-        if (am != null && bm != null) am.compareTo(bm) else 0
-    }
-    byRow.values.forEach { it.sortWith(cmp) }
-    trailing.sortWith(cmp)
+    byRow.values.forEach { if (it.size > 1) it.sortWith(TIMELINE_OVERLAY_COMPARATOR) }
+    if (trailing.size > 1) trailing.sortWith(TIMELINE_OVERLAY_COMPARATOR)
     return TimelineOverlayPlan(byRowIndex = byRow, trailing = trailing)
 }
 private enum class TimelineSide { USER, BOT, NEUTRAL }

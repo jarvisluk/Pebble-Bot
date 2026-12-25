@@ -17,6 +17,7 @@ import {
   resolveSessionContextBaseline,
 } from '../../lib/sessionContextPatch';
 import { CacheWindowsCard, type CacheProbeEvent } from './CacheWindowsCard';
+import { ContextReceiptsCard } from './ContextReceiptsCard';
 
 export type ContextSubTab = 'policy' | 'diagnostics';
 
@@ -353,17 +354,20 @@ export const ContextTab: React.FC<ContextTabProps> = ({
       )}
 
       {showDiagnostics ? (
-        <CacheWindowsCard
-          active={active && showDiagnostics}
-          settings={settings}
-          models={models}
-          modelNames={modelNames}
-          lang={lang}
-          cacheProbeEvent={cacheProbeEvent}
-          onToast={onToast}
-          onConfirm={onConfirm}
-          onLoadModels={onLoadModels}
-        />
+        <>
+          <CacheWindowsCard
+            active={active && showDiagnostics}
+            settings={settings}
+            models={models}
+            modelNames={modelNames}
+            lang={lang}
+            cacheProbeEvent={cacheProbeEvent}
+            onToast={onToast}
+            onConfirm={onConfirm}
+            onLoadModels={onLoadModels}
+          />
+          <ContextReceiptsCard active={active && showDiagnostics} lang={lang} onToast={onToast} />
+        </>
       ) : (
         <>
           <section id="sAutoCompactCard" className="set-card">

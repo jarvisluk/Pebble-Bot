@@ -32,6 +32,16 @@ enum ChatSearchTests {
         expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: String(repeating: "a", count: 451), isLive: false), false, "user message never collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "card", text: String(repeating: "a", count: 451), isLive: false), false, "card message never collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "system", text: String(repeating: "a", count: 451), isLive: false), false, "system message never collapses")
+        expectEqual(ChatSearchLogic.bottomOverscroll(contentSizeHeight: 2000, usableViewportHeight: 612, normalizedY: 1388), 0, "at bottom with zero overscroll")
+        expectEqual(ChatSearchLogic.bottomOverscroll(contentSizeHeight: 2000, usableViewportHeight: 612, normalizedY: 1682), 294, "keyboard dismiss leaving contentOffset past bottom detects exact 294pt overscroll")
+        expectEqual(ChatSearchLogic.bottomOverscroll(contentSizeHeight: 2000, usableViewportHeight: 612, normalizedY: 500), 0, "scrolled up in history reports zero bottom overscroll")
+        expectEqual(ChatSearchLogic.bottomOverscroll(contentSizeHeight: 400, usableViewportHeight: 612, normalizedY: 0), 0, "short chat at natural top reports zero overscroll")
+        expectEqual(ChatSearchLogic.bottomOverscroll(contentSizeHeight: 400, usableViewportHeight: 612, normalizedY: 82), 82, "short chat stuck scrolled down after keyboard dismiss reports exact overscroll")
+        expectEqual(ChatSearchLogic.isPassiveViewportExpand(prevViewportBucket: 150, nextViewportBucket: 150, prevBottomInsetBucket: 110, nextBottomInsetBucket: 36, userScrolling: false), true, "bottom inset shrink during keyboard dismiss is passive expand")
+        expectEqual(ChatSearchLogic.isPassiveViewportExpand(prevViewportBucket: 100, nextViewportBucket: 150, prevBottomInsetBucket: 36, nextBottomInsetBucket: 36, userScrolling: false), true, "viewport height growth is passive expand")
+        expectEqual(ChatSearchLogic.isPassiveViewportExpand(prevViewportBucket: 100, nextViewportBucket: 150, prevBottomInsetBucket: 110, nextBottomInsetBucket: 36, userScrolling: true), false, "active user scrolling is not passive expand")
+        expectEqual(ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 0, bottomOverscroll: 294, force: false), true, "positive bottom overscroll forces bottom clamp even when distanceToBottom is zero")
+        expectEqual(ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 0, bottomOverscroll: 1.0, force: false), false, "sub-tolerance bottom overscroll does not trigger redundant scroll")
         print("ChatSearchTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

@@ -700,7 +700,7 @@ done
 	capRaw, err := os.ReadFile(captureFile)
 	tbMust(t, err)
 	capStr := string(capRaw)
-	tbFailIf(t, !strings.Contains(capStr, "--approve") || !strings.Contains(capStr, "--append-system-prompt "+instPath), "unexpected CLI args for external worktree:\n%s", capStr)
+	tbFailIf(t, !strings.Contains(capStr, "--approve") || !strings.Contains(capStr, "--append-system-prompt # Pebble Guide") || strings.Contains(capStr, instPath), "unexpected CLI args for external worktree:\n%s", capStr)
 	tbFailIf(t, !strings.Contains(capStr, "HAS_AUTH=yes") || !strings.Contains(capStr, "HAS_SESSIONS=no"), "isolated PI_CODING_AGENT_DIR must link auth only and not symlink host sessions:\n%s", capStr)
 	var isoDir string
 	for _, line := range strings.Split(capStr, "\n") {
@@ -1120,4 +1120,23 @@ done
 	})
 	tbFailIf(t, err != nil, "expected healthy run to bypass first-response timeout, got: %v", err)
 	tbFailIf(t, res.Text != "healthy-done", "unexpected text: %q", res.Text)
+}
+
+func TestPiAppendSystemPromptTextOnly(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	instPath := filepath.Join(dir, "PEBBLE.md")
+	tbMust(t, os.WriteFile(instPath, []byte("# Guide v1\nFollow rules.\n"), 0o644))
+
+	opts := RunOptions{PlatformInstructionsPath: instPath}
+	got1 := effectivePiAppendSystemPrompt(opts)
+	tbFailIf(t, got1 == instPath || strings.Contains(got1, instPath), "expected pure text, never filesystem path, got %q", got1)
+	tbFailIf(t, !strings.Contains(got1, "Guide v1"), "expected file text content in prompt, got %q", got1)
+	d1 := stringDigest(got1)
+
+	tbMust(t, os.WriteFile(instPath, []byte("# Guide v2\nUpdated rules.\n"), 0o644))
+	got2 := effectivePiAppendSystemPrompt(opts)
+	d2 := stringDigest(got2)
+	tbFailIf(t, d1 == d2, "expected content edit to change digest (%q)", d1)
+	tbFailIf(t, !strings.Contains(got2, "Guide v2"), "expected updated file text content in prompt, got %q", got2)
 }

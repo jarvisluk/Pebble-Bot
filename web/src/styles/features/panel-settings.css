@@ -248,3 +248,11 @@
 .cfgsnap-diff-add { color: var(--sage-ink); }
 .cfgsnap-diff-del { color: var(--danger); }
 .cfgsnap-diff-ctx { color: var(--text-2); }
+
+.ctx-receipts-table { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); margin-top: 6px; }
+.ctx-receipts-head-row { text-align: left; border-bottom: 1px solid var(--s2); }
+.ctx-receipts-row { border-bottom: 1px solid var(--s2); }
+.ctx-receipts-cell { padding: 6px 8px; }
+.ctx-receipts-block-detail { font-size: var(--fs-xs); }
+.ctx-receipts-block-list { margin: 2px 0 0 18px; padding: 0; }
+.ctx-receipts-expanded { margin: 4px 0 0; padding: 8px; font-size: var(--fs-xs); white-space: pre-wrap; word-break: break-word; background: var(--s1); border-radius: var(--r-row); max-height: 220px; overflow-y: auto; }

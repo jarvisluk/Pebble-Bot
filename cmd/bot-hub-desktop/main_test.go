@@ -91,8 +91,10 @@ func TestDesktopWindowOptions(t *testing.T) {
 
 func TestDesktopWindowsOptionsForwardWebView2Env(t *testing.T) {
 	empty := desktopWindowsOptions(nil, func(string) string { return "" })
+	tbFailIf(t, !empty.DisableQuitOnLastWindowClosed, "expected Windows DisableQuitOnLastWindowClosed=true so destroying WebView keeps tray alive")
 	tbFailIf(t, len(empty.AdditionalBrowserArgs) != 0, "expected empty AdditionalBrowserArgs, got %v", empty.AdditionalBrowserArgs)
 	tbFailIf(t, empty.WebviewUserDataPath != "", "expected empty WebviewUserDataPath, got %q", empty.WebviewUserDataPath)
+	tbFailIf(t, !desktopLinuxOptions().DisableQuitOnLastWindowClosed, "expected Linux DisableQuitOnLastWindowClosed=true")
 
 	env := map[string]string{
 		"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "  --remote-debugging-port=9222   --disable-gpu  ",
@@ -113,6 +115,36 @@ func TestDesktopWindowsOptionsForwardWebView2Env(t *testing.T) {
 	pOpts := desktopWindowsOptions(nil, func(k string) string { return pebbleEnv[k] })
 	tbFailIf(t, len(pOpts.AdditionalBrowserArgs) != 1 || pOpts.AdditionalBrowserArgs[0] != "--remote-debugging-port=9333", "expected PEBBLE_ env precedence, got %v", pOpts.AdditionalBrowserArgs)
 	tbFailIf(t, pOpts.WebviewUserDataPath != `C:\pebble\wv2`, "expected PEBBLE_ user data dir precedence, got %q", pOpts.WebviewUserDataPath)
+}
+
+func TestDesktopSingleInstanceOptions(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	winOpts := desktopSingleInstanceOptions("windows", `C:\custom\pebble`, noEnv, nil)
+	tbFailIf(t, winOpts == nil, "expected Windows SingleInstanceOptions")
+	tbFailIf(t, !strings.HasPrefix(winOpts.UniqueID, "ai.pebble.desktop.d"), "unexpected custom dir UniqueID: %q", winOpts.UniqueID)
+
+	// Linux without D-Bus session bus must safely disable SingleInstance instead of crashing.
+	linuxNoDBus := desktopSingleInstanceOptions("linux", "/tmp/pebble-test", noEnv, nil)
+	tbFailIf(t, linuxNoDBus != nil, "expected nil SingleInstanceOptions on Linux without DBUS_SESSION_BUS_ADDRESS")
+
+	linuxDBus := desktopSingleInstanceOptions("linux", "/tmp/pebble-test", func(k string) string {
+		if k == "DBUS_SESSION_BUS_ADDRESS" {
+			return "unix:path=/run/user/1000/bus"
+		}
+		return ""
+	}, nil)
+	tbFailIf(t, linuxDBus == nil, "expected SingleInstanceOptions on Linux with D-Bus")
+	for _, seg := range strings.Split(linuxDBus.UniqueID, ".") {
+		tbFailIf(t, seg == "" || (seg[0] >= '0' && seg[0] <= '9'), "invalid D-Bus segment %q in %q", seg, linuxDBus.UniqueID)
+	}
+
+	disabled := desktopSingleInstanceOptions("windows", "", func(k string) string {
+		if k == "PEBBLE_DESKTOP_SINGLE_INSTANCE" {
+			return "off"
+		}
+		return ""
+	}, nil)
+	tbFailIf(t, disabled != nil, "expected nil SingleInstanceOptions when PEBBLE_DESKTOP_SINGLE_INSTANCE=off")
 }
 
 func TestDesktopStatusPayloadAndEndpointPassThroughWithoutTokenLeak(t *testing.T) {

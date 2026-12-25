@@ -43,6 +43,10 @@
 	<string>Pebble needs access to your Downloads folder to read and write files when remote computer control is enabled.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your Pebble host on the local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Pebble uses the microphone for built-in voice input and dictation.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Pebble uses speech recognition to transcribe your voice into chat messages.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>

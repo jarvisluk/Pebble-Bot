@@ -160,6 +160,16 @@ def _semver_key(raw: str):
     return tuple(nums)
 
 
+def _default_whats_new(locale: str, version: str, meta: dict) -> str:
+    loc_meta = (meta.get("localizations") or {}).get(locale) or {}
+    configured = (loc_meta.get("whatsNew") or "").strip()
+    if configured:
+        return configured
+    if (locale or "").lower().startswith("zh"):
+        return f"版本 {version} 更新：包含最新功能优化、性能改进与稳定性修复。"
+    return f"Version {version}: Latest improvements, performance optimizations, and bug fixes."
+
+
 def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = False):
     """Submit the latest valid iOS TestFlight build if newer than live and no review is active."""
     vers_resp = client.req(
@@ -286,23 +296,67 @@ def submit_if_idle(client: ASCClient, aid: str, meta: dict, dry_run: bool = Fals
     })
     print(f"OK: Attached Build {cand_mver} ({cand_bnum}) to AppStoreVersion {ver_id}")
 
-    sub = client.req("POST", "/v1/reviewSubmissions", {
-        "data": {
-            "type": "reviewSubmissions",
-            "attributes": {"platform": "IOS"},
-            "relationships": {"app": {"data": {"type": "apps", "id": aid}}},
-        }
-    })
-    sub_id = sub["data"]["id"]
-    client.req("POST", "/v1/reviewSubmissionItems", {
-        "data": {
-            "type": "reviewSubmissionItems",
-            "relationships": {
-                "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
-                "appStoreVersion": {"data": {"type": "appStoreVersions", "id": ver_id}},
-            },
-        }
-    })
+    if live_ver is not None:
+        locs_resp = client.req(
+            "GET",
+            f"/v1/appStoreVersions/{ver_id}/appStoreVersionLocalizations?limit=50",
+        )
+        for loc in locs_resp.get("data", []):
+            loc_attrs = loc.get("attributes") or {}
+            if (loc_attrs.get("whatsNew") or "").strip():
+                continue
+            loc_id = loc["id"]
+            locale = loc_attrs.get("locale") or ""
+            whats_new = _default_whats_new(locale, cand_mver, meta)
+            client.req("PATCH", f"/v1/appStoreVersionLocalizations/{loc_id}", {
+                "data": {
+                    "type": "appStoreVersionLocalizations",
+                    "id": loc_id,
+                    "attributes": {"whatsNew": whats_new},
+                }
+            })
+            print(f"OK: Set whatsNew for AppStoreVersionLocalization {locale} ({loc_id})")
+
+    subs_resp = client.req(
+        "GET",
+        f"/v1/apps/{aid}/reviewSubmissions?filter[platform]=IOS&limit=20",
+    )
+    open_sub = next(
+        (
+            s
+            for s in subs_resp.get("data", [])
+            if (s.get("attributes") or {}).get("state") in {"READY_FOR_REVIEW", "UNRESOLVED_ISSUES"}
+        ),
+        None,
+    )
+    if open_sub is not None:
+        sub_id = open_sub["id"]
+        print(f"OK: Reusing open ReviewSubmission {sub_id} (state={open_sub['attributes'].get('state')})")
+    else:
+        sub = client.req("POST", "/v1/reviewSubmissions", {
+            "data": {
+                "type": "reviewSubmissions",
+                "attributes": {"platform": "IOS"},
+                "relationships": {"app": {"data": {"type": "apps", "id": aid}}},
+            }
+        })
+        sub_id = sub["data"]["id"]
+
+    existing_items = client.req("GET", f"/v1/reviewSubmissions/{sub_id}/items?include=appStoreVersion&limit=50")
+    has_ver_item = any(
+        (((item.get("relationships") or {}).get("appStoreVersion") or {}).get("data") or {}).get("id") == ver_id
+        for item in existing_items.get("data", [])
+    )
+    if not has_ver_item:
+        client.req("POST", "/v1/reviewSubmissionItems", {
+            "data": {
+                "type": "reviewSubmissionItems",
+                "relationships": {
+                    "reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub_id}},
+                    "appStoreVersion": {"data": {"type": "appStoreVersions", "id": ver_id}},
+                },
+            }
+        })
     client.req("PATCH", f"/v1/reviewSubmissions/{sub_id}", {
         "data": {
             "type": "reviewSubmissions",

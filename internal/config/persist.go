@@ -232,6 +232,16 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		cfg.BackgroundModel.BaseURL = strings.TrimSpace(expandEnv(cfg.BackgroundModel.BaseURL))
 		cfg.BackgroundModel.APIKey = strings.TrimSpace(expandEnv(cfg.BackgroundModel.APIKey))
 	}
+	if cfg.VoicePolishModel != nil {
+		if err := ValidateVoicePolishModelConfig(cfg.VoicePolishModel); err != nil {
+			return nil, cfgPath, err
+		}
+		cfg.VoicePolishModel.Provider = cfg.VoicePolishModel.EffectiveProvider()
+		cfg.VoicePolishModel.Harness = strings.TrimSpace(cfg.VoicePolishModel.Harness)
+		cfg.VoicePolishModel.Model = strings.TrimSpace(expandEnv(cfg.VoicePolishModel.Model))
+		cfg.VoicePolishModel.BaseURL = strings.TrimSpace(expandEnv(cfg.VoicePolishModel.BaseURL))
+		cfg.VoicePolishModel.APIKey = strings.TrimSpace(expandEnv(cfg.VoicePolishModel.APIKey))
+	}
 	cfg.OpenCodeServerURL = expandEnv(cfg.OpenCodeServerURL)
 	cfg.HTTP.WebhookSecret = expandEnv(cfg.HTTP.WebhookSecret)
 	cfg.HTTP.APIToken = expandEnv(cfg.HTTP.APIToken)
@@ -465,6 +475,9 @@ type rawTokenDoc struct {
 	BackgroundModel *struct {
 		APIKey string `json:"apiKey"`
 	} `json:"backgroundModel"`
+	VoicePolishModel *struct {
+		APIKey string `json:"apiKey"`
+	} `json:"voicePolishModel"`
 }
 
 type cachedRawTokenDoc struct {
@@ -548,6 +561,16 @@ func RawBackgroundModelAPIKeyEnvRef(configPath string) string {
 		return ""
 	}
 	if key := strings.TrimSpace(doc.BackgroundModel.APIKey); ContainsEnvRef(key) {
+		return key
+	}
+	return ""
+}
+func RawVoicePolishModelAPIKeyEnvRef(configPath string) string {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.VoicePolishModel == nil {
+		return ""
+	}
+	if key := strings.TrimSpace(doc.VoicePolishModel.APIKey); ContainsEnvRef(key) {
 		return key
 	}
 	return ""

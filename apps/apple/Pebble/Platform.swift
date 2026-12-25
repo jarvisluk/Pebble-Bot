@@ -1,4 +1,4 @@
-import AVKit; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
+import AVFAudio; import AVKit; import Darwin.malloc; import ImageIO; import LocalAuthentication; import Observation; import PDFKit; import SwiftUI; import UniformTypeIdentifiers
 import VideoToolbox; import WebKit
 #if canImport(UIKit)
 import UIKit; typealias PlatformImage = UIImage
@@ -264,6 +264,7 @@ enum AuthMediaImageCache {
         return c
     }()
     static func image(forKey key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
+    static func removeAll() { cache.removeAllObjects() }
     static func insert(_ image: PlatformImage, forKey key: String) {
     let cost: Int
         #if canImport(UIKit)
@@ -279,9 +280,62 @@ enum AuthMediaImageCache {
 }
 private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
 private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
+private struct HubAppActiveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopKeepaliveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopBackgroundPausedKey: EnvironmentKey { static let defaultValue = false }
 private struct HubDesktopStageOccludedKey: EnvironmentKey { static let defaultValue = false }
+struct PebbleVisibilitySnapshot: Equatable, Sendable {
+    let isMainWindowOpen: Bool
+    let isMainContentVisible: Bool
+    let isAnimationsActive: Bool
+}
+enum MacWindowBackgroundTrimAction: Equatable, Sendable {
+    case none
+    case cancelPendingTrim
+    case scheduleHiddenGraceTrim
+    case trimForClosedWindow
+}
+enum PebbleVisibilityPolicy {
+    static func resolve(
+        isWindowlessSession: Bool,
+        hasVisibleWindow: Bool,
+        isMiniaturized: Bool,
+        isOccluded: Bool,
+        isAppHidden: Bool,
+        isAppActive: Bool,
+        isRegressionMode: Bool = false
+    ) -> PebbleVisibilitySnapshot {
+        if isRegressionMode {
+            return PebbleVisibilitySnapshot(isMainWindowOpen: true, isMainContentVisible: true, isAnimationsActive: isAppActive)
+        }
+        let open = !isWindowlessSession && hasVisibleWindow
+        let visible = open && !isMiniaturized && !isOccluded && !isAppHidden
+        let animate = visible && isAppActive
+        return PebbleVisibilitySnapshot(
+            isMainWindowOpen: open,
+            isMainContentVisible: visible,
+            isAnimationsActive: animate
+        )
+    }
+    static func trimAction(from prev: PebbleVisibilitySnapshot, to next: PebbleVisibilitySnapshot) -> MacWindowBackgroundTrimAction {
+        if next.isMainContentVisible {
+            return .cancelPendingTrim
+        }
+        if prev.isMainWindowOpen && !next.isMainWindowOpen {
+            return .trimForClosedWindow
+        }
+        if prev.isMainContentVisible && !next.isMainContentVisible {
+            return .scheduleHiddenGraceTrim
+        }
+        return .none
+    }
+}
+func platformReleaseMallocMemory() {
+    #if os(macOS)
+    CATransaction.flush()
+    #endif
+    malloc_zone_pressure_relief(nil, 0)
+}
 extension EnvironmentValues {
     var hubCompact: Bool {
         get { self[HubCompactKey.self] }
@@ -290,6 +344,10 @@ extension EnvironmentValues {
     var hubWindowVisible: Bool {
         get { self[HubWindowVisibleKey.self] }
         set { self[HubWindowVisibleKey.self] = newValue }
+    }
+    var hubAppActive: Bool {
+        get { self[HubAppActiveKey.self] }
+        set { self[HubAppActiveKey.self] = newValue }
     }
     var hubDesktopKeepalive: Bool {
         get { self[HubDesktopKeepaliveKey.self] }
@@ -761,15 +819,217 @@ private struct MacWindowVisibilityBridge: NSViewRepresentable {
 }
 private struct MacWindowVisibilityModifier: ViewModifier {
     @State private var visible = true
+    @State private var appActive = NSApp?.isActive ?? true
     func body(content: Content) -> some View {
         content
             .environment(\.hubWindowVisible, visible)
+            .environment(\.hubAppActive, appActive)
             .environment(\.hubDesktopKeepalive, visible)
             .environment(\.hubDesktopBackgroundPaused, false)
+            .environment(\.pebbleStageAnimationsActive, visible && appActive)
             .background(MacWindowVisibilityBridge(visible: $visible))
             .onReceive(NotificationCenter.default.publisher(for: .hubMacWindowRevealing)) { _ in
                 if !visible { visible = true }
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if !appActive { appActive = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                if appActive { appActive = false }
+            }
+    }
+}
+@MainActor @Observable
+final class MacWindowVisibilityMonitor {
+    private(set) var snapshot: PebbleVisibilitySnapshot
+    private(set) var isAppActive: Bool
+    @ObservationIgnored var onVisibilityTransition: ((_ prev: PebbleVisibilitySnapshot, _ next: PebbleVisibilitySnapshot) -> Void)?
+    @ObservationIgnored private let isRegressionMode: Bool
+    @ObservationIgnored private weak var window: NSWindow?
+    @ObservationIgnored private var closingWindowID: ObjectIdentifier?
+    @ObservationIgnored private var appObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var hasOpenWindow: Bool
+    @ObservationIgnored private var revealGraceUntil: CFAbsoluteTime = 0
+
+    init(isRegressionMode: Bool = false) {
+        self.isRegressionMode = isRegressionMode
+        let windowless = !isRegressionMode && MacLaunchAtLoginManager.shared.isWindowlessSession
+        let active = NSApp?.isActive ?? true
+        self.hasOpenWindow = !windowless
+        self.isAppActive = active
+        self.snapshot = PebbleVisibilityPolicy.resolve(
+            isWindowlessSession: windowless,
+            hasVisibleWindow: !windowless,
+            isMiniaturized: false,
+            isOccluded: false,
+            isAppHidden: NSApp?.isHidden ?? false,
+            isAppActive: active,
+            isRegressionMode: isRegressionMode
+        )
+        installAppObservers()
+    }
+
+    deinit {
+        for obs in appObservers { NotificationCenter.default.removeObserver(obs) }
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+    }
+
+    func attachWindow(_ nextWindow: NSWindow) {
+        let nextID = ObjectIdentifier(nextWindow)
+        if window === nextWindow {
+            if closingWindowID != nextID {
+                recompute()
+            }
+            return
+        }
+        removeWindowObservers()
+        window = nextWindow
+        if closingWindowID != nextID {
+            closingWindowID = nil
+            let windowless = !isRegressionMode && MacLaunchAtLoginManager.shared.isWindowlessSession
+            if !windowless && nextWindow.isVisible {
+                hasOpenWindow = true
+            }
+        }
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nextWindow, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let winID = ObjectIdentifier(nextWindow)
+                    if note.name == NSWindow.willCloseNotification {
+                        self.closingWindowID = winID
+                        self.revealGraceUntil = 0
+                        self.hasOpenWindow = false
+                    } else if note.name == NSWindow.didBecomeKeyNotification
+                                || note.name == NSWindow.didBecomeMainNotification
+                                || note.name == NSWindow.didDeminiaturizeNotification {
+                        if self.closingWindowID == winID {
+                            self.closingWindowID = nil
+                        }
+                        if self.isRegressionMode || !MacLaunchAtLoginManager.shared.isWindowlessSession {
+                            self.hasOpenWindow = true
+                        }
+                    } else if note.name == NSWindow.didChangeOcclusionStateNotification {
+                        if self.closingWindowID == winID { return }
+                    }
+                    self.recompute()
+                }
+            }
+            windowObservers.append(token)
+        }
+        recompute()
+    }
+
+    func markWindowRevealing() {
+        closingWindowID = nil
+        revealGraceUntil = CFAbsoluteTimeGetCurrent() + 0.6
+        hasOpenWindow = true
+        recompute()
+    }
+
+    func markWindowClosed() {
+        removeWindowObservers()
+        window = nil
+        closingWindowID = nil
+        revealGraceUntil = 0
+        hasOpenWindow = false
+        recompute()
+    }
+
+    private func installAppObservers() {
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSApplication.didBecomeActiveNotification,
+            NSApplication.didResignActiveNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+            .hubMacWindowRevealing
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if note.name == .hubMacWindowRevealing {
+                        self.closingWindowID = nil
+                        self.revealGraceUntil = CFAbsoluteTimeGetCurrent() + 0.6
+                        self.hasOpenWindow = true
+                    } else if note.name == NSApplication.didHideNotification {
+                        self.revealGraceUntil = 0
+                    }
+                    self.recompute()
+                }
+            }
+            appObservers.append(token)
+        }
+    }
+
+    private func removeWindowObservers() {
+        for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
+        windowObservers.removeAll()
+    }
+
+    func recompute() {
+        let windowless = !isRegressionMode && MacLaunchAtLoginManager.shared.isWindowlessSession
+        if windowless {
+            hasOpenWindow = false
+        }
+        let inRevealGrace = CFAbsoluteTimeGetCurrent() < revealGraceUntil
+        let isMini = window?.isMiniaturized ?? false
+        let rawOccluded: Bool = {
+            guard let w = window else { return false }
+            return !w.occlusionState.contains(.visible)
+        }()
+        let effectiveOccluded = inRevealGrace ? false : rawOccluded
+        if !rawOccluded && !isMini && hasOpenWindow {
+            revealGraceUntil = 0
+        }
+        let active = NSApp?.isActive ?? true
+        if isAppActive != active { isAppActive = active }
+        let next = PebbleVisibilityPolicy.resolve(
+            isWindowlessSession: windowless,
+            hasVisibleWindow: hasOpenWindow,
+            isMiniaturized: isMini,
+            isOccluded: effectiveOccluded,
+            isAppHidden: NSApp?.isHidden ?? false,
+            isAppActive: active,
+            isRegressionMode: isRegressionMode
+        )
+        let prev = snapshot
+        if next != prev {
+            snapshot = next
+            onVisibilityTransition?(prev, next)
+        }
+    }
+}
+private final class MacWindowVisibilityAttachNSView: NSView {
+    let monitor: MacWindowVisibilityMonitor
+    init(monitor: MacWindowVisibilityMonitor) {
+        self.monitor = monitor
+        super.init(frame: .zero)
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        MainActor.assumeIsolated { monitor.attachWindow(window) }
+    }
+}
+struct MacWindowVisibilityAttachView: NSViewRepresentable {
+    let monitor: MacWindowVisibilityMonitor
+    func makeNSView(context: Context) -> NSView { MacWindowVisibilityAttachNSView(monitor: monitor) }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if let win = nsView.window { monitor.attachWindow(win) }
     }
 }
 private final class MacEscapeKeyMonitorView: NSView {
@@ -837,8 +1097,10 @@ private struct IOSWindowVisibilityModifier: ViewModifier {
         let bgPaused = (scenePhase == .background) && desktopKeepalive
         content
             .environment(\.hubWindowVisible, visible)
+            .environment(\.hubAppActive, scenePhase == .active)
             .environment(\.hubDesktopKeepalive, desktopKeepalive)
             .environment(\.hubDesktopBackgroundPaused, bgPaused)
+            .environment(\.pebbleStageAnimationsActive, scenePhase == .active)
             .onChange(of: scenePhase) { _, next in
                 handleScenePhaseChange(next)
             }
@@ -2118,6 +2380,7 @@ extension Notification.Name {
     static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
     #if os(macOS)
+    static let hubOpenMainWindow = Notification.Name("pebble.openMainWindow")
     static let hubMacWindowRevealing = Notification.Name.pebbleMacWindowRevealing
     #endif
 }
@@ -2254,7 +2517,7 @@ let hubComposerMaxInputHeight: CGFloat = {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     var body: some View {
@@ -2279,12 +2542,13 @@ struct HubComposerTextView: View {
             onPasteAttachments: onPasteAttachments,
             onMarkedTextChange: { marked in
                 if hasMarkedText != marked { hasMarkedText = marked }
-            }
+            },
+            onFocusChange: onFocusChange
         ) { h in
             if textHeight != h { textHeight = h }
         }
         #else
-        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments) { h in
+        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange) { h in
             if textHeight != h { textHeight = h }
         }
         #endif
@@ -2294,11 +2558,12 @@ struct HubComposerTextView: View {
 private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void
+    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
+        container.textView.onFocusChange = onFocusChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
@@ -2334,7 +2599,7 @@ private struct HubMacComposerText: NSViewRepresentable {
 }
 final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     let scrollView = NSScrollView(); let textView = HubNSComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: NSFont? = nil; private var lastReportedMarkedText: Bool = false
     init() {
         super.init(frame: .zero)
@@ -2404,7 +2669,12 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 }
 final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?; var onFocusChange: ((Bool) -> Void)?
+    override func becomeFirstResponder() -> Bool {
+        let result = super.becomeFirstResponder()
+        if result { onFocusChange?(true) }
+        return result
+    }
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         onCompositionChange?()
@@ -2420,6 +2690,7 @@ final class HubNSComposerTextView: NSTextView {
     override func resignFirstResponder() -> Bool {
         let result = super.resignFirstResponder()
         onCompositionChange?()
+        onFocusChange?(false)
         return result
     }
     override func keyDown(with event: NSEvent) {
@@ -2449,11 +2720,12 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange
+        container.onFocusChange = onFocusChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
@@ -2486,7 +2758,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
 }
 final class HubUIComposerContainer: UIView, UITextViewDelegate {
     let textView = HubUIComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
     init() {
         super.init(frame: .zero)
@@ -2525,6 +2797,12 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         onTextChange?(textView.text)
         recomputeHeight(async: false)
+    }
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        onFocusChange?(true)
+    }
+    func textViewDidEndEditing(_ textView: UITextView) {
+        onFocusChange?(false)
     }
 }
 final class HubUIComposerTextView: UITextView {
@@ -3782,6 +4060,53 @@ struct PlatformMediaPreviewView: View {
             player = nil
         }
     }
+}
+
+var platformIsMacOS: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+func platformIsModernAppleChip(physicalMemoryGB: Double) -> Bool {
+    #if os(macOS)
+    #if arch(arm64)
+    return true
+    #else
+    return false
+    #endif
+    #else
+    // A17 Pro+ and M-series iPads generally expose >= 7.2 GB usable RAM.
+    return physicalMemoryGB >= 7.2
+    #endif
+}
+
+func platformActivateVoiceAudioSession() throws {
+    #if os(iOS)
+    let session = AVAudioSession.sharedInstance()
+    try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+    try session.setActive(true, options: .notifyOthersOnDeactivation)
+    #endif
+}
+
+func platformDeactivateVoiceAudioSession() {
+    #if os(iOS)
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    #endif
+}
+
+func platformOpenVoicePrivacySettings() {
+    #if os(macOS)
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+        openSystemSettingsURL(url)
+    }
+    #else
+    if let url = URL(string: UIApplication.openSettingsURLString) {
+        openSystemSettingsURL(url)
+    }
+    #endif
 }
 
 

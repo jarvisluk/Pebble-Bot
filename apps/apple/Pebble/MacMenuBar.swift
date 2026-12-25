@@ -5,6 +5,7 @@ typealias MacLaunchAtLoginManager = PebbleMacLaunchAtLoginManager
 typealias MacBackgroundLaunchWindowSuppressor = PebbleMacBackgroundLaunchWindowSuppressor
 private enum MacMenuBarAvatarCache {
     private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 64; return c }()
+    static func removeAll() { cache.removeAllObjects() }
     static func image(botId: String, avatar: String?, color: String?, index: Int) -> NSImage? {
         guard !botId.isEmpty else { return nil }; let key = "\(botId)|\(avatar ?? "")|\(color ?? "")|\(index)" as NSString; if let cached = cache.object(forKey: key) { return cached }; guard let cg = PebbleBotAvatarRenderer.renderTransparentCGImage(botId: botId, avatar: avatar, color: color, index: index, pixelSize: 48) else { return nil }; let rep = NSBitmapImageRep(cgImage: cg); rep.size = NSSize(width: 16, height: 16); let img = NSImage(size: NSSize(width: 16, height: 16)); img.addRepresentation(rep); img.isTemplate = false; cache.setObject(img, forKey: key); return img
     }
@@ -31,6 +32,10 @@ private enum MacMenuBarAvatarCache {
     }
     func teardown() {
         observing = false; if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }; lastShownStatus = nil; lastAttentionCount = nil; actions.removeAll()
+    }
+    func clearIdleCaches() {
+        MacMenuBarAvatarCache.removeAll()
+        symbolImageCache.removeAll(keepingCapacity: false)
     }
     func ensureStatusItemForBackgroundLaunch() {
         if statusItem == nil {

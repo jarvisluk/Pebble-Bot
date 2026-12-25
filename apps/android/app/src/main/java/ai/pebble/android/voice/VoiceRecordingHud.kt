@@ -1,0 +1,322 @@
+package ai.pebble.android.voice
+
+import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.TagPill
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun VoiceRecordingHud(
+    store: PebbleStore,
+    state: VoiceInputUiState,
+    onCancel: () -> Unit,
+    onStopAndCommit: () -> Unit,
+    onDismissError: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    AnimatedVisibility(
+        visible = state !is VoiceInputUiState.Idle,
+        enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        val borderColor = when {
+            state is VoiceInputUiState.Listening && state.willCancel -> p.danger
+            state is VoiceInputUiState.Error -> p.danger.copy(alpha = 0.6f)
+            else -> p.s2
+        }
+        Surface(
+            color = p.card,
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, borderColor, RoundedCornerShape(16.dp)),
+        ) {
+            when (state) {
+                is VoiceInputUiState.Listening -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AudioLevelBars(
+                                level = state.audioLevel,
+                                activeColor = if (state.willCancel) p.danger else p.accent,
+                                inactiveColor = p.s2,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = when {
+                                            state.willCancel -> store.t("voiceReleaseToCancel")
+                                            state.partialText.isNotBlank() -> state.partialText
+                                            else -> store.t("voiceListening")
+                                        },
+                                        color = if (state.willCancel) p.danger else p.text,
+                                        fontSize = PebbleFont.body,
+                                        fontWeight = if (state.willCancel) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    TagPill(
+                                        text = store.t(
+                                            if (state.engine == VoiceEngineMode.LOCAL) "voiceEngineLocal"
+                                            else "voiceEngineSystem",
+                                        ),
+                                        bg = p.s1,
+                                        fg = p.text2,
+                                    )
+                                    if (!state.willCancel) {
+                                        Text(
+                                            text = store.t("voiceSlideToCancel"),
+                                            color = p.mute,
+                                            fontSize = PebbleFont.caption,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = onCancel,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Close),
+                                    contentDescription = store.t("voiceModelCancel"),
+                                    tint = p.text2,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onStopAndCommit,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.willCancel) p.danger else p.accent),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Stop),
+                                    contentDescription = store.t("stopOutput"),
+                                    tint = if (state.willCancel) p.card else p.onAccent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (state.usedFallback && !state.fallbackNotice.isNullOrBlank()) {
+                            Text(
+                                text = state.fallbackNotice,
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                is VoiceInputUiState.Transcribing -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = p.accent,
+                        )
+                        Text(
+                            text = state.partialText.ifBlank { store.t("voiceTranscribing") },
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("voiceModelCancel"),
+                                tint = p.text2,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                is VoiceInputUiState.Polishing -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = p.accent,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = store.t("voicePolishPolishing"),
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (state.rawText.isNotBlank()) {
+                                Text(
+                                    text = state.rawText,
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("voiceModelCancel"),
+                                tint = p.text2,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                is VoiceInputUiState.Error -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Warning),
+                            contentDescription = null,
+                            tint = p.danger,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = state.message,
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.needsPermissionSettings) {
+                            TextButton(onClick = onOpenSettings) {
+                                Text(
+                                    text = store.t("voiceOpenSettings"),
+                                    color = p.accent,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDismissError, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("close"),
+                                tint = p.text2,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                VoiceInputUiState.Idle -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioLevelBars(
+    level: Float,
+    activeColor: androidx.compose.ui.graphics.Color,
+    inactiveColor: androidx.compose.ui.graphics.Color,
+) {
+    val clamped = level.coerceIn(0f, 1f)
+    val multipliers = listOf(0.45f, 0.85f, 1.0f, 0.7f, 0.4f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = Modifier.height(22.dp),
+    ) {
+        multipliers.forEach { mult ->
+            val barHeight = (5f + 16f * clamped * mult).dp
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(barHeight)
+                    .clip(CircleShape)
+                    .background(if (clamped > 0.05f) activeColor else inactiveColor),
+            )
+        }
+    }
+}

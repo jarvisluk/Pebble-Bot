@@ -67,21 +67,34 @@ import kotlin.math.roundToInt
 data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float = 0f, val offsetY: Float = 0f) {
     val isZoomed: Boolean
         get() = scale > 1.01f
+    val isPanned: Boolean
+        get() = kotlin.math.abs(offsetX) > 0.5f || kotlin.math.abs(offsetY) > 0.5f
+    val isTransformed: Boolean
+        get() = isZoomed || isPanned
     val zoomPercentText: String
         get() = "${(scale * 100f).roundToInt()}%"
 
-    fun clamped(boxW: Float, boxH: Float, imageW: Float = 0f, imageH: Float = 0f): DesktopViewportState {
+    fun clamped(
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+        bottomInsetPx: Float = 0f,
+    ): DesktopViewportState {
         val s = scale.coerceIn(MIN_SCALE, MAX_SCALE)
-        if (s <= 1.001f || boxW <= 0f || boxH <= 0f) {
+        if (boxW <= 0f || boxH <= 0f) {
             return DesktopViewportState()
         }
         val (fittedW, fittedH) = fittedContentSize(boxW, boxH, imageW, imageH)
-        val maxX = maxOf(0f, (fittedW * s - boxW) / 2f)
-        val maxY = maxOf(0f, (fittedH * s - boxH) / 2f)
+        val minVisX = minOf(boxW * 0.22f, 220f)
+        val minVisY = minOf(boxH * 0.18f, 220f)
+        val maxX = maxOf(0f, (fittedW * s + boxW) / 2f - minVisX)
+        val maxDownY = maxOf(0f, (fittedH * s + boxH) / 2f - minVisY)
+        val maxUpY = maxDownY + maxOf(0f, bottomInsetPx)
         return DesktopViewportState(
             scale = s,
             offsetX = offsetX.coerceIn(-maxX, maxX),
-            offsetY = offsetY.coerceIn(-maxY, maxY),
+            offsetY = offsetY.coerceIn(-maxUpY, maxDownY),
         )
     }
 
@@ -95,15 +108,13 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
         boxH: Float,
         imageW: Float = 0f,
         imageH: Float = 0f,
+        bottomInsetPx: Float = 0f,
     ): DesktopViewportState {
         if (!factor.isFinite() || factor <= 0f || boxW <= 0f || boxH <= 0f) {
-            return clamped(boxW, boxH, imageW, imageH)
+            return clamped(boxW, boxH, imageW, imageH, bottomInsetPx)
         }
         val oldScale = maxOf(MIN_SCALE, scale)
         val nextScale = (oldScale * factor).coerceIn(MIN_SCALE, MAX_SCALE)
-        if (nextScale <= 1.001f) {
-            return DesktopViewportState()
-        }
         val cx = boxW / 2f
         val cy = boxH / 2f
         val contentX = cx + (anchorX - cx - offsetX) / oldScale
@@ -112,21 +123,34 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
         val newAnchorY = anchorY + panDy
         val nextOffX = newAnchorX - cx - (contentX - cx) * nextScale
         val nextOffY = newAnchorY - cy - (contentY - cy) * nextScale
-        return DesktopViewportState(nextScale, nextOffX, nextOffY).clamped(boxW, boxH, imageW, imageH)
+        return DesktopViewportState(nextScale, nextOffX, nextOffY).clamped(boxW, boxH, imageW, imageH, bottomInsetPx)
     }
 
-    fun applyingPan(dx: Float, dy: Float, boxW: Float, boxH: Float, imageW: Float = 0f, imageH: Float = 0f): DesktopViewportState {
-        if (!isZoomed) return DesktopViewportState()
-        return DesktopViewportState(scale, offsetX + dx, offsetY + dy).clamped(boxW, boxH, imageW, imageH)
+    fun applyingPan(
+        dx: Float,
+        dy: Float,
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+        bottomInsetPx: Float = 0f,
+    ): DesktopViewportState {
+        return DesktopViewportState(scale, offsetX + dx, offsetY + dy).clamped(boxW, boxH, imageW, imageH, bottomInsetPx)
     }
 
-    fun snappedAfterGesture(boxW: Float, boxH: Float, imageW: Float = 0f, imageH: Float = 0f): DesktopViewportState {
-        if (scale < SNAP_THRESHOLD) return DesktopViewportState()
-        return clamped(boxW, boxH, imageW, imageH)
+    fun snappedAfterGesture(
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+        bottomInsetPx: Float = 0f,
+    ): DesktopViewportState {
+        val nextScale = if (scale < SNAP_THRESHOLD) MIN_SCALE else scale
+        return DesktopViewportState(nextScale, offsetX, offsetY).clamped(boxW, boxH, imageW, imageH, bottomInsetPx)
     }
 
     fun viewportToContent(pos: Offset, boxW: Float, boxH: Float): Offset {
-        if (!isZoomed || boxW <= 0f || boxH <= 0f) return pos
+        if (!isTransformed || boxW <= 0f || boxH <= 0f) return pos
         val cx = boxW / 2f
         val cy = boxH / 2f
         return Offset(
@@ -136,7 +160,7 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
     }
 
     fun contentToViewport(pos: Offset, boxW: Float, boxH: Float): Offset {
-        if (!isZoomed || boxW <= 0f || boxH <= 0f) return pos
+        if (!isTransformed || boxW <= 0f || boxH <= 0f) return pos
         val cx = boxW / 2f
         val cy = boxH / 2f
         return Offset(
@@ -153,7 +177,7 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
         imageH: Float = 0f,
         margin: Float? = null,
     ): DesktopViewportState {
-        if (!isZoomed || boxW <= 0f || boxH <= 0f) return this
+        if (!isTransformed || boxW <= 0f || boxH <= 0f) return this
         val pad = margin ?: minOf(48f, minOf(boxW, boxH) * 0.12f)
         var dx = 0f
         var dy = 0f
@@ -180,7 +204,7 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
         margin: Float? = null,
         maxStepPx: Float = 24f,
     ): DesktopViewportState {
-        if (!isZoomed || boxW <= 0f || boxH <= 0f) return this
+        if (!isTransformed || boxW <= 0f || boxH <= 0f) return this
         val pad = margin ?: minOf(56f, minOf(boxW, boxH) * 0.12f)
         if (pad <= 0f) return this
         val step = maxStepPx.coerceAtLeast(1f)
@@ -464,10 +488,7 @@ object DesktopSingleFingerGesture {
         if (longPressDragActive || tapDragArmed || dragLocked) {
             return if (readOnly) DesktopSingleFingerMoveAction.IGNORE else DesktopSingleFingerMoveAction.MOUSE_DRAG
         }
-        if (isZoomed) {
-            return DesktopSingleFingerMoveAction.VIEWPORT_PAN
-        }
-        return if (readOnly) DesktopSingleFingerMoveAction.IGNORE else DesktopSingleFingerMoveAction.MOUSE_DRAG
+        return DesktopSingleFingerMoveAction.VIEWPORT_PAN
     }
 
     fun tapEventKind(clickCount: Int): String = when {

@@ -38,6 +38,7 @@ type CacheWindowObservation struct {
 	ContextTokens    int    `json:"contextTokens"`
 	CacheReadTokens  int    `json:"cacheReadTokens"`
 	CacheWriteTokens int    `json:"cacheWriteTokens"`
+	RotateDecision   string `json:"rotateDecision,omitempty"`
 	CreatedAt        string `json:"createdAt"`
 }
 
@@ -176,6 +177,7 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 	zzIf(strings.TrimSpace(obs.CreatedAt) == "", func() { obs.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano) })
 	hitInt := zzPick(obs.Hit, 1, 0)
 	botID, sessionID := strings.TrimSpace(obs.BotID), strings.TrimSpace(obs.SessionID)
+	obs.RotateDecision = strings.TrimSpace(obs.RotateDecision)
 
 	s.cacheWindowObsMu.Lock()
 	curCount, known := s.cacheWindowObsCounts[obs.ProfileKey]
@@ -207,16 +209,16 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 			err error
 		)
 		if st := s.getLazyStmt(lazyStmtInsertCacheWindowObs); st != nil {
-			res, err = st.Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+			res, err = st.Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.RotateDecision, obs.CreatedAt)
 		} else {
 			res, err = s.db.Exec(
 				`
 				INSERT INTO cache_window_observations(
 					profile_key, bot_id, session_id, harness, provider, model, source,
-					idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, rotate_decision, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			`,
-				obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt,
+				obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.RotateDecision, obs.CreatedAt,
 			)
 		}
 		if err != nil {
@@ -236,16 +238,16 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 	defer func() { _ = tx.Rollback() }()
 	var res sql.Result
 	if st := s.getCachedLazyStmt(lazyStmtInsertCacheWindowObs); st != nil {
-		res, err = tx.Stmt(st).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+		res, err = tx.Stmt(st).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.RotateDecision, obs.CreatedAt)
 	} else {
 		res, err = tx.Exec(
 			`
 			INSERT INTO cache_window_observations(
 				profile_key, bot_id, session_id, harness, provider, model, source,
-				idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, rotate_decision, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`,
-			obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt,
+			obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.RotateDecision, obs.CreatedAt,
 		)
 	}
 	if err != nil {
@@ -298,7 +300,7 @@ func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]Cac
 	rows, err := s.reader().Query(
 		`
 		SELECT id, profile_key, bot_id, session_id, harness, provider, model, source,
-		       idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
+		       idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, rotate_decision, created_at
 		FROM cache_window_observations
 		WHERE profile_key = ?
 		ORDER BY created_at DESC, id DESC
@@ -314,7 +316,7 @@ func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]Cac
 	for rows.Next() {
 		var obs CacheWindowObservation
 		var hitInt int
-		if err := rows.Scan(&obs.ID, &obs.ProfileKey, &obs.BotID, &obs.SessionID, &obs.Harness, &obs.Provider, &obs.Model, &obs.Source, &obs.IdleSec, &hitInt, &obs.ContextTokens, &obs.CacheReadTokens, &obs.CacheWriteTokens, &obs.CreatedAt); err != nil {
+		if err := rows.Scan(&obs.ID, &obs.ProfileKey, &obs.BotID, &obs.SessionID, &obs.Harness, &obs.Provider, &obs.Model, &obs.Source, &obs.IdleSec, &hitInt, &obs.ContextTokens, &obs.CacheReadTokens, &obs.CacheWriteTokens, &obs.RotateDecision, &obs.CreatedAt); err != nil {
 			return nil, err
 		}
 		obs.Hit = hitInt != 0

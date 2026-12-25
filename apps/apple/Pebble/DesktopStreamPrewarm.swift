@@ -1,7 +1,6 @@
 // GENERATED FROM pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/DesktopStreamPrewarm.swift
 // DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-apple-mesh.sh to update.
 
-import AVFoundation
 import CoreMedia
 import Foundation
 import Network
@@ -19,7 +18,10 @@ public func platformSupportsHardwareHEVC() -> Bool {
 /// Idempotent background prewarmer for Apple hardware desktop streaming primitives:
 /// - `PebbleWebSocketSession.shared` (`URLSession` configuration & TLS stack)
 /// - VideoToolbox hardware HEVC capability probe & supplemental decoders (macOS)
-/// - `AVSampleBufferDisplayLayer` media pipeline initialization
+///
+/// `AVSampleBufferDisplayLayer` is intentionally created lazily when a desktop stream
+/// actually opens and released when idle, preventing CoreMedia `FigImageQueue`,
+/// VideoToolbox, and IOSurface pools from spinning up while the app resides in background.
 public enum DesktopStreamPrewarmer {
     /// Cached hardware HEVC decode capability for the current platform.
     public static let supportsHardwareHEVC: Bool = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
@@ -32,7 +34,6 @@ public enum DesktopStreamPrewarmer {
             VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_HEVC)
             VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_H264)
             #endif
-            _ = AVSampleBufferDisplayLayer()
         }
     }()
 

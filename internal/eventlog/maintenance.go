@@ -78,8 +78,25 @@ func (l *Log) RunMaintenance(ctx context.Context) (MaintenanceReport, error) {
 	if l.blobDir != "" {
 		report.OrphanBlobsCleaned = cleanStaleTempBlobs(l.blobDir, time.Now(), staleTempBlobTTL)
 	}
+	l.ShrinkMemory(ctx)
 
 	return report, nil
+}
+
+// ShrinkMemory asks SQLite to release idle page cache memory back to the heap.
+func (l *Log) ShrinkMemory(ctx context.Context) {
+	if l == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if l.db != nil {
+		_, _ = l.db.ExecContext(ctx, `PRAGMA shrink_memory`)
+	}
+	if l.readDB != nil && l.readDB != l.db {
+		_, _ = l.readDB.ExecContext(ctx, `PRAGMA shrink_memory`)
+	}
 }
 
 // cleanStaleTempBlobs removes partial/abandoned temporary blob files older than

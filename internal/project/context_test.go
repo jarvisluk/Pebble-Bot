@@ -48,10 +48,10 @@ func TestCollectProjectContextLocalDedupeAndSupplemental(t *testing.T) {
 	tbFailNowIf(t, agentsInst == nil, "expected AGENTS.md instruction")
 	tbLazyF(t, !containsString(agentsInst.Aliases, "CLAUDE.md"), "expected CLAUDE.md in AGENTS.md aliases, got %v", func() []any { return []any{agentsInst.Aliases} })
 	tbLazyF(t, len(got.Skills) != 2, "expected 2 skills (excluding pebble-setup), got %+v", func() []any { return []any{got.Skills} })
-	tbLazyF(t, len(got.Rules) != 1 || got.Rules[0].Path != ".claude/rules/swift.md", "expected 1 conditional rule (.claude/rules/swift.md), got %+v", func() []any { return []any{got.Rules} })
+	tbLazyF(t, len(got.Rules) != 2, "expected 2 rules (.claude/rules/swift.md and docs/rules/native-clients.md), got %+v", func() []any { return []any{got.Rules} })
 	tbLazyF(t, len(got.Agents) != 1 || got.Agents[0].Name != "reviewer", "expected reviewer agent, got %+v", func() []any { return []any{got.Agents} })
 	tbLazyF(t, len(got.Commands) != 1 || got.Commands[0].Name != "deploy", "expected deploy command, got %+v", func() []any { return []any{got.Commands} })
-	tbLazyF(t, len(got.Docs) != 2, "expected DESIGN.md and docs/rules/native-clients.md in Docs, got %+v", func() []any { return []any{got.Docs} })
+	tbLazyF(t, len(got.Docs) != 1 || got.Docs[0].Path != "DESIGN.md", "expected only DESIGN.md in Docs, got %+v", func() []any { return []any{got.Docs} })
 	coord := got.FormatForCoordinator()
 	for _, want := range []string{"AGENTS.md", "Never commit secrets.", "Prefer small diffs.", "Keep functions concise.", "release", "ios-debug", "DESIGN.md"} {
 		tbErrIf(t, !strings.Contains(coord, want), "FormatForCoordinator missing %q:\n%s", want, coord)
@@ -141,4 +141,38 @@ func TestCollectProjectContextSurfacesDivergedAndWIPPeers(t *testing.T) {
 	for _, want := range []string{"sync=diverged", "diverged_peers=peer-a,peer-b", "wip_peers=peer-a"} {
 		tbErrIf(t, !strings.Contains(md, want), "FormatForCoordinator missing %q:\n%s", want, md)
 	}
+}
+
+func TestFormatSupplementalForHarness_IncludesDocsRules(t *testing.T) {
+	t.Parallel()
+	ctx, repo := context.Background(), t.TempDir()
+	writeContextTestFile(t, repo, "AGENTS.md", "# Repo\nBase rules.\n")
+	writeContextTestFile(t, repo, "README.md", "# Readme\nOverview.\n")
+	writeContextTestFile(t, repo, "docs/rules/index-only.md", "---\ntrigger: model_decision\nglobs:\n  - \"internal/**\"\ndescription: Index rule desc\n---\nSecret body not inlined.\n")
+	bodyA := "A_" + strings.Repeat("a", 800)
+	bodyB := "B_" + strings.Repeat("b", 800)
+	writeContextTestFile(t, repo, "docs/rules/inline-a.md", "---\ninline: true\ndescription: Inline A\n---\n"+bodyA+"\n")
+	writeContextTestFile(t, repo, "docs/rules/inline-b.md", "---\ninline: true\ndescription: Inline B\n---\n"+bodyB+"\n")
+
+	got1 := tbVal(CollectProjectContext(ctx, repo, ContextOptions{ProjectID: "demo"}))(t, "CollectProjectContext: %v")
+	tbFailIf(t, len(got1.Docs) != 1 || got1.Docs[0].Path != "README.md", "expected only README.md in Docs, got %+v", got1.Docs)
+	tbFailIf(t, len(got1.Rules) != 3, "expected 3 docs/rules/*.md entries in Rules, got %+v", got1.Rules)
+
+	for _, hk := range []string{"claude", "codex", "agy", "opencode", "pi", "unknown-acp"} {
+		sup := got1.FormatSupplementalForHarness(hk)
+		tbErrIf(t, !strings.Contains(sup, "docs/rules/index-only.md"), "harness %s missing docs/rules/index-only.md:\n%s", hk, sup)
+		tbErrIf(t, !strings.Contains(sup, "Index rule desc"), "harness %s missing index rule description:\n%s", hk, sup)
+		tbErrIf(t, strings.Contains(sup, "Secret body not inlined."), "harness %s must keep index-only rule body omitted:\n%s", hk, sup)
+		tbErrIf(t, !strings.Contains(sup, "A_"), "harness %s missing inline rule A body:\n%s", hk, sup)
+		tbErrIf(t, strings.Count(sup, "b") >= 800, "harness %s exceeded global 1200-rune inline cap across inline-a + inline-b:\n%s", hk, sup)
+	}
+
+	// Verify content edit changes Digest even when frontmatter/heading stay identical.
+	writeContextTestFile(t, repo, "docs/rules/index-only.md", "---\ntrigger: model_decision\nglobs:\n  - \"internal/**\"\ndescription: Index rule desc\n---\nUpdated body text.\n")
+	got2 := tbVal(CollectProjectContext(ctx, repo, ContextOptions{ProjectID: "demo"}))(t, "CollectProjectContext after edit: %v")
+	tbFailIf(t, got2.Digest == got1.Digest, "expected rule body edit to invalidate Digest (%q)", got1.Digest)
+
+	// Verify FormatForTurn helper dispatches properly.
+	tbFailIf(t, !strings.Contains(got2.FormatForTurn("coordinator", ""), "[Project Context]"), "expected coordinator header from FormatForTurn")
+	tbFailIf(t, !strings.Contains(got2.FormatForTurn("supplemental", "claude"), "[Supplemental Project Context]"), "expected supplemental header from FormatForTurn")
 }

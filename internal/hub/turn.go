@@ -619,11 +619,10 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 			if activeBlocks, bErr := h.store.ListCompactionBlocks(bot.ID, true, 16); bErr == nil && len(activeBlocks) > 0 {
 				if formattedBlocks := FormatCompactedBlocks(activeBlocks, maxCompactedBlocksPromptRunes); formattedBlocks != "" {
 					prefixParts = append(prefixParts, formattedBlocks)
-					harnessNorm := strings.ToLower(strings.TrimSpace(bot.Harness))
-					if harnessNorm == "opencode" {
-						prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
-					}
 				}
+			}
+			if strings.ToLower(strings.TrimSpace(bot.Harness)) == "opencode" {
+				prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
 			}
 			if hasPrev {
 				details := []string{fmt.Sprintf("%d turns", prev.TurnCount), "status=" + prev.Status}
@@ -1582,12 +1581,11 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 		if activeBlocks, bErr := h.store.ListCompactionBlocks(bot.ID, true, 16); bErr == nil && len(activeBlocks) > 0 {
 			if formattedBlocks := FormatCompactedBlocks(activeBlocks, maxCompactedBlocksPromptRunes); formattedBlocks != "" {
 				prefixParts = append(prefixParts, formattedBlocks)
-				harnessNorm := strings.ToLower(strings.TrimSpace(bot.Harness))
-				if harnessNorm == "opencode" {
-					prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
-				}
 			}
 		}
+	}
+	if strings.ToLower(strings.TrimSpace(bot.Harness)) == "opencode" {
+		prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
 	}
 	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars}); isModelSwitchOnly {
 		modelLabel := strings.TrimSpace(bot.Model)
@@ -2702,6 +2700,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lane.projCtxMu.Lock()
 			prevAgentsSess, prevAgentsHarness, prevAgentsDigest := lane.lastAgentsSessID, lane.lastAgentsHarness, lane.lastAgentsDigest
 			lane.projCtxMu.Unlock()
+			if prevAgentsDigest == "" && h.store != nil {
+				if persisted, pErr := h.store.GetHarnessBindingAgentsDigest("session", sess.ID, bot.Harness); pErr == nil && persisted != "" {
+					prevAgentsSess, prevAgentsHarness, prevAgentsDigest = sess.ID, bot.Harness, persisted
+				}
+			}
 			if turnNum > 1 && prevTurnCount >= 1 && prevAgentsSess == sess.ID && prevAgentsHarness == bot.Harness && prevAgentsDigest != "" && prevAgentsDigest != turnStartAgentsDigest {
 				agentsInstructionsChanged = true
 			}
@@ -2784,6 +2787,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		if termBlock != "" {
 			volatileParts = append(volatileParts, termBlock)
+		}
+		if agentsInstructionsChanged {
+			volatileParts = append(volatileParts, "[Workspace rules updated: re-read changed AGENTS.md/CLAUDE.md before editing]")
 		}
 		var effectivePrompt string
 		if isPebbleCompact {
@@ -4023,6 +4029,44 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lane.projCtxMu.Lock()
 			lane.lastAgentsSessID, lane.lastAgentsHarness, lane.lastAgentsDigest = sess.ID, bot.Harness, turnStartAgentsDigest
 			lane.projCtxMu.Unlock()
+			if h.store != nil && turnStartAgentsDigest != "" {
+				_ = h.store.SetHarnessBindingAgentsDigest("session", sess.ID, bot.Harness, turnStartAgentsDigest)
+			}
+		}
+		if !isSlashCmd && !isAutoCompact && sess.ID != "" && h.store != nil {
+			prefixSum := sha256.Sum256([]byte(bot.Harness + "\x00" + memSnapshot + "\x00" + currentProjCtx))
+			prefixHash := hex.EncodeToString(prefixSum[:8])
+			warmHit := -1
+			if cacheHitRate != nil {
+				if *cacheHitRate > 0 {
+					warmHit = 1
+				} else {
+					warmHit = 0
+				}
+			}
+			receiptMeta := map[string]any{
+				"agentsDigest":              turnStartAgentsDigest,
+				"agentsInstructionsChanged": agentsInstructionsChanged,
+				"projectsDelta":             buildMetrics.projectsDelta,
+				"focusedProject":            buildMetrics.focusedProject,
+				"terminal":                  buildMetrics.terminal,
+				"contextTokens":             actualContextTokens,
+				"firstStepContextTokens":    firstStepContextTokens,
+			}
+			receiptJSON, _ := json.Marshal(receiptMeta)
+			_ = h.store.InsertContextReceipt(state.ContextReceipt{
+				OwnerKind:    "session",
+				OwnerID:      sess.ID,
+				BotID:        bot.ID,
+				SessionID:    sess.ID,
+				Turn:         turnNum,
+				Harness:      bot.Harness,
+				PrefixHash:   prefixHash,
+				WarmCacheHit: warmHit,
+				ColdReason:   string(coldReason),
+				ReceiptJSON:  string(receiptJSON),
+				CreatedAt:    h.now().UTC().Format(state.FixedWidthUTCFormat),
+			})
 		}
 		if !isCompactTurn {
 			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
@@ -4050,6 +4094,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						h.publishUpdatedMessage(updatedMsg)
 					}
 				}
+			}
+		}
+		rotateDecision := "none"
+		if rotDecRan {
+			if rotDec.ShouldRotate {
+				rotateDecision = "rotated:" + rotDec.Reason
+			} else {
+				rotateDecision = "skip:" + rotDec.Reason
 			}
 		}
 		passiveRecorded := false
@@ -4086,7 +4138,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else if usable, hit, _ := cachewindow.ClassifyHitWithPrior(cachewindow.LookupPrior(target), prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
 				shortMissFloor := cachewindow.ImplicitShortMissFloorSec(target)
 				if hit || shortMissFloor <= 0 || idleSec >= shortMissFloor {
-					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
+					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite, rotateDecision)
 					passiveRecorded = true
 				} else {
 					passiveSkipReason = "implicit_short_idle_miss"
@@ -4169,14 +4221,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
 					h.maybeHandlePostTurnUniversalCompact(lane, bot, sc, postSess, target, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
 				}
-			}
-		}
-		rotateDecision := "none"
-		if rotDecRan {
-			if rotDec.ShouldRotate {
-				rotateDecision = "rotated:" + rotDec.Reason
-			} else {
-				rotateDecision = "skip:" + rotDec.Reason
 			}
 		}
 		effectiveTTLSec := rotDec.EffectiveTTLSec

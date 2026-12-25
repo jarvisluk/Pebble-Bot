@@ -11,10 +11,13 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const maxIdleRemoteBridges = 64
@@ -232,6 +235,108 @@ func (h *Hub) buildRemoteContextSummary(bot config.BotConfig, isComputerUse bool
 	}
 	return ""
 }
+
+const (
+	maxSubagentContractRunes     = 1500
+	maxRelatedProjectRulesRunes  = 1500
+)
+
+func extractSubagentContractSection(workspace string, maxRunes int) string {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" || maxRunes <= 0 {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(ws, "AGENTS.md"))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.EqualFold(trimmed, "## Subagent Contract") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	var out []string
+	out = append(out, lines[start])
+	for i := start + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ") {
+			break
+		}
+		out = append(out, lines[i])
+	}
+	return truncateRunesSummary(strings.TrimSpace(strings.Join(out, "\n")), maxRunes)
+}
+
+func (h *Hub) buildRelatedProjectsRulesBlock(ctx context.Context, bot config.BotConfig, primaryProjectID string, relatedIDs []string) string {
+	if len(relatedIDs) == 0 {
+		return ""
+	}
+	primaryNorm := strings.ToLower(strings.TrimSpace(primaryProjectID))
+	seen := make(map[string]bool, len(relatedIDs))
+	remaining := maxRelatedProjectRulesRunes
+	var sections []string
+	for _, rawID := range relatedIDs {
+		if remaining <= 0 {
+			break
+		}
+		projID := strings.TrimSpace(rawID)
+		if projID == "" || strings.ContainsAny(projID, `/\`) {
+			continue
+		}
+		norm := strings.ToLower(projID)
+		if norm == primaryNorm || seen[norm] {
+			continue
+		}
+		if !bot.CanAccessProject(projID) {
+			continue
+		}
+		seen[norm] = true
+		pctxCtx, pctxCancel := context.WithTimeout(ctx, 2*time.Second)
+		pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: projID})
+		pctxCancel()
+		if pErr != nil {
+			log.Printf("[project_ctx] collect failed bot=%s related_project=%s err=%v", bot.ID, projID, pErr)
+			continue
+		}
+		if pctx == nil || len(pctx.Rules) == 0 {
+			continue
+		}
+		var sb strings.Builder
+		sb.WriteString("[Related Repo Rules: ")
+		sb.WriteString(projID)
+		sb.WriteString("]\n")
+		for _, r := range pctx.Rules {
+			sb.WriteString("- `")
+			sb.WriteString(r.Path)
+			sb.WriteByte('`')
+			if r.Description != "" {
+				sb.WriteString(": ")
+				sb.WriteString(r.Description)
+			}
+			sb.WriteByte('\n')
+		}
+		sec := strings.TrimSpace(sb.String())
+		if sec == "" {
+			continue
+		}
+		rc := utf8.RuneCountInString(sec)
+		if rc > remaining {
+			sec = truncateRunesSummary(sec, remaining)
+			remaining = 0
+		} else {
+			remaining -= rc
+		}
+		sections = append(sections, sec)
+	}
+	return strings.Join(sections, "\n\n")
+}
 func truncateRunesSummary(s string, max int) string {
 	if s = strings.TrimSpace(s); s == "" || max <= 0 {
 		return s
@@ -291,6 +396,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
 			sysPromptParts = append(sysPromptParts, plat)
 		}
+		if contract := extractSubagentContractSection(bot.Workspace, maxSubagentContractRunes); contract != "" {
+			sysPromptParts = append(sysPromptParts, contract)
+		}
 	}
 	if hasPlacement && placementRec.Decision.IsSplit() {
 		if splitInstr := strings.TrimSpace(buildSplitPlacementInstructions(placementRec)); splitInstr != "" {
@@ -314,10 +422,21 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 				pctxCtx, pctxCancel := context.WithTimeout(turnCtx, 5*time.Second)
 				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: pid, Ref: strings.TrimSpace(req.FromRef)})
 				pctxCancel()
-				if pErr == nil && pctx != nil && !pctx.IsEmpty() {
+				if pErr != nil {
+					log.Printf("[project_ctx] collect failed task=%s project=%s ref=%q err=%v", task.ID, pid, strings.TrimSpace(req.FromRef), pErr)
+				} else if pctx != nil && !pctx.IsEmpty() {
 					if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
 						contextSummary += "\n\n" + block
 					}
+				}
+			}
+		}
+		if len(req.RelatedProjects) > 0 {
+			if relBlock := h.buildRelatedProjectsRulesBlock(turnCtx, bot, strings.TrimSpace(req.ProjectID), req.RelatedProjects); relBlock != "" {
+				if contextSummary != "" {
+					contextSummary += "\n\n" + relBlock
+				} else {
+					contextSummary = relBlock
 				}
 			}
 		}

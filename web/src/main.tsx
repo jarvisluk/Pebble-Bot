@@ -3,11 +3,27 @@ import ReactDOM from 'react-dom/client';
 import './styles/app.css';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { WinWindowControls } from './components/WinWindowControls';
 import { diagLogger } from './lib/diagnosticsLogger';
 import { ensureLocaleLoaded, resolveLang } from './lib/i18n';
 
 const DesktopSetup = lazy(() => import('./components/DesktopSetup'));
+const WinWindowControls = lazy(() =>
+  import('./components/WinWindowControls').then((m) => ({ default: m.WinWindowControls })),
+);
+
+function shouldLoadWinWindowControls(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const w = window as unknown as {
+    __pebbleWinShell?: boolean;
+    _wails?: unknown;
+    chrome?: { webview?: unknown };
+  };
+  const isMobile = /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent);
+  const isWinOS = /Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent);
+  return !isMobile && isWinOS && Boolean(w.__pebbleWinShell || w._wails || w.chrome?.webview);
+}
+
+const HAS_WIN_WINDOW_CONTROLS = shouldLoadWinWindowControls();
 
 function summarizeStack(stack?: string): string {
   if (!stack) return '';
@@ -57,7 +73,11 @@ function renderApp() {
         ) : (
           <App />
         )}
-        <WinWindowControls />
+        {HAS_WIN_WINDOW_CONTROLS && (
+          <Suspense fallback={null}>
+            <WinWindowControls />
+          </Suspense>
+        )}
       </ErrorBoundary>
     </React.StrictMode>,
   );

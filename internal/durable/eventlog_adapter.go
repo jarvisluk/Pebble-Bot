@@ -85,18 +85,53 @@ func (s *EventLogStepStore) now() time.Time {
 	}
 	return time.Now().UTC()
 }
+type eventLogTailReader interface {
+	ReadStreamFrom(ctx context.Context, streamID string, afterIdx int) ([]EventLogEntry, int, error)
+}
+
 func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string) (Lease, bool, error) {
-	entries, err := s.sink.ReadStream(ctx, s.streamID(taskID))
-	if err != nil {
-		return Lease{}, false, err
-	}
-	var best Lease
-	var bestUp time.Time
-	var found bool
-	startIdx := 0
-	if cur, ok := s.leaseCache[taskID]; ok && len(entries) >= cur.seenLen {
+	cur, hasCur := s.leaseCache[taskID]
+	var (
+		entries  []EventLogEntry
+		totalLen int
+		startIdx int
+		err      error
+		best     Lease
+		bestUp   time.Time
+		found    bool
+	)
+	if hasCur {
 		best, bestUp, found = cur.best, cur.bestUp, cur.found
 		startIdx = cur.seenLen
+	}
+	if tr, ok := s.sink.(eventLogTailReader); ok {
+		entries, totalLen, err = tr.ReadStreamFrom(ctx, s.streamID(taskID), startIdx)
+		if err != nil {
+			return Lease{}, false, err
+		}
+		if totalLen < startIdx {
+			// Stream was truncated or replaced; re-read from the start.
+			best, bestUp, found, startIdx = Lease{}, time.Time{}, false, 0
+			entries, totalLen, err = tr.ReadStreamFrom(ctx, s.streamID(taskID), 0)
+			if err != nil {
+				return Lease{}, false, err
+			}
+		}
+		if len(entries) == 0 && totalLen == startIdx && hasCur {
+			return best, found, nil
+		}
+		startIdx = 0
+	} else {
+		entries, err = s.sink.ReadStream(ctx, s.streamID(taskID))
+		if err != nil {
+			return Lease{}, false, err
+		}
+		totalLen = len(entries)
+		if hasCur && totalLen >= cur.seenLen {
+			startIdx = cur.seenLen
+		} else {
+			best, bestUp, found, startIdx = Lease{}, time.Time{}, false, 0
+		}
 	}
 	for i := startIdx; i < len(entries); i++ {
 		e := &entries[i]
@@ -135,7 +170,7 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 		s.leaseCache = make(map[string]eventLogLeaseCursor, 64)
 	}
 	s.leaseCache[taskID] = eventLogLeaseCursor{
-		seenLen: len(entries),
+		seenLen: totalLen,
 		best:    best,
 		bestUp:  bestUp,
 		found:   found,

@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/memory"
 	"bot-hub/internal/state"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -17,15 +18,25 @@ import (
 )
 
 type DreamRunResult struct {
-	BotID      string                   `json:"botId"`
-	Skipped    bool                     `json:"skipped,omitempty"`
-	Reason     string                   `json:"reason,omitempty"`
-	Summary    string                   `json:"summary,omitempty"`
-	DiaryPath  string                   `json:"diaryPath,omitempty"`
-	IndexPath  string                   `json:"indexPath,omitempty"`
-	IndexLines int                      `json:"indexLines,omitempty"`
-	Applied    *memory.DreamApplyResult `json:"applied,omitempty"`
-	Error      string                   `json:"error,omitempty"`
+	BotID          string                   `json:"botId"`
+	Skipped        bool                     `json:"skipped,omitempty"`
+	Reason         string                   `json:"reason,omitempty"`
+	Summary        string                   `json:"summary,omitempty"`
+	DiaryPath      string                   `json:"diaryPath,omitempty"`
+	IndexPath      string                   `json:"indexPath,omitempty"`
+	IndexLines     int                      `json:"indexLines,omitempty"`
+	Applied        *memory.DreamApplyResult `json:"applied,omitempty"`
+	ProjectResults []ProjectDreamResult     `json:"projectResults,omitempty"`
+	Error          string                   `json:"error,omitempty"`
+}
+
+type ProjectDreamResult struct {
+	ProjectID string                   `json:"projectId"`
+	Skipped   bool                     `json:"skipped,omitempty"`
+	Reason    string                   `json:"reason,omitempty"`
+	Summary   string                   `json:"summary,omitempty"`
+	Applied   *memory.DreamApplyResult `json:"applied,omitempty"`
+	Error     string                   `json:"error,omitempty"`
 }
 
 func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]DreamRunResult, error) {
@@ -81,6 +92,13 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	compactionBlocks, latestCompactionAt, blockSessionIDs := h.collectDreamCompactionBlocks(bot.ID, cur.LastCompactionBlockAt)
 	if !force && msgCount < minNew && len(compactionBlocks) == 0 {
 		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d) and no new compaction blocks", msgCount, minNew)
+		if !bot.PrivateSessions {
+			if projIDs := h.dreamProjectsForBot(bot); len(projIDs) > 0 {
+				for _, pid := range projIDs {
+					res.ProjectResults = append(res.ProjectResults, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt))
+				}
+			}
+		}
 		return res
 	}
 	if len(blockSessionIDs) > 0 {
@@ -101,6 +119,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	}
 	dismissed := h.collectDismissedHints(bot.ID)
 	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{Scope: memory.ScopeBot, BotID: bot.ID, ExistingItems: existingItems, CandidateItems: candidateItems, DailyLogs: dailyLogs, SessionExcerpts: excerpts, CompactionBlocks: compactionBlocks, DismissedHints: dismissed, MaxIndexLines: memory.BotIndexMaxLines})
+	prompt += "\n- Scope boundary: do NOT store repository-specific architecture, file paths, or project-only conventions in bot scope; keep those for project-scoped memory.\n"
 	var outputText string
 	if bgConfigured {
 		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskMemoryDream, BotID: bot.ID, Prompt: prompt, TimeoutSec: 180})
@@ -151,7 +170,406 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	nextCur.RunCount++
 	_ = h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur)
 	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
+	if !bot.PrivateSessions {
+		for _, pid := range h.dreamProjectsForBot(bot) {
+			res.ProjectResults = append(res.ProjectResults, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt))
+		}
+	}
 	return res
+}
+
+func projectDreamCursorKey(projectID string) string {
+	return "memory_dream_cursor:project:" + strings.TrimSpace(projectID)
+}
+
+func (h *Hub) getProjectDreamCursor(projectID string) memory.DreamCursor {
+	if h == nil || h.store == nil || strings.TrimSpace(projectID) == "" {
+		return memory.DreamCursor{}
+	}
+	raw := strings.TrimSpace(h.store.GetMeta(projectDreamCursorKey(projectID)))
+	if raw == "" {
+		return memory.DreamCursor{}
+	}
+	var cur memory.DreamCursor
+	if json.Unmarshal([]byte(raw), &cur) != nil {
+		return memory.DreamCursor{}
+	}
+	return cur
+}
+
+func (h *Hub) setProjectDreamCursor(projectID string, cur memory.DreamCursor) error {
+	if h == nil || h.store == nil || strings.TrimSpace(projectID) == "" {
+		return nil
+	}
+	raw, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	return h.store.SetMeta(projectDreamCursorKey(projectID), string(raw))
+}
+
+func (h *Hub) dreamProjectsForBot(bot config.BotConfig) []string {
+	if h == nil || bot.PrivateSessions {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(raw string) {
+		pid := strings.TrimSpace(raw)
+		if pid == "" || seen[pid] || !bot.CanAccessProject(pid) {
+			return
+		}
+		seen[pid] = true
+		out = append(out, pid)
+	}
+	if eff := strings.TrimSpace(h.EffectiveBotProjectTarget(bot.ID)); eff != "" {
+		pid, _ := config.ParseProjectTarget(eff)
+		add(pid)
+	}
+	if h.store != nil && h.store.DB() != nil {
+		rows, err := h.store.DB().Query(
+			`SELECT DISTINCT project_id FROM bot_tasks WHERE bot_id = ? AND TRIM(project_id) != '' ORDER BY updated_at DESC LIMIT 5`,
+			bot.ID,
+		)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var pid string
+				if rows.Scan(&pid) == nil {
+					add(pid)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (h *Hub) collectProjectDailyLogs(projectID, sinceDate string) (logs []string, latestDate string) {
+	if h == nil || h.memory == nil || strings.TrimSpace(projectID) == "" {
+		return nil, sinceDate
+	}
+	projMemRoot := filepath.Join(h.memory.WorkspacesDir(), "_shared", "projects", projectID, "memory")
+	dir := filepath.Join(projMemRoot, "daily")
+	if info, err := os.Lstat(dir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, sinceDate
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, sinceDate
+	}
+	var names []string
+	for _, ent := range entries {
+		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(strings.ToLower(ent.Name()), ".md") {
+			continue
+		}
+		names = append(names, ent.Name())
+	}
+	sort.Strings(names)
+	zzIf(len(names) > 7, func() { names = names[len(names)-7:] })
+	latestDate = sinceDate
+	for _, name := range names {
+		d := strings.TrimSuffix(name, filepath.Ext(name))
+		if sinceDate != "" && d < sinceDate {
+			continue
+		}
+		raw, err := readDailyLogWithinMemoryJail(projMemRoot, dir, name)
+		if err != nil || strings.TrimSpace(string(raw)) == "" {
+			continue
+		}
+		logs = append(logs, truncateRunes(strings.TrimSpace(string(raw)), 2000))
+		zzIf(d > latestDate, func() { latestDate = d })
+	}
+	return logs, latestDate
+}
+
+func (h *Hub) runProjectDreamPass(
+	ctx context.Context,
+	bot config.BotConfig,
+	projectID string,
+	bgConfigured bool,
+	minNew int,
+	force bool,
+	maxRowID int64,
+	lastSessID string,
+	sessionIDs []string,
+	excerpts []string,
+	compactionBlocks []memory.DreamCompactionBlock,
+	latestCompactionAt string,
+) ProjectDreamResult {
+	res := ProjectDreamResult{ProjectID: projectID}
+	if bot.PrivateSessions {
+		res.Skipped, res.Reason = true, "privateSessions blocks project dream"
+		return res
+	}
+	if projectID = strings.TrimSpace(projectID); projectID == "" || !bot.CanAccessProject(projectID) {
+		res.Skipped, res.Reason = true, "project not accessible"
+		return res
+	}
+	cur := h.getProjectDreamCursor(projectID)
+	projDailyLogs, latestDaily := h.collectProjectDailyLogs(projectID, cur.LastDailyDate)
+	hasNewMsgs := maxRowID > cur.LastMessageRowID && minNew <= 1
+	hasNewCompaction := latestCompactionAt != "" && latestCompactionAt > cur.LastCompactionBlockAt
+	if !force && len(projDailyLogs) == 0 && !hasNewMsgs && !hasNewCompaction {
+		res.Skipped, res.Reason = true, "no new project activity"
+		return res
+	}
+	var existingItems []memory.Item
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeProject, ProjectID: projectID, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
+		existingItems = list.Items
+	}
+	var candidateItems []memory.Item
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeProject, ProjectID: projectID, Status: memory.StatusCandidate, Limit: 30}); err == nil && list != nil {
+		candidateItems = list.Items
+	}
+	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{
+		Scope:            memory.ScopeProject,
+		ExistingItems:    existingItems,
+		CandidateItems:   candidateItems,
+		DailyLogs:        projDailyLogs,
+		SessionExcerpts:  excerpts,
+		CompactionBlocks: compactionBlocks,
+		MaxIndexLines:    memory.ProjectIndexMaxLines,
+	})
+	prompt += fmt.Sprintf("\n- Target project: %s. Store ONLY repository/project-specific architecture, conventions, file paths, and decisions in scope=%q.\n", projectID, memory.ScopeProject)
+	var outputText string
+	if bgConfigured {
+		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskMemoryDream, BotID: bot.ID, Prompt: prompt, TimeoutSec: 180})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		zzIf(bgRes != nil, func() { outputText = bgRes.Text })
+	} else {
+		turnRes, err := h.RunIsolated(ctx, bot.ID, prompt, IsolatedOptions{Source: "memory_dream", PermissionMode: config.PermissionModePlan, TimeoutSec: 180, TextOnly: true})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		zzIf(turnRes != nil, func() { outputText = turnRes.Text })
+	}
+	plan, err := memory.ParseDreamPlan(outputText)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	now := time.Now().UTC()
+	applied, err := h.applyProjectDreamPlan(ctx, projectID, plan, bot.ID, sessionIDs, now)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	nextCur := cur
+	nextCur.LastRunAt = now.Format(time.RFC3339)
+	zzIf(maxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = maxRowID })
+	zzIf(lastSessID != "", func() { nextCur.LastSessionID = lastSessID })
+	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
+	zzIf(latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
+	nextCur.RunCount++
+	_ = h.setProjectDreamCursor(projectID, nextCur)
+	res.Summary, res.Applied = plan.Summary, applied
+	return res
+}
+
+func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan *memory.DreamPlan, sourceBotID string, sessionIDs []string, now time.Time) (*memory.DreamApplyResult, error) {
+	if h == nil || h.memory == nil {
+		return nil, errors.New("memory store unavailable")
+	}
+	if plan == nil {
+		return nil, errors.New("dream plan is nil")
+	}
+	if projectID = strings.TrimSpace(projectID); projectID == "" {
+		return nil, errors.New("project id is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	nowISO, todayStr := now.Format(time.RFC3339), now.Format("2006-01-02")
+	var initBots []string
+	if b := strings.TrimSpace(sourceBotID); b != "" {
+		initBots = []string{b}
+	}
+	initSourceSession := ""
+	if len(sessionIDs) > 0 {
+		initSourceSession = sessionIDs[len(sessionIDs)-1]
+	}
+	res := &memory.DreamApplyResult{}
+	for _, op := range plan.Operations {
+		act := strings.ToUpper(strings.TrimSpace(op.Action))
+		if act == memory.DreamActionNoop || act == "" {
+			res.Skipped++
+			continue
+		}
+		if secErr := memory.CheckFields(map[string]string{
+			"title": op.Title,
+			"text":  op.Text,
+			"why":   op.Why,
+			"tags":  strings.Join(op.Tags, " "),
+		}); secErr != nil {
+			res.Blocked++
+			res.Warnings = append(res.Warnings, fmt.Sprintf("blocked %s by secret guard: %v", act, secErr))
+			continue
+		}
+		switch act {
+		case memory.DreamActionAdd:
+			if strings.TrimSpace(op.Text) == "" {
+				res.Skipped++
+				continue
+			}
+			title := memory.DeriveTitle(op.Title, op.Text)
+			if h.memory.IsDismissed(ctx, memory.ScopeProject, "", title, op.Text) {
+				res.Blocked++
+				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD %q: matches dismissed memory", title))
+				continue
+			}
+			conf := op.Confidence
+			if conf <= 0 {
+				conf = memory.DefaultConfidence
+			}
+			if _, err := h.memory.Save(ctx, memory.SaveReq{
+				Scope:            memory.ScopeProject,
+				ProjectID:        projectID,
+				Kind:             memory.NormalizeKind(op.Kind),
+				Title:            title,
+				Text:             strings.TrimSpace(op.Text),
+				Why:              strings.TrimSpace(op.Why),
+				Tags:             op.Tags,
+				Status:           memory.StatusActive,
+				Explicit:         op.Explicit,
+				Confidence:       &conf,
+				EvidenceCount:    max(1, len(sessionIDs)),
+				EvidenceBots:     initBots,
+				EvidenceSessions: sessionIDs,
+				EvidenceDates:    []string{todayStr},
+				LastConfirmedAt:  nowISO,
+				ValidFrom:        strings.TrimSpace(op.ValidFrom),
+				ValidUntil:       strings.TrimSpace(op.ValidUntil),
+				SourceSession:    initSourceSession,
+				SourceAuthor:     memory.AuthorDream,
+			}); err != nil {
+				res.Blocked++
+				res.Warnings = append(res.Warnings, fmt.Sprintf("project ADD failed: %v", err))
+				continue
+			}
+			res.Added++
+		case memory.DreamActionUpdate:
+			targetID := strings.TrimSpace(op.ID)
+			if targetID == "" {
+				res.Skipped++
+				continue
+			}
+			got, err := h.memory.Get(ctx, memory.GetOpts{ID: targetID, Scope: memory.ScopeProject, ProjectID: projectID})
+			if err != nil || got == nil || got.Item == nil {
+				res.Skipped++
+				continue
+			}
+			if got.Item.Scope != memory.ScopeProject || got.Item.ProjectID != projectID {
+				res.Blocked++
+				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked UPDATE %s: outside project %q", targetID, projectID))
+				continue
+			}
+			if got.Item.Pin {
+				res.Blocked++
+				continue
+			}
+			patch := memory.PatchReq{}
+			if v := strings.TrimSpace(op.Title); v != "" {
+				patch.Title = &v
+			}
+			if v := strings.TrimSpace(op.Text); v != "" {
+				patch.Text = &v
+			}
+			if v := strings.TrimSpace(op.Kind); v != "" {
+				nk := memory.NormalizeKind(v)
+				patch.Kind = &nk
+			}
+			if v := strings.TrimSpace(op.Why); v != "" {
+				patch.Why = &v
+			}
+			if len(op.Tags) > 0 {
+				nt := memory.NormalizeTags(op.Tags)
+				patch.Tags = &nt
+			}
+			if op.Confidence > 0 {
+				c := op.Confidence
+				patch.Confidence = &c
+			}
+			if _, err := h.memory.Patch(ctx, targetID, patch); err != nil {
+				res.Blocked++
+				continue
+			}
+			res.Updated++
+		case memory.DreamActionArchive:
+			targetID := strings.TrimSpace(op.ID)
+			if targetID == "" {
+				res.Skipped++
+				continue
+			}
+			got, err := h.memory.Get(ctx, memory.GetOpts{ID: targetID, Scope: memory.ScopeProject, ProjectID: projectID})
+			if err != nil || got == nil || got.Item == nil {
+				res.Skipped++
+				continue
+			}
+			if got.Item.Scope != memory.ScopeProject || got.Item.ProjectID != projectID || got.Item.Pin {
+				res.Blocked++
+				continue
+			}
+			if _, err := h.memory.Forget(ctx, targetID, memory.ForgetOpts{Reason: op.Reason}); err != nil {
+				res.Blocked++
+				continue
+			}
+			res.Archived++
+		case memory.DreamActionSupersede:
+			targetID := strings.TrimSpace(op.ID)
+			if targetID == "" || strings.TrimSpace(op.Text) == "" {
+				res.Skipped++
+				continue
+			}
+			got, err := h.memory.Get(ctx, memory.GetOpts{ID: targetID, Scope: memory.ScopeProject, ProjectID: projectID})
+			if err != nil || got == nil || got.Item == nil {
+				res.Skipped++
+				continue
+			}
+			if got.Item.Scope != memory.ScopeProject || got.Item.ProjectID != projectID || got.Item.Pin {
+				res.Blocked++
+				continue
+			}
+			title := memory.DeriveTitle(op.Title, op.Text)
+			conf := op.Confidence
+			if conf <= 0 {
+				conf = memory.DefaultConfidence
+			}
+			created, err := h.memory.Save(ctx, memory.SaveReq{
+				Scope:            memory.ScopeProject,
+				ProjectID:        projectID,
+				Kind:             memory.NormalizeKind(op.Kind),
+				Title:            title,
+				Text:             strings.TrimSpace(op.Text),
+				Why:              strings.TrimSpace(op.Why),
+				Tags:             op.Tags,
+				Status:           memory.StatusActive,
+				Explicit:         op.Explicit,
+				Confidence:       &conf,
+				EvidenceCount:    max(1, len(sessionIDs)),
+				EvidenceBots:     initBots,
+				EvidenceSessions: sessionIDs,
+				EvidenceDates:    []string{todayStr},
+				LastConfirmedAt:  nowISO,
+				ValidFrom:        nowISO,
+				SourceSession:    initSourceSession,
+				SourceAuthor:     memory.AuthorDream,
+			})
+			if err != nil {
+				res.Blocked++
+				continue
+			}
+			supStatus, supBy, validUntil := memory.StatusSuperseded, created.Item.ID, nowISO
+			_, _ = h.memory.Patch(ctx, targetID, memory.PatchReq{Status: &supStatus, SupersededBy: &supBy, ValidUntil: &validUntil})
+			res.Superseded++
+		}
+	}
+	return res, nil
 }
 
 // isBotSessionWarmForMemoryIndex returns true when the bot has an active/busy lane
@@ -231,7 +649,8 @@ func sanitizePrivateBotDreamPlan(plan *memory.DreamPlan, botID string) {
 	}
 	for i := range plan.Operations {
 		op := &plan.Operations[i]
-		zzIf(strings.EqualFold(strings.TrimSpace(op.Scope), memory.ScopeGlobal) || (strings.TrimSpace(op.BotID) != "" && strings.TrimSpace(op.BotID) != botID), func() { op.Scope, op.BotID = memory.ScopeBot, botID })
+		scope := strings.TrimSpace(op.Scope)
+		zzIf(strings.EqualFold(scope, memory.ScopeGlobal) || strings.EqualFold(scope, memory.ScopeProject) || (strings.TrimSpace(op.BotID) != "" && strings.TrimSpace(op.BotID) != botID), func() { op.Scope, op.BotID = memory.ScopeBot, botID })
 	}
 }
 func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []string, maxRowID int64, lastSessionID string, sessionIDs []string, count int) {

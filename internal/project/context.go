@@ -15,10 +15,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 )
 
 const DefaultProjectContextMaxChars, MaxProjectContextMaxChars, maxContextSingleFileBytes, maxContextHeadBytes, maxContextDirEntries = 16000, 64000, 64 * 1024, 4096, 128
+const maxInlineRulesTotalRunes = 1200
+const localContextCacheTTL = 5 * time.Second
+const maxLocalContextCacheSize = 64
 const ContextKindAgentsMD, ContextKindClaudeMD, ContextKindGeminiMD, ContextKindCopilot, ContextKindRule, ContextKindCursorRule = "agents_md", "claude_md", "gemini_md", "copilot", "rule", "cursor_rule"
 const ContextSourceLocal, ContextSourceNode, ContextSourceMirror = "local", "node", "mirror"
 
@@ -42,6 +47,9 @@ type ContextEntry struct {
 	Kind        string   `json:"kind"`
 	Trigger     string   `json:"trigger,omitempty"`
 	Globs       []string `json:"globs,omitempty"`
+	SHA256      string   `json:"sha256,omitempty"`
+	Inline      bool     `json:"inline,omitempty"`
+	inlineBody  string
 }
 type ProjectContext struct {
 	ProjectID     string               `json:"projectId,omitempty"`
@@ -513,10 +521,100 @@ func effectiveContextMaxChars(raw int) int {
 	}
 	return zzPick(raw > MaxProjectContextMaxChars, MaxProjectContextMaxChars, raw)
 }
+type localContextCacheKey struct {
+	rootReal    string
+	projectID   string
+	nodeID      string
+	workspaceID string
+	maxChars    int
+}
+
+type localContextCacheEntry struct {
+	headMtime  time.Time
+	indexMtime time.Time
+	filesFP    string
+	expiresAt  time.Time
+	ctx        *ProjectContext
+}
+
+var (
+	localCtxCacheMu sync.RWMutex
+	localCtxCache   = make(map[localContextCacheKey]localContextCacheEntry)
+)
+
+func statLocalContextFilesFingerprint(rootReal string, pctx *ProjectContext) string {
+	var b strings.Builder
+	seen := make(map[string]struct{}, 16)
+	add := func(rel string) {
+		rel = strings.TrimSpace(rel)
+		if rel == "" {
+			return
+		}
+		if _, dup := seen[rel]; dup {
+			return
+		}
+		seen[rel] = struct{}{}
+		b.WriteString(rel)
+		b.WriteByte('=')
+		if fi, err := os.Stat(filepath.Join(rootReal, filepath.FromSlash(rel))); err == nil {
+			b.WriteString(strconv.FormatInt(fi.Size(), 10))
+			b.WriteByte(':')
+			b.WriteString(strconv.FormatInt(fi.ModTime().UnixNano(), 10))
+		} else {
+			b.WriteByte('-')
+		}
+		b.WriteByte(';')
+	}
+	for _, rel := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"} {
+		add(rel)
+	}
+	if pctx != nil {
+		for _, inst := range pctx.Instructions {
+			add(inst.Path)
+			for _, alias := range inst.Aliases {
+				add(alias)
+			}
+		}
+		for _, rule := range pctx.Rules {
+			add(rule.Path)
+		}
+	}
+	return b.String()
+}
+
+func statLocalGitFingerprints(rootReal string) (headMtime, indexMtime time.Time, ok bool) {
+	headInfo, err := os.Stat(filepath.Join(rootReal, ".git", "HEAD"))
+	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	headMtime = headInfo.ModTime()
+	if idxInfo, ierr := os.Stat(filepath.Join(rootReal, ".git", "index")); ierr == nil {
+		indexMtime = idxInfo.ModTime()
+	}
+	return headMtime, indexMtime, true
+}
+
 func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions) (*ProjectContext, error) {
 	src, err := newFSContextSource(dir)
 	if err != nil {
 		return nil, err
+	}
+	maxChars := effectiveContextMaxChars(opts.MaxChars)
+	headMtime, indexMtime, hasGitFP := statLocalGitFingerprints(src.rootReal)
+	ck := localContextCacheKey{
+		rootReal:    src.rootReal,
+		projectID:   strings.TrimSpace(opts.ProjectID),
+		nodeID:      strings.TrimSpace(opts.NodeID),
+		workspaceID: strings.TrimSpace(opts.WorkspaceID),
+		maxChars:    maxChars,
+	}
+	if hasGitFP {
+		localCtxCacheMu.RLock()
+		ent, hit := localCtxCache[ck]
+		localCtxCacheMu.RUnlock()
+		if hit && ent.ctx != nil && time.Now().Before(ent.expiresAt) && ent.headMtime.Equal(headMtime) && ent.indexMtime.Equal(indexMtime) && statLocalContextFilesFingerprint(src.rootReal, ent.ctx) == ent.filesFP {
+			return cloneProjectContext(ent.ctx), nil
+		}
 	}
 	res := collectProjectContextFromSource(ctx, src, opts)
 	res.RootPath, res.Source = src.rootReal, ContextSourceLocal
@@ -543,6 +641,20 @@ func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions)
 			}
 			res.WIPPeers = collectRemoteWIPPeers(ctx, src.rootReal, probe.CurrentBranch, opts.NodeID)
 		}
+	}
+	if hasGitFP {
+		localCtxCacheMu.Lock()
+		if len(localCtxCache) >= maxLocalContextCacheSize {
+			clear(localCtxCache)
+		}
+		localCtxCache[ck] = localContextCacheEntry{
+			headMtime:  headMtime,
+			indexMtime: indexMtime,
+			filesFP:    statLocalContextFilesFingerprint(src.rootReal, res),
+			expiresAt:  time.Now().Add(localContextCacheTTL),
+			ctx:        cloneProjectContext(res),
+		}
+		localCtxCacheMu.Unlock()
 	}
 	return res, nil
 }
@@ -749,6 +861,7 @@ func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, projectID,
 type parsedFrontmatter struct {
 	name, description, trigger string
 	alwaysApply                *bool
+	inline                     bool
 	globs                      []string
 	body                       string
 }
@@ -808,6 +921,9 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 				f := false
 				fm.alwaysApply = &f
 			}
+		case "inline":
+			low := strings.ToLower(strings.Trim(val, `"'`))
+			fm.inline = low == "true" || low == "yes" || low == "1"
 		case "globs", "paths":
 			if val == "" {
 				inListKey = key
@@ -1006,7 +1122,11 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 				if trigger == "" && len(fm.globs) > 0 {
 					trigger = "glob"
 				}
-				res.Rules = append(res.Rules, ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "rule", Trigger: trigger, Globs: fm.globs})
+				entry := ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "rule", Trigger: trigger, Globs: fm.globs, SHA256: sha256ShortHex(string(raw)), Inline: fm.inline}
+				if fm.inline {
+					entry.inlineBody = fm.body
+				}
+				res.Rules = append(res.Rules, entry)
 			}
 		}
 	}
@@ -1105,8 +1225,25 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 		if !strings.EqualFold(path.Ext(rel), ".md") {
 			continue
 		}
-		if raw, _, ok := src.readFile(ctx, rel, maxContextHeadBytes); ok {
-			res.Docs = append(res.Docs, ContextEntry{Path: rel, Name: path.Base(rel), Description: extractFirstHeading(string(raw)), Kind: "doc"})
+		if raw, _, ok := src.readFile(ctx, rel, maxContextSingleFileBytes); ok {
+			fm := parseContextFrontmatter(string(raw))
+			name := fm.name
+			if name == "" {
+				name = strings.TrimSuffix(path.Base(rel), path.Ext(rel))
+			}
+			desc := fm.description
+			if desc == "" {
+				desc = extractFirstHeading(fm.body)
+			}
+			trigger := fm.trigger
+			if trigger == "" && len(fm.globs) > 0 {
+				trigger = "glob"
+			}
+			entry := ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "rule", Trigger: trigger, Globs: fm.globs, SHA256: sha256ShortHex(string(raw)), Inline: fm.inline}
+			if fm.inline {
+				entry.inlineBody = fm.body
+			}
+			res.Rules = append(res.Rules, entry)
 		}
 	}
 	res.Digest = computeProjectContextDigest(res)
@@ -1125,7 +1262,7 @@ func computeProjectContextDigest(c *ProjectContext) string {
 		write("S:" + e.Path + ":" + e.Name + ":" + e.Description)
 	}
 	for _, e := range c.Rules {
-		write("R:" + e.Path + ":" + e.Name + ":" + e.Trigger + ":" + strings.Join(e.Globs, ","))
+		write("R:" + e.Path + ":" + e.Name + ":" + e.Trigger + ":" + strings.Join(e.Globs, ",") + ":" + e.SHA256)
 	}
 	for _, e := range c.Agents {
 		write("A:" + e.Path + ":" + e.Name + ":" + e.Description)
@@ -1155,73 +1292,92 @@ func hasPathPrefix(rel string, prefixes ...string) bool {
 	}
 	return false
 }
+type HarnessCapability struct {
+	NativeInstructionKinds    []string
+	NativeAgentsWhenAliasedBy string
+	NativeClaudeWithoutAgents bool
+	NativeInstructionPrefixes []string
+	NativeEntryPrefixes       []string
+}
+
+var harnessCapabilities = map[string]HarnessCapability{
+	"claude": {
+		NativeInstructionKinds:    []string{ContextKindClaudeMD},
+		NativeAgentsWhenAliasedBy: "CLAUDE.md",
+		NativeInstructionPrefixes: []string{".claude/rules/"},
+		NativeEntryPrefixes:       []string{".claude/"},
+	},
+	"codex": {
+		NativeInstructionKinds: []string{ContextKindAgentsMD},
+		NativeEntryPrefixes:    []string{".codex/", ".agents/skills/"},
+	},
+	"agy": {
+		NativeInstructionKinds:    []string{ContextKindAgentsMD},
+		NativeInstructionPrefixes: []string{".agents/rules/"},
+		NativeEntryPrefixes:       []string{".agents/"},
+	},
+	"opencode": {
+		NativeInstructionKinds:    []string{ContextKindAgentsMD},
+		NativeClaudeWithoutAgents: true,
+		NativeEntryPrefixes:       []string{".agents/skills/", ".opencode/"},
+	},
+	"pi": {
+		NativeInstructionKinds:    []string{ContextKindAgentsMD},
+		NativeClaudeWithoutAgents: true,
+		NativeEntryPrefixes:       []string{".pi/", ".agents/skills/"},
+	},
+}
+
+func LookupHarnessCapability(harnessKind string) HarnessCapability {
+	return harnessCapabilities[strings.ToLower(strings.TrimSpace(harnessKind))]
+}
+
 func isInstructionNativelyLoaded(harnessKind string, inst ContextInstruction, all []ContextInstruction) bool {
-	hk := strings.ToLower(strings.TrimSpace(harnessKind))
-	switch hk {
-	case "claude":
-		if inst.Kind == ContextKindClaudeMD {
-			return true
-		}
-		if inst.Kind == ContextKindAgentsMD && containsString(inst.Aliases, "CLAUDE.md") {
-			return true
-		}
-		return hasPathPrefix(inst.Path, ".claude/rules/")
-	case "codex":
-		return inst.Kind == ContextKindAgentsMD
-	case "agy":
-		return inst.Kind == ContextKindAgentsMD || hasPathPrefix(inst.Path, ".agents/rules/")
-	case "opencode":
-		if inst.Kind == ContextKindAgentsMD {
-			return true
-		}
-		if inst.Kind == ContextKindClaudeMD {
-			for _, other := range all {
-				if other.Kind == ContextKindAgentsMD {
-					return false
-				}
-			}
-			return true
-		}
-		return false
-	case "pi":
-		if inst.Kind == ContextKindAgentsMD {
-			return true
-		}
-		if inst.Kind == ContextKindClaudeMD {
-			for _, other := range all {
-				if other.Kind == ContextKindAgentsMD {
-					return false
-				}
-			}
-			return true
-		}
-		return false
-	default:
-		return false
+	cap := LookupHarnessCapability(harnessKind)
+	if containsString(cap.NativeInstructionKinds, inst.Kind) {
+		return true
 	}
+	if cap.NativeAgentsWhenAliasedBy != "" && inst.Kind == ContextKindAgentsMD && containsString(inst.Aliases, cap.NativeAgentsWhenAliasedBy) {
+		return true
+	}
+	if cap.NativeClaudeWithoutAgents && inst.Kind == ContextKindClaudeMD {
+		for _, other := range all {
+			if other.Kind == ContextKindAgentsMD {
+				return false
+			}
+		}
+		return true
+	}
+	if len(cap.NativeInstructionPrefixes) > 0 {
+		return hasPathPrefix(inst.Path, cap.NativeInstructionPrefixes...)
+	}
+	return false
 }
 func isEntryNativelyLoaded(harnessKind string, entry ContextEntry) bool {
-	hk := strings.ToLower(strings.TrimSpace(harnessKind))
-	switch hk {
-	case "claude":
-		return hasPathPrefix(entry.Path, ".claude/")
-	case "codex":
-		return hasPathPrefix(entry.Path, ".codex/", ".agents/skills/")
-	case "agy":
-		return hasPathPrefix(entry.Path, ".agents/")
-	case "opencode":
-		return hasPathPrefix(entry.Path, ".agents/skills/", ".opencode/")
-	case "pi":
-		return hasPathPrefix(entry.Path, ".pi/", ".agents/skills/")
-	default:
+	cap := LookupHarnessCapability(harnessKind)
+	if len(cap.NativeEntryPrefixes) == 0 {
 		return false
 	}
+	return hasPathPrefix(entry.Path, cap.NativeEntryPrefixes...)
 }
 func (c *ProjectContext) FormatForCoordinator() string {
 	if c == nil || c.IsEmpty() {
 		return ""
 	}
 	return c.formatMarkdown(c.Instructions, c.Skills, c.Rules, c.Agents, c.Commands, c.Docs, "[Project Context]")
+}
+func (c *ProjectContext) FormatForTurn(mode, harnessKind string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "coordinator", "full":
+		return c.FormatForCoordinator()
+	case "supplemental", "worker", "task":
+		return c.FormatSupplementalForHarness(harnessKind)
+	default:
+		if strings.TrimSpace(harnessKind) != "" {
+			return c.FormatSupplementalForHarness(harnessKind)
+		}
+		return c.FormatForCoordinator()
+	}
 }
 func (c *ProjectContext) FormatSupplementalForHarness(harnessKind string) string {
 	if c == nil || c.IsEmpty() {
@@ -1310,7 +1466,8 @@ func (c *ProjectContext) formatMarkdown(insts []ContextInstruction, skills, rule
 		b.WriteString(inst.Content)
 		b.WriteByte('\n')
 	}
-	writeEntries := func(heading string, entries []ContextEntry) {
+	inlineBudget := maxInlineRulesTotalRunes
+	writeEntries := func(heading string, entries []ContextEntry, allowInline bool) {
 		if len(entries) == 0 {
 			return
 		}
@@ -1340,12 +1497,27 @@ func (c *ProjectContext) formatMarkdown(insts []ContextInstruction, skills, rule
 				b.WriteString(e.Description)
 			}
 			b.WriteByte('\n')
+			if allowInline && e.Inline && inlineBudget > 0 {
+				if body := strings.TrimSpace(e.inlineBody); body != "" {
+					if rc := utf8.RuneCountInString(body); rc > inlineBudget {
+						body = truncateContextRunes(body, inlineBudget)
+						inlineBudget = 0
+					} else {
+						inlineBudget -= rc
+					}
+					for _, line := range strings.Split(body, "\n") {
+						b.WriteString("  ")
+						b.WriteString(line)
+						b.WriteByte('\n')
+					}
+				}
+			}
 		}
 	}
-	writeEntries("Project Skills (read SKILL.md on demand)", skills)
-	writeEntries("Conditional Project Rules (read when matching files/tasks)", rules)
-	writeEntries("Project Subagents", agents)
-	writeEntries("Project Commands / Workflows", commands)
-	writeEntries("Project Reference Docs (read on demand)", docs)
+	writeEntries("Project Skills (read SKILL.md on demand)", skills, false)
+	writeEntries("Conditional Project Rules (read when matching files/tasks)", rules, true)
+	writeEntries("Project Subagents", agents, false)
+	writeEntries("Project Commands / Workflows", commands, false)
+	writeEntries("Project Reference Docs (read on demand)", docs, false)
 	return strings.TrimSpace(b.String())
 }

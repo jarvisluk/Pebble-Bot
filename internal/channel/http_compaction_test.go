@@ -100,6 +100,7 @@ func TestCompactionScopedTokenAuthMatrix(t *testing.T) {
 		{name: "self_checkpoint", p: alpha, method: http.MethodPost, path: "/api/bots/alpha/checkpoint", wantAllowed: true},
 		{name: "self_context_status", p: alpha, method: http.MethodGet, path: "/api/bots/alpha/context-status", wantAllowed: true},
 		{name: "self_compaction_blocks", p: alpha, method: http.MethodGet, path: "/api/bots/alpha/compaction-blocks", wantAllowed: true},
+		{name: "self_context_receipts", p: alpha, method: http.MethodGet, path: "/api/bots/alpha/context-receipts", wantAllowed: true},
 		{name: "self_expand_block", p: alpha, method: http.MethodPost, path: "/api/bots/alpha/compaction-blocks/cmp_0001/expand", wantAllowed: true},
 		{name: "self_rotate", p: alpha, method: http.MethodPost, path: "/api/bots/alpha/rotate", wantAllowed: true},
 		{name: "self_sessions", p: alpha, method: http.MethodGet, path: "/api/sessions", wantAllowed: true},
@@ -108,6 +109,7 @@ func TestCompactionScopedTokenAuthMatrix(t *testing.T) {
 		{name: "cross_checkpoint", p: alpha, method: http.MethodPost, path: "/api/bots/beta/checkpoint", wantAllowed: false},
 		{name: "cross_context_status", p: alpha, method: http.MethodGet, path: "/api/bots/beta/context-status", wantAllowed: false},
 		{name: "cross_compaction_blocks", p: alpha, method: http.MethodGet, path: "/api/bots/beta/compaction-blocks", wantAllowed: false},
+		{name: "cross_context_receipts", p: alpha, method: http.MethodGet, path: "/api/bots/beta/context-receipts", wantAllowed: false},
 		{name: "cross_expand_block", p: alpha, method: http.MethodPost, path: "/api/bots/beta/compaction-blocks/cmp_0001/expand", wantAllowed: false},
 		{name: "cross_rotate", p: alpha, method: http.MethodPost, path: "/api/bots/beta/rotate", wantAllowed: false},
 
@@ -115,6 +117,7 @@ func TestCompactionScopedTokenAuthMatrix(t *testing.T) {
 		{name: "cu_checkpoint", p: cu, method: http.MethodPost, path: "/api/bots/alpha/checkpoint", wantAllowed: false},
 		{name: "cu_context_status", p: cu, method: http.MethodGet, path: "/api/bots/alpha/context-status", wantAllowed: false},
 		{name: "cu_compaction_blocks", p: cu, method: http.MethodGet, path: "/api/bots/alpha/compaction-blocks", wantAllowed: false},
+		{name: "cu_context_receipts", p: cu, method: http.MethodGet, path: "/api/bots/alpha/context-receipts", wantAllowed: false},
 		{name: "cu_expand_block", p: cu, method: http.MethodPost, path: "/api/bots/alpha/compaction-blocks/cmp_0001/expand", wantAllowed: false},
 		{name: "cu_rotate", p: cu, method: http.MethodPost, path: "/api/bots/alpha/rotate", wantAllowed: false},
 		{name: "cu_sessions", p: cu, method: http.MethodGet, path: "/api/sessions", wantAllowed: false},
@@ -136,6 +139,8 @@ func TestCompactionScopedTokenAuthMatrix(t *testing.T) {
 		{http.MethodPost, "/api/bots/alpha/checkpoint"},
 		{http.MethodGet, "/api/bots/alpha/context-status"},
 		{http.MethodGet, "/api/bots/alpha/compaction-blocks"},
+		{http.MethodGet, "/api/bots/alpha/context-receipts"},
+		{http.MethodGet, "/api/tasks/tsk_1/context-receipt"},
 		{http.MethodPost, "/api/bots/alpha/compaction-blocks/cmp_0001/expand"},
 	} {
 		if !deviceTokenAllowsRequest([]string{"mcp"}, tc.method, tc.path) {

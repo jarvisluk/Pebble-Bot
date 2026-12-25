@@ -262,23 +262,30 @@ func TestSnapshotCacheInvalidationAndConcurrency(t *testing.T) {
 	tbMust(t, err)
 	tbFailIf(t, !strings.Contains(s4, "GLOBAL_V2_MARKER") || strings.Contains(s4, "GLOBAL_V1_MARKER"), "WriteIndex update not reflected: %s", s4)
 
-	// Two-days-ago daily log 48h cutoff boundary must be respected across opts.Now shifts.
+	// Two-days-ago daily log cutoff is quantized to the UTC calendar date boundary (no intra-day churn).
 	dailyPath := filepath.Join(wsDir, "alpha", "memory", "daily", "2026-12-15.md")
 	tbMust(t, AtomicWriteFile(dailyPath, []byte("# Daily Log 2026-12-15\n\n## Cutoff Boundary Heading\nDetails.\n"), 0o644))
 	modTime := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
 	tbMust(t, os.Chtimes(dailyPath, modTime, modTime))
 
-	// At 12:00Z on Dec 17, modTime (Dec 15 13:00Z) is within 48h -> included.
+	// At 12:00Z on Dec 17, 2026-12-15 is within the UTC 48h calendar window -> included.
 	sBefore, err := ms.BuildSnapshot(ctx, opts)
 	tbMust(t, err)
-	tbFailIf(t, !strings.Contains(sBefore, "Cutoff Boundary Heading"), "expected 2-day-old log within 48h to be included: %s", sBefore)
+	tbFailIf(t, !strings.Contains(sBefore, "Cutoff Boundary Heading"), "expected 2-day-old log on Dec 17 UTC to be included: %s", sBefore)
 
-	// At 14:00Z on Dec 17 (same UTC date!), modTime is older than 48h -> excluded.
-	optsAfter := opts
-	optsAfter.Now = time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	sAfter, err := ms.BuildSnapshot(ctx, optsAfter)
+	// At 14:00Z on Dec 17 (same UTC date!), remains included (no intra-day cache churn).
+	optsSameDay := opts
+	optsSameDay.Now = time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	sSameDay, err := ms.BuildSnapshot(ctx, optsSameDay)
 	tbMust(t, err)
-	tbFailIf(t, strings.Contains(sAfter, "Cutoff Boundary Heading"), "expected 2-day-old log past 48h cutoff to be excluded: %s", sAfter)
+	tbFailIf(t, !strings.Contains(sSameDay, "Cutoff Boundary Heading"), "expected 2-day-old log to remain included on same UTC date: %s", sSameDay)
+
+	// On Dec 18 00:00Z (next UTC date), 2026-12-15 falls outside the UTC date window -> excluded.
+	optsNextDay := opts
+	optsNextDay.Now = time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	sNextDay, err := ms.BuildSnapshot(ctx, optsNextDay)
+	tbMust(t, err)
+	tbFailIf(t, strings.Contains(sNextDay, "Cutoff Boundary Heading"), "expected 3-day-old log on Dec 18 UTC to be excluded: %s", sNextDay)
 }
 
 func TestBrowseAndFindSimilarCacheEquivalence(t *testing.T) {

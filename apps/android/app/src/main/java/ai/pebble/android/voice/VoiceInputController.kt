@@ -1,0 +1,288 @@
+package ai.pebble.android.voice
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+sealed interface VoiceInputUiState {
+    data object Idle : VoiceInputUiState
+
+    data class Listening(
+        val engine: VoiceEngineMode,
+        val partialText: String = "",
+        val audioLevel: Float = 0f,
+        val willCancel: Boolean = false,
+        val usedFallback: Boolean = false,
+        val fallbackNotice: String? = null,
+    ) : VoiceInputUiState
+
+    data class Transcribing(
+        val engine: VoiceEngineMode,
+        val partialText: String = "",
+        val usedFallback: Boolean = false,
+    ) : VoiceInputUiState
+
+    data class Polishing(
+        val rawText: String,
+    ) : VoiceInputUiState
+
+    data class Error(
+        val code: String,
+        val message: String,
+        val needsPermissionSettings: Boolean = false,
+    ) : VoiceInputUiState
+}
+
+class VoiceInputController(
+    private val settingsProvider: () -> VoiceSettings,
+    private val systemEngine: VoiceRecognitionEngine,
+    private val localEngine: VoiceRecognitionEngine,
+    private val hasAudioPermission: () -> Boolean,
+    private val onRequestAudioPermission: () -> Unit,
+    private val onCommitText: (text: String, autoSend: Boolean) -> Unit,
+    private val fallbackNoticeText: () -> String = { "Local model unavailable; switched to system speech recognition." },
+    private val permissionRequiredText: () -> String = { "Microphone permission is required for voice input." },
+    private val noSpeechText: () -> String = { "No speech detected" },
+    private val polishTranscript: (suspend (text: String, language: String, hotwords: List<String>) -> String)? = null,
+    private val polishFallbackNoticeText: () -> String = { "Background polish unavailable; inserted original transcript." },
+    private val onPolishFallback: ((String) -> Unit)? = null,
+    private val hotwordsProvider: () -> List<String> = { emptyList() },
+    private val coroutineScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+    private val polishTimeoutMs: Long = DEFAULT_POLISH_TIMEOUT_MS,
+) {
+    private val _state = MutableStateFlow<VoiceInputUiState>(VoiceInputUiState.Idle)
+    val state: StateFlow<VoiceInputUiState> = _state.asStateFlow()
+
+    private var activeEngine: VoiceRecognitionEngine? = null
+    private var polishJob: Job? = null
+    private var usedFallbackInSession: Boolean = false
+    private var sessionFallbackNotice: String? = null
+    private var activeSessionId: Long = 0L
+
+    fun start(skipPermissionRequest: Boolean = false) {
+        if (!hasAudioPermission()) {
+            if (skipPermissionRequest) {
+                _state.value = VoiceInputUiState.Error(
+                    code = VoiceEngineErrorCode.PERMISSION_DENIED,
+                    message = permissionRequiredText(),
+                    needsPermissionSettings = true,
+                )
+            } else {
+                onRequestAudioPermission()
+            }
+            return
+        }
+
+        val settings = settingsProvider()
+        val preferLocal = settings.engineMode == VoiceEngineMode.LOCAL
+        if (preferLocal) {
+            startEngine(
+                engine = localEngine,
+                language = settings.language,
+                allowFallbackToSystem = settings.autoFallbackToSystem,
+                isFallback = false,
+            )
+        } else {
+            startEngine(
+                engine = systemEngine,
+                language = settings.language,
+                allowFallbackToSystem = false,
+                isFallback = false,
+            )
+        }
+    }
+
+    fun onPermissionResult(granted: Boolean, permanentlyDenied: Boolean = false) {
+        if (granted) {
+            start(skipPermissionRequest = true)
+        } else {
+            _state.value = VoiceInputUiState.Error(
+                code = VoiceEngineErrorCode.PERMISSION_DENIED,
+                message = permissionRequiredText(),
+                needsPermissionSettings = permanentlyDenied,
+            )
+        }
+    }
+
+    fun setWillCancel(willCancel: Boolean) {
+        val current = _state.value
+        if (current is VoiceInputUiState.Listening && current.willCancel != willCancel) {
+            _state.value = current.copy(willCancel = willCancel)
+        }
+    }
+
+    fun stopAndCommit() {
+        val current = _state.value
+        if (current is VoiceInputUiState.Listening) {
+            if (current.willCancel) {
+                cancel()
+                return
+            }
+            _state.value = VoiceInputUiState.Transcribing(
+                engine = current.engine,
+                partialText = current.partialText,
+                usedFallback = current.usedFallback,
+            )
+            activeEngine?.stop()
+        }
+    }
+
+    fun cancel() {
+        activeSessionId += 1L
+        polishJob?.cancel()
+        polishJob = null
+        val eng = activeEngine
+        activeEngine = null
+        eng?.cancel()
+        usedFallbackInSession = false
+        sessionFallbackNotice = null
+        _state.value = VoiceInputUiState.Idle
+    }
+
+    fun dismissError() {
+        if (_state.value is VoiceInputUiState.Error) {
+            _state.value = VoiceInputUiState.Idle
+        }
+    }
+
+    fun release() {
+        activeSessionId += 1L
+        polishJob?.cancel()
+        polishJob = null
+        activeEngine = null
+        systemEngine.release()
+        localEngine.release()
+        _state.value = VoiceInputUiState.Idle
+    }
+
+    private fun startEngine(
+        engine: VoiceRecognitionEngine,
+        language: VoiceLanguage,
+        allowFallbackToSystem: Boolean,
+        isFallback: Boolean,
+    ) {
+        activeEngine?.cancel()
+        activeEngine = engine
+        usedFallbackInSession = isFallback
+        sessionFallbackNotice = if (isFallback) fallbackNoticeText() else null
+
+        val sessionId = ++activeSessionId
+        _state.value = VoiceInputUiState.Listening(
+            engine = engine.kind,
+            partialText = "",
+            audioLevel = 0f,
+            willCancel = false,
+            usedFallback = usedFallbackInSession,
+            fallbackNotice = sessionFallbackNotice,
+        )
+
+        val hotwords = hotwordsProvider()
+        engine.start(
+            language = language,
+            hotwords = hotwords,
+            listener = object : VoiceEngineListener {
+                override fun onReady() {
+                    if (sessionId != activeSessionId) return
+                    val cur = _state.value
+                    if (cur is VoiceInputUiState.Listening) {
+                        _state.value = cur.copy(engine = engine.kind)
+                    }
+                }
+
+                override fun onAudioLevel(level: Float) {
+                    if (sessionId != activeSessionId) return
+                    val cur = _state.value
+                    if (cur is VoiceInputUiState.Listening) {
+                        val clamped = if (level.isNaN()) 0f else level.coerceIn(0f, 1f)
+                        _state.value = cur.copy(audioLevel = clamped)
+                    }
+                }
+
+                override fun onPartialText(text: String) {
+                    if (sessionId != activeSessionId) return
+                    val cur = _state.value
+                    if (cur is VoiceInputUiState.Listening) {
+                        _state.value = cur.copy(partialText = text)
+                    } else if (cur is VoiceInputUiState.Transcribing) {
+                        _state.value = cur.copy(partialText = text)
+                    }
+                }
+
+                override fun onFinalText(text: String) {
+                    if (sessionId != activeSessionId) return
+                    activeEngine = null
+                    val cleaned = text.trim()
+                    if (cleaned.isEmpty()) {
+                        _state.value = VoiceInputUiState.Error(
+                            code = VoiceEngineErrorCode.NO_SPEECH,
+                            message = noSpeechText(),
+                        )
+                        return
+                    }
+                    val currentSettings = settingsProvider()
+                    val polisher = polishTranscript
+                    if (currentSettings.polishEnabled && polisher != null) {
+                        _state.value = VoiceInputUiState.Polishing(rawText = cleaned)
+                        polishJob?.cancel()
+                        polishJob = coroutineScope.launch {
+                            val finalText = try {
+                                val polished = withTimeout(polishTimeoutMs) {
+                                    polisher(cleaned, currentSettings.language.storageKey, hotwordsProvider())
+                                }
+                                polished.trim().ifEmpty { cleaned }
+                            } catch (_: TimeoutCancellationException) {
+                                if (sessionId != activeSessionId) return@launch
+                                onPolishFallback?.invoke(polishFallbackNoticeText())
+                                cleaned
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                if (sessionId != activeSessionId) return@launch
+                                onPolishFallback?.invoke(polishFallbackNoticeText())
+                                cleaned
+                            }
+                            if (sessionId != activeSessionId) return@launch
+                            polishJob = null
+                            _state.value = VoiceInputUiState.Idle
+                            onCommitText(finalText, settingsProvider().autoSendAfterDictate)
+                        }
+                    } else {
+                        _state.value = VoiceInputUiState.Idle
+                        onCommitText(cleaned, currentSettings.autoSendAfterDictate)
+                    }
+                }
+
+                override fun onError(code: String, message: String, recoverable: Boolean) {
+                    if (sessionId != activeSessionId) return
+                    if (allowFallbackToSystem && !isFallback && engine.kind == VoiceEngineMode.LOCAL && recoverable) {
+                        startEngine(
+                            engine = systemEngine,
+                            language = language,
+                            allowFallbackToSystem = false,
+                            isFallback = true,
+                        )
+                        return
+                    }
+                    activeEngine = null
+                    _state.value = VoiceInputUiState.Error(
+                        code = code,
+                        message = if (code == VoiceEngineErrorCode.NO_SPEECH) noSpeechText() else message,
+                        needsPermissionSettings = code == VoiceEngineErrorCode.PERMISSION_DENIED,
+                    )
+                }
+            },
+        )
+    }
+
+    companion object {
+        const val DEFAULT_POLISH_TIMEOUT_MS = 15_000L
+    }
+}

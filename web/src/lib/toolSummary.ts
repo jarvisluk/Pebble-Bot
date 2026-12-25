@@ -167,5 +167,30 @@ export function formatToolChipLabel(raw: string): string {
   }
   return `${body}${suffix}`;
 }
-export function aggregateToolChips(steps: Array<{ tool: string; }>): string[] { const order: string[] = []; const map = new Map<string, number>(); for (const step of steps) { const tool = normalizeToolLabel(step.tool); if (!tool) continue; const prev = map.get(tool); if (prev === undefined) { order.push(tool); map.set(tool, 1); } else { map.set(tool, prev + 1); } } return order.map((tool) => { const n = map.get(tool) || 1; return n > 1 ? `${tool} \u00d7${n}` : tool; }); } function capitalizeFirst(s: string): string { if (!s) return s; return s[0].toUpperCase() + s.slice(1); }
+const EMPTY_TOOL_CHIPS: string[] = [];
+export function aggregateToolChips(steps: Array<{ tool: string; }>): string[] {
+  if (steps.length === 0) return EMPTY_TOOL_CHIPS;
+  const order: string[] = [];
+  const counts: number[] = [];
+  const indexByTool = new Map<string, number>();
+  for (let i = 0; i < steps.length; i += 1) {
+    const raw = steps[i].tool;
+    if (!raw) continue;
+    const tool = normalizeLabelCache.get(raw) ?? normalizeToolLabel(raw);
+    if (!tool) continue;
+    const idx = indexByTool.get(tool);
+    if (idx === undefined) {
+      indexByTool.set(tool, order.length);
+      order.push(tool);
+      counts.push(1);
+    } else {
+      counts[idx] += 1;
+    }
+  }
+  for (let i = 0; i < order.length; i += 1) {
+    const n = counts[i];
+    if (n > 1) order[i] = `${order[i]} \u00d7${n}`;
+  }
+  return order;
+} function capitalizeFirst(s: string): string { if (!s) return s; return s[0].toUpperCase() + s.slice(1); }
 export function formatToolSummary(tools: string[] | undefined, t: (key: string, vars?: Record<string, string | number>) => string): string { const c = summarizeToolCounts(tools); if (c.total === 0) return ''; const parts: string[] = []; if (c.read > 0) { parts.push(c.read === 1 ? t('toolSummaryReadOne') : t('toolSummaryRead', { count: c.read })); } if (c.edit > 0) { parts.push(c.edit === 1 ? t('toolSummaryEditOne') : t('toolSummaryEdit', { count: c.edit })); } if (c.run > 0) { parts.push(c.run === 1 ? t('toolSummaryRunOne') : t('toolSummaryRun', { count: c.run })); } if (c.search > 0) { parts.push(c.search === 1 ? t('toolSummarySearchOne') : t('toolSummarySearch', { count: c.search })); } if (c.other > 0) { parts.push(c.other === 1 ? t('toolSummaryOtherOne') : t('toolSummaryOther', { count: c.other })); } return capitalizeFirst(parts.join(t('toolSummaryListSep'))); }

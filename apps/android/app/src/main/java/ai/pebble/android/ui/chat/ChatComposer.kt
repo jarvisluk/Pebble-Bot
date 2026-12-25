@@ -3,7 +3,8 @@ import android.graphics.BitmapFactory; import android.net.Uri; import androidx.c
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
 
@@ -59,6 +60,79 @@ internal fun BoxScope.ChatComposer(
     }
     val inputFocus = remember(botId) { FocusRequester() }; val keyboardController = LocalSoftwareKeyboardController.current
     val focusComposer = remember(inputFocus, keyboardController) { { runCatching { inputFocus.requestFocus() }; keyboardController?.show(); Unit } }
+    var isInputFocused by remember(botId) { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val cancelDragThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val voiceSettingsStore = remember(context) { VoiceSettingsStore.fromContext(context) }
+    val voiceSettings by voiceSettingsStore.settings.collectAsState()
+    val voiceModelManager = remember(context) { VoiceModelManager.fromContext(context) }
+    val latestOnUpdateInput by rememberUpdatedState(onUpdateInput)
+    val latestOnSubmit by rememberUpdatedState(onSubmit)
+    val latestTextFieldState by rememberUpdatedState(textFieldState)
+    val latestStore by rememberUpdatedState(store)
+    val latestBotName by rememberUpdatedState(botName)
+    val voicePermissionLauncherHolder = remember { arrayOf<(() -> Unit)?>(null) }
+    val voiceController = remember(context, botId) {
+        VoiceInputController(
+            settingsProvider = { voiceSettingsStore.current },
+            systemEngine = SystemSpeechEngine(context),
+            localEngine = LocalOnDeviceSpeechEngine(
+                modelManager = voiceModelManager,
+                selectedModelIdProvider = { voiceSettingsStore.current.selectedLocalModelId },
+            ),
+            hasAudioPermission = {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            },
+            onRequestAudioPermission = { voicePermissionLauncherHolder[0]?.invoke() },
+            onCommitText = { text, autoSend ->
+                val cur = latestTextFieldState.text.toString()
+                val next = if (cur.isBlank()) text else if (cur.endsWith(" ") || cur.endsWith("\n")) "$cur$text" else "$cur $text"
+                latestOnUpdateInput(next)
+                if (autoSend && next.isNotBlank()) {
+                    latestOnSubmit(null)
+                }
+            },
+            fallbackNoticeText = { latestStore.t("voiceFallbackNotice") },
+            permissionRequiredText = { latestStore.t("voicePermissionRequired") },
+            noSpeechText = { latestStore.t("voiceNoSpeechDetected") },
+            polishTranscript = { text, language, hotwords ->
+                val mergedHotwords = mergeVoiceHotwords(
+                    custom = voiceSettingsStore.current.customVocabularyTerms(),
+                    contextual = hotwords,
+                )
+                latestStore.polishVoiceTranscript(text, language, mergedHotwords).text
+            },
+            polishFallbackNoticeText = { latestStore.t("voicePolishFallbackNotice") },
+            onPolishFallback = { notice -> onError(notice) },
+            hotwordsProvider = {
+                mergeVoiceHotwords(
+                    custom = voiceSettingsStore.current.customVocabularyTerms(),
+                    contextual = listOfNotNull(latestBotName.trim().takeIf { it.isNotEmpty() }),
+                )
+            },
+            coroutineScope = scope,
+        )
+    }
+    val voicePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        voiceController.onPermissionResult(granted = granted, permanentlyDenied = !granted)
+    }
+    voicePermissionLauncherHolder[0] = { voicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.release() }
+    }
+    val voiceState by voiceController.state.collectAsState()
+    val voiceHaptic = LocalHapticFeedback.current
+    val openAppSettings = remember(context) {
+        {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(AndroidUri.fromParts("package", context.packageName, null)),
+                )
+            }
+            Unit
+        }
+    }
     val latestOnPasteUris by rememberUpdatedState(onPasteUris)
     val receiveContentListener = remember(botId) { ReceiveContentListener { transferableContent -> val handler = latestOnPasteUris ?: return@ReceiveContentListener transferableContent; val clip = transferableContent.clipEntry.clipData; val uris = mutableListOf<Uri>(); for (i in 0 until clip.itemCount) { clip.getItemAt(i).uri?.let { uris.add(it) } }; if (uris.isEmpty()) { return@ReceiveContentListener transferableContent }; handler(uris); transferableContent.consume { item -> item.uri != null } } }
     val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
@@ -202,12 +276,21 @@ onRemoveAttachment(att.id) },
                     }
                 }
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
+            VoiceRecordingHud(
+                store = store,
+                state = voiceState,
+                onCancel = { voiceController.cancel() },
+                onStopAndCommit = { voiceController.stopAndCommit() },
+                onDismissError = { voiceController.dismissError() },
+                onOpenSettings = openAppSettings,
+            )
             Surface(color = floatBg, shape = PebbleDimens.composerShape, shadowElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .clickable(interactionSource = cardTapInteraction, indication = null, onClick = focusComposer),
                 ) {
                     if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.accent, onCancel = onCancelReply) }
+                    Box(modifier = Modifier.fillMaxWidth()) {
                     BasicTextField(
                         state = textFieldState,
                         textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f),
@@ -215,7 +298,7 @@ onRemoveAttachment(att.id) },
                         inputTransformation = InputTransformation.maxLengthTrim(8000),
                         lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
                         decorator = { innerTextField -> Box(modifier = Modifier .fillMaxWidth() .heightIn(min = 48.dp) .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp), contentAlignment = Alignment.TopStart) { if (textFieldState.text.isEmpty()) { Text(text = placeholderOverride ?: store.t("msgBotPh", mapOf("name" to botName)), color = p.mute, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f, maxLines = 1, overflow = TextOverflow.Ellipsis) }; innerTextField() } },
-                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
+                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).onFocusChanged { isInputFocused = it.isFocused }.contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && !ev.isShiftPressed && !showSlashAC && !showMentionAC) {
                                     val altMod = ev.isCtrlPressed || ev.isMetaPressed
                                     when {
@@ -243,6 +326,56 @@ onRemoveAttachment(att.id) },
                             }
                             .testTag("chat.composer.input"),
                     )
+                    if (!isInputFocused && voiceSettings.unfocusedLongPressEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .pointerInput(voiceSettings.unfocusedLongPressEnabled, cancelDragThresholdPx) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val down = awaitPointerEvent(PointerEventPass.Initial)
+                                            if (!down.changes.any { it.pressed }) continue
+                                            val longPressReleasedEarly = withTimeoutOrNull(300L) {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    if (ev.changes.all { !it.pressed }) break
+                                                }
+                                                true
+                                            }
+                                            if (longPressReleasedEarly != null) {
+                                                // Short tap: focus input box and open IME normally
+                                                focusComposer()
+                                            } else {
+                                                // Long press (>=300ms): start voice input without opening IME
+                                                voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                voiceController.start()
+                                                var totalDragY = 0f
+                                                var shouldCancel = false
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val anyPressed = ev.changes.any { it.pressed }
+                                                    val dragY = ev.changes.firstOrNull()?.positionChange()?.y ?: 0f
+                                                    totalDragY += dragY
+                                                    val nextCancel = totalDragY < -cancelDragThresholdPx
+                                                    if (nextCancel != shouldCancel) {
+                                                        shouldCancel = nextCancel
+                                                        voiceController.setWillCancel(shouldCancel)
+                                                    }
+                                                    if (!anyPressed) break
+                                                }
+                                                if (shouldCancel) {
+                                                    voiceController.cancel()
+                                                } else {
+                                                    voiceController.stopAndCommit()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .testTag("chat.composer.unfocusedVoiceOverlay"),
+                        )
+                    }
+                    }
                     Row(modifier = Modifier .fillMaxWidth() .padding(start = 8.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         val haptic = LocalHapticFeedback.current
                         Box {
@@ -339,6 +472,64 @@ onRemoveAttachment(att.id) },
                             showStop -> store.t("stopOutput"); showResume -> store.t("sendResume"); runningWithContent && effectiveRunningMode == "queue" -> store.t("sendQueue")
                             runningWithContent -> store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront")
                             else -> store.t("sendMsg")
+                        }
+                        val isVoiceListening = voiceState is VoiceInputUiState.Listening
+                        IconButton(
+                            onClick = {
+                                if (isVoiceListening) {
+                                    voiceController.stopAndCommit()
+                                } else {
+                                    voiceController.start()
+                                }
+                            },
+                            modifier = Modifier
+                                .testTag("chat.composer.voice")
+                                .pointerInput(cancelDragThresholdPx) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val down = awaitPointerEvent(PointerEventPass.Initial)
+                                            if (!down.changes.any { it.pressed }) continue
+                                            val releasedEarly = withTimeoutOrNull(300L) {
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    if (ev.changes.all { !it.pressed }) break
+                                                }
+                                                true
+                                            }
+                                            if (releasedEarly == null) {
+                                                // Hold-to-talk mode
+                                                voiceHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                voiceController.start()
+                                                var totalDragY = 0f
+                                                var shouldCancel = false
+                                                while (true) {
+                                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val anyPressed = ev.changes.any { it.pressed }
+                                                    val dragY = ev.changes.firstOrNull()?.positionChange()?.y ?: 0f
+                                                    totalDragY += dragY
+                                                    val nextCancel = totalDragY < -cancelDragThresholdPx
+                                                    if (nextCancel != shouldCancel) {
+                                                        shouldCancel = nextCancel
+                                                        voiceController.setWillCancel(shouldCancel)
+                                                    }
+                                                    if (!anyPressed) break
+                                                }
+                                                if (shouldCancel) {
+                                                    voiceController.cancel()
+                                                } else {
+                                                    voiceController.stopAndCommit()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Mic),
+                                contentDescription = store.t("voiceBtnAccessibility"),
+                                tint = if (isVoiceListening) p.danger else p.text2,
+                                modifier = Modifier.size(scaledIconDp(20.dp)),
+                            )
                         }
                         Box {
                             FilledIconButton(

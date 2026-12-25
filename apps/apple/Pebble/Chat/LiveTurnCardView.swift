@@ -3,12 +3,13 @@ import SwiftUI
 private struct InterimShimmerFooter: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.hubAppActive) private var appActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var text: String
     @State private var pulse = false
 
     var body: some View {
-        let active = windowVisible && !reduceMotion
+        let active = windowVisible && appActive && !reduceMotion
         Text(text)
             .font(AppFont.font(.caption))
             .lineLimit(1)
@@ -47,11 +48,12 @@ private struct InterimShimmerFooter: View {
 private struct LiveProseTailDot: View {
     @Environment(\.palette) private var p
     @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.hubAppActive) private var appActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
     var body: some View {
-        let active = windowVisible && !reduceMotion
+        let active = windowVisible && appActive && !reduceMotion
         Color.clear
             .frame(width: 6, height: 6)
             .overlay {
@@ -430,7 +432,8 @@ private final class LiveTurnDerivedMemo {
         let lastSeg = segs.last
         let interim = live.interimText ?? ""
         let text = live.text ?? ""
-        let tailHash = interim.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
+        let tailSource = interim.isEmpty ? text : interim
+        let tailHash = tailSource.utf8.suffix(8).reduce(0) { ($0 &* 31) &+ Int($1) }
         let segSeq = live.segmentSeq ?? 0
         let interimKind = live.interimKind ?? ""
         let lastSegUtf8Count = lastSeg?.text.utf8.count ?? 0

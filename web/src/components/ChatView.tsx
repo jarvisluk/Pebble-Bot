@@ -205,6 +205,43 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   const syncComposerHeight = useCallback(() => { const el = composerWrapRef.current; const col = chatColRef.current; if (!el || !col) return; const h = Math.ceil(el.getBoundingClientRect().height); if (h === composerHRef.current) return; composerHRef.current = h; const sc = scrollRef.current; col.style.setProperty('--composer-h', `${h}px`); if (stickToBottomRef.current && !userTouchingRef.current && sc && Date.now() > suppressAutoBottomUntilRef.current) { sc.scrollTop = sc.scrollHeight; lastScrollHeightRef.current = sc.scrollHeight; lastObservedScrollTopRef.current = sc.scrollTop; } }, []);
   useLayoutEffect(() => { const el = composerWrapRef.current; const col = chatColRef.current; if (!el || !col) return; syncComposerHeight(); const ro = new ResizeObserver(syncComposerHeight); ro.observe(el); return () => ro.disconnect(); }, [syncComposerHeight]); const liveTurnPropResolved = liveTurnProp ?? (activeBotId ? liveTurnMap[activeBotId] : undefined); const storeLiveMeta = useLiveTurnMeta(liveTurnPropResolved ? undefined : activeBotId);
   useEffect(() => { const sc = scrollRef.current; if (!sc || typeof ResizeObserver === 'undefined') return; const ro = new ResizeObserver(() => { if (stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) { sc.scrollTop = sc.scrollHeight; lastScrollHeightRef.current = sc.scrollHeight; lastObservedScrollTopRef.current = sc.scrollTop; } flushScrollContainer(); }); ro.observe(sc); if (sc.firstElementChild) { ro.observe(sc.firstElementChild); } return () => ro.disconnect(); }, [activeBotId, flushScrollContainer]);
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    let rafId = 0;
+    const onViewportResize = () => {
+      const sc = scrollRef.current;
+      if (!sc) return;
+      if (stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
+        sc.scrollTop = sc.scrollHeight;
+        lastScrollHeightRef.current = sc.scrollHeight;
+        lastObservedScrollTopRef.current = sc.scrollTop;
+        if (rafId) window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          const cur = scrollRef.current;
+          if (cur && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
+            cur.scrollTop = cur.scrollHeight;
+            lastScrollHeightRef.current = cur.scrollHeight;
+            lastObservedScrollTopRef.current = cur.scrollTop;
+          }
+          flushScrollContainer();
+        });
+      } else {
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            flushScrollContainer();
+          });
+        }
+      }
+    };
+    vv.addEventListener('resize', onViewportResize);
+    return () => {
+      vv.removeEventListener('resize', onViewportResize);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeBotId, flushScrollContainer]);
   useEffect(() => { if (!scrollRequest || (hidden && !inDesktopSidebar)) return; if (scrollRequest.botId !== activeBotId) return; if (appliedScrollSeqRef.current === scrollRequest.seq) return; appliedScrollSeqRef.current = scrollRequest.seq; suppressAutoBottomUntilRef.current = scrollRequest.position === 'top' ? Date.now() + 1000 : 0; stickToBottomRef.current = scrollRequest.position !== 'top'; userScrolledAwayRef.current = scrollRequest.position === 'top'; let settleTimer = 0; const rafId = window.requestAnimationFrame(() => { const sc = scrollRef.current; if (!sc) return; const top = scrollRequest.position === 'top' ? 0 : sc.scrollHeight; const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches; if (typeof sc.scrollTo === 'function') { sc.scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' }); } else { sc.scrollTop = top; } flushScrollContainer(); settleTimer = window.setTimeout(() => { flushScrollContainer(); }, 360); }); return () => { window.cancelAnimationFrame(rafId); if (settleTimer) window.clearTimeout(settleTimer); }; }, [scrollRequest, activeBotId, hidden, inDesktopSidebar, flushScrollContainer]);
   const handleLayoutSettled = useCallback(() => { const sc = scrollRef.current; if (!sc) return; if (stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) { window.requestAnimationFrame(() => { if (scrollRef.current && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) { scrollRef.current.scrollTop = scrollRef.current.scrollHeight; lastScrollHeightRef.current = scrollRef.current.scrollHeight; lastObservedScrollTopRef.current = scrollRef.current.scrollTop; } }); } }, []);
 const pendingWakeups = wakeups ?? activeBot?.pendingWakeups ?? EMPTY_WAKEUPS;

@@ -76,11 +76,13 @@ func (h *Hub) recordMeshEmbeddingPolicyToEventLog(emb *config.MemoryEmbedConfig)
 	}
 }
 type meshEmbedPolicyCursorCache struct {
-	evLog  *eventlog.Log
-	cursor eventlog.HLC
-	best   MeshEmbeddingPolicy
-	bestEv eventlog.Event
-	found  bool
+	evLog    *eventlog.Log
+	evGen    uint64
+	hasEvGen bool
+	cursor   eventlog.HLC
+	best     MeshEmbeddingPolicy
+	bestEv   eventlog.Event
+	found    bool
 }
 
 func (h *Hub) invalidateMeshEmbedPolicyCache() {
@@ -88,6 +90,7 @@ func (h *Hub) invalidateMeshEmbedPolicyCache() {
 		return
 	}
 	h.meshEmbedCacheMu.Lock()
+	h.meshEmbedCacheGen++
 	h.meshEmbedCache = meshEmbedPolicyCursorCache{}
 	h.meshEmbedCacheMu.Unlock()
 }
@@ -100,10 +103,16 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 	if evLog == nil {
 		return MeshEmbeddingPolicy{}, false
 	}
+	evGen := evLog.LocalAppendGen()
 	h.meshEmbedCacheMu.Lock()
+	gen := h.meshEmbedCacheGen
 	cache := h.meshEmbedCache
 	if cache.evLog != evLog {
 		cache = meshEmbedPolicyCursorCache{evLog: evLog}
+	} else if cache.hasEvGen && cache.evGen == evGen {
+		best, found := cache.best, cache.found
+		h.meshEmbedCacheMu.Unlock()
+		return best, found
 	}
 	cursor := cache.cursor
 	best := cache.best
@@ -114,7 +123,7 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	events, err := evLog.QueryStream(ctx, meshMemoryEmbedStreamID, cursor, 0)
-	if err != nil || len(events) == 0 {
+	if err != nil {
 		return best, found
 	}
 	maxHLC := cursor
@@ -140,13 +149,15 @@ func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 		}
 	}
 	h.meshEmbedCacheMu.Lock()
-	if h.meshEmbedCache.evLog != evLog || maxHLC.Compare(h.meshEmbedCache.cursor) >= 0 {
+	if h.meshEmbedCacheGen == gen && (h.meshEmbedCache.evLog != evLog || maxHLC.Compare(h.meshEmbedCache.cursor) >= 0) {
 		h.meshEmbedCache = meshEmbedPolicyCursorCache{
-			evLog:  evLog,
-			cursor: maxHLC,
-			best:   best,
-			bestEv: bestEv,
-			found:  found,
+			evLog:    evLog,
+			evGen:    evGen,
+			hasEvGen: true,
+			cursor:   maxHLC,
+			best:     best,
+			bestEv:   bestEv,
+			found:    found,
 		}
 	}
 	h.meshEmbedCacheMu.Unlock()

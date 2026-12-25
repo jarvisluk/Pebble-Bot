@@ -13,7 +13,7 @@ struct CachedTimelineRow: Identifiable {
 }
 struct HubTimelineCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastBodyCount: Int; let lastRole: String; let lastToolsCount: Int; let updateSeq: Int; let showContextStats: Bool; let lang: String; let minuteBucket: Int64 }
 struct HubTimelineSnapshot {
-    let key: HubTimelineCacheKey; let entries: [CachedTimelineEntry]; let rows: [CachedTimelineRow]; let stageTaskIds: Set<String>; let entryIdByMessageId: [String: String]; let latestTurnMsgId: String?
+    var key: HubTimelineCacheKey; var entries: [CachedTimelineEntry]; var rows: [CachedTimelineRow]; var stageTaskIds: Set<String>; var entryIdByMessageId: [String: String]; var latestTurnMsgId: String?
     func rowsExcludingHeldAssistant(heldId: String?) -> (entries: [CachedTimelineEntry], rows: [CachedTimelineRow]) {
         guard let heldId, !heldId.isEmpty else { return (entries, rows) }
         if !entryIdByMessageId.isEmpty && entryIdByMessageId[heldId] == nil { return (entries, rows) }
@@ -47,6 +47,31 @@ final class HubDerivedCacheStore {
     var timelines: [String: HubTimelineSnapshot] = [:]; var readUserMsgIdsCacheByBot: [String: (key: HubReadUserMessageIdsCacheKey, value: Set<String>)] = [:]; var botListCache: (key: HubBotListCacheKey, value: ResolvedBotList)? = nil; var botIndexCache: (revision: UInt64, indexById: [String: Int])? = nil; var nodeIndexCache: (revision: UInt64, byId: [String: NodeInfo])? = nil; var desktopTargetIndexCache: (revision: UInt64, byId: [String: DesktopTarget])? = nil; var desktopTargetDescriptorsCache: (revision: UInt64, descriptors: [DesktopTargetDescriptor])? = nil; var taskIndexCacheByBot: [String: (revision: UInt64, byId: [String: BotTask])] = [:]; var rippleIndexCacheByBot: [String: (revision: UInt64, byId: [String: Ripple])] = [:]; var attentionCache: HubAttentionSnapshot? = nil; var rowPreviews: [HubBotPreviewCacheKey: String] = [:]; var activeChatOwners: [(owner: ObjectIdentifier, botId: String)] = []; var commandsByBot: [String: (fetchedAt: ContinuousClock.Instant, items: [SlashCommandItem])] = [:]; var commandTasksByBot: [String: (UUID, Task<[SlashCommandItem], Error>)] = [:]; var tasksFetchedAtByBot: [String: ContinuousClock.Instant] = [:]
     var taskFetchTasksByBot: [String: (UUID, Task<[BotTask], Error>)] = [:]; var ripplesFetchedAtByBot: [String: ContinuousClock.Instant] = [:]; var rippleFetchTasksByBot: [String: (UUID, Task<[Ripple], Error>)] = [:]; var desktopTargetsFetchedAt: ContinuousClock.Instant? = nil; var desktopTargetsTask: (UUID, Task<[DesktopTarget], Error>)? = nil
     func resetAll() { timelines.removeAll(keepingCapacity: true); readUserMsgIdsCacheByBot.removeAll(keepingCapacity: true); botListCache = nil; botIndexCache = nil; nodeIndexCache = nil; desktopTargetIndexCache = nil; desktopTargetDescriptorsCache = nil; taskIndexCacheByBot.removeAll(keepingCapacity: true); rippleIndexCacheByBot.removeAll(keepingCapacity: true); attentionCache = nil; rowPreviews.removeAll(keepingCapacity: true); commandsByBot.removeAll(keepingCapacity: true); for (_, pair) in commandTasksByBot { pair.1.cancel() }; commandTasksByBot.removeAll(keepingCapacity: true); tasksFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in taskFetchTasksByBot { pair.1.cancel() }; taskFetchTasksByBot.removeAll(keepingCapacity: true); ripplesFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in rippleFetchTasksByBot { pair.1.cancel() }; rippleFetchTasksByBot.removeAll(keepingCapacity: true); desktopTargetsFetchedAt = nil; desktopTargetsTask?.1.cancel(); desktopTargetsTask = nil }
+    func trimForBackground(keepBotIds: Set<String>) {
+        if keepBotIds.isEmpty {
+            timelines.removeAll(keepingCapacity: false)
+            readUserMsgIdsCacheByBot.removeAll(keepingCapacity: false)
+            taskIndexCacheByBot.removeAll(keepingCapacity: false)
+            rippleIndexCacheByBot.removeAll(keepingCapacity: false)
+            commandsByBot.removeAll(keepingCapacity: false)
+        } else {
+            timelines = timelines.filter { keepBotIds.contains($0.key) }
+            readUserMsgIdsCacheByBot = readUserMsgIdsCacheByBot.filter { keepBotIds.contains($0.key) }
+            taskIndexCacheByBot = taskIndexCacheByBot.filter { keepBotIds.contains($0.key) }
+            rippleIndexCacheByBot = rippleIndexCacheByBot.filter { keepBotIds.contains($0.key) }
+            commandsByBot = commandsByBot.filter { keepBotIds.contains($0.key) }
+        }
+        botListCache = nil
+        botIndexCache = nil
+        nodeIndexCache = nil
+        desktopTargetIndexCache = nil
+        desktopTargetDescriptorsCache = nil
+        attentionCache = nil
+        rowPreviews.removeAll(keepingCapacity: false)
+        tasksFetchedAtByBot.removeAll(keepingCapacity: false)
+        ripplesFetchedAtByBot.removeAll(keepingCapacity: false)
+        desktopTargetsFetchedAt = nil
+    }
     func removeBot(_ botId: String) { timelines.removeValue(forKey: botId); readUserMsgIdsCacheByBot.removeValue(forKey: botId); botListCache = nil; taskIndexCacheByBot.removeValue(forKey: botId); rippleIndexCacheByBot.removeValue(forKey: botId); commandsByBot.removeValue(forKey: botId); commandTasksByBot.removeValue(forKey: botId)?.1.cancel(); tasksFetchedAtByBot.removeValue(forKey: botId); taskFetchTasksByBot.removeValue(forKey: botId)?.1.cancel(); ripplesFetchedAtByBot.removeValue(forKey: botId); rippleFetchTasksByBot.removeValue(forKey: botId)?.1.cancel() }
     static func buildRows(from entries: [CachedTimelineEntry]) -> [CachedTimelineRow] {
         guard !entries.isEmpty else { return [] }
@@ -81,20 +106,20 @@ final class HubDerivedCacheStore {
         }
         return out
     }
-    static func tryIncrementalUpdate(
-        previous: HubTimelineSnapshot,
+    static func tryIncrementalUpdateInPlace(
+        previous: inout HubTimelineSnapshot,
         list: [ChatMessage],
         newKey: HubTimelineCacheKey,
         lastMsgUpdatedVer: Int
-    ) -> HubTimelineSnapshot? {
+    ) -> Bool {
         guard !list.isEmpty,
               previous.key.showContextStats == newKey.showContextStats,
               previous.key.lang == newKey.lang,
               previous.key.minuteBucket == newKey.minuteBucket,
               previous.key.firstId == newKey.firstId,
-              let lastMsg = list.last else { return nil }
+              let lastMsg = list.last else { return false }
 
-        // Fast path A: in-place streaming update of the tail user/assistant message.
+        // Fast path A: in-place streaming update of the tail user/assistant message (refcount == 1 when detached from cache).
         if list.count == previous.key.count,
            newKey.lastId == previous.key.lastId,
            newKey.lastRole == previous.key.lastRole,
@@ -106,21 +131,13 @@ final class HubDerivedCacheStore {
            oldLast.id == lastMsg.id,
            oldLast.createdAt == lastMsg.createdAt,
            oldLast.from == lastMsg.from {
-            var entries = previous.entries
-            var rows = previous.rows
-            let lastIdx = entries.count - 1
+            let lastIdx = previous.entries.count - 1
             let newEntry = CachedTimelineEntry.message(lastMsg)
-            entries[lastIdx] = newEntry
-            let oldRow = rows[lastIdx]
-            rows[lastIdx] = CachedTimelineRow(entry: newEntry, stampVisible: oldRow.stampVisible, stampText: oldRow.stampText, switchedSide: oldRow.switchedSide)
-            return HubTimelineSnapshot(
-                key: newKey,
-                entries: entries,
-                rows: rows,
-                stageTaskIds: previous.stageTaskIds,
-                entryIdByMessageId: previous.entryIdByMessageId,
-                latestTurnMsgId: previous.latestTurnMsgId
-            )
+            previous.entries[lastIdx] = newEntry
+            let oldRow = previous.rows[lastIdx]
+            previous.rows[lastIdx] = CachedTimelineRow(entry: newEntry, stampVisible: oldRow.stampVisible, stampText: oldRow.stampText, switchedSide: oldRow.switchedSide)
+            previous.key = newKey
+            return true
         }
 
         // Fast path B: single standard message appended at the tail with no prior mutations.
@@ -133,14 +150,11 @@ final class HubDerivedCacheStore {
            (list[list.count - 2].tools?.count ?? 0) == previous.key.lastToolsCount,
            (lastMsg.role == "user" || lastMsg.role == "assistant" || lastMsg.role == "stage" || lastMsg.role == "card" || lastMsg.role == "system"),
            !(lastMsg.role == "assistant" && previous.key.lastRole == "agent_reply") {
-            let newEntry = CachedTimelineEntry.message(lastMsg)
-            var entries = previous.entries
-            entries.append(newEntry)
-            var rows = previous.rows
             let prevEntry = previous.entries.last
             let prevHasPrev = (prevEntry != nil)
             let prevEndMs = prevEntry.flatMap { fastEpochMs($0.endCreatedAt) }
             let prevSide = prevEntry?.side ?? .neutral
+            let newEntry = CachedTimelineEntry.message(lastMsg)
             let startTs = newEntry.createdAt
             let curStartMs = fastEpochMs(startTs)
             let stampVisible: Bool
@@ -154,27 +168,32 @@ final class HubDerivedCacheStore {
             let curSide = newEntry.side
             let switchedSide = !stampVisible && prevHasPrev && prevSide != .neutral && curSide != .neutral && prevSide != curSide
             let stampText = stampVisible ? fastFormatStamp(startTs) : ""
-            rows.append(CachedTimelineRow(entry: newEntry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide))
-            var stageIds = previous.stageTaskIds
+            previous.entries.append(newEntry)
+            previous.rows.append(CachedTimelineRow(entry: newEntry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide))
             if lastMsg.role == "stage", let ref = lastMsg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
-                stageIds.insert(tid)
+                previous.stageTaskIds.insert(tid)
             }
-            var entryIdByMsgId = previous.entryIdByMessageId
-            entryIdByMsgId[lastMsg.id] = lastMsg.id
-            let latestTurnId = (lastMsg.role == "user" || lastMsg.role == "assistant") ? lastMsg.id : previous.latestTurnMsgId
-            return HubTimelineSnapshot(
-                key: newKey,
-                entries: entries,
-                rows: rows,
-                stageTaskIds: stageIds,
-                entryIdByMessageId: entryIdByMsgId,
-                latestTurnMsgId: latestTurnId
-            )
+            previous.entryIdByMessageId[lastMsg.id] = lastMsg.id
+            if lastMsg.role == "user" || lastMsg.role == "assistant" {
+                previous.latestTurnMsgId = lastMsg.id
+            }
+            previous.key = newKey
+            return true
         }
-        return nil
+        return false
     }
 }
 private let fastTimeCacheLock = NSLock(); private var fastShortTimeCacheBucket: Int64 = -1; private var fastShortTimeCacheLang: String = ""; private var fastShortTimeCache: [String: String] = [:]; private var fastStampCacheBucket: Int64 = -1; private var fastStampCacheLang: String = ""; private var fastStampCache: [String: String] = [:]; private let fastTimeCacheLimit = 2048
+func clearFastTimeCaches() {
+    fastTimeCacheLock.lock()
+    fastShortTimeCacheBucket = -1
+    fastShortTimeCacheLang = ""
+    fastShortTimeCache.removeAll(keepingCapacity: false)
+    fastStampCacheBucket = -1
+    fastStampCacheLang = ""
+    fastStampCache.removeAll(keepingCapacity: false)
+    fastTimeCacheLock.unlock()
+}
 func fastEpochMs(_ iso: String?) -> Int64? {
     guard let iso, !iso.isEmpty else { return nil }
     if let ms = parseFastRFC3339EpochMs(iso) { return ms }
@@ -257,12 +276,14 @@ extension HubStore {
     func cachedBotRowPreview(for m: ChatMessage) -> String { let key = HubBotPreviewCacheKey(messageId: m.id, role: m.role, bodyCount: m.body.utf8.count, mediaCount: m.media?.count ?? 0, lang: L.lang); if let hit = derivedCache.rowPreviews[key] { return hit }; let computed: String = { if m.role == "card", let card = m.card { return "\(t("cardPreviewPrefix"))\(card.title)".trimmingCharacters(in: .whitespacesAndNewlines) }; if m.role == "stage", let st = m.stage { let lbl = (st.title ?? st.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return lbl.isEmpty ? st.kind : lbl }; if m.role == "agent_reply" { let snippet = plainPreview(m.body); let label = t("agentReplyLabel"); return snippet.isEmpty ? label : "\(label): \(snippet)" }; let pre = m.role == "user" ? t("youPrefix") : ""; var rawBody = m.body; if rawBody.isEmpty, let first = m.media?.first { if first.isImage { rawBody = "[\(t("imageAltFallback"))]" } else { let fn = (first.name ?? "").isEmpty ? "" : " \(first.name!)"; rawBody = "[\(t("fileAltFallback"))]\(fn)" } }; let s = plainPreview(pre + rawBody); return s.isEmpty ? " " : s }(); if derivedCache.rowPreviews.count >= 512 { derivedCache.rowPreviews.removeAll(keepingCapacity: true) }; derivedCache.rowPreviews[key] = computed; return computed }
     func cachedTimelineSnapshot(for botId: String) -> HubTimelineSnapshot {
         let list = msgs[botId] ?? []; let showCtx = showContextStatsInChat(for: botId); let minuteBucket = Int64(Date().timeIntervalSince1970) / 60; let lastMsg = list.last; let key = HubTimelineCacheKey(count: list.count, firstId: list.first?.id ?? "", lastId: lastMsg?.id ?? "", lastBodyCount: lastMsg?.body.utf8.count ?? 0, lastRole: lastMsg?.role ?? "", lastToolsCount: lastMsg?.tools?.count ?? 0, updateSeq: messageUpdateSeq, showContextStats: showCtx, lang: L.lang, minuteBucket: minuteBucket)
-        if let hit = derivedCache.timelines[botId] {
-            if hit.key == key { return hit }
+        if let hit = derivedCache.timelines[botId], hit.key == key {
+            return hit
+        }
+        if var previous = derivedCache.timelines.removeValue(forKey: botId) {
             let lastVer = lastMsg.flatMap { messageUpdatedVer[$0.id] } ?? 0
-            if let incremental = HubDerivedCacheStore.tryIncrementalUpdate(previous: hit, list: list, newKey: key, lastMsgUpdatedVer: lastVer) {
-                derivedCache.timelines[botId] = incremental
-                return incremental
+            if HubDerivedCacheStore.tryIncrementalUpdateInPlace(previous: &previous, list: list, newKey: key, lastMsgUpdatedVer: lastVer) {
+                derivedCache.timelines[botId] = previous
+                return previous
             }
         }
         var entries: [CachedTimelineEntry] = []; entries.reserveCapacity(list.count); var stageIds: Set<String> = []; var entryIdByMsgId: [String: String] = [:]; entryIdByMsgId.reserveCapacity(list.count); var brokeCollabChain = false; var latestTurnId: String? = nil

@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -71,6 +72,7 @@ type settingsBody struct {
 	SubagentHarness        *string                         `json:"subagentHarness,omitempty"`
 	SubagentModel          *string                         `json:"subagentModel,omitempty"`
 	BackgroundModel        *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
+	VoicePolishModel       *hub.BackgroundModelConfigPatch `json:"voicePolishModel,omitempty"`
 	SharedUserMD           *string                         `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted    *bool                           `json:"onboardingCompleted,omitempty"`
 	LocalSetupCompleted    *bool                           `json:"localSetupCompleted,omitempty"`
@@ -469,7 +471,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 			"meshMs":      strconv.FormatInt(meshMs, 10),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "subagentHarness": subHarness, "subagentModel": subModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
+	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "subagentHarness": subHarness, "subagentModel": subModel, "backgroundModel": s.hub.BackgroundModelConfig(), "voicePolishModel": s.hub.VoicePolishModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
 }
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
@@ -528,6 +530,9 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.BackgroundModel != nil {
 		fields = append(fields, "backgroundModel")
+	}
+	if body.VoicePolishModel != nil {
+		fields = append(fields, "voicePolishModel")
 	}
 	if body.SharedUserMD != nil {
 		fields = append(fields, "sharedUserMd")
@@ -707,6 +712,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.VoicePolishModel != nil {
+		if err := s.hub.ValidateVoicePolishModelPatch(*body.VoicePolishModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.Memory != nil {
 		if err := s.hub.ValidateMemoryConfigPatch(*body.Memory); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -862,6 +873,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.VoicePolishModel != nil {
+		if err := s.hub.SetVoicePolishModelConfig(*body.VoicePolishModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.CustomHarnesses != nil {
 		if err := s.hub.SetCustomHarnesses(*body.CustomHarnesses); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -991,6 +1008,50 @@ func (s *HTTPServer) handleTestBackgroundModel(w http.ResponseWriter, r *http.Re
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	res := s.hub.TestBackgroundModel(ctx, patch)
+	writeJSON(w, http.StatusOK, res)
+}
+func (s *HTTPServer) handleTestVoicePolishModel(w http.ResponseWriter, r *http.Request) {
+	var patch *hub.BackgroundModelConfigPatch
+	if r.Body != nil && r.ContentLength != 0 {
+		var body hub.BackgroundModelConfigPatch
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		zzSet(body.Provider != nil || body.Harness != nil || body.Model != nil || body.BaseURL != nil || body.APIKey != nil || body.ClearAPIKey != nil, &patch, &body)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	defer cancel()
+	res := s.hub.TestVoicePolishModel(ctx, patch)
+	writeJSON(w, http.StatusOK, res)
+}
+func (s *HTTPServer) handleVoicePolish(w http.ResponseWriter, r *http.Request) {
+	var req hub.VoicePolishRequest
+	if r.Body == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "text is required"})
+		return
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "text is required"})
+		return
+	}
+	res, err := s.hub.PolishVoiceTranscript(r.Context(), req)
+	if err != nil {
+		if errors.Is(err, hub.ErrVoicePolishTextEmpty) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, hub.ErrVoicePolishModelNotConfigured) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 func (s *HTTPServer) handleHarnessInstallStart(w http.ResponseWriter, r *http.Request) {

@@ -1241,6 +1241,12 @@ final class H264StreamController {
         attemptStartedAt = 0; activeTransport = ""; videoReadyMeta = nil; liveBitrateExactKbps = 0; totalDecodedFramesCount = 0; totalDroppedFramesCount = 0; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
+    func releaseIdleResources() {
+        guard task == nil else { return }
+        if stillImage != nil { stillImage = nil }
+        if showingCachedPreview { showingCachedPreview = false }
+        decoder.stopAndFlush(generation: generation, removeDisplayedImage: true)
+    }
     private var activeRequestedFPS: Int = 0
     func setPreset(_ preset: String, fps: Int? = nil) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2094,6 +2100,28 @@ final class DesktopStreamHub {
         guard cachedFallbackTarget == target, let img = cachedFallbackImage else { return nil }; return (img, cachedFallbackMeta)
     }
     func clearFallbackCache() { cachedFallbackTarget = ""; cachedFallbackImage = nil; cachedFallbackMeta = nil; cachedPreviewByTarget.removeAll(); previewImagesByTarget.removeAll(); loadedDiskPreviewTargets.removeAll() }
+    func releaseIdleResources() {
+        if leases.isEmpty && !prewarmActive && !controller.isRunning {
+            clearFallbackCache()
+            controller.releaseIdleResources()
+            return
+        }
+        let keep = activeTarget
+        if !keep.isEmpty {
+            previewImagesByTarget = previewImagesByTarget.filter { $0.key == keep }
+            cachedPreviewByTarget = cachedPreviewByTarget.filter { $0.key == keep }
+            loadedDiskPreviewTargets = loadedDiskPreviewTargets.intersection([keep])
+        } else {
+            previewImagesByTarget.removeAll()
+            cachedPreviewByTarget.removeAll()
+            loadedDiskPreviewTargets.removeAll()
+        }
+        if cachedFallbackTarget != keep {
+            cachedFallbackTarget = ""
+            cachedFallbackImage = nil
+            cachedFallbackMeta = nil
+        }
+    }
     @discardableResult private func reconcile(hub: HubStore, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, traceId: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) -> (traceId: String, startedAt: CFAbsoluteTime)? {
         guard let win = leases[.stage] ?? leases[.sidebar] else { stopVideoOnly(clearImage: false); return nil }
         if prewarmActive && controller.isAlive && activeTarget == win.target && activeCodec == win.codec && activeIsV2 == win.isV2 && activeViewOnly == win.viewOnly && activeBaseURL == hub.baseURL && activeAuthToken == hub.authToken {
@@ -2148,7 +2176,7 @@ func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
 struct HubDesktopStageSurface: View {
     let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; var previewImage: PlatformImage? = nil; var isShowingPreviewOnly: Bool = false; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
     let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
-    let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil
+    let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil; var keyboardBottomInset: CGFloat = 0; var onThreeFingerTap: (() -> Void)? = nil
     private var displayedStillImage: PlatformImage? {
         if isFramePolling { return fallbackImage }; return controller.stillImage
     }
@@ -2197,29 +2225,29 @@ struct HubDesktopStageSurface: View {
                 }
             }.blur(radius: isShowingPreviewOnly ? 3.5 : 0).animation(.easeOut(duration: 0.16), value: isShowingPreviewOnly).scaleEffect(viewport.scale).offset(viewport.offset)
             #if os(iOS)
-            DesktopTouchOverlayView(isActive: isActive, readOnly: readOnly, inputResetSeq: inputResetSeq, boxSize: boxSize, imageSize: imageSize, pointerMode: pointerMode, gestureMode: gestureMode, viewport: $viewport, virtualCursor: $virtualCursor, mapPoint: mapPoint, mapNormalizedPoint: mapNormalizedPoint, onInput: onInput, onBlur: onBlur, onReadOnlyTap: onReadOnlyTap, onTapFeedback: onTapFeedback, onLoupeChange: onLoupeChange)
+            DesktopTouchOverlayView(isActive: isActive, readOnly: readOnly, inputResetSeq: inputResetSeq, boxSize: boxSize, imageSize: imageSize, pointerMode: pointerMode, gestureMode: gestureMode, keyboardBottomInset: keyboardBottomInset, viewport: $viewport, virtualCursor: $virtualCursor, mapPoint: mapPoint, mapNormalizedPoint: mapNormalizedPoint, onInput: onInput, onBlur: onBlur, onReadOnlyTap: onReadOnlyTap, onTapFeedback: onTapFeedback, onLoupeChange: onLoupeChange, onThreeFingerTap: onThreeFingerTap)
             #endif
         }.clipped().contentShape(Rectangle())
     }
 }
 #if os(iOS)
 private struct DesktopTouchOverlayView: UIViewRepresentable {
-    let isActive: Bool; let readOnly: Bool; let inputResetSeq: Int; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; let gestureMode: DesktopGestureMode; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState; let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
-    let onInput: ([String: Any]) -> Void; let onBlur: (() -> Void)?; let onReadOnlyTap: (() -> Void)?; let onTapFeedback: ((CGPoint, Bool) -> Void)?; let onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)?
+    let isActive: Bool; let readOnly: Bool; let inputResetSeq: Int; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; let gestureMode: DesktopGestureMode; let keyboardBottomInset: CGFloat; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState; let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
+    let onInput: ([String: Any]) -> Void; let onBlur: (() -> Void)?; let onReadOnlyTap: (() -> Void)?; let onTapFeedback: ((CGPoint, Bool) -> Void)?; let onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)?; let onThreeFingerTap: (() -> Void)?
     func makeUIView(context: Context) -> DesktopTouchControlUIView { let view = DesktopTouchControlUIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true; view.isExclusiveTouch = true; sync(view); return view }
     func updateUIView(_ uiView: DesktopTouchControlUIView, context: Context) {
         let wasActive = uiView.isActive; sync(uiView); if wasActive && !isActive { uiView.cancelActiveInteraction(notifyBlur: true) }
     }
     private func sync(_ view: DesktopTouchControlUIView) {
-        view.isActive = isActive; view.readOnly = readOnly; view.inputResetSeq = inputResetSeq; view.boxSize = boxSize; view.imageSize = imageSize; view.pointerMode = pointerMode; view.gestureMode = gestureMode; view.viewportState = viewport; view.cursorState = virtualCursor; view.onViewportChange = { next in viewport = next }; view.onCursorChange = { next in virtualCursor = next }; view.mapPoint = mapPoint; view.mapNormalizedPoint = mapNormalizedPoint; view.onInput = onInput; view.onBlur = onBlur; view.onReadOnlyTap = onReadOnlyTap; view.onTapFeedback = onTapFeedback; view.onLoupeChange = onLoupeChange
+        view.isActive = isActive; view.readOnly = readOnly; view.inputResetSeq = inputResetSeq; view.boxSize = boxSize; view.imageSize = imageSize; view.pointerMode = pointerMode; view.gestureMode = gestureMode; view.keyboardBottomInset = keyboardBottomInset; view.viewportState = viewport; view.cursorState = virtualCursor; view.onViewportChange = { next in viewport = next }; view.onCursorChange = { next in virtualCursor = next }; view.mapPoint = mapPoint; view.mapNormalizedPoint = mapNormalizedPoint; view.onInput = onInput; view.onBlur = onBlur; view.onReadOnlyTap = onReadOnlyTap; view.onTapFeedback = onTapFeedback; view.onLoupeChange = onLoupeChange; view.onThreeFingerTap = onThreeFingerTap
     }
 }
 @MainActor private final class DesktopTouchControlUIView: UIView {
-    private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool, longPressArmed: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?, showLoupe: Bool); case indirectDrag(button: String, lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case remotePinch(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case threeFingerSwipe(startMid: CGPoint, triggered: Bool); case waitingAllUp }
-    var isActive: Bool = true; var readOnly: Bool = false; var inputResetSeq: Int = 0 { didSet { guard oldValue != inputResetSeq else { return }; cancelActiveInteraction(notifyBlur: false, emitRemoteRelease: false) } }; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var gestureMode: DesktopGestureMode = .localZoom; var viewportState: DesktopViewportState = DesktopViewportState()
+    private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool, longPressArmed: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?, showLoupe: Bool); case indirectDrag(button: String, lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case remotePinch(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case threeFingerSwipe(startMid: CGPoint, startTime: TimeInterval, triggered: Bool, moved: Bool); case waitingAllUp }
+    var isActive: Bool = true; var readOnly: Bool = false; var inputResetSeq: Int = 0 { didSet { guard oldValue != inputResetSeq else { return }; cancelActiveInteraction(notifyBlur: false, emitRemoteRelease: false) } }; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var gestureMode: DesktopGestureMode = .localZoom; var keyboardBottomInset: CGFloat = 0; var viewportState: DesktopViewportState = DesktopViewportState()
     var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState(); var onViewportChange: ((DesktopViewportState) -> Void)?
     var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?; var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
-    var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
+    var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)?; var onThreeFingerTap: (() -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
     private var longPressWorkItem: DispatchWorkItem?
     private var doubleTapTracker = DesktopDoubleTapTracker()
     private var lastTrackpadTapAt: TimeInterval = -10
@@ -2448,10 +2476,10 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                 armDrag = (now - lastDirectTapAt <= DesktopDoubleTapTracker.maxInterval) && dist <= DesktopDoubleTapTracker.maxDistance
             }
             state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag, longPressArmed: false); scheduleLongPress(screenPoint: pt)
-        } else if activeTouches.count >= 3 && gestureMode == .remoteGestures && !readOnly {
+        } else if activeTouches.count >= 3 {
             cancelLongPressTimer(); flushPendingMove(now: now); releaseActiveDragIfNeeded()
             if let mid = multiFingerCentroid() {
-                state = .threeFingerSwipe(startMid: mid, triggered: false)
+                state = .threeFingerSwipe(startMid: mid, startTime: now, triggered: false, moved: false)
             }
         } else if activeTouches.count >= 2 {
             cancelLongPressTimer(); flushPendingMove(now: now); releaseActiveDragIfNeeded()
@@ -2462,16 +2490,21 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isActive else { return }; let now = CACurrentMediaTime(); let size = currentSize()
-        if activeTouches.count >= 3 && gestureMode == .remoteGestures && !readOnly, let mid = multiFingerCentroid() {
+        if activeTouches.count >= 3, let mid = multiFingerCentroid() {
             switch state {
-            case .threeFingerSwipe(let startMid, let triggered):
-                if !triggered, let dir = DesktopGestureEventBuilder.classifySwipe(dx: Double(mid.x - startMid.x), dy: Double(mid.y - startMid.y)) {
+            case .threeFingerSwipe(let startMid, let startTime, let triggered, let moved):
+                let dist = hypot(mid.x - startMid.x, mid.y - startMid.y)
+                let nextMoved = moved || dist > 18
+                if !triggered && gestureMode == .remoteGestures && !readOnly,
+                   let dir = DesktopGestureEventBuilder.classifySwipe(dx: Double(mid.x - startMid.x), dy: Double(mid.y - startMid.y)) {
                     platformTriggerDesktopHaptic(.selection)
                     onInput?(DesktopGestureEventBuilder.swipe(direction: dir, fingers: activeTouches.count))
-                    state = .threeFingerSwipe(startMid: startMid, triggered: true)
+                    state = .threeFingerSwipe(startMid: startMid, startTime: startTime, triggered: true, moved: true)
+                } else if nextMoved != moved {
+                    state = .threeFingerSwipe(startMid: startMid, startTime: startTime, triggered: triggered, moved: nextMoved)
                 }
             default:
-                state = .threeFingerSwipe(startMid: mid, triggered: false)
+                state = .threeFingerSwipe(startMid: mid, startTime: now, triggered: false, moved: false)
             }
             return
         }
@@ -2488,7 +2521,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                         state = .remotePinch(lastMid: geom.mid, lastDist: geom.dist)
                     } else {
                         let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                        updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
+                        updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset))
                         state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
                     }
                 case .scroll: queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now); state = .twoFingerScroll(lastMid: geom.mid)
@@ -2499,7 +2532,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                 let anchor = mappedPoint(screenPoint: geom.mid, clamp: true)
                 onInput?(DesktopGestureEventBuilder.pinch(scale: Double(factor), phase: "changed", nx: anchor?.nx ?? 0.5, ny: anchor?.ny ?? 0.5))
                 state = .remotePinch(lastMid: geom.mid, lastDist: geom.dist)
-            case .pinchPan(let lastMid, let lastDist): let factor = geom.dist / max(1, lastDist); let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y); updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize)); state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist); case .twoFingerScroll(let lastMid): queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now); state = .twoFingerScroll(lastMid: geom.mid); default: state = .twoFingerPending(startMid: geom.mid, startDist: geom.dist, lastMid: geom.mid, lastDist: geom.dist, startTime: now)
+            case .pinchPan(let lastMid, let lastDist): let factor = geom.dist / max(1, lastDist); let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y); updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset)); state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist); case .twoFingerScroll(let lastMid): queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now); state = .twoFingerScroll(lastMid: geom.mid); default: state = .twoFingerPending(startMid: geom.mid, startDist: geom.dist, lastMid: geom.mid, lastDist: geom.dist, startTime: now)
             }
             return
         }
@@ -2524,7 +2557,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                     case .viewportPan:
                         onLoupeChange?(nil)
                         let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
-                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
+                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset))
                         state = .viewportPan(lastPt: loc)
                     case .mouseDrag:
                         if let startMapped = mappedPoint(screenPoint: startPt, clamp: false) {
@@ -2539,7 +2572,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                     }
                 } else {
                     if readOnly {
-                        if viewportState.isZoomed { let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc) } else { state = .waitingAllUp }; return
+                        let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset)); state = .viewportPan(lastPt: loc); return
                     }
                     if (armDrag || longPressArmed), let curPt = mappedCursorPoint() {
                         if !longPressArmed { platformTriggerDesktopHaptic(.dragStart) }
@@ -2547,7 +2580,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                     } else { lastTrackpadMoveAt = startTime; state = .trackpadMove(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false) }
                 }
             } else { state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag, longPressArmed: longPressArmed) }
-        case .viewportPan(let lastPt): let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
+        case .viewportPan(let lastPt): let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset)); state = .viewportPan(lastPt: loc)
         case .directDrag(let prevMapped, let showLoupe):
             if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
                 emitMoveThrottled(curMapped, now: now, buttons: DesktopPointerButtonMask.left, stylus: stylusMeta(for: first))
@@ -2575,7 +2608,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         if cancelled {
             cancelLongPressTimer(); releaseActiveDragIfNeeded()
             if remCount == 0 {
-                if viewportState.isZoomed { updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize)) }; state = .idle
+                if viewportState.isTransformed { updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset)) }; state = .idle
             } else { state = .waitingAllUp }
             return
         }
@@ -2588,15 +2621,20 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                     } else if let pt = mappedPoint(screenPoint: startMid, clamp: false) { platformTriggerDesktopHaptic(.rightClick); emitPointer("right_click", pt, button: "right", clickCount: 1); onTapFeedback?(startMid, true) }
                 }
                 state = remCount == 0 ? .idle : .waitingAllUp
-            case .pinchPan: if remCount < 2 { updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize)); state = remCount == 0 ? .idle : .waitingAllUp }
+            case .pinchPan: if remCount < 2 { updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize, bottomInset: keyboardBottomInset)); state = remCount == 0 ? .idle : .waitingAllUp }
             case .remotePinch(let lastMid, _):
                 if remCount < 2 {
                     let anchor = mappedPoint(screenPoint: lastMid, clamp: true)
                     onInput?(DesktopGestureEventBuilder.pinch(scale: 1.0, phase: "ended", nx: anchor?.nx ?? 0.5, ny: anchor?.ny ?? 0.5))
                     state = remCount == 0 ? .idle : .waitingAllUp
                 }
-            case .threeFingerSwipe:
-                if remCount < 3 { state = remCount == 0 ? .idle : .waitingAllUp }
+            case .threeFingerSwipe(_, let startTime, let triggered, let moved):
+                if remCount < 3 {
+                    if !triggered && !moved && (now - startTime) <= 0.45 {
+                        onThreeFingerTap?()
+                    }
+                    state = remCount == 0 ? .idle : .waitingAllUp
+                }
             case .twoFingerScroll: if remCount < 2 { flushPendingWheel(now: now); state = remCount == 0 ? .idle : .waitingAllUp }
             default: if remCount == 0 { state = .idle }
             }

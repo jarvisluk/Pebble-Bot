@@ -13,7 +13,13 @@ cd "$ROOT"
 SUITE="${1:-contracts}"
 case "$SUITE" in
   --suite=*) SUITE="${SUITE#--suite=}" ;;
+  --filter=*) SUITE="${SUITE#--filter=}" ;;
 esac
+
+if [[ "$SUITE" != "contracts" && "$SUITE" != "all" && "$SUITE" != "voice" ]]; then
+  echo "[apple-tests] ERROR: unknown suite '$SUITE' (expected: contracts | all | voice)" >&2
+  exit 1
+fi
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "[apple-tests] ERROR: swiftc not found in PATH" >&2
@@ -73,6 +79,7 @@ enum SharedJSONCodec {
 }
 EOF
 
+if [[ "$SUITE" != "voice" ]]; then
 python3 - apps/apple/Pebble/API.swift "$TMP_DIR/extracted_hub_error.swift" << 'PYEOF'
 import sys
 src_path, dst_path = sys.argv[1], sys.argv[2]
@@ -103,6 +110,21 @@ with open(dst_path, "w", encoding="utf-8") as f:
     f.write("#if os(macOS)\nimport AppKit\n#endif\nimport CoreGraphics\nimport Foundation\n\n" + text[s:e])
 PYEOF
 
+python3 - apps/apple/Pebble/Platform.swift "$TMP_DIR/extracted_visibility_policy.swift" << 'PYEOF'
+import sys
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+start_marker = "struct PebbleVisibilitySnapshot: Equatable, Sendable {"
+end_marker = "\nfunc platformReleaseMallocMemory()"
+s = text.find(start_marker)
+e = text.find(end_marker, s if s != -1 else 0)
+if s == -1 or e == -1:
+    sys.exit(f"[apple-tests] ERROR: failed to extract PebbleVisibilityPolicy from {src_path}")
+with open(dst_path, "w", encoding="utf-8") as f:
+    f.write("import Foundation\n\n" + text[s:e] + "\n")
+PYEOF
+
 python3 - apps/apple/Pebble/Chat/MessageBubble.swift "$TMP_DIR/extracted_bubble_row_layout.swift" << 'PYEOF'
 import sys
 src_path, dst_path = sys.argv[1], sys.argv[2]
@@ -117,6 +139,7 @@ if s == -1 or e == -1:
 with open(dst_path, "w", encoding="utf-8") as f:
     f.write("import SwiftUI\n\n" + text[s:e] + "\n")
 PYEOF
+fi
 
 # Each entry: NAME|src1 src2 ...
 # Tokens @LAN, @ISO, @L, @CHAT_CACHE, @HUB_ERROR, @WINDOW_SIZING, @BUBBLE_ROW_LAYOUT expand to temp standalone stubs/extracts above.
@@ -134,6 +157,7 @@ CONTRACT_TESTS=(
   "IOSComplianceContractTests|apps/apple/Tests/IOSComplianceContractTests.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift"
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "LiveActivityV2Tests|apps/apple/Tests/LiveActivityV2Tests.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Shared/PebbleActivityAttributes.swift apps/apple/Pebble/Models.swift @LAN @ISO"
+  "MacBackgroundLifecycleTests|apps/apple/Tests/MacBackgroundLifecycleTests.swift @VISIBILITY_POLICY"
   "MacMenuBarTests|apps/apple/Tests/MacMenuBarTests.swift apps/apple/Pebble/MacMenuBarPlanner.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Pebble/Models.swift @LAN"
   "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/PebbleMeshPairing.swift apps/apple/Pebble/LANDiscoveryBrowser.swift @LAN @ISO"
   "NotificationAvatarTests|apps/apple/Tests/NotificationAvatarTests.swift apps/apple/Shared/PebbleBotNotificationAvatar.swift apps/apple/Pebble/PebbleCore.swift"
@@ -141,16 +165,22 @@ CONTRACT_TESTS=(
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "StreamSyncTests|apps/apple/Tests/StreamSyncTests.swift apps/apple/Pebble/Store/StreamSyncHelpers.swift"
+  "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
+  "VoiceModelManagerTests|apps/apple/Tests/VoiceModelManagerTests.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift"
   "WorktreeContractTests|apps/apple/Tests/WorktreeContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO @HUB_ERROR"
 )
 
-if [[ "$SUITE" != "contracts" && "$SUITE" != "all" ]]; then
-  echo "[apple-tests] ERROR: unknown suite '$SUITE' (expected: contracts | all)" >&2
-  exit 1
+if [[ "$SUITE" == "voice" ]]; then
+  SELECTED_TESTS=(
+    "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
+    "VoiceModelManagerTests|apps/apple/Tests/VoiceModelManagerTests.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift"
+  )
+else
+  SELECTED_TESTS=("${CONTRACT_TESTS[@]}")
 fi
 
 PYTHON_BIN="python3"
-TMP_DIR="$TMP_DIR" SWIFT_OPT="$SWIFT_OPT" JOBS="$JOBS" TESTS_SPEC="$(printf '%s\n' "${CONTRACT_TESTS[@]}")" "$PYTHON_BIN" - << 'PYEOF'
+TMP_DIR="$TMP_DIR" SWIFT_OPT="$SWIFT_OPT" JOBS="$JOBS" TESTS_SPEC="$(printf '%s\n' "${SELECTED_TESTS[@]}")" "$PYTHON_BIN" - << 'PYEOF'
 import os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -165,6 +195,7 @@ stub_map = {
     "@CHAT_CACHE": os.path.join(tmp_dir, "stub_chat_cache.swift"),
     "@HUB_ERROR": os.path.join(tmp_dir, "extracted_hub_error.swift"),
     "@WINDOW_SIZING": os.path.join(tmp_dir, "extracted_desktop_window_sizing.swift"),
+    "@VISIBILITY_POLICY": os.path.join(tmp_dir, "extracted_visibility_policy.swift"),
     "@BUBBLE_ROW_LAYOUT": os.path.join(tmp_dir, "extracted_bubble_row_layout.swift"),
 }
 
@@ -175,6 +206,8 @@ for line in os.environ["TESTS_SPEC"].splitlines():
         continue
     name, raw_srcs = line.split("|", 1)
     srcs = [stub_map.get(s, s) for s in raw_srcs.split()]
+    if "apps/apple/Pebble/Models.swift" in srcs and "apps/apple/Pebble/Voice/VoicePolishModels.swift" not in srcs:
+        srcs.append("apps/apple/Pebble/Voice/VoicePolishModels.swift")
     specs.append((name, srcs))
 
 def run_one(spec):

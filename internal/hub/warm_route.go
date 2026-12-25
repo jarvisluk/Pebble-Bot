@@ -73,10 +73,12 @@ func (h *Hub) recordBotHostAffinityToEventLog(rec state.BotHostAffinity) {
 }
 
 type botHostAffinityCursorEntry struct {
-	evLog  *eventlog.Log
-	cursor eventlog.HLC
-	best   state.BotHostAffinity
-	found  bool
+	evLog    *eventlog.Log
+	evGen    uint64
+	hasEvGen bool
+	cursor   eventlog.HLC
+	best     state.BotHostAffinity
+	found    bool
 }
 
 func (h *Hub) invalidateBotHostAffinityCache(botID string) {
@@ -84,6 +86,7 @@ func (h *Hub) invalidateBotHostAffinityCache(botID string) {
 		return
 	}
 	h.botHostAffinityMu.Lock()
+	h.botHostAffinityGen++
 	if botID == "" {
 		clear(h.botHostAffinityCache)
 	} else {
@@ -104,10 +107,16 @@ func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity
 	if evLog == nil {
 		return state.BotHostAffinity{}, false
 	}
+	evGen := evLog.LocalAppendGen()
 	h.botHostAffinityMu.Lock()
+	gen := h.botHostAffinityGen
 	entry := h.botHostAffinityCache[botID]
 	if entry.evLog != evLog {
 		entry = botHostAffinityCursorEntry{evLog: evLog}
+	} else if entry.hasEvGen && entry.evGen == evGen {
+		best, found := entry.best, entry.found
+		h.botHostAffinityMu.Unlock()
+		return best, found
 	}
 	cursor := entry.cursor
 	best := entry.best
@@ -118,9 +127,6 @@ func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity
 	defer cancel()
 	events, err := evLog.QueryStream(ctx, botHostAffinityStreamPrefix+botID, cursor, 0)
 	if err != nil {
-		return best, found
-	}
-	if len(events) == 0 {
 		return best, found
 	}
 	maxHLC := cursor
@@ -145,15 +151,19 @@ func (h *Hub) latestEventLogBotHostAffinity(botID string) (state.BotHostAffinity
 		}
 	}
 	h.botHostAffinityMu.Lock()
-	if h.botHostAffinityCache == nil {
-		h.botHostAffinityCache = make(map[string]botHostAffinityCursorEntry)
-	}
-	if cur := h.botHostAffinityCache[botID]; cur.evLog != evLog || maxHLC.Compare(cur.cursor) >= 0 {
-		h.botHostAffinityCache[botID] = botHostAffinityCursorEntry{
-			evLog:  evLog,
-			cursor: maxHLC,
-			best:   best,
-			found:  found,
+	if h.botHostAffinityGen == gen {
+		if h.botHostAffinityCache == nil {
+			h.botHostAffinityCache = make(map[string]botHostAffinityCursorEntry)
+		}
+		if cur := h.botHostAffinityCache[botID]; cur.evLog != evLog || maxHLC.Compare(cur.cursor) >= 0 {
+			h.botHostAffinityCache[botID] = botHostAffinityCursorEntry{
+				evLog:    evLog,
+				evGen:    evGen,
+				hasEvGen: true,
+				cursor:   maxHLC,
+				best:     best,
+				found:    found,
+			}
 		}
 	}
 	h.botHostAffinityMu.Unlock()

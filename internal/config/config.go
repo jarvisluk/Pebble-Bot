@@ -1606,6 +1606,7 @@ type HubConfig struct {
 	Desktop                         DesktopConfig           `json:"desktop,omitempty"`
 	Intranet                        *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
+	VoicePolishModel                *BackgroundModelConfig  `json:"voicePolishModel,omitempty"`
 	VaultSecurity                   *VaultSecurityConfig    `json:"vaultSecurity,omitempty"`
 	MCPAllow                        []string                `json:"mcpAllow,omitempty"`
 	MCPDeny                         []string                `json:"mcpDeny,omitempty"`

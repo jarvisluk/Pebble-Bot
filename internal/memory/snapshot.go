@@ -93,39 +93,78 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		}
 	}
 
-	dedupExternal, userBudget, globalBudget, botBudget, dailyBudget := coexistMode == CoexistenceAuto && extMem.Detected, max(400, maxChars/5), max(600, maxChars*3/10), max(800, maxChars*3/10), max(400, maxChars/6)
-	var sections []string
-	if userMD := s.readSharedUserMD(); userMD != "" {
-		sections = append(sections, "## User Profile\n"+truncateSnapshotSection(userMD, userBudget))
-	}
-	if globalSummary := s.renderGlobalSnapshotSection(ctx, dedupExternal); globalSummary != "" {
-		sections = append(sections, "## Global Memory\n"+truncateSnapshotSection(globalSummary, globalBudget))
-	}
-	if projectID != "" && validateProjectID(projectID) == nil {
-		if projSummary := s.renderProjectSnapshotSection(ctx, projectID); projSummary != "" {
-			sections = append(sections, fmt.Sprintf("## Project Memory (%s)\n%s", projectID, truncateSnapshotSection(projSummary, botBudget)))
-		}
-	}
-	if botID != "" && validateBotID(botID) == nil {
-		if botSummary := s.renderBotSnapshotSection(ctx, botID); botSummary != "" {
-			sections = append(sections, fmt.Sprintf("## Bot Memory (%s)\n%s", botID, truncateSnapshotSection(botSummary, botBudget)))
-		}
-	}
-	dailyHeadings, cutoffMinNow, cutoffMaxNow := s.collectRecentDailyHeadings(botID, projectID, now)
-	if dailyHeadings != "" {
-		sections = append(sections, "## Recent Daily Logs (48h)\n"+truncateSnapshotSection(dailyHeadings, dailyBudget))
-	}
+	dedupExternal := coexistMode == CoexistenceAuto && extMem.Detected
 	var boundarySection string
 	if dedupExternal || (opts.PrivateSessions && extMem.Detected) {
 		boundarySection = buildExternalMemoryBoundaryDirective(opts.PrivateSessions)
 	}
+	wrapperOverhead, boundaryReserve := len([]rune(snapshotOpenTag))+len([]rune(snapshotCloseTag))+4, 0
+	if boundarySection != "" {
+		boundaryReserve = len([]rune(boundarySection)) + 2
+	}
+	bodyBudget := max(maxChars-wrapperOverhead-boundaryReserve, 0)
+
+	type snapshotSectionSpec struct {
+		header  string
+		content string
+		kind    string
+	}
+	var rawSections []snapshotSectionSpec
+	if userMD := s.readSharedUserMD(); userMD != "" {
+		rawSections = append(rawSections, snapshotSectionSpec{header: "## User Profile\n", content: userMD, kind: "user"})
+	}
+	if globalSummary := s.renderGlobalSnapshotSection(ctx, dedupExternal); globalSummary != "" {
+		rawSections = append(rawSections, snapshotSectionSpec{header: "## Global Memory\n", content: globalSummary, kind: "global"})
+	}
+	hasProject := projectID != "" && validateProjectID(projectID) == nil
+	if hasProject {
+		if projSummary := s.renderProjectSnapshotSection(ctx, projectID); projSummary != "" {
+			rawSections = append(rawSections, snapshotSectionSpec{header: fmt.Sprintf("## Project Memory (%s)\n", projectID), content: projSummary, kind: "project"})
+		}
+	}
+	if botID != "" && validateBotID(botID) == nil {
+		if botSummary := s.renderBotSnapshotSection(ctx, botID); botSummary != "" {
+			rawSections = append(rawSections, snapshotSectionSpec{header: fmt.Sprintf("## Bot Memory (%s)\n", botID), content: botSummary, kind: "bot"})
+		}
+	}
+	dailyHeadings, cutoffMinNow, cutoffMaxNow := s.collectRecentDailyHeadings(botID, projectID, now)
+	if dailyHeadings != "" {
+		rawSections = append(rawSections, snapshotSectionSpec{header: "## Recent Daily Logs (48h)\n", content: dailyHeadings, kind: "daily"})
+	}
+
+	headerOverhead := 0
+	if len(rawSections) > 0 {
+		headerOverhead = 2 * (len(rawSections) - 1)
+		for _, sec := range rawSections {
+			headerOverhead += len([]rune(sec.header))
+		}
+	}
+	contentBudget := max(bodyBudget-headerOverhead, 0)
+	userBudget, globalBudget, projectBudget, botBudget, dailyBudget := allocateSnapshotBudgets(contentBudget, hasProject)
+
+	var sections []string
+	for _, sec := range rawSections {
+		var budget int
+		switch sec.kind {
+		case "user":
+			budget = userBudget
+		case "global":
+			budget = globalBudget
+		case "project":
+			budget = projectBudget
+		case "bot":
+			budget = botBudget
+		case "daily":
+			budget = dailyBudget
+		}
+		if budget <= 0 {
+			sections = append(sections, strings.TrimRight(sec.header, "\n"))
+			continue
+		}
+		sections = append(sections, sec.header+truncateSnapshotSection(sec.content, budget))
+	}
 	var result string
 	if len(sections) > 0 || boundarySection != "" {
-		wrapperOverhead, boundaryReserve := len([]rune(snapshotOpenTag))+len([]rune(snapshotCloseTag))+4, 0
-		if boundarySection != "" {
-			boundaryReserve = len([]rune(boundarySection)) + 2
-		}
-		bodyBudget := max(maxChars-wrapperOverhead-boundaryReserve, 0)
 		body := strings.Join(sections, "\n\n")
 		if bodyBudget > 0 && len([]rune(body)) > bodyBudget {
 			body = truncateSnapshotSection(body, bodyBudget)
@@ -310,8 +349,41 @@ func pruneEmptyMarkdownSections(lines []string) string {
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
+func allocateSnapshotBudgets(bodyBudget int, hasProject bool) (userBudget, globalBudget, projectBudget, botBudget, dailyBudget int) {
+	if bodyBudget <= 0 {
+		return 0, 0, 0, 0, 0
+	}
+	if hasProject {
+		userBudget = max(240, bodyBudget*16/100)
+		globalBudget = max(300, bodyBudget*20/100)
+		projectBudget = max(360, bodyBudget*26/100)
+		botBudget = max(340, bodyBudget*24/100)
+		dailyBudget = max(200, bodyBudget*14/100)
+	} else {
+		userBudget = max(300, bodyBudget*20/100)
+		globalBudget = max(420, bodyBudget*28/100)
+		projectBudget = 0
+		botBudget = max(540, bodyBudget*36/100)
+		dailyBudget = max(240, bodyBudget*16/100)
+	}
+	sum := userBudget + globalBudget + projectBudget + botBudget + dailyBudget
+	if sum > bodyBudget {
+		userBudget = userBudget * bodyBudget / sum
+		globalBudget = globalBudget * bodyBudget / sum
+		projectBudget = projectBudget * bodyBudget / sum
+		botBudget = botBudget * bodyBudget / sum
+		dailyBudget = dailyBudget * bodyBudget / sum
+	}
+	return userBudget, globalBudget, projectBudget, botBudget, dailyBudget
+}
 func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Time) (string, time.Time, time.Time) {
-	dateSet, cutoff := []string{now.Format("2006-01-02"), now.Add(-24 * time.Hour).Format("2006-01-02"), now.Add(-48 * time.Hour).Format("2006-01-02")}, now.Add(-48*time.Hour)
+	dayStart := now.UTC().Truncate(24 * time.Hour)
+	dateSet := []string{
+		dayStart.Format("2006-01-02"),
+		dayStart.Add(-24 * time.Hour).Format("2006-01-02"),
+		dayStart.Add(-48 * time.Hour).Format("2006-01-02"),
+	}
+	cutoff := dayStart.Add(-48 * time.Hour)
 	type target struct {
 		label, owner, scope, botID, projectID string
 	}
@@ -340,15 +412,8 @@ func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Tim
 				continue
 			}
 			if d == dateSet[2] {
-				boundary := info.ModTime().UTC().Add(48 * time.Hour)
 				if info.ModTime().UTC().Before(cutoff) {
-					if cutoffMinNow.IsZero() || boundary.After(cutoffMinNow) {
-						cutoffMinNow = boundary
-					}
 					continue
-				}
-				if cutoffMaxNow.IsZero() || boundary.Before(cutoffMaxNow) {
-					cutoffMaxNow = boundary
 				}
 			}
 			raw, err := os.ReadFile(safeAbs)

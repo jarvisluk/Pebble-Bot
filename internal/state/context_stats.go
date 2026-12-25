@@ -314,6 +314,21 @@ const (
 	missedColdRotatableMultiplier     = 1.6
 )
 
+func isIntentionalNonRotationDecision(decision string) bool {
+	switch strings.TrimSpace(decision) {
+	case "skip:insufficient_token_savings",
+		"skip:below_min_rotate_tokens",
+		"skip:skipped_for_ttl_exploration",
+		"skip:auto_rotate_disabled",
+		"skip:telemetry_unsupported",
+		"skip:warm_rotation_retired",
+		"skip:active_session":
+		return true
+	default:
+		return false
+	}
+}
+
 func NewContextRotationID() string { return formatTimedRandID("rot_") }
 func encodeWarmHit(v *bool) int {
 	if v == nil {
@@ -950,9 +965,10 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	_ = obsRows.Close()
 
 	type missedColdCandidate struct {
-		botID         string
-		harness       string
-		contextTokens int
+		botID          string
+		harness        string
+		contextTokens  int
+		rotateDecision string
 	}
 	var missedCandidates []missedColdCandidate
 	missWhere, missArgs := `o.source = 'passive' AND o.created_at >= ?`, []any{cutoff}
@@ -962,7 +978,7 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	}
 	missRows, err := s.reader().Query(
 		`
-		SELECT o.bot_id, o.harness, o.context_tokens
+		SELECT o.bot_id, o.harness, o.context_tokens, o.rotate_decision
 		FROM cache_window_observations o
 		LEFT JOIN cache_window_profiles p ON p.profile_key = o.profile_key
 		WHERE `+missWhere+`
@@ -977,7 +993,7 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	}
 	for missRows.Next() {
 		var c missedColdCandidate
-		if err := missRows.Scan(&c.botID, &c.harness, &c.contextTokens); err != nil {
+		if err := missRows.Scan(&c.botID, &c.harness, &c.contextTokens, &c.rotateDecision); err != nil {
 			_ = missRows.Close()
 			return nil, err
 		}
@@ -995,6 +1011,9 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		}
 		baseCache := make(map[botHarnessKey]int, 4)
 		for _, c := range missedCandidates {
+			if isIntentionalNonRotationDecision(c.rotateDecision) {
+				continue
+			}
 			k := botHarnessKey{
 				botID:   strings.TrimSpace(c.botID),
 				harness: strings.ToLower(strings.TrimSpace(c.harness)),

@@ -1074,11 +1074,65 @@ func (h *Hub) cleanupTaskWakeCoalescer() {
 	}
 	reg.mu.Unlock()
 }
+func (h *Hub) recoverPendingTaskWakes() {
+	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	rows, err := h.store.ListAllPendingTaskWakes()
+	if err != nil || len(rows) == 0 {
+		return
+	}
+	byBot := make(map[string][]pendingTaskWakeEntry)
+	for _, r := range rows {
+		var stage *state.StageRef
+		if strings.TrimSpace(r.Stage) != "" {
+			var parsed state.StageRef
+			if err := json.Unmarshal([]byte(r.Stage), &parsed); err == nil {
+				stage = &parsed
+			}
+		}
+		byBot[r.BotID] = append(byBot[r.BotID], pendingTaskWakeEntry{
+			taskID:  r.TaskID,
+			summary: r.Summary,
+			stage:   stage,
+			hop:     r.Hop,
+		})
+	}
+	reg := h.taskWakeReg(false)
+	for botID, entries := range byBot {
+		if reg != nil {
+			reg.mu.Lock()
+			_, active := reg.pending[botID]
+			reg.mu.Unlock()
+			if active {
+				continue
+			}
+		}
+		h.flushTaskWakeEntries(botID, entries)
+	}
+}
+
 func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextHop int) {
 	if h == nil || h.isClosed() || h.IsDraining() {
 		return
 	}
 	entry := pendingTaskWakeEntry{taskID: task.ID, summary: summary, stage: TaskStageRef(task), hop: nextHop}
+	if h.store != nil {
+		stageJSON := ""
+		if entry.stage != nil {
+			if raw, err := json.Marshal(entry.stage); err == nil {
+				stageJSON = string(raw)
+			}
+		}
+		_ = h.store.UpsertPendingTaskWake(state.PendingTaskWakeRow{
+			BotID:      task.BotID,
+			TaskID:     entry.taskID,
+			Summary:    entry.summary,
+			Stage:      stageJSON,
+			Hop:        entry.hop,
+			EnqueuedAt: h.now().UTC().Format(state.FixedWidthUTCFormat),
+		})
+	}
 	if h.bgCtx == nil {
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
 		return
@@ -1143,6 +1197,9 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry) {
 	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
 		return
+	}
+	if h.store != nil {
+		_ = h.store.DeletePendingTaskWakesByBot(botID)
 	}
 	if !h.tryAddTask() {
 		return

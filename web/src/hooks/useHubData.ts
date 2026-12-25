@@ -109,5 +109,40 @@ export function useHubData(opts: UseHubDataOpts) {
     },
     [clearPersistTimer, loadMessages]
   );
-  return { loadMessages, messageSyncSeqMap, loadingMessagesMap, markMessageUpdated, onBotMessagesMutated, invalidateSyncedBots, loadBotTasks, loadBotRipples, loadBots, loadSettings, loadModels, resetModels, refreshNodes, refreshTakeovers, applyActiveDesktopTarget, refreshActiveDesktopTarget, selectDesktopTarget, refreshQuestions, refreshApprovals, refreshSecrets, removeBotLocally };
+  const evictInactiveMessages = useCallback(
+    (keepBotId: string | null) => {
+      const busyIds = new Set<string>();
+      for (const b of botsRef?.current || []) {
+        if (b.busy) busyIds.add(b.id);
+      }
+      const curMap = msgsMapRef?.current;
+      if (!curMap) return;
+      const toEvict: string[] = [];
+      for (const bid of Object.keys(curMap)) {
+        if (bid === keepBotId || busyIds.has(bid)) continue;
+        toEvict.push(bid);
+      }
+      if (toEvict.length === 0) return;
+      for (const bid of toEvict) {
+        clearPersistTimer(bid);
+        hydratedBotsRef.current.delete(bid);
+        syncedBotsRef.current.delete(bid);
+        etagMapRef.current.delete(bid);
+      }
+      setMsgsMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const bid of toEvict) {
+          if (bid in next) {
+            delete next[bid];
+            changed = true;
+          }
+        }
+        if (changed && msgsMapRef) msgsMapRef.current = next;
+        return changed ? next : prev;
+      });
+    },
+    [botsRef, clearPersistTimer, msgsMapRef, setMsgsMap]
+  );
+  return { loadMessages, messageSyncSeqMap, loadingMessagesMap, markMessageUpdated, onBotMessagesMutated, invalidateSyncedBots, evictInactiveMessages, loadBotTasks, loadBotRipples, loadBots, loadSettings, loadModels, resetModels, refreshNodes, refreshTakeovers, applyActiveDesktopTarget, refreshActiveDesktopTarget, selectDesktopTarget, refreshQuestions, refreshApprovals, refreshSecrets, removeBotLocally };
 }

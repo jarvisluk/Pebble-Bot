@@ -896,6 +896,16 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 			text = fmt.Sprintf("Session reset (previous: %s). Workspace & memory/ are preserved.", prev.SessionID)
 		}
 		return &harness.TurnResult{BotID: botID, Text: text}, true, nil
+	case "/clear":
+		prev, existed, err := h.ClearSession(botID)
+		if err != nil {
+			return nil, true, err
+		}
+		text := "No active session to clear."
+		if existed {
+			text = fmt.Sprintf("Session cleared (previous: %s). No handoff carried forward.", prev.SessionID)
+		}
+		return &harness.TurnResult{BotID: botID, Text: text}, true, nil
 	case "/bots":
 		sts, _ := h.Status("")
 		var lines []string

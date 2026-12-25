@@ -164,4 +164,34 @@ class SyntaxHighlighterTest {
         assertTrue("Cold 5k-line highlight took too long: ${coldMs}ms", coldMs < 5_000.0)
         assertTrue("Warm 200-line cache pass took too long: ${warmMs}ms", warmMs < 200.0)
     }
+
+    @Test
+    fun concurrentPaletteSwitchingProducesConsistentStyles() {
+        val sample = "val flag = true // comment"
+        val threads = 4
+        val iterations = 1_000
+        val errors = java.util.concurrent.atomic.AtomicInteger(0)
+        val latch = java.util.concurrent.CountDownLatch(threads)
+        val pool = List(threads) { tid ->
+            Thread {
+                try {
+                    val pal = if (tid % 2 == 0) darkPalette else lightPalette
+                    for (i in 0 until iterations) {
+                        val line = if (i % 2 == 0) sample else "$sample $i"
+                        val out = SyntaxHighlighter.highlightLine(line, "kotlin", pal)
+                        val kwSpan = out.spanStyles.firstOrNull { line.substring(it.start, it.end) == "val" }
+                        if (kwSpan == null || kwSpan.item.color != pal.synKeyword) {
+                            errors.incrementAndGet()
+                            break
+                        }
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        pool.forEach { it.start() }
+        assertTrue("Concurrent style test timed out", latch.await(30, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals("Observed mismatched syntax style colors across threads", 0, errors.get())
+    }
 }

@@ -60,25 +60,35 @@ object SyntaxHighlighter {
         }
     }
 
+    fun clearCache() {
+        synchronized(lineCacheLock) { lineCache.clear() }
+        synchronized(blockCacheLock) { blockCache.clear() }
+    }
+
+    private class CachedStyleState(
+        val paletteRef: PebblePalette,
+        val paletteKey: Int,
+        val styles: SyntaxStyles,
+    )
+
     @Volatile
-    private var cachedStylePaletteRef: PebblePalette? = null
-    @Volatile
-    private var cachedStylePaletteKey: Int = 0
-    @Volatile
-    private var cachedStyles: SyntaxStyles? = null
+    private var cachedStyleState: CachedStyleState? = null
 
     private fun resolvePaletteKey(p: PebblePalette): Int {
-        if (cachedStylePaletteRef === p) return cachedStylePaletteKey
+        val state = cachedStyleState
+        if (state != null && state.paletteRef === p) return state.paletteKey
         return p.hashCode()
     }
 
     private fun stylesFor(p: PebblePalette, key: Int = resolvePaletteKey(p)): SyntaxStyles {
-        val existing = cachedStyles
-        if (existing != null && (cachedStylePaletteRef === p || cachedStylePaletteKey == key)) {
-            if (cachedStylePaletteRef !== p) cachedStylePaletteRef = p
-            return existing
+        val state = cachedStyleState
+        if (state != null && (state.paletteRef === p || (state.paletteKey == key && state.paletteRef == p))) {
+            if (state.paletteRef !== p) {
+                cachedStyleState = CachedStyleState(p, key, state.styles)
+            }
+            return state.styles
         }
-        return SyntaxStyles(
+        val created = SyntaxStyles(
             comment = SpanStyle(color = p.synComment, fontStyle = FontStyle.Italic),
             string = SpanStyle(color = p.synString),
             number = SpanStyle(color = p.synNumber),
@@ -90,11 +100,9 @@ object SyntaxHighlighter {
             diffMeta = SpanStyle(color = p.text2, fontWeight = FontWeight.SemiBold),
             diffAdd = SpanStyle(color = p.sageInk, background = p.diffAddBg),
             diffDel = SpanStyle(color = p.danger, background = p.diffDelBg),
-        ).also {
-            cachedStylePaletteKey = key
-            cachedStyles = it
-            cachedStylePaletteRef = p
-        }
+        )
+        cachedStyleState = CachedStyleState(p, key, created)
+        return created
     }
 
     internal fun clearLineCache() {

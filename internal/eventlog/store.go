@@ -465,7 +465,7 @@ func (l *Log) LocalAppendGen() uint64 {
 
 func buildSQLiteDSN(dbPath string) (string, error) {
 	if dbPath == "" || dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -475,7 +475,7 @@ func buildSQLiteDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(268435456)&_pragma=wal_autocheckpoint(4000)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)&_pragma=wal_autocheckpoint(4000)"}
 	return u.String(), nil
 }
 func buildSQLiteReadOnlyDSN(dbPath string) (string, error) {
@@ -487,7 +487,7 @@ func buildSQLiteReadOnlyDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(16777216)"}
 	return u.String(), nil
 }
 func (l *Log) reader() *sql.DB {
@@ -563,7 +563,7 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 		if roDSN, rerr := buildSQLiteReadOnlyDSN(dbPath); rerr == nil {
 			if rdb, oerr := sql.Open("sqlite", roDSN); oerr == nil {
 				rdb.SetMaxOpenConns(4)
-				rdb.SetMaxIdleConns(4)
+				rdb.SetMaxIdleConns(1)
 				rdb.SetConnMaxIdleTime(30 * time.Second)
 				if rdb.Ping() == nil {
 					readDB = rdb

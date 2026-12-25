@@ -1,0 +1,740 @@
+package ai.pebble.android.voice
+
+import ai.pebble.android.data.VoicePolishModelConfig
+import ai.pebble.android.data.VoicePolishResult
+import android.content.SharedPreferences
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+private class FakeVoiceEngine(
+    override val kind: VoiceEngineMode,
+    override val isAvailable: Boolean = true,
+) : VoiceRecognitionEngine {
+    var startCalls: Int = 0
+    var stopCalls: Int = 0
+    var cancelCalls: Int = 0
+    var lastLanguage: VoiceLanguage? = null
+    var lastHotwords: List<String> = emptyList()
+    var listener: VoiceEngineListener? = null
+    var failOnStart: Triple<String, String, Boolean>? = null
+
+    override fun start(language: VoiceLanguage, listener: VoiceEngineListener, hotwords: List<String>) {
+        startCalls += 1
+        lastLanguage = language
+        lastHotwords = hotwords
+        this.listener = listener
+        failOnStart?.let { (code, msg, recoverable) ->
+            listener.onError(code, msg, recoverable)
+        }
+    }
+
+    override fun stop() {
+        stopCalls += 1
+    }
+
+    override fun cancel() {
+        cancelCalls += 1
+    }
+
+    override fun release() {
+        cancelCalls += 1
+    }
+}
+
+private class InMemorySharedPreferences : SharedPreferences {
+    private val map = linkedMapOf<String, Any?>()
+
+    override fun getAll(): MutableMap<String, *> = map.toMutableMap()
+    override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+        (map[key] as? MutableSet<String>) ?: defValues
+    override fun getInt(key: String?, defValue: Int): Int = (map[key] as? Int) ?: defValue
+    override fun getLong(key: String?, defValue: Long): Long = (map[key] as? Long) ?: defValue
+    override fun getFloat(key: String?, defValue: Float): Float = (map[key] as? Float) ?: defValue
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean = (map[key] as? Boolean) ?: defValue
+    override fun contains(key: String?): Boolean = map.containsKey(key)
+    override fun edit(): SharedPreferences.Editor = EditorImpl()
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+    private inner class EditorImpl : SharedPreferences.Editor {
+        private val pending = linkedMapOf<String, Any?>()
+        private var clearAll = false
+
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { if (key != null) pending[key] = values }
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { if (key != null) pending[key] = value }
+        override fun remove(key: String?): SharedPreferences.Editor = apply { if (key != null) pending[key] = null }
+        override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
+
+        override fun commit(): Boolean {
+            apply()
+            return true
+        }
+
+        override fun apply() {
+            if (clearAll) map.clear()
+            for ((k, v) in pending) {
+                if (v == null) map.remove(k) else map[k] = v
+            }
+        }
+    }
+}
+
+class VoiceInputTest {
+
+    @Test
+    fun modelCatalog_gatesByRamAndStorage() {
+        val midRange8Gb = DeviceVoiceCapabilities(apiLevel = 34, totalRamGb = 8.0, freeStorageGb = 1.5, isArm64 = true)
+        assertEquals(
+            VoiceModelAvailability.Available,
+            VoiceModelCatalog.evaluateAvailability(VoiceModelCatalog.SENSE_VOICE_SMALL_INT8, midRange8Gb),
+        )
+        assertTrue(
+            VoiceModelCatalog.evaluateAvailability(VoiceModelCatalog.QWEN3_ASR_06B_Q4, midRange8Gb)
+                is VoiceModelAvailability.UnsupportedRam,
+        )
+
+        val lowDisk = DeviceVoiceCapabilities(apiLevel = 34, totalRamGb = 16.0, freeStorageGb = 0.5, isArm64 = true)
+        assertTrue(
+            VoiceModelCatalog.evaluateAvailability(VoiceModelCatalog.SENSE_VOICE_SMALL_INT8, lowDisk)
+                is VoiceModelAvailability.LowDisk,
+        )
+        assertTrue(
+            VoiceModelCatalog.evaluateAvailability(VoiceModelCatalog.QWEN3_ASR_06B_Q4, lowDisk)
+                is VoiceModelAvailability.LowDisk,
+        )
+
+        val flagship16Gb = DeviceVoiceCapabilities(apiLevel = 35, totalRamGb = 16.0, freeStorageGb = 10.0, isArm64 = true)
+        assertEquals(
+            VoiceModelAvailability.Available,
+            VoiceModelCatalog.evaluateAvailability(VoiceModelCatalog.SENSE_VOICE_SMALL_INT8, flagship16Gb),
+        )
+        assertEquals(
+            VoiceModelAvailability.Available,
+            VoiceModelCatalog.evaluateAvailability(VoiceModelCatalog.QWEN3_ASR_06B_Q4, flagship16Gb),
+        )
+    }
+
+    @Test
+    fun voiceSettings_persistsRoundTripInSharedPreferences() {
+        val prefs = InMemorySharedPreferences()
+        val store = VoiceSettingsStore(prefs)
+        assertEquals(VoiceEngineMode.SYSTEM, store.current.engineMode)
+        assertEquals(VoiceLanguage.AUTO, store.current.language)
+        assertTrue(store.current.autoFallbackToSystem)
+        assertTrue(store.current.unfocusedLongPressEnabled)
+        assertFalse(store.current.autoSendAfterDictate)
+        assertFalse(store.current.polishEnabled)
+        assertEquals("", store.current.customVocabularyRaw)
+
+        val updated = VoiceSettings(
+            engineMode = VoiceEngineMode.LOCAL,
+            selectedLocalModelId = VoiceModelCatalog.QWEN3_ASR_06B_ID,
+            language = VoiceLanguage.ZH,
+            autoFallbackToSystem = false,
+            unfocusedLongPressEnabled = false,
+            autoSendAfterDictate = true,
+            polishEnabled = true,
+            customVocabularyRaw = "Pebble Hub, CoreML\nQwen3-ASR",
+        )
+        store.save(updated)
+
+        val reloaded = VoiceSettingsStore(prefs)
+        assertEquals(updated, reloaded.current)
+        assertEquals(listOf("Pebble Hub", "CoreML", "Qwen3-ASR"), reloaded.current.customVocabularyTerms())
+    }
+
+    @Test
+    fun parseCustomVocabularyTerms_splitsTrimsDedupsTruncatesAndCaps() {
+        val longTerm = "A".repeat(120)
+        val raw = "  Pebble Hub , CoreML，Qwen3-ASR、VoicePolishModel;pebble hub；\r\n\n   \n$longTerm,COREML"
+        val parsed = parseCustomVocabularyTerms(raw)
+        assertEquals(
+            listOf(
+                "Pebble Hub",
+                "CoreML",
+                "Qwen3-ASR",
+                "VoicePolishModel",
+                "A".repeat(MAX_CUSTOM_VOCABULARY_TERM_LENGTH),
+            ),
+            parsed,
+        )
+
+        val manyRaw = (1..80).joinToString("\n") { "Term$it" }
+        val capped = parseCustomVocabularyTerms(manyRaw)
+        assertEquals(MAX_CUSTOM_VOCABULARY_TERMS, capped.size)
+        assertEquals("Term1", capped.first())
+        assertEquals("Term64", capped.last())
+    }
+
+    @Test
+    fun mergeVoiceHotwords_placesCustomFirstDedupsAndCaps() {
+        val custom = listOf("Pebble Hub", "Qwen3-ASR", "  CoreML  ", "")
+        val contextual = listOf("pebble hub", "AlphaBot", "coreml", "BetaBot")
+        val merged = mergeVoiceHotwords(custom = custom, contextual = contextual)
+        assertEquals(listOf("Pebble Hub", "Qwen3-ASR", "CoreML", "AlphaBot", "BetaBot"), merged)
+
+        val capped = mergeVoiceHotwords(
+            custom = (1..50).map { "Custom$it" },
+            contextual = (1..30).map { "Ctx$it" },
+        )
+        assertEquals(MAX_CUSTOM_VOCABULARY_TERMS, capped.size)
+        assertEquals("Custom1", capped.first())
+        assertEquals("Custom50", capped[49])
+        assertEquals("Ctx1", capped[50])
+        assertEquals("Ctx14", capped.last())
+    }
+
+    @Test
+    fun controller_forwardsMergedHotwordsToPolishCallback() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        var receivedHotwords: List<String>? = null
+        var committedText: String? = null
+        val settings = VoiceSettings(
+            engineMode = VoiceEngineMode.SYSTEM,
+            polishEnabled = true,
+            customVocabularyRaw = "Pebble Hub, Qwen3-ASR\nCoreML",
+        )
+
+        val controller = VoiceInputController(
+            settingsProvider = { settings },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committedText = text },
+            polishTranscript = { text, _, hotwords ->
+                receivedHotwords = hotwords
+                "polished:$text"
+            },
+            hotwordsProvider = {
+                mergeVoiceHotwords(
+                    custom = settings.customVocabularyTerms(),
+                    contextual = listOf("qwen3-asr", "PebbleBot"),
+                )
+            },
+        )
+
+        controller.start()
+        system.listener?.onFinalText("hello pebble")
+
+        assertEquals(listOf("Pebble Hub", "Qwen3-ASR", "CoreML", "PebbleBot"), system.lastHotwords)
+        assertEquals(listOf("Pebble Hub", "Qwen3-ASR", "CoreML", "PebbleBot"), receivedHotwords)
+        assertEquals("polished:hello pebble", committedText)
+    }
+
+    @Test
+    fun controller_systemEngineHappyPathAndCommit() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        var committedText: String? = null
+        var committedAutoSend = false
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, autoSendAfterDictate = true) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, autoSend ->
+                committedText = text
+                committedAutoSend = autoSend
+            },
+        )
+
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        controller.start()
+        val listening = controller.state.value as VoiceInputUiState.Listening
+        assertEquals(VoiceEngineMode.SYSTEM, listening.engine)
+
+        system.listener?.onAudioLevel(0.6f)
+        system.listener?.onPartialText("hello peb")
+        val updated = controller.state.value as VoiceInputUiState.Listening
+        assertEquals(0.6f, updated.audioLevel, 0.001f)
+        assertEquals("hello peb", updated.partialText)
+
+        controller.stopAndCommit()
+        assertTrue(controller.state.value is VoiceInputUiState.Transcribing)
+        assertEquals(1, system.stopCalls)
+
+        system.listener?.onFinalText("hello pebble")
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals("hello pebble", committedText)
+        assertTrue(committedAutoSend)
+    }
+
+    @Test
+    fun controller_localErrorAutoFallsBackToSystemWhenEnabled() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL).apply {
+            failOnStart = Triple(VoiceEngineErrorCode.MODEL_NOT_INSTALLED, "Not downloaded", true)
+        }
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.LOCAL, autoFallbackToSystem = true) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> },
+        )
+
+        controller.start()
+        assertEquals(1, local.startCalls)
+        assertEquals(1, system.startCalls)
+        val state = controller.state.value as VoiceInputUiState.Listening
+        assertEquals(VoiceEngineMode.SYSTEM, state.engine)
+        assertTrue(state.usedFallback)
+        assertNotNull(state.fallbackNotice)
+    }
+
+    @Test
+    fun controller_localErrorSurfacesWhenFallbackDisabled() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL).apply {
+            failOnStart = Triple(VoiceEngineErrorCode.MODEL_NOT_INSTALLED, "Model missing", true)
+        }
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.LOCAL, autoFallbackToSystem = false) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> },
+        )
+
+        controller.start()
+        assertEquals(1, local.startCalls)
+        assertEquals(0, system.startCalls)
+        val err = controller.state.value as VoiceInputUiState.Error
+        assertEquals(VoiceEngineErrorCode.MODEL_NOT_INSTALLED, err.code)
+        assertEquals("Model missing", err.message)
+    }
+
+    @Test
+    fun controller_cancelAndSlideToCancelDoNotCommit() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        var committed = false
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> committed = true },
+        )
+
+        controller.start()
+        controller.setWillCancel(true)
+        assertTrue((controller.state.value as VoiceInputUiState.Listening).willCancel)
+
+        controller.stopAndCommit()
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals(1, system.cancelCalls)
+        assertFalse(committed)
+    }
+
+    @Test
+    fun controller_requestsPermissionWhenMissing() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        var permissionRequested = 0
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { false },
+            onRequestAudioPermission = { permissionRequested += 1 },
+            onCommitText = { _, _ -> },
+        )
+
+        controller.start()
+        assertEquals(1, permissionRequested)
+        assertEquals(0, system.startCalls)
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+
+        controller.onPermissionResult(granted = false, permanentlyDenied = true)
+        val err = controller.state.value as VoiceInputUiState.Error
+        assertEquals(VoiceEngineErrorCode.PERMISSION_DENIED, err.code)
+        assertTrue(err.needsPermissionSettings)
+    }
+
+    @Test
+    fun controller_polishEnabledTransitionsThroughPolishingAndCommitsPolishedText() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        var committedText: String? = null
+        var committedAutoSend = false
+        var receivedLanguage: String? = null
+        val gate = CompletableDeferred<String>()
+
+        val controller = VoiceInputController(
+            settingsProvider = {
+                VoiceSettings(
+                    engineMode = VoiceEngineMode.SYSTEM,
+                    language = VoiceLanguage.ZH,
+                    autoSendAfterDictate = true,
+                    polishEnabled = true,
+                )
+            },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, autoSend ->
+                committedText = text
+                committedAutoSend = autoSend
+            },
+            polishTranscript = { _, lang, _ ->
+                receivedLanguage = lang
+                gate.await()
+            },
+        )
+
+        controller.start()
+        system.listener?.onFinalText("嗯 那个 帮我看看")
+
+        val polishing = controller.state.value as VoiceInputUiState.Polishing
+        assertEquals("嗯 那个 帮我看看", polishing.rawText)
+        assertEquals("zh", receivedLanguage)
+        assertEquals(null, committedText)
+
+        gate.complete("帮我看看。")
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals("帮我看看。", committedText)
+        assertTrue(committedAutoSend)
+    }
+
+    @Test
+    fun controller_polishErrorFallsBackToRawTranscriptWithNotice() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL)
+        var committedText: String? = null
+        var fallbackNotice: String? = null
+
+        val controller = VoiceInputController(
+            settingsProvider = {
+                VoiceSettings(
+                    engineMode = VoiceEngineMode.SYSTEM,
+                    polishEnabled = true,
+                )
+            },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committedText = text },
+            polishTranscript = { _, _, _ -> throw RuntimeException("network error") },
+            polishFallbackNoticeText = { "Fallback notice" },
+            onPolishFallback = { fallbackNotice = it },
+        )
+
+        controller.start()
+        system.listener?.onFinalText("hello raw transcript")
+
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals("hello raw transcript", committedText)
+        assertEquals("Fallback notice", fallbackNotice)
+    }
+
+    @Test
+    fun controller_midPolishCancelAndReleaseDropLateResult() {
+        // Cancel race
+        val cancelSystem = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val cancelGate = CompletableDeferred<String>()
+        var cancelCommitted: String? = null
+
+        val cancelController = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, polishEnabled = true) },
+            systemEngine = cancelSystem,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> cancelCommitted = text },
+            polishTranscript = { _, _, _ -> cancelGate.await() },
+        )
+
+        cancelController.start()
+        cancelSystem.listener?.onFinalText("raw before cancel")
+        assertTrue(cancelController.state.value is VoiceInputUiState.Polishing)
+
+        cancelController.cancel()
+        assertEquals(VoiceInputUiState.Idle, cancelController.state.value)
+
+        cancelGate.complete("late polished result")
+        assertEquals(VoiceInputUiState.Idle, cancelController.state.value)
+        assertNull(cancelCommitted)
+
+        // Release race
+        val releaseSystem = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val releaseGate = CompletableDeferred<String>()
+        var releaseCommitted: String? = null
+
+        val releaseController = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, polishEnabled = true) },
+            systemEngine = releaseSystem,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> releaseCommitted = text },
+            polishTranscript = { _, _, _ -> releaseGate.await() },
+        )
+
+        releaseController.start()
+        releaseSystem.listener?.onFinalText("raw before release")
+        assertTrue(releaseController.state.value is VoiceInputUiState.Polishing)
+
+        releaseController.release()
+        assertEquals(VoiceInputUiState.Idle, releaseController.state.value)
+
+        releaseGate.complete("late polished result after release")
+        assertEquals(VoiceInputUiState.Idle, releaseController.state.value)
+        assertNull(releaseCommitted)
+    }
+
+    @Test
+    fun controller_midPolishNewStartDropsLateSessionOneResult() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val session1Gate = CompletableDeferred<String>()
+        val committed = mutableListOf<String>()
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, polishEnabled = true) },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committed.add(text) },
+            polishTranscript = { text, _, _ ->
+                if (text == "session 1 raw") session1Gate.await() else "session 2 polished"
+            },
+        )
+
+        // Start session 1 and enter Polishing
+        controller.start()
+        val session1Listener = system.listener
+        session1Listener?.onFinalText("session 1 raw")
+        assertTrue(controller.state.value is VoiceInputUiState.Polishing)
+
+        // Start session 2 while session 1 polish is still in flight
+        controller.start()
+        val session2Listener = system.listener
+        assertTrue(controller.state.value is VoiceInputUiState.Listening)
+
+        // Complete session 1 late; must be dropped and not corrupt session 2
+        session1Gate.complete("session 1 stale polished")
+        assertTrue(controller.state.value is VoiceInputUiState.Listening)
+        assertTrue(committed.isEmpty())
+
+        // Session 2 completes normally
+        session2Listener?.onFinalText("session 2 raw")
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals(listOf("session 2 polished"), committed)
+    }
+
+    @Test
+    fun controller_polishTimeoutTriggersFallbackAndCommitsRaw() = runTest {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val neverCompletes = CompletableDeferred<String>()
+        var committedText: String? = null
+        var fallbackNotice: String? = null
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, polishEnabled = true) },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committedText = text },
+            polishTranscript = { _, _, _ -> neverCompletes.await() },
+            polishFallbackNoticeText = { "Polish timed out" },
+            onPolishFallback = { fallbackNotice = it },
+            coroutineScope = this,
+            polishTimeoutMs = 50L,
+        )
+
+        controller.start()
+        system.listener?.onFinalText("raw transcript on timeout")
+        assertTrue(controller.state.value is VoiceInputUiState.Polishing)
+
+        testScheduler.advanceTimeBy(60L)
+        testScheduler.runCurrent()
+
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals("raw transcript on timeout", committedText)
+        assertEquals("Polish timed out", fallbackNotice)
+    }
+
+    @Test
+    fun controller_blankPolishResultFallsBackToRawTranscript() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        var committedText: String? = null
+        var fallbackNotice: String? = null
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM, polishEnabled = true) },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { text, _ -> committedText = text },
+            polishTranscript = { _, _, _ -> "   " },
+            onPolishFallback = { fallbackNotice = it },
+        )
+
+        controller.start()
+        system.listener?.onFinalText("keep this raw text")
+
+        assertEquals(VoiceInputUiState.Idle, controller.state.value)
+        assertEquals("keep this raw text", committedText)
+        assertNull(fallbackNotice)
+    }
+
+    @Test
+    fun controller_noInfiniteFallbackLoopWhenSystemAlsoFailsRecoverable() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM).apply {
+            failOnStart = Triple(VoiceEngineErrorCode.UNAVAILABLE, "System unavailable", true)
+        }
+        val local = FakeVoiceEngine(VoiceEngineMode.LOCAL).apply {
+            failOnStart = Triple(VoiceEngineErrorCode.MODEL_NOT_INSTALLED, "Local missing", true)
+        }
+
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.LOCAL, autoFallbackToSystem = true) },
+            systemEngine = system,
+            localEngine = local,
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> },
+        )
+
+        controller.start()
+        assertEquals(1, local.startCalls)
+        assertEquals(1, system.startCalls)
+        val err = controller.state.value as VoiceInputUiState.Error
+        assertEquals(VoiceEngineErrorCode.UNAVAILABLE, err.code)
+        assertEquals("System unavailable", err.message)
+    }
+
+    @Test
+    fun controller_clampsOutOfRangeAudioLevel() {
+        val system = FakeVoiceEngine(VoiceEngineMode.SYSTEM)
+        val controller = VoiceInputController(
+            settingsProvider = { VoiceSettings(engineMode = VoiceEngineMode.SYSTEM) },
+            systemEngine = system,
+            localEngine = FakeVoiceEngine(VoiceEngineMode.LOCAL),
+            hasAudioPermission = { true },
+            onRequestAudioPermission = {},
+            onCommitText = { _, _ -> },
+        )
+
+        controller.start()
+        system.listener?.onAudioLevel(-0.5f)
+        assertEquals(0f, (controller.state.value as VoiceInputUiState.Listening).audioLevel, 0.0001f)
+
+        system.listener?.onAudioLevel(1.8f)
+        assertEquals(1f, (controller.state.value as VoiceInputUiState.Listening).audioLevel, 0.0001f)
+
+        system.listener?.onAudioLevel(Float.NaN)
+        assertEquals(0f, (controller.state.value as VoiceInputUiState.Listening).audioLevel, 0.0001f)
+    }
+
+    @Test
+    fun goldenContract_decodesVoicePolishConfigsAndResults() {
+        val jsonFile = File(findRepoRoot(), "testdata/voice/voice_polish_golden.json")
+        assertTrue("Expected golden file at ${jsonFile.absolutePath}", jsonFile.isFile)
+
+        val json = Json { ignoreUnknownKeys = true }
+        val root = json.parseToJsonElement(jsonFile.readText()).jsonObject
+
+        val configs = root["configs"]!!.jsonObject
+        assertEquals(5, configs.size)
+        for ((key, elem) in configs) {
+            val decoded = json.decodeFromJsonElement<VoicePolishModelConfig>(elem)
+            assertTrue("Config '$key' should have non-empty provider", decoded.provider.isNotBlank())
+        }
+        val envRefConfig = json.decodeFromJsonElement<VoicePolishModelConfig>(configs["dedicated_envref"]!!)
+        assertEquals("openai", envRefConfig.provider)
+        assertEquals("gpt-4o-mini", envRefConfig.model)
+        assertEquals("${'$'}{VOICE_POLISH_KEY}", envRefConfig.apiKeyEnvRef)
+        assertTrue(envRefConfig.configured)
+        assertTrue(envRefConfig.hasApiKey)
+
+        val inheritedConfig = json.decodeFromJsonElement<VoicePolishModelConfig>(configs["inherited"]!!)
+        assertTrue(inheritedConfig.inheritsBackground)
+        assertFalse(inheritedConfig.configured)
+
+        val results = root["polishResults"]!!.jsonObject
+        assertEquals(2, results.size)
+        val changed = json.decodeFromJsonElement<VoicePolishResult>(results["changed"]!!)
+        assertTrue(changed.changed)
+        assertEquals("openai", changed.provider)
+        assertEquals("qwen-turbo", changed.model)
+        assertEquals(240L, changed.durationMs)
+        assertEquals("帮我看看 Pebble Hub 的 VoicePolishModel 配置。", changed.text)
+
+        val unchanged = json.decodeFromJsonElement<VoicePolishResult>(results["unchanged"]!!)
+        assertFalse(unchanged.changed)
+        assertEquals("harness", unchanged.provider)
+        assertEquals("claude", unchanged.harness)
+        assertEquals("haiku", unchanged.model)
+        assertEquals(185L, unchanged.durationMs)
+        assertEquals(unchanged.rawText, unchanged.text)
+    }
+
+    @Test
+    fun wavFixtureSource_computesExpectedRmsLevels() {
+        val audioDir = File(findRepoRoot(), "testdata/voice/audio")
+        val silenceFile = File(audioDir, "silence_500ms.wav")
+        val toneFile = File(audioDir, "tone_500ms.wav")
+        val noisyFile = File(audioDir, "noisy_500ms.wav")
+
+        assertTrue("Missing ${silenceFile.absolutePath}", silenceFile.isFile)
+        assertTrue("Missing ${toneFile.absolutePath}", toneFile.isFile)
+        assertTrue("Missing ${noisyFile.absolutePath}", noisyFile.isFile)
+
+        WavPcmFixtureSource(silenceFile).use { src ->
+            assertEquals(1, src.channels)
+            assertEquals(16, src.bitsPerSample)
+            assertTrue(src.sampleRate > 0)
+        }
+
+        val silenceRms = WavPcmFixtureSource.computeRmsLevel(silenceFile)
+        val toneRms = WavPcmFixtureSource.computeRmsLevel(toneFile)
+        val noisyRms = WavPcmFixtureSource.computeRmsLevel(noisyFile)
+
+        assertEquals(0f, silenceRms, 0.0001f)
+        assertTrue("Expected tone RMS > 0.2f but got $toneRms", toneRms > 0.2f)
+        assertTrue("Expected noisy RMS in (0f, 1f) but got $noisyRms", noisyRms > 0f && noisyRms < 1f)
+    }
+
+    private fun findRepoRoot(): File {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (dir != null) {
+            if (File(dir, "testdata/voice/voice_polish_golden.json").isFile) {
+                return dir
+            }
+            dir = dir.parentFile
+        }
+        error("Could not locate repo root containing testdata/voice/voice_polish_golden.json from user.dir=${System.getProperty("user.dir")}")
+    }
+}

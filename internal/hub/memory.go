@@ -91,17 +91,28 @@ func (h *Hub) memorySnapshotMaxChars() int {
 	return h.cfg.Memory.EffectiveSnapshotMaxChars()
 }
 func (h *Hub) buildMemorySnapshot(ctx context.Context, bot config.BotConfig, maxCharsOverride int) string {
+	projID := ""
+	if eff := strings.TrimSpace(h.EffectiveBotProjectTarget(bot.ID)); eff != "" {
+		projID, _ = config.ParseProjectTarget(eff)
+	}
+	return h.buildMemorySnapshotForProject(ctx, bot, projID, maxCharsOverride)
+}
+func (h *Hub) buildMemorySnapshotForProject(ctx context.Context, bot config.BotConfig, projectID string, maxCharsOverride int) string {
 	if h.memory == nil || !h.memoryEnabled() {
 		return ""
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" && !bot.CanAccessProject(projectID) {
+		projectID = ""
 	}
 	h.lanesMu.RLock()
 	memCfg := h.cfg.Memory
 	h.lanesMu.RUnlock()
 	maxChars := memCfg.EffectiveSnapshotMaxChars()
 	zzIf(maxCharsOverride > 0 && maxCharsOverride < maxChars, func() { maxChars = maxCharsOverride })
-	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{BotID: bot.ID, Harness: bot.Harness, PrivateSessions: bot.PrivateSessions, Coexistence: mapMemoryCoexistence(memCfg), MaxChars: maxChars})
+	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{BotID: bot.ID, ProjectID: projectID, Harness: bot.Harness, PrivateSessions: bot.PrivateSessions, Coexistence: mapMemoryCoexistence(memCfg), MaxChars: maxChars})
 	if err != nil {
-		log.Printf("[memory] build snapshot for %s failed: %v", bot.ID, err)
+		log.Printf("[memory] build snapshot for %s (project=%q) failed: %v", bot.ID, projectID, err)
 		return ""
 	}
 	return snap
