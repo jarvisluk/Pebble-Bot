@@ -24,12 +24,19 @@ func blockedTasksForDock(_ tasks: [BotTask]) -> [BotTask] {
     }
     return keyed.map(\.task)
 }
-struct SubBotHeaderSummary {
+struct SubBotHeaderSummary: Equatable {
     let runningCount: Int; let blockedCount: Int; let firstBlocked: BotTask?; let firstRunning: BotTask?; var totalLiveCount: Int { runningCount + blockedCount }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.runningCount == rhs.runningCount
+            && lhs.blockedCount == rhs.blockedCount
+            && lhs.firstBlocked?.id == rhs.firstBlocked?.id
+            && lhs.firstBlocked?.status == rhs.firstBlocked?.status
+            && lhs.firstRunning?.id == rhs.firstRunning?.id
+    }
 }
 func subBotHeaderSummary(_ tasks: [BotTask]) -> SubBotHeaderSummary { var running = 0; var blocked = 0; var firstBlocked: BotTask? = nil; var firstRunning: BotTask? = nil; for tk in tasks { if isSubBotBlocked(tk.status) { blocked += 1; if firstBlocked == nil { firstBlocked = tk } } else if isSubBotRunning(tk.status) { running += 1; if firstRunning == nil { firstRunning = tk } } }; return SubBotHeaderSummary(runningCount: running, blockedCount: blocked, firstBlocked: firstBlocked, firstRunning: firstRunning) }; func isRippleIdle(_ ripple: Ripple, tasks: [BotTask]) -> Bool { guard ripple.isActive else { return false }; let linked = tasks.filter { $0.rippleId == ripple.id }; let members = linked.isEmpty ? (ripple.members ?? []) : linked; if members.contains(where: { isSubBotLive($0.status) }) { return false }; if linked.isEmpty && (ripple.activeCount ?? 0) > 0 { return false }; return true }
 struct BotChatTaskStrip: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: (accent: Color, text: Color, soft: Color); var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; private var blockedItems: [BotTask] { blockedTasksForDock(hub.tasks[botId] ?? []) }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: (accent: Color, text: Color, soft: Color); var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; private var blockedItems: [BotTask] { hub.botTaskSummaryChannel(botId).blockedDockTasks }
     var body: some View {
         if let top = blockedItems.first {
             let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false); let topLabel = subBotLabel(top); let statusLabel = taskStatusText(top.status, hub: hub)
@@ -46,8 +53,83 @@ struct BotChatTaskStrip: View {
         }
     }
 }
+private struct SubBotTaskCardContent: View, Equatable {
+    @Environment(\.palette) private var p
+    let avatarSeed: String
+    let parentColorHex: String
+    let title: String
+    let status: String
+    let statusText: String
+    let metaLine: String
+    let metaMonospaced: Bool
+    let actionLabel: String
+    let running: Bool
+    let blocked: Bool
+    let terminal: Bool
+    let mood: PebbleMood?
+    let inSidebar: Bool
+    let onOpen: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.avatarSeed == rhs.avatarSeed
+            && lhs.parentColorHex == rhs.parentColorHex
+            && lhs.title == rhs.title
+            && lhs.status == rhs.status
+            && lhs.statusText == rhs.statusText
+            && lhs.metaLine == rhs.metaLine
+            && lhs.metaMonospaced == rhs.metaMonospaced
+            && lhs.actionLabel == rhs.actionLabel
+            && lhs.running == rhs.running
+            && lhs.blocked == rhs.blocked
+            && lhs.terminal == rhs.terminal
+            && lhs.mood == rhs.mood
+            && lhs.inSidebar == rhs.inSidebar
+    }
+
+    var body: some View {
+        let vis = taskStatusVisual(status, palette: p)
+        let cardBg: Color = blocked
+            ? p.busy.opacity(p.dark ? 0.14 : 0.10)
+            : (terminal && status != "failed" ? p.s1 : p.card)
+        let strokeColor: Color = blocked
+            ? p.busy.opacity(0.45)
+            : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal ? Color.clear : p.s2))
+        Button(action: onOpen) {
+            HStack(spacing: 10) {
+                BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running, subBot: true, mood: mood)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                        Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    }
+                    if !metaLine.isEmpty {
+                        Text(metaLine)
+                            .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 2) {
+                    Text(actionLabel)
+                    Image(systemName: "chevron.right")
+                }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading)
+            .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(strokeColor, lineWidth: 0.75))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .transaction { $0.animation = nil }
+        .accessibilityIdentifier("chat.subBotCard.task")
+    }
+}
+
 struct SubBotTimelineCard: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var botId: String; var stageRef: StageRef? = nil; var task: BotTask? = nil; var inSidebar: Bool = false; @State private var closingRipple = false; private var botTasks: [BotTask] { hub.tasks[botId] ?? [] }; private var botRipples: [Ripple] { hub.ripples[botId] ?? [] }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var botId: String; var stageRef: StageRef? = nil; var task: BotTask? = nil; var inSidebar: Bool = false; var parentColorHexOverride: String? = nil; @State private var closingRipple = false; private var botTasks: [BotTask] { hub.tasks[botId] ?? [] }; private var botRipples: [Ripple] { hub.ripples[botId] ?? [] }
     var body: some View {
         let isRippleKind = stageRef?.resolvedKind == .ripple
         if isRippleKind { rippleBody } else { taskBody }
@@ -113,43 +195,70 @@ struct SubBotTimelineCard: View {
         }.frame(maxWidth: inSidebar ? .infinity : 460, alignment: .leading).background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(strokeColor, lineWidth: 0.75)).accessibilityIdentifier("chat.subBotCard.ripple")
     }
     @ViewBuilder private var taskBody: some View {
-        let taskId = task?.id ?? stageRef?.taskId ?? ""; let liveTask = task ?? hub.task(for: taskId, botId: botId); let status = liveTask?.status ?? stageRef?.subtitle ?? "completed"; let running = isSubBotRunning(status); let blocked = isSubBotBlocked(status); let terminal = liveTask.map { !$0.isActive } ?? (status == "completed" || status == "failed" || status == "cancelled"); let vis = taskStatusVisual(status, palette: p); let title = liveTask.map(subBotLabel) ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil) ?? (taskId.isEmpty ? hub.t("stageTaskTab") : taskId); let liveTool = (running && !taskId.isEmpty) ? hub.taskLiveChannel(taskId).activeTool : ""; let dur = formatDurationMs(liveTask?.durationMs)
+        let taskId = task?.id ?? stageRef?.taskId ?? ""
+        let liveCh: TaskLiveChannel? = taskId.isEmpty ? nil : hub.taskLiveChannel(taskId)
+        let cardState: SubBotTaskCardState? = liveCh?.cardState ?? task.map(SubBotTaskCardState.init)
+        let status = cardState?.status ?? stageRef?.subtitle ?? "completed"
+        let running = isSubBotRunning(status)
+        let blocked = isSubBotBlocked(status)
+        let terminal = cardState.map { !$0.isActive } ?? (status == "completed" || status == "failed" || status == "cancelled")
+        let title: String = {
+            if let st = cardState {
+                if let alias = st.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return "@\(alias)" }
+                return st.displayTitle
+            }
+            if let refTitle = stageRef?.title, !refTitle.isEmpty { return refTitle }
+            return taskId.isEmpty ? hub.t("stageTaskTab") : taskId
+        }()
+        let liveTool = (running && liveCh != nil) ? liveCh!.activeTool : ""
+        let dur = formatDurationMs(cardState?.durationMs)
         let metaLine: String = {
             if !liveTool.isEmpty { return liveTool }
-            if status == "failed", let err = liveTask?.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
-            return [(liveTask?.harness ?? "").isEmpty ? nil : liveTask?.harness, dur.isEmpty ? nil : dur].compactMap { $0 }.joined(separator: " · ")
+            if status == "failed", let err = cardState?.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
+            let base = [(cardState?.harness ?? "").isEmpty ? nil : cardState?.harness, dur.isEmpty ? nil : dur].compactMap { $0 }.joined(separator: " · ")
+            if !base.isEmpty { return base }
+            // Keep a stable 2-line height while a freshly spawned subagent is spinning up before its first tool arrives.
+            if running { return hub.t("processing") }
+            return ""
         }()
-        let cardBg: Color = blocked
-            ? p.busy.opacity(p.dark ? 0.14 : 0.10)
-            : (terminal && status != "failed" ? p.s1 : p.card)
-        let strokeColor: Color = blocked
-            ? p.busy.opacity(0.45)
-            : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal ? Color.clear : p.s2))
         let actionLabel = blocked
             ? hub.t("subBotHandleAction")
             : (status == "failed" ? hub.t("subBotViewLogs") : hub.t("stageOpenAction"))
-        Button {
-            if let liveTask { router.openTask(botId: botId, task: liveTask) } else if let ref = stageRef { router.openStage(botId: botId, ref: ref) }
-        } label: {
-            HStack(spacing: 10) {
-                BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(botId):\(taskId)", size: 22, color: parentBotColorHex(botId, hub: hub), busy: running, subBot: true, mood: blocked ? .wait : (running ? pebbleMoodFor(tool: liveTool, interimKind: nil, waiting: false) : nil))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                        Text(taskStatusText(status, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    }
-                    if !metaLine.isEmpty { Text(metaLine).font(AppFont.font(.caption, design: !liveTool.isEmpty ? .monospaced : .default)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 2) {
-                    Text(actionLabel)
-                    Image(systemName: "chevron.right")
-                }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
-            }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading).background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(strokeColor, lineWidth: 0.75)).contentShape(Rectangle())
-        }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.subBotCard.task")
-            .task(id: "\(taskId):\(liveTask == nil):\(status)") {
-                guard liveTask == nil, !taskId.isEmpty, isSubBotLive(status) else { return }
-                _ = try? await hub.fetchTask(taskId)
+        let avatarSeed: String = {
+            if let st = cardState {
+                let key = (st.alias?.isEmpty == false ? st.alias! : st.id).trimmingCharacters(in: .whitespacesAndNewlines)
+                return st.botId.isEmpty ? key : "\(st.botId):\(key)"
             }
+            return "\(botId):\(taskId)"
+        }()
+        let colorHex = parentColorHexOverride ?? parentBotColorHex(botId, hub: hub)
+        let mood: PebbleMood? = blocked ? .wait : (running ? pebbleMoodFor(tool: liveTool, interimKind: nil, waiting: false) : nil)
+        SubBotTaskCardContent(
+            avatarSeed: avatarSeed,
+            parentColorHex: colorHex,
+            title: title,
+            status: status,
+            statusText: taskStatusText(status, hub: hub),
+            metaLine: metaLine,
+            metaMonospaced: !liveTool.isEmpty,
+            actionLabel: actionLabel,
+            running: running,
+            blocked: blocked,
+            terminal: terminal,
+            mood: mood,
+            inSidebar: inSidebar
+        ) {
+            if let liveTask = liveCh?.latestTask ?? task ?? hub.task(for: taskId, botId: botId) {
+                router.openTask(botId: botId, task: liveTask)
+            } else if let ref = stageRef {
+                router.openStage(botId: botId, ref: ref)
+            }
+        }
+        .equatable()
+        .task(id: "\(taskId):\(cardState == nil):\(status)") {
+            guard cardState == nil, !taskId.isEmpty, isSubBotLive(status) else { return }
+            _ = try? await hub.fetchTask(taskId)
+        }
     }
 }
 struct BotTasksSection: View {

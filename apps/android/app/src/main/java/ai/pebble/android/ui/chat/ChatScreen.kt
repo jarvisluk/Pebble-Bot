@@ -2,7 +2,7 @@ package ai.pebble.android.ui.chat
 import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.core.Animatable; import androidx.compose.animation.core.LinearEasing; import androidx.compose.animation.core.animateDpAsState; import androidx.compose.animation.core.tween; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.gestures.animateScrollBy; import androidx.compose.foundation.layout.padding; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.snapshotFlow; import androidx.compose.runtime.withFrameNanos; import androidx.compose.ui.Alignment; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.platform.LocalFocusManager; import androidx.compose.ui.platform.LocalHapticFeedback; import ai.pebble.android.data.HistoryHit; import ai.pebble.android.data.botDraftKey; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.getChatDraftAttachments; import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.Job
 import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.PickVisualMediaRequest; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.background; import androidx.compose.foundation.draganddrop.dragAndDropTarget; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.ime; import androidx.compose.foundation.layout.navigationBars; import androidx.compose.foundation.layout.union; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.lazy.LazyListState; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd; import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Modifier; import androidx.compose.ui.draganddrop.mimeTypes; import androidx.compose.ui.draganddrop.toAndroidDragEvent; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveLoopbackBrowserTab; import ai.pebble.android.ui.nav.ChatScrollRequest; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
+import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Modifier; import androidx.compose.ui.draganddrop.mimeTypes; import androidx.compose.ui.draganddrop.toAndroidDragEvent; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveLoopbackBrowserTab; import ai.pebble.android.ui.nav.ChatScrollRequest; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
 import ai.pebble.android.data.containsIgnoreCaseAsciiFast
 import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.copyToClipboard; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 
@@ -67,25 +67,14 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
         if (firstNewEntryIdx != null) { val live = if (bot?.compacting == true) null else store.liveTurns[botId]; val liveIdx = if (live != null) findLiveTurnInsertIndex(entries = timelineEntries, sessionId = live.sessionId, turn = live.turn, queuedCount = 0, liveStartedAtMs = live.startedAt) else null; val lazyIdx = lazyIndexForEntry(firstNewEntryIdx, liveIdx, timelineEntries.size); didInitialScroll = true; isPinnedToBottom = false; hasUserScrolledAway = false; newBaseline = null; isProgrammaticScroll = true; try { withFrameNanos { }; runCatching { listState.scrollToItem(lazyIdx, 0) }; withFrameNanos { }; if (!listState.canScrollForward || isNearBottom()) { isPinnedToBottom = true } } finally { isProgrammaticScroll = false } } else if (!didInitialScroll || shouldSnapAfterSync) { didInitialScroll = true; isPinnedToBottom = true; hasUserScrolledAway = false; newBaseline = null; isProgrammaticScroll = true; try { withFrameNanos { }; val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(lastIdx); runCatching { listState.scrollToItem(targetIdx) }; withFrameNanos { }; val settledIdx = listState.layoutInfo.totalItemsCount - 1; if (settledIdx >= 0 && listState.canScrollForward) { runCatching { listState.scrollToItem(settledIdx) } } } finally { isProgrammaticScroll = false } } else if (!listState.isScrollInProgress && !isJumpingToLatest) { if (req != null || newUserMsg || justSent) { isPinnedToBottom = true; hasUserScrolledAway = false; newBaseline = null }; if (isPinnedToBottom || req != null || newUserMsg || justSent) { isProgrammaticScroll = true; try { runCatching { listState.animateScrollToItem(lastIdx) } } finally { isProgrammaticScroll = false } } }
     }
     LaunchedEffect(botId, listState) { snapshotFlow { val lt = store.liveTurns[botId]; Triple(lt?.toolCount ?: 0, (lt?.text?.length ?: 0) + (lt?.interimText?.length ?: 0), (lt?.segmentSeq ?: 0L) * 31L + (lt?.steps?.size ?: 0) + layoutSettledSeq * 1009L + composerHeightPx * 9176L) }.collect { if (!didInitialScroll || listState.isScrollInProgress || isJumpingToLatest) return@collect; val itemCount = listState.layoutInfo.totalItemsCount; if (itemCount <= 0) return@collect; if (isPinnedToBottom || isNearBottom()) { isProgrammaticScroll = true; try { runCatching { listState.scrollToItem(itemCount - 1) } } finally { isProgrammaticScroll = false } } } }
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    var prevImeBottomPx by remember(botId) { mutableIntStateOf(imeBottomPx) }
-    LaunchedEffect(botId, imeBottomPx) {
-        val prev = prevImeBottomPx
-        prevImeBottomPx = imeBottomPx
-        if (!didInitialScroll) return@LaunchedEffect
-        if (shouldFollowImeInsetChange(prevImeBottomPx = prev, nextImeBottomPx = imeBottomPx, isPinnedToBottom = isPinnedToBottom, isUserScrolling = listState.isScrollInProgress, isJumpingToLatest = isJumpingToLatest)) {
-            val itemCount = listState.layoutInfo.totalItemsCount
-            if (itemCount > 0) {
-                isProgrammaticScroll = true
-                try {
-                    withFrameNanos { }
-                    runCatching { listState.scrollToItem(itemCount - 1) }
-                } finally {
-                    isProgrammaticScroll = false
-                }
-            }
-        }
-    }
+    ChatImeScrollFollower(
+        botId = botId,
+        listState = listState,
+        didInitialScroll = didInitialScroll,
+        isPinnedToBottom = isPinnedToBottom,
+        isJumpingToLatest = isJumpingToLatest,
+        onProgrammaticScroll = { isProgrammaticScroll = it },
+    )
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = true, pendingAttachments = pendingAttachments, textFieldState = textFieldState) }; val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) }
     val slashQuery by remember(textFieldState) {
         derivedStateOf {
@@ -250,5 +239,49 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             onDismiss = { selectTextMessage = null },
         )
     }
+    }
+}
+
+@Composable
+private fun ChatImeScrollFollower(
+    botId: String,
+    listState: LazyListState,
+    didInitialScroll: Boolean,
+    isPinnedToBottom: Boolean,
+    isJumpingToLatest: Boolean,
+    onProgrammaticScroll: (Boolean) -> Unit,
+) {
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val latestImeBottomPx by rememberUpdatedState(imeBottomPx)
+    val latestDidInitial by rememberUpdatedState(didInitialScroll)
+    val latestPinned by rememberUpdatedState(isPinnedToBottom)
+    val latestJumping by rememberUpdatedState(isJumpingToLatest)
+    val latestOnProg by rememberUpdatedState(onProgrammaticScroll)
+    LaunchedEffect(botId, listState) {
+        var prev = latestImeBottomPx
+        snapshotFlow { latestImeBottomPx }.collect { next ->
+            val old = prev
+            prev = next
+            if (!latestDidInitial) return@collect
+            if (shouldFollowImeInsetChange(
+                    prevImeBottomPx = old,
+                    nextImeBottomPx = next,
+                    isPinnedToBottom = latestPinned,
+                    isUserScrolling = listState.isScrollInProgress,
+                    isJumpingToLatest = latestJumping,
+                )
+            ) {
+                val itemCount = listState.layoutInfo.totalItemsCount
+                if (itemCount > 0) {
+                    latestOnProg(true)
+                    try {
+                        runCatching { listState.scrollToItem(itemCount - 1) }
+                    } finally {
+                        latestOnProg(false)
+                    }
+                }
+            }
+        }
     }
 }

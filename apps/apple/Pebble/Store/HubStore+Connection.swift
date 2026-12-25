@@ -750,6 +750,7 @@ extension HubStore {
         if let tasksByBot = boot.tasksByBot {
             for (bid, taskList) in tasksByBot where validIds.contains(bid) {
                 tasks[bid] = taskList
+                syncBotTaskChannels(for: bid, tasks: taskList)
                 for tk in taskList { syncTaskLiveState(tk) }
                 LiveActivityManager.shared.handleTasks(botId: bid, tasks: taskList, botName: botNameById[bid] ?? bid)
             }
@@ -929,7 +930,7 @@ extension HubStore {
             Task {
                 guard seq == self.connSeq else { return }
                 if let t: TasksResp = try? await self.callAPI("/api/bots/\(enc(b.id))/tasks?limit=50"),
-                   seq == self.connSeq { let taskList = t.tasks ?? []; self.tasks[b.id] = taskList; for tk in taskList { self.syncTaskLiveState(tk) }; LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList, botName: b.displayName) }
+                   seq == self.connSeq { let taskList = t.tasks ?? []; self.tasks[b.id] = taskList; self.syncBotTaskChannels(for: b.id, tasks: taskList); for tk in taskList { self.syncTaskLiveState(tk) }; LiveActivityManager.shared.handleTasks(botId: b.id, tasks: taskList, botName: b.displayName) }
             }
             Task {
                 guard seq == self.connSeq else { return }

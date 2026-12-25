@@ -2105,6 +2105,39 @@ enum TimelineAnchoredOverlay: Identifiable {
         }
     }
 }
+struct SubBotTaskCardState: Equatable {
+    let id: String
+    let botId: String
+    let alias: String?
+    let title: String?
+    let status: String
+    let harness: String?
+    let error: String?
+    let durationMs: Double?
+    let isActive: Bool
+    let createdAt: String?
+    let rippleId: String?
+
+    init(task: BotTask) {
+        self.id = task.id
+        self.botId = task.botId
+        self.alias = task.alias
+        self.title = task.title
+        self.status = task.status
+        self.harness = task.harness
+        self.error = task.error
+        self.durationMs = task.durationMs
+        self.isActive = task.isActive
+        self.createdAt = task.createdAt
+        self.rippleId = task.rippleId
+    }
+
+    var displayTitle: String {
+        let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        return id
+    }
+}
 struct TimelineOverlayPlan {
     let byRowIndex: [Int: [TimelineAnchoredOverlay]]
     let trailing: [TimelineAnchoredOverlay]
@@ -2122,39 +2155,69 @@ func groupTimelineOverlays(
         return TimelineOverlayPlan(byRowIndex: [:], trailing: [])
     }
     let clampedStart = max(0, min(startIdx, count))
-    let parsedDates: [Date?] = (0..<count).map(entryDateAt)
-    var candidates: [TimelineAnchoredOverlay] = []
+    var cachedDates = [Date?](repeating: nil, count: count)
+    var computedDates = [Bool](repeating: false, count: count)
+    func resolvedEntryDate(_ idx: Int) -> Date? {
+        if !computedDates[idx] {
+            computedDates[idx] = true
+            cachedDates[idx] = entryDateAt(idx)
+        }
+        return cachedDates[idx]
+    }
+    var candidates: [(item: TimelineAnchoredOverlay, date: Date?)] = []
     candidates.reserveCapacity(tasks.count + approvals.count + questions.count + secrets.count)
-    for tk in tasks { candidates.append(.task(tk)) }
-    for apr in approvals { candidates.append(.approval(apr)) }
-    for q in questions { candidates.append(.question(q)) }
-    for sec in secrets { candidates.append(.secret(sec)) }
-    var byRow: [Int: [TimelineAnchoredOverlay]] = [:]
-    var trailing: [TimelineAnchoredOverlay] = []
-    for item in candidates {
-        var slot = findTimelineOverlayInsertIndex(count: count, entryDateAt: { parsedDates[$0] }, overlayCreatedAt: item.createdAt)
+    for tk in tasks { candidates.append((.task(tk), parseISO(tk.createdAt))) }
+    for apr in approvals { candidates.append((.approval(apr), parseISO(apr.createdAt))) }
+    for q in questions { candidates.append((.question(q), parseISO(q.createdAt))) }
+    for sec in secrets { candidates.append((.secret(sec), parseISO(sec.createdAt))) }
+    var byRow: [Int: [(item: TimelineAnchoredOverlay, date: Date?)]] = [:]
+    var trailing: [(item: TimelineAnchoredOverlay, date: Date?)] = []
+    for entry in candidates {
+        var slot: Int
+        if count <= 0 || entry.date == nil {
+            slot = count
+        } else {
+            let overlayDate = entry.date!
+            var sawAnyDate = false
+            slot = count
+            for idx in stride(from: count - 1, through: 0, by: -1) {
+                guard let entryDate = resolvedEntryDate(idx) else { continue }
+                sawAnyDate = true
+                if entryDate <= overlayDate {
+                    slot = idx + 1
+                    break
+                }
+                slot = 0
+            }
+            if !sawAnyDate { slot = count }
+        }
         if slot < clampedStart {
-            if item.isBlockingPrompt {
+            if entry.item.isBlockingPrompt {
                 slot = clampedStart
             } else {
                 continue
             }
         }
         if slot >= count {
-            trailing.append(item)
+            trailing.append(entry)
         } else {
-            byRow[slot, default: []].append(item)
+            byRow[slot, default: []].append(entry)
         }
     }
-    let sortOverlays: (TimelineAnchoredOverlay, TimelineAnchoredOverlay) -> Bool = { lhs, rhs in
-        switch (parseISO(lhs.createdAt), parseISO(rhs.createdAt)) {
+    let sortOverlays: ((item: TimelineAnchoredOverlay, date: Date?), (item: TimelineAnchoredOverlay, date: Date?)) -> Bool = { lhs, rhs in
+        switch (lhs.date, rhs.date) {
         case let (l?, r?) where l != r: return l < r
         default: return false
         }
     }
-    for key in byRow.keys { byRow[key]?.sort(by: sortOverlays) }
-    trailing.sort(by: sortOverlays)
-    return TimelineOverlayPlan(byRowIndex: byRow, trailing: trailing)
+    var byRowOut: [Int: [TimelineAnchoredOverlay]] = [:]
+    byRowOut.reserveCapacity(byRow.count)
+    for (key, var arr) in byRow {
+        if arr.count > 1 { arr.sort(by: sortOverlays) }
+        byRowOut[key] = arr.map(\.item)
+    }
+    if trailing.count > 1 { trailing.sort(by: sortOverlays) }
+    return TimelineOverlayPlan(byRowIndex: byRowOut, trailing: trailing.map(\.item))
 }
 enum LiveTimelineItem: Equatable, Identifiable {
     case thought(id: String, seq: Int, text: String, isStreaming: Bool, createdAt: Int64?)

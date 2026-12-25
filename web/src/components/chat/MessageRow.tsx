@@ -31,6 +31,7 @@ interface MessageRowProps {
   stageRipple?: Ripple;
   tasks?: BotTask[];
   taskToolMap?: Record<string, string>;
+  stageLiveTool?: string;
   onInspectTask?: (taskId: string) => void;
   onInspectRipple?: (rippleId: string) => void;
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
@@ -48,7 +49,7 @@ interface MessageRowProps {
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -161,7 +162,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
       </>
     );
   }
-  if (m.role === 'stage' && m.stage) { const isSubCard = (m.stage.kind === 'task' && Boolean(m.stage.taskId)) || (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId)); if (isSubCard && !showSubagents) return null; return (<>{stampEl}<div className={`msg bot stage-jump-row${freshClass}`} data-mid={m.id}>{isSubCard ? (<SubBotCard botId={activeBotId} bots={bots ?? EMPTY_BOTS} stageRef={m.stage} task={stageTask} ripple={stageRipple} tasks={tasks ?? EMPTY_TASKS} taskToolMap={taskToolMap ?? EMPTY_TASK_TOOL_MAP} lang={lang} onOpenStageRef={onOpenStageRef} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} />) : (<StageJumpCard stageRef={m.stage} lang={lang} onOpen={(ref) => onOpenStageRef?.(ref)} />)}</div></>); } if (m.role === 'card' && m.card) { return (<>{stampEl}<div className={`msg bot ac-card-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ActionCard card={m.card} lang={lang} onRespond={onRespondCard} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} onLoadModels={onLoadModels} /></Suspense></div></>); }
+  if (m.role === 'stage' && m.stage) { const isSubCard = (m.stage.kind === 'task' && Boolean(m.stage.taskId)) || (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId)); if (isSubCard && !showSubagents) return null; return (<>{stampEl}<div className={`msg bot stage-jump-row${freshClass}`} data-mid={m.id}>{isSubCard ? (<SubBotCard botId={activeBotId} bots={bots ?? EMPTY_BOTS} stageRef={m.stage} task={stageTask} ripple={stageRipple} tasks={tasks ?? EMPTY_TASKS} taskToolMap={taskToolMap ?? EMPTY_TASK_TOOL_MAP} liveTool={stageLiveTool} lang={lang} onOpenStageRef={onOpenStageRef} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} />) : (<StageJumpCard stageRef={m.stage} lang={lang} onOpen={(ref) => onOpenStageRef?.(ref)} />)}</div></>); } if (m.role === 'card' && m.card) { return (<>{stampEl}<div className={`msg bot ac-card-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ActionCard card={m.card} lang={lang} onRespond={onRespondCard} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} onLoadModels={onLoadModels} /></Suspense></div></>); }
   if (m.from === 'error') { const errTaskId = m.stage?.taskId; return (<>{stampEl}<div className={`msg sys err-row${freshClass}`} data-mid={m.id}><Suspense fallback={null}><ChatErrorCard text={m.text} lang={lang} taskId={errTaskId} onOpenTask={ errTaskId ? (tid) => { if (onInspectTask) onInspectTask(tid); else if (m.stage) onOpenStageRef?.(m.stage); } : undefined } /></Suspense></div></>); } const cls = m.from === 'command' ? 'cmd' : ''; return (<>{stampEl}<div className={`msg sys ${cls}${freshClass}`} data-mid={m.id}>{cls === 'cmd' ? (<div className="bubble">{m.text}</div>) : (<div className="sys-t">{m.text}</div>)}</div></>);
 };
 export const MessageRow = React.memo(MessageRowInner);

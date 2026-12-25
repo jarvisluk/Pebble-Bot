@@ -42,6 +42,40 @@ enum ChatSearchTests {
         expectEqual(ChatSearchLogic.isPassiveViewportExpand(prevViewportBucket: 100, nextViewportBucket: 150, prevBottomInsetBucket: 110, nextBottomInsetBucket: 36, userScrolling: true), false, "active user scrolling is not passive expand")
         expectEqual(ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 0, bottomOverscroll: 294, force: false), true, "positive bottom overscroll forces bottom clamp even when distanceToBottom is zero")
         expectEqual(ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 0, bottomOverscroll: 1.0, force: false), false, "sub-tolerance bottom overscroll does not trigger redundant scroll")
+        expectEqual(ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: false, withinSuppressionWindow: false, heightChanged: false, keyboardSettling: true), true, "keyboard settling suppresses non-user upward unpin during bottom overscroll clamp")
+        expectEqual(ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: true, withinSuppressionWindow: false, heightChanged: false, keyboardSettling: true), false, "active user scrolling still unpins even during keyboard settling window")
+
+        // ChatKeyboardScrollSettleState: single-shot hide settle without per-frame self-retriggering animation loop
+        var ks = ChatKeyboardScrollSettleState()
+        expectEqual(ks.onKeyboardWillHide(now: 10.0, duration: 0.25, keyboardDelta: 336, currentOverscroll: 0, targetY: 1682, isUserScrolling: false), .none, "willChangeFrame before geometry updates arms hide transition without premature scroll")
+        expectEqual(ks.onKeyboardWillHide(now: 10.001, duration: 0.25, keyboardDelta: 336, currentOverscroll: 0, targetY: 1682, isUserScrolling: false), .none, "back-to-back willHide coalesces cleanly")
+        expectEqual(ks.onGeometryChange(now: 10.016, viewportExpanded: true, viewportShrank: false, overscroll: 294, overscrollBucket: 74, targetY: 1388, distanceToBottom: 0, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .clampBottom(animated: true, duration: 0.25), "full viewport expansion emits exactly one keyboard-matched clamp animation")
+        // Subsequent frames of the clamp animation shrink overscroll from 294 -> 0 while targetY stays 1388: MUST NOT retrigger!
+        for (i, ov) in [260.0, 210.0, 150.0, 88.0, 32.0, 8.0].enumerated() {
+            let act = ks.onGeometryChange(now: 10.032 + Double(i) * 0.016, viewportExpanded: false, viewportShrank: false, overscroll: ov, overscrollBucket: Int((ov / 4.0).rounded()), targetY: 1388, distanceToBottom: 0, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false)
+            expectEqual(act, .none, "shrinking overscroll frame \(i) (\(ov)pt) does not retrigger clamp animation")
+        }
+        expectEqual(ks.isSettling(at: 10.20), true, "keyboard hide state reports settling while animation is in flight")
+        expectEqual(ks.onKeyboardDidHide(now: 10.28, currentOverscroll: 0, isUserScrolling: false), .none, "didHide with zero residual overscroll is a no-op")
+        expectEqual(ks.onKeyboardDidHide(now: 10.28, currentOverscroll: 18, isUserScrolling: false), .clampBottom(animated: false, duration: 0), "didHide with residual overscroll applies non-animated safety clamp")
+
+        // Per-frame incremental safe-area expansion uses frame-locked non-animated tracking (zero fighting animations)
+        var ksInc = ChatKeyboardScrollSettleState()
+        _ = ksInc.onKeyboardWillHide(now: 20.0, duration: 0.25, keyboardDelta: 336, currentOverscroll: 0, targetY: 1682, isUserScrolling: false)
+        expectEqual(ksInc.onGeometryChange(now: 20.016, viewportExpanded: true, viewportShrank: false, overscroll: 18, overscrollBucket: 5, targetY: 1664, distanceToBottom: 0, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .clampBottom(animated: false, duration: 0), "small per-frame viewport expansion tracks frame-locked without fighting SwiftUI animation")
+        expectEqual(ksInc.onGeometryChange(now: 20.032, viewportExpanded: true, viewportShrank: false, overscroll: 22, overscrollBucket: 6, targetY: 1642, distanceToBottom: 0, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .clampBottom(animated: false, duration: 0), "next per-frame targetY drop continues frame-locked tracking")
+        expectEqual(ksInc.onGeometryChange(now: 20.048, viewportExpanded: false, viewportShrank: false, overscroll: 12, overscrollBucket: 3, targetY: 1642, distanceToBottom: 0, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .none, "unchanged targetY during per-frame tracking does not retrigger")
+
+        // Interactive scroll drag suppresses mid-drag clamp and settles once on drag end
+        var ksDrag = ChatKeyboardScrollSettleState()
+        expectEqual(ksDrag.onGeometryChange(now: 30.0, viewportExpanded: true, viewportShrank: false, overscroll: 140, overscrollBucket: 35, targetY: 1388, distanceToBottom: 0, isPinnedToBottom: true, isUserScrolling: true, isJumpingToLatest: false), .none, "interactive scroll drag does not fight user finger")
+        expectEqual(ksDrag.onUserScrollEnded(now: 30.2, currentOverscroll: 120, targetY: 1388), .clampBottom(animated: true, duration: 0.22), "interactive scroll drag end clamps remaining overscroll once")
+
+        // Keyboard show coalesces cleanly and respects unpinned state
+        var ksShow = ChatKeyboardScrollSettleState()
+        expectEqual(ksShow.onKeyboardWillShow(now: 40.0, duration: 0.25, keyboardDelta: 336, distanceToBottom: 0, targetY: 1388, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .none, "willShow before geometry shrink arms transition")
+        expectEqual(ksShow.onGeometryChange(now: 40.016, viewportExpanded: false, viewportShrank: true, overscroll: 0, overscrollBucket: 0, targetY: 1682, distanceToBottom: 294, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .followBottom(animated: true, duration: 0.25), "viewport shrink emits single keyboard-matched follow animation")
+        expectEqual(ksShow.onGeometryChange(now: 40.032, viewportExpanded: false, viewportShrank: true, overscroll: 0, overscrollBucket: 0, targetY: 1682, distanceToBottom: 210, isPinnedToBottom: true, isUserScrolling: false, isJumpingToLatest: false), .none, "shrinking distanceToBottom at same targetY does not retrigger show follow")
         print("ChatSearchTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

@@ -49,6 +49,7 @@ enum ChatRoundtripInteractionTests {
         runCaseC_MidStreamDraftPreservationAndBackToBackSend()
         runCaseD_ScrollFollowVsAnchorLockAndViewportStability()
         runCaseF_StaleTurnChunkRejection()
+        runCaseG_SubBotCardStateAndLazyOverlayGrouping()
         #if canImport(AppKit)
         MainActor.assumeIsolated {
             runCaseE_AppKitHostingViewLayoutGeometryAudit()
@@ -493,6 +494,49 @@ enum ChatRoundtripInteractionTests {
             true,
             "CaseF: rejects stale Turn N-1 chunk with empty sessionId when turnId differs"
         )
+    }
+
+    // MARK: - Case G: SubBotTaskCardState Equatable Isolation & Lazy Overlay Date Grouping
+
+    private static func makeBotTaskJSON(id: String, status: String, tools: [String], liveText: String, createdAt: String) -> BotTask {
+        let toolsJson = tools.map { "\"\($0)\"" }.joined(separator: ",")
+        let escapedLive = liveText.replacingOccurrences(of: "\n", with: "\\n")
+        let json = """
+        {"id":"\(id)","botId":"bot-1","kind":"worker","alias":"worker-1","title":"Audit perf","prompt":"Audit perf","status":"\(status)","harness":"claude","tools":[\(toolsJson)],"liveText":"\(escapedLive)","createdAt":"\(createdAt)"}
+        """
+        return try! JSONDecoder().decode(BotTask.self, from: Data(json.utf8))
+    }
+
+    private static func runCaseG_SubBotCardStateAndLazyOverlayGrouping() {
+        let t1 = makeBotTaskJSON(id: "tk-1", status: "running", tools: ["read_file"], liveText: "step 1", createdAt: "2026-12-25T10:00:05Z")
+        let t2 = makeBotTaskJSON(id: "tk-1", status: "running", tools: ["read_file", "grep", "edit_file"], liveText: "step 1\nstep 2\nstep 3", createdAt: "2026-12-25T10:00:05Z")
+        let t3 = makeBotTaskJSON(id: "tk-1", status: "completed", tools: ["read_file", "grep", "edit_file"], liveText: "", createdAt: "2026-12-25T10:00:05Z")
+
+        let s1 = SubBotTaskCardState(task: t1)
+        let s2 = SubBotTaskCardState(task: t2)
+        let s3 = SubBotTaskCardState(task: t3)
+        expectEqual(s1, s2, "CaseG: SubBotTaskCardState ignores tools array and liveText churn so card does not re-render")
+        expect(s1 != s3, "CaseG: SubBotTaskCardState detects status transition running -> completed")
+
+        // Lazy entryDateAt evaluation in groupTimelineOverlays: new task at tail should inspect only 1 entry, not all 200
+        let totalEntries = 200
+        let baseEpoch: TimeInterval = 1_798_192_800 // 2026-12-25T10:00:00Z
+        var dateEvalCount = 0
+        let plan = groupTimelineOverlays(
+            count: totalEntries,
+            entryDateAt: { idx in
+                dateEvalCount += 1
+                return Date(timeIntervalSince1970: baseEpoch + Double(idx))
+            },
+            startIdx: totalEntries - 20,
+            tasks: [makeBotTaskJSON(id: "tk-tail", status: "running", tools: [], liveText: "", createdAt: "2026-12-25T10:10:00Z")],
+            approvals: [],
+            questions: [],
+            secrets: []
+        )
+        expectEqual(plan.trailing.count, 1, "CaseG: new live task lands in trailing overlay slot")
+        expectEqual(plan.byRowIndex.isEmpty, true, "CaseG: no mid-history row overlay for tail task")
+        expectEqual(dateEvalCount, 1, "CaseG: groupTimelineOverlays evaluates only 1 entry date lazily instead of all 200")
     }
 
     // MARK: - Case E: Real AppKit NSHostingView Layout Geometry Audit

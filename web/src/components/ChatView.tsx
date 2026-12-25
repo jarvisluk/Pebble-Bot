@@ -210,31 +210,18 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
     if (!vv) return;
     let rafId = 0;
     const onViewportResize = () => {
-      const sc = scrollRef.current;
-      if (!sc) return;
-      if (stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
-        sc.scrollTop = sc.scrollHeight;
-        lastScrollHeightRef.current = sc.scrollHeight;
-        lastObservedScrollTopRef.current = sc.scrollTop;
-        if (rafId) window.cancelAnimationFrame(rafId);
-        rafId = window.requestAnimationFrame(() => {
-          rafId = 0;
-          const cur = scrollRef.current;
-          if (cur && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
-            cur.scrollTop = cur.scrollHeight;
-            lastScrollHeightRef.current = cur.scrollHeight;
-            lastObservedScrollTopRef.current = cur.scrollTop;
-          }
-          flushScrollContainer();
-        });
-      } else {
-        if (!rafId) {
-          rafId = window.requestAnimationFrame(() => {
-            rafId = 0;
-            flushScrollContainer();
-          });
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const cur = scrollRef.current;
+        if (!cur) return;
+        if (stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
+          cur.scrollTop = cur.scrollHeight;
+          lastScrollHeightRef.current = cur.scrollHeight;
+          lastObservedScrollTopRef.current = cur.scrollTop;
         }
-      }
+        flushScrollContainer();
+      });
     };
     vv.addEventListener('resize', onViewportResize);
     return () => {

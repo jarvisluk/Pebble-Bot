@@ -1,6 +1,6 @@
 import Foundation; final class ActiveChatOwnerToken {}
-enum CachedTimelineMessageSide { case user; case bot; case neutral }
-enum CachedTimelineEntry: Identifiable {
+enum CachedTimelineMessageSide: Equatable { case user; case bot; case neutral }
+enum CachedTimelineEntry: Identifiable, Equatable {
     case message(ChatMessage)
     case collab(id: String, peerId: String, items: [ChatMessage], createdAt: String?)
     var id: String { switch self { case let .message(m): return m.id; case let .collab(id, _, _, _): return id } }
@@ -8,7 +8,7 @@ enum CachedTimelineEntry: Identifiable {
     var endCreatedAt: String? { switch self { case let .message(m): return m.createdAt; case let .collab(_, _, items, ts): return items.last?.createdAt ?? ts } }
     var side: CachedTimelineMessageSide { switch self { case .collab: return .bot; case let .message(m): switch m.role { case "user", "bot_out": return .user; case "assistant", "agent_reply", "bot_in", "stage", "card": return .bot; default: return m.from == "command" ? .bot : .neutral } } }
 }
-struct CachedTimelineRow: Identifiable {
+struct CachedTimelineRow: Identifiable, Equatable {
     let entry: CachedTimelineEntry; let stampVisible: Bool; let stampText: String; let switchedSide: Bool; var id: String { entry.id }
 }
 struct HubTimelineCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastBodyCount: Int; let lastRole: String; let lastToolsCount: Int; let updateSeq: Int; let showContextStats: Bool; let lang: String; let minuteBucket: Int64 }

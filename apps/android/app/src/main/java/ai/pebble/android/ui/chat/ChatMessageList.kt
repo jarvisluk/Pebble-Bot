@@ -307,8 +307,11 @@ private fun CollabEntryPill(
     val p = LocalPalette.current
     val expandedBubbleIds = remember(botId) { mutableStateMapOf<String, Boolean>() }
     val stageTaskIds = remember(timelineEntries) { buildSet { for (e in timelineEntries) { val m = (e as? TimelineEntry.Message)?.msg ?: continue; val st = m.stage ?: continue; if (m.role == "stage" && st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) { add(st.taskId) } } } }
-    val botTasks = store.tasks[botId].orEmpty()
-    val trailingLiveTasks = remember(botTasks, stageTaskIds) { botTasks.filter { tk -> tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds } }
+    val trailingLiveTasks by remember(store, botId, stageTaskIds) {
+        derivedStateOf {
+            store.tasks[botId].orEmpty().filter { tk -> tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds }
+        }
+    }
     val queuedItems = bot?.queuedItems.orEmpty(); val rawQueuedCount = bot?.queued ?: 0; val userQueuedItems = remember(queuedItems) { visibleUserQueuedItems(queuedItems) }; val userQueuedCount = effectiveUserQueuedCount(queuedItems, rawQueuedCount); val queueHeld = bot?.queueHeld == true; val revealedQueue = rememberRevealedQueueState(items = queuedItems, queuedCount = rawQueuedCount, queueHeld = queueHeld); val botWakeups = store.pendingWakeupsFor("bot", botId, fallback = bot?.pendingWakeups); val hasQueued = userQueuedCount > 0 || queueHeld || botWakeups.isNotEmpty(); val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty() && botApprovals.isEmpty() && botQuestions.isEmpty() && botSecrets.isEmpty() && !hasQueued; val highlightColor = p.sel
     val overlayPlan = remember(timelineEntries, trailingLiveTasks, botApprovals, botQuestions, botSecrets) {
         groupTimelineOverlays(
