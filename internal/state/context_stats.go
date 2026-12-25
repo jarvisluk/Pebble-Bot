@@ -1193,6 +1193,7 @@ type contextTurnRow struct {
 	provider        string
 	model           string
 	sessionTTLSec   int
+	orderIdx        int
 	rankBits        uint8
 }
 
@@ -1318,13 +1319,20 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 		r.rankBits = costBits
 		key := contextSessionTurnKey{sessionID: r.sessionID, turn: r.turn}
 		if prev, exists := costBestByTurn[key]; exists {
+			entry := &orderEntries[prev.orderIdx]
+			if string(rawCreatedAt) < entry.createdAt || (string(rawCreatedAt) == entry.createdAt && r.id < entry.id) {
+				entry.createdAt = string(rawCreatedAt)
+				entry.id = r.id
+			}
 			if costBits > prev.rankBits || (costBits == prev.rankBits && r.id > prev.id) {
+				r.orderIdx = prev.orderIdx
 				r.botID = string(rawBotID)
 				r.coldReason = string(rawColdReason)
 				r.createdAt = string(rawCreatedAt)
 				costBestByTurn[key] = r
 			}
 		} else {
+			r.orderIdx = len(orderEntries)
 			r.botID = string(rawBotID)
 			r.coldReason = string(rawColdReason)
 			r.createdAt = string(rawCreatedAt)
