@@ -63,6 +63,88 @@ private struct ChatBubbleSurface<Content: View>: View {
         }
     }
 }
+private struct CollapsibleAssistantBody<BodyContent: View>: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var isExpanded: Bool
+    var onToggle: (() -> Void)?
+    @ViewBuilder var content: () -> BodyContent
+
+    private var fadeColor: Color { p.card }
+    private var underlineColor: Color { p.text2.opacity(0.45) }
+
+    var body: some View {
+        if !isExpanded {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight), alignment: .topLeading)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: fadeColor.opacity(0), location: 0),
+                            .init(color: fadeColor.opacity(0.86), location: 0.55),
+                            .init(color: fadeColor, location: 0.82),
+                            .init(color: fadeColor, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 64)
+                    .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Button {
+                        onToggle?()
+                    } label: {
+                        Text(hub.t("expand"))
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .underline(true, color: underlineColor)
+                            .padding(.leading, 28)
+                            .padding(.top, 2)
+                            .background(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: fadeColor.opacity(0), location: 0),
+                                        .init(color: fadeColor.opacity(0.96), location: 0.36),
+                                        .init(color: fadeColor, location: 1)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget, alignment: .bottomTrailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityIdentifier("chat.bubble.expandToggle")
+                    .accessibilityValue("collapsed")
+                }
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                content()
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    Button {
+                        onToggle?()
+                    } label: {
+                        Text(hub.t("collapse"))
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .underline(true, color: underlineColor)
+                            .padding(.leading, 12)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .padding(.vertical, platformIsTouch ? -10 : -4)
+                    .accessibilityIdentifier("chat.bubble.expandToggle")
+                    .accessibilityValue("expanded")
+                }
+            }
+        }
+    }
+}
 struct MessageBubble: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
@@ -138,36 +220,14 @@ struct MessageBubble: View {
                             if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
                             if !msg.body.isEmpty {
                                 let canFold = ChatBubbleFold.shouldCollapse(role: msg.role, text: msg.body)
-                                let isFolded = canFold && !isExpanded
                                 let bodyView = MarkdownText(text: msg.body)
                                     .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
-                                if isFolded {
-                                    bodyView
-                                        .frame(maxHeight: CGFloat(ChatBubbleFold.collapsedMaxHeight), alignment: .topLeading)
-                                        .clipped()
-                                        .overlay(alignment: .bottom) {
-                                            LinearGradient(
-                                                colors: [p.card.opacity(0), p.card],
-                                                startPoint: .top,
-                                                endPoint: .bottom
-                                            )
-                                            .frame(height: 56)
-                                            .allowsHitTesting(false)
-                                        }
+                                if canFold {
+                                    CollapsibleAssistantBody(isExpanded: isExpanded, onToggle: onToggleExpand) {
+                                        bodyView
+                                    }
                                 } else {
                                     bodyView
-                                }
-                                if canFold {
-                                    Button {
-                                        onToggleExpand?()
-                                    } label: {
-                                        Text(hub.t(isExpanded ? "collapse" : "expand"))
-                                            .font(AppFont.font(.caption, weight: .semibold))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(platformControlSize)
-                                    .accessibilityIdentifier("chat.bubble.expandToggle")
-                                    .accessibilityValue(isExpanded ? "expanded" : "collapsed")
                                 }
                             }
                             if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
