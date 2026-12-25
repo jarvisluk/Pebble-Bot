@@ -24,6 +24,7 @@
 		B0A000000000000000000409 /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000407 /* Intents.framework */; };
 		B0A000000000000000000604 /* DesktopInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000602 /* DesktopInteractionTests.swift */; };
 		B0A000000000000000000605 /* DesktopShortcutMapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */; };
+		B0A000000000000000000608 /* MacSingleInstanceXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -93,6 +94,7 @@
 		B0A000000000000000000601 /* PebbleMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0A000000000000000000602 /* DesktopInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopInteractionTests.swift; path = Tests/DesktopInteractionTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopShortcutMapperTests.swift; path = Tests/DesktopShortcutMapperTests.swift; sourceTree = "<group>"; };
+		B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacSingleInstanceXCTests.swift; path = Tests/MacSingleInstanceXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -257,6 +259,7 @@
 			children = (
 				B0A000000000000000000602 /* DesktopInteractionTests.swift */,
 				B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */,
+				B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -508,6 +511,7 @@
 			files = (
 				B0A000000000000000000604 /* DesktopInteractionTests.swift in Sources */,
 				B0A000000000000000000605 /* DesktopShortcutMapperTests.swift in Sources */,
+				B0A000000000000000000608 /* MacSingleInstanceXCTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

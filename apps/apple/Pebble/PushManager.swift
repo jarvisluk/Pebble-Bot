@@ -222,6 +222,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     func applicationWillFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
             let isReg = RegressionLaunchConfig.fromProcessEnvironment() != nil
+            MacSingleInstanceGuard.shared.acquireOrExitExistingInstance(isRegressionMode: isReg)
             if MacLaunchAtLoginManager.shared.evaluateInitialLaunch(isRegressionMode: isReg) {
                 MacStatusBarController.shared.ensureStatusItemForBackgroundLaunch()
             }
@@ -293,6 +294,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         MainActor.assumeIsolated {
             onWillTerminateMain?()
             ClientDiagnosticsLogger.shared.markCleanExit()
+            MacSingleInstanceGuard.shared.release()
         }
         Task { @MainActor in
             MacStatusBarController.shared.teardown(); DesktopHostManager.shared.shutdown()

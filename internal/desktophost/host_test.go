@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -263,4 +264,88 @@ func TestDiscoverLANPeersFiltersRemoteDesktopAndDeduplicates(t *testing.T) {
 	tbFailIf(t, len(resp.Groups) != 1, "expected 1 group, got %d: %+v", len(resp.Groups), resp.Groups)
 	tbFailIf(t, resp.Groups[0].PrimaryPeer.Name != "predator-a0c1", "unexpected primary name: %+v", resp.Groups[0].PrimaryPeer)
 	tbFailIf(t, len(resp.Groups[0].PrimaryPeer.Addrs) != 2, "expected 2 merged addrs, got %v", resp.Groups[0].PrimaryPeer.Addrs)
+}
+
+func TestStartLocalReusesHealthySameOriginServiceOnAddrInUse(t *testing.T) {
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-reuse-1"}`), 0o600))
+
+	port := freeLocalPort(t)
+	cfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+	cfg, _ = tbVal2(config.Load(dir, ""))(t)
+
+	// Start an independent healthy Pebble server on the same hostId and port.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/meta", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.HTTP.APIToken != "" && r.Header.Get("Authorization") != "Bearer "+cfg.HTTP.APIToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("X-Pebble-PID", "999999")
+		WriteJSON(w, map[string]any{"protocolVersion": 1, "hostId": "host-reuse-1"})
+	})
+	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, map[string]any{"ok": true}) })
+	ln, err := net.Listen("tcp", strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"))
+	tbMust(t, err)
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	h := New(dir, Hooks{
+		ServeLocal: func(context.Context, string) error {
+			return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRINUSE}
+		},
+	})
+	defer h.Halt()
+
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.StatusState != "" || snap.StatusError != "", "expected healthy same-origin reuse, got %+v", snap)
+	tbFailIf(t, snap.ActiveURL != cfg.HTTP.BaseURL(), "expected ActiveURL=%q got %q", cfg.HTTP.BaseURL(), snap.ActiveURL)
+}
+
+func TestStartLocalRejectsForeignProcessOnAddrInUse(t *testing.T) {
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-mine"}`), 0o600))
+
+	port := freeLocalPort(t)
+	cfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+	cfg, _ = tbVal2(config.Load(dir, ""))(t)
+
+	// Foreign Pebble server with a DIFFERENT hostId on the same port must NOT be reused.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pebble-PID", "888888")
+		WriteJSON(w, map[string]any{"protocolVersion": 1, "hostId": "host-other"})
+	})
+	ln, err := net.Listen("tcp", strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"))
+	tbMust(t, err)
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	h := New(dir, Hooks{
+		ServeLocal: func(context.Context, string) error {
+			return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRINUSE}
+		},
+	})
+	defer h.Halt()
+
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.StatusState != "error", "expected error state for foreign occupant, got %+v", snap)
+	tbFailIf(t, !strings.Contains(snap.StatusError, "already in use by another process"), "expected friendly port-in-use error, got %q", snap.StatusError)
+	tbFailIf(t, snap.ActiveURL != "", "expected empty ActiveURL when port belongs to foreign process, got %q", snap.ActiveURL)
 }

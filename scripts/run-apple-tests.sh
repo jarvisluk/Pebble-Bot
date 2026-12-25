@@ -158,6 +158,7 @@ CONTRACT_TESTS=(
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "LiveActivityV2Tests|apps/apple/Tests/LiveActivityV2Tests.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Shared/PebbleActivityAttributes.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "MacBackgroundLifecycleTests|apps/apple/Tests/MacBackgroundLifecycleTests.swift @VISIBILITY_POLICY"
+  "MacSingleInstanceGuardTests|apps/apple/Tests/MacSingleInstanceGuardTests.swift apps/apple/Pebble/MacSingleInstanceGuard.swift"
   "MacWindowFrameStoreTests|apps/apple/Tests/MacWindowFrameStoreTests.swift apps/apple/Pebble/MacWindowFrameStore.swift"
   "MacMenuBarTests|apps/apple/Tests/MacMenuBarTests.swift apps/apple/Pebble/MacMenuBarPlanner.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Pebble/Models.swift @LAN"
   "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/PebbleMeshPairing.swift apps/apple/Pebble/LANDiscoveryBrowser.swift @LAN @ISO"
