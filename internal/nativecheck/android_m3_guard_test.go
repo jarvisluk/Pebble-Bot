@@ -31,7 +31,9 @@ var (
 
 func androidUIWalk(t *testing.T, root string) []string {
 	t.Helper()
-	return walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/ui", ".kt")
+	files := walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/ui", ".kt")
+	files = append(files, walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/voice", ".kt")...)
+	return files
 }
 func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)

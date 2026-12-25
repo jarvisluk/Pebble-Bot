@@ -139,7 +139,6 @@ internal fun VoiceRecordingHud(
                             }
                             IconButton(
                                 onClick = onCancel,
-                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(PebbleIcons.Close),
@@ -150,18 +149,22 @@ internal fun VoiceRecordingHud(
                             }
                             IconButton(
                                 onClick = onStopAndCommit,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(if (state.willCancel) p.danger else p.accent)
-                                    .testTag("voice_recording_stop_button"),
+                                modifier = Modifier.testTag("voice_recording_stop_button"),
                             ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.Stop),
-                                    contentDescription = store.t("stopOutput"),
-                                    tint = if (state.willCancel) p.card else p.onAccent,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(if (state.willCancel) p.danger else p.accent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Stop),
+                                        contentDescription = store.t("stopOutput"),
+                                        tint = if (state.willCancel) p.card else p.onAccent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                         if (state.usedFallback && !state.fallbackNotice.isNullOrBlank()) {
@@ -197,7 +200,7 @@ internal fun VoiceRecordingHud(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onCancel) {
                             Icon(
                                 painter = painterResource(PebbleIcons.Close),
                                 contentDescription = store.t("voiceModelCancel"),
@@ -242,7 +245,7 @@ internal fun VoiceRecordingHud(
                                 )
                             }
                         }
-                        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onCancel) {
                             Icon(
                                 painter = painterResource(PebbleIcons.Close),
                                 contentDescription = store.t("voiceModelCancel"),
@@ -285,7 +288,7 @@ internal fun VoiceRecordingHud(
                                 )
                             }
                         }
-                        IconButton(onClick = onDismissError, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = onDismissError) {
                             Icon(
                                 painter = painterResource(PebbleIcons.Close),
                                 contentDescription = store.t("close"),

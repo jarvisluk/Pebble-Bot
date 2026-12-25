@@ -596,14 +596,16 @@ struct SettingsVoiceTab: View {
                                         Image(systemName: "xmark.circle.fill")
                                             .font(AppFont.font(.caption))
                                             .foregroundStyle(p.mute)
+                                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                            .contentShape(Circle())
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(hub.t("removeBtn"))
                                     .help(hub.t("removeBtn"))
                                     .accessibilityIdentifier("voice.settings.customVocabRemove.\(term)")
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .padding(.leading, 10)
+                                .padding(.trailing, 2)
                                 .background(p.s1, in: Capsule())
                             }
                         }
