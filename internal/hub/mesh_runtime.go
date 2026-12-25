@@ -5,7 +5,6 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"context"
@@ -14,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"log"
 	"net"
 	"os"
@@ -44,18 +44,21 @@ type MeshSecurityStatus struct {
 	PQPubKeyFingerprint string `json:"pqPubKeyFingerprint,omitempty"`
 }
 type MeshStatus struct {
-	Enabled              bool                `json:"enabled"`
-	MeshID               string              `json:"meshId,omitempty"`
-	PeerID               string              `json:"peerId,omitempty"`
-	Link                 string              `json:"link,omitempty"`
-	ListenAddrs          []string            `json:"listenAddrs"`
-	RelayAddr            string              `json:"relayAddr,omitempty"`
-	TailcatAddr          string              `json:"tailcatAddr,omitempty"`
-	Security             *MeshSecurityStatus `json:"security,omitempty"`
-	ConnectedPeers       []string            `json:"connectedPeers"`
-	EventLogCount        int64               `json:"eventLogCount"`
-	CallerPeerRegistered *bool               `json:"callerPeerRegistered,omitempty"`
-	Error                string              `json:"error,omitempty"`
+	Enabled              bool                     `json:"enabled"`
+	MeshID               string                   `json:"meshId,omitempty"`
+	PeerID               string                   `json:"peerId,omitempty"`
+	Link                 string                   `json:"link,omitempty"`
+	ListenAddrs          []string                 `json:"listenAddrs"`
+	RelayAddr            string                   `json:"relayAddr,omitempty"`
+	TailcatAddr          string                   `json:"tailcatAddr,omitempty"`
+	Security             *MeshSecurityStatus      `json:"security,omitempty"`
+	ConnectedPeers       []string                 `json:"connectedPeers"`
+	EventLogCount        int64                    `json:"eventLogCount"`
+	CallerPeerRegistered *bool                    `json:"callerPeerRegistered,omitempty"`
+	LinuxFwmark          uint32                   `json:"linuxFwmark,omitempty"`
+	LinuxFwmarkError     string                   `json:"linuxFwmarkError,omitempty"`
+	IPv6DirectWarnings   []mesh.IPv6DirectWarning `json:"ipv6DirectWarnings,omitempty"`
+	Error                string                   `json:"error,omitempty"`
 }
 
 func (h *Hub) meshStateDir() string {
@@ -453,6 +456,7 @@ func extractMeshURLPeerID(rawURL string) (mesh.PeerID, bool) {
 	}
 	return pid, true
 }
+
 type meshTrustSnapshot struct {
 	trusted map[mesh.PeerID]struct{}
 	revoked map[mesh.PeerID]struct{}
@@ -740,7 +744,8 @@ func (h *Hub) StartMesh() error {
 	} else {
 		listenAddr = meshCfg.EffectiveListenAddr()
 	}
-	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked, OnSlowStreamOpen: func(peer mesh.PeerID, kind mesh.StreamKind, dur time.Duration, openErr error) {
+	linuxFwmark := meshCfg.EffectiveLinuxFwmark()
+	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, LinuxFwmark: linuxFwmark, IsRevoked: h.isMeshPeerRevoked, OnSlowStreamOpen: func(peer mesh.PeerID, kind mesh.StreamKind, dur time.Duration, openErr error) {
 		fields := map[string]string{
 			"method":     kind.String(),
 			"peer":       peer.ShortString(),
@@ -761,14 +766,27 @@ func (h *Hub) StartMesh() error {
 		h.setMeshStartError(err)
 		return fmt.Errorf("start mesh node: %w", err)
 	}
-	if stateDir != "" && h.store != nil {
-		if la := mn.LocalAddr(); la != nil {
-			if _, port, perr := net.SplitHostPort(la.String()); perr == nil {
-				if pnum, nerr := strconv.Atoi(port); nerr == nil && shouldPersistMeshListenPort(explicitListenAddr, pnum) {
+	listenPort := 0
+	if la := mn.LocalAddr(); la != nil {
+		if _, port, perr := net.SplitHostPort(la.String()); perr == nil {
+			if pnum, nerr := strconv.Atoi(port); nerr == nil {
+				listenPort = pnum
+				if stateDir != "" && h.store != nil && shouldPersistMeshListenPort(explicitListenAddr, pnum) {
 					_ = h.store.SetMeta("mesh_listen_port", port)
 				}
 			}
 		}
+	}
+	appliedFwmark := linuxFwmark
+	if fwErr := mn.LinuxFwmarkError(); fwErr != "" {
+		appliedFwmark = 0
+		log.Printf("[mesh] linux fwmark 0x%x failed (requires CAP_NET_ADMIN): %s", linuxFwmark, fwErr)
+		h.LogDiag("warn", "mesh", fmt.Sprintf("linux fwmark 0x%x failed: %s", linuxFwmark, fwErr), map[string]string{"fwmark": fmt.Sprintf("0x%x", linuxFwmark)})
+	}
+	ipv6Warnings := mesh.DiagnoseLinuxIPv6DirectEgress(listenPort, appliedFwmark)
+	for _, w := range ipv6Warnings {
+		log.Printf("[mesh] ipv6 direct warning [%s]: %s (fix: %s)", w.Code, w.Summary, w.FixCommand)
+		h.LogDiag("warn", "mesh", fmt.Sprintf("ipv6_direct_warning %s: %s", w.Code, w.Summary), map[string]string{"code": w.Code, "fix": w.FixCommand})
 	}
 	ms, err := eventlog.NewMeshSync(
 		mn, evLog,
@@ -856,7 +874,7 @@ func (h *Hub) StartMesh() error {
 		}
 		return nil
 	}
-	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, projectRPCSrv, relay, ""
+	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshRelay, h.meshErr, h.meshIPv6Warnings = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, projectRPCSrv, relay, "", ipv6Warnings
 	if len(h.meshReadyHooks) > 0 {
 		hooks = make([]func(*mesh.Node), len(h.meshReadyHooks))
 		copy(hooks, h.meshReadyHooks)
@@ -892,6 +910,7 @@ func (h *Hub) setMeshStartError(err error) {
 		"err": err.Error(),
 	})
 }
+
 var (
 	emptyMeshStringSlice = []string{}
 	meshKEXName          = mesh.CurveIDName(tls.X25519MLKEM768)
@@ -911,7 +930,7 @@ func (h *Hub) MeshStatus() MeshStatus {
 	h.lanesMu.RUnlock()
 	st.RelayAddr = relayAddr
 	h.meshMu.Lock()
-	mn, meshErr := h.meshNode, h.meshErr
+	mn, meshErr, ipv6Warnings := h.meshNode, h.meshErr, append([]mesh.IPv6DirectWarning(nil), h.meshIPv6Warnings...)
 	h.meshMu.Unlock()
 	if evLog := h.EventLog(); evLog != nil {
 		if count, err := evLog.CountEvents(context.Background()); err == nil {
@@ -928,6 +947,11 @@ func (h *Hub) MeshStatus() MeshStatus {
 	st.Link = mn.Link()
 	st.TailcatAddr = mn.AdvertisedTailcatAddr()
 	st.Security = &MeshSecurityStatus{KEX: meshKEXName, PostQuantumKEX: true, IdentityAuth: meshIdentityAuthName, PQPubKeyFingerprint: mn.PQPublicKeyFingerprint()}
+	st.LinuxFwmark = mn.LinuxFwmark()
+	st.LinuxFwmarkError = mn.LinuxFwmarkError()
+	if len(ipv6Warnings) > 0 {
+		st.IPv6DirectWarnings = ipv6Warnings
+	}
 	if staticAddrs := mn.StaticListenAddrs(); len(staticAddrs) > 0 {
 		st.ListenAddrs = staticAddrs
 	} else if la := mn.LocalAddr(); la != nil {

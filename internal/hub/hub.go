@@ -10,8 +10,6 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
-	"github.com/jarvisluk/pebble-kit/mesh"
-	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
@@ -28,6 +26,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh/upgrade"
 	"log"
 	"os"
 	"path/filepath"
@@ -490,6 +490,7 @@ type Hub struct {
 	meshDevicePeers                                              map[string]mesh.PeerID
 	meshReadyHooks                                               []func(*mesh.Node)
 	meshErr                                                      string
+	meshIPv6Warnings                                             []mesh.IPv6DirectWarning
 	cfgPersist                                                   *configPersistFlusher
 	configSnapMu                                                 sync.Mutex
 	configSnap                                                   *configSnapshotManager
@@ -1293,6 +1294,7 @@ func (h *Hub) BroadcastEvent(eventType, botID string, payload any) {
 	}
 	h.broadcast(Event{Type: eventType, BotID: botID, Payload: payload})
 }
+
 var (
 	processHostnameOnce sync.Once
 	processHostnameVal  string

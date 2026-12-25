@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -1000,27 +1002,27 @@ func (m *MemoryConfig) EffectiveEmbedding() MemoryEmbedConfig {
 }
 
 type SessionContextConfig struct {
-	AutoRotate              *bool           `json:"autoRotate,omitempty"`
-	HarnessAutoRotate       map[string]bool `json:"harnessAutoRotate,omitempty"`
-	ClearHarnessAutoRotate  bool            `json:"-"`
+	AutoRotate             *bool           `json:"autoRotate,omitempty"`
+	HarnessAutoRotate      map[string]bool `json:"harnessAutoRotate,omitempty"`
+	ClearHarnessAutoRotate bool            `json:"-"`
 	// Deprecated: preExpiryWarmCompact runtime timers were removed; kept for JSON config compatibility.
-	PreExpiryWarmCompact    *bool           `json:"preExpiryWarmCompact,omitempty"`
-	PreExpiryWarmHarnesses  []string        `json:"preExpiryWarmHarnesses,omitempty"`
-	RecentMessages          *int            `json:"recentMessages,omitempty"`
-	MinRotateTokens         int             `json:"minRotateTokens,omitempty"`
-	SeedMaxChars            int             `json:"seedMaxChars,omitempty"`
-	FallbackTTLSec          int             `json:"fallbackTtlSec,omitempty"`
-	HarnessDefaultTTLSec    map[string]int  `json:"harnessDefaultTtlSec,omitempty"`
-	ClearHarnessDefaultTTL  bool            `json:"-"`
-	ShowContextStats        *bool           `json:"showContextStats,omitempty"`
-	ContextWindowTokens     int             `json:"contextWindowTokens,omitempty"`
-	ClearContextWindow      bool            `json:"-"`
-	AutoCompactThresholdPct int             `json:"autoCompactThresholdPct,omitempty"`
-	CompactionMode          string          `json:"compactionMode,omitempty"`
-	MinCompactGrowthTokens  int             `json:"minCompactGrowthTokens,omitempty"`
-	SoftCompactThresholdPct int             `json:"softCompactThresholdPct,omitempty"`
-	IdleCompactGraceSec     int             `json:"idleCompactGraceSec,omitempty"`
-	UpdatedAt               string          `json:"updatedAt,omitempty"`
+	PreExpiryWarmCompact    *bool          `json:"preExpiryWarmCompact,omitempty"`
+	PreExpiryWarmHarnesses  []string       `json:"preExpiryWarmHarnesses,omitempty"`
+	RecentMessages          *int           `json:"recentMessages,omitempty"`
+	MinRotateTokens         int            `json:"minRotateTokens,omitempty"`
+	SeedMaxChars            int            `json:"seedMaxChars,omitempty"`
+	FallbackTTLSec          int            `json:"fallbackTtlSec,omitempty"`
+	HarnessDefaultTTLSec    map[string]int `json:"harnessDefaultTtlSec,omitempty"`
+	ClearHarnessDefaultTTL  bool           `json:"-"`
+	ShowContextStats        *bool          `json:"showContextStats,omitempty"`
+	ContextWindowTokens     int            `json:"contextWindowTokens,omitempty"`
+	ClearContextWindow      bool           `json:"-"`
+	AutoCompactThresholdPct int            `json:"autoCompactThresholdPct,omitempty"`
+	CompactionMode          string         `json:"compactionMode,omitempty"`
+	MinCompactGrowthTokens  int            `json:"minCompactGrowthTokens,omitempty"`
+	SoftCompactThresholdPct int            `json:"softCompactThresholdPct,omitempty"`
+	IdleCompactGraceSec     int            `json:"idleCompactGraceSec,omitempty"`
+	UpdatedAt               string         `json:"updatedAt,omitempty"`
 }
 
 func (s *SessionContextConfig) IsAutoRotate() bool {
@@ -1321,6 +1323,7 @@ type MeshConfig struct {
 	ListenAddr           string   `json:"listenAddr,omitempty"`
 	RelayAddr            string   `json:"relayAddr,omitempty"`
 	RelayToken           string   `json:"relayToken,omitempty"`
+	LinuxFwmark          uint32   `json:"linuxFwmark,omitempty"`
 	DeviceOrder          []string `json:"deviceOrder,omitempty"`
 	OnDemandDevices      []string `json:"onDemandDevices,omitempty"`
 	DeviceOrderUpdatedAt string   `json:"deviceOrderUpdatedAt,omitempty"`
@@ -1352,6 +1355,17 @@ func (m *MeshConfig) EffectiveRelayToken() string {
 		return ""
 	}
 	return strings.TrimSpace(m.RelayToken)
+}
+func (m *MeshConfig) EffectiveLinuxFwmark() uint32 {
+	if raw := strings.TrimSpace(os.Getenv("PEBBLE_MESH_LINUX_FWMARK")); raw != "" {
+		if v, err := strconv.ParseUint(raw, 0, 32); err == nil {
+			return uint32(v)
+		}
+	}
+	if m == nil {
+		return 0
+	}
+	return m.LinuxFwmark
 }
 func CloneMeshConfig(m *MeshConfig) *MeshConfig {
 	if m == nil {
