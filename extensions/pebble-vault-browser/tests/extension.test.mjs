@@ -227,4 +227,26 @@ test("manifest.json is valid MV3 with minimal permissions and existing entry fil
       assert.ok(fs.existsSync(path.join(extRoot, jsFile)));
     }
   }
+  assert.equal(manifest.default_locale, "en");
+});
+
+test("all 9 browser extension _locales/*/messages.json exist and have symmetric non-empty keys", () => {
+  const expectedLocales = ["en", "zh_CN", "zh_TW", "ja", "ko", "ru", "es", "fr", "de"];
+  const enMsgs = JSON.parse(
+    fs.readFileSync(path.join(extRoot, "_locales/en/messages.json"), "utf8")
+  );
+  const enKeys = Object.keys(enMsgs).sort();
+  assert.ok(enKeys.length >= 40);
+  for (const loc of expectedLocales) {
+    const file = path.join(extRoot, "_locales", loc, "messages.json");
+    assert.ok(fs.existsSync(file), `missing ${file}`);
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual(Object.keys(data).sort(), enKeys, `key mismatch in ${loc}`);
+    for (const key of enKeys) {
+      assert.ok(
+        typeof data[key]?.message === "string" && data[key].message.trim().length > 0,
+        `empty message for ${loc}.${key}`
+      );
+    }
+  }
 });

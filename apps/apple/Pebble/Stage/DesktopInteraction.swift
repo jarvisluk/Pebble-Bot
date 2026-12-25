@@ -385,7 +385,7 @@ struct DesktopTouchShortcutBar: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "command").font(AppFont.font(.caption, weight: .semibold))
-                            Text(hub.t("deskShortcuts")).font(AppFont.font(.caption, weight: .medium)).lineLimit(1)
+                            Text(hub.t("deskShortcuts")).font(AppFont.font(.caption, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(p.stageText)
                         .padding(.horizontal, 10)

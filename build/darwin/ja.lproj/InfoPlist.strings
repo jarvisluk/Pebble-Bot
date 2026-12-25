@@ -1,0 +1,5 @@
+"NSAppleEventsUsageDescription" = "リモートコンピュータ制御が有効なときにこの Mac 上のアプリを制御するため、Pebble にはオートメーション権限が必要です。";
+"NSDesktopFolderUsageDescription" = "リモートコンピュータ制御が有効なときにファイルを読み書きするため、Pebble にはデスクトップフォルダへのアクセスが必要です。";
+"NSDocumentsFolderUsageDescription" = "リモートコンピュータ制御が有効なときにファイルを読み書きするため、Pebble には書類フォルダへのアクセスが必要です。";
+"NSDownloadsFolderUsageDescription" = "リモートコンピュータ制御が有効なときにファイルを読み書きするため、Pebble にはダウンロードフォルダへのアクセスが必要です。";
+"NSLocalNetworkUsageDescription" = "ローカルネットワーク上の Pebble ホストに接続します。";

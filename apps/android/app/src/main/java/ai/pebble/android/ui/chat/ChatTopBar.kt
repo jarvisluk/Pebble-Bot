@@ -140,20 +140,27 @@ internal fun ChatTopBar(store: PebbleStore, botId: String, bot: ai.pebble.androi
     if (to != null) {
         var expanded by remember(to.id) { mutableStateOf(false) }; val botLabel = to.botName.orEmpty().trim(); val showBotSuffix = botLabel.isNotEmpty() && to.botId != botId; val titleText = if (showBotSuffix) "${store.t("takeoverTitle")} · $botLabel" else store.t("takeoverTitle"); val reasonText = to.reason.orEmpty().trim()
         Column(modifier = Modifier .fillMaxWidth() .background(p.card)) { Unit;
-            Row(modifier = Modifier .fillMaxWidth() .padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-                Row(
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = reasonText.isNotEmpty()) { expanded = !expanded }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) { Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)); Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!expanded && reasonText.isNotEmpty()) { Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary); Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }; if (reasonText.isNotEmpty()) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp)) } }
-                if (reasonText.isEmpty()) {
-                    TextButton(onClick = { scope.launch { runCatching { store.cancelTakeover(to.id) } } }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                }
-                OutlinedButton(onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                Button(onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("resumeShort"), fontSize = PebbleFont.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-            }
+            ai.pebble.android.ui.theme.AdaptiveBannerRow(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalSpacing = 8.dp,
+                verticalSpacing = 4.dp,
+                content = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = reasonText.isNotEmpty()) { expanded = !expanded }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) { Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp)); Text(text = titleText, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis); if (!expanded && reasonText.isNotEmpty()) { Text(text = "·", color = p.mute, fontSize = PebbleFont.secondary); Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }; if (reasonText.isNotEmpty()) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp)) } }
+                },
+                actions = {
+                    if (reasonText.isEmpty()) {
+                        TextButton(onClick = { scope.launch { runCatching { store.cancelTakeover(to.id) } } }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(store.t("cancel"), fontSize = PebbleFont.secondary, color = p.text2, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    }
+                    OutlinedButton(onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                    Button(onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } }, colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("resumeShort"), fontSize = PebbleFont.secondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                },
+            )
             if (expanded && reasonText.isNotEmpty()) {
                 Column(modifier = Modifier.fillMaxWidth().padding(start = 38.dp, end = 16.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(text = reasonText, color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.fillMaxWidth())

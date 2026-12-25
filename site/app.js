@@ -1,12 +1,19 @@
 import { mountAllPebbles } from './pebble-avatar.js';
 import { initPebbleDemo } from './pebble-demo.js';
-import { detectTheme, translate } from './modules/i18n.js';
+import {
+  SITE_LANG_BCP47,
+  SITE_LANG_LABELS,
+  detectLang,
+  detectTheme,
+  normalizeSiteLang,
+  translate,
+} from './modules/i18n.js';
 import { createReleaseManager } from './modules/releases.js';
 import { initHeroPebbleParade } from './modules/hero-parade.js';
 import { initStagedScroll } from './modules/staged-scroll.js';
 import { initFeaturesCarousel } from './modules/carousel.js';
 
-let currentLang = /^zh/i.test(document.documentElement.lang || '') ? 'zh' : 'en';
+let currentLang = detectLang();
 let currentTheme = detectTheme();
 let demoController = null;
 
@@ -22,39 +29,34 @@ function applyTheme(theme) {
   try { localStorage.setItem('pebble-site-theme', theme); } catch {}
   const btn = document.getElementById('theme-toggle');
   if (btn) {
-    btn.textContent =
-      theme === 'dark'
-        ? currentLang === 'zh'
-          ? '浅色'
-          : 'Light'
-        : currentLang === 'zh'
-          ? '深色'
-          : 'Dark';
-    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+    btn.textContent = theme === 'dark' ? t('theme.light') : t('theme.dark');
+    btn.setAttribute('aria-label', theme === 'dark' ? t('theme.light') : t('theme.dark'));
   }
   if (demoController) demoController.render();
   window.dispatchEvent(new CustomEvent('pebble-theme-change', { detail: { theme } }));
 }
 
 function applyLang(lang, { persist = false } = {}) {
-  currentLang = lang;
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  const next = normalizeSiteLang(lang) || 'en';
+  currentLang = next;
+  document.documentElement.lang = SITE_LANG_BCP47[next] || 'en';
   if (persist) {
-    try { localStorage.setItem('pebble-site-lang', lang); } catch {}
+    try { localStorage.setItem('pebble-site-lang', next); } catch {}
   }
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     el.textContent = t(key);
   });
+  const langSelect = document.getElementById('lang-select');
+  if (langSelect && langSelect.value !== next) {
+    langSelect.value = next;
+  }
   const langBtn = document.getElementById('lang-toggle');
-  if (langBtn) langBtn.textContent = lang === 'zh' ? 'EN' : '中文';
+  if (langBtn) langBtn.textContent = next === 'zh' ? 'EN' : (SITE_LANG_LABELS[next] || '中文');
   const menuBtn = document.getElementById('mobile-menu-toggle');
   if (menuBtn) {
     const isOpen = menuBtn.getAttribute('aria-expanded') === 'true';
-    menuBtn.setAttribute(
-      'aria-label',
-      lang === 'zh' ? (isOpen ? '关闭菜单' : '打开菜单') : isOpen ? 'Close menu' : 'Menu',
-    );
+    menuBtn.setAttribute('aria-label', isOpen ? t('menu.close') : t('menu.open'));
   }
   applyTheme(currentTheme);
   releases.renderDownloadTargets();
@@ -72,10 +74,7 @@ function initMobileNav() {
     drawer.classList.toggle('is-open', open);
     drawer.hidden = !open;
     toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    toggleBtn.setAttribute(
-      'aria-label',
-      currentLang === 'zh' ? (open ? '关闭菜单' : '打开菜单') : open ? 'Close menu' : 'Menu',
-    );
+    toggleBtn.setAttribute('aria-label', open ? t('menu.close') : t('menu.open'));
     if (openIcon) openIcon.style.display = open ? 'none' : '';
     if (closeIcon) closeIcon.style.display = open ? '' : 'none';
     if (!open && restoreFocus) {
@@ -306,11 +305,19 @@ function init() {
   mountAllPebbles(document);
   initHeroPebbleParade();
   demoController = initPebbleDemo(document.getElementById('app-frame'), {
-    getLang: () => currentLang,
-    setLang: (l) => applyLang(l),
+    getLang: () => (currentLang === 'zh' || currentLang === 'zh-TW' ? 'zh' : 'en'),
+    setLang: (l) => applyLang(l, { persist: true }),
     getTheme: () => currentTheme,
     setTheme: (th) => applyTheme(th),
   });
+  const langSelect = document.getElementById('lang-select');
+  if (langSelect) {
+    langSelect.value = currentLang;
+    langSelect.addEventListener('change', (e) => {
+      const nextLang = normalizeSiteLang(e.target.value) || 'en';
+      applyLang(nextLang, { persist: true });
+    });
+  }
   const langToggle = document.getElementById('lang-toggle');
   if (langToggle) {
     langToggle.addEventListener('click', () => {

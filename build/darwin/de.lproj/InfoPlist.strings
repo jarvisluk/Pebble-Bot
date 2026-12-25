@@ -1,0 +1,5 @@
+"NSAppleEventsUsageDescription" = "Pebble benötigt die Automatisierungsberechtigung, um Apps auf diesem Mac bei aktivierter Fernsteuerung zu steuern.";
+"NSDesktopFolderUsageDescription" = "Pebble benötigt Zugriff auf den Ordner „Schreibtisch“, um bei aktivierter Fernsteuerung Dateien zu lesen und zu schreiben.";
+"NSDocumentsFolderUsageDescription" = "Pebble benötigt Zugriff auf den Ordner „Dokumente“, um bei aktivierter Fernsteuerung Dateien zu lesen und zu schreiben.";
+"NSDownloadsFolderUsageDescription" = "Pebble benötigt Zugriff auf den Ordner „Downloads“, um bei aktivierter Fernsteuerung Dateien zu lesen und zu schreiben.";
+"NSLocalNetworkUsageDescription" = "Mit deinem Pebble-Host im lokalen Netzwerk verbinden.";

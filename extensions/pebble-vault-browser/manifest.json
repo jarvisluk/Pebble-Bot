@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Pebble Vault",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
   "version": "0.1.0",
-  "description": "Autofill website logins, live TOTP codes, and passkeys from your local Pebble Vault.",
+  "description": "__MSG_extDescription__",
   "permissions": [
     "activeTab",
     "storage",
@@ -13,7 +14,7 @@
     "http://localhost/*"
   ],
   "action": {
-    "default_title": "Pebble Vault",
+    "default_title": "__MSG_extName__",
     "default_popup": "popup.html"
   },
   "background": {

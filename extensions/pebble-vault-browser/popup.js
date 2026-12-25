@@ -1,5 +1,42 @@
 import { normalizeDomain } from "./lib/vault-core.js";
 
+function msg(key, subs, fallback = "") {
+  try {
+    const val = chrome?.i18n?.getMessage?.(key, subs);
+    if (val) return val;
+  } catch {
+    // Fallback outside extension runtime
+  }
+  if (!fallback) return key;
+  const arr = Array.isArray(subs) ? subs : subs !== undefined ? [subs] : [];
+  return fallback.replace(/\$(\d+)/g, (_, idx) => String(arr[Number(idx) - 1] ?? ""));
+}
+
+function applyStaticI18n() {
+  try {
+    const uiLang = chrome?.i18n?.getUILanguage?.();
+    if (uiLang) document.documentElement.lang = uiLang;
+  } catch {}
+  document.querySelectorAll("[data-i18n]").forEach((node) => {
+    const key = node.getAttribute("data-i18n");
+    if (!key) return;
+    const translated = msg(key, undefined, node.textContent || "");
+    if (translated) node.textContent = translated;
+  });
+  document.querySelectorAll("[data-i18n-title]").forEach((node) => {
+    const key = node.getAttribute("data-i18n-title");
+    if (!key) return;
+    const translated = msg(key, undefined, node.getAttribute("title") || "");
+    if (translated) node.setAttribute("title", translated);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+    const key = node.getAttribute("data-i18n-placeholder");
+    if (!key) return;
+    const translated = msg(key, undefined, node.getAttribute("placeholder") || "");
+    if (translated) node.setAttribute("placeholder", translated);
+  });
+}
+
 const el = {
   statusDot: document.getElementById("statusDot"),
   domainLabel: document.getElementById("domainLabel"),
@@ -72,7 +109,7 @@ function sendBg(message) {
         return;
       }
       if (!resp?.ok) {
-        reject(new Error(resp?.error || "Request failed"));
+        reject(new Error(resp?.error || msg("errRequestFailed", undefined, "Request failed")));
         return;
       }
       resolve(resp);
@@ -165,7 +202,7 @@ function renderAccounts(matches) {
 
     const title = document.createElement("div");
     title.className = "item-title";
-    title.textContent = item.title || item.passkeyRpId || "Account";
+    title.textContent = item.title || item.passkeyRpId || msg("accountFallback", undefined, "Account");
 
     const user = document.createElement("div");
     user.className = "item-user";
@@ -176,7 +213,8 @@ function renderAccounts(matches) {
     if (item.kind === "passkey") {
       const b = document.createElement("span");
       b.className = "badge passkey";
-      b.textContent = item.passkeyRpId ? `Passkey · ${item.passkeyRpId}` : "Passkey";
+      const pkLabel = msg("badgePasskey", undefined, "Passkey");
+      b.textContent = item.passkeyRpId ? `${pkLabel} · ${item.passkeyRpId}` : pkLabel;
       badges.appendChild(b);
     }
     if (item.hasTotp) {
@@ -201,7 +239,7 @@ function renderAccounts(matches) {
       const fillBtn = document.createElement("button");
       fillBtn.className = "btn primary small";
       fillBtn.type = "button";
-      fillBtn.textContent = "Fill";
+      fillBtn.textContent = msg("btnFill", undefined, "Fill");
       fillBtn.addEventListener("click", async () => {
         fillBtn.disabled = true;
         try {
@@ -210,7 +248,12 @@ function renderAccounts(matches) {
             tabId: activeTab?.id,
             itemId: item.id,
           });
-          showBanner(res.filled ? "Credentials filled." : "No login form found on page.", !res.filled);
+          showBanner(
+            res.filled
+              ? msg("bannerFilled", undefined, "Credentials filled.")
+              : msg("bannerNoForm", undefined, "No login form found on page."),
+            !res.filled
+          );
         } catch (err) {
           showBanner(err.message, true);
         } finally {
@@ -259,12 +302,12 @@ function renderAccounts(matches) {
       const copyBtn = document.createElement("button");
       copyBtn.className = "btn small";
       copyBtn.type = "button";
-      copyBtn.textContent = "Copy OTP";
+      copyBtn.textContent = msg("btnCopyOtp", undefined, "Copy OTP");
       copyBtn.addEventListener("click", async () => {
         const st = otpStates.get(item.id);
         if (!st?.code) return;
         await copyText(st.code);
-        showBanner("TOTP code copied.");
+        showBanner(msg("bannerOtpCopied", undefined, "TOTP code copied."));
       });
 
       totpRow.appendChild(left);
@@ -285,7 +328,7 @@ function renderPending(pending) {
     el.pendingCard.classList.add("hidden");
     return;
   }
-  el.pendingSub.textContent = `${pending.username || "(no username)"} · ${pending.domain}`;
+  el.pendingSub.textContent = `${pending.username || msg("noUsername", undefined, "(no username)")} · ${pending.domain}`;
   el.pendingCard.classList.remove("hidden");
 }
 
@@ -295,7 +338,7 @@ async function refreshMatches() {
   activeTab = tabs[0] || null;
   const pageUrl = activeTab?.url || "";
   const domain = normalizeDomain(pageUrl);
-  el.domainLabel.textContent = domain || "No page";
+  el.domainLabel.textContent = domain || msg("noPage", undefined, "No page");
 
   try {
     const res = await sendBg({
@@ -303,15 +346,20 @@ async function refreshMatches() {
       url: pageUrl,
       tabId: activeTab?.id,
     });
+    const viaName =
+      res.via === "native"
+        ? msg("transportNativeName", undefined, "Native Messaging")
+        : msg("transportHttpName", undefined, "Local Hub HTTP");
     el.statusDot.className = "status-dot ok";
-    el.statusDot.title = `Connected via ${res.via}`;
-    el.transportLabel.textContent = `Transport: ${res.via === "native" ? "Native Messaging" : "Local Hub HTTP"}`;
+    el.statusDot.title = msg("statusConnectedVia", [viaName], `Connected via ${viaName}`);
+    el.transportLabel.textContent = msg("transportLabel", [viaName], `Transport: ${viaName}`);
     renderPending(res.pending);
     renderAccounts(res.matches);
   } catch (err) {
+    const disconn = msg("statusDisconnected", undefined, "Disconnected");
     el.statusDot.className = "status-dot err";
-    el.statusDot.title = "Disconnected";
-    el.transportLabel.textContent = "Transport: Disconnected";
+    el.statusDot.title = disconn;
+    el.transportLabel.textContent = msg("transportLabel", [disconn], `Transport: ${disconn}`);
     renderAccounts([]);
     showBanner(err.message, true);
   }
@@ -358,7 +406,7 @@ el.btnSavePending.addEventListener("click", async () => {
       username: pendingCapture.username,
       password: pendingCapture.password,
     });
-    showBanner("Saved to Pebble Vault.");
+    showBanner(msg("bannerSaved", undefined, "Saved to Pebble Vault."));
     await refreshMatches();
   } catch (err) {
     showBanner(err.message, true);
@@ -383,7 +431,7 @@ el.saveForm.addEventListener("submit", async (e) => {
       totpSecret: el.saveTotp.value,
     });
     showView("main");
-    showBanner("Login saved to Pebble Vault.");
+    showBanner(msg("bannerLoginSaved", undefined, "Login saved to Pebble Vault."));
     await refreshMatches();
   } catch (err) {
     showBanner(err.message, true);
@@ -403,7 +451,7 @@ el.settingsForm.addEventListener("submit", async (e) => {
     });
     showView("main");
     await refreshMatches();
-    showBanner("Settings saved.");
+    showBanner(msg("bannerSettingsSaved", undefined, "Settings saved."));
   } catch (err) {
     showBanner(err.message, true);
   }
@@ -420,10 +468,11 @@ el.btnTestConn.addEventListener("click", async () => {
       },
     });
     const ping = await sendBg({ type: "VAULT_PING" });
-    showBanner(`Connected via ${ping.via} (${ping.count} items).`);
+    showBanner(msg("bannerPingOk", [String(ping.via), String(ping.count)], `Connected via ${ping.via} (${ping.count} items).`));
   } catch (err) {
     showBanner(err.message, true);
   }
 });
 
+applyStaticI18n();
 refreshMatches();

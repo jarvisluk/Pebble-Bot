@@ -107,16 +107,11 @@ fun VoiceSettingsTab(
                 VoiceEngineMode.LOCAL to store.t("voiceEngineLocal"),
                 VoiceEngineMode.CUSTOM_API to store.t("voiceEngineCustomApi"),
             )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                engines.forEachIndexed { idx, (mode, label) ->
-                    SegmentedButton(
-                        selected = settings.engineMode == mode,
-                        onClick = { voiceSettingsStore.update { it.copy(engineMode = mode) } },
-                        shape = SegmentedButtonDefaults.itemShape(idx, engines.size),
-                        label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = engines,
+                selected = settings.engineMode,
+                onSelect = { mode -> voiceSettingsStore.update { it.copy(engineMode = mode) } },
+            )
             Text(
                 text = store.t(
                     when (settings.engineMode) {
@@ -136,16 +131,11 @@ fun VoiceSettingsTab(
                 VoiceLanguage.ZH to store.t("voiceLangZh"),
                 VoiceLanguage.EN to store.t("voiceLangEn"),
             )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                langs.forEachIndexed { idx, (lang, label) ->
-                    SegmentedButton(
-                        selected = settings.language == lang,
-                        onClick = { voiceSettingsStore.update { it.copy(language = lang) } },
-                        shape = SegmentedButtonDefaults.itemShape(idx, langs.size),
-                        label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = langs,
+                selected = settings.language,
+                onSelect = { lang -> voiceSettingsStore.update { it.copy(language = lang) } },
+            )
 
             CardDivider()
             Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -772,36 +762,24 @@ private fun VoicePolishSettingsSubSection(
                 false to store.t("voicePolishModeFollowBg"),
                 true to store.t("voicePolishModeDedicated"),
             )
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                modes.forEachIndexed { idx, (isDed, label) ->
-                    SegmentedButton(
-                        selected = dedicatedMode == isDed,
-                        onClick = {
-                            if (dedicatedMode != isDed) {
-                                dedicatedMode = isDed
-                                testOk = null
-                                testMessage = ""
-                                if (!isDed && isServerDedicated) {
-                                    clearDedicatedOnHub()
-                                }
-                            }
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
-                        modifier = Modifier.testTag(
-                            if (isDed) "voice_settings_polish_mode_dedicated"
-                            else "voice_settings_polish_mode_follow",
-                        ),
-                        label = {
-                            Text(
-                                text = label,
-                                fontSize = PebbleFont.secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = modes,
+                selected = dedicatedMode,
+                onSelect = { isDed ->
+                    if (dedicatedMode != isDed) {
+                        dedicatedMode = isDed
+                        testOk = null
+                        testMessage = ""
+                        if (!isDed && isServerDedicated) {
+                            clearDedicatedOnHub()
+                        }
+                    }
+                },
+                testTagFor = { isDed ->
+                    if (isDed) "voice_settings_polish_mode_dedicated"
+                    else "voice_settings_polish_mode_follow"
+                },
+            )
 
             if (!dedicatedMode) {
                 val bgLabel = savedBg?.effectiveLabel?.trim().orEmpty()
@@ -835,31 +813,17 @@ private fun VoicePolishSettingsSubSection(
                     "harness" to store.t("bgModelProviderHarness"),
                     "openai" to store.t("bgModelProviderOpenAI"),
                 )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    providers.forEachIndexed { idx, (key, label) ->
-                        SegmentedButton(
-                            selected = draft.provider == key,
-                            onClick = {
-                                if (draft.provider != key) {
-                                    testOk = null
-                                    testMessage = ""
-                                    draft = draft.copy(provider = key)
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, providers.size),
-                            label = {
-                                Text(
-                                    text = label,
-                                    fontSize = PebbleFont.secondary,
-                                    lineHeight = PebbleFont.secondary * 1.15f,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                    options = providers,
+                    selected = draft.provider,
+                    onSelect = { key ->
+                        if (draft.provider != key) {
+                            testOk = null
+                            testMessage = ""
+                            draft = draft.copy(provider = key)
+                        }
+                    },
+                )
                 if (draft.provider == "harness") {
                     Box(modifier = Modifier.fillMaxWidth().testTag("voice_settings_polish_model_input")) {
                         HarnessModelInputWithMenu(

@@ -5,15 +5,15 @@ import UIKit
 // Delegate PressStyle directly to canonical PebblePressButtonStyle (pebble-kit SSOT).
 typealias PressStyle = PebblePressButtonStyle
 struct Tag: View {
-    var text: String; var bg: Color; var fg: Color; var body: some View { Text(text).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(fg).lineLimit(1).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 8).padding(.vertical, 3).background(bg, in: Capsule()) }
+    var text: String; var bg: Color; var fg: Color; var body: some View { Text(text).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(fg).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail).padding(.horizontal, 8).padding(.vertical, 3).background(bg, in: Capsule()).layoutPriority(0.5) }
 }
 struct StatusIndicator: View {
     var text: String; var color: Color; var showDot: Bool = true
     var body: some View {
         HStack(spacing: 5) {
             if showDot { Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true) }
-            Text(text).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(color).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-        }
+            Text(text).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail)
+        }.layoutPriority(0.5)
     }
 }
 struct StatusText: View {
@@ -68,12 +68,70 @@ struct HubAdaptiveBannerRow<Content: View, Actions: View>: View {
         }
     }
 }
+enum HubSegmentedFallbackStyle: Equatable {
+    case grid
+    case menu
+}
 struct HubSegmentedPicker<Selection: Hashable>: View {
-    @Binding var selection: Selection; var options: [(Selection, String)]
+    @Environment(\.hubCompact) private var compact
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Binding var selection: Selection
+    var options: [(Selection, String)]
+    var compactFallback: HubSegmentedFallbackStyle = .grid
+
+    private var currentLabel: String {
+        options.first(where: { $0.0 == selection })?.1 ?? options.first?.1 ?? ""
+    }
+
     var body: some View {
-        Picker("", selection: $selection) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in Text(opt.1).tag(opt.0) }
-        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
+        let labels = options.map(\.1)
+        if HubSegmentedLayout.shouldUseFallback(
+            labels: labels,
+            isCompact: compact,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        ) {
+            switch compactFallback {
+            case .grid:
+                HubOptionGrid(
+                    selection: $selection,
+                    options: options,
+                    columns: HubSegmentedLayout.fallbackGridColumns(labels: labels, isCompact: compact)
+                )
+            case .menu:
+                Menu {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                        Button {
+                            selection = opt.0
+                        } label: {
+                            if selection == opt.0 {
+                                Label(opt.1, systemImage: "checkmark")
+                            } else {
+                                Text(opt.1)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(currentLabel)
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .imageScale(.small)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .menuIndicator(.hidden)
+                .accessibilityValue(currentLabel)
+            }
+        } else {
+            Picker("", selection: $selection) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in Text(opt.1).tag(opt.0) }
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
+        }
     }
 }
 /// Native multi-column grid of selectable bordered/prominent buttons for 4+ or wide-label choices
@@ -97,7 +155,6 @@ struct HubOptionGrid<Selection: Hashable>: View {
     }
 
     var body: some View {
-        let maxLines = dynamicTypeSize.isAccessibilitySize ? 2 : 1
         LazyVGrid(columns: gridColumns, spacing: 8) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
                 let isSelected = opt.0 == selection
@@ -109,9 +166,9 @@ struct HubOptionGrid<Selection: Hashable>: View {
                     } label: {
                         Text(opt.1)
                             .font(AppFont.font(.secondary, weight: .semibold))
-                            .lineLimit(maxLines)
+                            .lineLimit(2)
                             .multilineTextAlignment(.center)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
                             .hubProminentForeground()
                     }
@@ -128,9 +185,9 @@ struct HubOptionGrid<Selection: Hashable>: View {
                     } label: {
                         Text(opt.1)
                             .font(AppFont.font(.secondary, weight: .medium))
-                            .lineLimit(maxLines)
+                            .lineLimit(2)
                             .multilineTextAlignment(.center)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.8)
                             .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0)
                     }
                     .buttonStyle(.bordered)
@@ -144,7 +201,7 @@ struct HubOptionGrid<Selection: Hashable>: View {
 struct HubMenuPicker<Selection: Hashable>: View {
     @Environment(\.palette) private var p; var title: String; @Binding var selection: Selection; var options: [(Selection, String)]; var fallbackLabel: String? = nil; var disabled: Bool = false; private var currentLabel: String { options.first(where: { $0.0 == selection })?.1 ?? fallbackLabel ?? "" }
     var body: some View {
-        if disabled || options.isEmpty { LabeledContent { Text(currentLabel).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle) } label: { Text(title).lineLimit(2).multilineTextAlignment(.leading) }.frame(minHeight: platformIsTouch ? 24 : 0, alignment: .leading) } else {
+        if disabled || options.isEmpty { LabeledContent { Text(currentLabel).foregroundStyle(p.mute).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle) } label: { Text(title).lineLimit(2).multilineTextAlignment(.leading) }.frame(minHeight: platformIsTouch ? 24 : 0, alignment: .leading) } else {
             LabeledContent {
                 Menu {
                     ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -154,7 +211,7 @@ struct HubMenuPicker<Selection: Hashable>: View {
                     }
                 } label: {
                     HStack(alignment: .center, spacing: 4) {
-                        Text(currentLabel).foregroundStyle(p.text2).lineLimit(1).truncationMode(.middle)
+                        Text(currentLabel).foregroundStyle(p.text2).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle)
                         Image(systemName: "chevron.up.chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
                     }.frame(minHeight: platformIsTouch ? 24 : 0, alignment: .trailing).contentShape(Rectangle())
                 }.hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(title).help(title).accessibilityValue(currentLabel)
@@ -177,15 +234,17 @@ struct HubSheetScaffold<Content: View>: View {
                     if let onClose {
                         let closeBtn = Button(closeTitle, action: onClose).buttonStyle(.bordered).buttonBorderShape(.capsule)
                             .controlSize(platformControlSize)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         if enableCancelShortcut { closeBtn.keyboardShortcut(.cancelAction) } else { closeBtn }
                     } else { Color.clear.frame(width: 68, height: 1) }
                 }.frame(minWidth: 68, alignment: .leading)
-                Text(title).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity)
+                Text(title).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail).frame(maxWidth: .infinity)
                 Group {
                     if let actionTitle, let onAction {
                         let isDisabled = actionDisabled || loading; let fg: Color = isDisabled ? p.mute : (actionRole == .destructive ? .white : (controlActiveState == .inactive ? p.text : p.onAccent))
                         let actionBtn = Button(role: actionRole, action: onAction) {
-                            HubLoadingLabel(loading: loading) { Text(actionTitle).foregroundStyle(fg) }
+                            HubLoadingLabel(loading: loading) { Text(actionTitle).lineLimit(1).minimumScaleFactor(0.85).foregroundStyle(fg) }
                         }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                         .controlSize(platformControlSize)
                         .tint(actionRole == .destructive ? p.danger : p.accent).disabled(isDisabled).accessibilityIdentifier(actionIdentifier ?? "")

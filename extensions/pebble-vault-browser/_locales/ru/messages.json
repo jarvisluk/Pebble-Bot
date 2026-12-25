@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "Автозаполнение логинов, кодов TOTP и ключей доступа из локального Pebble Vault."
+  },
+  "statusDisconnected": {
+    "message": "Отключено"
+  },
+  "statusConnectedVia": {
+    "message": "Подключено через $1"
+  },
+  "btnSaveLoginTitle": {
+    "message": "Сохранить логин"
+  },
+  "btnSettingsTitle": {
+    "message": "Настройки"
+  },
+  "pendingTitle": {
+    "message": "Сохранить отправленный логин?"
+  },
+  "btnSave": {
+    "message": "Сохранить"
+  },
+  "btnDismiss": {
+    "message": "Отклонить"
+  },
+  "emptyTitle": {
+    "message": "Нет подходящих учётных данных"
+  },
+  "emptySub": {
+    "message": "Сохраните логин для этого сайта или проверьте подключение к Pebble Hub."
+  },
+  "btnEmptyAdd": {
+    "message": "Сохранить логин для сайта"
+  },
+  "saveHeading": {
+    "message": "Сохранить логин"
+  },
+  "btnBack": {
+    "message": "Назад"
+  },
+  "fieldTitle": {
+    "message": "Название"
+  },
+  "fieldUrl": {
+    "message": "URL"
+  },
+  "fieldUsername": {
+    "message": "Имя пользователя / Email"
+  },
+  "fieldPassword": {
+    "message": "Пароль"
+  },
+  "fieldTotp": {
+    "message": "Секрет TOTP (необязательно)"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... или Base32"
+  },
+  "btnSaveToVault": {
+    "message": "Сохранить в Pebble Vault"
+  },
+  "settingsHeading": {
+    "message": "Подключение"
+  },
+  "fieldTransport": {
+    "message": "Транспорт"
+  },
+  "transportAuto": {
+    "message": "Авто (Native Messaging, резерв HTTP)"
+  },
+  "transportNative": {
+    "message": "Только Native Messaging (com.pebble.vault)"
+  },
+  "transportHttp": {
+    "message": "Только локальный Hub HTTP"
+  },
+  "fieldHubUrl": {
+    "message": "URL локального Hub"
+  },
+  "fieldToken": {
+    "message": "Bearer-токен (резерв HTTP)"
+  },
+  "tokenPlaceholder": {
+    "message": "Токен устройства или пользователя"
+  },
+  "browserSourceLabel": {
+    "message": "Источник браузера"
+  },
+  "btnTest": {
+    "message": "Проверить"
+  },
+  "btnSaveSettings": {
+    "message": "Сохранить настройки"
+  },
+  "transportLabel": {
+    "message": "Транспорт: $1"
+  },
+  "transportNativeName": {
+    "message": "Native Messaging"
+  },
+  "transportHttpName": {
+    "message": "Локальный Hub HTTP"
+  },
+  "noPage": {
+    "message": "Нет страницы"
+  },
+  "accountFallback": {
+    "message": "Аккаунт"
+  },
+  "badgePasskey": {
+    "message": "Passkey"
+  },
+  "btnFill": {
+    "message": "Заполнить"
+  },
+  "bannerFilled": {
+    "message": "Учётные данные заполнены."
+  },
+  "bannerNoForm": {
+    "message": "Форма входа на странице не найдена."
+  },
+  "btnCopyOtp": {
+    "message": "Копировать OTP"
+  },
+  "bannerOtpCopied": {
+    "message": "Код TOTP скопирован."
+  },
+  "noUsername": {
+    "message": "(без имени)"
+  },
+  "bannerSaved": {
+    "message": "Сохранено в Pebble Vault."
+  },
+  "bannerLoginSaved": {
+    "message": "Логин сохранён в Pebble Vault."
+  },
+  "bannerSettingsSaved": {
+    "message": "Настройки сохранены."
+  },
+  "bannerPingOk": {
+    "message": "Подключено через $1 ($2)."
+  },
+  "errRequestFailed": {
+    "message": "Ошибка запроса"
+  }
+}

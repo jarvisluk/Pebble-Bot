@@ -135,9 +135,17 @@ data class DeepLinkRoute(val action: DeepLinkAction, val theme: String? = null, 
             "system" -> "system"
             else -> null
         }
-        internal fun parseLang(raw: String?): String? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
-            "zh-cn", "zh_cn", "zh" -> "zh-CN"; "en" -> "en"
+        internal fun parseLang(raw: String?): String? = when (raw?.trim()?.replace('_', '-')?.lowercase(Locale.ROOT)) {
             "system" -> "system"
+            "en" -> "en"
+            "zh-cn", "zh-hans", "zh" -> "zh-CN"
+            "zh-tw", "zh-hant", "zh-hk", "zh-mo" -> "zh-TW"
+            "ja" -> "ja"
+            "ko" -> "ko"
+            "ru" -> "ru"
+            "es" -> "es"
+            "fr" -> "fr"
+            "de" -> "de"
             else -> null
         }
         internal fun parseBotPanel(raw: String?): DeepLinkBotPanel = when (raw?.trim()?.lowercase(Locale.ROOT)) {

@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "Autofill website logins, live TOTP codes, and passkeys from your local Pebble Vault."
+  },
+  "statusDisconnected": {
+    "message": "Disconnected"
+  },
+  "statusConnectedVia": {
+    "message": "Connected via $1"
+  },
+  "btnSaveLoginTitle": {
+    "message": "Save login"
+  },
+  "btnSettingsTitle": {
+    "message": "Settings"
+  },
+  "pendingTitle": {
+    "message": "Save submitted login?"
+  },
+  "btnSave": {
+    "message": "Save"
+  },
+  "btnDismiss": {
+    "message": "Dismiss"
+  },
+  "emptyTitle": {
+    "message": "No matching credentials"
+  },
+  "emptySub": {
+    "message": "Save a login for this site or check your Pebble Hub connection."
+  },
+  "btnEmptyAdd": {
+    "message": "Save login for this site"
+  },
+  "saveHeading": {
+    "message": "Save Login"
+  },
+  "btnBack": {
+    "message": "Back"
+  },
+  "fieldTitle": {
+    "message": "Title"
+  },
+  "fieldUrl": {
+    "message": "URL"
+  },
+  "fieldUsername": {
+    "message": "Username / Email"
+  },
+  "fieldPassword": {
+    "message": "Password"
+  },
+  "fieldTotp": {
+    "message": "TOTP Secret (optional)"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... or Base32"
+  },
+  "btnSaveToVault": {
+    "message": "Save to Pebble Vault"
+  },
+  "settingsHeading": {
+    "message": "Connection"
+  },
+  "fieldTransport": {
+    "message": "Transport"
+  },
+  "transportAuto": {
+    "message": "Auto (Native Messaging, fallback HTTP)"
+  },
+  "transportNative": {
+    "message": "Native Messaging only (com.pebble.vault)"
+  },
+  "transportHttp": {
+    "message": "Local Hub HTTP only"
+  },
+  "fieldHubUrl": {
+    "message": "Local Hub URL"
+  },
+  "fieldToken": {
+    "message": "Bearer Token (HTTP fallback)"
+  },
+  "tokenPlaceholder": {
+    "message": "Device or user token"
+  },
+  "browserSourceLabel": {
+    "message": "Browser source"
+  },
+  "btnTest": {
+    "message": "Test"
+  },
+  "btnSaveSettings": {
+    "message": "Save Settings"
+  },
+  "transportLabel": {
+    "message": "Transport: $1"
+  },
+  "transportNativeName": {
+    "message": "Native Messaging"
+  },
+  "transportHttpName": {
+    "message": "Local Hub HTTP"
+  },
+  "noPage": {
+    "message": "No page"
+  },
+  "accountFallback": {
+    "message": "Account"
+  },
+  "badgePasskey": {
+    "message": "Passkey"
+  },
+  "btnFill": {
+    "message": "Fill"
+  },
+  "bannerFilled": {
+    "message": "Credentials filled."
+  },
+  "bannerNoForm": {
+    "message": "No login form found on page."
+  },
+  "btnCopyOtp": {
+    "message": "Copy OTP"
+  },
+  "bannerOtpCopied": {
+    "message": "TOTP code copied."
+  },
+  "noUsername": {
+    "message": "(no username)"
+  },
+  "bannerSaved": {
+    "message": "Saved to Pebble Vault."
+  },
+  "bannerLoginSaved": {
+    "message": "Login saved to Pebble Vault."
+  },
+  "bannerSettingsSaved": {
+    "message": "Settings saved."
+  },
+  "bannerPingOk": {
+    "message": "Connected via $1 ($2 items)."
+  },
+  "errRequestFailed": {
+    "message": "Request failed"
+  }
+}

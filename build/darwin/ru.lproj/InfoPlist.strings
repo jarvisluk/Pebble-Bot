@@ -1,0 +1,5 @@
+"NSAppleEventsUsageDescription" = "Pebble требуется разрешение «Автоматизация» для управления приложениями на этом Mac при включённом удалённом управлении.";
+"NSDesktopFolderUsageDescription" = "Pebble требуется доступ к папке «Рабочий стол» для чтения и записи файлов при включённом удалённом управлении.";
+"NSDocumentsFolderUsageDescription" = "Pebble требуется доступ к папке «Документы» для чтения и записи файлов при включённом удалённом управлении.";
+"NSDownloadsFolderUsageDescription" = "Pebble требуется доступ к папке «Загрузки» для чтения и записи файлов при включённом удалённом управлении.";
+"NSLocalNetworkUsageDescription" = "Подключение к хосту Pebble в локальной сети.";

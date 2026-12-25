@@ -1,10 +1,102 @@
 import Foundation
 enum L {
-    static var lang = L.systemLang; static let systemLang: String = (Bundle.main.preferredLocalizations.first ?? "en").lowercased().hasPrefix("zh") ? "zh-CN" : "en"
+    static let supportedLangs: [String] = ["en", "zh-CN", "zh-TW", "ja", "ko", "ru", "es", "fr", "de"]
+    private static let supportedLangSet: Set<String> = Set(supportedLangs)
+    private static let localeResourceNames: [String: String] = [
+        "en": "strings-en",
+        "zh-CN": "strings-zh",
+        "zh-TW": "strings-zh-TW",
+        "ja": "strings-ja",
+        "ko": "strings-ko",
+        "ru": "strings-ru",
+        "es": "strings-es",
+        "fr": "strings-fr",
+        "de": "strings-de",
+    ]
+    static func isSupportedLang(_ raw: String?) -> Bool {
+        guard let raw else { return false }
+        return supportedLangSet.contains(raw)
+    }
+    static func normalizeLangTag(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        guard !norm.isEmpty else { return nil }
+        if norm == "zh" || norm.hasPrefix("zh-") {
+            let parts = norm.split(separator: "-")
+            if parts.contains(where: { $0 == "hant" || $0 == "tw" || $0 == "hk" || $0 == "mo" }) {
+                return "zh-TW"
+            }
+            return "zh-CN"
+        }
+        let primary = String(norm.split(separator: "-").first ?? Substring(norm))
+        switch primary {
+        case "en": return "en"
+        case "ja": return "ja"
+        case "ko": return "ko"
+        case "ru": return "ru"
+        case "es": return "es"
+        case "fr": return "fr"
+        case "de": return "de"
+        default: return nil
+        }
+    }
+    static func resolveSystemLang(_ candidates: [String]? = nil) -> String {
+        let list = candidates ?? (Bundle.main.preferredLocalizations + Locale.preferredLanguages)
+        for tag in list {
+            if let matched = normalizeLangTag(tag) { return matched }
+        }
+        return "en"
+    }
+    static var lang = L.systemLang
+    static let systemLang: String = L.resolveSystemLang()
+    private static let stringsLock = NSLock()
+    private static var dynamicStringsCache: [String: [String: String]] = [:]
+    private static var hasRegisteredStrings = false
+    static func registerStrings(_ map: [String: String], for langCode: String) {
+        stringsLock.lock()
+        dynamicStringsCache[langCode] = map
+        hasRegisteredStrings = true
+        stringsLock.unlock()
+    }
+    static func clearRegisteredStrings() {
+        stringsLock.lock()
+        dynamicStringsCache.removeAll()
+        hasRegisteredStrings = false
+        stringsLock.unlock()
+    }
+    private static func stringsForLang(_ langCode: String) -> [String: String] {
+        if !hasRegisteredStrings {
+            if langCode == "en" { return enStrings }
+            if langCode == "zh-CN" { return zhStrings }
+        }
+        stringsLock.lock()
+        if let cached = dynamicStringsCache[langCode] {
+            stringsLock.unlock()
+            return cached
+        }
+        stringsLock.unlock()
+        if langCode == "en" { return enStrings }
+        if langCode == "zh-CN" { return zhStrings }
+        guard let resource = localeResourceNames[langCode] else { return enStrings }
+        let loaded: [String: String] = {
+            guard let url = Bundle.main.url(forResource: resource, withExtension: "json"),
+                  let data = try? Data(contentsOf: url),
+                  let map = try? JSONDecoder().decode([String: String].self, from: data)
+            else { return [:] }
+            return map
+        }()
+        stringsLock.lock()
+        dynamicStringsCache[langCode] = loaded
+        stringsLock.unlock()
+        return loaded
+    }
     static func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
-        let s = (lang == "en" ? enStrings[key] : zhStrings[key]) ?? zhStrings[key] ?? key
+        let current = stringsForLang(lang)
+        let s = current[key] ?? enStrings[key] ?? zhStrings[key] ?? key
         guard !vars.isEmpty else { return s }
-        return interpolate(s, vars: vars)
+        return interpolate(s, vars: vars, lang: lang)
     }
     @inline(__always)
     private static func utf8IndexOf(_ byte: UInt8, in u: String.UTF8View, from start: String.Index, to end: String.Index) -> String.Index? {
@@ -26,7 +118,49 @@ enum L {
         }
         return vars[String(slice)]
     }
-    static func interpolate(_ template: String, vars: [String: Any]) -> String {
+    private enum PluralCategory { case one, few, many, other }
+    private static func pluralCategory(for value: Double?, lang: String) -> PluralCategory {
+        guard let n = value, n.isFinite else { return .other }
+        if lang == "ru" {
+            let absN = abs(n)
+            guard absN.rounded(.towardZero) == absN else { return .other }
+            let i = Int64(absN)
+            let mod10 = i % 10
+            let mod100 = i % 100
+            if mod10 == 1 && mod100 != 11 { return .one }
+            if mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14) { return .few }
+            return .many
+        }
+        if lang == "fr" {
+            let absN = abs(n)
+            return (absN >= 0 && absN < 2) ? .one : .other
+        }
+        return n == 1 ? .one : .other
+    }
+    private static func resolvePluralToken(_ template: String, afterOpen: String.Index, pipe1: String.Index, close: String.Index, vars: [String: Any], lang: String) -> Substring? {
+        let u = template.utf8
+        let afterPipe1 = u.index(after: pipe1)
+        guard let pipe2 = utf8IndexOf(0x7C, in: u, from: afterPipe1, to: close) else { return nil }
+        let afterPipe2 = u.index(after: pipe2)
+        if let pipe3 = utf8IndexOf(0x7C, in: u, from: afterPipe2, to: close) {
+            let afterPipe3 = u.index(after: pipe3)
+            guard let pipe4 = utf8IndexOf(0x7C, in: u, from: afterPipe3, to: close),
+                  utf8IndexOf(0x7C, in: u, from: u.index(after: pipe4), to: close) == nil,
+                  let raw = lookupVar(template[afterOpen..<pipe1], in: vars)
+            else { return nil }
+            let afterPipe4 = u.index(after: pipe4)
+            switch pluralCategory(for: numericCount(raw), lang: lang) {
+            case .one: return template[afterPipe1..<pipe2]
+            case .few: return template[afterPipe2..<pipe3]
+            case .many: return template[afterPipe3..<pipe4]
+            case .other: return template[afterPipe4..<close]
+            }
+        }
+        guard let raw = lookupVar(template[afterOpen..<pipe1], in: vars) else { return nil }
+        let cat = pluralCategory(for: numericCount(raw), lang: lang)
+        return cat == .one ? template[afterPipe1..<pipe2] : template[afterPipe2..<close]
+    }
+    static func interpolate(_ template: String, vars: [String: Any], lang: String = L.lang) -> String {
         let u = template.utf8
         let end = u.endIndex
         guard !vars.isEmpty, let firstOpen = utf8IndexOf(0x7B, in: u, from: u.startIndex, to: end) else { return template }
@@ -48,12 +182,8 @@ enum L {
                 break
             }
             if let pipe1 = utf8IndexOf(0x7C, in: u, from: afterOpen, to: close) {
-                let afterPipe1 = u.index(after: pipe1)
-                if let pipe2 = utf8IndexOf(0x7C, in: u, from: afterPipe1, to: close),
-                   utf8IndexOf(0x7C, in: u, from: u.index(after: pipe2), to: close) == nil,
-                   let raw = lookupVar(template[afterOpen..<pipe1], in: vars) {
-                    let isOne = numericCount(raw) == 1
-                    out.append(contentsOf: isOne ? template[afterPipe1..<pipe2] : template[u.index(after: pipe2)..<close])
+                if let resolved = resolvePluralToken(template, afterOpen: afterOpen, pipe1: pipe1, close: close, vars: vars, lang: lang) {
+                    out.append(contentsOf: resolved)
                     cursor = u.index(after: close)
                     continue
                 }
@@ -76,8 +206,10 @@ enum L {
         }
         return out
     }
-    static func hasKey(_ key: String) -> Bool { lang == "en" ? (enStrings[key] != nil || zhStrings[key] != nil) : (zhStrings[key] != nil || enStrings[key] != nil) }
-    static func resolvePlurals(_ text: String, vars: [String: Any]) -> String {
+    static func hasKey(_ key: String) -> Bool {
+        stringsForLang(lang)[key] != nil || enStrings[key] != nil || zhStrings[key] != nil
+    }
+    static func resolvePlurals(_ text: String, vars: [String: Any], lang: String = L.lang) -> String {
         let u = text.utf8
         let end = u.endIndex
         guard utf8IndexOf(0x7C, in: u, from: u.startIndex, to: end) != nil,
@@ -100,12 +232,8 @@ enum L {
                 break
             }
             if let pipe1 = utf8IndexOf(0x7C, in: u, from: afterOpen, to: close) {
-                let afterPipe1 = u.index(after: pipe1)
-                if let pipe2 = utf8IndexOf(0x7C, in: u, from: afterPipe1, to: close),
-                   utf8IndexOf(0x7C, in: u, from: u.index(after: pipe2), to: close) == nil,
-                   let raw = lookupVar(text[afterOpen..<pipe1], in: vars) {
-                    let isOne = numericCount(raw) == 1
-                    result.append(contentsOf: isOne ? text[afterPipe1..<pipe2] : text[u.index(after: pipe2)..<close])
+                if let resolved = resolvePluralToken(text, afterOpen: afterOpen, pipe1: pipe1, close: close, vars: vars, lang: lang) {
+                    result.append(contentsOf: resolved)
                     cursor = u.index(after: close)
                     continue
                 }
@@ -872,7 +1000,13 @@ private func formatStampFromEpochSec(_ sec: Int64) -> String {
     let tzOff = TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: Double(sec)))
     let t = formatHHMMFromEpochSec(sec, isEn: isEn, tzOffsetSec: tzOff)
     let (m, d) = civilMonthDay(fromLocalEpochSec: sec + Int64(tzOff))
-    return isEn ? "\(m)/\(d) \(t)" : "\(m)月\(d)日 \(t)" // i18n:allow-cjk
+    switch L.lang {
+    case "zh-CN", "zh-TW": return "\(m)月\(d)日 \(t)" // i18n:allow-cjk
+    case "de": return "\(d).\(m). \(t)"
+    case "ru": return "\(d).\(m) \(t)"
+    case "es", "fr": return "\(d)/\(m) \(t)"
+    default: return "\(m)/\(d) \(t)"
+    }
 }
 private func hhmm(_ d: Date) -> String {
     let sec = Int64(floor(d.timeIntervalSince1970))
@@ -3453,4 +3587,58 @@ func applyContextRotationToSession(session: SessionRecord?, rotation rot: Contex
         return next
     }
     return nil
+}
+
+enum HubSegmentedLayout {
+    /// Approximate visual character width where CJK / full-width glyphs count as ~1.75× Latin/Cyrillic.
+    static func visualWidth(of label: String) -> Double {
+        var width = 0.0
+        for scalar in label.unicodeScalars {
+            let v = scalar.value
+            if (0x2E80...0x9FFF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+                || (0xF900...0xFAFF).contains(v)
+                || (0xFF00...0xFFEF).contains(v)
+            {
+                width += 1.75
+            } else {
+                width += 1.0
+            }
+        }
+        return width
+    }
+
+    /// Returns true when equal-width native `.pickerStyle(.segmented)` segments would severely
+    /// truncate or clip at least one localized label on the current width class or Dynamic Type size.
+    static func shouldUseFallback(
+        labels: [String],
+        isCompact: Bool,
+        isAccessibilitySize: Bool = false
+    ) -> Bool {
+        let count = labels.count
+        guard count >= 2 else { return false }
+        if isAccessibilitySize { return true }
+        let maxW = labels.map(visualWidth(of:)).max() ?? 0
+        if isCompact {
+            switch count {
+            case 2: return maxW > 17.5
+            case 3: return maxW > 11.5
+            default: return maxW > 8.0
+            }
+        } else {
+            switch count {
+            case 2: return maxW > 32.0
+            case 3: return maxW > 22.0
+            default: return maxW > 15.0
+            }
+        }
+    }
+
+    static func fallbackGridColumns(labels: [String], isCompact: Bool) -> Int {
+        let maxW = labels.map(visualWidth(of:)).max() ?? 0
+        if isCompact {
+            return maxW > 21.0 ? 1 : 2
+        }
+        return min(max(2, labels.count), maxW > 24.0 ? 2 : 3)
+    }
 }

@@ -1,74 +1,288 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import contextlib; import io; import json; import shutil; import subprocess; import sys; import tempfile; import unittest; from pathlib import Path; sys.path.insert(0, str(Path(__file__).resolve().parent)); import sync_i18n as si
-def _empty_doc() -> dict[str, object]: return {"shared": {}, "native": {}, "web_apple": {}, "web_android": {}, "web": {}, "apple": {}, "android": {}, "overrides": {"web": {}, "apple": {}, "android": {}}}
+
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sync_i18n as si
+
+TWO_LOCALES: tuple[str, ...] = ("en", "zh-CN")
+
+
+def _empty_doc() -> dict[str, object]:
+    return {
+        "shared": {},
+        "native": {},
+        "web_apple": {},
+        "web_android": {},
+        "web": {},
+        "apple": {},
+        "android": {},
+        "overrides": {"web": {}, "apple": {}, "android": {}},
+    }
+
+
 def _write_canonical(root: Path, en_doc: dict[str, object], zh_doc: dict[str, object]) -> None:
-    i18n_dir = root / "i18n"; i18n_dir.mkdir(parents=True, exist_ok=True); (i18n_dir / "en.json").write_text(json.dumps(en_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    (i18n_dir / "zh-CN.json").write_text(json.dumps(zh_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    i18n_dir = root / "i18n"
+    i18n_dir.mkdir(parents=True, exist_ok=True)
+    (i18n_dir / "en.json").write_text(
+        json.dumps(en_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    (i18n_dir / "zh-CN.json").write_text(
+        json.dumps(zh_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+
 class SyncI18nTests(unittest.TestCase):
     def test_scope_resolution_and_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); en = _empty_doc(); zh = _empty_doc(); en["shared"] = {"ok": "OK", "greeting": "Hello {name}"}; zh["shared"] = {"ok": "好", "greeting": "你好 {name}"}; en["native"] = {"tap": "Tap here"}; zh["native"] = {"tap": "轻点此处"}
-            en["web_apple"] = {"quickLook": "Preview"}; zh["web_apple"] = {"quickLook": "预览"}; en["web_android"] = {"webDroid": "Shared WA"}; zh["web_android"] = {"webDroid": "Web 与 Android"}; en["web"] = {"webOnly": "Web Only"}
-            zh["web"] = {"webOnly": "仅 Web"}; en["apple"] = {"appleOnly": "Apple Only"}; zh["apple"] = {"appleOnly": "仅 Apple"}; en["android"] = {"androidOnly": "Android Only"}; zh["android"] = {"androidOnly": "仅 Android"}
-            en["overrides"]["web"]["greeting"] = "Hi <em>{name}</em>"; zh["overrides"]["android"]["tap"] = "点击此处"; _write_canonical(root, en, zh); resolved = si.load_canonical(root, locales=("en", "zh-CN"))
-            self.assertEqual(resolved["en"]["web"], {"ok": "OK", "greeting": "Hi <em>{name}</em>", "quickLook": "Preview", "webDroid": "Shared WA", "webOnly": "Web Only"}); self.assertEqual(resolved["en"]["apple"], {"ok": "OK", "greeting": "Hello {name}", "tap": "Tap here", "quickLook": "Preview", "appleOnly": "Apple Only"}); self.assertEqual(resolved["en"]["android"], {"ok": "OK", "greeting": "Hello {name}", "tap": "Tap here", "webDroid": "Shared WA", "androidOnly": "Android Only"}); self.assertEqual(resolved["zh-CN"]["apple"]["tap"], "轻点此处")
+            root = Path(td)
+            en = _empty_doc()
+            zh = _empty_doc()
+            en["shared"] = {"ok": "OK", "greeting": "Hello {name}"}
+            zh["shared"] = {"ok": "好", "greeting": "你好 {name}"}
+            en["native"] = {"tap": "Tap here"}
+            zh["native"] = {"tap": "轻点此处"}
+            en["web_apple"] = {"quickLook": "Preview"}
+            zh["web_apple"] = {"quickLook": "预览"}
+            en["web_android"] = {"webDroid": "Shared WA"}
+            zh["web_android"] = {"webDroid": "Web 与 Android"}
+            en["web"] = {"webOnly": "Web Only"}
+            zh["web"] = {"webOnly": "仅 Web"}
+            en["apple"] = {"appleOnly": "Apple Only"}
+            zh["apple"] = {"appleOnly": "仅 Apple"}
+            en["android"] = {"androidOnly": "Android Only"}
+            zh["android"] = {"androidOnly": "仅 Android"}
+            en["overrides"]["web"]["greeting"] = "Hi <em>{name}</em>"
+            zh["overrides"]["android"]["tap"] = "点击此处"
+            _write_canonical(root, en, zh)
+            resolved = si.load_canonical(root, locales=TWO_LOCALES)
+            self.assertEqual(
+                resolved["en"]["web"],
+                {
+                    "ok": "OK",
+                    "greeting": "Hi <em>{name}</em>",
+                    "quickLook": "Preview",
+                    "webDroid": "Shared WA",
+                    "webOnly": "Web Only",
+                },
+            )
+            self.assertEqual(
+                resolved["en"]["apple"],
+                {
+                    "ok": "OK",
+                    "greeting": "Hello {name}",
+                    "tap": "Tap here",
+                    "quickLook": "Preview",
+                    "appleOnly": "Apple Only",
+                },
+            )
+            self.assertEqual(
+                resolved["en"]["android"],
+                {
+                    "ok": "OK",
+                    "greeting": "Hello {name}",
+                    "tap": "Tap here",
+                    "webDroid": "Shared WA",
+                    "androidOnly": "Android Only",
+                },
+            )
+            self.assertEqual(resolved["zh-CN"]["apple"]["tap"], "轻点此处")
             self.assertEqual(resolved["zh-CN"]["android"]["tap"], "点击此处")
+
     def test_escaping_edge_cases(self) -> None:
-        sample = {"bKey": "Line1\nLine2\t\"quoted\" 'single' \\slash $var ${expr} <em>html</em> \r\b\f\x00\u2028\u2029", "aKey": "Simple"}; ts_out = si.render_web_ts(sample, "en", "i18n/en.json")
-        self.assertIn("// Code generated by scripts/sync_i18n.py from i18n/en.json. DO NOT EDIT.", ts_out); self.assertIn("export const en: Record<string, string> = {", ts_out); self.assertLess(ts_out.index("  aKey:"), ts_out.index("  bKey:"))
-        self.assertIn(r"""  bKey: 'Line1\nLine2\t"quoted" \'single\' \\slash $var ${expr} <em>html</em> \r\b\f\u0000\u2028\u2029',""", ts_out)
-        if shutil.which("node"): node_check = subprocess.run(["node", "-e", ("const src = require('fs').readFileSync(0, 'utf8')" ".replace(/export const en: Record<string, string> =/, 'const en =')" ".replace(/export default \\w+;\\s*$/, '');" "const obj = new Function(src + '; return en;')();" "process.stdout.write(JSON.stringify(obj));")], input=ts_out, capture_output=True, text=True, check=True); self.assertEqual(json.loads(node_check.stdout), sample)
-        json_out = si.render_apple_json(sample); self.assertIn("<em>html</em>", json_out); self.assertIn("\\u2028\\u2029", json_out); self.assertEqual(json.loads(json_out), sample); self.assertEqual(list(json.loads(json_out).keys()), ["aKey", "bKey"])
-        kt_out = si.render_android_kt(sample, "enStrings", "i18n/en.json"); self.assertIn("package ai.pebble.android.i18n", kt_out); self.assertIn("internal val enStrings: Map<String, String> = mapOf(", kt_out)
-        self.assertLess(kt_out.index('"aKey"'), kt_out.index('"bKey"')); self.assertIn(r'    "bKey" to "Line1\nLine2\t\"quoted\" ' + "'single' " + r'\\slash \$var \${expr} <em>html</em> \r\b\u000c\u0000' + "\u2028\u2029" + '",', kt_out)
+        sample = {
+            "bKey": "Line1\nLine2\t\"quoted\" 'single' \\slash $var ${expr} <em>html</em> \r\b\f\x00\u2028\u2029",
+            "aKey": "Simple",
+        }
+        ts_out = si.render_web_ts(sample, "en", "i18n/en.json")
+        self.assertIn("// Code generated by scripts/sync_i18n.py from i18n/en.json. DO NOT EDIT.", ts_out)
+        self.assertIn("export const en: Record<string, string> = {", ts_out)
+        self.assertIn("export default en;", ts_out)
+        self.assertLess(ts_out.index("  aKey:"), ts_out.index("  bKey:"))
+        self.assertIn(
+            r"""  bKey: 'Line1\nLine2\t"quoted" \'single\' \\slash $var ${expr} <em>html</em> \r\b\f\u0000\u2028\u2029',""",
+            ts_out,
+        )
+        if shutil.which("node"):
+            node_check = subprocess.run(
+                [
+                    "node",
+                    "-e",
+                    (
+                        "const src = require('fs').readFileSync(0, 'utf8')"
+                        ".replace(/export const en: Record<string, string> =/, 'const en =')"
+                        ".replace(/export default en;\\s*$/, '');"
+                        "const obj = new Function(src + '; return en;')();"
+                        "process.stdout.write(JSON.stringify(obj));"
+                    ),
+                ],
+                input=ts_out,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(node_check.stdout), sample)
+        json_out = si.render_apple_json(sample)
+        self.assertIn("<em>html</em>", json_out)
+        self.assertIn("\\u2028\\u2029", json_out)
+        self.assertEqual(json.loads(json_out), sample)
+        self.assertEqual(list(json.loads(json_out).keys()), ["aKey", "bKey"])
+        kt_out = si.render_android_kt(sample, "enStrings", "i18n/en.json")
+        self.assertIn("package ai.pebble.android.i18n", kt_out)
+        self.assertIn("internal val enStrings: Map<String, String> = mapOf(", kt_out)
+        self.assertLess(kt_out.index('"aKey"'), kt_out.index('"bKey"'))
+        self.assertIn(
+            r'    "bKey" to "Line1\nLine2\t\"quoted\" '
+            + "'single' "
+            + r'\\slash \$var \${expr} <em>html</em> \r\b\u000c\u0000'
+            + "\u2028\u2029"
+            + '",',
+            kt_out,
+        )
+
     def test_write_and_check_drift_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); en = _empty_doc(); zh = _empty_doc(); en["shared"] = {"hello": "Hello"}; zh["shared"] = {"hello": "你好"}; _write_canonical(root, en, zh); self.assertEqual(len(si.check_all(root, locales=("en", "zh-CN"))), 6); stderr_buf = io.StringIO()
+            root = Path(td)
+            en = _empty_doc()
+            zh = _empty_doc()
+            en["shared"] = {"hello": "Hello"}
+            zh["shared"] = {"hello": "你好"}
+            _write_canonical(root, en, zh)
+            self.assertEqual(len(si.check_all(root, locales=TWO_LOCALES)), 6)
+            stderr_buf = io.StringIO()
             with contextlib.redirect_stderr(stderr_buf):
                 self.assertEqual(si.main(["--root", str(root), "--locales", "en,zh-CN", "--check"]), 1)
-            self.assertIn("sync_i18n.py --write", stderr_buf.getvalue()); changed = si.write_all(root, locales=("en", "zh-CN")); self.assertEqual(len(changed), 6); self.assertEqual(si.write_all(root, locales=("en", "zh-CN")), []); self.assertEqual(si.check_all(root, locales=("en", "zh-CN")), []); stdout_buf = io.StringIO()
+            self.assertIn("sync_i18n.py --write", stderr_buf.getvalue())
+            changed = si.write_all(root, locales=TWO_LOCALES)
+            self.assertEqual(len(changed), 6)
+            self.assertEqual(si.write_all(root, locales=TWO_LOCALES), [])
+            self.assertEqual(si.check_all(root, locales=TWO_LOCALES), [])
+            stdout_buf = io.StringIO()
             with contextlib.redirect_stdout(stdout_buf):
                 self.assertEqual(si.main(["--root", str(root), "--locales", "en,zh-CN", "--check"]), 0)
-            self.assertIn("OK:", stdout_buf.getvalue()); kt_path = root / "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"; kt_path.write_text(kt_path.read_text(encoding="utf-8").replace("Hello", "Drifted"), encoding="utf-8")
-            errs = si.check_all(root, locales=("en", "zh-CN")); self.assertEqual(len(errs), 1); self.assertIn("StringsEn.kt: out of sync", errs[0])
+            self.assertIn("OK:", stdout_buf.getvalue())
+            kt_path = root / "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"
+            kt_path.write_text(kt_path.read_text(encoding="utf-8").replace("Hello", "Drifted"), encoding="utf-8")
+            errs = si.check_all(root, locales=TWO_LOCALES)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("StringsEn.kt: out of sync", errs[0])
+
     def test_validation_rejects_bad_canonical_files(self) -> None:
         cases: list[tuple[str, object]] = []
-        def dup_scopes(en: dict, zh: dict) -> None: en["shared"]["dup"] = "a"; en["web"]["dup"] = "b"; zh["shared"]["dup"] = "甲"; zh["web"]["dup"] = "乙"
+
+        def dup_scopes(en: dict, zh: dict) -> None:
+            en["shared"]["dup"] = "a"
+            en["web"]["dup"] = "b"
+            zh["shared"]["dup"] = "甲"
+            zh["web"]["dup"] = "乙"
+
         cases.append(("defined in multiple scopes", dup_scopes))
-        def locale_mismatch(en: dict, zh: dict) -> None: en["shared"]["onlyEn"] = "Only EN"
+
+        def locale_mismatch(en: dict, zh: dict) -> None:
+            en["shared"]["onlyEn"] = "Only EN"
+
         cases.append(("key mismatch", locale_mismatch))
-        def wrong_scope_across_locales(en: dict, zh: dict) -> None: en["web"]["k"] = "x"; zh["apple"]["k"] = "y"
+
+        def wrong_scope_across_locales(en: dict, zh: dict) -> None:
+            en["web"]["k"] = "x"
+            zh["apple"]["k"] = "y"
+
         cases.append(("key mismatch", wrong_scope_across_locales))
-        def orphan_override(en: dict, zh: dict) -> None: en["overrides"]["web"]["ghost"] = "x"
+
+        def orphan_override(en: dict, zh: dict) -> None:
+            en["overrides"]["web"]["ghost"] = "x"
+
         cases.append(("orphan override", orphan_override))
-        def single_plat_override(en: dict, zh: dict) -> None: en["web"]["k"] = "a"; zh["web"]["k"] = "甲"; en["overrides"]["web"]["k"] = "b"
+
+        def single_plat_override(en: dict, zh: dict) -> None:
+            en["web"]["k"] = "a"
+            zh["web"]["k"] = "甲"
+            en["overrides"]["web"]["k"] = "b"
+
         cases.append(("single-platform scope", single_plat_override))
-        def out_of_scope_override(en: dict, zh: dict) -> None: en["native"]["k"] = "a"; zh["native"]["k"] = "甲"; en["overrides"]["web"]["k"] = "b"
+
+        def out_of_scope_override(en: dict, zh: dict) -> None:
+            en["native"]["k"] = "a"
+            zh["native"]["k"] = "甲"
+            en["overrides"]["web"]["k"] = "b"
+
         cases.append(("does not include 'web'", out_of_scope_override))
-        def redundant_override(en: dict, zh: dict) -> None: en["shared"]["k"] = "same"; zh["shared"]["k"] = "相同"; en["overrides"]["web"]["k"] = "same"
+
+        def redundant_override(en: dict, zh: dict) -> None:
+            en["shared"]["k"] = "same"
+            zh["shared"]["k"] = "相同"
+            en["overrides"]["web"]["k"] = "same"
+
         cases.append(("redundant override", redundant_override))
-        def dead_base(en: dict, zh: dict) -> None: en["native"]["k"] = "unused"; zh["native"]["k"] = "未使用"; en["overrides"]["apple"]["k"] = "apple"; en["overrides"]["android"]["k"] = "android"
+
+        def dead_base(en: dict, zh: dict) -> None:
+            en["native"]["k"] = "unused"
+            zh["native"]["k"] = "未使用"
+            en["overrides"]["apple"]["k"] = "apple"
+            en["overrides"]["android"]["k"] = "android"
+
         cases.append(("unused base value", dead_base))
-        def bad_key(en: dict, zh: dict) -> None: en["shared"]["bad-key"] = "x"; zh["shared"]["bad-key"] = "甲"
+
+        def bad_key(en: dict, zh: dict) -> None:
+            en["shared"]["bad-key"] = "x"
+            zh["shared"]["bad-key"] = "甲"
+
         cases.append(("invalid i18n key", bad_key))
-        def non_string_val(en: dict, zh: dict) -> None: en["shared"]["k"] = 123; zh["shared"]["k"] = "123"
+
+        def non_string_val(en: dict, zh: dict) -> None:
+            en["shared"]["k"] = 123
+            zh["shared"]["k"] = "123"
+
         cases.append(("value must be a string", non_string_val))
-        def extra_section(en: dict, zh: dict) -> None: en["extra"] = {}; zh["extra"] = {}
+
+        def extra_section(en: dict, zh: dict) -> None:
+            en["extra"] = {}
+            zh["extra"] = {}
+
         cases.append(("unknown sections", extra_section))
+
         for expected_substr, mutator in cases:
             with self.subTest(expected=expected_substr):
                 with tempfile.TemporaryDirectory() as td:
-                    root = Path(td); en = _empty_doc(); zh = _empty_doc(); mutator(en, zh); _write_canonical(root, en, zh)
+                    root = Path(td)
+                    en = _empty_doc()
+                    zh = _empty_doc()
+                    mutator(en, zh)
+                    _write_canonical(root, en, zh)
                     with self.assertRaises(si.CanonicalI18nError) as ctx:
-                        si.load_canonical(root, locales=("en", "zh-CN"))
+                        si.load_canonical(root, locales=TWO_LOCALES)
                     self.assertIn(expected_substr, str(ctx.exception))
+
     def test_duplicate_json_key_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td); en = _empty_doc(); zh = _empty_doc(); _write_canonical(root, en, zh)
-            raw = ('{"shared": {"a": "1", "a": "2"}, "native": {}, "web_apple": {}, ' '"web_android": {}, "web": {}, "apple": {}, "android": {}, ' '"overrides": {"web": {}, "apple": {}, "android": {}}}\n'); (root / "i18n/en.json").write_text(raw, encoding="utf-8")
+            root = Path(td)
+            en = _empty_doc()
+            zh = _empty_doc()
+            _write_canonical(root, en, zh)
+            raw = (
+                '{"shared": {"a": "1", "a": "2"}, "native": {}, "web_apple": {}, '
+                '"web_android": {}, "web": {}, "apple": {}, "android": {}, '
+                '"overrides": {"web": {}, "apple": {}, "android": {}}}\n'
+            )
+            (root / "i18n/en.json").write_text(raw, encoding="utf-8")
             with self.assertRaises(si.CanonicalI18nError) as ctx:
-                si.load_canonical(root)
+                si.load_canonical(root, locales=TWO_LOCALES)
             self.assertIn("duplicate JSON key", str(ctx.exception))
-    def test_repo_i18n_is_in_sync(self) -> None: repo_root = Path(__file__).resolve().parent.parent; repo_locales = tuple(sorted(p.stem for p in (repo_root / "i18n").glob("*.json"))); self.assertEqual(si.check_all(repo_root, locales=repo_locales), [])
-if __name__ == "__main__": unittest.main()
+
+    def test_repo_i18n_is_in_sync(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        self.assertEqual(len(si.LOCALES), 9)
+        self.assertEqual(si.check_all(repo_root), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

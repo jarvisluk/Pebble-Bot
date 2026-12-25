@@ -2781,37 +2781,29 @@ internal fun StageDesktopCanvas(
 
                                 // Inline Display Selector (zero DropdownMenu)
                                 if (displays.size > 1) {
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        displays.forEachIndexed { idx, disp ->
-                                            SegmentedButton(
-                                                selected = disp.id == activeDisplayId,
-                                                onClick = { onSwitchDisplay(disp.id) },
-                                                shape = SegmentedButtonDefaults.itemShape(idx, displays.size),
-                                                icon = {},
-                                                label = { Text("${idx + 1}", maxLines = 1) },
-                                            )
-                                        }
-                                    }
+                                    ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                                        options = displays.mapIndexed { idx, disp -> disp.id to "${idx + 1}" },
+                                        selected = activeDisplayId,
+                                        showCheckIcon = false,
+                                        onSelect = { onSwitchDisplay(it) },
+                                    )
                                 }
 
                                 // Inline Key Remap Selector (zero DropdownMenu)
-                                val remapEntries = remember { DesktopKeyRemapMode.entries }
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    remapEntries.forEachIndexed { idx, mode ->
-                                        val labelRes = when (mode) {
-                                            DesktopKeyRemapMode.AUTO -> R.string.desk_key_remap_auto
-                                            DesktopKeyRemapMode.SWAP_CMD_CTRL -> R.string.desk_key_remap_swap
-                                            DesktopKeyRemapMode.RAW -> R.string.desk_key_remap_raw
-                                        }
-                                        SegmentedButton(
-                                            selected = keyRemapMode == mode,
-                                            onClick = { if (keyRemapMode != mode) onCycleKeyRemapMode() },
-                                            shape = SegmentedButtonDefaults.itemShape(idx, remapEntries.size),
-                                            icon = {},
-                                            label = { Text(stringResource(labelRes), maxLines = 1) },
-                                        )
+                                val remapOptions = DesktopKeyRemapMode.entries.map { mode ->
+                                    val labelRes = when (mode) {
+                                        DesktopKeyRemapMode.AUTO -> R.string.desk_key_remap_auto
+                                        DesktopKeyRemapMode.SWAP_CMD_CTRL -> R.string.desk_key_remap_swap
+                                        DesktopKeyRemapMode.RAW -> R.string.desk_key_remap_raw
                                     }
+                                    mode to stringResource(labelRes)
                                 }
+                                ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                                    options = remapOptions,
+                                    selected = keyRemapMode,
+                                    showCheckIcon = false,
+                                    onSelect = { mode -> if (keyRemapMode != mode) onCycleKeyRemapMode() },
+                                )
 
                                 // Native M3 Switch Group (replaces nested settingsDropdown)
                                 Surface(

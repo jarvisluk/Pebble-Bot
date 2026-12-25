@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "ローカルの Pebble Vault からログイン情報、TOTP コード、パスキーを自動入力します。"
+  },
+  "statusDisconnected": {
+    "message": "未接続"
+  },
+  "statusConnectedVia": {
+    "message": "$1 経由で接続済み"
+  },
+  "btnSaveLoginTitle": {
+    "message": "ログインを保存"
+  },
+  "btnSettingsTitle": {
+    "message": "設定"
+  },
+  "pendingTitle": {
+    "message": "送信したログイン情報を保存しますか？"
+  },
+  "btnSave": {
+    "message": "保存"
+  },
+  "btnDismiss": {
+    "message": "閉じる"
+  },
+  "emptyTitle": {
+    "message": "一致する資格情報がありません"
+  },
+  "emptySub": {
+    "message": "このサイトのログインを保存するか、Pebble Hub の接続を確認してください。"
+  },
+  "btnEmptyAdd": {
+    "message": "このサイトのログインを保存"
+  },
+  "saveHeading": {
+    "message": "ログインを保存"
+  },
+  "btnBack": {
+    "message": "戻る"
+  },
+  "fieldTitle": {
+    "message": "タイトル"
+  },
+  "fieldUrl": {
+    "message": "URL"
+  },
+  "fieldUsername": {
+    "message": "ユーザー名 / メール"
+  },
+  "fieldPassword": {
+    "message": "パスワード"
+  },
+  "fieldTotp": {
+    "message": "TOTP シークレット（任意）"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... または Base32"
+  },
+  "btnSaveToVault": {
+    "message": "Pebble Vault に保存"
+  },
+  "settingsHeading": {
+    "message": "接続"
+  },
+  "fieldTransport": {
+    "message": "通信方式"
+  },
+  "transportAuto": {
+    "message": "自動（Native Messaging 優先、HTTP フォールバック）"
+  },
+  "transportNative": {
+    "message": "Native Messaging のみ（com.pebble.vault）"
+  },
+  "transportHttp": {
+    "message": "ローカル Hub HTTP のみ"
+  },
+  "fieldHubUrl": {
+    "message": "ローカル Hub URL"
+  },
+  "fieldToken": {
+    "message": "Bearer トークン（HTTP 用）"
+  },
+  "tokenPlaceholder": {
+    "message": "デバイスまたはユーザートークン"
+  },
+  "browserSourceLabel": {
+    "message": "ブラウザ種別"
+  },
+  "btnTest": {
+    "message": "テスト"
+  },
+  "btnSaveSettings": {
+    "message": "設定を保存"
+  },
+  "transportLabel": {
+    "message": "通信：$1"
+  },
+  "transportNativeName": {
+    "message": "Native Messaging"
+  },
+  "transportHttpName": {
+    "message": "ローカル Hub HTTP"
+  },
+  "noPage": {
+    "message": "ページなし"
+  },
+  "accountFallback": {
+    "message": "アカウント"
+  },
+  "badgePasskey": {
+    "message": "パスキー"
+  },
+  "btnFill": {
+    "message": "入力"
+  },
+  "bannerFilled": {
+    "message": "資格情報を入力しました。"
+  },
+  "bannerNoForm": {
+    "message": "ログインフォームが見つかりません。"
+  },
+  "btnCopyOtp": {
+    "message": "OTP をコピー"
+  },
+  "bannerOtpCopied": {
+    "message": "TOTP コードをコピーしました。"
+  },
+  "noUsername": {
+    "message": "（ユーザー名なし）"
+  },
+  "bannerSaved": {
+    "message": "Pebble Vault に保存しました。"
+  },
+  "bannerLoginSaved": {
+    "message": "ログインを Pebble Vault に保存しました。"
+  },
+  "bannerSettingsSaved": {
+    "message": "設定を保存しました。"
+  },
+  "bannerPingOk": {
+    "message": "$1 経由で接続済み（$2 件）。"
+  },
+  "errRequestFailed": {
+    "message": "リクエストに失敗しました"
+  }
+}

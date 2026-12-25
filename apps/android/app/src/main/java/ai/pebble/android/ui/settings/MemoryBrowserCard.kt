@@ -8,7 +8,7 @@ import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compo
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             val scopes = listOf("global" to store.t("memScopeGlobal"), "all" to store.t("memScopeAll"))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { scopes.forEachIndexed { idx, (sc, lbl) -> SegmentedButton(selected = memScope == sc, onClick = { onScopeChange(sc) }, shape = SegmentedButtonDefaults.itemShape(idx, scopes.size), label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = scopes, selected = memScope, onSelect = onScopeChange)
             MemoryStatusFilterRow(store = store, statuses = SETTINGS_STATUS_FILTERS, selected = memStatusFilter, candidateCount = candidateCount, accent = p.accent, onAccent = p.onAccent, onSelect = onStatusChange)
             Box {
                 Row(

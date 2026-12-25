@@ -38,6 +38,76 @@
       "keywords": "编程智能体,多智能体,开发者,代码工作区,Git,远程桌面,SSH,后量子密钥库,本地记忆,自动化",
       "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
       "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/zh/"
+    },
+    "zh-Hant": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "本地優先多智慧體開發工作台",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/zh/privacy.html",
+      "promotionalText": "在 iPhone 與 iPad 上隨時統御自有主機的多智慧體開發工作區、Git Worktree 平行協作、本地 Markdown 記憶庫與後量子憑證庫。",
+      "description": "Pebble Bot Hub 將您自託管的多智慧體開發工作區與多裝置算力網格帶入 iPhone 與 iPad，採用「1 Bot = 1 工作區 = 1 工作階段」架構，無需任何雲端中繼帳號。\n\n統一多智慧體編排中樞\n- 透過原生流暢的 SwiftUI 介面，遠端驅動自有主機上的 Claude Code、Codex、OpenCode、Pi 等多款本地程式開發 Agent CLI。\n- 每個專案擁有獨立隔離的工作區，即時呈現串流 Markdown、程式碼差異、工具呼叫軌跡與上下文快取命中率。\n\nGit Worktree 平行 Ripple 協作與 Stage 工作台\n- 在隔離的 Git Worktree 中平行啟動多個子智慧體（Ripple），讓規劃、實作與獨立驗證同步推進且互不衝突。\n- 內建 Stage 工作台，隨時在手機或平板檢視工作區原始碼、架構文件、子任務進度與低延遲遠端桌面畫面。\n\n本地 Markdown 持久記憶引擎\n- 以可讀可控的本地 Markdown 結構化沉澱工程規範與關鍵決策，支援釘選記憶與毫秒級全文檢索。\n\n私有 P2P QUIC 網格與後量子憑證庫（Vault）\n- 內建純 Go 五階段多協定 Happy Eyeballs 競速直連引擎，掃描 QR Code 並透過 6 位 SAS 驗證即可安全連線至 Mac、Linux 與 Windows 主機。\n- 採用 XChaCha20-Poly1305 與混合後量子金鑰交換（X25519 + ML-KEM-1024）保護 SSH 金鑰、API Token 與 TOTP 動態驗證碼，確保明文機密絕不進入 LLM 上下文。",
+      "keywords": "程式開發智慧體,多智慧體,開發者,工作區,Git,遠端桌面,SSH,後量子憑證庫,本地記憶,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
+    },
+    "ja": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "マルチエージェント開発ワークスペース",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/privacy.html",
+      "promotionalText": "iPhoneやiPadからローカルAIコーディングエージェント、Git worktree並列開発、Markdownメモリ、P2P QUICメッシュ、耐量子Vaultを統合管理。",
+      "description": "Pebble Bot Hubは、セルフホスト型のコーディングエージェントと複数デバイスの開発ワークスペースをiPhoneとiPadへ届けるネイティブクライアントです。「1 Bot = 1 ワークスペース = 1 セッション」の明快な設計で、クラウド仲介は不要です。\n\n統合マルチエージェントオーケストレーション\n- Claude Code、Codex、OpenCode、PiなどのローカルCLIエージェントを高速なネイティブSwiftUIから操作できます。\n- プロジェクトごとに独立したワークスペースで、ストリーミングMarkdown、ツール実行履歴、プロンプトキャッシュ指標を確認できます。\n\nGit Worktree並列RippleとStageワークベンチ\n- 分離されたGit worktreeでサブエージェント（Ripple）を並列起動し、ブランチ競合なしで実装と検証を同時進行できます。\n- Stageワークベンチでソースコード、ドキュメント、タスクログ、低遅延リモートデスクトップを並べて確認できます。\n\nローカルMarkdownメモリエンジン\n- 設計規約やプロジェクト知識を可読なローカルMarkdownとして蓄積し、ピン留めや全文検索で即座に参照できます。\n\nプライベートP2P QUICメッシュと耐量子Vault\n- 純Go製の5段階レース接続エンジンとQR＋6桁SAS認証で、Mac・Linux・Windowsへポート開放なしで直結します。\n- XChaCha20-Poly1305とハイブリッド耐量子鍵交換（X25519 + ML-KEM-1024）でSSH鍵やAPIトークン、TOTPを保護し、平文をLLMコンテキストに出しません。",
+      "keywords": "AIエージェント,マルチエージェント,開発者,Git,SSH,リモートデスクトップ,Vault,Markdown,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
+    },
+    "ko": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "멀티 에이전트 코딩 워크스페이스",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/privacy.html",
+      "promotionalText": "iPhone과 iPad에서 로컬 코딩 에이전트, 병렬 Git 워크트리 Ripple, Markdown 메모리, P2P QUIC 메시 및 양자내성 Vault를 통합 제어하세요.",
+      "description": "Pebble Bot Hub는 자체 호스팅 코딩 에이전트와 멀티 디바이스 개발 워크스페이스를 iPhone 및 iPad로 확장합니다. 클라우드 중계 없이 깔끔한 「1 Bot = 1 워크스페이스 = 1 세션」 모델로 동작합니다.\n\n통합 멀티 에이전트 오케스트레이션\n- 빠른 네이티브 SwiftUI 인터페이스에서 호스트의 Claude Code, Codex, OpenCode, Pi 등 로컬 CLI 에이전트를 제어합니다.\n- 프로젝트별 격리된 워크스페이스에서 실시간 Markdown 렌더링, 도구 실행 추적, 프롬프트 캐시 지표를 확인하세요.\n\n병렬 Git 워크트리 Ripple 및 Stage 워크벤치\n- 격리된 Git 워크트리에서 서브 에이전트(Ripple)를 병렬 실행하여 브랜치 충돌 없이 설계, 구현, 검증을 동시에 진행합니다.\n- Stage 워크벤치에서 소스 파일, 아키텍처 문서, 작업 로그, 저지연 원격 데스크톱을 한눈에 검토하세요.\n\n로컬 Markdown 메모리 엔진\n- 읽기 쉬운 로컬 Markdown으로 엔지니어링 규칙과 프로젝트 맥락을 축적하고 즉시 전문 검색할 수 있습니다.\n\n프라이빗 P2P QUIC 메시 & 양자내성 Vault\n- 포트 개방 없이 QR 스캔과 6자리 SAS 인증으로 Mac, Linux, Windows 호스트에 안전하게 직결됩니다.\n- XChaCha20-Poly1305 및 하이브리드 양자내성 키 교환(X25519 + ML-KEM-1024)으로 SSH 키, API 토큰, TOTP를 보호해 평문이 LLM 컨텍스트로 유출되지 않도록 지킵니다.",
+      "keywords": "코딩에이전트,멀티에이전트,개발자,Git,SSH,원격데스크톱,Vault,메시,Markdown,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
+    },
+    "ru": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "Мультиагентная среда кода",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/privacy.html",
+      "promotionalText": "Управляйте локальными ИИ-агентами, параллельными Git worktree Ripples, Markdown-памятью, P2P QUIC-сетью и постквантовым Vault с iPhone и iPad.",
+      "description": "Pebble Bot Hub переносит ваши локальные ИИ-агенты программирования и инженерные рабочие пространства на iPhone и iPad по модели «1 Бот = 1 Пространство = 1 Сессия» без облачных посредников.\n\nЕдиная оркестрация мультиагентов\n- Управляйте локальными CLI-агентами на вашем хосте — Claude Code, Codex, OpenCode, Pi и другими — через быстрый нативный интерфейс SwiftUI.\n- Изолируйте каждый проект с потоковым Markdown, трассировкой инструментов и метриками кэша промптов.\n\nПараллельные Git Worktree Ripples и панель Stage\n- Запускайте параллельных субагентов в изолированных Git worktree (Ripples) без конфликтов веток.\n- Просматривайте исходный код, документацию, логи задач и удалённый рабочий стол с низкой задержкой в Stage.\n\nЛокальная Markdown-память\n- Накапливайте инженерные правила и контекст проекта в читаемых файлах Markdown с закреплением и мгновенным полнотекстовым поиском.\n\nЧастная P2P QUIC-сеть и постквантовое хранилище Vault\n- Подключайтесь напрямую к Mac, Linux и Windows без открытых портов через 5-ступенчатую сеть Mesh и QR-спаривание с 6-значным SAS.\n- Защищайте SSH-ключи, API-токены, пароли и TOTP шифрованием XChaCha20-Poly1305 и X25519 + ML-KEM-1024 — секреты не попадают в контекст LLM.",
+      "keywords": "ИИ агент,мультиагент,разработчик,git,SSH,удалённый рабочий стол,vault,mesh,markdown,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
+    },
+    "es-ES": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "Entorno Multiagente de Código",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/privacy.html",
+      "promotionalText": "Orquesta tus agentes de código locales, Git worktrees paralelos (Ripples), memoria Markdown, red P2P QUIC y Vault poscuántico desde iPhone y iPad.",
+      "description": "Pebble Bot Hub lleva tus agentes de programación autoalojados y espacios de trabajo multidispositivo a iPhone y iPad con una arquitectura limpia «1 Bot = 1 Espacio = 1 Sesión» y sin intermediarios en la nube.\n\nOrquestación multiagente unificada\n- Controla los agentes CLI locales de tu equipo —Claude Code, Codex, OpenCode, Pi y más— desde una interfaz SwiftUI rápida y nativa.\n- Mantén cada proyecto aislado con Markdown en tiempo real, trazas de herramientas y telemetría de caché de prompts.\n\nRipples en Git Worktree paralelos y mesa Stage\n- Lanza subagentes paralelos en Git worktrees aislados (Ripples) para planificar, implementar y verificar sin conflictos de ramas.\n- Revisa código fuente, documentos Markdown, registros de tareas y escritorio remoto de baja latencia en Stage.\n\nMotor de memoria Markdown local\n- Acumula contexto y convenciones de ingeniería en archivos Markdown legibles con búsqueda de texto completo instantánea.\n\nRed privada P2P QUIC y Vault poscuántico\n- Conéctate directamente a tus equipos Mac, Linux y Windows sin abrir puertos mediante emparejamiento QR y código SAS de 6 dígitos.\n- Protege claves SSH, tokens API, accesos y códigos TOTP con XChaCha20-Poly1305 e intercambio de claves híbrido (X25519 + ML-KEM-1024), manteniendo los secretos fuera del contexto del LLM.",
+      "keywords": "agente IA,multiagente,desarrollador,git worktree,SSH,escritorio remoto,vault,mesh,markdown,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
+    },
+    "fr-FR": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "Espace de code multi-agents",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/privacy.html",
+      "promotionalText": "Orchestrez vos agents de code locaux, Git worktrees parallèles (Ripples), mémoire Markdown, réseau P2P QUIC et Vault post-quantique sur iPhone et iPad.",
+      "description": "Pebble Bot Hub réunit vos agents de programmation auto-hébergés et vos espaces multi-appareils sur iPhone et iPad selon un modèle clair « 1 Bot = 1 Espace = 1 Session », sans intermédiaire cloud.\n\nOrchestration multi-agents unifiée\n- Pilotez vos agents CLI locaux — Claude Code, Codex, OpenCode, Pi et plus encore — depuis une interface SwiftUI native et fluide.\n- Isolez chaque projet avec rendu Markdown en direct, traces d’outils et télémétrie de cache de prompt.\n\nRipples Git Worktree parallèles et établi Stage\n- Lancez des sous-agents parallèles dans des Git worktrees isolés (Ripples) pour avancer sans conflits de branches.\n- Consultez code source, documentation Markdown, journaux de tâches et bureau à distance basse latence côte à côte dans Stage.\n\nMoteur de mémoire Markdown locale\n- Capitalisez vos conventions et décisions d’ingénierie dans des fichiers Markdown lisibles avec recherche plein texte instantanée.\n\nRéseau privé P2P QUIC et Vault post-quantique\n- Reliez directement vos machines Mac, Linux et Windows sans ouvrir de ports grâce à l’appairage QR et au code SAS à 6 chiffres.\n- Protégez clés SSH, jetons API, identifiants et codes TOTP avec XChaCha20-Poly1305 et X25519 + ML-KEM-1024, sans jamais exposer les secrets en clair au LLM.",
+      "keywords": "agent code,multi-agents,développeur,git,SSH,bureau à distance,vault,mesh,markdown,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
+    },
+    "de-DE": {
+      "name": "Pebble Bot Hub",
+      "subtitle": "Multi-Agent-Coding-Workspace",
+      "privacyPolicyUrl": "https://jarvisluk.github.io/Pebble-Bot/privacy.html",
+      "promotionalText": "Steuere lokale Coding-Agenten, parallele Git-Worktree-Ripples, Markdown-Speicher, P2P-QUIC-Mesh und Post-Quanten-Vault auf iPhone und iPad.",
+      "description": "Pebble Bot Hub bringt deine selbst gehosteten Coding-Agenten und geräteübergreifenden Entwickler-Workspaces auf iPhone und iPad – nach dem klaren Prinzip „1 Bot = 1 Workspace = 1 Sitzung“, ganz ohne Cloud-Vermittler.\n\nEinheitliche Multi-Agent-Orchestrierung\n- Steuere lokale CLI-Agenten wie Claude Code, Codex, OpenCode und Pi über eine schnelle, native SwiftUI-Oberfläche.\n- Isoliere jedes Projekt mit Live-Markdown-Rendering, Tool-Traces und Prompt-Cache-Telemetrie.\n\nParallele Git-Worktree-Ripples & Stage-Workbench\n- Starte parallele Sub-Agenten in isolierten Git-Worktrees (Ripples) ohne Branch-Konflikte.\n- Prüfe Quellcode, Markdown-Dokumentation, Task-Logs und latenzarmen Remote Desktop v2 direkt in Stage.\n\nLokale Markdown-Wissensbasis\n- Halte Projektkonventionen und Entscheidungen in lesbaren Markdown-Dateien lokal fest – mit angepinnten Einträgen und Volltextsuche.\n\nPrivates P2P-QUIC-Mesh & Post-Quanten-Vault\n- Verbinde Mac, Linux und Windows direkt ohne offene Ports per QR-Code und 6-stelligem SAS-Abgleich.\n- Schütze SSH-Schlüssel, API-Tokens, Logins und TOTP-Codes mit XChaCha20-Poly1305 und hybridem X25519 + ML-KEM-1024, sodass Klartext-Geheimnisse nie im LLM-Kontext landen.",
+      "keywords": "Coding-Agent,Multi-Agent,Entwickler,Git,SSH,Remote Desktop,Vault,Mesh,Markdown,MCP",
+      "supportUrl": "https://github.com/jarvisluk/Pebble-Bot/issues",
+      "marketingUrl": "https://jarvisluk.github.io/Pebble-Bot/"
     }
   },
   "primaryLocale": "en-US",

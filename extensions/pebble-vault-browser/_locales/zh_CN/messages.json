@@ -1,0 +1,149 @@
+{
+  "extName": {
+    "message": "Pebble Vault"
+  },
+  "extDescription": {
+    "message": "从本地 Pebble Vault 自动填充网站登录凭据、实时 TOTP 验证码与通行密钥。"
+  },
+  "statusDisconnected": {
+    "message": "未连接"
+  },
+  "statusConnectedVia": {
+    "message": "已通过 $1 连接"
+  },
+  "btnSaveLoginTitle": {
+    "message": "保存登录凭据"
+  },
+  "btnSettingsTitle": {
+    "message": "设置"
+  },
+  "pendingTitle": {
+    "message": "保存刚才提交的登录信息？"
+  },
+  "btnSave": {
+    "message": "保存"
+  },
+  "btnDismiss": {
+    "message": "忽略"
+  },
+  "emptyTitle": {
+    "message": "没有匹配的凭据"
+  },
+  "emptySub": {
+    "message": "为此网站保存登录信息，或检查 Pebble Hub 连接状态。"
+  },
+  "btnEmptyAdd": {
+    "message": "为此网站保存登录凭据"
+  },
+  "saveHeading": {
+    "message": "保存登录凭据"
+  },
+  "btnBack": {
+    "message": "返回"
+  },
+  "fieldTitle": {
+    "message": "标题"
+  },
+  "fieldUrl": {
+    "message": "网址"
+  },
+  "fieldUsername": {
+    "message": "用户名 / 邮箱"
+  },
+  "fieldPassword": {
+    "message": "密码"
+  },
+  "fieldTotp": {
+    "message": "TOTP 密钥（可选）"
+  },
+  "totpPlaceholder": {
+    "message": "otpauth://... 或 Base32"
+  },
+  "btnSaveToVault": {
+    "message": "保存到 Pebble Vault"
+  },
+  "settingsHeading": {
+    "message": "连接设置"
+  },
+  "fieldTransport": {
+    "message": "传输方式"
+  },
+  "transportAuto": {
+    "message": "自动（优先原生消息，回退 HTTP）"
+  },
+  "transportNative": {
+    "message": "仅原生消息（com.pebble.vault）"
+  },
+  "transportHttp": {
+    "message": "仅本地 Hub HTTP"
+  },
+  "fieldHubUrl": {
+    "message": "本地 Hub 地址"
+  },
+  "fieldToken": {
+    "message": "访问令牌（HTTP 回退）"
+  },
+  "tokenPlaceholder": {
+    "message": "设备或用户令牌"
+  },
+  "browserSourceLabel": {
+    "message": "浏览器来源"
+  },
+  "btnTest": {
+    "message": "测试"
+  },
+  "btnSaveSettings": {
+    "message": "保存设置"
+  },
+  "transportLabel": {
+    "message": "传输：$1"
+  },
+  "transportNativeName": {
+    "message": "原生消息"
+  },
+  "transportHttpName": {
+    "message": "本地 Hub HTTP"
+  },
+  "noPage": {
+    "message": "无页面"
+  },
+  "accountFallback": {
+    "message": "账号"
+  },
+  "badgePasskey": {
+    "message": "通行密钥"
+  },
+  "btnFill": {
+    "message": "填充"
+  },
+  "bannerFilled": {
+    "message": "已填充凭据。"
+  },
+  "bannerNoForm": {
+    "message": "当前页面未找到登录表单。"
+  },
+  "btnCopyOtp": {
+    "message": "复制验证码"
+  },
+  "bannerOtpCopied": {
+    "message": "已复制 TOTP 验证码。"
+  },
+  "noUsername": {
+    "message": "（无用户名）"
+  },
+  "bannerSaved": {
+    "message": "已保存到 Pebble Vault。"
+  },
+  "bannerLoginSaved": {
+    "message": "登录凭据已保存到 Pebble Vault。"
+  },
+  "bannerSettingsSaved": {
+    "message": "设置已保存。"
+  },
+  "bannerPingOk": {
+    "message": "已通过 $1 连接（$2 条凭据）。"
+  },
+  "errRequestFailed": {
+    "message": "请求失败"
+  }
+}

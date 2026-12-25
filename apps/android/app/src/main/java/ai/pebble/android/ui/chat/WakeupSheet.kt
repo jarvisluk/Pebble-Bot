@@ -187,18 +187,11 @@ internal fun WakeupSheet(
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                val modes = listOf("dep" to store.t("wakeupModeDep"), "timer" to store.t("wakeupModeTimer"))
-                modes.forEachIndexed { idx, (key, label) ->
-                    SegmentedButton(
-                        selected = mode == key,
-                        onClick = { mode = key; err = "" },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
-                    ) {
-                        Text(text = label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = listOf("dep" to store.t("wakeupModeDep"), "timer" to store.t("wakeupModeTimer")),
+                selected = mode,
+                onSelect = { mode = it; err = "" },
+            )
 
             if (mode == "dep") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -276,18 +269,11 @@ internal fun WakeupSheet(
                             fontSize = PebbleFont.secondary,
                             fontWeight = FontWeight.Medium,
                         )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            val rules = listOf("all" to store.t("wakeupWaitAll"), "any" to store.t("wakeupWaitAny"))
-                            rules.forEachIndexed { idx, (key, label) ->
-                                SegmentedButton(
-                                    selected = waitMode == key,
-                                    onClick = { waitMode = key },
-                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = rules.size),
-                                ) {
-                                    Text(text = label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                            options = listOf("all" to store.t("wakeupWaitAll"), "any" to store.t("wakeupWaitAny")),
+                            selected = waitMode,
+                            onSelect = { waitMode = it },
+                        )
                     }
                 }
 

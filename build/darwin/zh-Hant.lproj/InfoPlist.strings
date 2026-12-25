@@ -1,0 +1,5 @@
+"NSAppleEventsUsageDescription" = "Pebble 需要自動化權限，以便在開啟「遠端電腦控制」時控制此 Mac 上的 App。";
+"NSDesktopFolderUsageDescription" = "Pebble 需要存取您的「桌面」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
+"NSDocumentsFolderUsageDescription" = "Pebble 需要存取您的「文件」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
+"NSDownloadsFolderUsageDescription" = "Pebble 需要存取您的「下載項目」資料夾，以便在開啟「遠端電腦控制」時讀寫檔案。";
+"NSLocalNetworkUsageDescription" = "連線至同一區域網路內的 Pebble 主電腦。";

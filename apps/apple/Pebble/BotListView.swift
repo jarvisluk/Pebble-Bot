@@ -180,7 +180,7 @@ struct BotListView: View {
                             Image(systemName: "display")
                             if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 3, y: -3) }
                         }
-                        Text(hub.t("remoteDesktop")).lineLimit(1)
+                        Text(hub.t("remoteDesktop")).lineLimit(1).minimumScaleFactor(0.8)
                     }.font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(.primary).padding(.horizontal, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -192,12 +192,12 @@ struct BotListView: View {
                             Image(systemName: "display")
                             if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 3, y: -3) }
                         }
-                        Text(hub.t("remoteDesktop")).lineLimit(1)
+                        Text(hub.t("remoteDesktop")).lineLimit(1).minimumScaleFactor(0.8)
                     }.font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(.primary).padding(.horizontal, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle())
                 }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false)).disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("sidebar.footer.desktop")
             }
             Spacer(minLength: 4)
-            Button { router.openSettings(compact: compact) } label: { Label(hub.t("settings"), systemImage: "gearshape").font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false)).accessibilityIdentifier("sidebar.footer.settings")
+            Button { router.openSettings(compact: compact) } label: { Label(hub.t("settings"), systemImage: "gearshape").font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false)).accessibilityIdentifier("sidebar.footer.settings")
         }.padding(.horizontal, 10).padding(.vertical, compact ? 8 : 6)
     }
     @ViewBuilder private func botRowItem(idx: Int, bot: BotStatus, pinned: Bool, active: Bool) -> some View {
@@ -338,12 +338,20 @@ struct BotListView: View {
     }
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
         let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"; let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return HStack(alignment: .center, spacing: 8) {
-            Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true); HStack(spacing: 4) { Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).layoutPriority(1); if !reason.isEmpty { Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true); Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) } }.frame(maxWidth: .infinity, alignment: .leading)
+        return HubAdaptiveBannerRow {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true)
+                HStack(spacing: 4) {
+                    Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                    if !reason.isEmpty {
+                        Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true)
+                        Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
+                    }
+                }
+            }
+        } actions: {
             Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
         }.padding(.vertical, 2)
     }
 }

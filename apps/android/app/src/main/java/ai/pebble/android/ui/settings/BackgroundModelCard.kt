@@ -64,29 +64,15 @@ internal fun BackgroundModelCard(
                 Text(text = store.t("bgModelLegacyHint"), color = p.text2, fontSize = PebbleFont.caption)
             }
             val providers = listOf("harness" to store.t("bgModelProviderHarness"), "openai" to store.t("bgModelProviderOpenAI"))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                providers.forEachIndexed { idx, (key, label) ->
-                    SegmentedButton(
-                        selected = draft.provider == key,
-                        onClick = {
-                            if (draft.provider != key) {
-                                update(draft.copy(provider = key))
-                            }
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(idx, providers.size),
-                        label = {
-                            Text(
-                                text = label,
-                                fontSize = PebbleFont.secondary,
-                                lineHeight = PebbleFont.secondary * 1.15f,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
-            }
+            ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                options = providers,
+                selected = draft.provider,
+                onSelect = { key ->
+                    if (draft.provider != key) {
+                        update(draft.copy(provider = key))
+                    }
+                },
+            )
             if (draft.provider == "harness") {
                 HarnessModelInputWithMenu(
                     harness = draft.harness,

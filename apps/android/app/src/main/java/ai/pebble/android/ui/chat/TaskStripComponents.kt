@@ -148,7 +148,7 @@ internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { va
         },
     )
     val filters = listOf(TaskFilterKind.ALL to store.t("taskFilterAll"), TaskFilterKind.WORKER to store.t("taskFilterWorkers"), TaskFilterKind.ROUTINE to store.t("taskFilterRoutines"), TaskFilterKind.DESKTOP to store.t("taskFilterDesktop"))
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { filters.forEachIndexed { idx, (kind, label) -> SegmentedButton(selected = filter == kind, onClick = { filter = kind }, shape = SegmentedButtonDefaults.itemShape(idx, filters.size), label = { Text(label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = filters, selected = filter, fontSize = PebbleFont.caption, onSelect = { filter = it })
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             if (filtered.isEmpty()) { Text(store.t("taskEmpty"), color = p.mute, fontSize = PebbleFont.secondary) } else {

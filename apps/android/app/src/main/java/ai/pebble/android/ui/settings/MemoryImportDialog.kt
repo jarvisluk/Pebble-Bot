@@ -102,27 +102,16 @@ internal fun MemoryImportDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    steps.forEachIndexed { idx, (num, label) ->
-                        SegmentedButton(
-                            selected = step == num,
-                            onClick = {
-                                if (num != 3 || preview != null || commitRes != null) {
-                                    step = num
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(idx, steps.size),
-                            label = {
-                                Text(
-                                    label,
-                                    fontSize = PebbleFont.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
+                ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                    options = steps,
+                    selected = step,
+                    fontSize = PebbleFont.caption,
+                    onSelect = { num ->
+                        if (num != 3 || preview != null || commitRes != null) {
+                            step = num
+                        }
+                    },
+                )
 
                 Text(
                     text = store.t("memImportSafetyNote"),
@@ -160,40 +149,18 @@ internal fun MemoryImportDialog(
                     }
 
                     2 -> {
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            sources.forEachIndexed { idx, (value, label) ->
-                                SegmentedButton(
-                                    selected = source == value,
-                                    onClick = { source = value },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, sources.size),
-                                    label = {
-                                        Text(
-                                            label,
-                                            fontSize = PebbleFont.caption,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            strategies.forEachIndexed { idx, (value, label) ->
-                                SegmentedButton(
-                                    selected = strategy == value,
-                                    onClick = { strategy = value },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, strategies.size),
-                                    label = {
-                                        Text(
-                                            label,
-                                            fontSize = PebbleFont.caption,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                )
-                            }
-                        }
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                            options = sources,
+                            selected = source,
+                            fontSize = PebbleFont.caption,
+                            onSelect = { source = it },
+                        )
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(
+                            options = strategies,
+                            selected = strategy,
+                            fontSize = PebbleFont.caption,
+                            onSelect = { strategy = it },
+                        )
                         Text(
                             text = store.t(if (strategy == "append") "memImportStrategyAppendDesc" else "memImportStrategyMergeDesc"),
                             color = p.mute,

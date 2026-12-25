@@ -1,0 +1,65 @@
+{
+  "en": {
+    "openPebble": "Open Pebble",
+    "openDataFolder": "Open Data Folder",
+    "launchAtLogin": "Launch at Login",
+    "startWithoutWindow": "Start Without Window",
+    "quit": "Quit"
+  },
+  "zh-CN": {
+    "openPebble": "打开 Pebble",
+    "openDataFolder": "打开数据目录",
+    "launchAtLogin": "登录时启动",
+    "startWithoutWindow": "启动时不显示窗口",
+    "quit": "退出"
+  },
+  "zh-TW": {
+    "openPebble": "開啟 Pebble",
+    "openDataFolder": "開啟資料目錄",
+    "launchAtLogin": "登入時啟動",
+    "startWithoutWindow": "啟動時不顯示視窗",
+    "quit": "結束"
+  },
+  "ja": {
+    "openPebble": "Pebble を開く",
+    "openDataFolder": "データフォルダを開く",
+    "launchAtLogin": "ログイン時に起動",
+    "startWithoutWindow": "ウィンドウなしで起動",
+    "quit": "終了"
+  },
+  "ko": {
+    "openPebble": "Pebble 열기",
+    "openDataFolder": "데이터 폴더 열기",
+    "launchAtLogin": "로그인 시 자동 시작",
+    "startWithoutWindow": "창 없이 시작",
+    "quit": "종료"
+  },
+  "ru": {
+    "openPebble": "Открыть Pebble",
+    "openDataFolder": "Открыть папку данных",
+    "launchAtLogin": "Запускать при входе",
+    "startWithoutWindow": "Запускать без окна",
+    "quit": "Выход"
+  },
+  "es": {
+    "openPebble": "Abrir Pebble",
+    "openDataFolder": "Abrir carpeta de datos",
+    "launchAtLogin": "Iniciar al iniciar sesión",
+    "startWithoutWindow": "Iniciar sin ventana",
+    "quit": "Salir"
+  },
+  "fr": {
+    "openPebble": "Ouvrir Pebble",
+    "openDataFolder": "Ouvrir le dossier de données",
+    "launchAtLogin": "Lancer à la connexion",
+    "startWithoutWindow": "Démarrer sans fenêtre",
+    "quit": "Quitter"
+  },
+  "de": {
+    "openPebble": "Pebble öffnen",
+    "openDataFolder": "Datenordner öffnen",
+    "launchAtLogin": "Bei Anmeldung starten",
+    "startWithoutWindow": "Ohne Fenster starten",
+    "quit": "Beenden"
+  }
+}

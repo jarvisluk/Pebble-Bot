@@ -5,7 +5,7 @@ import WidgetKit
 
 private enum LiveActivityL10n {
     static func t(_ key: String) -> String {
-        let code = PebbleSharedStore.isEnglish ? "en" : "zh-Hans"
+        let code = PebbleSharedStore.preferredLprojCode
         if let path = Bundle.main.path(forResource: code, ofType: "lproj"), let bundle = Bundle(path: path) {
             return bundle.localizedString(forKey: key, value: nil, table: nil)
         }

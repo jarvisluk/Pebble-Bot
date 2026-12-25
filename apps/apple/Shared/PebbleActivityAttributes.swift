@@ -188,18 +188,25 @@ enum PebbleLiveActivityToolKind: String, Codable, Equatable, CaseIterable, Senda
         }
     }
 
-    private static let zhStrings: [String: String] = {
-        let candidates: [String?] = [
-            Bundle.main.path(forResource: "zh-Hans", ofType: "lproj").map { ($0 as NSString).appendingPathComponent("Localizable.strings") },
-            "apps/apple/PebbleLiveActivity/zh-Hans.lproj/Localizable.strings"
-        ]
-        for case let path? in candidates where FileManager.default.fileExists(atPath: path) {
-            if let dict = NSDictionary(contentsOfFile: path) as? [String: String] {
-                return dict
+    private static let allLocalizedStrings: [[String: String]] = {
+        let codes = ["zh-Hans", "zh-Hant", "ja", "ko", "ru", "es", "fr", "de"]
+        var maps: [[String: String]] = []
+        for code in codes {
+            let candidates: [String?] = [
+                Bundle.main.path(forResource: code, ofType: "lproj").map { ($0 as NSString).appendingPathComponent("Localizable.strings") },
+                "apps/apple/PebbleLiveActivity/\(code).lproj/Localizable.strings"
+            ]
+            for case let path? in candidates where FileManager.default.fileExists(atPath: path) {
+                if let dict = NSDictionary(contentsOfFile: path) as? [String: String] {
+                    maps.append(dict)
+                    break
+                }
             }
         }
-        return [:]
+        return maps
     }()
+
+    private static let zhStrings: [String: String] = allLocalizedStrings.first ?? [:]
 
     private static let thinkingExact: Set<String> = {
         var set: Set<String> = [
@@ -208,13 +215,15 @@ enum PebbleLiveActivityToolKind: String, Codable, Equatable, CaseIterable, Senda
             "automation resumed",
             "takeover resolved", "takeover completed"
         ]
-        for key in ["la.status.thinking", "la.status.queued", "la.status.resumed", "la.status.takeoverDone"] {
-            if let val = zhStrings[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !val.isEmpty {
-                set.insert(val)
-                let stripped = val.trimmingCharacters(in: CharacterSet(charactersIn: ".…"))
-                if !stripped.isEmpty {
-                    set.insert(stripped)
-                    set.insert(stripped + "...")
+        for dict in allLocalizedStrings {
+            for key in ["la.status.thinking", "la.status.queued", "la.status.resumed", "la.status.takeoverDone"] {
+                if let val = dict[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !val.isEmpty {
+                    set.insert(val)
+                    let stripped = val.trimmingCharacters(in: CharacterSet(charactersIn: ".…"))
+                    if !stripped.isEmpty {
+                        set.insert(stripped)
+                        set.insert(stripped + "...")
+                    }
                 }
             }
         }
@@ -395,6 +404,10 @@ enum PebbleLiveActivityToolKind: String, Codable, Equatable, CaseIterable, Senda
         return nil
     }
 
+    static func localizedValues(_ key: String) -> [String] {
+        allLocalizedStrings.compactMap { $0[key]?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
     static func localizedZhValue(_ key: String) -> String? {
         zhStrings[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -528,12 +541,42 @@ enum PebbleSharedStore {
         defaults?.set(lang, forKey: "preferredLang")
     }
 
-    static var isEnglish: Bool {
+    static func normalizeLocaleCode(_ raw: String) -> String {
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        if norm == "zh" || norm.hasPrefix("zh-") {
+            let parts = norm.split(separator: "-")
+            if parts.contains(where: { $0 == "hant" || $0 == "tw" || $0 == "hk" || $0 == "mo" }) {
+                return "zh-TW"
+            }
+            return "zh-CN"
+        }
+        let primary = String(norm.split(separator: "-").first ?? Substring(norm))
+        switch primary {
+        case "ja", "ko", "ru", "es", "fr", "de": return primary
+        default: return "en"
+        }
+    }
+
+    static var preferredLang: String {
         if let saved = defaults?.string(forKey: "preferredLang"), !saved.isEmpty {
-            return saved == "en"
+            return normalizeLocaleCode(saved)
         }
         let sys = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
-        return !sys.lowercased().hasPrefix("zh")
+        return normalizeLocaleCode(sys)
+    }
+
+    static var preferredLprojCode: String {
+        switch preferredLang {
+        case "zh-CN": return "zh-Hans"
+        case "zh-TW": return "zh-Hant"
+        default: return preferredLang
+        }
+    }
+
+    static var isEnglish: Bool {
+        preferredLang == "en"
     }
 }
 
