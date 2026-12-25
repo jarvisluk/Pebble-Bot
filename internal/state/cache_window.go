@@ -181,27 +181,30 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 
 	s.cacheWindowObsMu.Lock()
 	curCount, known := s.cacheWindowObsCounts[obs.ProfileKey]
-	s.cacheWindowObsMu.Unlock()
-	if !known {
-		if err := s.reader().QueryRow(`SELECT COUNT(1) FROM cache_window_observations WHERE profile_key = ?`, obs.ProfileKey).Scan(&curCount); err != nil {
-			curCount = MaxCacheWindowObservationsPerProfile
-		}
-		s.cacheWindowObsMu.Lock()
-		if s.cacheWindowObsCounts == nil {
-			s.cacheWindowObsCounts = make(map[string]int, 16)
-		}
-		if existing, ok := s.cacheWindowObsCounts[obs.ProfileKey]; ok {
-			curCount = existing
-		} else {
-			s.cacheWindowObsCounts[obs.ProfileKey] = curCount
-		}
+	if known {
+		nextCount := curCount + 1
+		s.cacheWindowObsCounts[obs.ProfileKey] = nextCount
 		s.cacheWindowObsMu.Unlock()
+		return s.appendCacheWindowObservationWithCount(obs, botID, sessionID, hitInt, nextCount)
 	}
-
+	s.cacheWindowObsMu.Unlock()
+	if err := s.reader().QueryRow(`SELECT COUNT(1) FROM cache_window_observations WHERE profile_key = ?`, obs.ProfileKey).Scan(&curCount); err != nil {
+		curCount = MaxCacheWindowObservationsPerProfile
+	}
 	s.cacheWindowObsMu.Lock()
-	nextCount := s.cacheWindowObsCounts[obs.ProfileKey] + 1
+	if s.cacheWindowObsCounts == nil {
+		s.cacheWindowObsCounts = make(map[string]int, 16)
+	}
+	if existing, ok := s.cacheWindowObsCounts[obs.ProfileKey]; ok {
+		curCount = existing
+	}
+	nextCount := curCount + 1
 	s.cacheWindowObsCounts[obs.ProfileKey] = nextCount
 	s.cacheWindowObsMu.Unlock()
+	return s.appendCacheWindowObservationWithCount(obs, botID, sessionID, hitInt, nextCount)
+}
+
+func (s *Store) appendCacheWindowObservationWithCount(obs CacheWindowObservation, botID, sessionID string, hitInt, nextCount int) (CacheWindowObservation, error) {
 
 	if nextCount <= MaxCacheWindowObservationsPerProfile {
 		var (
@@ -238,7 +241,9 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 	defer func() { _ = tx.Rollback() }()
 	var res sql.Result
 	if st := s.getCachedLazyStmt(lazyStmtInsertCacheWindowObs); st != nil {
-		res, err = tx.Stmt(st).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.RotateDecision, obs.CreatedAt)
+		ins := tx.Stmt(st)
+		res, err = ins.Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.RotateDecision, obs.CreatedAt)
+		_ = ins.Close()
 	} else {
 		res, err = tx.Exec(
 			`

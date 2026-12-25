@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var sessionSelectColsS = prefixCols(sessionSelectCols, "s.")
+
 func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) {
 	limit := opts.Limit
 	zzIf(limit <= 0, func() { limit = 20 })
@@ -30,7 +32,7 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 	query := strings.TrimSpace(opts.Query)
 	if query == "" {
 		sqlStr := `
-			SELECT ` + prefixCols(sessionSelectCols, "s.") + `
+			SELECT ` + sessionSelectColsS + `
 			FROM sessions s
 			WHERE ` + strings.Join(where, " AND ") + `
 			ORDER BY CASE WHEN s.status = 'active' THEN 1 ELSE 0 END ASC,
@@ -50,7 +52,7 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 	}
 	buildSearchSQL := func(msgClause string) string {
 		return `
-		SELECT DISTINCT ` + prefixCols(sessionSelectCols, "s.") + `
+		SELECT DISTINCT ` + sessionSelectColsS + `
 		FROM sessions s
 		WHERE ` + strings.Join(where, " AND ") + `
 		  AND (
@@ -194,23 +196,36 @@ func (s *Store) sessionSnippetsBatch(sessionIDs []string, query string, maxPerSe
 		return nil, err
 	}
 	defer rows.Close()
-	var rawText sql.RawBytes
+	var rawSID, rawID, rawRole, rawText, rawCreatedAt sql.RawBytes
+	targetSessions := len(sessionIDs)
+	filledSessions := 0
 	for rows.Next() {
-		var sid, id, role, createdAt string
 		var turn int
-		if err := rows.Scan(&sid, &id, &turn, &role, &rawText, &createdAt); err != nil {
+		if err := rows.Scan(&rawSID, &rawID, &turn, &rawRole, &rawText, &rawCreatedAt); err != nil {
 			continue
 		}
-		if len(result[sid]) >= maxPerSession {
+		snips := result[string(rawSID)]
+		if len(snips) >= maxPerSession {
 			continue
 		}
-		result[sid] = append(result[sid], SearchSnippet{
-			MessageID: id,
+		sid := string(rawSID)
+		if snips == nil {
+			snips = make([]SearchSnippet, 0, maxPerSession)
+		}
+		snips = append(snips, SearchSnippet{
+			MessageID: string(rawID),
 			Turn:      turn,
-			Role:      role,
+			Role:      string(rawRole),
 			Excerpt:   buildSnippetExcerpt(string(rawText), query, 160),
-			CreatedAt: createdAt,
+			CreatedAt: string(rawCreatedAt),
 		})
+		result[sid] = snips
+		if len(snips) == maxPerSession {
+			filledSessions++
+			if filledSessions >= targetSessions {
+				break
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -296,32 +296,30 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		return nil, err
 	}
 	rotRows.Close()
-	msgWhere, msgArgs := `m.created_at >= ? AND s.harness != ''`, []any{cutoff}
+	msgWhere, msgArgs := `created_at >= ?`, []any{cutoff}
 	if botID != "" {
-		msgWhere = `m.bot_id = ? AND m.created_at >= ? AND s.harness != ''`
+		msgWhere = `bot_id = ? AND created_at >= ?`
 		msgArgs = []any{botID, cutoff}
 	}
 	rows, err := s.reader().Query(
 		`
 		SELECT
-			m.id,
-			s.harness,
-			m.session_id,
-			m.turn,
-			m.context_tokens,
-			m.first_step_context_tokens,
-			CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
-			m.cache_read_tokens,
-			m.cache_write_tokens,
-			m.cache_hit_rate,
-			m.cold_reason,
-			CASE WHEN TRIM(m.origin_host) != '' THEN 1 ELSE 0 END,
-			m.duration_ms
-		FROM messages m
-		JOIN sessions s ON s.id = m.session_id
+			id,
+			session_id,
+			turn,
+			context_tokens,
+			first_step_context_tokens,
+			CASE WHEN TRIM(tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
+			cache_read_tokens,
+			cache_write_tokens,
+			cache_hit_rate,
+			cold_reason,
+			CASE WHEN TRIM(origin_host) != '' THEN 1 ELSE 0 END,
+			duration_ms
+		FROM messages
 		WHERE `+msgWhere+`
-		  AND m.turn > 0
-		  AND m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+		  AND turn > 0
+		  AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
 	`,
 		msgArgs...,
 	)
@@ -329,14 +327,17 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		return nil, err
 	}
 	bestByTurn := make(map[contextSessionTurnKey]harnessEvalTurnRow, 64)
+	seenSessionIDs := make(map[string]struct{}, 16)
+	sessionIDs := make([]string, 0, 16)
+	var rawColdReason []byte
 	for rows.Next() {
 		var id int64
-		var harnessName, sessionID, coldReason string
+		var sessionID string
 		var hasToolsInt, hasOriginInt int
 		var turn, ctxTokens, firstStepTokens int
 		var cacheRead, cacheWrite, durMs int64
 		var rawHitRate float64
-		if err := rows.Scan(&id, &harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &hasToolsInt, &cacheRead, &cacheWrite, &rawHitRate, &coldReason, &hasOriginInt, &durMs); err != nil {
+		if err := rows.Scan(&id, &sessionID, &turn, &ctxTokens, &firstStepTokens, &hasToolsInt, &cacheRead, &cacheWrite, &rawHitRate, &rawColdReason, &hasOriginInt, &durMs); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -356,6 +357,11 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			if rankBits < prev.rankBits || (rankBits == prev.rankBits && id <= prev.id) {
 				continue
 			}
+		} else if sessionID != "" {
+			if _, ok := seenSessionIDs[sessionID]; !ok {
+				seenSessionIDs[sessionID] = struct{}{}
+				sessionIDs = append(sessionIDs, sessionID)
+			}
 		}
 		effHitRate := -1.0
 		if rawHitRate >= 0 && hasTelemetry {
@@ -363,7 +369,6 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		}
 		bestByTurn[key] = harnessEvalTurnRow{
 			id:              id,
-			harnessName:     harnessName,
 			sessionID:       sessionID,
 			turn:            turn,
 			ctxTokens:       ctxTokens,
@@ -372,7 +377,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			cacheRead:       cacheRead,
 			cacheWrite:      cacheWrite,
 			effHitRate:      effHitRate,
-			coldReason:      strings.TrimSpace(coldReason),
+			coldReason:      strings.TrimSpace(string(rawColdReason)),
 			durMs:           durMs,
 			rankBits:        rankBits,
 		}
@@ -382,6 +387,19 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		return nil, err
 	}
 	rows.Close()
+	sessionMeta, err := s.loadSessionEvalMetaBatch(sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	for key, ev := range bestByTurn {
+		meta := sessionMeta[key.sessionID]
+		if meta.harness == "" {
+			delete(bestByTurn, key)
+			continue
+		}
+		ev.harnessName = meta.harness
+		bestByTurn[key] = ev
+	}
 	obsWhere, obsArgs := `source = 'passive' AND created_at >= ? AND harness != ''`, []any{cutoff}
 	if botID != "" {
 		obsWhere += ` AND bot_id = ?`

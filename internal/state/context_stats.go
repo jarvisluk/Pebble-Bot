@@ -1196,41 +1196,81 @@ type contextTurnRow struct {
 	rankBits        uint8
 }
 
+type sessionEvalMeta struct {
+	harness       string
+	provider      string
+	model         string
+	sessionTTLSec int
+}
+
+func (s *Store) loadSessionEvalMetaBatch(sessionIDs []string) (map[string]sessionEvalMeta, error) {
+	out := make(map[string]sessionEvalMeta, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(sessionIDs); start += chunkSize {
+		end := min(start+chunkSize, len(sessionIDs))
+		chunk := sessionIDs[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.reader().Query(
+			`SELECT id, COALESCE(harness, ''), COALESCE(provider, ''), COALESCE(model, ''), COALESCE(last_cache_ttl_sec, 0) FROM sessions WHERE id IN (`+placeholders+`)`,
+			args...,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			var meta sessionEvalMeta
+			if err := rows.Scan(&id, &meta.harness, &meta.provider, &meta.model, &meta.sessionTTLSec); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[id] = meta
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessionTurnKey]harnessEvalTurnRow, map[contextSessionTurnKey]contextTurnRow, []contextSessionTurnKey, error) {
-	msgWhere, msgArgs := `m.created_at >= ?`, []any{cutoff}
+	msgWhere, msgArgs := `created_at >= ?`, []any{cutoff}
 	if botID != "" {
-		msgWhere = `m.bot_id = ? AND m.created_at >= ?`
+		msgWhere = `bot_id = ? AND created_at >= ?`
 		msgArgs = []any{botID, cutoff}
 	}
 	rows, err := s.reader().Query(
 		`
 		SELECT
-			m.id,
-			m.bot_id,
-			m.session_id,
-			m.turn,
-			m.input_tokens,
-			m.output_tokens,
-			m.cache_read_tokens,
-			m.cache_write_tokens,
-			m.context_tokens,
-			m.first_step_context_tokens,
-			m.cache_hit_rate,
-			m.cold_reason,
-			CASE WHEN TRIM(m.origin_host) != '' THEN 1 ELSE 0 END,
-			m.created_at,
-			CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
-			m.duration_ms,
-			COALESCE(s.harness, ''),
-			COALESCE(s.provider, ''),
-			COALESCE(s.model, ''),
-			COALESCE(s.last_cache_ttl_sec, 0)
-		FROM messages m
-		LEFT JOIN sessions s ON s.id = m.session_id
+			id,
+			bot_id,
+			session_id,
+			turn,
+			input_tokens,
+			output_tokens,
+			cache_read_tokens,
+			cache_write_tokens,
+			context_tokens,
+			first_step_context_tokens,
+			cache_hit_rate,
+			cold_reason,
+			CASE WHEN TRIM(origin_host) != '' THEN 1 ELSE 0 END,
+			created_at,
+			CASE WHEN TRIM(tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
+			duration_ms
+		FROM messages
 		WHERE `+msgWhere+`
-		  AND m.turn > 0
-		  AND m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
-		ORDER BY m.created_at ASC, m.id ASC
+		  AND turn > 0
+		  AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
 	`,
 		msgArgs...,
 	)
@@ -1239,27 +1279,33 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 	}
 	defer rows.Close()
 
+	type turnOrderEntry struct {
+		key       contextSessionTurnKey
+		createdAt string
+		id        int64
+	}
 	evalBestByTurn := make(map[contextSessionTurnKey]harnessEvalTurnRow, 64)
 	costBestByTurn := make(map[contextSessionTurnKey]contextTurnRow, 64)
-	order := make([]contextSessionTurnKey, 0, 64)
+	orderEntries := make([]turnOrderEntry, 0, 64)
+	seenSessionIDs := make(map[string]struct{}, 16)
+	sessionIDs := make([]string, 0, 16)
+	var rawBotID, rawColdReason, rawCreatedAt sql.RawBytes
 	for rows.Next() {
 		var r contextTurnRow
 		var hasOriginInt, hasToolsInt int
 		var durMs int64
 		if err := rows.Scan(
-			&r.id, &r.botID, &r.sessionID, &r.turn,
+			&r.id, &rawBotID, &r.sessionID, &r.turn,
 			&r.inputTokens, &r.outputTokens, &r.cacheRead, &r.cacheWrite,
-			&r.contextTokens, &r.firstStepTokens, &r.rawHitRate, &r.coldReason,
-			&hasOriginInt, &r.createdAt, &hasToolsInt, &durMs,
-			&r.harnessName, &r.provider, &r.model, &r.sessionTTLSec,
+			&r.contextTokens, &r.firstStepTokens, &r.rawHitRate, &rawColdReason,
+			&hasOriginInt, &rawCreatedAt, &hasToolsInt, &durMs,
 		); err != nil {
 			return nil, nil, nil, err
 		}
-		hasOrigin := hasOriginInt != 0
 		hasEvalTelemetry := r.rawHitRate > 0 || r.contextTokens > 0 || r.firstStepTokens > 0 || r.cacheRead > 0 || r.cacheWrite > 0
 		hasCostTelemetry := hasEvalTelemetry || r.inputTokens > 0 || r.outputTokens > 0
 		var commonBits uint8
-		if hasOrigin {
+		if hasOriginInt != 0 {
 			commonBits |= 2
 		}
 		if r.rawHitRate >= 0 {
@@ -1273,45 +1319,86 @@ func (s *Store) loadContextStatsTurnRows(botID, cutoff string) (map[contextSessi
 		key := contextSessionTurnKey{sessionID: r.sessionID, turn: r.turn}
 		if prev, exists := costBestByTurn[key]; exists {
 			if costBits > prev.rankBits || (costBits == prev.rankBits && r.id > prev.id) {
+				r.botID = string(rawBotID)
+				r.coldReason = string(rawColdReason)
+				r.createdAt = string(rawCreatedAt)
 				costBestByTurn[key] = r
 			}
 		} else {
+			r.botID = string(rawBotID)
+			r.coldReason = string(rawColdReason)
+			r.createdAt = string(rawCreatedAt)
 			costBestByTurn[key] = r
-			order = append(order, key)
-		}
-		if r.harnessName != "" {
-			evalBits := commonBits
-			if hasEvalTelemetry {
-				evalBits |= 4
-			}
-			if prev, exists := evalBestByTurn[key]; exists {
-				if evalBits < prev.rankBits || (evalBits == prev.rankBits && r.id <= prev.id) {
-					continue
+			orderEntries = append(orderEntries, turnOrderEntry{key: key, createdAt: r.createdAt, id: r.id})
+			if r.sessionID != "" {
+				if _, ok := seenSessionIDs[r.sessionID]; !ok {
+					seenSessionIDs[r.sessionID] = struct{}{}
+					sessionIDs = append(sessionIDs, r.sessionID)
 				}
 			}
-			effHitRate := -1.0
-			if r.rawHitRate >= 0 && hasEvalTelemetry {
-				effHitRate = r.rawHitRate
+		}
+		evalBits := commonBits
+		if hasEvalTelemetry {
+			evalBits |= 4
+		}
+		if prev, exists := evalBestByTurn[key]; exists {
+			if evalBits < prev.rankBits || (evalBits == prev.rankBits && r.id <= prev.id) {
+				continue
 			}
-			evalBestByTurn[key] = harnessEvalTurnRow{
-				id:              r.id,
-				harnessName:     r.harnessName,
-				sessionID:       r.sessionID,
-				turn:            r.turn,
-				ctxTokens:       r.contextTokens,
-				firstStepTokens: r.firstStepTokens,
-				hasTools:        hasToolsInt != 0,
-				cacheRead:       r.cacheRead,
-				cacheWrite:      r.cacheWrite,
-				effHitRate:      effHitRate,
-				coldReason:      strings.TrimSpace(r.coldReason),
-				durMs:           durMs,
-				rankBits:        evalBits,
-			}
+		}
+		effHitRate := -1.0
+		if r.rawHitRate >= 0 && hasEvalTelemetry {
+			effHitRate = r.rawHitRate
+		}
+		evalBestByTurn[key] = harnessEvalTurnRow{
+			id:              r.id,
+			sessionID:       r.sessionID,
+			turn:            r.turn,
+			ctxTokens:       r.contextTokens,
+			firstStepTokens: r.firstStepTokens,
+			hasTools:        hasToolsInt != 0,
+			cacheRead:       r.cacheRead,
+			cacheWrite:      r.cacheWrite,
+			effHitRate:      effHitRate,
+			coldReason:      strings.TrimSpace(string(rawColdReason)),
+			durMs:           durMs,
+			rankBits:        evalBits,
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, nil, err
+	}
+	sessionMeta, err := s.loadSessionEvalMetaBatch(sessionIDs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for key, r := range costBestByTurn {
+		if meta, ok := sessionMeta[key.sessionID]; ok {
+			r.harnessName = meta.harness
+			r.provider = meta.provider
+			r.model = meta.model
+			r.sessionTTLSec = meta.sessionTTLSec
+			costBestByTurn[key] = r
+		}
+	}
+	for key, ev := range evalBestByTurn {
+		meta := sessionMeta[key.sessionID]
+		if meta.harness == "" {
+			delete(evalBestByTurn, key)
+			continue
+		}
+		ev.harnessName = meta.harness
+		evalBestByTurn[key] = ev
+	}
+	sort.Slice(orderEntries, func(i, j int) bool {
+		if orderEntries[i].createdAt != orderEntries[j].createdAt {
+			return orderEntries[i].createdAt < orderEntries[j].createdAt
+		}
+		return orderEntries[i].id < orderEntries[j].id
+	})
+	order := make([]contextSessionTurnKey, len(orderEntries))
+	for i := range orderEntries {
+		order[i] = orderEntries[i].key
 	}
 	return evalBestByTurn, costBestByTurn, order, nil
 }
