@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.96] - 2026-12-26
+
+### Features
+- **compact**: wire structured goal, confirmedDecisions, activeErrors fields with tag-injection hardening (`2bd68a27a`)
+
+### Bug Fixes
+- **auth**: prevent unverified 401 kickouts, sync device tokens immediately, and demote direct mesh on 408 (`5640b2228`)
+- **dream**: fix bot_tasks updated_at query, harden project dream resolution, add diag logs (`cbd1d13a3`)
+
+### Performance
+- **android**: reduce allocations in syntax highlighter & CSV parser, defer chevron rotation (`21b0771f4`)
+- **apple**: bound SyntaxHighlighter cache key hash and drop CoW refs in SSE coalescing (`83492c40b`)
+- **web**: lazy-load voice input bar and voiceAudio chunk from ChatComposer (`4553b251b`)
+- **core**: replace ACP secret regex with byte scanner and type GET /api/settings DTO (`d2cdf0567`)
+- **state**: add steady-state cursor fast paths and zero-alloc fixed UTC formatting (`d3fc40a2e`)
+- **routines**: batch SQLite prefetch in /api/routines to eliminate N+1 queries (`2e42931fd`)
+
+### Maintenance
+- **testflight**: also attach latest valid build to internal beta groups (`7b67d7483`)
+- **testflight**: trigger public sync via workflow_run after Release (`ddb312548`)
+- **deps**: bump pebble-kit to 340d5e1 (`c1b1442d0`)
+
 ## [v0.3.94] - 2026-12-26
 
 ### Features
