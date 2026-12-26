@@ -186,6 +186,11 @@ func TestDebugLogsMeshScopeFanOutAndMerge(t *testing.T) {
 	_, err = hubA.MeshNode().DialAddr(ctx, nodeC.LocalAddr().String(), &idC.PeerID)
 	tbFailIf(t, err != nil, "DialAddr A->C: %v", err)
 
+	// Clear host-environment startup diagnostics (e.g. Linux TUN ipv6_direct_warning)
+	// before seeding synthetic test entries.
+	hubA.DiagLogs().Clear()
+	hubB.DiagLogs().Clear()
+
 	hubA.DiagLogs().Append(diaglog.Entry{TS: 1000, Level: "info", Source: "hub", SourceID: "hub-a", SourceName: "HubA", Category: "mesh", Message: "a-first"})
 	hubB.DiagLogs().Append(diaglog.Entry{TS: 1500, Level: "warn", Source: "hub", SourceID: "hub-b", SourceName: "HubB", Category: "mesh", Message: "b-middle"})
 	hubA.DiagLogs().Append(diaglog.Entry{TS: 2000, Level: "error", Source: "hub", SourceID: "hub-a", SourceName: "HubA", Category: "crash", Message: "a-last"})
@@ -313,6 +318,11 @@ func TestDebugLogsMeshScopeDedupeAndClear(t *testing.T) {
 	tbFailIf(t, err != nil, "DialAddr A->B: %v", err)
 	_, err = hubA.MeshNode().DialAddr(ctx, nodeC.LocalAddr().String(), &idC.PeerID)
 	tbFailIf(t, err != nil, "DialAddr A->C: %v", err)
+
+	// Clear host-environment startup diagnostics (e.g. Linux TUN ipv6_direct_warning)
+	// before seeding synthetic test entries.
+	hubA.DiagLogs().Clear()
+	hubB.DiagLogs().Clear()
 
 	// Identical failover-uploaded entry present on both hubs must be deduplicated.
 	dupEntry := diaglog.Entry{TS: 1500, Level: "warn", Source: "ios", SourceID: "iphone-1", SourceName: "iPhone", Category: "desktop", Message: "failover re-uploaded event"}

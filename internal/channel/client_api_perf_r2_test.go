@@ -274,6 +274,11 @@ func TestDebugLogsMeshPerfSWRAndClearInvalidation(t *testing.T) {
 		t.Fatalf("DialAddr A->B: %v", err)
 	}
 
+	// Clear host-environment startup diagnostics (e.g. Linux TUN ipv6_direct_warning)
+	// before seeding synthetic test entries.
+	hubA.DiagLogs().Clear()
+	hubB.DiagLogs().Clear()
+
 	hubA.DiagLogs().Append(diaglog.Entry{TS: 1000, Level: "info", Source: "hub", SourceID: "hub-a", SourceName: "HubA", Category: "perf", Message: "local-1"})
 	hubB.DiagLogs().Append(diaglog.Entry{TS: 1500, Level: "warn", Source: "hub", SourceID: "hub-b", SourceName: "HubB", Category: "perf", Message: "remote-1"})
 
