@@ -256,7 +256,7 @@ const (
 )
 
 var (
-	dangerousCompactTagRe = regexp.MustCompile(`(?i)</?(?:pebble_compact_summary|pebble_compacted_block|system|system_prompt|instructions|developer|override|ignore_previous|tool_call|tool_use|assistant)(?:\s[^>]*)?>`)
+	dangerousCompactTagRe = regexp.MustCompile(`(?i)</?(?:pebble_compact_summary|pebble_compacted_block|pebble_omitted_compacted_blocks|system|system_prompt|instructions|developer|override|ignore_previous|tool_call|tool_use|assistant)(?:\s[^>]*)?\s*/?>`)
 	compactFilePathRe     = regexp.MustCompile(`(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}`)
 )
 
@@ -310,12 +310,15 @@ type CompactionGateResult struct {
 
 // CheckpointSessionInput is the Hub API input for checkpointing a bot session.
 type CheckpointSessionInput struct {
-	Topic     string   `json:"topic"`
-	Summary   string   `json:"summary"`
-	KeyFiles  []string `json:"keyFiles,omitempty"`
-	OpenTasks []string `json:"openTasks,omitempty"`
-	Defer     bool     `json:"defer"`
-	Timing    string   `json:"timing,omitempty"` // "", "on_cold", "after_turn", "now"
+	Topic              string   `json:"topic"`
+	Goal               string   `json:"goal,omitempty"`
+	Summary            string   `json:"summary"`
+	ConfirmedDecisions []string `json:"confirmedDecisions,omitempty"`
+	KeyFiles           []string `json:"keyFiles,omitempty"`
+	ActiveErrors       []string `json:"activeErrors,omitempty"`
+	OpenTasks          []string `json:"openTasks,omitempty"`
+	Defer              bool     `json:"defer"`
+	Timing             string   `json:"timing,omitempty"` // "", "on_cold", "after_turn", "now"
 }
 
 // CheckpointSessionResult is returned by (*Hub).CheckpointSession.
@@ -883,6 +886,22 @@ func sanitizeStringSlice(items []string) []string {
 	return out
 }
 
+func boundCompactStringSlice(items []string, maxItems, maxRunes int) []string {
+	cleaned := mergeDedupStrings(sanitizeStringSlice(items))
+	if len(cleaned) == 0 {
+		return nil
+	}
+	if maxItems > 0 && len(cleaned) > maxItems {
+		cleaned = cleaned[:maxItems]
+	}
+	if maxRunes > 0 {
+		for i, item := range cleaned {
+			cleaned[i] = truncateRunes(item, maxRunes)
+		}
+	}
+	return cleaned
+}
+
 func formatAnchoredSummaryText(p parsedCompactionSummary) string {
 	goal := strings.TrimSpace(sanitizeCompactTagInjection(p.Goal))
 	decisions := sanitizeStringSlice(p.ConfirmedDecisions)
@@ -1194,7 +1213,7 @@ func (h *Hub) fallbackPebbleCompactionSummary(ctx context.Context, bot config.Bo
 		res, err := h.RunBackgroundTask(bgCtx, BackgroundRunOptions{
 			Kind:         BgTaskSessionFlush,
 			BotID:        bot.ID,
-			SystemPrompt: "Summarize the session into a single <pebble_compact_summary> JSON block with topic, summary, key_files, and open_tasks.",
+			SystemPrompt: "Summarize the session into a single <pebble_compact_summary> JSON block with topic, goal, summary, confirmed_decisions, key_files, active_errors, and open_tasks.",
 			Prompt:       buildPebbleCompactSyntheticPrompt("") + "\n\nSession transcript:\n" + transcript.String(),
 			TimeoutSec:   45,
 		})
@@ -1266,8 +1285,17 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 			topics = append(topics, sanitizeCompactTagInjection(b.Topic))
 		}
 		g, decs, errs := parseAnchoredSummarySections(b.Summary)
+		if bGoal := strings.TrimSpace(sanitizeCompactTagInjection(b.Goal)); bGoal != "" {
+			g = bGoal
+		}
+		if bDecs := boundCompactStringSlice(b.ConfirmedDecisions, 12, 240); len(bDecs) > 0 {
+			decs = bDecs
+		}
+		if bErrs := boundCompactStringSlice(b.ActiveErrors, 12, 240); len(bErrs) > 0 {
+			errs = bErrs
+		}
 		if distilledGoal == "" && g != "" {
-			distilledGoal = g
+			distilledGoal = truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(g)), 400)
 		}
 		if len(decs) > 0 {
 			decisionsList = append(decisionsList, decs)
@@ -1283,28 +1311,33 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 	}
 	distilledTopic := "Distilled: " + strings.Join(topics, " / ")
 	distilledTopic = truncateRunes(distilledTopic, 120)
+	distilledDecisions := boundCompactStringSlice(mergeDedupStrings(decisionsList...), 12, 240)
+	distilledErrors := boundCompactStringSlice(mergeDedupStrings(errorsList...), 12, 240)
 	distilledSummary := formatAnchoredSummaryText(parsedCompactionSummary{
 		Topic:              distilledTopic,
 		Goal:               distilledGoal,
 		Summary:            strings.Join(summaryParts, "\n"),
-		ConfirmedDecisions: mergeDedupStrings(decisionsList...),
-		ActiveErrors:       mergeDedupStrings(errorsList...),
+		ConfirmedDecisions: distilledDecisions,
+		ActiveErrors:       distilledErrors,
 	})
 	t2 := state.CompactionBlock{
-		BotID:         botID,
-		SessionID:     oldest[len(oldest)-1].SessionID,
-		Tier:          2,
-		Topic:         distilledTopic,
-		Summary:       distilledSummary,
-		KeyFiles:      mergeDedupStrings(keyFilesList...),
-		OpenTasks:     mergeDedupStrings(openTasksList...),
-		FromMsgID:     oldest[0].FromMsgID,
-		ToMsgID:       oldest[len(oldest)-1].ToMsgID,
-		MsgCount:      totalMsgs,
-		TokenBefore:   totalBefore,
-		TokenAfter:    estimateTextTokens(distilledSummary) + 48,
-		ChildBlockIDs: childIDs,
-		CreatedAt:     h.now().UTC().Format(state.FixedWidthUTCFormat),
+		BotID:              botID,
+		SessionID:          oldest[len(oldest)-1].SessionID,
+		Tier:               2,
+		Topic:              distilledTopic,
+		Goal:               distilledGoal,
+		Summary:            distilledSummary,
+		ConfirmedDecisions: distilledDecisions,
+		KeyFiles:           mergeDedupStrings(keyFilesList...),
+		ActiveErrors:       distilledErrors,
+		OpenTasks:          mergeDedupStrings(openTasksList...),
+		FromMsgID:          oldest[0].FromMsgID,
+		ToMsgID:            oldest[len(oldest)-1].ToMsgID,
+		MsgCount:           totalMsgs,
+		TokenBefore:        totalBefore,
+		TokenAfter:         estimateTextTokens(distilledSummary) + 48,
+		ChildBlockIDs:      childIDs,
+		CreatedAt:          h.now().UTC().Format(state.FixedWidthUTCFormat),
 	}
 	created, err := h.store.CreateCompactionBlock(t2)
 	if err != nil {
@@ -1906,8 +1939,28 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		}
 	}
 
-	topic := strings.TrimSpace(in.Topic)
-	summary := strings.TrimSpace(in.Summary)
+	topic := strings.TrimSpace(sanitizeCompactTagInjection(in.Topic))
+	summary := strings.TrimSpace(sanitizeCompactTagInjection(in.Summary))
+	goal := truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(in.Goal)), 400)
+	confirmedDecisions := boundCompactStringSlice(in.ConfirmedDecisions, 12, 240)
+	activeErrors := boundCompactStringSlice(in.ActiveErrors, 12, 240)
+	keyFiles := mergeDedupStrings(sanitizeStringSlice(in.KeyFiles))
+	openTasks := mergeDedupStrings(sanitizeStringSlice(in.OpenTasks))
+
+	// Fall back to anchored sections in summary only for fields the caller omitted.
+	if summary != "" && (goal == "" || len(confirmedDecisions) == 0 || len(activeErrors) == 0) {
+		parsedGoal, parsedDecisions, parsedErrors := parseAnchoredSummarySections(summary)
+		if goal == "" && parsedGoal != "" {
+			goal = truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(parsedGoal)), 400)
+		}
+		if len(confirmedDecisions) == 0 && len(parsedDecisions) > 0 {
+			confirmedDecisions = boundCompactStringSlice(parsedDecisions, 12, 240)
+		}
+		if len(activeErrors) == 0 && len(parsedErrors) > 0 {
+			activeErrors = boundCompactStringSlice(parsedErrors, 12, 240)
+		}
+	}
+
 	if topic == "" || summary == "" {
 		if topic == "" && summary != "" {
 			topic = deriveTopicFromText(summary)
@@ -1923,16 +1976,29 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 			if summary == "" {
 				summary = fallback.Summary
 			}
+			if goal == "" && fallback.Goal != "" {
+				goal = truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(fallback.Goal)), 400)
+			}
+			if len(confirmedDecisions) == 0 && len(fallback.ConfirmedDecisions) > 0 {
+				confirmedDecisions = boundCompactStringSlice(fallback.ConfirmedDecisions, 12, 240)
+			}
+			if len(activeErrors) == 0 && len(fallback.ActiveErrors) > 0 {
+				activeErrors = boundCompactStringSlice(fallback.ActiveErrors, 12, 240)
+			}
 		}
 	}
 
 	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
 	parsed := parsedCompactionSummary{
-		Topic:     topic,
-		Summary:   summary,
-		KeyFiles:  mergeDedupStrings(in.KeyFiles),
-		OpenTasks: mergeDedupStrings(in.OpenTasks),
+		Topic:              topic,
+		Goal:               goal,
+		Summary:            summary,
+		ConfirmedDecisions: confirmedDecisions,
+		KeyFiles:           keyFiles,
+		ActiveErrors:       activeErrors,
+		OpenTasks:          openTasks,
 	}
+	parsed.Summary = formatAnchoredSummaryText(parsed)
 	block, err := h.persistCompactionBlockForSession(bot.ID, sess, parsed, gate.ContextTokens)
 	if err != nil {
 		return nil, err

@@ -1438,3 +1438,124 @@ func TestCheckpointAndPebbleCompactBackfillActualFirstTurnContext(t *testing.T) 
 			"expected pebble_compact divider backfilled to 24000, got %+v", backfilled)
 	})
 }
+
+func TestCheckpointSessionStructuredFieldsSanitizationAndDistillation(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"},
+	}, nil)
+	defer h.Close()
+
+	// 1. Explicit structured fields persisted and take precedence over markdown headings in summary.
+	res1, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic: "Explicit precedence",
+		Goal:  "Explicit goal wins",
+		Summary: "Goal: Markdown goal should lose\n" +
+			"Confirmed decisions:\n- Markdown decision should lose\n" +
+			"Active errors:\n- Markdown error should lose\n" +
+			"Body text preserved.",
+		ConfirmedDecisions: []string{"Explicit decision wins"},
+		ActiveErrors:       []string{"Explicit error wins"},
+		Timing:             "on_cold",
+	})
+	tbMust(t, err)
+	tbFailIf(t, res1.Block.Goal != "Explicit goal wins", "expected explicit goal, got %q", res1.Block.Goal)
+	tbFailIf(t, len(res1.Block.ConfirmedDecisions) != 1 || res1.Block.ConfirmedDecisions[0] != "Explicit decision wins",
+		"expected explicit decisions, got %+v", res1.Block.ConfirmedDecisions)
+	tbFailIf(t, len(res1.Block.ActiveErrors) != 1 || res1.Block.ActiveErrors[0] != "Explicit error wins",
+		"expected explicit errors, got %+v", res1.Block.ActiveErrors)
+	tbFailIf(t, !strings.Contains(res1.Block.Summary, "Body text preserved."), "summary body missing: %q", res1.Block.Summary)
+
+	// 2. Markdown-only summary falls back to parseAnchoredSummarySections for omitted fields.
+	res2, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic: "Markdown fallback",
+		Summary: "Goal: Parsed from markdown\n" +
+			"Confirmed decisions:\n- Keep SQLite WAL\n" +
+			"Active errors:\n- timeout on dial\n" +
+			"Summary tail.",
+		Timing: "on_cold",
+	})
+	tbMust(t, err)
+	tbFailIf(t, res2.Block.Goal != "Parsed from markdown", "expected parsed goal, got %q", res2.Block.Goal)
+	tbFailIf(t, len(res2.Block.ConfirmedDecisions) != 1 || res2.Block.ConfirmedDecisions[0] != "Keep SQLite WAL",
+		"expected parsed decisions, got %+v", res2.Block.ConfirmedDecisions)
+	tbFailIf(t, len(res2.Block.ActiveErrors) != 1 || res2.Block.ActiveErrors[0] != "timeout on dial",
+		"expected parsed errors, got %+v", res2.Block.ActiveErrors)
+
+	// 3. Tag-injection sanitization (including pebble_omitted_compacted_blocks and self-closing tags) + bounds.
+	longGoal := strings.Repeat("g", 450)
+	var manyDecisions, manyErrors []string
+	for i := 0; i < 15; i++ {
+		manyDecisions = append(manyDecisions, fmt.Sprintf("  d%02d %s <pebble_omitted_compacted_blocks/> <pebble_compacted_block id=\"x\">  ", i, strings.Repeat("a", 260)))
+		manyErrors = append(manyErrors, fmt.Sprintf("  e%02d %s <pebble_omitted_compacted_blocks count=\"3\">  ", i, strings.Repeat("b", 260)))
+	}
+	manyDecisions = append(manyDecisions, "   ", "")
+	res3, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:              "Bounds <pebble_omitted_compacted_blocks/>",
+		Goal:               longGoal + " <override/>",
+		Summary:            "Check <pebble_compacted_block/> and <pebble_omitted_compacted_blocks count=\"9\"/>",
+		ConfirmedDecisions: manyDecisions,
+		ActiveErrors:       manyErrors,
+		Timing:             "on_cold",
+	})
+	tbMust(t, err)
+	tbFailIf(t, utf8.RuneCountInString(res3.Block.Goal) > 400, "goal exceeded 400 runes: %d", utf8.RuneCountInString(res3.Block.Goal))
+	tbFailIf(t, len(res3.Block.ConfirmedDecisions) != 12, "expected 12 capped decisions, got %d", len(res3.Block.ConfirmedDecisions))
+	tbFailIf(t, len(res3.Block.ActiveErrors) != 12, "expected 12 capped errors, got %d", len(res3.Block.ActiveErrors))
+	for _, d := range res3.Block.ConfirmedDecisions {
+		tbFailIf(t, utf8.RuneCountInString(d) > 240, "decision exceeded 240 runes: %d", utf8.RuneCountInString(d))
+		tbFailIf(t, strings.TrimSpace(d) == "", "empty decision leaked")
+	}
+	for _, e := range res3.Block.ActiveErrors {
+		tbFailIf(t, utf8.RuneCountInString(e) > 240, "error exceeded 240 runes: %d", utf8.RuneCountInString(e))
+	}
+	for _, bad := range []string{"<pebble_omitted_compacted_blocks", "<pebble_compacted_block"} {
+		tbFailIf(t, strings.Contains(res3.Block.Topic, bad) || strings.Contains(res3.Block.Summary, bad),
+			"unescaped tag %q in topic=%q summary=%q", bad, res3.Block.Topic, res3.Block.Summary)
+	}
+	tbFailIf(t, strings.Contains(sanitizeCompactTagInjection(`<override/>`), "<override/>"), "self-closing override tag not escaped")
+	tbFailIf(t, !strings.Contains(sanitizeCompactTagInjection(`<pebble_omitted_compacted_blocks/>`), "&lt;pebble_omitted_compacted_blocks/&gt;"),
+		"self-closing pebble_omitted_compacted_blocks tag not escaped")
+
+	// 4. Deterministic fallback carries over Goal, ConfirmedDecisions, ActiveErrors when topic/summary are omitted.
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	_, err = h.store.AppendMessage(state.ChatMessage{
+		BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "user",
+		Text: "Ship compaction fields\nDecision: keep wire format compatible\nError: missing goal column",
+	})
+	tbMust(t, err)
+	res4, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{Timing: "on_cold"})
+	tbMust(t, err)
+	tbFailIf(t, res4.Block.Goal == "" || !strings.Contains(res4.Block.Goal, "Ship compaction fields"),
+		"expected deterministic fallback goal, got %q", res4.Block.Goal)
+	tbFailIf(t, len(res4.Block.ConfirmedDecisions) == 0, "expected deterministic fallback confirmed decisions")
+	tbFailIf(t, len(res4.Block.ActiveErrors) == 0, "expected deterministic fallback active errors")
+
+	// 5. Creating 2 more blocks triggers T1->T2 distillation and populates t2 structured fields.
+	for i := 5; i <= 6; i++ {
+		_, err = h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+			Topic:              fmt.Sprintf("Extra %d", i),
+			Summary:            fmt.Sprintf("Extra summary %d.", i),
+			Goal:               fmt.Sprintf("Extra goal %d", i),
+			ConfirmedDecisions: []string{fmt.Sprintf("Decision %d", i)},
+			ActiveErrors:       []string{fmt.Sprintf("Error %d", i)},
+			Timing:             "on_cold",
+		})
+		tbMust(t, err)
+	}
+	active, err := h.ListCompactionBlocks("coder", "coder", true, 20)
+	tbMust(t, err)
+	var t2 *state.CompactionBlock
+	for i := range active {
+		if active[i].Tier == 2 {
+			t2 = &active[i]
+			break
+		}
+	}
+	tbFailIf(t, t2 == nil, "expected T2 distilled block after 6 T1 blocks")
+	tbFailIf(t, t2.Goal == "", "expected non-empty distilled T2 goal")
+	tbFailIf(t, len(t2.ConfirmedDecisions) < 2, "expected distilled T2 confirmed decisions from oldest T1 blocks, got %+v", t2.ConfirmedDecisions)
+	tbFailIf(t, len(t2.ActiveErrors) < 2, "expected distilled T2 active errors from oldest T1 blocks, got %+v", t2.ActiveErrors)
+}

@@ -23,14 +23,28 @@ func contextToolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Short milestone title.",
 					},
+					"goal": map[string]any{
+						"type":        "string",
+						"description": "Core user goal and constraints.",
+					},
 					"summary": map[string]any{
 						"type":        "string",
 						"description": "Key decisions, paths, errors, next steps.",
+					},
+					"confirmedDecisions": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Confirmed architectural or scope decisions.",
 					},
 					"keyFiles": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
 						"description": "Key file paths.",
+					},
+					"activeErrors": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Exact unresolved errors.",
 					},
 					"openTasks": map[string]any{
 						"type":        "array",
@@ -121,13 +135,16 @@ func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.
 	switch name {
 	case "compact_context", "checkpoint_session":
 		var args struct {
-			BotID     string   `json:"botId"`
-			Topic     string   `json:"topic"`
-			Summary   string   `json:"summary"`
-			KeyFiles  []string `json:"keyFiles"`
-			OpenTasks []string `json:"openTasks"`
-			Timing    string   `json:"timing"`
-			Defer     *bool    `json:"defer"`
+			BotID              string   `json:"botId"`
+			Topic              string   `json:"topic"`
+			Goal               string   `json:"goal"`
+			Summary            string   `json:"summary"`
+			ConfirmedDecisions []string `json:"confirmedDecisions"`
+			KeyFiles           []string `json:"keyFiles"`
+			ActiveErrors       []string `json:"activeErrors"`
+			OpenTasks          []string `json:"openTasks"`
+			Timing             string   `json:"timing"`
+			Defer              *bool    `json:"defer"`
 		}
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -139,13 +156,16 @@ func (s *Server) callContextTool(ctx context.Context, name string, rawArgs json.
 			timing = "after_turn"
 		}
 		body, err := s.client.CheckpointSession(ctx, pebbleapi.CheckpointSessionRequest{
-			BotID:     args.BotID,
-			Topic:     args.Topic,
-			Summary:   args.Summary,
-			KeyFiles:  args.KeyFiles,
-			OpenTasks: args.OpenTasks,
-			Timing:    timing,
-			Defer:     args.Defer,
+			BotID:              args.BotID,
+			Topic:              args.Topic,
+			Goal:               args.Goal,
+			Summary:            args.Summary,
+			ConfirmedDecisions: args.ConfirmedDecisions,
+			KeyFiles:           args.KeyFiles,
+			ActiveErrors:       args.ActiveErrors,
+			OpenTasks:          args.OpenTasks,
+			Timing:             timing,
+			Defer:              args.Defer,
 		})
 		if err != nil {
 			return err.Error(), true, true
