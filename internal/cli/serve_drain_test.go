@@ -308,3 +308,19 @@ func (m *mixedServeDrainHarness) Close()                                   {}
 func (m *mixedServeDrainHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return m.fn(ctx, opts)
 }
+
+func TestWaitShutdownComponentBoundsHungWait(t *testing.T) {
+	t.Parallel()
+	if !waitShutdownComponent("fast", 200*time.Millisecond, func() {}) {
+		t.Fatal("expected fast shutdown component to complete before timeout")
+	}
+	block := make(chan struct{})
+	defer close(block)
+	start := time.Now()
+	if waitShutdownComponent("hung", 40*time.Millisecond, func() { <-block }) {
+		t.Fatal("expected hung shutdown component to time out rather than wedge shutdown")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("hung shutdown component took %s, want bounded timeout", elapsed)
+	}
+}

@@ -699,6 +699,32 @@ func maybeAutoSetupDesktop(ctx context.Context, h *hub.Hub) {
 
 const defaultShutdownDrainSec = 30
 
+var shutdownComponentWaitTimeout = 10 * time.Second
+
+func waitShutdownComponent(name string, timeout time.Duration, waitFn func()) bool {
+	if waitFn == nil {
+		return true
+	}
+	if timeout <= 0 {
+		waitFn()
+		return true
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		waitFn()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		log.Printf("[pebble] %s shutdown timed out after %s; proceeding with shutdown", name, timeout)
+		return false
+	}
+}
+
 func shutdownDrainTimeout() time.Duration {
 	raw := strings.TrimSpace(os.Getenv("PEBBLE_SHUTDOWN_DRAIN_SEC"))
 	if raw == "" {
@@ -870,8 +896,8 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 		_ = httpSrv.Shutdown(shutCtx)
 		cancel()
 	}
-	sched.Wait()
-	upd.Wait()
+	waitShutdownComponent("scheduler", shutdownComponentWaitTimeout, sched.Wait)
+	waitShutdownComponent("updater", shutdownComponentWaitTimeout, upd.Wait)
 	log.Printf("[pebble] stopped")
 	if srvStartErr != nil {
 		return nil, srvStartErr
