@@ -220,6 +220,22 @@ export function mergeOutboxIntoMessages(
   messages: ChatMessage[],
   outboxItems: BotOutboxItem[],
 ): ChatMessage[] {
+  // Fast path: when outbox is empty (99%+ of hydration calls) and no synthetic
+  // local placeholder carries a clientMsgId, return the original list with zero allocations.
+  if (outboxItems.length === 0) {
+    let hasSyntheticClientMsg = false;
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (isSyntheticLocalMessage(m) && m.clientMsgId) {
+        hasSyntheticClientMsg = true;
+        break;
+      }
+    }
+    if (!hasSyntheticClientMsg) {
+      return messages;
+    }
+  }
+
   const confirmedIds = extractConfirmedClientMsgIds(messages);
   const activeByClientId = new Map<string, BotOutboxItem>();
   for (let i = 0; i < outboxItems.length; i += 1) {

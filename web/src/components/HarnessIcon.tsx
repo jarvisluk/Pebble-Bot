@@ -10,22 +10,30 @@ import piSvg from '../assets/harnesses/pi.svg?raw';
 import dshSvg from '../assets/harnesses/dsh.svg?raw';
 import agySvg from '../assets/harnesses/agy.svg?raw';
 
-type IconEntry = { kind: 'img'; src: string } | { kind: 'svg'; raw: string };
-
-const svgDataUri = (raw: string): string => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw)}`;
+type IconEntry = { kind: 'img'; raw: string } | { kind: 'svg'; raw: string };
 
 const ICON_MAP: Record<string, IconEntry> = {
   opencode: { kind: 'svg', raw: opencodeSvg },
-  codebuddy: { kind: 'img', src: svgDataUri(codebuddySvg) },
+  codebuddy: { kind: 'img', raw: codebuddySvg },
   qoder: { kind: 'svg', raw: qoderSvg },
-  codex: { kind: 'img', src: svgDataUri(codexSvg) },
-  claude: { kind: 'img', src: svgDataUri(claudeSvg) },
+  codex: { kind: 'img', raw: codexSvg },
+  claude: { kind: 'img', raw: claudeSvg },
   grok: { kind: 'svg', raw: grokSvg },
-  trae: { kind: 'img', src: svgDataUri(traeSvg) },
+  trae: { kind: 'img', raw: traeSvg },
   pi: { kind: 'svg', raw: piSvg },
-  dsh: { kind: 'img', src: svgDataUri(dshSvg) },
-  agy: { kind: 'img', src: svgDataUri(agySvg) },
+  dsh: { kind: 'img', raw: dshSvg },
+  agy: { kind: 'img', raw: agySvg },
 };
+
+const DATA_URI_CACHE = new Map<string, string>();
+
+function getSvgDataUri(id: string, raw: string): string {
+  const cached = DATA_URI_CACHE.get(id);
+  if (cached !== undefined) return cached;
+  const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(raw)}`;
+  DATA_URI_CACHE.set(id, uri);
+  return uri;
+}
 
 interface HarnessIconProps {
   id: string;
@@ -40,7 +48,7 @@ export const HarnessIcon: React.FC<HarnessIconProps> = ({ id }) => {
       ) : entry.kind === 'svg' ? (
         <span className="harness-icon-svg" dangerouslySetInnerHTML={{ __html: entry.raw }} />
       ) : (
-        <img src={entry.src} alt="" width={20} height={20} className="harness-icon-img" />
+        <img src={getSvgDataUri(id, entry.raw)} alt="" width={20} height={20} className="harness-icon-img" />
       )}
     </span>
   );
