@@ -106,18 +106,53 @@ function PebbleAvatarSvg({ mood, fillColor, outline, waitDot, gaze }: PebbleAvat
       return;
     }
     let raf = 0;
+    let disposed = false;
     const t0 = performance.now();
     let lastEmit = 0;
     const MIN_FRAME_MS = 1000 / 30;
+    const stopRaf = () => {
+      if (raf !== 0) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+    const isHidden = () => typeof document !== 'undefined' && document.hidden;
     const step = (now: number) => {
-      if (!document.hidden && now - lastEmit >= MIN_FRAME_MS) {
+      raf = 0;
+      if (disposed || isHidden()) {
+        return;
+      }
+      if (now - lastEmit >= MIN_FRAME_MS) {
         lastEmit = now;
         setTickSec((now - t0) / 1000);
       }
       raf = window.requestAnimationFrame(step);
     };
-    raf = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(raf);
+    const startRaf = () => {
+      if (disposed || isHidden() || raf !== 0) {
+        return;
+      }
+      lastEmit = 0;
+      raf = window.requestAnimationFrame(step);
+    };
+    const onVisibilityChange = () => {
+      if (isHidden()) {
+        stopRaf();
+      } else {
+        startRaf();
+      }
+    };
+    startRaf();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      disposed = true;
+      stopRaf();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
   }, [mood]);
 
   const frame = useMemo(
