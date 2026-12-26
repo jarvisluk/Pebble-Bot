@@ -1016,31 +1016,7 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 		meshConnect := meshConnectFn
 		tunnelConnect := tunnelConnectFn
 		go func() {
-			inFlightLAN := 0
-	if enableMDNSRecovery {
-		inFlightLAN++
-	}
-	inFlightPrimary := 0
-	for _, mp := range directPeers {
-		if hasTruePrivateLANAddr(mp.directAddrs) {
-			inFlightLAN++
-		}
-		if mp.isPrimary {
-			inFlightPrimary++
-		}
-	}
-	for _, mp := range underlayPeers {
-		if mp.isPrimary {
-			inFlightPrimary++
-		}
-	}
-	for _, ot := range others {
-		if ot.isPrimary {
-			inFlightPrimary++
-		}
-	}
-
-	if len(directPeers) > 0 {
+			if len(directPeers) > 0 {
 				timer := time.NewTimer(stagger)
 				select {
 				case <-directDone:

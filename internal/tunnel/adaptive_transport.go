@@ -552,6 +552,7 @@ func (t *AdaptiveTransport) OnNetworkChanged() {
 
 	if t.meshNodeFn != nil {
 		if mn := t.meshNodeFn(); mn != nil {
+			mn.OnNetworkChanged(pathmgr.NetworkFingerprint{})
 			for _, peer := range peers {
 				mn.ClearDirectPathDegradation(peer)
 			}

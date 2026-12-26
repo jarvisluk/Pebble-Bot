@@ -90,7 +90,7 @@ func TestAdaptiveTransportProactiveHealthDemotionTwoBadWindowsAndSevereStall(t *
 	// Healthy windows must not demote.
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for healthChecks.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // archcheck:allow bounded polling for health check ticks
 	}
 	if !tr.IsDirectUpgraded() {
 		t.Fatal("healthy direct link must remain upgraded")
@@ -100,7 +100,7 @@ func TestAdaptiveTransportProactiveHealthDemotionTwoBadWindowsAndSevereStall(t *
 	degraded.Store(true)
 	deadline = time.Now().Add(1 * time.Second)
 	for tr.IsDirectUpgraded() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // archcheck:allow bounded polling for health check ticks
 	}
 	if tr.IsDirectUpgraded() {
 		t.Fatal("expected proactive health monitor to demote after 2 bad windows")
@@ -116,7 +116,7 @@ func TestAdaptiveTransportProactiveHealthDemotionTwoBadWindowsAndSevereStall(t *
 	waitSignal(t, upgradedCh, "upgrade after roaming reset")
 	deadline = time.Now().Add(1 * time.Second)
 	for tr.IsDirectUpgraded() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // archcheck:allow bounded polling for health check ticks
 	}
 	if tr.IsDirectUpgraded() {
 		t.Fatal("expected immediate demotion on severe stall")
@@ -128,7 +128,7 @@ func TestAdaptiveTransportProactiveHealthDemotionTwoBadWindowsAndSevereStall(t *
 	waitSignal(t, upgradedCh, "upgrade before backgrounding")
 	tr.SetForeground(false)
 	before := healthChecks.Load()
-	time.Sleep(40 * time.Millisecond)
+	time.Sleep(40 * time.Millisecond) // archcheck:allow verify health checks pause while backgrounded
 	after := healthChecks.Load()
 	if after > before+1 {
 		t.Fatalf("expected health checks to pause when backgrounded, went from %d to %d", before, after)
@@ -273,7 +273,7 @@ func TestAdaptiveTransportOnNetworkChangedResetsCooldownAndProbesImmediately(t *
 	if tr.IsDirectDegraded() {
 		t.Fatal("expected cooldown cleared even while backgrounded")
 	}
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond) // archcheck:allow verify no probe fires while backgrounded
 	if connectCalls.Load() != beforeConnects {
 		t.Fatalf("expected no probe while backgrounded, connects %d -> %d", beforeConnects, connectCalls.Load())
 	}
@@ -332,7 +332,7 @@ func TestAdaptiveTransportCooldownExpiryActiveRecoveryIdleAndForegroundResume(t 
 		t.Fatal("expected demotion 2")
 	}
 	tr.SetForeground(false)
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // archcheck:allow verify no auto-recovery fires while backgrounded
 	if tr.IsDirectUpgraded() {
 		t.Fatal("must not auto-recover while backgrounded")
 	}
