@@ -2217,7 +2217,7 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
             if !sid.isEmpty { seenReplySessions.insert(sid) } else { seenReplyAnySession = true }
             continue
         }
-        guard m.role == "user", !m.id.isEmpty else { continue }
+        guard m.role == "user", !m.id.isEmpty, m.sendStatus == nil else { continue }
         if !fastTrimWhitespace(m.botReadAt ?? "").isEmpty {
             readIds.insert(m.id)
             continue
@@ -3238,6 +3238,16 @@ func firstTwoLinesPreview(_ text: String) -> String {
 
 func combineDeltaMessagesList(existing: [ChatMessage], delta: [ChatMessage], limit: Int = 200) -> [ChatMessage] {
     if delta.isEmpty { return existing }
+    var deltaClientMsgIds = Set<String>()
+    for m in delta where !m.isLocalOutboxPlaceholder {
+        if let cid = m.clientMsgId, !cid.isEmpty { deltaClientMsgIds.insert(cid) }
+    }
+    let cleanedExisting: [ChatMessage] = deltaClientMsgIds.isEmpty ? existing : existing.filter { m in
+        if m.isLocalOutboxPlaceholder, let cid = m.clientMsgId, !cid.isEmpty, deltaClientMsgIds.contains(cid) {
+            return false
+        }
+        return true
+    }
     var uniqueDelta: [ChatMessage] = []
     uniqueDelta.reserveCapacity(delta.count)
     if delta.count <= 8 {
@@ -3247,8 +3257,8 @@ func combineDeltaMessagesList(existing: [ChatMessage], delta: [ChatMessage], lim
             let id = m.id
             if !id.isEmpty {
                 var dup = false
-                for idx in stride(from: existing.count - 1, through: 0, by: -1) {
-                    if existing[idx].id == id { dup = true; break }
+                for idx in stride(from: cleanedExisting.count - 1, through: 0, by: -1) {
+                    if cleanedExisting[idx].id == id { dup = true; break }
                 }
                 if dup { continue }
                 for prev in uniqueDelta where prev.id == id {
@@ -3259,8 +3269,8 @@ func combineDeltaMessagesList(existing: [ChatMessage], delta: [ChatMessage], lim
             uniqueDelta.append(m)
         }
     } else {
-        var seen = Set<String>(minimumCapacity: existing.count + delta.count)
-        for m in existing where !m.id.isEmpty {
+        var seen = Set<String>(minimumCapacity: cleanedExisting.count + delta.count)
+        for m in cleanedExisting where !m.id.isEmpty {
             seen.insert(m.id)
         }
         for m in delta {
@@ -3269,18 +3279,18 @@ func combineDeltaMessagesList(existing: [ChatMessage], delta: [ChatMessage], lim
         }
     }
     if uniqueDelta.isEmpty {
-        return existing.count > limit ? Array(existing.suffix(limit)) : existing
+        return cleanedExisting.count > limit ? Array(cleanedExisting.suffix(limit)) : cleanedExisting
     }
-    let total = existing.count + uniqueDelta.count
+    let total = cleanedExisting.count + uniqueDelta.count
     let keepCount = min(total, limit)
     let dropFromExisting = max(0, total - limit)
     var out: [ChatMessage] = []
     out.reserveCapacity(keepCount)
-    if dropFromExisting < existing.count {
-        out.append(contentsOf: existing[dropFromExisting...])
+    if dropFromExisting < cleanedExisting.count {
+        out.append(contentsOf: cleanedExisting[dropFromExisting...])
         out.append(contentsOf: uniqueDelta)
     } else {
-        let dropFromDelta = dropFromExisting - existing.count
+        let dropFromDelta = dropFromExisting - cleanedExisting.count
         if dropFromDelta < uniqueDelta.count {
             out.append(contentsOf: uniqueDelta[dropFromDelta...])
         }

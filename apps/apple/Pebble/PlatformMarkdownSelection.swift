@@ -4,7 +4,7 @@ import AppKit
 #elseif canImport(UIKit)
 import UIKit
 #endif
-struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)? }
+struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)?; var onRetry: (() -> Void)? = nil; var onDeleteFailed: (() -> Void)? = nil }
 private struct MessageActionCallbacksKey: EnvironmentKey { static let defaultValue: MessageActionCallbacks? = nil }
 private struct BubbleBodyPlainClickActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues {
@@ -182,14 +182,22 @@ struct HubSelectablePlainText: View {
     }
 }
 extension View {
-    @ViewBuilder func hubMessageBubbleContextMenu(onReply: (() -> Void)?, onCopy: (() -> Void)?, onSelectText: (() -> Void)?) -> some View {
-        if onReply != nil || onCopy != nil || onSelectText != nil {
+    @ViewBuilder func hubMessageBubbleContextMenu(
+        onReply: (() -> Void)?,
+        onCopy: (() -> Void)?,
+        onSelectText: (() -> Void)?,
+        onRetry: (() -> Void)? = nil,
+        onDeleteFailed: (() -> Void)? = nil
+    ) -> some View {
+        if onRetry != nil || onReply != nil || onCopy != nil || onSelectText != nil || onDeleteFailed != nil {
             self.contextMenu {
+                if let onRetry { Button { onRetry() } label: { Label(L.t("msgRetrySend"), systemImage: "arrow.clockwise") } }
                 if let onReply { Button { onReply() } label: { Label(L.t("msgReply"), systemImage: "arrowshape.turn.up.left") } }
                 if let onCopy { Button { onCopy() } label: { Label(L.t("copy"), systemImage: "doc.on.doc") } }
                 #if !os(macOS)
                 if let onSelectText { Button { onSelectText() } label: { Label(L.t("msgSelectText"), systemImage: "text.cursor") } }
                 #endif
+                if let onDeleteFailed { Button(role: .destructive) { onDeleteFailed() } label: { Label(L.t("msgDeleteFailed"), systemImage: "trash") } }
             }
         } else { self }
     }
@@ -816,7 +824,22 @@ internal final class HubSelectableNSTextView: NSTextView {
         }
         return segments
     }
-    override func menu(for event: NSEvent) -> NSMenu? { let baseMenu = super.menu(for: event) ?? NSMenu(); guard let actions = messageActions else { return baseMenu }; let selected = currentSelectedSubstring(); var customItems: [NSMenuItem] = []; if !selected.isEmpty, actions.onQuoteSelection != nil { let item = NSMenuItem(title: L.t("msgQuoteSelection"), action: #selector(handleQuoteSelection), keyEquivalent: ""); item.target = self; customItems.append(item) }; if actions.onReply != nil { let item = NSMenuItem(title: L.t("msgReply"), action: #selector(handleReplyAction), keyEquivalent: ""); item.target = self; customItems.append(item) }; if selected.isEmpty, actions.onCopy != nil { let item = NSMenuItem(title: L.t("copy"), action: #selector(handleCopyAllAction), keyEquivalent: ""); item.target = self; customItems.append(item) }; if !customItems.isEmpty { if !baseMenu.items.isEmpty { baseMenu.insertItem(.separator(), at: 0) }; for item in customItems.reversed() { baseMenu.insertItem(item, at: 0) } }; return baseMenu }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event) ?? NSMenu()
+        guard let actions = messageActions else { return baseMenu }
+        let selected = currentSelectedSubstring()
+        var customItems: [NSMenuItem] = []
+        if actions.onRetry != nil { let item = NSMenuItem(title: L.t("msgRetrySend"), action: #selector(handleRetryAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if !selected.isEmpty, actions.onQuoteSelection != nil { let item = NSMenuItem(title: L.t("msgQuoteSelection"), action: #selector(handleQuoteSelection), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if actions.onReply != nil { let item = NSMenuItem(title: L.t("msgReply"), action: #selector(handleReplyAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if selected.isEmpty, actions.onCopy != nil { let item = NSMenuItem(title: L.t("copy"), action: #selector(handleCopyAllAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if actions.onDeleteFailed != nil { let item = NSMenuItem(title: L.t("msgDeleteFailed"), action: #selector(handleDeleteFailedAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if !customItems.isEmpty {
+            if !baseMenu.items.isEmpty { baseMenu.insertItem(.separator(), at: 0) }
+            for item in customItems.reversed() { baseMenu.insertItem(item, at: 0) }
+        }
+        return baseMenu
+    }
     private func currentSelectedSubstring() -> String {
         let range = selectedRange()
         guard range.length > 0, let str = textStorage?.string as NSString?,
@@ -826,6 +849,8 @@ internal final class HubSelectableNSTextView: NSTextView {
     @objc private func handleQuoteSelection() { let sel = currentSelectedSubstring(); guard !sel.isEmpty else { return }; messageActions?.onQuoteSelection?(sel) }
     @objc private func handleReplyAction() { messageActions?.onReply?() }
     @objc private func handleCopyAllAction() { messageActions?.onCopy?() }
+    @objc private func handleRetryAction() { messageActions?.onRetry?() }
+    @objc private func handleDeleteFailedAction() { messageActions?.onDeleteFailed?() }
 }
 private struct HubMacSelectableTextView: NSViewRepresentable {
     var attributedText: NSAttributedString; var renderKey: MacSelectableRenderKey; var quoteBarColor: NSColor; var cacheMeasure: Bool = true; var actions: MessageActionCallbacks?; var onPlainClick: (() -> Void)? = nil; var onOpenURL: (URL) -> Void

@@ -5,7 +5,7 @@ struct ChatComposerView: View {
     var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: (accent: Color, text: Color, soft: Color); var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
     @Binding var replyTo: MessageReplyTo?
-    var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
+    var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
     @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
@@ -17,10 +17,10 @@ struct ChatComposerView: View {
     @State private var voiceHoldActive = false
     @State private var voiceButtonHoldActive = false
     init(
-        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
+        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
     ) {
-        self.botId = botId; self.name = name; self.isBusy = isBusy; self.inDesktopSidebar = inDesktopSidebar; self.pal = pal; self.commands = commands; self.pendingDrop = pendingDrop; self._sendErr = sendErr; self._replyTo = replyTo; self.runtimeOverride = runtimeOverride; self.draftKeyOverride = draftKeyOverride; self.placeholderOverride = placeholderOverride; self.openSettingsTrigger = openSettingsTrigger; self.supportsSteerOverride = supportsSteerOverride; self.queuedCountOverride = queuedCountOverride; self.queueHeldOverride = queueHeldOverride; self.queuedItemsOverride = queuedItemsOverride; self.wakeupTargetKind = wakeupTargetKind; self.wakeupTargetId = wakeupTargetId; self.contextTokensOverride = contextTokensOverride; self.contextWindowTokensOverride = contextWindowTokensOverride; self.onCustomCompact = onCustomCompact; self.allowRotate = allowRotate; self.onCustomSend = onCustomSend; self.onCustomStop = onCustomStop; self.onCustomResumeQueue = onCustomResumeQueue; self.onCustomSteerQueueItem = onCustomSteerQueueItem; self.onCustomEditQueueItem = onCustomEditQueueItem; self.onCustomDeleteQueueItem = onCustomDeleteQueueItem; self.onCustomUpdateRuntime = onCustomUpdateRuntime
+        self.botId = botId; self.name = name; self.isBusy = isBusy; self.inDesktopSidebar = inDesktopSidebar; self.pal = pal; self.commands = commands; self.pendingDrop = pendingDrop; self._sendErr = sendErr; self._replyTo = replyTo; self.runtimeOverride = runtimeOverride; self.draftKeyOverride = draftKeyOverride; self.placeholderOverride = placeholderOverride; self.openSettingsTrigger = openSettingsTrigger; self.supportsSteerOverride = supportsSteerOverride; self.queuedCountOverride = queuedCountOverride; self.queueHeldOverride = queueHeldOverride; self.queuedItemsOverride = queuedItemsOverride; self.wakeupTargetKind = wakeupTargetKind; self.wakeupTargetId = wakeupTargetId; self.contextTokensOverride = contextTokensOverride; self.contextWindowTokensOverride = contextWindowTokensOverride; self.onCustomCompact = onCustomCompact; self.allowRotate = allowRotate; self.onCustomSend = onCustomSend; self.onCustomSendAttachments = onCustomSendAttachments; self.onCustomStop = onCustomStop; self.onCustomResumeQueue = onCustomResumeQueue; self.onCustomSteerQueueItem = onCustomSteerQueueItem; self.onCustomEditQueueItem = onCustomEditQueueItem; self.onCustomDeleteQueueItem = onCustomDeleteQueueItem; self.onCustomUpdateRuntime = onCustomUpdateRuntime
         self.onWillSend = onWillSend
     }
     private var resolvedDraftKey: String {
@@ -275,7 +275,7 @@ struct ChatComposerView: View {
         }.onChange(of: openSettingsTrigger) { _, n in
             if n > 0 { acDismissed = true; showChatSettings = true }
         }.onChange(of: hub.pendingChatInsert?.seq, initial: true) { _, seq in
-            guard onCustomSend == nil else { return }; guard seq != nil, let insert = hub.pendingChatInsert, !insert.text.isEmpty else { return }
+            guard onCustomSend == nil && onCustomSendAttachments == nil else { return }; guard seq != nil, let insert = hub.pendingChatInsert, !insert.text.isEmpty else { return }
             if let targetBot = insert.botId, !targetBot.isEmpty, targetBot != botId { return }
             let needsSpace = !input.isEmpty && !(input.last?.isWhitespace ?? false); input += (needsSpace ? " " : "") + insert.text; focusRequestSeq += 1
             hub.consumePendingChatInsert(seq: insert.seq)
@@ -805,27 +805,53 @@ struct ChatComposerView: View {
         sendErr = message
     }
     private func submit(mode: String? = nil) {
-        let hasUploading = HubComposerAttachmentUploadGate.hasPendingUpload(pendingAttachments.map(attachmentUploadSnapshot)); guard !hasUploading, !sending else { return }; let text = input; let sentAttachments = pendingAttachments; let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard hasText || !readyMediaIds.isEmpty else { return }; let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil; let sentReply = replyTo; input = ""; pendingAttachments = []; replyTo = nil
+        let hasUploading = HubComposerAttachmentUploadGate.hasPendingUpload(pendingAttachments.map(attachmentUploadSnapshot))
+        guard !hasUploading, !sending else { return }
+        let text = input
+        let sentAttachments = pendingAttachments
+        let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !readyMediaIds.isEmpty else { return }
+        let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil
+        let sentReply = replyTo
+        draftSyncTask?.cancel()
+        draftSyncTask = nil
+        input = ""
+        pendingAttachments = []
+        replyTo = nil
+        sendErr = ""
+        if !resolvedDraftKey.isEmpty { hub.setChatDraft("", for: resolvedDraftKey) }
         syncDraftAttachments()
         sendFeedbackSeq += 1
         onWillSend?()
-        send(text, mediaIds: readyMediaIds, mode: resolvedMode, replyTo: sentReply, restore: true, restoreAttachments: sentAttachments)
+        if let onCustomSendAttachments {
+            onCustomSendAttachments(trimmed, sentAttachments, resolvedMode)
+            return
+        }
+        if let onCustomSend {
+            sendCustom(text, trimmed: trimmed, mediaIds: readyMediaIds, mode: resolvedMode, restoreAttachments: sentAttachments, handler: onCustomSend)
+            return
+        }
+        hub.sendBotMessageWithOutbox(
+            botId: botId,
+            text: trimmed,
+            attachments: sentAttachments,
+            mode: resolvedMode,
+            replyTo: sentReply
+        )
     }
-    private func send(_ raw: String, mediaIds: [String] = [], mode: String? = nil, replyTo sentReply: MessageReplyTo? = nil, restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty || !mediaIds.isEmpty else { return }; sendErr = ""; sending = true
+    private func sendCustom(_ raw: String, trimmed: String, mediaIds: [String] = [], mode: String? = nil, restoreAttachments: [PendingAttachment] = [], handler: @escaping (String, [String], String?) async throws -> Void) {
+        sendErr = ""; sending = true
         Task {
             do {
-                if let onCustomSend { try await onCustomSend(trimmed, mediaIds, mode) } else { _ = try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds, mode: mode, replyTo: sentReply) }
+                try await handler(trimmed, mediaIds, mode)
             } catch {
                 let msg = errText(error, hub.t("sendFailed"))
                 if !msg.hasSuffix("interrupted") {
-                    if restore {
-                        if input.isEmpty { input = raw }
-                        if replyTo == nil, let sentReply { replyTo = sentReply }
-                        if pendingAttachments.isEmpty && !restoreAttachments.isEmpty {
-                            pendingAttachments = restoreAttachments
-                            syncDraftAttachments()
-                        }
+                    if input.isEmpty { input = raw }
+                    if pendingAttachments.isEmpty && !restoreAttachments.isEmpty {
+                        pendingAttachments = restoreAttachments
+                        syncDraftAttachments()
                     }
                     sendErr = msg
                 }

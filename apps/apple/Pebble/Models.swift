@@ -184,6 +184,7 @@ struct LiveTurn: Codable, Hashable {
 struct QueuedItem: Codable, Identifiable, Hashable {
     var id: Int64; var text: String; var preview: String?; var kind: String?; var editable: Bool?; var mode: String; var priority: Int; var source: String?; var fromBotId: String?; var createdAt: String?; var mediaCount: Int?
     var replyTo: MessageReplyTo? = nil
+    var clientMsgId: String? = nil
     var resolvedKind: String { let explicit = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if !explicit.isEmpty { return explicit }; if !(fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "bot" }; let src = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if src.hasPrefix("bot:") || src.hasPrefix("bot_reply:") { return "bot" }; if src == "task" || src.hasPrefix("task:") { return "task" }; if src == "ripple" || src.hasPrefix("ripple:") { return "ripple" }; if src == "routine" || src.hasPrefix("routine:") { return "routine" }; if src == "system" || src.hasPrefix("system:") || src == "card" || src.hasPrefix("card:") || src == "terminal" || src.hasPrefix("terminal:") || src == "webhook" || src == "auto_compact" { return "system" }; return "user" }
     var isUserItem: Bool { resolvedKind == "user" }; var isEditable: Bool { editable ?? isUserItem }
 }
@@ -257,13 +258,20 @@ struct NextStepOption: Codable, Hashable, Identifiable {
 struct NextStepCard: Codable, Hashable {
     var title: String?; var options: [NextStepOption]; var selectedOptionId: String?; var selectedLabel: String?; var selectedAt: String?
 }
+enum MessageSendStatus: String, Codable, Hashable, Sendable {
+    case sending
+    case failed
+}
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var nextSteps: NextStepCard? = nil
     var createdAt: String?; var tools: [String]?; var durationMs: Double?; var generationDurationMs: Double? = nil; var costUsd: Double?
     var outputTokens: Int? = nil
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
-    var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil; var body: String { text ?? "" }
+    var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil
+    var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil
+    var body: String { text ?? "" }
+    var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
 }
 struct MemoryItem: Codable, Identifiable, Hashable {
     var id: String; var path: String?; var scope: String?; var botId: String?; var kind: String?; var title: String?; var text: String?; var snippet: String?; var why: String?; var tags: [String]?; var status: String?; var pin: Bool?; var confidence: Double?; var validFrom: String?; var validUntil: String?; var supersededBy: String?; var sourceSession: String?; var sourceAuthor: String?; var origin: String?; var score: Double?; var createdAt: String?
@@ -906,7 +914,7 @@ struct BotTask: Codable, Identifiable, Hashable {
     var placement: TaskPlacementView? = nil
     var harness: String?; var model: String?; var permissionMode: String?; var workdir: String?; var workspaceId: String?; var isolation: String?; var worktreeBranch: String?; var branch: String?; var baseRef: String?; var worktreePath: String?; var checkpointRef: String?; var delivery: String?; var dependsOn: [String]?; var parentTaskId: String?; var rippleId: String?; var alias: String?; var role: String?; var groupName: String?
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
-    var injectedAt: String?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?
+    var injectedAt: String?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
     var displayTitle: String { let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { return t }; let rn = (routineName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !rn.isEmpty { return rn }; let line = prompt.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? prompt; return line.count > 64 ? String(line.prefix(64)) + "…" : line }
     var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }
@@ -940,7 +948,7 @@ struct RipplesResp: Decodable { var ripples: [Ripple]? }
 struct RipplePostsResp: Decodable { var posts: [RipplePost]? }
 struct RippleMembersResp: Decodable { var members: [BotTask]? }
 struct ModelsResp: Decodable { var models: [String]?; var modelNames: [String: String]? }
-struct TextResp: Decodable { var text: String?; var appliedMode: String?; var queueItemId: Int64? }
+struct TextResp: Decodable { var text: String?; var accepted: Bool? = nil; var messageId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
 struct TaskQueueUpdateResp: Decodable { var task: BotTask }
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }

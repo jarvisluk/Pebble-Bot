@@ -1,5 +1,5 @@
 import CryptoKit; import Foundation; let maxCachedChatMessages = 200; private let maxCachedChatFileBytes = 10 * 1024 * 1024; private let botSnapshotFileName = "_bots.json"; struct CachedBotHistory: Codable, Equatable { var version: Int = 1; var scope: String; var botId: String; var etag: String; var updatedAt: TimeInterval; var messages: [ChatMessage] }; struct CachedBotSnapshot: Codable, Equatable { var version: Int = 1; var scope: String; var updatedAt: TimeInterval; var bots: [BotStatus]; var last: [String: ChatMessage] }
-func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in var copy = bot; copy.busy = false; copy.compacting = false; copy.queued = 0; copy.liveTurn = nil; return copy } }; func isSyntheticLocalMessage(_ msg: ChatMessage) -> Bool { if msg.role == "system" && (msg.from == "command" || msg.from == "error") { return true }; let id = msg.id; return id.hasPrefix("cmd_") || id.hasPrefix("local-") || id.hasPrefix("local_") || id.hasPrefix("command_") || id.hasPrefix("error_") }; func prepareMessagesForCache(_ messages: [ChatMessage], limit: Int = maxCachedChatMessages) -> [ChatMessage] {
+func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in var copy = bot; copy.busy = false; copy.compacting = false; copy.queued = 0; copy.liveTurn = nil; return copy } }; func isSyntheticLocalMessage(_ msg: ChatMessage) -> Bool { if msg.sendStatus != nil { return true }; if msg.role == "system" && (msg.from == "command" || msg.from == "error") { return true }; let id = msg.id; return id.hasPrefix("cmd_") || id.hasPrefix("local-") || id.hasPrefix("local_") || id.hasPrefix("command_") || id.hasPrefix("error_") }; func prepareMessagesForCache(_ messages: [ChatMessage], limit: Int = maxCachedChatMessages) -> [ChatMessage] {
     guard limit > 0, !messages.isEmpty else { return [] }
     if messages.count <= limit {
         var allDurable = true
@@ -51,6 +51,7 @@ func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in 
     if incoming.steered == nil, let old = existing.steered { merged.steered = old }
     if (incoming.botReadAt ?? "").isEmpty, let oldRead = existing.botReadAt, !oldRead.isEmpty { merged.botReadAt = oldRead }
     if (incoming.originHost ?? "").isEmpty, let old = existing.originHost, !old.isEmpty { merged.originHost = old }
+    if (incoming.clientMsgId ?? "").isEmpty, let old = existing.clientMsgId, !old.isEmpty { merged.clientMsgId = old }
     return merged
 }
 internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessage) {
@@ -77,7 +78,44 @@ internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessa
     }
     list.append(msg)
 }
-func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFetchIds: Set<String>, updatedIds: Set<String> = []) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) { guard !current.isEmpty else { return (fetched, false) }; var fetchedIds = Set<String>(minimumCapacity: fetched.count); for m in fetched where !m.id.isEmpty { fetchedIds.insert(m.id) }; var currentUpdatedById: [String: ChatMessage] = [:]; if !updatedIds.isEmpty { for m in current where updatedIds.contains(m.id) { currentUpdatedById[m.id] = m } }; var hasConcurrentDurableChange = false; var result: [ChatMessage]; if !currentUpdatedById.isEmpty { result = fetched.map { m in if let newer = currentUpdatedById[m.id] { if newer != m { hasConcurrentDurableChange = true }; return newer }; return m } } else { result = fetched }; for m in current { guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }; let isSynthetic = isSyntheticLocalMessage(m); if !preFetchIds.contains(m.id) || isSynthetic { insertMessageOrdered(&result, m); if !isSynthetic { hasConcurrentDurableChange = true } } }; return (result, hasConcurrentDurableChange) }
+func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFetchIds: Set<String>, updatedIds: Set<String> = []) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) {
+    guard !current.isEmpty else { return (fetched, false) }
+    var fetchedIds = Set<String>(minimumCapacity: fetched.count)
+    var fetchedClientMsgIds = Set<String>()
+    for m in fetched {
+        if !m.id.isEmpty { fetchedIds.insert(m.id) }
+        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId, !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
+    }
+    var currentUpdatedById: [String: ChatMessage] = [:]
+    if !updatedIds.isEmpty {
+        for m in current where updatedIds.contains(m.id) { currentUpdatedById[m.id] = m }
+    }
+    var hasConcurrentDurableChange = false
+    var result: [ChatMessage]
+    if !currentUpdatedById.isEmpty {
+        result = fetched.map { m in
+            if let newer = currentUpdatedById[m.id] {
+                if newer != m { hasConcurrentDurableChange = true }
+                return newer
+            }
+            return m
+        }
+    } else {
+        result = fetched
+    }
+    for m in current {
+        guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }
+        let isSynthetic = isSyntheticLocalMessage(m)
+        if isSynthetic, let cid = m.clientMsgId, !cid.isEmpty, fetchedClientMsgIds.contains(cid) {
+            continue
+        }
+        if !preFetchIds.contains(m.id) || isSynthetic {
+            insertMessageOrdered(&result, m)
+            if !isSynthetic { hasConcurrentDurableChange = true }
+        }
+    }
+    return (result, hasConcurrentDurableChange)
+}
 struct BootstrapMessageFetchSnapshot: Equatable, Sendable {
     let botId: String
     let preFetchIds: Set<String>
@@ -146,7 +184,39 @@ func resolveBootstrapActiveMessagesMerge(
         hasConcurrentDurableChange: hasConcurrent
     )
 }
-func mergeCachedWithInMemory(cached: [ChatMessage], inMemory: [ChatMessage]) -> (messages: [ChatMessage], dirty: Bool) { if inMemory.isEmpty { return (cached, false) }; if cached.isEmpty { let dirty = inMemory.contains { !isSyntheticLocalMessage($0) }; return (inMemory, dirty) }; var liveById: [String: ChatMessage] = [:]; for m in inMemory where !m.id.isEmpty { liveById[m.id] = m }; var dirty = false; var seen = Set<String>(minimumCapacity: cached.count + inMemory.count); var out: [ChatMessage] = []; out.reserveCapacity(cached.count + inMemory.count); for m in cached { if !m.id.isEmpty { seen.insert(m.id) }; if let live = liveById[m.id] { let merged = mergeMessageUpdate(existing: m, incoming: live); if merged != m && !isSyntheticLocalMessage(merged) { dirty = true }; out.append(merged) } else { out.append(m) } }; for m in inMemory { guard !m.id.isEmpty, !seen.contains(m.id) else { continue }; seen.insert(m.id); insertMessageOrdered(&out, m); if !isSyntheticLocalMessage(m) { dirty = true } }; return (out, dirty) }
+func mergeCachedWithInMemory(cached: [ChatMessage], inMemory: [ChatMessage]) -> (messages: [ChatMessage], dirty: Bool) {
+    if inMemory.isEmpty { return (cached, false) }
+    if cached.isEmpty { let dirty = inMemory.contains { !isSyntheticLocalMessage($0) }; return (inMemory, dirty) }
+    var liveById: [String: ChatMessage] = [:]
+    for m in inMemory where !m.id.isEmpty { liveById[m.id] = m }
+    var cachedClientMsgIds = Set<String>()
+    var dirty = false
+    var seen = Set<String>(minimumCapacity: cached.count + inMemory.count)
+    var out: [ChatMessage] = []
+    out.reserveCapacity(cached.count + inMemory.count)
+    for m in cached {
+        if !m.id.isEmpty { seen.insert(m.id) }
+        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId, !cid.isEmpty { cachedClientMsgIds.insert(cid) }
+        if let live = liveById[m.id] {
+            let merged = mergeMessageUpdate(existing: m, incoming: live)
+            if merged != m && !isSyntheticLocalMessage(merged) { dirty = true }
+            out.append(merged)
+        } else {
+            out.append(m)
+        }
+    }
+    for m in inMemory {
+        guard !m.id.isEmpty, !seen.contains(m.id) else { continue }
+        let isSynthetic = isSyntheticLocalMessage(m)
+        if isSynthetic, let cid = m.clientMsgId, !cid.isEmpty, cachedClientMsgIds.contains(cid) {
+            continue
+        }
+        seen.insert(m.id)
+        insertMessageOrdered(&out, m)
+        if !isSynthetic { dirty = true }
+    }
+    return (out, dirty)
+}
 func resolveMessageDeltaAfterId(etag: String, isHydrated: Bool, hasSyncGap: Bool, messages: [ChatMessage]) -> String {
     guard !etag.isEmpty, isHydrated, !hasSyncGap else { return "" }
     return messages.last { !$0.id.isEmpty && !isSyntheticLocalMessage($0) }?.id ?? ""

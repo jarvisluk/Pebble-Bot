@@ -26,6 +26,7 @@
 		B0A000000000000000000605 /* DesktopShortcutMapperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */; };
 		B0A000000000000000000608 /* MacSingleInstanceXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */; };
 		B0A00000000000000000060A /* BubbleFoldLayoutXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000609 /* BubbleFoldLayoutXCTests.swift */; };
+		B0A00000000000000000060C /* MessageOutboxXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000060B /* MessageOutboxXCTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -97,6 +98,7 @@
 		B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DesktopShortcutMapperTests.swift; path = Tests/DesktopShortcutMapperTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacSingleInstanceXCTests.swift; path = Tests/MacSingleInstanceXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000609 /* BubbleFoldLayoutXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BubbleFoldLayoutXCTests.swift; path = Tests/BubbleFoldLayoutXCTests.swift; sourceTree = "<group>"; };
+		B0A00000000000000000060B /* MessageOutboxXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MessageOutboxXCTests.swift; path = Tests/MessageOutboxXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -263,6 +265,7 @@
 				B0A000000000000000000603 /* DesktopShortcutMapperTests.swift */,
 				B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */,
 				B0A000000000000000000609 /* BubbleFoldLayoutXCTests.swift */,
+				B0A00000000000000000060B /* MessageOutboxXCTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -523,6 +526,7 @@
 				B0A000000000000000000605 /* DesktopShortcutMapperTests.swift in Sources */,
 				B0A000000000000000000608 /* MacSingleInstanceXCTests.swift in Sources */,
 				B0A00000000000000000060A /* BubbleFoldLayoutXCTests.swift in Sources */,
+				B0A00000000000000000060C /* MessageOutboxXCTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

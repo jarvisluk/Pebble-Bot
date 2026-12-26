@@ -151,9 +151,28 @@ extension HubStore {
         pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; liveMessageIds[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache; Task { await cache.deleteBot(scope: scope, botId: id) }; scheduleBotSnapshotPersist()
+            messageOutbox.deleteTarget(scope: scope, targetKind: "bot", targetId: id)
+        }
+        if let removedOutbox = botOutbox.removeValue(forKey: id) {
+            for entry in removedOutbox {
+                outboxReconcileTasks.removeValue(forKey: entry.clientMsgId)?.cancel()
+                inFlightOutboxIds.remove(entry.clientMsgId)
+                messageOutbox.cleanupAttachments(for: entry)
+            }
         }
         if let removedTasks = tasks.removeValue(forKey: id) {
-            for t in removedTasks { pendingTaskChunks.removeValue(forKey: t.id); clearTaskLiveChannel(t.id); taskUnsequencedToolTick.removeValue(forKey: t.id); taskFetchedMaxSeq.removeValue(forKey: t.id); wakeupsByTarget.removeValue(forKey: wakeupKey(targetKind: "task", targetId: t.id)) }
+            for t in removedTasks {
+                pendingTaskChunks.removeValue(forKey: t.id); clearTaskLiveChannel(t.id); taskUnsequencedToolTick.removeValue(forKey: t.id); taskFetchedMaxSeq.removeValue(forKey: t.id); wakeupsByTarget.removeValue(forKey: wakeupKey(targetKind: "task", targetId: t.id))
+                if let removedTaskOutbox = taskOutbox.removeValue(forKey: t.id) {
+                    for entry in removedTaskOutbox {
+                        inFlightOutboxIds.remove(entry.clientMsgId)
+                        messageOutbox.cleanupAttachments(for: entry)
+                    }
+                }
+                if canPersistOutbox {
+                    messageOutbox.deleteTarget(scope: currentOutboxScope, targetKind: "task", targetId: t.id)
+                }
+            }
         }
         wakeupsByTarget.removeValue(forKey: wakeupKey(targetKind: "bot", targetId: id))
         if let removedRipples = ripples.removeValue(forKey: id) {
@@ -231,21 +250,24 @@ extension HubStore {
             for i in stride(from: existing.count - 1, through: 0, by: -1) where existing[i].id == msg.id { return }
         }
         let inMs = fastEpochMs(msg.createdAt)
-        if msgs[botId] != nil {
-            if let tail = msgs[botId]!.last,
-               let inMs,
-               let tailMs = fastEpochMs(tail.createdAt),
-               inMs < tailMs {
-                let list = msgs[botId]!
-                var idx = list.count
-                while idx > 0 {
-                    if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
-                }
-                msgs[botId]!.insert(msg, at: idx)
-            } else { msgs[botId]!.append(msg) }
-        } else { msgs[botId] = [msg] }
-        if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
-        if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
+        let replacedPlaceholder = reconcileIncomingBotMessage(botId, msg)
+        if !replacedPlaceholder {
+            if msgs[botId] != nil {
+                if let tail = msgs[botId]!.last,
+                   let inMs,
+                   let tailMs = fastEpochMs(tail.createdAt),
+                   inMs < tailMs {
+                    let list = msgs[botId]!
+                    var idx = list.count
+                    while idx > 0 {
+                        if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
+                    }
+                    msgs[botId]!.insert(msg, at: idx)
+                } else { msgs[botId]!.append(msg) }
+            } else { msgs[botId] = [msg] }
+            if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
+            if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
+        }
         if msg.role == "context_rotation", let rot = msg.rotation, let idx = botIndex(for: botId) {
             let nextSess = applyContextRotationToSession(session: bots[idx].session, rotation: rot)
             if bots[idx].session != nextSess {
@@ -499,6 +521,7 @@ extension HubStore {
         case let .messageUpdated(bid, m): updateIncoming(bid, m)
         case let .botStatus(st):
             flushPendingTurnChunks(for: st.id); upsertBot(st)
+            reconcileBotOutboxFromQueuedItems(botId: st.id, queuedItems: st.queuedItems)
             if let pw = st.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: st.id)] = pw }
             if !st.isBusy || st.isCompacting {
                 setBotTool(st.id, nil)
@@ -630,6 +653,7 @@ extension HubStore {
             upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: true)
             setTaskEvents(ev.taskId, existing)
             if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) { taskFetchedMaxSeq[ev.taskId] = ev.seq }
+            reconcileTaskOutbox(taskId: ev.taskId, events: [ev], queuedItems: tasksById[ev.taskId]?.queuedItems)
         case let .taskCompleted(task):
             pendingTaskChunks.removeValue(forKey: task.id)
             let taskLabel: String = {
