@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.105] - 2026-12-26
+
+### Features
+- **mesh**: unified backoff, proactive QoS demotion, roaming reset, and cooldown recovery (`e4bedc58a`)
+- **mesh**: add indirect LAN grace window and primary peer preference (`645f4aadd`)
+- **android**: persist failed chat messages in outbox with retry and attachment re-upload (`b2eb391a1`)
+- **web**: preserve failed chat/subbot/ripple messages with outbox retry (`d02d736a2`)
+- **apple**: retain failed messages in persistent outbox with retry and 410 attachment recovery (`afbb5419f`)
+- **chat**: add clientMsgId idempotency, attachment_expired error code, and retry i18n keys (`4a4ffd0c1`)
+- **avatar**: sync pebble-v37 amber preset and golden fixture across Apple, Android & Web (`dbbaaf858`)
+
+### Bug Fixes
+- **scripts**: validate sleep_ms input and force base-10 parsing (`14708ff03`)
+- **apple**: assert HubStore.sendRequestTimeout directly under CAS prefix mapping (`7d724de55`)
+- **state**: sync remote-owner session telemetry and exclude forced cold resets from negative_savings (`1e8bfdaae`)
+- **timeline**: anchor live turn after mid-turn cards across backend and all clients (`b00c04b39`)
+- **web**: import shared projects.css chunk in RoutinesTab and VaultTab (`c5431f582`)
+- **compat**: score canonical data dir on upgrade and invalidate portable cache on mesh_id convergence (`c96b28bd9`)
+- **project**: serialize peer mirror git fetch and surface missing mount sync errors (`d575c3a90`)
+- **cli**: bound scheduler and updater shutdown waits to prevent stuck draining state (`7feeffbb3`)
+- **chat**: fix collapsible bubble body tap across iOS, macOS, Android, and Web (`cd1fc36e3`)
+
+### Performance
+- **buildtest**: skip unnecessary AST parses/comment stripping in guards and avoid python3 spawn in sleep_ms (`253cff45c`)
+- **android**: keep streaming markdown fast path with safe angle brackets, cache tool chip labels, skip redundant timeline scans (`a7f02db92`)
+- **apple**: add ASCII UTF-8 fast path for SyntaxHighlighter, zero-copy parseCSV, and inline flushPlain/memchr opts (`47a127f16`)
+- **web**: lazy-load panel-settings, stage-shell, onboarding, and health-dock CSS chunks (`c9738e5e4`)
+- **state**: add missing indexes for archived sessions, bot_tasks rowid order, session attachments, and cache obs covering scan (`a37e72b78`)
+- **core**: replace compaction regex/ToLower and eliminate []rune allocs in hub & harness (`01f264cd6`)
+- **android**: defer animation reads to layer/draw phase, cut SSE and markdown inline/table allocations (`db2bb1b7b`)
+- **apple**: eliminate inline cache NSObject/tag-array allocs and guard list/space scans (`7058aa7d1`)
+- **web**: lazy-load Projects CSS and MessageContextMenu, trim SSE/hydration churn (`aeead8ca0`)
+- **storage**: zero-alloc memory filename checks, media JSON counter, and RFC3339 UTC fast path (`d99ceed56`)
+- **core**: cut allocs in /api/status, compactBotStatusPreviews, probeLegacyStreamJSON, and HydrateTasksPlacement (`fc5add73a`)
+- **channel**: cache /api/harnesses with singleflight and LRU-evict botMsgHTTPCache (`78bc7851a`)
+- **android**: cut allocations in markdown inline/math/blocks, bubble collapse, and chunk batching (`c077f5ac8`)
+- **apple**: add zero-allocation fast path to plainPreviewUncached (`102871d7d`)
+- **web**: lazy-load conditional modals and chat/stage cards to trim entry bundle below 500 kB (`86752c361`)
+- **state**: zero-alloc ASCII search/snippet/truncation and batch import update queries (`db56fd85f`)
+- **hub**: replace compact tag regex with zero-alloc byte scanner and trim compaction summary allocs (`1298f54d8`)
+- **hub**: short-circuit card URL scheme and regex checks on clean text (`50dd7b81b`)
+
+### Maintenance
+- **deps**: bump pebble-kit to ba51094 (`77845ef76`)
+- **mesh**: remove duplicate race counters, bump pebble-kit, wire OnNetworkChanged, and annotate test sleeps (`dd8e331f0`)
+- **channel**: clear mesh startup diag logs before seeding mesh-scope tests (`abb19a36e`)
+- **sync**: sync DesktopHealthDock from pebble-kit c9dc1ff (`24123899c`)
+- **deps**: bump pebble-kit to c9dc1ff (`448336aca`)
+- remove stray worktree gitlink (`bea0167ae`)
+- bump version to v0.3.100 (`60fa1eaa8`)
+- **sync**: sync stage-chrome Android UI from pebble-kit f448d83 (`b11fefa3e`)
+- **deps**: bump pebble-kit to f448d83 (`785ce3168`)
+- **state**: reset bot_read_at between BenchmarkImportMessagesDetailedUpdates iterations (`6dbe9b8f3`)
+
 ## [v0.3.96] - 2026-12-26
 
 ### Features
