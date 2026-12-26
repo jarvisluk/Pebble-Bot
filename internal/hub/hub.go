@@ -995,11 +995,6 @@ func (h *Hub) collectMissedRingEntriesLocked(since uint64) []eventRingEntry {
 	entries := make([]eventRingEntry, 0, n-start)
 	for i := start; i < n; i++ {
 		pos := (h.eventRingHead + i) % ringLen
-		if h.eventRing[pos].wire == nil {
-			if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, h.eventRing[pos].evt); err == nil {
-				h.eventRing[pos].wire = encoded
-			}
-		}
 		entries = append(entries, h.eventRing[pos])
 	}
 	return entries
@@ -1057,7 +1052,44 @@ func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFr
 	h.sseSubCount.Store(int32(len(h.sseSubs)))
 	h.subsMu.Unlock()
 	missed := materializeMissedSSE(epoch, entries)
+	h.cacheMissedSSEWires(entries, missed)
 	return id, sub.ch, missed
+}
+func (h *Hub) cacheMissedSSEWires(entries []eventRingEntry, missed []SSEFrame) {
+	if len(entries) == 0 || len(missed) == 0 {
+		return
+	}
+	hasNil := false
+	for i := range entries {
+		if entries[i].wire == nil {
+			hasNil = true
+			break
+		}
+	}
+	if !hasNil {
+		return
+	}
+	h.subsMu.Lock()
+	if h.eventRingCount > 0 && len(h.eventRing) > 0 {
+		ringLen := len(h.eventRing)
+		for i := range missed {
+			seq := missed[i].Seq
+			wire := missed[i].Wire
+			if len(wire) == 0 {
+				continue
+			}
+			pos := sort.Search(h.eventRingCount, func(j int) bool {
+				return h.eventRing[(h.eventRingHead+j)%ringLen].evt.Seq >= seq
+			})
+			if pos < h.eventRingCount {
+				idx := (h.eventRingHead + pos) % ringLen
+				if h.eventRing[idx].evt.Seq == seq && h.eventRing[idx].wire == nil {
+					h.eventRing[idx].wire = wire
+				}
+			}
+		}
+	}
+	h.subsMu.Unlock()
 }
 func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFrame, SSEResumeResult) {
 	id := h.subSeq.Add(1)
@@ -1099,6 +1131,7 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 		}
 	} else if len(missedEntries) > 0 {
 		res.Missed = materializeMissedSSE(res.Epoch, missedEntries)
+		h.cacheMissedSSEWires(missedEntries, res.Missed)
 	}
 	return id, sub.ch, res
 }

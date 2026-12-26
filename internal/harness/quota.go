@@ -1907,9 +1907,15 @@ func quotaErrorSummary(s string, max int) string {
 	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
-	runes := []rune(s)
-	if max > 0 && len(runes) > max {
-		return string(runes[:max]) + "..."
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == max {
+			return s[:i] + "..."
+		}
+		count++
 	}
 	return s
 }

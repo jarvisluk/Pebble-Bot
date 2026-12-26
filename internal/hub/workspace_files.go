@@ -926,8 +926,8 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			}
 			if title == "" {
 				line := strings.TrimSpace(strings.SplitN(task.Prompt, "\n", 2)[0])
-				if len([]rune(line)) > 64 {
-					line = string([]rune(line)[:61]) + "..."
+				if len(line) > 64 && utf8.RuneCountInString(line) > 64 {
+					line = sliceFirstRunes(line, 61) + "..."
 				}
 				title = line
 			}

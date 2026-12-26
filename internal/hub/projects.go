@@ -4089,14 +4089,13 @@ func formatBoundedProjectsContext(body string, maxChars int) string {
 	if len(body) > maxBody && utf8.RuneCountInString(body) > maxBody {
 		const truncNote = "\n... [truncated; run `pebble project list` or `pebble worktree list` for full list]"
 		if noteRunes := len(truncNote); maxBody > noteRunes {
-			r := []rune(body)
-			cut := string(r[:maxBody-noteRunes])
+			cut := sliceFirstRunes(body, maxBody-noteRunes)
 			if idx := strings.LastIndex(cut, "\n"); idx > 0 {
 				cut = cut[:idx]
 			}
 			body = strings.TrimRight(cut, "\n") + truncNote
 		} else {
-			body = string([]rune(body)[:maxBody])
+			body = sliceFirstRunes(body, maxBody)
 		}
 	}
 	var b strings.Builder

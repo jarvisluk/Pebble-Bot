@@ -338,17 +338,24 @@ func (h *Hub) buildRelatedProjectsRulesBlock(ctx context.Context, bot config.Bot
 	return strings.Join(sections, "\n\n")
 }
 func truncateRunesSummary(s string, max int) string {
-	if s = strings.TrimSpace(s); s == "" || max <= 0 {
+	if s = strings.TrimSpace(s); s == "" || max <= 0 || len(s) <= max {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+	count := 0
+	cut := 0
+	for i := range s {
+		if count == max-1 {
+			cut = i
+		}
+		if count == max {
+			if max <= 1 {
+				return s[:i]
+			}
+			return strings.TrimSpace(s[:cut]) + "…"
+		}
+		count++
 	}
-	if max <= 1 {
-		return string(r[:max])
-	}
-	return strings.TrimSpace(string(r[:max-1])) + "…"
+	return s
 }
 func normalizeRemoteAgentError(errMsg string) string {
 	msg := strings.TrimSpace(errMsg)

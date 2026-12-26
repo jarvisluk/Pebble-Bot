@@ -1755,8 +1755,8 @@ func compactRoutineTextForContext(s string) string {
 		truncated = true
 	}
 	out := strings.Join(lines, "\n")
-	if utf8.RuneCountInString(out) > routineContextMaxRunes {
-		out = string([]rune(out)[:routineContextMaxRunes])
+	if len(out) > routineContextMaxRunes && utf8.RuneCountInString(out) > routineContextMaxRunes {
+		out = sliceFirstRunes(out, routineContextMaxRunes)
 		truncated = true
 	}
 	if truncated {
@@ -1782,6 +1782,22 @@ func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
 		lines = append(lines, fmt.Sprintf("- [%s (%s) @ %s]: %s", name, t.ID, ts, excerpt))
 	}
 	return strings.Join(lines, "\n")
+}
+func sliceFirstRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	if len(s) <= max {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == max {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 func truncateRunes(s string, max int) string {
 	if max <= 0 || len(s) <= max {
@@ -1974,15 +1990,50 @@ func formatCancelReason(ctx context.Context, err error) string {
 	return "request canceled"
 }
 func firstLineSummary(s string, max int) string {
-	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
-	r := []rune(s)
-	if len(r) <= max || max <= 0 {
+	s = strings.TrimSpace(s)
+	needsCollapse := false
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' {
+			if prevSpace {
+				needsCollapse = true
+				break
+			}
+			prevSpace = true
+		} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c >= 0x80 {
+			if c >= 0x80 {
+				// Non-ASCII whitespace requires strings.Fields for exact parity.
+				needsCollapse = true
+			} else {
+				needsCollapse = true
+			}
+			break
+		} else {
+			prevSpace = false
+		}
+	}
+	if needsCollapse {
+		s = strings.Join(strings.Fields(s), " ")
+	}
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	if max <= 1 {
-		return string(r[:max])
+	count := 0
+	cut := 0
+	for i := range s {
+		if count == max-1 {
+			cut = i
+		}
+		if count == max {
+			if max <= 1 {
+				return s[:i]
+			}
+			return s[:cut] + "…"
+		}
+		count++
 	}
-	return string(r[:max-1]) + "…"
+	return s
 }
 func dividerTimestampBeforeUser(store *state.Store, userMsgID string, fallback time.Time) string {
 	dividerTS := fallback.UTC().Add(-time.Millisecond)

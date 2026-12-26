@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -75,7 +76,7 @@ func (h *Hub) formatPromptWithReplyTo(botID, prompt string, replyTo *state.Messa
 		if body == "" {
 			body = strings.TrimSpace(replyTo.Excerpt)
 		}
-		if len([]rune(body)) > maxReplyPromptRunes {
+		if len(body) > maxReplyPromptRunes && utf8.RuneCountInString(body) > maxReplyPromptRunes {
 			body = truncateRunes(body, maxReplyPromptRunes)
 			truncated = true
 		}
