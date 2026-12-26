@@ -1,5 +1,14 @@
-import React, { Suspense, lazy, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotStatus, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotModel, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { useWebVoiceInput } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import { ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
+import React, { Suspense, lazy, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotStatus, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotModel, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import type { WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
 const ChatSettingsPopover = lazy(() => import('./ChatSettingsPopover').then((m) => ({ default: m.ChatSettingsPopover })));
+const loadChatVoiceBar = () => import('./ChatVoiceBar').then((m) => ({ default: m.ChatVoiceBar }));
+const ChatVoiceBar = lazy(loadChatVoiceBar);
+function isWebVoiceSupported(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia) &&
+    typeof MediaRecorder !== 'undefined'
+  );
+}
 interface ChatComposerProps {
   composerWrapRef: React.RefObject<HTMLDivElement | null>; fileInputRef: React.RefObject<HTMLInputElement | null>; inputRef: React.RefObject<HTMLTextAreaElement | null>; acRef: React.RefObject<HTMLDivElement | null>; inDesktopSidebar: boolean; activeBot?: BotStatus; settings?: SettingsData | null; harnesses?: HarnessInfo[]; models?: Record<string, string[]>; modelNames?: Record<string, Record<string, string>>; lang: ResolvedLang; draft: string; dragging: boolean; showContextStats?: boolean; resolvedUiMode?: ResolvedUIMode; fallbackCacheTtlSec?: number; contextWindowTokens?: number; attachments: PendingAttachment[]; canSend: boolean; stopMode: boolean; availableModes: PermissionMode[]; currentMode: PermissionMode; modeBusy: boolean; acContext: AcContext | null; acOpen: boolean; acIndex: number; acListLen: number; canChangeMode: boolean; filteredCommands: SlashCommandItem[]; mentionItems: MentionCandidate[]; onSetDraft: (next: string) => void; onSetCursorPos: (pos: number) => void; onSetDragging: (v: boolean) => void; onSetAcDismissed: (v: boolean) => void; onSetAcIndex: React.Dispatch<React.SetStateAction<number>>;
   onUploadFiles: (files: FileList | File[]) => void; onRemoveAttachment: (id: string) => void; onRetryAttachment?: (id: string) => void; onSend: (mode?: RunningSendMode) => Promise<void>; onCompactNow?: () => Promise<void>; compactBusy?: boolean; onRotateNow?: () => Promise<boolean>; rotateBusy?: boolean; rotateError?: string; onClearRotateError?: () => void; allowRotate?: boolean; onSwitchMode: (next: PermissionMode) => Promise<void>; onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>; onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>; onApplySlashCommand: (cmd: SlashCommandItem) => void; onApplyMention: (item: MentionCandidate) => void; placeholder?: string; openSettingsTrigger?: number; allowWorkspaceSandbox?: boolean; running?: boolean; supportsSteer?: boolean; queueHeld?: boolean; queuedCount?: number; queuedItems?: QueuedItem[]; defaultRunningSendMode?: RunningSendMode; onResumeQueue?: () => Promise<void>; onSteerQueueItem?: (itemId: number) => Promise<void>; onEditQueueItem?: (itemId: number, text: string) => Promise<void>; onDeleteQueueItem?: (itemId: number) => Promise<void>; onOpenWakeup?: (initialPrompt: string, initialMode?: 'dep' | 'timer') => void; topDock?: React.ReactNode; replyTo?: MessageReplyTo | null; onCancelReply?: () => void;
@@ -15,29 +24,28 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
   const modelTriggerTitle = activeBot ? [activeHarnessLabel, effectiveRawModel && effectiveRawModel !== activeHarnessLabel ? effectiveRawModel : '', activeThinkingLabel ? `${t('thinkingLevel')}: ${activeThinkingLabel}` : '', `${t('permMode')}: ${t(`permMode_${currentMode}`)}`] .filter(Boolean) .join(' · ') : t('chatSettings'); const CTX_RING_R = 7; const ctxCircumference = 2 * Math.PI * CTX_RING_R; const ctxRingRatio = ringFill ? (ringFill.fillRatio > 0 ? Math.max(ringFill.fillRatio, 0.04) : 0) : 0; const ctxDashOffset = ctxCircumference * (1 - ctxRingRatio); const ctxRingClass = ringFill ? ringFill.level === 'high' ? 'ctx-ring-high' : ringFill.level === 'warn' ? 'ctx-ring-warn' : 'ctx-ring-normal' : 'ctx-ring-normal';
   const ctxTitle = thermal && fill ? thermal.isHot ? t('ctxFillThermalHotTitle', { used: formatTokenCount(fill.usedTokens), window: formatTokenCount(fill.windowTokens), pct: fill.pct, rem: formatDurationSec(thermal.remainingSec), ttl: formatDurationSec(thermal.ttlSec) }) : t('ctxFillThermalColdTitle', { used: formatTokenCount(fill.usedTokens), window: formatTokenCount(fill.windowTokens), pct: fill.pct, ttl: formatDurationSec(thermal.ttlSec) }) : ringFill ? t('ctxFillTitle', { used: formatTokenCount(ringFill.usedTokens), window: formatTokenCount(ringFill.windowTokens), pct: ringFill.pct }) : '';
   const voiceAsrReady = Boolean(activeBot && settings?.voiceAsr?.configured);
+  const voiceSupported = isWebVoiceSupported();
   const voiceHotwords = activeBot ? [activeBot.name].filter((s): s is string => Boolean(s && s.trim())) : [];
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const voice = useWebVoiceInput({
-    enabled: voiceAsrReady,
-    contextualHotwords: voiceHotwords,
-    permissionErrorText: t('voicePermissionRequired'),
-    noSpeechText: t('voiceNoSpeechDetected'),
-    onTranscript: (text) => {
-      const cur = draftRef.current;
-      const needsSpace = cur.length > 0 && !/\s$/.test(cur);
-      const next = cur + (needsSpace ? ' ' : '') + text;
-      onSetDraft(next);
-      onSetCursorPos(next.length);
-      window.requestAnimationFrame(() => {
-        const ta = inputRef.current;
-        if (ta) {
-          ta.focus();
-          ta.setSelectionRange(next.length, next.length);
-        }
-      });
-    },
-  });
+  const [voiceMounted, setVoiceMounted] = useState(false);
+  const [voiceStartSeq, setVoiceStartSeq] = useState(0);
+  const [voiceState, setVoiceState] = useState<WebVoiceState>('idle');
+  const voiceActionsRef = useRef<ChatVoiceHandle | null>(null);
+  const handleVoiceTranscript = (text: string) => {
+    const cur = draftRef.current;
+    const needsSpace = cur.length > 0 && !/\s$/.test(cur);
+    const next = cur + (needsSpace ? ' ' : '') + text;
+    onSetDraft(next);
+    onSetCursorPos(next.length);
+    window.requestAnimationFrame(() => {
+      const ta = inputRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(next.length, next.length);
+      }
+    });
+  };
   useLayoutEffect(() => {
     const barEnd = barEndRef.current; const btn = modelBtnRef.current; if (!barEnd || !btn || !activeBot) return;
     const syncFit = () => {
@@ -84,65 +92,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
       )}
       <div className={`composer${dragging ? ' dragging' : ''}`} onClick={(e) => { const target = e.target as HTMLElement; if (target.closest('button, a, input, textarea, select, label, .att-chip, .ac-pop, .cset-layer, .ctx-pop-layer, .composer-plus-menu, .composer-voice-bar')) { return; } inputRef.current?.focus(); }}>
         <input ref={fileInputRef} type="file" multiple hidden onChange={(e) => { if (e.target.files && e.target.files.length > 0) { onUploadFiles(e.target.files); e.target.value = ''; } }} />
-        {(voice.state !== 'idle' || voice.error || voice.notice) && (
-          <div className={`composer-voice-bar${voice.error ? ' is-err' : ''}`} role="status" aria-live="polite">
-            <span className={`composer-voice-dot${voice.state === 'recording' ? ' live' : ''}`} aria-hidden="true" />
-            <span className="composer-voice-status">
-              {voice.error
-                ? voice.error
-                : voice.state === 'recording'
-                  ? t('voiceListening')
-                  : voice.state === 'transcribing'
-                    ? t('voiceTranscribing')
-                    : voice.state === 'polishing'
-                      ? t('voicePolishPolishing')
-                      : t('voicePolishFallbackNotice')}
-            </span>
-            <div className="composer-voice-actions">
-              {voice.state === 'recording' && (
-                <>
-                  <button
-                    type="button"
-                    className="composer-voice-act"
-                    aria-label={t('voiceCancelDictation')}
-                    title={t('voiceCancelDictation')}
-                    onClick={() => voice.cancel()}
-                  >
-                    {t('cancel')}
-                  </button>
-                  <button
-                    type="button"
-                    className="composer-voice-act primary"
-                    aria-label={t('voiceStopDictation')}
-                    title={t('voiceStopDictation')}
-                    onClick={() => voice.stop()}
-                  >
-                    {t('done')}
-                  </button>
-                </>
-              )}
-              {(voice.state === 'transcribing' || voice.state === 'polishing') && (
-                <button
-                  type="button"
-                  className="composer-voice-act"
-                  aria-label={t('voiceCancelDictation')}
-                  onClick={() => voice.cancel()}
-                >
-                  {t('cancel')}
-                </button>
-              )}
-              {voice.state === 'idle' && (voice.error || voice.notice) && (
-                <button
-                  type="button"
-                  className="composer-voice-act"
-                  aria-label={t('close')}
-                  onClick={() => voice.dismissError()}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-          </div>
+        {voiceMounted && (
+          <Suspense fallback={null}>
+            <ChatVoiceBar
+              enabled={voiceAsrReady}
+              contextualHotwords={voiceHotwords}
+              lang={lang}
+              startSeq={voiceStartSeq}
+              actionsRef={voiceActionsRef}
+              onStateChange={setVoiceState}
+              onTranscript={handleVoiceTranscript}
+            />
+          </Suspense>
         )}
         {replyTo && onCancelReply && (<ComposerReplyBar reply={replyTo} botName={activeBot?.name || 'Bot'} lang={lang} onCancel={onCancelReply} />)}
         <textarea
@@ -226,20 +187,31 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
             {showUsageCost && ringFill && (<button ref={ctxBtnRef} data-testid={inDesktopSidebar ? undefined : 'chat.composer.contextRing'} type="button" className={`composer-ctx-btn${ctxOpen ? ' open' : ''}`} aria-label={t('ctxUsageLabel')} title={ctxTitle || t('ctxUsageLabel')} aria-haspopup="dialog" aria-expanded={ctxOpen} onClick={() => { onSetAcDismissed(true); setSettingsOpen(false); setCtxOpen((v) => !v); }}><svg className={`ctx-ring ${ctxRingClass}`} viewBox="0 0 18 18" fill="none" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="9" cy="9" r="7" className="ctx-ring-track" /><circle cx="9" cy="9" r="7" className="ctx-ring-arc" strokeDasharray={ctxCircumference} strokeDashoffset={ctxDashOffset} /></svg></button>)}
             {activeBot && (<button ref={modelBtnRef} id={inDesktopSidebar ? undefined : 'composerModelBtn'} data-testid="chat.composer.modelTrigger" type="button" className={`composer-model-btn${settingsOpen ? ' open' : ''}`} aria-label={t('chatSettings')} aria-haspopup="dialog" aria-expanded={settingsOpen} title={modelTriggerTitle} disabled={modeBusy || !onUpdateBotRuntime} onClick={() => { onSetAcDismissed(true); setCtxOpen(false); setSettingsOpen((v) => !v); }}><HarnessIcon id={activeBot.harness || ''} /><span className="composer-model-label">{compactDisplay.label}</span>{activeThinkingLabel && (<span className="composer-model-level">{activeThinkingLabel}</span>)} {showAiSafety && currentMode === 'plan' && (<span className="composer-plan-tag">{t('permMode_plan')}</span>)}<svg className="composer-model-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" /></svg></button>)}
 
-            {voiceAsrReady && voice.supported && (
+            {voiceAsrReady && voiceSupported && (
               <button
                 type="button"
                 data-testid={inDesktopSidebar ? undefined : 'chat.composer.voice'}
-                className={`composer-voice-btn${voice.state === 'recording' ? ' recording' : ''}`}
-                aria-label={voice.state === 'recording' ? t('voiceStopDictation') : t('voiceBtnAccessibility')}
-                aria-pressed={voice.state === 'recording'}
-                title={voice.state === 'recording' ? t('voiceStopDictation') : t('voiceBtnAccessibility')}
-                disabled={voice.state === 'transcribing' || voice.state === 'polishing'}
+                className={`composer-voice-btn${voiceState === 'recording' ? ' recording' : ''}`}
+                aria-label={voiceState === 'recording' ? t('voiceStopDictation') : t('voiceBtnAccessibility')}
+                aria-pressed={voiceState === 'recording'}
+                title={voiceState === 'recording' ? t('voiceStopDictation') : t('voiceBtnAccessibility')}
+                disabled={voiceState === 'transcribing' || voiceState === 'polishing'}
+                onPointerEnter={() => {
+                  if (!voiceMounted) void loadChatVoiceBar();
+                }}
+                onFocus={() => {
+                  if (!voiceMounted) void loadChatVoiceBar();
+                }}
                 onClick={() => {
-                  if (voice.state === 'recording') {
-                    voice.stop();
-                  } else if (voice.state === 'idle') {
-                    void voice.start();
+                  if (voiceState === 'recording') {
+                    voiceActionsRef.current?.stop();
+                  } else if (voiceState === 'idle') {
+                    if (voiceActionsRef.current) {
+                      void voiceActionsRef.current.start();
+                    } else {
+                      setVoiceMounted(true);
+                      setVoiceStartSeq((s) => s + 1);
+                    }
                   }
                 }}
               >
