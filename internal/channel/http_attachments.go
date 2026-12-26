@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/hub"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
@@ -74,6 +75,8 @@ func classifyAttachmentHTTPStatus(err error) (int, string, string) {
 		return http.StatusNotFound, "bot_not_found", err.Error()
 	case errors.Is(err, hub.ErrAttachmentNotFound):
 		return http.StatusNotFound, "attachment_not_found", err.Error()
+	case errors.Is(err, hub.ErrAttachmentExpired):
+		return http.StatusGone, protocol.ErrCodeAttachmentExpired, err.Error()
 	case errors.Is(err, hub.ErrUploadNotFound):
 		return http.StatusNotFound, "upload_not_found", err.Error()
 	case errors.Is(err, hub.ErrAttachmentTooLarge), errors.As(err, &maxBytesErr):
@@ -119,6 +122,10 @@ func writeAttachmentErr(w http.ResponseWriter, err error) {
 	payload := map[string]any{"error": msg}
 	if code != "" {
 		payload["code"] = code
+	}
+	var expErr *hub.AttachmentExpiredError
+	if errors.As(err, &expErr) && len(expErr.MissingIDs) > 0 {
+		payload["missingMediaIds"] = expErr.MissingIDs
 	}
 	writeJSON(w, status, payload)
 }

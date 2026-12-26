@@ -16,11 +16,32 @@ import (
 	"time"
 )
 
+const MaxClientMsgIDLen = 128
+
+var ErrInvalidClientMsgID = errors.New("invalid clientMsgId")
+
+func NormalizeClientMsgID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", nil
+	}
+	if len(id) > MaxClientMsgIDLen {
+		return "", fmt.Errorf("%w: exceeds maximum length of %d characters", ErrInvalidClientMsgID, MaxClientMsgIDLen)
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] == 0x7f {
+			return "", fmt.Errorf("%w: contains control characters", ErrInvalidClientMsgID)
+		}
+	}
+	return id, nil
+}
+
 type SendOptions struct {
 	Source, FromBotID string
 	Hop               int
 	MediaIDs          []string
 	DeliveryMode      string
+	ClientMsgID       string
 	Stage             *state.StageRef
 	ReplyTo           *state.MessageReplyTo
 	OnText            func(chunk string)
@@ -1040,9 +1061,19 @@ func (h *Hub) validateMessageBotTarget(fromBotID, toBotID string, hop int) error
 	return nil
 }
 func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts SendOptions) (*harness.TurnResult, error) {
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return nil, err
+	}
+	opts.ClientMsgID = clientMsgID
 	input := strings.TrimSpace(rawInput)
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
 		return res, err
+	}
+	if opts.ClientMsgID != "" {
+		if _, found := h.findExistingBotClientMsg(botID, opts.ClientMsgID); found {
+			return &harness.TurnResult{BotID: botID}, nil
+		}
 	}
 	if harness.IsCompactCommand(input) {
 		if bot, ok := h.GetBot(botID); ok {
@@ -1098,9 +1129,19 @@ func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harne
 	return res, receipt.MessageID, accepted, err
 }
 func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptions) (*harness.TurnResult, SendReceipt, bool, error) {
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return nil, SendReceipt{}, false, err
+	}
+	opts.ClientMsgID = clientMsgID
 	input := strings.TrimSpace(rawInput)
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
 		return res, SendReceipt{}, false, err
+	}
+	if opts.ClientMsgID != "" {
+		if dupReceipt, found := h.findExistingBotClientMsg(botID, opts.ClientMsgID); found {
+			return nil, dupReceipt, true, nil
+		}
 	}
 	if harness.IsCompactCommand(input) {
 		if bot, ok := h.GetBot(botID); ok {

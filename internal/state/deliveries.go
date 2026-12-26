@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,18 +29,19 @@ type AgentDelivery struct {
 	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
 type QueuedItem struct {
-	ID        int64           `json:"id"`
-	Text      string          `json:"text"`
-	Preview   string          `json:"preview"`
-	Kind      string          `json:"kind,omitempty"`
-	Editable  bool            `json:"editable"`
-	Source    string          `json:"source,omitempty"`
-	FromBotID string          `json:"fromBotId,omitempty"`
-	Mode      string          `json:"mode"`
-	Priority  int             `json:"priority,omitempty"`
-	Media     []MessageMedia  `json:"media,omitempty"`
-	ReplyTo   *MessageReplyTo `json:"replyTo,omitempty"`
-	CreatedAt string          `json:"createdAt"`
+	ID          int64           `json:"id"`
+	Text        string          `json:"text"`
+	Preview     string          `json:"preview"`
+	Kind        string          `json:"kind,omitempty"`
+	Editable    bool            `json:"editable"`
+	Source      string          `json:"source,omitempty"`
+	FromBotID   string          `json:"fromBotId,omitempty"`
+	Mode        string          `json:"mode"`
+	Priority    int             `json:"priority,omitempty"`
+	Media       []MessageMedia  `json:"media,omitempty"`
+	ReplyTo     *MessageReplyTo `json:"replyTo,omitempty"`
+	ClientMsgID string          `json:"clientMsgId,omitempty"`
+	CreatedAt   string          `json:"createdAt"`
 }
 
 func ClassifyQueuedItem(source, fromBotID string) (string, bool) {
@@ -859,4 +861,48 @@ func (s *Store) ClaimDeliveryByID(targetKind, targetID string, id, dispatchSeq i
 		return AgentDelivery{}, false, err
 	}
 	return d, true, nil
+}
+func (s *Store) FindActiveDeliveryByClientMsgID(targetKind, targetID, clientMsgID string) (AgentDelivery, bool) {
+	if s == nil || s.reader() == nil {
+		return AgentDelivery{}, false
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	targetID = strings.TrimSpace(targetID)
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	if targetKind == "" || targetID == "" || clientMsgID == "" {
+		return AgentDelivery{}, false
+	}
+	encodedNeedle, err := json.Marshal(clientMsgID)
+	if err != nil {
+		return AgentDelivery{}, false
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT `+agentDeliverySelectCols+`
+		FROM agent_deliveries
+		WHERE target_kind = ? AND target_id = ?
+		  AND status IN ('pending', 'in_flight')
+		  AND instr(payload_json, ?) > 0
+		ORDER BY id DESC
+		LIMIT 32
+	`,
+		targetKind, targetID, string(encodedNeedle),
+	)
+	if err != nil {
+		return AgentDelivery{}, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		d, scanErr := scanAgentDelivery(rows)
+		if scanErr != nil {
+			continue
+		}
+		var payload struct {
+			ClientMsgID string `json:"clientMsgId"`
+		}
+		if json.Unmarshal([]byte(d.PayloadJSON), &payload) == nil && payload.ClientMsgID == clientMsgID {
+			return d, true
+		}
+	}
+	return AgentDelivery{}, false
 }

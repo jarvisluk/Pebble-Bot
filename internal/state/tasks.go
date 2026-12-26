@@ -1274,3 +1274,49 @@ func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, err
 	}
 	return scanAllRows(rows, scanBotTaskRow, limit)
 }
+func (s *Store) FindTaskMessageEventByClientMsgID(taskID, clientMsgID string) (BotTaskEvent, bool) {
+	if s == nil || s.reader() == nil {
+		return BotTaskEvent{}, false
+	}
+	taskID = strings.TrimSpace(taskID)
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	if taskID == "" || clientMsgID == "" {
+		return BotTaskEvent{}, false
+	}
+	encodedNeedle, err := json.Marshal(clientMsgID)
+	if err != nil {
+		return BotTaskEvent{}, false
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
+		FROM bot_task_events
+		WHERE task_id = ? AND event_type = ? AND instr(payload_json, ?) > 0
+		ORDER BY seq DESC
+		LIMIT 32
+	`,
+		taskID, TaskEventMessage, string(encodedNeedle),
+	)
+	if err != nil {
+		return BotTaskEvent{}, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			ev          BotTaskEvent
+			payloadJSON string
+		)
+		if scanErr := rows.Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt); scanErr != nil {
+			continue
+		}
+		var payload map[string]any
+		if json.Unmarshal([]byte(payloadJSON), &payload) != nil {
+			continue
+		}
+		if got, _ := payload["clientMsgId"].(string); got == clientMsgID {
+			ev.Payload = payload
+			return ev, true
+		}
+	}
+	return BotTaskEvent{}, false
+}

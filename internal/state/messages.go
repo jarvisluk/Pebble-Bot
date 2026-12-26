@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -268,4 +269,37 @@ func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessag
 		out = out[len(out)-limit:]
 	}
 	return out, nil
+}
+func (s *MessageStore) FindByClientMsgID(botID, clientMsgID string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	botID = strings.TrimSpace(botID)
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	if botID == "" || clientMsgID == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.Open(s.fileFor(botID))
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		raw := sc.Bytes()
+		if len(raw) == 0 {
+			continue
+		}
+		var m ChatMessage
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if m.ClientMsgID == clientMsgID && m.ID != "" {
+			return m.ID, true
+		}
+	}
+	return "", false
 }
