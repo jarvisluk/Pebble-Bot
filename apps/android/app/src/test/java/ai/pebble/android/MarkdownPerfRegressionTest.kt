@@ -77,4 +77,32 @@ class MarkdownPerfRegressionTest {
         assertEquals(beforeBlocks, afterBlocks)
         assertEquals(beforeInline.text, afterInline.text)
     }
+
+    @Test
+    fun streamingExactMatchFastPathAndCrLfCorrectness() {
+        val doc = buildString {
+            repeat(30) { i ->
+                append("## Section $i\n\nParagraph $i with **bold** text and `code`.\n\n")
+            }
+            append("Streaming tail without newline yet...")
+        }
+        val first = MarkdownParser.parse(doc, useCache = false)
+        assertTrue(first.isNotEmpty())
+        val iters = 20_000
+        var sink = 0
+        val ns = measureNanoTime {
+            repeat(iters) {
+                sink += MarkdownParser.parse(doc, useCache = false).size
+            }
+        }
+        val ms = ns / 1_000_000.0
+        println("MarkdownPerfRegressionTest: streaming exact-match (${doc.length} chars x $iters) = %.3fms (sink=$sink)".format(ms))
+        assertEquals(first.size * iters, sink)
+        // Verify CRLF appended to tail still normalizes properly
+        val withCrLf = doc + "\r\nnext line\r\n"
+        val parsedCrLf = MarkdownParser.parse(withCrLf, useCache = false)
+        assertTrue(parsedCrLf.isNotEmpty())
+        val repeatedCrLf = MarkdownParser.parse(withCrLf, useCache = false)
+        assertEquals(parsedCrLf, repeatedCrLf)
+    }
 }

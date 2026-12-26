@@ -21,7 +21,10 @@ enum class TableAlign {
 }
 object MarkdownParser {
     private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
-    fun clearCache() { synchronized(parseCache) { parseCache.clear() } }
+    fun clearCache() {
+        synchronized(parseCache) { parseCache.clear() }
+        synchronized(streamCache) { lastStreamFullRaw = ""; lastStreamFullBlocks = emptyList() }
+    }
     private fun isMdRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
     internal fun matchDetailsOpenEnd(s: String, start: Int, end: Int): Int {
         if (end - start < 9 || !s.regionMatches(start, "<details", 0, 8, ignoreCase = true)) return -1
@@ -73,6 +76,8 @@ object MarkdownParser {
         val hasUnsafeTag: Boolean,
     )
     private const val STREAM_CACHE_MAX = 16; private val streamCache = ArrayList<StreamParseEntry>(STREAM_CACHE_MAX)
+    private var lastStreamFullRaw: String = ""
+    private var lastStreamFullBlocks: List<MarkdownBlock> = emptyList()
     private fun isWordChar(ch: Char): Boolean = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_'
     private fun matchUnsafeTagLen(src: String, p: Int, n: Int): Int {
         if (p + 5 > n) return 0
@@ -154,10 +159,12 @@ object MarkdownParser {
             synchronized(parseCache) { parseCache[src] = parsed }
             return parsed
         }
-        // Streaming fast path: if head of streamCache matches raw src prefix with no CRLF or '<' in tail,
-        // skip full-document CRLF replacement and sanitizeHtml scan on every 120Hz drip tick.
+        // Streaming fast path: exact match returns cached blocks in O(1); prefix match skips full-doc CRLF/HTML scan.
         val fastMatch = if (src.isNotEmpty()) {
             synchronized(streamCache) {
+                if (src.length == lastStreamFullRaw.length && src == lastStreamFullRaw) {
+                    return lastStreamFullBlocks
+                }
                 val head = streamCache.firstOrNull()
                 if (head != null && !head.hasCrLf && !head.hasUnsafeTag &&
                     src.length >= head.prefix.length &&
@@ -170,12 +177,16 @@ object MarkdownParser {
         if (fastMatch != null) {
             val baseOffset = fastMatch.prefix.length
             if (!hasCrLfFrom(src, baseOffset) && src.indexOf('<', baseOffset) < 0) {
-                return parseStreamingWithMatch(src, 0, fastMatch)
+                val res = parseStreamingWithMatch(src, 0, fastMatch)
+                synchronized(streamCache) { lastStreamFullRaw = src; lastStreamFullBlocks = res }
+                return res
             }
         }
         val normalized = if (src.contains("\r\n")) src.replace("\r\n", "\n") else src
         val cleaned = sanitizeHtml(normalized)
-        return parseStreaming(cleaned, hasCrLf = normalized !== src, hasUnsafeTag = cleaned !== normalized)
+        val res = parseStreaming(cleaned, hasCrLf = normalized !== src, hasUnsafeTag = cleaned !== normalized)
+        synchronized(streamCache) { lastStreamFullRaw = src; lastStreamFullBlocks = res }
+        return res
     }
     private fun findSafeStreamingSplitOffset(cleaned: String, startOffset: Int): Int {
         val n = cleaned.length; var pos = startOffset; var safeSplit = startOffset; var fenceChar = '\u0000'; var fenceLen = 0; var mathCloseDelim: String? = null; var inDetails = false

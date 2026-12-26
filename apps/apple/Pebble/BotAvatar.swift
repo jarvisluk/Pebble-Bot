@@ -123,7 +123,7 @@ private struct StaticPebbleAvatarView: View, Equatable {
     let eyeColor: Color
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.id == rhs.id && lhs.size == rhs.size && lhs.index == rhs.index && lhs.avatar == rhs.avatar && lhs.colorHex == rhs.colorHex
+        lhs.id == rhs.id && lhs.size == rhs.size && lhs.index == rhs.index && lhs.avatar == rhs.avatar && lhs.colorHex == rhs.colorHex && lhs.eyeColor == rhs.eyeColor
     }
 
     var body: some View {

@@ -72,11 +72,13 @@ private func mdFindTagCI(_ s: Substring, tagBytes: [UInt8], from start: String.I
 private func mdHasDetailsClose(_ s: Substring) -> Bool {
     mdFindTagCI(s, tagBytes: detailsCloseTagBytes) != nil
 }
-private struct StreamParseEntry { let prefix: String; let prefixUTF8Count: Int; let blocks: [MarkdownText.Block] }
+private struct StreamParseEntry { let prefix: String; let prefixUTF8Count: Int; let blocks: [MarkdownText.Block]; let hasCrLf: Bool }
 private final class StreamParseCacheBox: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [StreamParseEntry] = []
     private let limit = 16
+    private var lastFullRaw: String = ""
+    private var lastFullRawUTF8Count: Int = -1
     private var lastFullNormalized: String = ""
     private var lastFullUTF8Count: Int = -1
     private var lastFullBlocks: [MarkdownText.Block] = []
@@ -92,27 +94,34 @@ private final class StreamParseCacheBox: @unchecked Sendable {
         if let fast { return fast }
         return s.hasPrefix(prefix)
     }
-    func matchExactFull(for normalized: String) -> [MarkdownText.Block]? {
-        let n = normalized.utf8.count
+    func matchExactFull(for s: String) -> [MarkdownText.Block]? {
+        let n = s.utf8.count
         lock.lock()
         defer { lock.unlock() }
-        if lastFullUTF8Count == n && lastFullNormalized == normalized {
+        if lastFullRawUTF8Count == n && lastFullRaw == s {
+            return lastFullBlocks
+        }
+        if lastFullUTF8Count == n && lastFullNormalized == s {
             return lastFullBlocks
         }
         return nil
     }
-    func storeExactFull(normalized: String, blocks: [MarkdownText.Block]) {
+    func storeExactFull(raw: String, normalized: String, blocks: [MarkdownText.Block]) {
         lock.lock()
         defer { lock.unlock() }
+        lastFullRaw = raw
+        lastFullRawUTF8Count = raw.utf8.count
         lastFullNormalized = normalized
         lastFullUTF8Count = normalized.utf8.count
         lastFullBlocks = blocks
     }
-    func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block])? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks), at: 0) }
+    func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block], hasCrLf: Bool)? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && Self.hasUTF8Prefix(normalized, prefix: entries[i].prefix, prefixBytes: pBytes) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks, hit.hasCrLf) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], hasCrLf: Bool, replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks, hasCrLf: hasCrLf), at: 0) }
     func clear() {
         lock.lock()
         defer { lock.unlock() }
         entries.removeAll(keepingCapacity: false)
+        lastFullRaw = ""
+        lastFullRawUTF8Count = -1
         lastFullNormalized = ""
         lastFullUTF8Count = -1
         lastFullBlocks = []
@@ -135,12 +144,38 @@ extension MarkdownText {
         }
         return s.utf8.contains(target)
     }
+    @inline(__always)
+    private static func containsUTF8ByteFrom(_ s: String, _ target: UInt8, from startOffset: Int) -> Bool {
+        if let hit = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+            guard let base = buf.baseAddress, startOffset < buf.count else { return false }
+            return memchr(base.advanced(by: startOffset), Int32(target), buf.count - startOffset) != nil
+        }) {
+            return hit
+        }
+        let startIdx = s.utf8.index(s.utf8.startIndex, offsetBy: min(startOffset, s.utf8.count))
+        return s.utf8[startIdx...].contains(target)
+    }
     static func hasCachedBlocks(_ src: String) -> Bool { parsedCache.object(forKey: src as NSString) != nil }
     static func parse(_ src: String, useCache: Bool = true) -> [Block] {
         let cacheKey: NSString? = useCache ? (src as NSString) : nil
         if let cacheKey, let cached = parsedCache.object(forKey: cacheKey) { return cached.blocks }
+        if !useCache {
+            if let exact = streamParseCache.matchExactFull(for: src) { return exact }
+            if let hit = streamParseCache.matchLongestPrefix(for: src),
+               !hit.hasCrLf,
+               !containsUTF8ByteFrom(src, 0x0D, from: hit.prefixUTF8Count) {
+                return parseStreamingWithMatch(raw: src, normalized: src, hasCrLf: false, hit: hit)
+            }
+            let hasCrLf = containsUTF8Byte(src, 0x0D) && src.contains("\r\n")
+            let normalized = hasCrLf ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
+            if hasCrLf, let exact = streamParseCache.matchExactFull(for: normalized) {
+                streamParseCache.storeExactFull(raw: src, normalized: normalized, blocks: exact)
+                return exact
+            }
+            let hit = streamParseCache.matchLongestPrefix(for: normalized)
+            return parseStreamingWithMatch(raw: src, normalized: normalized, hasCrLf: hasCrLf, hit: hit)
+        }
         let normalized = containsUTF8Byte(src, 0x0D) && src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
-        if !useCache { return parseStreaming(normalized) }
         let out = parseNormalized(normalized, useCache: true)
         if let cacheKey { parsedCache.setObject(ParsedBlocksBox(out), forKey: cacheKey) }
         return out
@@ -301,9 +336,12 @@ extension MarkdownText {
         }
         return safeSplit
     }
-    private static func parseStreaming(_ normalized: String) -> [Block] {
-        if let exact = streamParseCache.matchExactFull(for: normalized) { return exact }
-        let hit = streamParseCache.matchLongestPrefix(for: normalized)
+    private static func parseStreamingWithMatch(
+        raw: String,
+        normalized: String,
+        hasCrLf: Bool,
+        hit: (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block], hasCrLf: Bool)?
+    ) -> [Block] {
         let baseIdx = hit.map { normalized.utf8.index(normalized.utf8.startIndex, offsetBy: $0.prefixUTF8Count) } ?? normalized.startIndex
         let baseBlocks = hit?.blocks ?? []
         let nextSplit = findSafeStreamingSplitIndex(in: normalized, from: baseIdx)
@@ -311,27 +349,27 @@ extension MarkdownText {
         if nextSplit > baseIdx {
             let delta = String(normalized[baseIdx..<nextSplit])
             stableBlocks.append(contentsOf: parseNormalized(delta, useCache: false))
-            streamParseCache.store(prefix: String(normalized[..<nextSplit]), blocks: stableBlocks, replacing: hit?.prefix)
+            streamParseCache.store(prefix: String(normalized[..<nextSplit]), blocks: stableBlocks, hasCrLf: hasCrLf || (hit?.hasCrLf == true), replacing: hit?.prefix)
         } else if let hit {
             streamParseCache.promote(index: hit.index)
         }
         if nextSplit == normalized.endIndex {
-            streamParseCache.storeExactFull(normalized: normalized, blocks: stableBlocks)
+            streamParseCache.storeExactFull(raw: raw, normalized: normalized, blocks: stableBlocks)
             return stableBlocks
         }
         let tail = String(normalized[nextSplit...])
         if tail.isEmpty {
-            streamParseCache.storeExactFull(normalized: normalized, blocks: stableBlocks)
+            streamParseCache.storeExactFull(raw: raw, normalized: normalized, blocks: stableBlocks)
             return stableBlocks
         }
         let tailBlocks = parseNormalized(tail, useCache: false)
         if stableBlocks.isEmpty {
-            streamParseCache.storeExactFull(normalized: normalized, blocks: tailBlocks)
+            streamParseCache.storeExactFull(raw: raw, normalized: normalized, blocks: tailBlocks)
             return tailBlocks
         }
         var combined = stableBlocks
         combined.append(contentsOf: tailBlocks)
-        streamParseCache.storeExactFull(normalized: normalized, blocks: combined)
+        streamParseCache.storeExactFull(raw: raw, normalized: normalized, blocks: combined)
         return combined
     }
     private static func parseNormalized(_ normalized: String, useCache: Bool) -> [Block] {

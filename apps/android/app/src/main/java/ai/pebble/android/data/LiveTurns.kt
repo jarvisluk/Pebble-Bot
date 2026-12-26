@@ -1232,11 +1232,12 @@ internal fun reduceTurnChunkBatch(
                     continue
                 }
             }
+            val count = j - i
+            val chunks = Array(count) { idx -> events[i + idx].strField("chunk") }
             var totalLen = 0
-            for (k in i until j) totalLen += events[k].strField("chunk").length
+            for (ch in chunks) totalLen += ch.length
             val sb = StringBuilder(totalLen)
-            for (k in i until j) {
-                val ch = events[k].strField("chunk")
+            for (ch in chunks) {
                 if (ch.isNotEmpty()) sb.append(ch)
             }
             val foldedChunk = sb.toString()

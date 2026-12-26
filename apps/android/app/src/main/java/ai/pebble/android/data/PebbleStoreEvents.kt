@@ -26,6 +26,48 @@ private fun PebbleStore.scheduleSyncMergedRefresh(seq: Int) {
         launch { runCatching { fetchClusterStatus() } }
     }
 }
+private fun PebbleStore.scheduleSettingsRefresh(seq: Int) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    val elapsed = now - lastSettingsRefreshMs
+    if (elapsed >= SYNC_MERGED_REFRESH_COOLDOWN_MS) {
+        settingsRefreshJob?.cancel()
+        settingsRefreshJob = null
+        lastSettingsRefreshMs = now
+        scope.launch { if (seq == connSeq) runCatching { loadSettings() } }
+        return
+    }
+    if (settingsRefreshJob?.isActive == true) return
+    val waitMs = (SYNC_MERGED_REFRESH_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
+    settingsRefreshJob = scope.launch {
+        delay(waitMs)
+        settingsRefreshJob = null
+        if (seq == connSeq) {
+            lastSettingsRefreshMs = android.os.SystemClock.elapsedRealtime()
+            runCatching { loadSettings() }
+        }
+    }
+}
+private fun PebbleStore.scheduleClusterStatusRefresh(seq: Int) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    val elapsed = now - lastClusterStatusRefreshMs
+    if (elapsed >= SYNC_MERGED_REFRESH_COOLDOWN_MS) {
+        clusterStatusRefreshJob?.cancel()
+        clusterStatusRefreshJob = null
+        lastClusterStatusRefreshMs = now
+        scope.launch { if (seq == connSeq) runCatching { fetchClusterStatus() } }
+        return
+    }
+    if (clusterStatusRefreshJob?.isActive == true) return
+    val waitMs = (SYNC_MERGED_REFRESH_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
+    clusterStatusRefreshJob = scope.launch {
+        delay(waitMs)
+        clusterStatusRefreshJob = null
+        if (seq == connSeq) {
+            lastClusterStatusRefreshMs = android.os.SystemClock.elapsedRealtime()
+            runCatching { fetchClusterStatus() }
+        }
+    }
+}
 internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
     val seq = connSeq; sseGen += 1; invalidateSyncedMessages()
     stream.start(
@@ -241,8 +283,8 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "bot_deleted" -> { val bid = p["id"]?.asDisplayString() ?: p["botId"]?.asDisplayString() ?: return; removeBotState(bid) }
         "bot_trash_updated" -> { scope.launch { if (seq == connSeq) { runCatching { loadTrashedBots() } } } }
         "nodes_changed" -> { val arr = p["nodes"] as? JsonArray ?: return; nodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes) }
-        "settings_changed" -> { scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } } }
-        "cluster_status", "cluster_handback", "sync_conflict_resolved" -> { scope.launch { if (seq == connSeq) { runCatching { fetchClusterStatus() } } } }
+        "settings_changed" -> { scheduleSettingsRefresh(seq) }
+        "cluster_status", "cluster_handback", "sync_conflict_resolved" -> { scheduleClusterStatusRefresh(seq) }
         "projects_changed", "project_updated" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); val action = p["action"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (action == "deleted" && projectId.isNotBlank()) { projects = projects.filterNot { it.config.id == projectId }; projectStatuses.remove(projectId) }; runCatching { refreshProjects() }; if (projectId.isNotBlank() && action != "deleted" && projectStatuses.containsKey(projectId)) { runCatching { fetchProjectStatus(projectId) } } } }
         "project_synced" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (projectId.isNotBlank()) { runCatching { refreshProject(projectId) }; runCatching { fetchProjectStatus(projectId) } } else { runCatching { refreshProjects() } } } }
         "vault_updated" -> { vaultRefreshSeq += 1; if (vaultStatus != null || vaultItems.isNotEmpty()) { scope.launch { if (seq != connSeq || !supports("vault")) return@launch; runCatching { refreshVault(quiet = true) } } } }
