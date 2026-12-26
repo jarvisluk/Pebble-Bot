@@ -194,7 +194,7 @@ function baselineOrderMessagesForDisplay(messages) {
       const hasEarlierSameTurn = (beforeIdx) => {
         for (let i = beforeIdx - 1; i >= 0; i -= 1) {
           const item = out[i];
-          if (item.role !== 'user' && item.role !== 'assistant' && item.role !== 'stage' && item.role !== 'card' && item.role !== 'bot_out' && item.role !== 'bot_in') return false;
+          if (item.role !== 'user' && item.role !== 'assistant' && item.role !== 'bot_out' && item.role !== 'bot_in') return false;
           if (mSession && item.sessionId && item.sessionId !== mSession) return false;
           const itemTurn = item.turn ?? 0;
           if (itemTurn === mTurn && (!mSession || (item.sessionId ?? '') === mSession || item.role === 'user')) return true;
@@ -207,7 +207,7 @@ function baselineOrderMessagesForDisplay(messages) {
         const prev = out[idx - 1];
         const prevTurn = prev.turn ?? 0;
         const prevSession = prev.sessionId ?? '';
-        if ((prev.role === 'assistant' || prev.role === 'stage' || prev.role === 'card' || prev.role === 'bot_out' || prev.role === 'bot_in') && prevTurn === mTurn && prevSession === mSession) { idx -= 1; continue; }
+        if ((prev.role === 'assistant' || prev.role === 'bot_out' || prev.role === 'bot_in') && prevTurn === mTurn && prevSession === mSession) { idx -= 1; continue; }
         if (prev.role === 'user' && (!mSession || !prevSession || prevSession === mSession)) {
           if (prev.steered) break;
           if (prevTurn > mTurn && (!mSession || prevSession === mSession)) { idx -= 1; continue; }

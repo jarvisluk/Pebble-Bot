@@ -2125,14 +2125,14 @@ func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
     }
     if !hasAgentReply { return messages }
     var out: [ChatMessage] = []; out.reserveCapacity(messages.count)
-    func hasEarlierSameTurn(before beforeIdx: Int, turn: Int, session: String) -> Bool { var i = beforeIdx - 1; while i >= 0 { let m = out[i]; guard m.role == "user" || m.role == "assistant" || m.role == "stage" || m.role == "card" || m.role == "bot_out" || m.role == "bot_in" else { return false }; let ms = m.sessionId ?? ""; if !session.isEmpty && !ms.isEmpty && ms != session { return false }; let mt = m.turn ?? 0; if mt == turn && (session.isEmpty || ms == session || m.role == "user") { return true }; if m.role == "user" && (mt > turn || mt == 0) { i -= 1; continue }; return false }; return false }
+    func hasEarlierSameTurn(before beforeIdx: Int, turn: Int, session: String) -> Bool { var i = beforeIdx - 1; while i >= 0 { let m = out[i]; guard m.role == "user" || m.role == "assistant" || m.role == "bot_out" || m.role == "bot_in" else { return false }; let ms = m.sessionId ?? ""; if !session.isEmpty && !ms.isEmpty && ms != session { return false }; let mt = m.turn ?? 0; if mt == turn && (session.isEmpty || ms == session || m.role == "user") { return true }; if m.role == "user" && (mt > turn || mt == 0) { i -= 1; continue }; return false }; return false }
     for m in messages {
         if m.role == "agent_reply" {
             let mTurn = m.turn ?? 0; let mSession = m.sessionId ?? ""; guard mTurn > 0 else { out.append(m); continue }
             var idx = out.count
             while idx > 0 {
                 let prev = out[idx - 1]; let prevTurn = prev.turn ?? 0; let prevSession = prev.sessionId ?? ""
-                if (prev.role == "assistant" || prev.role == "stage" || prev.role == "card" || prev.role == "bot_out" || prev.role == "bot_in"),
+                if (prev.role == "assistant" || prev.role == "bot_out" || prev.role == "bot_in"),
                    prevTurn == mTurn,
                    prevSession == mSession { idx -= 1; continue }
                 if prev.role == "user", (mSession.isEmpty || prevSession.isEmpty || prevSession == mSession) { if prev.steered == true { break }; if prevTurn > mTurn && (mSession.isEmpty || prevSession == mSession) { idx -= 1; continue }; if (prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(before: idx - 1, turn: mTurn, session: mSession) { idx -= 1; continue } }
@@ -2241,29 +2241,79 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
 }
 func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, collabMessageAt: ((Int) -> ChatMessage?)? = nil, live: LiveTurn?, isBusy: Bool, queuedCount: Int, isCompacting: Bool) -> Int {
     guard !isCompacting else { return count }; let queued = max(0, queuedCount)
-    if let live, let liveTurnNum = live.turn, liveTurnNum > 0 {
+    let targetAfterId = (live?.afterMessageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    var afterBoundaryIdx = -1
+    if !targetAfterId.isEmpty && count > 0 {
+        for i in stride(from: count - 1, through: 0, by: -1) {
+            if let m = messageAt(i), m.id == targetAfterId {
+                afterBoundaryIdx = i
+                break
+            }
+            if let cm = collabMessageAt?(i), cm.id == targetAfterId {
+                afterBoundaryIdx = i
+                break
+            }
+        }
+    }
+    if let live, (live.turn ?? 0) > 0 || afterBoundaryIdx >= 0 {
+        let liveTurnNum = live.turn ?? 0; let hasTurn = liveTurnNum > 0
         let targetSession = live.sessionId ?? ""; func matchesSession(_ m: ChatMessage) -> Bool { targetSession.isEmpty || (m.sessionId ?? "") == targetSession }; func matchesSessionOrEmpty(_ m: ChatMessage) -> Bool { targetSession.isEmpty || (m.sessionId ?? "").isEmpty || (m.sessionId ?? "") == targetSession }
-        func hasEarlierCurrentTurnEntry(before beforeIdx: Int) -> Bool { var i = beforeIdx - 1; while i >= 0 { if let pm = messageAt(i) { guard pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card" else { return false }; guard matchesSessionOrEmpty(pm) else { return false }; let pmTurn = pm.turn ?? 0; if pmTurn == liveTurnNum { return true }; if pm.role == "user" && (pmTurn > liveTurnNum || pmTurn == 0) { i -= 1; continue }; return false }; if let collabFirst = collabMessageAt?(i) { return matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum }; return false }; return false }
+        func hasEarlierCurrentTurnEntry(before beforeIdx: Int) -> Bool { var i = beforeIdx - 1; while i >= 0 { if afterBoundaryIdx >= 0 && i <= afterBoundaryIdx { return true }; if let pm = messageAt(i) { guard pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card" else { return false }; guard matchesSessionOrEmpty(pm) else { return false }; if !hasTurn { return pm.role == "user" }; let pmTurn = pm.turn ?? 0; if pmTurn == liveTurnNum { return true }; if pm.role == "user" && (pmTurn > liveTurnNum || pmTurn == 0) { i -= 1; continue }; return false }; if let collabFirst = collabMessageAt?(i) { return hasTurn && matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum }; return false }; return false }
         let startedDate = live.startedDate; var remainingQueued = queued
         func isAtOrBeforeLiveStart(_ m: ChatMessage) -> Bool {
+            if afterBoundaryIdx >= 0 { return false }
             guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }
             return msgDate.timeIntervalSince(startedDate) <= 0
         }
         var idx = count
         while idx > 0 {
-            if let collabFirst = collabMessageAt?(idx - 1) { if matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum && !isAtOrBeforeLiveStart(collabFirst) { idx -= 1; continue }; break }
+            if afterBoundaryIdx >= 0 && idx - 1 <= afterBoundaryIdx { break }
+            if let collabFirst = collabMessageAt?(idx - 1) { if hasTurn && matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum && !isAtOrBeforeLiveStart(collabFirst) { idx -= 1; continue }; break }
             guard let m = messageAt(idx - 1) else { break }; let mTurn = m.turn ?? 0
             if (m.role == "assistant" || m.role == "stage" || m.role == "card"),
+               hasTurn,
                mTurn == liveTurnNum,
                matchesSession(m),
                !isAtOrBeforeLiveStart(m) { idx -= 1; continue }
-            if m.role == "user" { if m.steered == true { break }; if mTurn > liveTurnNum && matchesSession(m) { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue }; if (mTurn == 0 || mTurn == liveTurnNum) && matchesSessionOrEmpty(m) { let afterLiveStart: Bool = { guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }; return msgDate.timeIntervalSince(startedDate) > 0.1 }(); let queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(before: idx - 1); if queuedByCount || afterLiveStart { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue } } }
+            if m.role == "user" { if m.steered == true { break }; if hasTurn && mTurn > liveTurnNum && matchesSession(m) { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue }; if (!hasTurn || mTurn == 0 || mTurn == liveTurnNum) && matchesSessionOrEmpty(m) { let afterLiveStart: Bool = { guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }; return msgDate.timeIntervalSince(startedDate) > 0.1 }(); let queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(before: idx - 1); if queuedByCount || afterLiveStart { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue } } }
             break
         }
         return idx
     }
     if isBusy && queued > 0 { var trailingUsers = 0; var scan = count; while scan > 0 { guard let m = messageAt(scan - 1), m.role == "user" else { break }; trailingUsers += 1; scan -= 1 }; if trailingUsers > 1 { return count - min(queued, trailingUsers - 1) } }
     return count
+}
+func upsertBotTaskOrdered(_ existing: [BotTask], _ task: BotTask) -> [BotTask] {
+    func taskCreatedMs(_ iso: String?) -> Int64 {
+        guard let iso, !iso.isEmpty else { return Int64.min }
+        if let ms = parseFastRFC3339EpochMs(iso) { return ms }
+        if let d = parseISO(iso) { return Int64(d.timeIntervalSince1970 * 1000.0) }
+        return Int64.min
+    }
+    func comesBefore(_ lhs: BotTask, _ rhs: BotTask) -> Bool {
+        let lMs = taskCreatedMs(lhs.createdAt)
+        let rMs = taskCreatedMs(rhs.createdAt)
+        if lMs != rMs { return lMs > rMs }
+        return lhs.id > rhs.id
+    }
+    var list = existing
+    if let idx = list.firstIndex(where: { $0.id == task.id }) {
+        let sameTs = taskCreatedMs(list[idx].createdAt) == taskCreatedMs(task.createdAt)
+        if sameTs {
+            list[idx] = task
+            return list
+        }
+        list.remove(at: idx)
+    }
+    var insertAt = list.count
+    for i in list.indices {
+        if comesBefore(task, list[i]) {
+            insertAt = i
+            break
+        }
+    }
+    list.insert(task, at: insertAt)
+    return list
 }
 func visibleUserQueuedItems(_ items: [QueuedItem]) -> [QueuedItem] {
     items.filter(\.isUserItem)
@@ -2411,7 +2461,9 @@ func groupTimelineOverlays(
     let sortOverlays: ((item: TimelineAnchoredOverlay, date: Date?), (item: TimelineAnchoredOverlay, date: Date?)) -> Bool = { lhs, rhs in
         switch (lhs.date, rhs.date) {
         case let (l?, r?) where l != r: return l < r
-        default: return false
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: return lhs.item.id < rhs.item.id
         }
     }
     var byRowOut: [Int: [TimelineAnchoredOverlay]] = [:]

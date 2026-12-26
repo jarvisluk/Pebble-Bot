@@ -765,7 +765,7 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 			sessID, turn = sess.ID, sess.TurnCount
 		}
 	}
-	saved := h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "bot:" + botID, Text: text, Media: media})
+	saved := h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "bot:" + botID, Text: text, Media: media})
 	if taskID == "" {
 		lane.turnMu.Lock()
 		lane.turnLastMsgID = saved.ID
@@ -777,9 +777,6 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 		lane.turnWorkAfterSend.Store(false)
 		if lane.turnSteeredByUser.Load() {
 			lane.turnSentAfterUserSteer.Add(1)
-		}
-		if h.checkpointLiveTurnForBoundary(lane, botID, sessID, turn, h.now(), false) {
-			h.emitStatus(lane)
 		}
 	}
 	h.markLaneInitialRead(lane)

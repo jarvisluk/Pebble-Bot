@@ -32,6 +32,7 @@ import {
   type TimelineOverlayItem,
 } from '../../lib/chatTimeline';
 import {
+  DEFAULT_VIRTUAL_GAP_PX,
   MAIN_MIN_VIRTUALIZE_COUNT,
   SIDEBAR_MIN_VIRTUALIZE_COUNT,
   buildPrefixOffsets,
@@ -282,8 +283,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const threadRef = useRef<HTMLDivElement>(null);
   const lastFlashedElRef = useRef<HTMLElement | null>(null);
   const heightCacheRef = useRef<Map<string, number>>(new Map());
+  const overlayHeightCacheRef = useRef<Map<string, number>>(new Map());
   const observedElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const elMetaRef = useRef<WeakMap<Element, { key: string; idx: number }>>(new WeakMap());
+  const elMetaRef = useRef<WeakMap<Element, { kind: 'row' | 'overlay'; key: string; idx: number }>>(new WeakMap());
   const roRef = useRef<ResizeObserver | null>(null);
   const measureRafRef = useRef(0);
   const scrollSyncRafRef = useRef(0);
@@ -313,6 +315,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       sessionId: liveTurn.sessionId,
       turn: liveTurn.turn,
       startedAt: liveTurn.startedAt ?? 0,
+      afterMessageId: liveTurn.afterMessageId,
       hasOutput: liveTurnHasOutput(liveTurn),
     };
   }, [liveTurn, storeLiveMeta]);
@@ -331,6 +334,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   useEffect(() => {
     heightCacheRef.current.clear();
+    overlayHeightCacheRef.current.clear();
     setPinnedIndex(null);
     const sc = scrollRef.current;
     const nextState = {
@@ -387,35 +391,143 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return flags;
   }, [renderEntries]);
 
-  const itemHeights = useMemo(() => {
-    void measureRev;
-    const cache = heightCacheRef.current;
-    const out = new Array<number>(renderEntries.length);
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      const item = renderEntries[i];
-      const measured = cache.get(item.key);
-      if (measured !== undefined && measured > 0) {
-        out[i] = measured;
-      } else if (item.entry.kind === 'collab') {
-        out[i] = estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i]);
-      } else {
-        const m = item.entry.msg;
-        out[i] = estimateVirtualItemHeightRaw(
-          false,
-          m.role,
-          m.text?.length || 0,
-          m.media?.length || 0,
-          m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
-          showStampFlags[i]
-        );
+  const stageTaskIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of messages) {
+      if (m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId) {
+        set.add(m.stage.taskId);
       }
     }
-    return out;
-  }, [renderEntries, showStampFlags, expandedReplies, measureRev]);
+    return set;
+  }, [messages]);
+  const trailingLiveTasks = useMemo(
+    () => tasks.filter((tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)),
+    [tasks, stageTaskIds]
+  );
+  const userQueuedItems = useMemo(() => filterUserQueuedItems(queuedItems), [queuedItems]);
+  const effectiveQueuedCount = effectiveUserQueuedCount(queuedItems, queuedCount || activeBot?.queued || 0);
+  const hasInlineLive = Boolean(liveMeta && !activeBot?.compacting);
+  const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
+  const liveSessionId = liveMeta?.sessionId;
+  const liveTurnNum = liveMeta?.turn;
+  const liveStartedAt = liveMeta?.startedAt ?? 0;
+  const liveAfterMessageId = liveMeta?.afterMessageId;
+  const liveInsertIdx = useMemo(() => {
+    if (hasInlineLive) {
+      return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId);
+    }
+    return timelineItems.length;
+  }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId, timelineItems]);
+
+  const mappedLiveInsertIdx = useMemo(() => {
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      if (renderEntries[i].origIdx >= liveInsertIdx) return i;
+    }
+    return renderEntries.length;
+  }, [renderEntries, liveInsertIdx]);
+
+  type WebOverlayPayload =
+    | { kind: 'task'; task: BotTask }
+    | { kind: 'approval'; approval: PendingApproval }
+    | { kind: 'question'; question: PendingQuestion }
+    | { kind: 'secret'; secret: PendingSecretRequest };
+
+  const seenOverlayTaskIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    seenOverlayTaskIdsRef.current.clear();
+  }, [activeBot?.id]);
+
+  const rawOverlayPlan = useMemo(() => {
+    if (
+      trailingLiveTasks.length === 0 &&
+      approvals.length === 0 &&
+      questions.length === 0 &&
+      secrets.length === 0
+    ) {
+      return EMPTY_OVERLAY_PLAN as {
+        byRenderIndex: Map<number, Array<TimelineOverlayItem<WebOverlayPayload>>>;
+        trailing: Array<TimelineOverlayItem<WebOverlayPayload>>;
+      };
+    }
+    const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
+    for (const tk of trailingLiveTasks) {
+      seenOverlayTaskIdsRef.current.add(tk.id);
+      items.push({ key: `live-task-${tk.id}`, createdAt: tk.createdAt, isBlockingPrompt: false, payload: { kind: 'task', task: tk } });
+    }
+    for (const apr of approvals) {
+      items.push({ key: `apr-${apr.id}`, createdAt: apr.createdAt, isBlockingPrompt: true, payload: { kind: 'approval', approval: apr } });
+    }
+    for (const q of questions) {
+      items.push({ key: `q-${q.id}`, createdAt: q.createdAt, isBlockingPrompt: true, payload: { kind: 'question', question: q } });
+    }
+    for (const sec of secrets) {
+      items.push({ key: `sec-${sec.id}`, createdAt: sec.createdAt, isBlockingPrompt: true, payload: { kind: 'secret', secret: sec } });
+    }
+    return groupTimelineOverlays(timelineItems, renderEntries, 0, items);
+  }, [timelineItems, renderEntries, trailingLiveTasks, approvals, questions, secrets]);
+
+  const liveMeasureKey = hasInlineLive
+    ? `live:${liveKey}`
+    : hasInlineFallbackBusy && activeBot
+      ? `live-fallback:${activeBot.id}`
+      : '';
+
+  const { itemHeights, rowBaseHeights } = useMemo(() => {
+    void measureRev;
+    const cache = heightCacheRef.current;
+    const ovCache = overlayHeightCacheRef.current;
+    const out = new Array<number>(renderEntries.length);
+    const baseOut = new Array<number>(renderEntries.length);
+    for (let i = 0; i < renderEntries.length; i += 1) {
+      const item = renderEntries[i];
+      let baseH: number;
+      const measured = cache.get(item.key);
+      if (measured !== undefined && measured > 0) {
+        baseH = measured;
+      } else if (item.entry.kind === 'collab') {
+        baseH = estimateVirtualItemHeightRaw(true, undefined, 0, 0, false, showStampFlags[i]);
+      } else {
+        const m = item.entry.msg;
+        const promotedOverlayH =
+          m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId
+            ? ovCache.get(`live-task-${m.stage.taskId}`)
+            : undefined;
+        if (promotedOverlayH !== undefined && promotedOverlayH > 0) {
+          baseH = promotedOverlayH + (showStampFlags[i] ? 34 : 0);
+        } else {
+          baseH = estimateVirtualItemHeightRaw(
+            false,
+            m.role,
+            m.text?.length || 0,
+            m.media?.length || 0,
+            m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
+            showStampFlags[i]
+          );
+        }
+      }
+      baseOut[i] = baseH;
+      let totalH = baseH;
+      const anchored = rawOverlayPlan.byRenderIndex.get(i);
+      if (anchored && anchored.length > 0) {
+        for (let k = 0; k < anchored.length; k += 1) {
+          const ovH = ovCache.get(anchored[k].key) ?? 96;
+          totalH += ovH + DEFAULT_VIRTUAL_GAP_PX;
+        }
+      }
+      if (liveMeasureKey && (i === mappedLiveInsertIdx || (i === 0 && mappedLiveInsertIdx < 0))) {
+        const liveH = ovCache.get(liveMeasureKey) ?? 64;
+        totalH += liveH + DEFAULT_VIRTUAL_GAP_PX;
+      }
+      out[i] = totalH;
+    }
+    return { itemHeights: out, rowBaseHeights: baseOut };
+  }, [renderEntries, showStampFlags, expandedReplies, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, measureRev]);
 
   const itemHeightsRef = useRef(itemHeights);
+  const rowBaseHeightsRef = useRef(rowBaseHeights);
   const prevPrefixInputRef = useRef<{ heights: number[]; offsets: Float64Array } | null>(null);
   itemHeightsRef.current = itemHeights;
+  rowBaseHeightsRef.current = rowBaseHeights;
 
   const prefixOffsets = useMemo(() => {
     const prev = prevPrefixInputRef.current;
@@ -459,7 +571,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const ro = new ResizeObserver((entries) => {
       const sc = scrollRef.current;
       const cache = heightCacheRef.current;
-      const heights = itemHeightsRef.current;
+      const ovCache = overlayHeightCacheRef.current;
+      const baseHeights = rowBaseHeightsRef.current;
       const win = virtualWindowRef.current;
       const distFromBottom = sc ? sc.scrollHeight - sc.scrollTop - sc.clientHeight : 0;
       const stickToBottom = !sc || distFromBottom < 96;
@@ -475,9 +588,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         const boxH = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
         const measured = Math.round(boxH > 0 ? boxH : el.getBoundingClientRect().height);
         if (measured <= 0) continue;
-        const prev = cache.get(meta.key) ?? heights[meta.idx] ?? measured;
+        const targetCache = meta.kind === 'overlay' ? ovCache : cache;
+        const fallbackPrev =
+          meta.kind === 'overlay'
+            ? (meta.key.startsWith('live:') || meta.key.startsWith('live-fallback:') ? 64 : 96)
+            : (baseHeights[meta.idx] ?? measured);
+        const prev = targetCache.get(meta.key) ?? fallbackPrev;
         if (Math.abs(measured - prev) >= 1) {
-          cache.set(meta.key, measured);
+          targetCache.set(meta.key, measured);
           anyChanged = true;
           scrollDelta += computeHeightChangeScrollDelta({
             itemIndex: meta.idx,
@@ -538,27 +656,29 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     };
   }, []);
 
-  const bindItemRef = useCallback((key: string, idx: number, el: HTMLDivElement | null) => {
-    const prevEl = observedElsRef.current.get(key);
+  const bindMeasuredRef = useCallback((kind: 'row' | 'overlay', key: string, idx: number, el: HTMLDivElement | null) => {
+    const obsKey = `${kind}:${key}`;
+    const prevEl = observedElsRef.current.get(obsKey);
     if (prevEl && prevEl !== el) {
       roRef.current?.unobserve(prevEl);
-      observedElsRef.current.delete(key);
+      observedElsRef.current.delete(obsKey);
     }
     if (el) {
-      elMetaRef.current.set(el, { key, idx });
+      elMetaRef.current.set(el, { kind, key, idx });
       if (prevEl !== el) {
-        observedElsRef.current.set(key, el);
+        observedElsRef.current.set(obsKey, el);
         roRef.current?.observe(el);
       }
     }
   }, []);
 
   const itemRefCallbacksRef = useRef<Map<string, { idx: number; cb: (el: HTMLDivElement | null) => void }>>(new Map());
-  const getItemRefCallback = useCallback((key: string, idx: number) => {
-    const existing = itemRefCallbacksRef.current.get(key);
+  const getMeasuredRefCallback = useCallback((kind: 'row' | 'overlay', key: string, idx: number) => {
+    const obsKey = `${kind}:${key}`;
+    const existing = itemRefCallbacksRef.current.get(obsKey);
     if (existing) {
       existing.idx = idx;
-      const curEl = observedElsRef.current.get(key);
+      const curEl = observedElsRef.current.get(obsKey);
       if (curEl) {
         const meta = elMetaRef.current.get(curEl);
         if (meta && meta.idx !== idx) {
@@ -570,15 +690,23 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const created = {
       idx,
       cb: (el: HTMLDivElement | null) => {
-        bindItemRef(key, created.idx, el);
+        bindMeasuredRef(kind, key, created.idx, el);
         if (!el) {
-          itemRefCallbacksRef.current.delete(key);
+          itemRefCallbacksRef.current.delete(obsKey);
         }
       },
     };
-    itemRefCallbacksRef.current.set(key, created);
+    itemRefCallbacksRef.current.set(obsKey, created);
     return created.cb;
-  }, [bindItemRef]);
+  }, [bindMeasuredRef]);
+  const getItemRefCallback = useCallback(
+    (key: string, idx: number) => getMeasuredRefCallback('row', key, idx),
+    [getMeasuredRefCallback]
+  );
+  const getOverlayRefCallback = useCallback(
+    (key: string, idx: number) => getMeasuredRefCallback('overlay', key, idx),
+    [getMeasuredRefCallback]
+  );
 
   const handleListScroll = useCallback(() => {
     onScroll?.();
@@ -796,29 +924,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     for (const rp of ripples) map.set(rp.id, rp);
     return map;
   }, [ripples]);
-  const stageTaskIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of messages) {
-      if (m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId) {
-        set.add(m.stage.taskId);
-      }
-    }
-    return set;
-  }, [messages]);
-  const trailingLiveTasks = useMemo(
-    () => tasks.filter((tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)),
-    [tasks, stageTaskIds]
-  );
   const hasVisibleMessages = useMemo(
     () =>
       trailingLiveTasks.length > 0 ||
       messages.some((m) => m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact' || m.rotation?.reason === 'manual'),
     [messages, showContextStats, trailingLiveTasks.length]
   );
-  const userQueuedItems = useMemo(() => filterUserQueuedItems(queuedItems), [queuedItems]);
-  const effectiveQueuedCount = effectiveUserQueuedCount(queuedItems, queuedCount || activeBot?.queued || 0);
-  const hasInlineLive = Boolean(liveMeta && !activeBot?.compacting);
-  const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
   const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveMeta);
   const latestActiveAssistantId = useMemo(() => {
     if (botBusy) return null;
@@ -848,62 +959,36 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return computeReadUserMessageIds(msgsOnly, liveReadArg);
   }, [msgsOnly, liveHasOutputForRead, liveSessionForRead, liveTurnNumForRead]);
 
-  const liveSessionId = liveMeta?.sessionId;
-  const liveTurnNum = liveMeta?.turn;
-  const liveStartedAt = liveMeta?.startedAt ?? 0;
-  const liveInsertIdx = useMemo(() => {
-    if (hasInlineLive) {
-      return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt);
-    }
-    return timelineItems.length;
-  }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, timelineItems]);
-
-  const mappedLiveInsertIdx = useMemo(() => {
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      if (renderEntries[i].origIdx >= liveInsertIdx) return i;
-    }
-    return renderEntries.length;
-  }, [renderEntries, liveInsertIdx]);
-
-  type WebOverlayPayload =
-    | { kind: 'task'; task: BotTask }
-    | { kind: 'approval'; approval: PendingApproval }
-    | { kind: 'question'; question: PendingQuestion }
-    | { kind: 'secret'; secret: PendingSecretRequest };
-
-  const seenOverlayTaskIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    seenOverlayTaskIdsRef.current.clear();
-  }, [activeBot?.id]);
-
   const overlayPlan = useMemo(() => {
-    if (
-      trailingLiveTasks.length === 0 &&
-      approvals.length === 0 &&
-      questions.length === 0 &&
-      secrets.length === 0
-    ) {
-      return EMPTY_OVERLAY_PLAN as {
-        byRenderIndex: Map<number, Array<TimelineOverlayItem<WebOverlayPayload>>>;
-        trailing: Array<TimelineOverlayItem<WebOverlayPayload>>;
-      };
+    const minIdx = virtualWindow.startIndex;
+    if (minIdx <= 0 || rawOverlayPlan.byRenderIndex.size === 0) {
+      return rawOverlayPlan;
     }
-    const items: Array<TimelineOverlayItem<WebOverlayPayload>> = [];
-    for (const tk of trailingLiveTasks) {
-      seenOverlayTaskIdsRef.current.add(tk.id);
-      items.push({ key: `live-task-${tk.id}`, createdAt: tk.createdAt, isBlockingPrompt: false, payload: { kind: 'task', task: tk } });
+    let needsClamp = false;
+    for (const slot of rawOverlayPlan.byRenderIndex.keys()) {
+      if (slot < minIdx) {
+        needsClamp = true;
+        break;
+      }
     }
-    for (const apr of approvals) {
-      items.push({ key: `apr-${apr.id}`, createdAt: apr.createdAt, isBlockingPrompt: true, payload: { kind: 'approval', approval: apr } });
+    if (!needsClamp) return rawOverlayPlan;
+    const byRenderIndex = new Map<number, Array<TimelineOverlayItem<WebOverlayPayload>>>();
+    for (const [slot, items] of rawOverlayPlan.byRenderIndex.entries()) {
+      if (slot >= minIdx) {
+        const existing = byRenderIndex.get(slot);
+        if (existing) existing.push(...items);
+        else byRenderIndex.set(slot, [...items]);
+      } else {
+        for (const it of items) {
+          if (!it.isBlockingPrompt) continue;
+          const existing = byRenderIndex.get(minIdx);
+          if (existing) existing.push(it);
+          else byRenderIndex.set(minIdx, [it]);
+        }
+      }
     }
-    for (const q of questions) {
-      items.push({ key: `q-${q.id}`, createdAt: q.createdAt, isBlockingPrompt: true, payload: { kind: 'question', question: q } });
-    }
-    for (const sec of secrets) {
-      items.push({ key: `sec-${sec.id}`, createdAt: sec.createdAt, isBlockingPrompt: true, payload: { kind: 'secret', secret: sec } });
-    }
-    return groupTimelineOverlays(timelineItems, renderEntries, virtualWindow.startIndex, items);
-  }, [timelineItems, renderEntries, virtualWindow.startIndex, trailingLiveTasks, approvals, questions, secrets]);
+    return { byRenderIndex, trailing: rawOverlayPlan.trailing };
+  }, [rawOverlayPlan, virtualWindow.startIndex]);
 
   const renderOverlayItem = (overlay: TimelineOverlayItem<WebOverlayPayload>) => {
     const p = overlay.payload;
@@ -1091,12 +1176,30 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               const globalIdx = virtualWindow.startIndex + localIdx;
               const entry = item.entry;
               const anchoredOverlays = overlayPlan.byRenderIndex.get(globalIdx);
-              const overlaysBefore = anchoredOverlays && anchoredOverlays.length > 0 ? anchoredOverlays.map(renderOverlayItem) : null;
+              const overlaysBefore =
+                anchoredOverlays && anchoredOverlays.length > 0
+                  ? anchoredOverlays.map((ov) => (
+                      <div
+                        key={ov.key}
+                        className="chat-virt-item"
+                        ref={getOverlayRefCallback(ov.key, globalIdx)}
+                      >
+                        {renderOverlayItem(ov)}
+                      </div>
+                    ))
+                  : null;
               const liveBefore =
                 liveTurnEl &&
                 (globalIdx === mappedLiveInsertIdx ||
                   (localIdx === 0 && virtualWindow.startIndex === 0 && mappedLiveInsertIdx < 0))
-                  ? liveTurnEl
+                  ? (
+                      <div
+                        className="chat-virt-item"
+                        ref={liveMeasureKey ? getOverlayRefCallback(liveMeasureKey, globalIdx) : undefined}
+                      >
+                        {liveTurnEl}
+                      </div>
+                    )
                   : null;
               const showStamp = showStampFlags[globalIdx];
 

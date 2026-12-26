@@ -263,6 +263,45 @@ test('preserves order and interimOrder across status merge and SSE events withou
   assert.equal(map[BOT].interimOrder, 1);
 });
 
+test('propagates afterMessageId across status merge, tool_use, turn_chunk, and turn_plan events', () => {
+  let map = {};
+  map = mergeLiveTurnFromStatus(map, BOT, {
+    turnId: 's1:2:1000:s1',
+    sessionId: 's1',
+    turn: 2,
+    startedAt: 1000,
+    afterMessageId: 'msg_stage_1',
+  });
+  assert.equal(map[BOT].afterMessageId, 'msg_stage_1');
+
+  // Subsequent tool_use without afterMessageId preserves existing afterMessageId
+  map = applyToolUseEvent(map, BOT, {
+    turnId: 's1:2:1000:s1',
+    tool: 'grep',
+    seq: 1,
+    createdAt: 1010,
+  });
+  assert.equal(map[BOT].afterMessageId, 'msg_stage_1');
+
+  // New turnId from turn_chunk carries its own afterMessageId
+  map = applyTurnChunkEvent(map, BOT, {
+    turnId: 's1:2:2000:s2',
+    sessionId: 's1',
+    turn: 2,
+    startedAt: 2000,
+    afterMessageId: 'msg_stage_2',
+    chunk: 'Continuing after second subagent',
+  });
+  assert.equal(map[BOT].afterMessageId, 'msg_stage_2');
+
+  // turn_plan preserves existing afterMessageId
+  map = applyTurnPlanEvent(map, BOT, {
+    turnId: 's1:2:2000:s2',
+    plan: { done: 1, total: 2, current: 'Verify' },
+  });
+  assert.equal(map[BOT].afterMessageId, 'msg_stage_2');
+});
+
 test('buildLinearTimeline interleaves thoughts, grouped tool bursts, and prose by order', () => {
   let map = {};
   map = mergeLiveTurnFromStatus(map, BOT, {

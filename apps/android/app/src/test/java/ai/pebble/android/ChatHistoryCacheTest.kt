@@ -9,6 +9,14 @@ class ChatHistoryCacheTest {
         assertNull(withoutHost.hostId)
     }
     @Test fun prepareMessagesForCacheStripsSyntheticAndTrims() { val raw = listOf(msg("m1"), msg("cmd_1", role = "system", from = "command", text = "status"), msg("m2"), msg("error_2", role = "system", from = "error", text = "err"), msg("m3"), msg("m4")); val prepared = prepareMessagesForCache(raw, limit = 2); assertEquals(listOf("m3", "m4"), prepared.map { it.id }) }; @Test fun mergeFetchedMessagesPreservesConcurrentSseAndSynthetic() { val fetched = listOf(msg("m2", durationMs = 10.0), msg("m3")); val current = listOf(msg("m1"), msg("m2", durationMs = 250.0), msg("m3"), msg("m4"), msg("cmd_9", role = "system", from = "command", text = "/status")); val merged = mergeFetchedMessages(fetched = fetched, current = current, preFetchIds = setOf("m1", "m2", "m3", "cmd_9"), updatedIds = setOf("m2")); assertEquals(listOf("m2", "m3", "m4", "cmd_9"), merged.messages.map { it.id }); assertEquals(250.0, merged.messages[0].durationMs); assertTrue(merged.hasConcurrentDurableChange) }
+    @Test fun mergeFetchedMessagesInsertsConcurrentDurableMessagesChronologically() {
+        val m1 = ChatMessage(id = "cm1", botId = "alpha", role = "user", text = "first", createdAt = "2026-12-26T10:00:00Z")
+        val m2Stage = ChatMessage(id = "cm2_stage", botId = "alpha", role = "stage", from = "stage", text = "worker", createdAt = "2026-12-26T10:00:05Z")
+        val m3Later = ChatMessage(id = "cm3", botId = "alpha", role = "assistant", text = "later", createdAt = "2026-12-26T10:00:10Z")
+        val merged = mergeFetchedMessages(fetched = listOf(m1, m3Later), current = listOf(m1, m2Stage), preFetchIds = setOf("cm1"))
+        assertEquals(listOf("cm1", "cm2_stage", "cm3"), merged.messages.map { it.id })
+        assertTrue(merged.hasConcurrentDurableChange)
+    }
     @Test fun mergeCachedWithInMemoryOverlaysSseAndOrdersRotation() { val cached = listOf(msg("m1", sessionId = "s1", turn = 1), msg("m2", sessionId = "s1", turn = 1, durationMs = 0.0)); val live = listOf(msg("m2", sessionId = "s1", turn = 1, durationMs = 300.0), msg("m3", role = "user", sessionId = "s2", turn = 1), msg("rot1", role = "context_rotation", sessionId = "s2", turn = 0)); val hydrated = mergeCachedWithInMemory(cached, live); assertTrue(hydrated.dirty); assertEquals(listOf("m1", "m2", "m3", "rot1"), hydrated.messages.map { it.id }); assertEquals(300.0, hydrated.messages[1].durationMs); val clean = mergeCachedWithInMemory(cached, listOf(msg("cmd_1", role = "system", from = "command"))); assertFalse(clean.dirty) }
     @Test fun diskCacheRoundTripPruneDeleteAndScopeIsolation() = runBlocking {
         val tmpDir = Files.createTempDirectory("pebble-chat-cache-test").toFile()

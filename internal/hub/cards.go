@@ -632,7 +632,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 			sessID, turn = sess.ID, sess.TurnCount
 		}
 	}
-	saved := h.appendMessage(state.ChatMessage{ID: cardID, BotID: botID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + botID, Text: formatCardFallbackText(card), Card: &card})
+	saved := h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{ID: cardID, BotID: botID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + botID, Text: formatCardFallbackText(card), Card: &card})
 	if taskID == "" && lane.turnSentCount.Load() > 0 {
 		lane.turnWorkAfterSend.Store(true)
 	}

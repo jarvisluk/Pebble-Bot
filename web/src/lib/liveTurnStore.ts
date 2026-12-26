@@ -9,6 +9,7 @@ export interface LiveTurnMeta {
   sessionId?: string;
   turn?: number;
   startedAt: number;
+  afterMessageId?: string;
   hasOutput: boolean;
 }
 
@@ -40,6 +41,7 @@ function sameLiveTurnMeta(a: LiveTurnMeta | undefined, b: LiveTurnMeta | undefin
     a.sessionId === b.sessionId &&
     a.turn === b.turn &&
     a.startedAt === b.startedAt &&
+    a.afterMessageId === b.afterMessageId &&
     a.hasOutput === b.hasOutput
   );
 }
@@ -51,6 +53,7 @@ function toLiveTurnMeta(lt: LiveTurnState | undefined): LiveTurnMeta | undefined
     sessionId: lt.sessionId,
     turn: lt.turn,
     startedAt: lt.startedAt ?? 0,
+    afterMessageId: lt.afterMessageId,
     hasOutput: computeLiveTurnHasOutput(lt),
   };
 }

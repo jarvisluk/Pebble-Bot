@@ -17,7 +17,7 @@ struct ChatView: View {
     private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
         let ch = hub.botLiveChannel(botId)
         let effectiveLive: LiveTurn? = ch.liveTurnActive
-            ? LiveTurn(turnId: ch.liveTurnId, sessionId: ch.liveSessionId, turn: ch.liveTurnNum, startedAt: ch.liveStartedAt)
+            ? LiveTurn(turnId: ch.liveTurnId, sessionId: ch.liveSessionId, turn: ch.liveTurnNum, startedAt: ch.liveStartedAt, afterMessageId: ch.liveAfterMessageId)
             : nil
         return findLiveTurnInsertIndex(
             count: entries.count,

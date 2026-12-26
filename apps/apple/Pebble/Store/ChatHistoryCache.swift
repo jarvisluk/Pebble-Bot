@@ -54,9 +54,9 @@ func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] { bots.map { bot in 
     return merged
 }
 internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessage) {
-    if isSyntheticLocalMessage(msg), let msgMs = fastEpochMs(msg.createdAt) {
-        // Reverse scan from tail: synthetic messages (commands/errors) are nearly always newest,
-        // turning O(N) forward scan + N fastEpochMs calls into O(1) in the common case.
+    if let msgMs = fastEpochMs(msg.createdAt) {
+        // Reverse scan from tail: newly arrived messages are nearly always newest,
+        // turning O(N) forward scan into O(1) in the common case while placing out-of-order arrivals chronologically.
         var idx = list.count
         var insertAt: Int? = nil
         while idx > 0 {

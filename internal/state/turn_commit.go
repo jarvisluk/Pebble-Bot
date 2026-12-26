@@ -50,9 +50,14 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 		return out, nil
 	}
 
-	// Resolve localHost before opening the transaction to avoid nested DB access
-	// on the single-connection writer pool.
+	// Resolve localHost and seed per-bot max message timestamps before opening
+	// the transaction to avoid nested DB access on the single-connection writer pool.
 	localHost := s.HostID()
+	for _, m := range in.AppendMessages {
+		if m.Role != "internal" && strings.TrimSpace(m.BotID) != "" {
+			s.ensureBotMaxCreatedAt(m.BotID)
+		}
+	}
 	now := formatFixedUTC(time.Now())
 
 	tx, err := s.db.Begin()
@@ -238,11 +243,15 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 	for b := range rewroteBots {
 		s.bumpBotMessageVersion(b)
 	}
-	for b := range appendedBots {
-		if _, already := rewroteBots[b]; !already {
-			s.bumpBotMessageAppendVersion(b)
+	for _, ent := range appendedEntries {
+		if ent.msg.BotID == "" {
+			continue
+		}
+		if _, already := rewroteBots[ent.msg.BotID]; !already {
+			s.bumpBotMessageAppendVersionWithTimestamp(ent.msg.BotID, ent.msg.Role, ent.msg.CreatedAt)
 		}
 	}
+	_ = appendedBots
 
 	if in.TurnUpdate != nil || in.ArchiveAfterTurn || len(in.AppendMessages) > 0 {
 		s.activeSessionCache.bump()

@@ -124,6 +124,7 @@ private fun mergeInterimFields(
     sessionIdOverride: String? = null,
     turnOverride: Int? = null,
     startedAtOverride: Long? = null,
+    afterMessageIdOverride: String? = null,
     stepsOverride: List<LiveTurnStep>? = null,
     toolsOverride: List<String>? = null,
     toolCountOverride: Int? = null,
@@ -179,6 +180,7 @@ private fun mergeInterimFields(
         sessionId = if (sessionIdOverride != null || turnIdOverride != null) sessionIdOverride else existing.sessionId,
         turn = turnOverride ?: existing.turn,
         startedAt = startedAtOverride ?: existing.startedAt,
+        afterMessageId = afterMessageIdOverride ?: existing.afterMessageId,
         steps = stepsOverride ?: existing.steps,
         tools = toolsOverride ?: existing.tools,
         toolCount = toolCountOverride ?: existing.toolCount,
@@ -311,6 +313,7 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
         sessionIdOverride = normalized.sessionId ?: existing.sessionId,
         turnOverride = normalized.turn ?: existing.turn,
         startedAtOverride = if (normalized.startedAt > 0L) normalized.startedAt else existing.startedAt,
+        afterMessageIdOverride = normalized.afterMessageId?.takeIf { it.isNotEmpty() } ?: existing.afterMessageId,
         stepsOverride = mergedSteps,
         toolsOverride = normalized.tools ?: existing.tools,
         toolCountOverride = mergedToolCount,
@@ -391,6 +394,7 @@ internal fun reduceToolUseEvent(
     val inInterimOrder = p.numField("interimOrder", 0L)
     val inSegments = p.segmentsField("segments")
     val inPlan = p.planField("plan")
+    val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
     if (sameTurn) {
         val nextSteps: List<LiveTurnStep> = when {
             tool.isEmpty() -> prevSteps
@@ -440,6 +444,7 @@ internal fun reduceToolUseEvent(
             sessionIdOverride = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
             turnOverride = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
             startedAtOverride = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            afterMessageIdOverride = inAfterMessageId ?: existing.afterMessageId,
             stepsOverride = nextSteps,
             toolCountOverride = maxOf(existing.toolCount, payloadCount, nextSteps.size),
             lastToolOverride = tool.ifEmpty { existing.lastTool.orEmpty() }.ifEmpty { null },
@@ -452,6 +457,7 @@ internal fun reduceToolUseEvent(
         sessionId = p.strField("sessionId").ifEmpty { null },
         turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
         startedAt = startedAt,
+        afterMessageId = inAfterMessageId,
         steps = initialSteps,
         toolCount = maxOf(payloadCount, initialSteps.size),
         lastTool = tool.ifEmpty { null },
@@ -482,6 +488,7 @@ internal fun reduceTurnChunkEvent(
     val inSessionId = p.strField("sessionId").ifEmpty { null }
     val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
     val startedAt = p.positiveNumField("startedAt", nowMs)
+    val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
     if (existing != null && existing.turnId.isNotEmpty() && existing.turnId != turnId) {
         val sameSession = !inSessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty() && inSessionId == existing.sessionId
         val existingTurn = existing.turn ?: 0
@@ -510,6 +517,7 @@ internal fun reduceTurnChunkEvent(
             sessionIdOverride = inSessionId ?: existing.sessionId,
             turnOverride = inTurn ?: existing.turn,
             startedAtOverride = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            afterMessageIdOverride = inAfterMessageId ?: existing.afterMessageId,
             textOverride = merged,
         )
     } else {
@@ -521,6 +529,7 @@ internal fun reduceTurnChunkEvent(
             sessionId = inSessionId,
             turn = inTurn,
             startedAt = startedAt,
+            afterMessageId = inAfterMessageId,
             text = trimmedChunk,
             segmentSeq = if (inSegSeq > 0L) inSegSeq else if (effText != null) 1L else 0L,
             interimKind = effKind,
@@ -540,12 +549,14 @@ internal fun reduceTurnPlanEvent(
     val plan = p.planField("plan") ?: return existing
     if (turnId.isEmpty()) return existing
     val startedAt = p.positiveNumField("startedAt", nowMs)
+    val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
     return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
         existing.copy(
             turnId = turnId,
             sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
             turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt() ?: existing.turn,
             startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            afterMessageId = inAfterMessageId ?: existing.afterMessageId,
             plan = plan,
         )
     } else {
@@ -554,6 +565,7 @@ internal fun reduceTurnPlanEvent(
             sessionId = p.strField("sessionId").ifEmpty { null },
             turn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt(),
             startedAt = startedAt,
+            afterMessageId = inAfterMessageId,
             plan = plan,
         )
     }
@@ -1247,6 +1259,11 @@ internal fun reduceTurnChunkBatch(
             } else {
                 val startedAt = first.positiveNumField("startedAt", nowMs)
                 val inOrder = first.numField("interimOrder", 0L)
+                var batchAfterMsgId: String? = null
+                for (k in i until j) {
+                    val aid = events[k].strField("afterMessageId")
+                    if (aid.isNotEmpty()) batchAfterMsgId = aid
+                }
                 val effKind = inKind.ifEmpty { "prose" }
                 cur = if (cur != null && (cur.turnId == turnId || cur.turnId.isEmpty())) {
                     val merged = appendCappedTail(cur.text.orEmpty(), foldedChunk, MAX_LIVE_TEXT_CHARS)
@@ -1263,6 +1280,7 @@ internal fun reduceTurnChunkBatch(
                         sessionIdOverride = inSessionId ?: cur.sessionId,
                         turnOverride = inTurn ?: cur.turn,
                         startedAtOverride = if (cur.startedAt > 0L) cur.startedAt else startedAt,
+                        afterMessageIdOverride = batchAfterMsgId ?: cur.afterMessageId,
                         textOverride = merged,
                     )
                 } else {
@@ -1272,6 +1290,7 @@ internal fun reduceTurnChunkBatch(
                         sessionId = inSessionId,
                         turn = inTurn,
                         startedAt = startedAt,
+                        afterMessageId = batchAfterMsgId,
                         text = trimmed,
                         segmentSeq = if (segSeq > 0L) segSeq else 1L,
                         interimKind = effKind,

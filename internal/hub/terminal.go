@@ -305,18 +305,12 @@ func (h *Hub) HandbackTerminal(ctx context.Context, termID string, req HandbackT
 		res.WokeBot = true
 		return res, nil
 	}
-	var sessID string
-	var turnNum int
-	if h.store != nil {
-		if rec, ok := h.store.Get(info.BotID); ok {
-			sessID, turnNum = rec.ID, rec.TurnCount
-		}
-	}
+	sessID, turnNum := h.currentMessageTurnContext(info.BotID)
 	subtitle := info.Target
 	if lineCount > 0 {
 		subtitle = fmt.Sprintf("%s · %d lines", info.Target, lineCount)
 	}
-	h.appendMessage(state.ChatMessage{BotID: info.BotID, SessionID: sessID, Turn: turnNum, Role: "stage", From: "terminal:" + info.ID, Text: info.Title, Stage: &state.StageRef{ID: "terminal:" + info.ID, Kind: "terminal", Title: info.Title, Subtitle: subtitle, Target: info.Target, TerminalID: info.ID}})
+	h.appendBoundaryMessageAndCheckpoint(info.BotID, state.ChatMessage{BotID: info.BotID, SessionID: sessID, Turn: turnNum, Role: "stage", From: "terminal:" + info.ID, Text: info.Title, Stage: &state.StageRef{ID: "terminal:" + info.ID, Kind: "terminal", Title: info.Title, Subtitle: subtitle, Target: info.Target, TerminalID: info.ID}})
 	if _, err := h.SendAsync(info.BotID, wakePrompt, SendOptions{Source: "terminal:" + info.ID}); err != nil {
 		return nil, err
 	}

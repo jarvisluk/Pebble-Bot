@@ -1105,10 +1105,10 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, queuedPayload)
 	h.hydrateTaskLiveState(&task)
-	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
 		h.appendTaskStageCard(task)
 	}
+	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	go func() {
 		if releaseSplitInFlight != nil {
 			defer releaseSplitInFlight()
@@ -1138,12 +1138,16 @@ func (h *Hub) appendTaskStageCard(task state.BotTask) {
 		return
 	}
 	sessID, turn := h.currentMessageTurnContext(task.BotID)
-	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: ref.Title, Stage: ref, CreatedAt: task.CreatedAt})
-	if lane := h.lanes[task.BotID]; lane != nil {
-		if h.checkpointLiveTurnForBoundary(lane, task.BotID, sessID, turn, h.now(), false) {
-			h.emitStatus(lane)
-		}
-	}
+	h.appendBoundaryMessageAndCheckpoint(task.BotID, state.ChatMessage{
+		BotID:     task.BotID,
+		SessionID: sessID,
+		Turn:      turn,
+		Role:      "stage",
+		From:      "stage",
+		Text:      ref.Title,
+		Stage:     ref,
+		CreatedAt: h.now().UTC().Format(time.RFC3339Nano),
+	})
 }
 func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), error) {
 	taskID = strings.TrimSpace(taskID)
@@ -4567,13 +4571,12 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 		return false
 	}
 	var sessID string
-	var turn int
 	if h.store != nil {
 		if rec, ok := h.store.Get(task.BotID); ok {
-			sessID, turn = rec.ID, rec.TurnCount
+			sessID = rec.ID
 		}
 	}
-	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "assistant", From: "task:" + label, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
+	h.appendBoundaryMessageAndCheckpoint(task.BotID, state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: 0, Role: "assistant", From: "task:" + label, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
 	return true
 }
 const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and call `send_message` to deliver a concise reply focusing on plain-language outcomes and next steps (ordinary text here is stored as internal trace; end with `NO_REPLY` once sent or if no further action is needed).]"

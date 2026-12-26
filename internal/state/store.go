@@ -145,6 +145,7 @@ type Store struct {
 	msgGlobalVer                                  atomic.Uint64
 	msgRewriteVers                                map[string]*atomic.Uint64
 	msgGlobalRewriteVer                           atomic.Uint64
+	msgMaxCreatedAt                               map[string]string
 	msgCacheMu                                    sync.RWMutex
 	msgListCache                                  map[msgListCacheKey]msgListCacheEntry
 	lastPreviewCache                              map[string]lastPreviewCacheEntry

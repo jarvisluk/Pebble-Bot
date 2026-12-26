@@ -95,7 +95,7 @@ class LiveTurnsAndComposerTest {
         assertTrue(BotTask(id = "t1", botId = "b1", kind = "worker", status = "running").canAcceptMessages); assertTrue(BotTask(id = "t2", botId = "b1", kind = "worker", status = "completed").canAcceptMessages); assertTrue(BotTask(id = "t3", botId = "b1", kind = "worker", status = "failed").canAcceptMessages); assertFalse(BotTask(id = "t4", botId = "b1", kind = "worker", status = "cancelled").canAcceptMessages); assertTrue(BotTask(id = "d1", botId = "b1", kind = "desktop", status = "running").canAcceptMessages); assertTrue(BotTask(id = "d2", botId = "b1", kind = "desktop", status = "queued").canAcceptMessages); assertTrue(BotTask(id = "d3", botId = "b1", kind = "desktop", status = "waiting_takeover").canAcceptMessages); assertFalse(BotTask(id = "d4", botId = "b1", kind = "desktop", status = "completed").canAcceptMessages); assertFalse(BotTask(id = "d5", botId = "b1", kind = "desktop", status = "failed").canAcceptMessages); assertFalse(BotTask(id = "d6", botId = "b1", kind = "desktop", status = "cancelled").canAcceptMessages); assertFalse(BotTask(id = "r1", botId = "b1", kind = "routine", status = "running").canAcceptMessages); assertFalse(BotTask(id = "r2", botId = "b1", kind = "routine", status = "completed").canAcceptMessages)
     }
     @Test fun insertImageTokensAtCursorAndFileDetectionWork() { val (t1, c1) = insertImageTokensAtCursor("", 0, 0, startIndex = 1, count = 1); assertEquals("[Image #1] ", t1); assertEquals(t1.length, c1); val (t2, c2) = insertImageTokensAtCursor("check error please", 5, 5, startIndex = 1, count = 1); assertEquals("check [Image #1] error please", t2); assertEquals("check [Image #1]".length, c2); val (t3, c3) = insertImageTokensAtCursor("see HERE now", 4, 8, startIndex = 2, count = 2); assertEquals("see [Image #2] [Image #3] now", t3); assertEquals("see [Image #2] [Image #3]".length, c3); assertEquals("see [Image #2] now", removeImageTokenFromDraft(t3, 2)); assertTrue(isImageFileName("screenshot.PNG")); assertTrue(isImageFileName("photo.heic")); assertFalse(isImageFileName("report.pdf")); assertFalse(isImageFileName("README")) }
-    @Test fun worklogPillOrdersAboveSameTurnAssistantAndStage() { val msgs = listOf(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1), ChatMessage(id = "a1", role = "assistant", sessionId = "s1", turn = 1), ChatMessage(id = "st1", role = "stage", sessionId = "s1", turn = 1), ChatMessage(id = "r1", role = "agent_reply", sessionId = "s1", turn = 1), ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 2), ChatMessage(id = "r2", role = "agent_reply", sessionId = "s1", turn = 2), ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 2)); assertEquals(listOf("u1", "r1", "a1", "st1", "u2", "r2", "a2"), orderMessagesForDisplay(msgs).map { it.id }); val entries = listOf(TimelineEntry.Message(ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 3)), TimelineEntry.Message(ChatMessage(id = "a3", role = "assistant", sessionId = "s1", turn = 3)), TimelineEntry.Message(ChatMessage(id = "st3", role = "stage", sessionId = "s1", turn = 3))); assertEquals(1, findLiveTurnInsertIndex(entries, "s1", 3)); assertEquals(3, findLiveTurnInsertIndex(entries, "s1", 4)) }
+    @Test fun worklogPillOrdersAboveSameTurnAssistantWithoutCrossingStageOrCard() { val msgs = listOf(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1), ChatMessage(id = "a1", role = "assistant", sessionId = "s1", turn = 1), ChatMessage(id = "st1", role = "stage", sessionId = "s1", turn = 1), ChatMessage(id = "r1", role = "agent_reply", sessionId = "s1", turn = 1), ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 2), ChatMessage(id = "r2", role = "agent_reply", sessionId = "s1", turn = 2), ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 2)); assertEquals(listOf("u1", "a1", "st1", "r1", "u2", "r2", "a2"), orderMessagesForDisplay(msgs).map { it.id }); val cardMsgs = listOf(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1), ChatMessage(id = "c1", role = "card", sessionId = "s1", turn = 1), ChatMessage(id = "r1", role = "agent_reply", sessionId = "s1", turn = 1)); assertEquals(listOf("u1", "c1", "r1"), orderMessagesForDisplay(cardMsgs).map { it.id }); val entries = listOf(TimelineEntry.Message(ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 3)), TimelineEntry.Message(ChatMessage(id = "a3", role = "assistant", sessionId = "s1", turn = 3)), TimelineEntry.Message(ChatMessage(id = "st3", role = "stage", sessionId = "s1", turn = 3))); assertEquals(1, findLiveTurnInsertIndex(entries, "s1", 3)); assertEquals(3, findLiveTurnInsertIndex(entries, "s1", 4)); assertEquals(3, findLiveTurnInsertIndex(entries, "s1", 3, afterMessageId = "st3")) }
     @Test fun reconcileLiveTurnsClearsCompactingAndMissingLiveTurns() {
         val liveTurns = mutableMapOf("idleBot" to LiveTurn(turnId = "t-idle", text = "old"), "compactingBot" to LiveTurn(turnId = "t-compact", text = "old"), "staleLiveBot" to LiveTurn(turnId = "t-stale", text = "old"), "removedBot" to LiveTurn(turnId = "t-removed", text = "old"), "activeBot" to LiveTurn(turnId = "s1:2:100", startedAt = 100L, toolCount = 1, lastTool = "read_file", text = "hello")); val tools = mutableMapOf("idleBot" to "read", "compactingBot" to "bash", "staleLiveBot" to "write", "removedBot" to "grep", "activeBot" to "read_file"); val statuses = listOf(BotStatus(id = "idleBot", busy = false, compacting = false), BotStatus(id = "compactingBot", busy = true, compacting = true, liveTurn = LiveTurn(turnId = "t-compact", startedAt = 200L, text = "should clear")), BotStatus(id = "staleLiveBot", busy = true, compacting = false, liveTurn = null), BotStatus( id = "activeBot", busy = true, compacting = false, liveTurn = LiveTurn(turnId = "s1:2:100", startedAt = 100L, toolCount = 2, lastTool = "edit", text = "hello world") )); reconcileLiveTurnsFromBots(liveTurns, tools, statuses); assertFalse("idleBot" in liveTurns); assertFalse("idleBot" in tools); assertFalse("compactingBot" in liveTurns); assertFalse("compactingBot" in tools); assertFalse("staleLiveBot" in liveTurns); assertEquals("write", tools["staleLiveBot"]); assertFalse("removedBot" in liveTurns); assertFalse("removedBot" in tools); assertEquals("hello world", liveTurns["activeBot"]?.text); assertEquals("edit", tools["activeBot"])
         reconcileLiveTurnsFromBots(liveTurns, tools, listOf(BotStatus(id = "activeBot", busy = true, compacting = false, liveTurn = LiveTurn(turnId = "s1:2:200:s1", sessionId = "s1", turn = 2, startedAt = 200L))))
@@ -394,5 +394,46 @@ class LiveTurnsAndComposerTest {
         assertEquals(1, effectiveUserQueuedCount(items, rawQueuedCount = 7))
         assertEquals(0, effectiveUserQueuedCount(items.drop(1), rawQueuedCount = 6))
         assertEquals(2, effectiveUserQueuedCount(emptyList(), rawQueuedCount = 2))
+    }
+    @Test fun findLiveTurnInsertIndexEnforcesHardAfterMessageIdBoundaryAndStableOverlaysAndTaskOrder() {
+        val u1 = TimelineEntry.Message(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 5, text = "go", createdAt = "2026-12-26T10:00:00.000Z"))
+        val st1 = TimelineEntry.Message(ChatMessage(id = "st1", role = "stage", sessionId = "s1", turn = 5, text = "Worker 1", createdAt = "2026-12-26T10:00:05.000Z"))
+        val st2 = TimelineEntry.Message(ChatMessage(id = "st2", role = "stage", sessionId = "s1", turn = 5, text = "Worker 2", createdAt = "2026-12-26T10:00:06.500Z"))
+        val uq1 = TimelineEntry.Message(ChatMessage(id = "uq1", role = "user", sessionId = "s1", turn = 5, text = "follow-up", createdAt = "2026-12-26T10:00:09.000Z"))
+        val skewedStartMs = java.time.Instant.parse("2026-12-26T10:00:01.000Z").toEpochMilli()
+
+        assertEquals(3, findLiveTurnInsertIndex(listOf(u1, st1, st2), "s1", 5, queuedCount = 0, liveStartedAtMs = skewedStartMs, afterMessageId = "st2"))
+        assertEquals(3, findLiveTurnInsertIndex(listOf(u1, st1, st2, uq1), "s1", 5, queuedCount = 1, liveStartedAtMs = skewedStartMs, afterMessageId = "st2"))
+
+        // Reducer propagation of afterMessageId
+        val fromStatus = mergeLiveTurnStatus(null, LiveTurn(turnId = "s1:5:1000:s1", sessionId = "s1", turn = 5, startedAt = 1000L, afterMessageId = "st1"))!!
+        assertEquals("st1", fromStatus.afterMessageId)
+        val afterTool = reduceToolUseEvent(fromStatus, jsonObj("""{"botId":"b1","turnId":"s1:5:1000:s1","seq":1,"tool":"grep","createdAt":1010}"""), nowMs = 1010L)
+        assertEquals("st1", afterTool.afterMessageId)
+        val nextChunk = reduceTurnChunkEvent(afterTool, jsonObj("""{"botId":"b1","turnId":"s1:5:2000:s2","sessionId":"s1","turn":5,"startedAt":2000,"afterMessageId":"st2","chunk":"next"}"""), nowMs = 2000L)!!
+        assertEquals("st2", nextChunk.afterMessageId)
+
+        // Stable secondary key sort on equal overlay timestamps
+        val tiedPlan = groupTimelineOverlays(
+            entries = listOf(u1, uq1),
+            tasks = listOf(
+                BotTask(id = "tsk_z", botId = "b1", kind = "worker", status = "running", createdAt = "2026-12-26T10:00:03.000Z"),
+                BotTask(id = "tsk_a", botId = "b1", kind = "worker", status = "running", createdAt = "2026-12-26T10:00:03.000Z"),
+            ),
+            approvals = emptyList(),
+            questions = emptyList(),
+            secrets = emptyList(),
+        )
+        assertEquals(listOf("live_task_tsk_a", "live_task_tsk_z"), tiedPlan.byRowIndex[1]?.map { it.key })
+
+        // upsertBotTaskOrdered maintains (createdAt DESC, id DESC)
+        val tOld = BotTask(id = "tsk_1", botId = "b1", kind = "worker", status = "running", createdAt = "2026-12-26T10:00:01.000Z")
+        val tNewA = BotTask(id = "tsk_a", botId = "b1", kind = "worker", status = "running", createdAt = "2026-12-26T10:00:05.000Z")
+        val tNewB = BotTask(id = "tsk_b", botId = "b1", kind = "worker", status = "running", createdAt = "2026-12-26T10:00:05.000Z")
+        var ordered = emptyList<BotTask>()
+        ordered = ai.pebble.android.data.upsertBotTaskOrdered(ordered, tNewA)
+        ordered = ai.pebble.android.data.upsertBotTaskOrdered(ordered, tOld)
+        ordered = ai.pebble.android.data.upsertBotTaskOrdered(ordered, tNewB)
+        assertEquals(listOf("tsk_b", "tsk_a", "tsk_1"), ordered.map { it.id })
     }
 }

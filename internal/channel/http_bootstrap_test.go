@@ -163,6 +163,32 @@ func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
 	if fullResp.Delta || len(fullResp.Messages) != 3 {
 		t.Fatalf("expected full 3-message response after rewrite, got delta=%v count=%d", fullResp.Delta, len(fullResp.Messages))
 	}
+	etagAfterFull := recRewrite.Header().Get("ETag")
+
+	// Inserting an out-of-order created_at message earlier than m3 must also bump rewriteVer
+	// so ?afterId=m3 returns the full list instead of silently dropping the backfilled message.
+	mBackfill, err := store.AppendMessage(state.ChatMessage{
+		BotID:     "alpha",
+		Role:      "stage",
+		From:      "stage",
+		Text:      "backfilled",
+		CreatedAt: "2020-01-01T00:00:00.000000000Z",
+	})
+	tbMust(t, err)
+	recBackfill := doReq("/api/bots/alpha/messages?limit=200&afterId="+url.QueryEscape(m3.ID), etagAfterFull)
+	if recBackfill.Code != http.StatusOK {
+		t.Fatalf("post-backfill messages status = %d", recBackfill.Code)
+	}
+	var backfillResp struct {
+		Delta    bool                `json:"delta"`
+		Messages []state.ChatMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(recBackfill.Body.Bytes(), &backfillResp); err != nil {
+		t.Fatalf("decode post-backfill: %v", err)
+	}
+	if backfillResp.Delta || len(backfillResp.Messages) != 4 || backfillResp.Messages[0].ID != mBackfill.ID {
+		t.Fatalf("expected full 4-message response starting with backfilled msg, got delta=%v count=%d first=%v", backfillResp.Delta, len(backfillResp.Messages), backfillResp.Messages)
+	}
 }
 
 func TestCaptureSubHandlerJSONTimeoutDoesNotBlock(t *testing.T) {

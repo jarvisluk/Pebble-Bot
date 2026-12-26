@@ -29,6 +29,7 @@ export interface LiveTurnState {
   lastTool: string;
   toolCount: number;
   startedAt: number;
+  afterMessageId?: string;
   segmentSeq: number;
   interimKind: '' | 'prose' | 'thought';
   interimText: string;
@@ -69,6 +70,7 @@ export interface LiveTurnFromStatus {
   sessionId?: string;
   turn?: number;
   startedAt?: number | string;
+  afterMessageId?: string;
   steps?: Array<{
     seq?: number;
     kind?: string;
@@ -108,6 +110,7 @@ export interface ToolUsePayload {
   order?: number;
   createdAt?: number | string;
   startedAt?: number | string;
+  afterMessageId?: string;
   tools?: string[];
   toolCount?: number;
   segmentSeq?: number;
@@ -125,6 +128,7 @@ export interface TurnChunkPayload {
   turn?: number;
   chunk?: string;
   startedAt?: number | string;
+  afterMessageId?: string;
   segmentSeq?: number;
   interimKind?: string;
   interimText?: string;
@@ -138,6 +142,7 @@ export interface TurnPlanPayload {
   sessionId?: string;
   turn?: number;
   startedAt?: number | string;
+  afterMessageId?: string;
   plan?: LiveTurnFromStatus['plan'];
 }
 
@@ -574,6 +579,7 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
   const interimKind = normalizeInterimKind(live.interimKind) || (interimText ? 'prose' : '');
   const segmentSeq = num(live.segmentSeq, interimText ? 1 : 0);
   const interimOrder = posNum(live.interimOrder);
+  const afterMessageId = str(live.afterMessageId) || undefined;
   const state: LiveTurnState = {
     turnId: live.turnId,
     sessionId: live.sessionId,
@@ -583,6 +589,7 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
     lastTool: str(live.lastTool) || (steps.length > 0 ? steps[steps.length - 1].tool : ''),
     toolCount: Math.max(num(live.toolCount, 0), steps.length),
     startedAt,
+    afterMessageId,
     segmentSeq,
     interimKind,
     interimText,
@@ -652,6 +659,7 @@ export function mergeLiveTurnFromStatus(
     }
     const sessionId = live.sessionId ?? existing.sessionId;
     const turn = live.turn ?? existing.turn;
+    const afterMessageId = str(live.afterMessageId) || existing.afterMessageId;
     const interim = mergeInterimFields(existing, live, startedAt);
     if (
       existing.turnId === live.turnId &&
@@ -660,6 +668,7 @@ export function mergeLiveTurnFromStatus(
       toolCount === existing.toolCount &&
       lastTool === existing.lastTool &&
       startedAt === existing.startedAt &&
+      afterMessageId === existing.afterMessageId &&
       sessionId === existing.sessionId &&
       turn === existing.turn &&
       interim.segmentSeq === existing.segmentSeq &&
@@ -683,6 +692,7 @@ export function mergeLiveTurnFromStatus(
         lastTool,
         toolCount,
         startedAt,
+        afterMessageId,
         ...interim,
       },
     };
@@ -745,6 +755,7 @@ export function applyToolUseEvent(
 
   if (sameTurn && existing) {
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, createdAt);
+    const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
     const interim = mergeInterimFields(existing, p, startedAt);
     let dupStep = false;
     if (tool && existing.steps.length > 0 && seq <= existing.steps[existing.steps.length - 1].seq) {
@@ -762,6 +773,7 @@ export function applyToolUseEvent(
     if (
       dupStep &&
       (!turnId || existing.turnId === turnId) &&
+      afterMessageId === existing.afterMessageId &&
       interim.segmentSeq === existing.segmentSeq &&
       interim.interimKind === existing.interimKind &&
       interim.interimText === existing.interimText &&
@@ -796,6 +808,7 @@ export function applyToolUseEvent(
         lastTool: tool || existing.lastTool,
         toolCount,
         startedAt,
+        afterMessageId,
         steps,
         ...interim,
       },
@@ -803,6 +816,7 @@ export function applyToolUseEvent(
   }
 
   const startedAt = toEpochMs(p.startedAt, createdAt);
+  const afterMessageId = str(p.afterMessageId) || undefined;
   const interimText = str(p.interimText);
   const interimOrder = posNum(p.interimOrder);
   const nextState: LiveTurnState = {
@@ -814,6 +828,7 @@ export function applyToolUseEvent(
     lastTool: tool,
     toolCount: Math.max(num(p.toolCount, 0), tool ? 1 : 0),
     startedAt,
+    afterMessageId,
     segmentSeq: num(p.segmentSeq, interimText ? 1 : 0),
     interimKind: normalizeInterimKind(p.interimKind) || (interimText ? 'prose' : ''),
     interimText,
@@ -839,12 +854,14 @@ function applyTurnChunkState(
   if (existing && (existing.turnId === turnId || existing.turnId === '')) {
     const text = chunk ? trimText(existing.text + chunk) : existing.text;
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
+    const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
     const fallbackInterim = !hasInterim && chunk ? { interimText: text.trim(), interimKind: 'prose' } : p;
     const interim = mergeInterimFields(existing, fallbackInterim, startedAt, chunk);
     if (
       text === existing.text &&
       existing.turnId === turnId &&
       startedAt === existing.startedAt &&
+      afterMessageId === existing.afterMessageId &&
       interim.segmentSeq === existing.segmentSeq &&
       interim.interimKind === existing.interimKind &&
       interim.interimText === existing.interimText &&
@@ -859,11 +876,13 @@ function applyTurnChunkState(
       sessionId: p.sessionId ?? existing.sessionId,
       turn: p.turn ?? existing.turn,
       startedAt,
+      afterMessageId,
       text,
       ...interim,
     };
   }
   const startedAt = toEpochMs(p.startedAt, nowMs);
+  const afterMessageId = str(p.afterMessageId) || undefined;
   const text = trimText(chunk);
   const interimText = str(p.interimText) || text.trim();
   const interimKind = normalizeInterimKind(p.interimKind) || (interimText ? 'prose' : '');
@@ -877,6 +896,7 @@ function applyTurnChunkState(
     lastTool: '',
     toolCount: 0,
     startedAt,
+    afterMessageId,
     segmentSeq: num(p.segmentSeq, interimText ? 1 : 0),
     interimKind,
     interimText,
@@ -936,6 +956,7 @@ export function applyTurnChunkBatch(
     let sessionId = first.sessionId;
     let turn = first.turn;
     const startedAt = first.startedAt;
+    let afterMessageId = first.afterMessageId;
     let j = i + 1;
     while (j < len) {
       const next = items[j];
@@ -960,6 +981,7 @@ export function applyTurnChunkBatch(
         if (nextChunk) mergedChunk += nextChunk;
         if (next.sessionId !== undefined) sessionId = next.sessionId;
         if (next.turn !== undefined) turn = next.turn;
+        if (next.afterMessageId) afterMessageId = next.afterMessageId;
         j += 1;
         continue;
       }
@@ -968,6 +990,7 @@ export function applyTurnChunkBatch(
         mergedInterim = nextInterim;
         if (next.sessionId !== undefined) sessionId = next.sessionId;
         if (next.turn !== undefined) turn = next.turn;
+        if (next.afterMessageId) afterMessageId = next.afterMessageId;
         j += 1;
         continue;
       }
@@ -984,6 +1007,7 @@ export function applyTurnChunkBatch(
           turn,
           chunk: mergedChunk,
           startedAt,
+          afterMessageId,
           segmentSeq: first.segmentSeq,
           interimKind: first.interimKind,
           interimText: mergedInterim || undefined,
@@ -1012,7 +1036,8 @@ export function applyTurnPlanEvent(
     return map;
   }
   if (existing && (existing.turnId === turnId || existing.turnId === '')) {
-    if (existing.turnId === turnId && plansEqual(existing.plan, plan)) {
+    const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
+    if (existing.turnId === turnId && afterMessageId === existing.afterMessageId && plansEqual(existing.plan, plan)) {
       return map;
     }
     return {
@@ -1023,6 +1048,7 @@ export function applyTurnPlanEvent(
         sessionId: p.sessionId ?? existing.sessionId,
         turn: p.turn ?? existing.turn,
         startedAt: existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs),
+        afterMessageId,
         plan,
       },
     };
@@ -1038,6 +1064,7 @@ export function applyTurnPlanEvent(
       lastTool: '',
       toolCount: 0,
       startedAt: toEpochMs(p.startedAt, nowMs),
+      afterMessageId: str(p.afterMessageId) || undefined,
       segmentSeq: 0,
       interimKind: '',
       interimText: '',
