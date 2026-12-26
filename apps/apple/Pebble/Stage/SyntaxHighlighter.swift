@@ -211,18 +211,39 @@ enum SyntaxHighlighter {
 
     private final class LineCacheKey: NSObject {
         let line: String
-        let language: String
+        let language: LangFamily
         let isDark: Bool
         private let precomputedHash: Int
 
-        init(line: String, language: String, isDark: Bool) {
+        init(line: String, language: LangFamily, isDark: Bool) {
             self.line = line
             self.language = language
             self.isDark = isDark
             var h = Hasher()
-            h.combine(line)
             h.combine(language)
             h.combine(isDark)
+            // O(1) bounded prefix/suffix UTF-8 sample hash (matches InlineCacheKey in MarkdownInline.swift);
+            // isEqual still verifies full `line == other.line` for collision safety.
+            let utf8 = line.utf8
+            let n = utf8.count
+            h.combine(n)
+            let hashed = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+                if n <= 64 {
+                    h.combine(bytes: UnsafeRawBufferPointer(buf))
+                } else {
+                    h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress, count: 32))
+                    h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress?.advanced(by: n - 32), count: 32))
+                }
+                return true
+            } ?? false
+            if !hashed {
+                if n <= 64 {
+                    h.combine(line)
+                } else {
+                    for b in utf8.prefix(32) { h.combine(b) }
+                    for b in utf8.suffix(32) { h.combine(b) }
+                }
+            }
             self.precomputedHash = h.finalize()
         }
 
@@ -230,7 +251,11 @@ enum SyntaxHighlighter {
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? LineCacheKey else { return false }
-            return isDark == other.isDark && language == other.language && line == other.line
+            if self === other { return true }
+            return precomputedHash == other.precomputedHash
+                && isDark == other.isDark
+                && language == other.language
+                && line == other.line
         }
     }
 
@@ -270,7 +295,7 @@ enum SyntaxHighlighter {
         if fam == .plain {
             return AttributedString(source)
         }
-        let key = LineCacheKey(line: source, language: fam.rawValue, isDark: p.dark)
+        let key = LineCacheKey(line: source, language: fam, isDark: p.dark)
         if let cached = blockCache.object(forKey: key) {
             return cached.value
         }
@@ -290,7 +315,7 @@ enum SyntaxHighlighter {
             return AttributedString(line)
         }
         if byteCount <= maxCachedLineBytes {
-            let key = LineCacheKey(line: line, language: fam.rawValue, isDark: p.dark)
+            let key = LineCacheKey(line: line, language: fam, isDark: p.dark)
             if let cached = lineCache.object(forKey: key) {
                 return cached.value
             }
