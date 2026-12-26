@@ -111,7 +111,7 @@ private data class SearchIndex(
     val byLine: Map<Int, List<LineMatchSpan>> = emptyMap(),
 )
 
-private data class CsvTableData(
+internal data class CsvTableData(
     val rows: List<List<String>> = emptyList(),
     val colCount: Int = 0,
 )
@@ -714,48 +714,90 @@ private fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean) {
     )
 }
 
-private fun parseCsvTable(content: String, delimiter: Char): CsvTableData {
-    val rows = mutableListOf<List<String>>()
-    val row = mutableListOf<String>()
-    val cell = StringBuilder()
+internal fun parseCsvTable(content: String, delimiter: Char): CsvTableData {
+    val n = content.length
+    if (n == 0) return CsvTableData()
+    val rows = ArrayList<List<String>>()
+    var row = ArrayList<String>()
+    var sb: StringBuilder? = null
+    var cellStart = 0
     var inQuotes = false
     var maxCols = 0
     var i = 0
-    val n = content.length
     while (i < n) {
         val c = content[i]
-        when {
-            inQuotes -> if (c == '"') {
+        if (inQuotes) {
+            if (c == '"') {
                 if (i + 1 < n && content[i + 1] == '"') {
-                    cell.append('"')
+                    sb!!.append('"')
                     i += 1
                 } else {
                     inQuotes = false
+                    cellStart = i + 1
                 }
             } else {
-                cell.append(c)
+                sb!!.append(c)
             }
-            c == '"' -> inQuotes = true
-            c == delimiter -> {
-                row.add(cell.toString())
-                cell.clear()
+        } else {
+            when (c) {
+                '"' -> {
+                    val buf = sb ?: StringBuilder().also { sb = it }
+                    if (i > cellStart) buf.append(content, cellStart, i)
+                    inQuotes = true
+                }
+                delimiter -> {
+                    val buf = sb
+                    if (buf != null) {
+                        if (i > cellStart) buf.append(content, cellStart, i)
+                        row.add(buf.toString())
+                        buf.setLength(0)
+                        sb = null
+                    } else {
+                        row.add(content.substring(cellStart, i))
+                    }
+                    cellStart = i + 1
+                }
+                '\n' -> {
+                    val end = if (i > cellStart && content[i - 1] == '\r') i - 1 else i
+                    val buf = sb
+                    if (buf != null) {
+                        if (end > cellStart) buf.append(content, cellStart, end)
+                        row.add(buf.toString())
+                        buf.setLength(0)
+                        sb = null
+                    } else {
+                        row.add(content.substring(cellStart, end))
+                    }
+                    if (row.size > maxCols) maxCols = row.size
+                    rows.add(row)
+                    row = ArrayList(maxCols.coerceAtLeast(4))
+                    cellStart = i + 1
+                }
+                '\r' -> {
+                    if (i + 1 < n && content[i + 1] == '\n') {
+                        // Trailing CR handled on the immediately following LF.
+                    } else {
+                        val buf = sb ?: StringBuilder().also { sb = it }
+                        if (i > cellStart) buf.append(content, cellStart, i)
+                        cellStart = i + 1
+                    }
+                }
             }
-            c == '\n' -> {
-                row.add(cell.toString())
-                cell.clear()
-                if (row.size > maxCols) maxCols = row.size
-                rows.add(ArrayList(row))
-                row.clear()
-            }
-            c == '\r' -> Unit
-            else -> cell.append(c)
         }
         i += 1
     }
-    if (cell.isNotEmpty() || row.isNotEmpty()) {
-        row.add(cell.toString())
+    val buf = sb
+    val hasTail = buf != null || cellStart < n || row.isNotEmpty()
+    if (hasTail) {
+        val end = if (n > cellStart && content[n - 1] == '\r') n - 1 else n
+        if (buf != null) {
+            if (end > cellStart) buf.append(content, cellStart, end)
+            row.add(buf.toString())
+        } else {
+            row.add(content.substring(cellStart, end))
+        }
         if (row.size > maxCols) maxCols = row.size
-        rows.add(ArrayList(row))
+        rows.add(row)
     }
     return CsvTableData(rows = rows, colCount = maxCols)
 }

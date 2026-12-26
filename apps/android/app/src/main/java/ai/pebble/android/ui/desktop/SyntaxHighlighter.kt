@@ -43,7 +43,61 @@ object SyntaxHighlighter {
         val decorators: Boolean = false,
         val shellVars: Boolean = false,
         val preprocessor: Boolean = false,
-    )
+    ) {
+        val keywordMatcher: WordBucketMatcher = WordBucketMatcher(keywords, ignoreAsciiCase = caseInsensitiveKw)
+    }
+
+    private class WordBucketMatcher(words: Set<String>, private val ignoreAsciiCase: Boolean = false) {
+        private val minLen: Int
+        private val maxLen: Int
+        private val buckets: Array<Array<String>?>
+
+        init {
+            var lo = Int.MAX_VALUE
+            var hi = 0
+            for (w in words) {
+                if (w.length < lo) lo = w.length
+                if (w.length > hi) hi = w.length
+            }
+            if (lo > hi) {
+                minLen = 0
+                maxLen = -1
+                buckets = emptyArray()
+            } else {
+                minLen = lo
+                maxLen = hi
+                val grouped = Array(hi - lo + 1) { mutableListOf<String>() }
+                for (w in words) {
+                    grouped[w.length - lo].add(if (ignoreAsciiCase) w.lowercase() else w)
+                }
+                buckets = Array(grouped.size) { idx ->
+                    val list = grouped[idx]
+                    if (list.isEmpty()) null else list.toTypedArray()
+                }
+            }
+        }
+
+        fun matches(cs: CharSequence, start: Int, end: Int): Boolean {
+            val len = end - start
+            if (len < minLen || len > maxLen) return false
+            val bucket = buckets[len - minLen] ?: return false
+            val c0 = if (ignoreAsciiCase) asciiLowerChar(cs[start]) else cs[start]
+            for (bi in bucket.indices) {
+                val w = bucket[bi]
+                if (w[0] != c0) continue
+                var ok = true
+                for (k in 1 until len) {
+                    val ch = if (ignoreAsciiCase) asciiLowerChar(cs[start + k]) else cs[start + k]
+                    if (ch != w[k]) {
+                        ok = false
+                        break
+                    }
+                }
+                if (ok) return true
+            }
+            return false
+        }
+    }
 
     private data class HighlightCacheKey(val lang: String, val paletteTag: Int, val code: String)
 
@@ -206,6 +260,8 @@ object SyntaxHighlighter {
         "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64",
         "string", "byte", "rune", "error", "size_t", "uint8_t", "int32_t", "int64_t",
     )
+    private val COMMON_TYPES_MATCHER = WordBucketMatcher(COMMON_TYPES)
+    private val DOCKER_KW_MATCHER = WordBucketMatcher(DOCKER_KW, ignoreAsciiCase = true)
 
     private val LANG_ALIASES: Map<String, String> = mapOf(
         "py" to "python", "python" to "python", "python3" to "python", "pyi" to "python",
@@ -435,6 +491,8 @@ object SyntaxHighlighter {
         return false
     }
 
+    private fun asciiLowerChar(c: Char): Char = if (c in 'A'..'Z') (c.code + 32).toChar() else c
+
     private fun isIdentChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
 
     private fun isNumberSlice(cs: CharSequence, start: Int, end: Int): Boolean {
@@ -561,16 +619,10 @@ object SyntaxHighlighter {
                     while (i < n && isIdentChar(code[i])) i += 1
                     val len = i - start
                     if (len in 2..MAX_KW_OR_TYPE_LEN) {
-                        val word = code.substring(start, i)
-                        val isKw = if (cfg.caseInsensitiveKw && hasUpperCase(code, start, i)) {
-                            word.lowercase() in cfg.keywords
-                        } else {
-                            word in cfg.keywords
-                        }
-                        if (isKw) {
+                        if (cfg.keywordMatcher.matches(code, start, i)) {
                             addStyle(s.keyword, start, i)
                             continue
-                        } else if (word in COMMON_TYPES) {
+                        } else if (COMMON_TYPES_MATCHER.matches(code, start, i)) {
                             addStyle(s.type, start, i)
                             continue
                         }
@@ -842,12 +894,9 @@ object SyntaxHighlighter {
                 } else {
                     var wordEnd = trimStart
                     while (wordEnd < lineEnd && !code[wordEnd].isWhitespace()) wordEnd += 1
-                    val word = if (hasUpperCase(code, trimStart, wordEnd)) {
-                        code.substring(trimStart, wordEnd).lowercase()
-                    } else {
-                        code.substring(trimStart, wordEnd)
+                    if (DOCKER_KW_MATCHER.matches(code, trimStart, wordEnd)) {
+                        addStyle(s.keyword, trimStart, wordEnd)
                     }
-                    if (word in DOCKER_KW) addStyle(s.keyword, trimStart, wordEnd)
                 }
             }
             lineStart = lineEnd + 1
