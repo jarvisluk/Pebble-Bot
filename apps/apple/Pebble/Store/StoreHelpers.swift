@@ -1219,24 +1219,67 @@ private func isPreviewStrippedASCII(_ b: UInt8) -> Bool {
 private func isPreviewASCIIWS(_ b: UInt8) -> Bool {
     b == 0x20 || (b >= 0x09 && b <= 0x0D)
 }
-private func scanPreviewSpecials(_ s: String) -> (hasFence: Bool, hasLink: Bool) {
-    func scan(_ buf: UnsafeBufferPointer<UInt8>) -> (Bool, Bool) {
+@inline(__always)
+private func isPreviewUnicodeWSLead(_ buf: UnsafeBufferPointer<UInt8>, at i: Int, n: Int, b: UInt8) -> Bool {
+    if b == 0xC2 {
+        guard i &+ 1 < n else { return false }
+        let b1 = buf[i &+ 1]
+        return b1 == 0x85 || b1 == 0xA0
+    }
+    if b == 0xE1 {
+        return i &+ 2 < n && buf[i &+ 1] == 0x9A && buf[i &+ 2] == 0x80
+    }
+    if b == 0xE2 {
+        guard i &+ 2 < n else { return false }
+        let b1 = buf[i &+ 1]
+        let b2 = buf[i &+ 2]
+        if b1 == 0x80 { return (b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF }
+        return b1 == 0x81 && b2 == 0x9F
+    }
+    // b == 0xE3: only U+3000 (E3 80 80) is whitespace; keep CJK punctuation like 。(E3 80 82) fast.
+    return i &+ 2 < n && buf[i &+ 1] == 0x80 && buf[i &+ 2] == 0x80
+}
+private func scanPreviewSpecials(_ s: String) -> (hasFence: Bool, hasLink: Bool, needsClean: Bool) {
+    func scan(_ buf: UnsafeBufferPointer<UInt8>) -> (Bool, Bool, Bool) {
         let n = buf.count
         var hasFence = false
         var hasLink = false
+        var needsClean = false
+        var prevWasSpace = false
         var i = 0
         while i < n {
             let b = buf[i]
-            if b == 0x60 && !hasFence && i + 2 < n && buf[i + 1] == 0x60 && buf[i + 2] == 0x60 {
-                hasFence = true
-                if hasLink { return (true, true) }
-            } else if b == 0x5D && !hasLink && i + 1 < n && buf[i + 1] == 0x28 {
-                hasLink = true
-                if hasFence { return (true, true) }
+            if b < 0x80 {
+                if isPreviewStrippedASCII(b) {
+                    needsClean = true
+                    if b == 0x60 && !hasFence && i &+ 2 < n && buf[i &+ 1] == 0x60 && buf[i &+ 2] == 0x60 {
+                        hasFence = true
+                        if hasLink { return (true, true, true) }
+                    } else if b == 0x5D && !hasLink && i &+ 1 < n && buf[i &+ 1] == 0x28 {
+                        hasLink = true
+                        if hasFence { return (true, true, true) }
+                    }
+                    prevWasSpace = false
+                } else if isPreviewASCIIWS(b) {
+                    if b != 0x20 || i == 0 || i &+ 1 == n || prevWasSpace {
+                        needsClean = true
+                    }
+                    prevWasSpace = true
+                } else {
+                    prevWasSpace = false
+                }
+                i &+= 1
+            } else {
+                if (b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3) && isPreviewUnicodeWSLead(buf, at: i, n: n, b: b) {
+                    needsClean = true
+                }
+                prevWasSpace = false
+                if b < 0xE0 { i &+= 2 }
+                else if b < 0xF0 { i &+= 3 }
+                else { i &+= 4 }
             }
-            i &+= 1
         }
-        return (hasFence, hasLink)
+        return (hasFence, hasLink, needsClean)
     }
     if let res = s.utf8.withContiguousStorageIfAvailable(scan) { return res }
     return Array(s.utf8).withUnsafeBufferPointer(scan)
@@ -1304,7 +1347,8 @@ private func plainPreviewFastNoSpecials(_ s: String) -> String? {
 }
 func plainPreviewUncached(_ s: String) -> String {
     guard !s.isEmpty else { return "" }
-    let (hasFence, hasLink) = scanPreviewSpecials(s)
+    let (hasFence, hasLink, needsClean) = scanPreviewSpecials(s)
+    if !needsClean { return s }
     if !hasFence && !hasLink, let fast = plainPreviewFastNoSpecials(s) {
         return fast
     }
