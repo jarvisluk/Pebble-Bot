@@ -135,7 +135,13 @@ sanitize_slug() {
 }
 sleep_ms() {
   local ms="${1:-800}"
-  if [ "$ms" -lt 50 ] 2>/dev/null; then
+  if [[ "$ms" =~ ^[0-9]+$ ]]; then
+    ms=$((10#$ms))
+  else
+    echo "sleep_ms: invalid integer milliseconds: $ms" >&2
+    return 1
+  fi
+  if (( ms < 50 )); then
     ms=50
   fi
   local sec=$((ms / 1000))
