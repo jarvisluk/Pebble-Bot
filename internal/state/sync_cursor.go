@@ -401,6 +401,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	res, err := s.ImportMessagesDetailed(rows)
 	return res.Affected, err
 }
+
 const importMessageUpsertSQL = `
 		INSERT INTO messages(
 			msg_uid, session_id, bot_id, turn, role, sender, recipient,
@@ -636,10 +637,31 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 		}
 	}
 	if trackDetailed && len(updatedUIDs) > 0 {
-		for _, uid := range updatedUIDs {
-			row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, uid)
+		if len(updatedUIDs) == 1 {
+			row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, updatedUIDs[0])
 			if m, sErr := scanMessageRow(row); sErr == nil && m.Role != "internal" {
 				out.Updated = append(out.Updated, m)
+			}
+		} else {
+			args := make([]any, len(updatedUIDs))
+			for i, uid := range updatedUIDs {
+				args[i] = uid
+			}
+			ph := strings.Repeat("?,", len(args))
+			ph = ph[:len(ph)-1]
+			if qRows, qErr := tx.Query(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid IN (`+ph+`)`, args...); qErr == nil {
+				byUID := make(map[string]ChatMessage, len(updatedUIDs))
+				for qRows.Next() {
+					if m, sErr := scanMessageRow(qRows); sErr == nil && m.Role != "internal" {
+						byUID[m.ID] = m
+					}
+				}
+				_ = qRows.Close()
+				for _, uid := range updatedUIDs {
+					if m, ok := byUID[uid]; ok {
+						out.Updated = append(out.Updated, m)
+					}
+				}
 			}
 		}
 	}
@@ -801,6 +823,7 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	}
 	return out, next, nil
 }
+
 const (
 	importRoutineRunCheckSlotSQL = `SELECT 1 FROM routine_runs WHERE slot_key = ? LIMIT 1`
 	importRoutineRunInsertSQL    = `

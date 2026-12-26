@@ -2047,28 +2047,129 @@ func isValidMsgRowID(id string) (int64, bool) {
 	n, err := strconv.ParseInt(strings.TrimPrefix(id, "row_"), 10, 64)
 	return n, err == nil
 }
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+func lowerASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+func indexCaseInsensitiveASCII(haystack, needle string) int {
+	nLen := len(needle)
+	if nLen == 0 {
+		return 0
+	}
+	hLen := len(haystack)
+	if nLen > hLen {
+		return -1
+	}
+	first := lowerASCIIByte(needle[0])
+	limit := hLen - nLen
+	for i := 0; i <= limit; i++ {
+		if lowerASCIIByte(haystack[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			if lowerASCIIByte(haystack[i+j]) != lowerASCIIByte(needle[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+func isCleanSingleSpacedASCII(s string) bool {
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return false
+		}
+		if c == ' ' {
+			if prevSpace {
+				return false
+			}
+			prevSpace = true
+		} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			return false
+		} else {
+			prevSpace = false
+		}
+	}
+	return true
+}
 func containsCaseInsensitive(haystack, needle string) bool {
 	if needle == "" {
 		return true
 	}
+	if isASCIIString(needle) && isASCIIString(haystack) {
+		return indexCaseInsensitiveASCII(haystack, needle) >= 0
+	}
 	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
 }
 func buildSnippetExcerpt(text, query string, maxRunes int) string {
-	clean := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
-	if clean == "" {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
 		return ""
+	}
+	clean := trimmed
+	asciiClean := isCleanSingleSpacedASCII(trimmed)
+	if !asciiClean {
+		clean = strings.Join(strings.Fields(trimmed), " ")
 	}
 	if len(clean) <= maxRunes {
 		return clean
 	}
-	runes := []rune(clean)
-	if len(runes) <= maxRunes {
+	if !asciiClean && utf8.RuneCountInString(clean) <= maxRunes {
 		return clean
 	}
-	lowerClean, lowerQ := strings.ToLower(clean), strings.ToLower(strings.TrimSpace(query))
-	if lowerQ != "" {
-		if byteIdx := strings.Index(lowerClean, lowerQ); byteIdx >= 0 {
-			runeIdx, half := utf8.RuneCountInString(lowerClean[:byteIdx]), maxRunes/2
+	q := strings.TrimSpace(query)
+	if q != "" {
+		byteIdx := -1
+		if asciiClean && isASCIIString(q) {
+			byteIdx = indexCaseInsensitiveASCII(clean, q)
+		} else {
+			byteIdx = strings.Index(strings.ToLower(clean), strings.ToLower(q))
+		}
+		if byteIdx >= 0 {
+			if asciiClean {
+				half := maxRunes / 2
+				start := byteIdx - half
+				if start < 0 {
+					start = 0
+				}
+				end := start + maxRunes
+				if end > len(clean) {
+					end = len(clean)
+					if start = end - maxRunes; start < 0 {
+						start = 0
+					}
+				}
+				prefix, suffix := "", ""
+				if start > 0 {
+					prefix = "…"
+				}
+				if end < len(clean) {
+					suffix = "…"
+				}
+				if prefix == "" && suffix == "" {
+					return clean[start:end]
+				}
+				return prefix + clean[start:end] + suffix
+			}
+			runes := []rune(clean)
+			runeIdx, half := utf8.RuneCountInString(clean[:byteIdx]), maxRunes/2
 			start := runeIdx - half
 			if start < 0 {
 				start = 0
@@ -2090,16 +2191,35 @@ func buildSnippetExcerpt(text, query string, maxRunes int) string {
 			return prefix + string(runes[start:end]) + suffix
 		}
 	}
+	if asciiClean {
+		return clean[:maxRunes-1] + "…"
+	}
+	runes := []rune(clean)
 	return string(runes[:maxRunes-1]) + "…"
 }
 func truncateMessageText(m *ChatMessage, maxChars int) {
-	if maxChars <= 0 {
+	if maxChars <= 0 || len(m.Text) <= maxChars {
 		return
 	}
-	r := []rune(m.Text)
-	if len(r) <= maxChars {
+	s := m.Text
+	runeCount := 0
+	cutByte := -1
+	for i := 0; i < len(s); {
+		if runeCount == maxChars {
+			cutByte = i
+			break
+		}
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
+		}
+		runeCount++
+	}
+	if cutByte < 0 {
 		return
 	}
-	omitted := len(r) - maxChars
-	m.Text = string(r[:maxChars]) + fmt.Sprintf("\n[...truncated %d chars, messageId=%s]", omitted, m.ID)
+	omitted := utf8.RuneCountInString(s[cutByte:])
+	m.Text = s[:cutByte] + fmt.Sprintf("\n[...truncated %d chars, messageId=%s]", omitted, m.ID)
 }

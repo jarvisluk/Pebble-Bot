@@ -472,7 +472,18 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 				return nil, err
 			}
 			matched := containsCaseInsensitive(m.Text, q)
-			zzIf(!matched && len(m.Tools) > 0, func() { matched = containsCaseInsensitive(strings.Join(m.Tools, " "), q) })
+			if !matched && len(m.Tools) > 0 {
+				if strings.ContainsRune(q, ' ') {
+					matched = containsCaseInsensitive(strings.Join(m.Tools, " "), q)
+				} else {
+					for _, tool := range m.Tools {
+						if containsCaseInsensitive(tool, q) {
+							matched = true
+							break
+						}
+					}
+				}
+			}
 			if matched {
 				zzIf(hasPrev && !prevAdded, func() { pool = append(pool, prev) })
 				pool, prevAdded, includeNext = append(pool, m), true, true
