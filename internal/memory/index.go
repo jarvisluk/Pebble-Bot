@@ -534,7 +534,21 @@ func (s *Store) syncSingleFileLocked(ctx context.Context, absPath string) error 
 	return s.upsertParsedDocLocked(ctx, doc)
 }
 func isConflictFileName(name string) bool {
-	return strings.Contains(strings.ToLower(name), ".conflict-")
+	return indexFoldASCII(name, ".conflict-") >= 0
+}
+func hasMarkdownSuffix(name string) bool {
+	const suffix = ".md"
+	if len(name) < len(suffix) {
+		return false
+	}
+	b0, b1, b2 := name[len(name)-3], name[len(name)-2], name[len(name)-1]
+	if b1 >= 'A' && b1 <= 'Z' {
+		b1 += 'a' - 'A'
+	}
+	if b2 >= 'A' && b2 <= 'Z' {
+		b2 += 'a' - 'A'
+	}
+	return b0 == '.' && b1 == 'm' && b2 == 'd'
 }
 func isSymlinkWithinDir(jailDir, absPath string) bool {
 	resolved, err := filepath.EvalSymlinks(absPath)
@@ -637,7 +651,7 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 			dirs = append(dirs, trackedDir{absPath: subDir, mtimeNano: subMtime})
 			for _, subEnt := range subEntries {
 				entName := subEnt.Name()
-				if subEnt.IsDir() || strings.HasPrefix(entName, ".") || isConflictFileName(entName) || !strings.HasSuffix(strings.ToLower(entName), ".md") {
+				if subEnt.IsDir() || strings.HasPrefix(entName, ".") || isConflictFileName(entName) || !hasMarkdownSuffix(entName) {
 					continue
 				}
 				fullPath := filepath.Join(subDir, entName)
@@ -793,11 +807,11 @@ func (s *Store) classifyMemoryFile(absPath string, info os.FileInfo) (diskFileMe
 	switch {
 	case len(tail) == 1 && tail[0] == "MEMORY.md":
 		docType = DocTypeIndex
-	case len(tail) == 2 && tail[0] == "items" && strings.HasSuffix(strings.ToLower(tail[1]), ".md"):
+	case len(tail) == 2 && tail[0] == "items" && hasMarkdownSuffix(tail[1]):
 		docType = DocTypeItem
-	case len(tail) == 2 && tail[0] == "daily" && strings.HasSuffix(strings.ToLower(tail[1]), ".md"):
+	case len(tail) == 2 && tail[0] == "daily" && hasMarkdownSuffix(tail[1]):
 		docType = DocTypeDaily
-	case len(tail) == 2 && tail[0] == "dreams" && strings.HasSuffix(strings.ToLower(tail[1]), ".md"):
+	case len(tail) == 2 && tail[0] == "dreams" && hasMarkdownSuffix(tail[1]):
 		docType = DocTypeDream
 	default:
 		return diskFileMeta{}, false

@@ -739,6 +739,64 @@ func countMediaJSONItems(raw string) int {
 	if t == "" || t == "[]" {
 		return 0
 	}
+	if len(t) >= 2 && t[0] == '[' && t[len(t)-1] == ']' {
+		count := 0
+		depth := 0
+		inStr := false
+		escaped := false
+		hasToken := false
+		valid := true
+		for i := 1; i < len(t)-1; i++ {
+			c := t[i]
+			if inStr {
+				if escaped {
+					escaped = false
+				} else if c == '\\' {
+					escaped = true
+				} else if c == '"' {
+					inStr = false
+				}
+				continue
+			}
+			switch c {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '"':
+				inStr = true
+				hasToken = true
+			case '{', '[':
+				depth++
+				hasToken = true
+			case '}', ']':
+				depth--
+				if depth < 0 {
+					valid = false
+				}
+			case ',':
+				if depth == 0 {
+					if !hasToken {
+						valid = false
+					} else {
+						count++
+						hasToken = false
+					}
+				}
+			default:
+				hasToken = true
+			}
+			if !valid {
+				break
+			}
+		}
+		if valid && !inStr && depth == 0 {
+			if hasToken {
+				return count + 1
+			}
+			if count == 0 {
+				return 0
+			}
+		}
+	}
 	var arr []json.RawMessage
 	if json.Unmarshal([]byte(t), &arr) != nil {
 		return 0

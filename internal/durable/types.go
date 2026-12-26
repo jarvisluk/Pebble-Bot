@@ -326,6 +326,25 @@ func parseTimeUTC(raw string) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
+	// Fast path for standard RFC3339 UTC format: "2006-01-02T15:04:05Z" (20 bytes).
+	if len(s) == 20 && s[4] == '-' && s[7] == '-' && s[10] == 'T' &&
+		s[13] == ':' && s[16] == ':' && s[19] == 'Z' {
+		yHi, ok1 := parse2Digits(s, 0)
+		yLo, ok2 := parse2Digits(s, 2)
+		mo, ok3 := parse2Digits(s, 5)
+		day, ok4 := parse2Digits(s, 8)
+		hr, ok5 := parse2Digits(s, 11)
+		mi, ok6 := parse2Digits(s, 14)
+		sc, ok7 := parse2Digits(s, 17)
+		if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 &&
+			mo >= 1 && mo <= 12 && day >= 1 && day <= 31 && hr <= 23 && mi <= 59 && sc <= 59 {
+			year := yHi*100 + yLo
+			t := time.Date(year, time.Month(mo), day, hr, mi, sc, 0, time.UTC)
+			if t.Year() == year && int(t.Month()) == mo && t.Day() == day {
+				return t
+			}
+		}
+	}
 	// Fast path for FixedWidthUTCFormat: "2006-01-02T15:04:05.000000000Z" (30 bytes).
 	if len(s) == 30 && s[4] == '-' && s[7] == '-' && s[10] == 'T' &&
 		s[13] == ':' && s[16] == ':' && s[19] == '.' && s[29] == 'Z' {
