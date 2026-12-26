@@ -531,18 +531,34 @@ func scanInlineImageTokens(in text: String) -> [InlineImageTokenMatch] {
 }
 
 private func collapseConsecutiveASCIISpaces(_ s: String) -> String {
-    let bytes = Array(s.utf8)
-    var hasDouble = false
-    var i = 1
-    while i < bytes.count {
-        if bytes[i] == 0x20 && bytes[i - 1] == 0x20 { hasDouble = true; break }
-        i += 1
+    let hasDouble: Bool
+    if let r = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+        var i = 1
+        while i < buf.count {
+            if buf[i] == 0x20 && buf[i - 1] == 0x20 { return true }
+            i &+= 1
+        }
+        return false
+    }) {
+        hasDouble = r
+    } else {
+        var prev = false
+        var found = false
+        for b in s.utf8 {
+            if b == 0x20 {
+                if prev { found = true; break }
+                prev = true
+            } else {
+                prev = false
+            }
+        }
+        hasDouble = found
     }
     guard hasDouble else { return s }
     var out: [UInt8] = []
-    out.reserveCapacity(bytes.count)
+    out.reserveCapacity(s.utf8.count)
     var prevSpace = false
-    for b in bytes {
+    for b in s.utf8 {
         if b == 0x20 {
             if !prevSpace { out.append(b) }
             prevSpace = true

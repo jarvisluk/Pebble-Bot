@@ -516,7 +516,7 @@ extension MarkdownText {
                     out.append(.quote(level: baseLevel, text: qLines.joined(separator: "\n")))
                     continue
                 }
-                if let item = parseListLine(line) {
+                if (firstByte == 0x2D || firstByte == 0x2A || firstByte == 0x2B || (firstByte >= 0x30 && firstByte <= 0x39)), let item = parseListLine(line) {
                     flushPara()
                     list.append(item)
                     i += 1; continue

@@ -1,16 +1,12 @@
 import SwiftUI
-private final class InlineAttrBox {
-    let attr: AttributedString
-    init(_ attr: AttributedString) { self.attr = attr }
-}
-private final class InlineCacheKey: NSObject {
+private struct InlineCacheKey: Hashable {
     let lang: String
     let isDark: Bool
     let mathSize: Int
     let colorTag: UInt8
     let colorDesc: String
     let src: String
-    private let cachedHash: Int
+    let cachedHash: Int
 
     init(lang: String, isDark: Bool, mathSize: Int, colorTag: UInt8, colorDesc: String, src: String) {
         self.lang = lang
@@ -25,8 +21,7 @@ private final class InlineCacheKey: NSObject {
         h.combine(mathSize)
         h.combine(colorTag)
         if colorTag == 0 { h.combine(colorDesc) }
-        // O(1) bounded prefix/suffix UTF-8 sample hash (matches NSString.hash O(1) cost without bridging/copying);
-        // isEqual still verifies full `src == other.src` for collision safety.
+        // O(1) bounded prefix/suffix UTF-8 sample hash; == still verifies full `src == other.src` for collision safety.
         let utf8 = src.utf8
         let n = utf8.count
         h.combine(n)
@@ -50,20 +45,20 @@ private final class InlineCacheKey: NSObject {
         self.cachedHash = h.finalize()
     }
 
-    override var hash: Int { cachedHash }
-    override func isEqual(_ object: Any?) -> Bool {
-        guard let other = object as? InlineCacheKey else { return false }
-        if self === other { return true }
-        return cachedHash == other.cachedHash
-            && isDark == other.isDark
-            && mathSize == other.mathSize
-            && colorTag == other.colorTag
-            && lang == other.lang
-            && (colorTag != 0 || colorDesc == other.colorDesc)
-            && src == other.src
+    func hash(into h: inout Hasher) { h.combine(cachedHash) }
+    static func == (lhs: InlineCacheKey, rhs: InlineCacheKey) -> Bool {
+        lhs.cachedHash == rhs.cachedHash
+            && lhs.isDark == rhs.isDark
+            && lhs.mathSize == rhs.mathSize
+            && lhs.colorTag == rhs.colorTag
+            && lhs.lang == rhs.lang
+            && (lhs.colorTag != 0 || lhs.colorDesc == rhs.colorDesc)
+            && lhs.src == rhs.src
     }
 }
-private let inlineCache: NSCache<InlineCacheKey, InlineAttrBox> = { let c = NSCache<InlineCacheKey, InlineAttrBox>(); c.countLimit = 4096; return c }()
+private let inlineCacheLock = NSLock()
+private var inlineCache: [InlineCacheKey: AttributedString] = [:]
+private let inlineCacheLimit = 4096
 private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
 private let bareURLTrailingPunct: Set<Character> = Set(".,;:!?。，；：！？、）】」』》\"'") // i18n:allow-cjk
 
@@ -85,31 +80,49 @@ private enum SafeInlineTagKind {
         case .mark: return 1 << 12
         }
     }
+    private static let tagSupBytes: [UInt8] = [115, 117, 112]
+    private static let tagSubBytes: [UInt8] = [115, 117, 98]
+    private static let tagUBytes: [UInt8] = [117]
+    private static let tagSBytes: [UInt8] = [115]
+    private static let tagDelBytes: [UInt8] = [100, 101, 108]
+    private static let tagBBytes: [UInt8] = [98]
+    static let tagStrongBytes: [UInt8] = [115, 116, 114, 111, 110, 103]
+    private static let tagIBytes: [UInt8] = [105]
+    private static let tagEmBytes: [UInt8] = [101, 109]
+    static let tagCodeBytes: [UInt8] = [99, 111, 100, 101]
+    private static let tagKbdBytes: [UInt8] = [107, 98, 100]
+    static let tagMarkBytes: [UInt8] = [109, 97, 114, 107]
+    static let tagAnchorBytes: [UInt8] = [97]
     var tagBytes: [UInt8] {
         switch self {
-        case .sup: return [115, 117, 112]
-        case .sub: return [115, 117, 98]
-        case .u: return [117]
-        case .s: return [115]
-        case .del: return [100, 101, 108]
-        case .b: return [98]
-        case .strong: return [115, 116, 114, 111, 110, 103]
-        case .i: return [105]
-        case .em: return [101, 109]
-        case .code: return [99, 111, 100, 101]
-        case .kbd: return [107, 98, 100]
-        case .mark: return [109, 97, 114, 107]
+        case .sup: return Self.tagSupBytes
+        case .sub: return Self.tagSubBytes
+        case .u: return Self.tagUBytes
+        case .s: return Self.tagSBytes
+        case .del: return Self.tagDelBytes
+        case .b: return Self.tagBBytes
+        case .strong: return Self.tagStrongBytes
+        case .i: return Self.tagIBytes
+        case .em: return Self.tagEmBytes
+        case .code: return Self.tagCodeBytes
+        case .kbd: return Self.tagKbdBytes
+        case .mark: return Self.tagMarkBytes
         }
     }
 }
 
 extension MarkdownText {
     static func clearInlineCache() {
-        inlineCache.removeAllObjects()
+        inlineCacheLock.lock()
+        inlineCache.removeAll(keepingCapacity: true)
+        inlineCacheLock.unlock()
     }
     static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool {
         let key = InlineCacheKey(lang: L.lang, isDark: palette.dark, mathSize: Int(mathBaseSize.rounded()), colorTag: colorTag, colorDesc: "", src: src)
-        return inlineCache.object(forKey: key) != nil
+        inlineCacheLock.lock()
+        let hit = inlineCache[key] != nil
+        inlineCacheLock.unlock()
+        return hit
     }
     @inline(__always) private static func isASCIILetterByte(_ b: UInt8) -> Bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
     @inline(__always) private static func asciiLowerByte(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? (b &+ 32) : b }
@@ -253,11 +266,11 @@ extension MarkdownText {
             }
             return nil
         case 4:
-            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: [99, 111, 100, 101]) { return .code }
-            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: [109, 97, 114, 107]) { return .mark }
+            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: SafeInlineTagKind.tagCodeBytes) { return .code }
+            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: SafeInlineTagKind.tagMarkBytes) { return .mark }
             return nil
         case 6:
-            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: [115, 116, 114, 111, 110, 103]) { return .strong }
+            if matchASCIIPrefixLowerUTF8(u, from: start, limit: end, bytes: SafeInlineTagKind.tagStrongBytes) { return .strong }
             return nil
         default:
             return nil
@@ -400,7 +413,7 @@ extension MarkdownText {
         }
         guard let gt = gtIdx,
               let href = extractSafeAnchorHrefUTF8(src, u, from: afterWs, gtIdx: gt),
-              let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gt), tagBytes: [97]) else { return nil }
+              let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gt), tagBytes: SafeInlineTagKind.tagAnchorBytes) else { return nil }
         return (href, String(src[u.index(after: gt)..<closeStart]), src.distance(from: src.startIndex, to: closeEnd))
     }
     private static func resolvedLinkURL(_ rawHref: String) -> URL? { switch WorkspaceLinkResolver.classifyHref(rawHref, allowMailto: true) { case .external: return WorkspaceLinkResolver.makeExternalURL(rawHref); case .file: return WorkspaceLinkResolver.makeInternalFileURL(rawHref); case .unsafe: return nil } }
@@ -447,11 +460,21 @@ extension MarkdownText {
         } else {
             cacheKey = nil
         }
-        if let cacheKey, let cached = inlineCache.object(forKey: cacheKey) { return cached.attr }
+        if let cacheKey {
+            inlineCacheLock.lock()
+            let cached = inlineCache[cacheKey]
+            inlineCacheLock.unlock()
+            if let cached { return cached }
+        }
         if hasNoInlineSyntax(src) {
             var plain = AttributedString(src)
             plain.foregroundColor = baseColor
-            if let cacheKey { inlineCache.setObject(InlineAttrBox(plain), forKey: cacheKey) }
+            if let cacheKey {
+                inlineCacheLock.lock()
+                if inlineCache.count >= inlineCacheLimit { inlineCache.removeAll(keepingCapacity: true) }
+                inlineCache[cacheKey] = plain
+                inlineCacheLock.unlock()
+            }
             return plain
         }
         let u = src.utf8
@@ -587,7 +610,7 @@ extension MarkdownText {
                         if u.distance(from: i1, to: tagEnd) == 1 && asciiLowerByte(u[i1]) == 97 /* a */,
                            tagEnd < gtIdx, isWhitespaceAt(src, u, tagEnd),
                            (exhaustedHtmlTags & 1) == 0 {
-                            if let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: [97]) {
+                            if let (closeStart, closeEnd) = findClosingHTMLTagUTF8(u, from: u.index(after: gtIdx), tagBytes: SafeInlineTagKind.tagAnchorBytes) {
                                 if let anchorHref = extractSafeAnchorHrefUTF8(src, u, from: u[tagEnd] < 0x80 ? u.index(after: tagEnd) : src.index(after: tagEnd), gtIdx: gtIdx) {
                                     let anchorInner = String(src[u.index(after: gtIdx)..<closeStart])
                                     flushPlain()
@@ -881,7 +904,12 @@ extension MarkdownText {
             i = u.index(after: i)
         }
         flushPlain(upTo: end)
-        if let cacheKey { inlineCache.setObject(InlineAttrBox(result), forKey: cacheKey) }
+        if let cacheKey {
+            inlineCacheLock.lock()
+            if inlineCache.count >= inlineCacheLimit { inlineCache.removeAll(keepingCapacity: true) }
+            inlineCache[cacheKey] = result
+            inlineCacheLock.unlock()
+        }
         return result
     }
     private static func matchASCIIPrefixExactUTF8(_ u: String.UTF8View, from start: String.Index, bytes: [UInt8]) -> Bool {
