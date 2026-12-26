@@ -122,6 +122,13 @@ func BenchmarkImportMessagesDetailedUpdates(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
+		if i > 0 {
+			b.StopTimer()
+			if _, err := st.db.Exec(`UPDATE messages SET bot_read_at = '' WHERE bot_id = 'bot-sync'`); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+		}
 		readAt := formatFixedUTC(baseTime.Add(time.Duration(batchSize+i) * time.Second))
 		for j := range updates {
 			updates[j].BotReadAt = readAt
