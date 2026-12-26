@@ -330,6 +330,7 @@ func (h *Hub) UpsertDeviceToken(dt config.DeviceTokenConfig) error {
 			}
 		}
 	}
+	h.notifyLocalSyncChange("portable", "device_token")
 	return nil
 }
 func (h *Hub) RevokeDeviceToken(id string) (config.DeviceTokenConfig, bool, error) {
@@ -390,6 +391,7 @@ func (h *Hub) RevokeDeviceToken(id string) (config.DeviceTokenConfig, bool, erro
 			}
 		}
 	}
+	h.notifyLocalSyncChange("portable", "device_token")
 	return revoked, true, nil
 }
 func (h *Hub) OnMeshReady(fn func(*mesh.Node)) {

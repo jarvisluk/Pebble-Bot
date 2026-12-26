@@ -1013,7 +1013,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
             raceTriedDirectHint = true
         }
         var lastErr = err
-        for ((idx, item) in candidates.withIndex()) { val (addr, tok) = item; try { connectEndpoint(profile, addr, tok, isStandby = true, hasFallback = idx + 1 < candidates.size, skipDirectHint = raceTriedDirectHint, seq = seq, onPhase = onPhase); return } catch (ce: CancellationException) { throw ce } catch (e2: Throwable) { if (seq != connSeq) return; lastErr = e2; if ((e2 as? HubException)?.unauthorized == true) break } }
+        for ((idx, item) in candidates.withIndex()) { val (addr, tok) = item; try { connectEndpoint(profile, addr, tok, isStandby = true, hasFallback = idx + 1 < candidates.size, skipDirectHint = raceTriedDirectHint, seq = seq, onPhase = onPhase); return } catch (ce: CancellationException) { throw ce } catch (e2: Throwable) { if (seq != connSeq) return; lastErr = e2 } }
         handleConnectError(lastErr)
     }
     } finally {
@@ -1241,7 +1241,6 @@ private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddre
                 throw ce
             } catch (fastErr: Throwable) {
                 if (seq != connSeq) return
-                if ((fastErr as? HubException)?.unauthorized == true) throw fastErr
                 clearDirectMeshHint(norm.cleanAddress)
                 if (!isStandby) clearDirectMeshHint(profileHintKey)
             }
@@ -1329,6 +1328,9 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
                     persistServers()
                 }
                 authToken = newTok
+                if (baseURL == url) {
+                    startStream(url, newTok)
+                }
                 ClientDiagnosticsLogger.log("info", "conn", "upgraded legacy apiToken to cluster deviceToken", mapOf("tokenId" to resp?.tokenId.orEmpty()))
             }
         }

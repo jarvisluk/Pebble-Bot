@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -283,5 +285,86 @@ func TestAdaptiveTransportStaleProbeRespectsActiveCooldown(t *testing.T) {
 	}
 	if got := closedCount.Load(); got != 1 {
 		t.Fatalf("expected rejected probe connection to be closed once, got %d", got)
+	}
+}
+
+func TestAdaptiveTransportDemotesDirectOnHTTP408(t *testing.T) {
+	id, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity: %v", err)
+	}
+	advertised := FormatMeshLinkWithOptions(id.PeerID, "203.0.113.9:51234", mesh.PeerLinkOptions{})
+
+	var relayHits atomic.Int32
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relayHits.Add(1)
+		w.Header().Set(HeaderPebbleDirectMesh, advertised)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("relay"))
+	}))
+	defer relaySrv.Close()
+
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	defer directSrv.Close()
+
+	upgradedCh := make(chan struct{}, 2)
+	dialer := &net.Dialer{}
+	relayAddr := relaySrv.Listener.Addr().String()
+	directAddr := directSrv.Listener.Addr().String()
+
+	tr := NewAdaptiveTransport(
+		func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", relayAddr) },
+		AdaptiveTransportOptions{
+			AllowDirectMeshUpgrade: true,
+			DisableH2C:             true,
+			DirectFailureThreshold: 1,
+			OnDirectUpgrade: func() {
+				select {
+				case upgradedCh <- struct{}{}:
+				default:
+				}
+			},
+			DirectMeshConnect: func(_ context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+				return func(ctx context.Context) (net.Conn, error) {
+					return dialer.DialContext(ctx, "tcp", directAddr)
+				}, func() error { return nil }, nil
+			},
+		},
+	)
+	defer tr.Close()
+
+	cli := &http.Client{Transport: tr}
+	r0, err := cli.Get("http://pebble.local/bootstrap")
+	if err != nil {
+		t.Fatalf("bootstrap GET: %v", err)
+	}
+	_, _ = io.ReadAll(r0.Body)
+	_ = r0.Body.Close()
+	waitSignal(t, upgradedCh, "direct mesh upgrade")
+
+	r1, err := cli.Post("http://pebble.local/api/sync/portable", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("first POST: %v", err)
+	}
+	_, _ = io.ReadAll(r1.Body)
+	_ = r1.Body.Close()
+	if r1.StatusCode != http.StatusRequestTimeout {
+		t.Fatalf("first POST status = %d, want 408", r1.StatusCode)
+	}
+	if tr.IsDirectUpgraded() {
+		t.Fatalf("expected direct path to be demoted after HTTP 408")
+	}
+
+	relayBefore := relayHits.Load()
+	r2, err := cli.Post("http://pebble.local/api/sync/portable", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("second POST: %v", err)
+	}
+	_, _ = io.ReadAll(r2.Body)
+	_ = r2.Body.Close()
+	if r2.StatusCode != http.StatusOK || relayHits.Load() <= relayBefore {
+		t.Fatalf("expected second POST to use relay after 408 demotion, status=%d relayHits=%d->%d", r2.StatusCode, relayBefore, relayHits.Load())
 	}
 }

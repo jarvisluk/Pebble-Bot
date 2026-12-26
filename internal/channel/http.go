@@ -1236,6 +1236,16 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 				if pm.TransportClass != "" {
 					fields["transport"] = string(pm.TransportClass)
 				}
+				if pm.HostID != "" {
+					fields["hostId"] = pm.HostID
+				}
+				if !pm.PeerID.IsZero() {
+					pid := pm.PeerID.String()
+					if len(pid) > 12 {
+						pid = pid[:12]
+					}
+					fields["peer"] = pid
+				}
 			}
 			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), fields)
 		}

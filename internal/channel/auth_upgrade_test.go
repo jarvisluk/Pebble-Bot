@@ -10,7 +10,13 @@ import (
 )
 
 func TestLegacyAPITokenSilentUpgradeToClusterDeviceToken(t *testing.T) {
-	srv, _ := newMeshOnboardingTestServer(t, "legacy-host-api-token")
+	srv, h := newMeshOnboardingTestServer(t, "legacy-host-api-token")
+	var portableSyncHits []string
+	h.SetOnLocalSyncChange(func(kind, msgID string) {
+		if kind == "portable" {
+			portableSyncHits = append(portableSyncHits, msgID)
+		}
+	})
 	handler := srv.srv.Handler
 
 	// 1. Legacy apiToken session sees canUpgradeDeviceToken=true on /api/bootstrap.
@@ -104,5 +110,8 @@ func TestLegacyAPITokenSilentUpgradeToClusterDeviceToken(t *testing.T) {
 	srv.cfgMu.RUnlock()
 	if countAfter != countBefore {
 		t.Fatalf("duplicate deviceToken minted: before=%d after=%d", countBefore, countAfter)
+	}
+	if len(portableSyncHits) == 0 {
+		t.Fatalf("expected UpsertDeviceToken to trigger immediate portable sync notification")
 	}
 }

@@ -622,7 +622,11 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	resp, err := tr.RoundTrip(req)
 	if err == nil {
 		if usedDirect {
-			t.recordDirectSuccess(usedLink)
+			if resp != nil && resp.StatusCode == http.StatusRequestTimeout {
+				t.recordDirectFailure(usedLink, errors.New("http 408 request timeout"))
+			} else {
+				t.recordDirectSuccess(usedLink)
+			}
 		}
 		t.observeResponse(resp)
 		return resp, nil

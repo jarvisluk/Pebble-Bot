@@ -492,7 +492,9 @@ extension HubStore {
                 return
             } catch {
                 guard seq == connSeq else { return }
-                if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
+                if (error as? HubError)?.unauthorized == true {
+                    ClientDiagnosticsLogger.shared.log("warn", category: "conn", "reused tunnel returned 401, falling through to full race")
+                }
             }
         }
         var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
@@ -671,16 +673,30 @@ extension HubStore {
                         )
                     }
                     let tok = r.token.isEmpty ? profile.token : r.token
-                    let (data, boot) = try await self.fetchBootstrapSnapshotForRace(
-                        base: r.url,
-                        token: tok,
-                        activeBot: activeBot,
-                        etag: msgEtag,
-                        afterId: msgAfterId,
-                        timeout: 10
-                    )
                     let matchedLink = r.matchedLink.isEmpty ? profile.address : r.matchedLink
                     let matchedNorm = normalizeAddress(matchedLink)
+                    let data: BotsResp
+                    let boot: BootstrapResp?
+                    do {
+                        (data, boot) = try await self.fetchBootstrapSnapshotForRace(
+                            base: r.url,
+                            token: tok,
+                            activeBot: activeBot,
+                            etag: msgEtag,
+                            afterId: msgAfterId,
+                            timeout: 10
+                        )
+                    } catch let he as HubError where he.unauthorized {
+                        if let matchedPeer = PebbleMeshURL.extractPeerID(matchedNorm.cleanAddress)?.lowercased(),
+                           let primaryPID = primaryPeerID?.lowercased(),
+                           !matchedPeer.isEmpty, !primaryPID.isEmpty,
+                           !matchedPeer.hasPrefix(primaryPID) && !primaryPID.hasPrefix(matchedPeer) {
+                            let shortID = String(matchedPeer.prefix(12))
+                            let st = he.status > 0 ? he.status : 401
+                            throw HubError(message: "race health probe unauthorized status \(st) from peer:\(shortID)", unauthorized: true, status: st)
+                        }
+                        throw he
+                    }
                     return RacedEndpointWinner(
                         norm: matchedNorm,
                         url: r.url,
@@ -860,6 +876,34 @@ extension HubStore {
             connError = errText(error, L.t("connFailed"))
         }
     }
+    func handleRuntimeUnauthorized(seq: Int, usedToken: String) {
+        guard seq == connSeq else { return }
+        if !authToken.isEmpty && usedToken != authToken {
+            if !baseURL.isEmpty {
+                startStream(baseURL, authToken)
+            }
+            return
+        }
+        if !ephemeralPrefs, let active = activeServer {
+            ClientDiagnosticsLogger.shared.log(
+                "warn",
+                category: "conn",
+                "runtime 401 on paired profile, triggering silent reconnect to verify primary"
+            )
+            online = false
+            stream.stop()
+            Task { @MainActor [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                await self.connectProfile(active, silent: true)
+            }
+            return
+        }
+        online = false
+        LiveActivityManager.shared.endAll()
+        connState = .unauthorized
+        connError = L.t("needsToken")
+        stream.stop()
+    }
     private func captureBootstrapMessageFetchSnapshot(for activeBot: String?) -> BootstrapMessageFetchSnapshot? {
         guard let activeBot, !activeBot.isEmpty else { return nil }
         return BootstrapMessageFetchSnapshot(
@@ -1010,7 +1054,6 @@ extension HubStore {
                     tok = fastTok
                 } catch {
                     guard seq == connSeq else { return }
-                    if (error as? HubError)?.unauthorized == true { throw error }
                     clearDirectMeshHint(for: norm.cleanAddress)
                     if !isStandby { clearDirectMeshHint(for: profileHintKey) }
                 }
@@ -1089,6 +1132,9 @@ extension HubStore {
                 self.persistServers()
             }
             self.authToken = newTok
+            if self.baseURL == url {
+                self.startStream(url, newTok)
+            }
             if !self.ephemeralPrefs {
                 PushManager.shared.configureConnection(base: url, token: newTok)
             }

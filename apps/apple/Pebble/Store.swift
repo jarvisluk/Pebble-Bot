@@ -310,6 +310,12 @@ final class HubStore {
             throw CancellationError()
         }
         do { return try await op(usedClient) } catch let err as HubError where err.unauthorized {
+            if !authToken.isEmpty && usedClient.token != authToken {
+                do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
+                    handleRuntimeUnauthorized(seq: connSeq, usedToken: authToken)
+                    throw retryErr
+                }
+            }
             #if os(macOS)
             if !ephemeralPrefs && managedMode {
                 if !DesktopHostManager.shared.ready && DesktopHostManager.shared.isStarting {
@@ -332,8 +338,7 @@ final class HubStore {
                 }
             }
             #endif
-            online = false; connState = .unauthorized; connError = L.t("needsToken")
-            stream.stop()
+            handleRuntimeUnauthorized(seq: connSeq, usedToken: usedClient.token)
             throw err
         }
     }

@@ -340,10 +340,7 @@ extension HubStore {
                              return
                          }
                          #endif
-                         self.online = false
-                         LiveActivityManager.shared.endAll()
-                         self.connState = .unauthorized
-                         self.connError = L.t("needsToken")
+                         self.handleRuntimeUnauthorized(seq: seq, usedToken: tok)
                      },
                      onResyncNeeded: { [weak self] in
                          guard let self, self.connSeq == seq else { return }
