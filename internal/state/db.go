@@ -782,7 +782,61 @@ func (s *Store) DB() *sql.DB {
 
 const FixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
 
-func formatFixedUTC(t time.Time) string { return t.UTC().Format(FixedWidthUTCFormat) }
+func formatFixedUTC(t time.Time) string {
+	u := t.UTC()
+	y, m, d := u.Date()
+	if y < 0 || y > 9999 {
+		return u.Format(FixedWidthUTCFormat)
+	}
+	hh, mm, ss := u.Clock()
+	ns := u.Nanosecond()
+	var buf [30]byte
+	buf[0] = byte('0' + y/1000)
+	buf[1] = byte('0' + (y/100)%10)
+	buf[2] = byte('0' + (y/10)%10)
+	buf[3] = byte('0' + y%10)
+	buf[4] = '-'
+	buf[5] = byte('0' + m/10)
+	buf[6] = byte('0' + m%10)
+	buf[7] = '-'
+	buf[8] = byte('0' + d/10)
+	buf[9] = byte('0' + d%10)
+	buf[10] = 'T'
+	buf[11] = byte('0' + hh/10)
+	buf[12] = byte('0' + hh%10)
+	buf[13] = ':'
+	buf[14] = byte('0' + mm/10)
+	buf[15] = byte('0' + mm%10)
+	buf[16] = ':'
+	buf[17] = byte('0' + ss/10)
+	buf[18] = byte('0' + ss%10)
+	buf[19] = '.'
+	for i := 28; i >= 20; i-- {
+		buf[i] = byte('0' + ns%10)
+		ns /= 10
+	}
+	buf[29] = 'Z'
+	return string(buf[:])
+}
+func isRFC3339UTCSeconds(s string) bool {
+	if len(s) != 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' || s[19] != 'Z' {
+		return false
+	}
+	for i := 0; i < 19; i++ {
+		if i == 4 || i == 7 || i == 10 || i == 13 || i == 16 {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	month := (s[5]-'0')*10 + (s[6] - '0')
+	day := (s[8]-'0')*10 + (s[9] - '0')
+	hour := (s[11]-'0')*10 + (s[12] - '0')
+	minute := (s[14]-'0')*10 + (s[15] - '0')
+	sec := (s[17]-'0')*10 + (s[18] - '0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && sec <= 59
+}
 func isFixedWidthUTC(s string) bool {
 	if len(s) != 30 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' || s[19] != '.' || s[29] != 'Z' {
 		return false
@@ -824,6 +878,9 @@ func NormalizeTimestampUTC(raw string) string {
 	}
 	if isFixedWidthUTC(s) {
 		return s
+	}
+	if isRFC3339UTCSeconds(s) {
+		return s[:19] + ".000000000Z"
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return formatFixedUTC(t)

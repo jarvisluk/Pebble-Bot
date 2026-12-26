@@ -41,11 +41,14 @@ const (
 	lazyStmtExportRoutineRunsSinceAll
 	lazyStmtExportRoutineRunsSinceTS
 	lazyStmtExportRoutineRunsSinceTSID
+	lazyStmtLatestRoutineRunCursor
 	lazyStmtExportRoutineErrorAcksAll
 	lazyStmtExportRoutineErrorAcksAfter
+	lazyStmtMaxRoutineErrorAckAt
 	lazyStmtExportSessionsSinceAll
 	lazyStmtExportSessionsSinceTS
 	lazyStmtExportSessionsSinceTSID
+	lazyStmtLatestSessionSyncCursor
 	lazyStmtCreateBotTask
 	lazyStmtGetBotTask
 	lazyStmtUpdateBotTask
@@ -262,6 +265,12 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		ORDER BY started_at ASC, id ASC
 		LIMIT ?
 	`, isRead: true},
+	lazyStmtLatestRoutineRunCursor: {query: `
+		SELECT started_at, id
+		FROM routine_runs
+		ORDER BY started_at DESC, id DESC
+		LIMIT 1
+	`, isRead: true},
 	lazyStmtExportRoutineErrorAcksAll: {query: `
 		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
 		FROM routine_error_acks
@@ -274,6 +283,9 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		WHERE acked_at > ?
 		ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
 		LIMIT ?
+	`, isRead: true},
+	lazyStmtMaxRoutineErrorAckAt: {query: `
+		SELECT COALESCE(MAX(acked_at), '') FROM routine_error_acks
 	`, isRead: true},
 	lazyStmtExportSessionsSinceAll: {query: `
 		SELECT ` + syncSessionExportCols + `
@@ -295,6 +307,12 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
 		ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
 		LIMIT ?
+	`, isRead: true},
+	lazyStmtLatestSessionSyncCursor: {query: `
+		SELECT MAX(created_at, last_active_at, ended_at), id
+		FROM sessions
+		ORDER BY MAX(created_at, last_active_at, ended_at) DESC, id DESC
+		LIMIT 1
 	`, isRead: true},
 	lazyStmtCreateBotTask: {query: `
 		INSERT INTO bot_tasks(` + botTaskSelectCols + `)

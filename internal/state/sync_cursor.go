@@ -248,6 +248,14 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		limit = 500
 	}
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
+	// Fast path: in steady-state polling (no new messages since afterRowID),
+	// check MAX(id) with a prepared query before running the multi-column SELECT.
+	if s.stmtMaxMessageID != nil {
+		var fastMaxID int64
+		if err := s.stmtMaxMessageID.QueryRow().Scan(&fastMaxID); err == nil && fastMaxID <= afterRowID {
+			return nil, afterRowID, nil
+		}
+	}
 	if excludeOrigin == "" {
 		var (
 			rows *sql.Rows
@@ -278,14 +286,6 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			}
 		}
 		return out, next, nil
-	}
-	// Fast path: in steady-state polling (no new messages since afterRowID),
-	// check MAX(id) with a prepared query before starting a read transaction.
-	if s.stmtMaxMessageID != nil {
-		var fastMaxID int64
-		if err := s.stmtMaxMessageID.QueryRow().Scan(&fastMaxID); err == nil && fastMaxID <= afterRowID {
-			return nil, afterRowID, nil
-		}
 	}
 	tx, err := s.reader().Begin()
 	if err != nil {
@@ -718,6 +718,24 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 		}
 		return all, next, nil
 	}
+	if afterTS != "" {
+		if st := s.getLazyStmt(lazyStmtLatestRoutineRunCursor); st != nil {
+			var maxTS, maxID string
+			err := st.QueryRow().Scan(&maxTS, &maxID)
+			if err == sql.ErrNoRows {
+				return nil, afterCursor, nil
+			}
+			if err == nil {
+				if hasID {
+					if maxTS < afterTS || (maxTS == afterTS && maxID <= afterID) {
+						return nil, afterCursor, nil
+					}
+				} else if maxTS <= afterTS {
+					return nil, afterCursor, nil
+				}
+			}
+		}
+	}
 	var (
 		rows *sql.Rows
 		err  error
@@ -899,6 +917,12 @@ func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]Routin
 		}
 	} else {
 		normTS := NormalizeTimestampUTC(afterNorm)
+		if st := s.getLazyStmt(lazyStmtMaxRoutineErrorAckAt); st != nil {
+			var maxAckedAt string
+			if err := st.QueryRow().Scan(&maxAckedAt); err == nil && maxAckedAt <= normTS {
+				return nil, afterAt, nil
+			}
+		}
 		if st := s.getLazyStmt(lazyStmtExportRoutineErrorAcksAfter); st != nil {
 			rows, err = st.Query(normTS, limit)
 		} else {

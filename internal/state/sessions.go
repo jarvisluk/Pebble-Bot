@@ -899,6 +899,24 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 		}
 	}
 	if !hasLegacyRows {
+		if afterTS != "" {
+			if st := s.getLazyStmt(lazyStmtLatestSessionSyncCursor); st != nil {
+				var maxTS, maxID string
+				err := st.QueryRow().Scan(&maxTS, &maxID)
+				if err == sql.ErrNoRows {
+					return nil, afterCursor, nil
+				}
+				if err == nil {
+					if hasID {
+						if maxTS < afterTS || (maxTS == afterTS && maxID <= afterID) {
+							return nil, afterCursor, nil
+						}
+					} else if maxTS <= afterTS {
+						return nil, afterCursor, nil
+					}
+				}
+			}
+		}
 		var (
 			rows *sql.Rows
 			err  error
