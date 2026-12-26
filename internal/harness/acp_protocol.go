@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -33,7 +32,6 @@ const (
 
 var (
 	acpSilentSettleGrace = 30 * time.Second
-	acpSecretRedactRE    = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;'"}\]]+)`)
 )
 
 func formatACPTimeoutError(prefix, method string, timeout time.Duration, stderr string, err error) error {
@@ -1880,12 +1878,130 @@ func hasACPSecretHint(s string) bool {
 	return false
 }
 
+func isACPSecretWS(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func isACPBearerTokenChar(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=' || c == '-'
+}
+
+func isACPSecretValStop(c byte) bool {
+	return isACPSecretWS(c) || c == ',' || c == ';' || c == '\'' || c == '"' || c == '}' || c == ']'
+}
+
+func matchACPSecretKeywordAt(s string, i int) int {
+	rem := len(s) - i
+	if rem < 5 {
+		return 0
+	}
+	switch s[i] | 0x20 {
+	case 'b':
+		if rem >= 7 && (s[i+1]|0x20) == 'e' && (s[i+2]|0x20) == 'a' && (s[i+3]|0x20) == 'r' && (s[i+4]|0x20) == 'e' && (s[i+5]|0x20) == 'r' && isACPSecretWS(s[i+6]) {
+			return 6
+		}
+	case 'a':
+		if rem >= 6 && (s[i+1]|0x20) == 'p' && (s[i+2]|0x20) == 'i' {
+			j := i + 3
+			if j < len(s) && (s[j] == '_' || s[j] == '-') {
+				j++
+			}
+			if j+3 <= len(s) && (s[j]|0x20) == 'k' && (s[j+1]|0x20) == 'e' && (s[j+2]|0x20) == 'y' {
+				return (j + 3) - i
+			}
+		}
+		if rem >= 13 &&
+			(s[i+1]|0x20) == 'u' && (s[i+2]|0x20) == 't' && (s[i+3]|0x20) == 'h' &&
+			(s[i+4]|0x20) == 'o' && (s[i+5]|0x20) == 'r' && (s[i+6]|0x20) == 'i' &&
+			(s[i+7]|0x20) == 'z' && (s[i+8]|0x20) == 'a' && (s[i+9]|0x20) == 't' &&
+			(s[i+10]|0x20) == 'i' && (s[i+11]|0x20) == 'o' && (s[i+12]|0x20) == 'n' {
+			return 13
+		}
+	case 't':
+		if rem >= 5 && (s[i+1]|0x20) == 'o' && (s[i+2]|0x20) == 'k' && (s[i+3]|0x20) == 'e' && (s[i+4]|0x20) == 'n' {
+			return 5
+		}
+	case 's':
+		if rem >= 6 && (s[i+1]|0x20) == 'e' && (s[i+2]|0x20) == 'c' && (s[i+3]|0x20) == 'r' && (s[i+4]|0x20) == 'e' && (s[i+5]|0x20) == 't' {
+			return 6
+		}
+	case 'p':
+		if rem >= 8 && (s[i+1]|0x20) == 'a' && (s[i+2]|0x20) == 's' && (s[i+3]|0x20) == 's' &&
+			(s[i+4]|0x20) == 'w' && (s[i+5]|0x20) == 'o' && (s[i+6]|0x20) == 'r' && (s[i+7]|0x20) == 'd' {
+			return 8
+		}
+	}
+	return 0
+}
+
+func redactACPSecretsFast(s string) string {
+	n := len(s)
+	var b strings.Builder
+	last := 0
+	for i := 0; i < n; {
+		kwLen := matchACPSecretKeywordAt(s, i)
+		if kwLen == 0 {
+			i++
+			continue
+		}
+		end := 0
+		if kwLen == 6 && (s[i]|0x20) == 'b' {
+			j := i + 6
+			for j < n && isACPSecretWS(s[j]) {
+				j++
+			}
+			valStart := j
+			for j < n && isACPBearerTokenChar(s[j]) {
+				j++
+			}
+			if j > valStart {
+				end = j
+			}
+		} else {
+			j := i + kwLen
+			for j < n && isACPSecretWS(s[j]) {
+				j++
+			}
+			if j < n && (s[j] == ':' || s[j] == '=') {
+				j++
+				for j < n && isACPSecretWS(s[j]) {
+					j++
+				}
+				valStart := j
+				for j < n && !isACPSecretValStop(s[j]) {
+					j++
+				}
+				if j > valStart {
+					end = j
+				}
+			}
+		}
+		if end == 0 {
+			i++
+			continue
+		}
+		if b.Cap() == 0 {
+			b.Grow(n)
+		}
+		b.WriteString(s[last:i])
+		b.WriteString("[REDACTED]")
+		last = end
+		i = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func redactACPLogText(s string, maxBytes int) string {
 	if s = strings.TrimSpace(s); s == "" {
 		return ""
 	}
 	if hasACPSecretHint(s) {
-		s = acpSecretRedactRE.ReplaceAllString(s, "[REDACTED]")
+		s = redactACPSecretsFast(s)
 	}
 	if maxBytes > 0 && len(s) > maxBytes {
 		s = "..." + s[len(s)-maxBytes:]

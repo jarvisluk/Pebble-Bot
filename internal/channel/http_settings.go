@@ -399,6 +399,63 @@ func (s *HTTPServer) loadSettingsTopoSnapshot(ctx context.Context, allowCached b
 	}
 }
 
+type meshReadyHarnessEntry struct {
+	ID    string               `json:"id"`
+	Label string               `json:"label"`
+	Peers []hub.HarnessPeerRef `json:"peers"`
+}
+
+type settingsIntranetDTO struct {
+	AllowPeerAccess bool `json:"allowPeerAccess"`
+}
+
+type settingsOnboardingDTO struct {
+	Completed           bool                    `json:"completed"`
+	NeedsSetup          bool                    `json:"needsSetup"`
+	MeshInitialized     bool                    `json:"meshInitialized"`
+	LocalSetupCompleted bool                    `json:"localSetupCompleted"`
+	NeedsLocalSetup     bool                    `json:"needsLocalSetup"`
+	InstalledHarnesses  []string                `json:"installedHarnesses"`
+	MeshReadyHarnesses  []meshReadyHarnessEntry `json:"meshReadyHarnesses"`
+	RecommendedTier     string                  `json:"recommendedTier"`
+	DeviceName          string                  `json:"deviceName"`
+	PriorityTier        string                  `json:"priorityTier"`
+	MeshID              string                  `json:"meshId"`
+}
+
+type settingsResponseDTO struct {
+	PrimaryBotID           string                            `json:"primaryBotId"`
+	PinnedBots             []string                          `json:"pinnedBots"`
+	PinnedBotsUpdatedAt    string                            `json:"pinnedBotsUpdatedAt"`
+	DesktopHarness         string                            `json:"desktopHarness"`
+	DesktopModel           string                            `json:"desktopModel"`
+	SubagentHarness        string                            `json:"subagentHarness"`
+	SubagentModel          string                            `json:"subagentModel"`
+	BackgroundModel        hub.RedactedBackgroundModelConfig `json:"backgroundModel"`
+	VoicePolishModel       hub.RedactedVoicePolishModelConfig `json:"voicePolishModel"`
+	VoiceASR               hub.RedactedVoiceASRConfig        `json:"voiceAsr"`
+	DefaultHarness         string                            `json:"defaultHarness"`
+	CustomHarnesses        []config.CustomHarnessConfig      `json:"customHarnesses"`
+	DefaultPermissionMode  string                            `json:"defaultPermissionMode"`
+	DefaultRunningSendMode string                            `json:"defaultRunningSendMode"`
+	StrictHarnessIsolation bool                              `json:"strictHarnessIsolation"`
+	UIMode                 *config.UIModeConfig              `json:"uiMode"`
+	ResolvedUIMode         config.ResolvedUIMode             `json:"resolvedUiMode"`
+	DefaultModel           string                            `json:"defaultModel"`
+	DefaultModels          map[string]string                 `json:"defaultModels"`
+	SharedUserMD           string                            `json:"sharedUserMd"`
+	Memory                 hub.RedactedMemoryConfig          `json:"memory"`
+	SessionContext         *config.SessionContextConfig      `json:"sessionContext"`
+	ShowContextStats       bool                              `json:"showContextStats"`
+	Node                   hub.NodeSettingsSnapshot          `json:"node"`
+	Desktop                hub.DesktopSharingSettings        `json:"desktop"`
+	Intranet               settingsIntranetDTO               `json:"intranet"`
+	Mesh                   hub.MeshStatus                    `json:"mesh"`
+	Harnesses              []hub.HarnessInfo                 `json:"harnesses"`
+	CanResetDesktopMode    bool                              `json:"canResetDesktopMode"`
+	Onboarding             settingsOnboardingDTO             `json:"onboarding"`
+}
+
 func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	s.handleSettingsWithOptions(w, r, true)
 }
@@ -418,13 +475,8 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 	harnesses := topo.harnesses
 	localCap := topo.localCap
 	extraCaps := topo.extraCaps
-	installedIDs := []string{}
-	type meshReadyHarnessEntry struct {
-		ID    string               `json:"id"`
-		Label string               `json:"label"`
-		Peers []hub.HarnessPeerRef `json:"peers"`
-	}
-	meshReadyHarnesses := []meshReadyHarnessEntry{}
+	installedIDs := make([]string, 0, len(harnesses))
+	meshReadyHarnesses := make([]meshReadyHarnessEntry, 0)
 	for _, hi := range harnesses {
 		if hi.Installed || len(hi.MeshInstalledPeers) > 0 {
 			installedIDs = append(installedIDs, hi.ID)
@@ -473,7 +525,50 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 			"meshMs":      strconv.FormatInt(meshMs, 10),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "subagentHarness": subHarness, "subagentModel": subModel, "backgroundModel": s.hub.BackgroundModelConfig(), "voicePolishModel": s.hub.VoicePolishModelConfig(), "voiceAsr": s.hub.VoiceASRConfig(), "defaultHarness": s.hub.DefaultHarness(), "customHarnesses": s.hub.CustomHarnesses(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "strictHarnessIsolation": s.hub.StrictHarnessIsolation(), "uiMode": s.hub.UIMode(), "resolvedUiMode": s.hub.ResolvedUIMode(""), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
+	writeJSON(w, http.StatusOK, settingsResponseDTO{
+		PrimaryBotID:           s.hub.PrimaryBotID(),
+		PinnedBots:             pinnedBots,
+		PinnedBotsUpdatedAt:    pinnedBotsUpdatedAt,
+		DesktopHarness:         deskHarness,
+		DesktopModel:           deskModel,
+		SubagentHarness:        subHarness,
+		SubagentModel:          subModel,
+		BackgroundModel:        s.hub.BackgroundModelConfig(),
+		VoicePolishModel:       s.hub.VoicePolishModelConfig(),
+		VoiceASR:               s.hub.VoiceASRConfig(),
+		DefaultHarness:         s.hub.DefaultHarness(),
+		CustomHarnesses:        s.hub.CustomHarnesses(),
+		DefaultPermissionMode:  s.hub.DefaultPermissionMode(),
+		DefaultRunningSendMode: s.hub.DefaultRunningSendMode(),
+		StrictHarnessIsolation: s.hub.StrictHarnessIsolation(),
+		UIMode:                 s.hub.UIMode(),
+		ResolvedUIMode:         s.hub.ResolvedUIMode(""),
+		DefaultModel:           defaultModel,
+		DefaultModels:          defaultModels,
+		SharedUserMD:           s.hub.SharedUserMD(),
+		Memory:                 memCfg,
+		SessionContext:         sessionCtx,
+		ShowContextStats:       sessionCtx.ShouldShowContextStats(),
+		Node:                   nodeSnap,
+		Desktop:                s.hub.DesktopSharingSnapshot(),
+		Intranet:               settingsIntranetDTO{AllowPeerAccess: s.peerIntranetAllowed()},
+		Mesh:                   meshSt,
+		Harnesses:              harnesses,
+		CanResetDesktopMode:    DesktopResetFunc != nil,
+		Onboarding: settingsOnboardingDTO{
+			Completed:           completed,
+			NeedsSetup:          (!completed && !hasConversation) || !localSetupCompleted,
+			MeshInitialized:     meshInitialized,
+			LocalSetupCompleted: localSetupCompleted,
+			NeedsLocalSetup:     !localSetupCompleted,
+			InstalledHarnesses:  installedIDs,
+			MeshReadyHarnesses:  meshReadyHarnesses,
+			RecommendedTier:     recommendedTier,
+			DeviceName:          nodeSnap.Name,
+			PriorityTier:        nodeSnap.PriorityTier,
+			MeshID:              s.meshFingerprint(),
+		},
+	})
 }
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
