@@ -491,10 +491,7 @@ object MarkdownParser {
             if (c0 == '-' || c0 == '*' || c0 == '_' || c0 == '<') {
                 if (isRuleRange(cleaned, ts, te, c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); pos = nextPos; continue }
             }
-            val hasPipeInLine = if (nextPos < n) {
-                val pipeIdx = cleaned.indexOf('|', ts)
-                pipeIdx in ts until te
-            } else false
+            val hasPipeInLine = if (nextPos < n) hasCharInRange(cleaned, ts, te, '|') else false
             if (hasPipeInLine) {
                 val alignEnd = nextLineEnd(nextPos)
                 val alignNext = if (alignEnd < n) alignEnd + 1 else n

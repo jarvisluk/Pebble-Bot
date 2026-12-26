@@ -275,6 +275,7 @@ private const val UNCLOSED_STAR1 = 1 shl 5
 private const val UNCLOSED_UNDER1 = 1 shl 6
 private const val UNCLOSED_TICK1 = 1 shl 7
 private const val UNCLOSED_TICK2 = 1 shl 8
+private const val UNCLOSED_INLINE_MATH = 1 shl 9
 private fun AnnotatedString.Builder.appendInlineMarkdown(
     cleaned: String,
     start: Int,
@@ -324,18 +325,22 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     while (i < end) {
         val ch = cleaned[i]
         if (ch == '\\' && i + 1 < end && cleaned[i + 1] == '(') {
-            val closeIdx = cleaned.indexOf("\\)", i + 2)
-            if (closeIdx in (i + 3) until end) {
-                var hasNewline = false
-                for (k in (i + 2) until closeIdx) { if (cleaned[k] == '\n') { hasNewline = true; break } }
-                if (!hasNewline) {
-                    flushPlain()
-                    val expr = cleaned.substring(i + 2, closeIdx)
-                    withStyle(mathPadSpan()) { append(" ") }
-                    append(renderMathAnnotated(expr, baseColor, PebbleFont.body.value, bgColor = p.s1))
-                    withStyle(mathPadSpan()) { append(" ") }
-                    i = closeIdx + 2
-                    continue
+            if ((unclosedMask and UNCLOSED_INLINE_MATH) == 0) {
+                val closeIdx = cleaned.indexOf("\\)", i + 2)
+                if (closeIdx < 0 || closeIdx >= end) {
+                    unclosedMask = unclosedMask or UNCLOSED_INLINE_MATH
+                } else if (closeIdx >= i + 3) {
+                    var hasNewline = false
+                    for (k in (i + 2) until closeIdx) { if (cleaned[k] == '\n') { hasNewline = true; break } }
+                    if (!hasNewline) {
+                        flushPlain()
+                        val expr = cleaned.substring(i + 2, closeIdx)
+                        withStyle(mathPadSpan()) { append(" ") }
+                        append(renderMathAnnotated(expr, baseColor, PebbleFont.body.value, bgColor = p.s1))
+                        withStyle(mathPadSpan()) { append(" ") }
+                        i = closeIdx + 2
+                        continue
+                    }
                 }
             }
         }

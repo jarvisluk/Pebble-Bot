@@ -709,6 +709,16 @@ object SyntaxHighlighter {
         }
     }
 
+    private fun indexOfSpaceHash(cs: CharSequence, start: Int, end: Int): Int {
+        val limit = end - 1
+        var i = start
+        while (i < limit) {
+            if (cs[i] == ' ' && cs[i + 1] == '#') return i
+            i += 1
+        }
+        return -1
+    }
+
     private fun highlightConfigValue(
         code: String,
         start: Int,
@@ -722,8 +732,8 @@ object SyntaxHighlighter {
             builder.addStyle(s.comment, valStart, end)
             return
         }
-        val hashIdx = code.indexOf(" #", valStart)
-        val rawEnd = if (hashIdx in valStart until end) {
+        val hashIdx = indexOfSpaceHash(code, valStart, end)
+        val rawEnd = if (hashIdx >= 0) {
             builder.addStyle(s.comment, hashIdx + 1, end)
             hashIdx
         } else end
