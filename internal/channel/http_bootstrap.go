@@ -589,13 +589,22 @@ const (
 	botPreviewMessageTextLimit     = 300
 )
 
+func botPreviewNeedsCompaction(m *state.ChatMessage) bool {
+	return m != nil && (len(m.Text) > botPreviewMessageTextLimit ||
+		m.Tools != nil ||
+		m.Card != nil ||
+		m.NextSteps != nil ||
+		m.Stage != nil ||
+		m.Rotation != nil)
+}
+
 func compactBotStatusPreviews(sts []hub.BotStatus) []hub.BotStatus {
 	if len(sts) == 0 {
 		return sts
 	}
 	needsCompact := false
 	for i := range sts {
-		if sts[i].LastMessage != nil {
+		if botPreviewNeedsCompaction(sts[i].LastMessage) {
 			needsCompact = true
 			break
 		}
@@ -606,7 +615,7 @@ func compactBotStatusPreviews(sts []hub.BotStatus) []hub.BotStatus {
 	out := make([]hub.BotStatus, len(sts))
 	copy(out, sts)
 	for i := range out {
-		if out[i].LastMessage == nil {
+		if !botPreviewNeedsCompaction(out[i].LastMessage) {
 			continue
 		}
 		cp := *out[i].LastMessage

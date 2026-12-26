@@ -776,7 +776,39 @@ func sanitizeTaskPlacementReason(raw string) string {
 	}
 	return taskPlacementReasonReplacer.Replace(s)
 }
+type placementViewContext struct {
+	selfID           string
+	localDisplayName string
+	resolved         bool
+}
+
+func (h *Hub) newPlacementViewContext() placementViewContext {
+	selfID := strings.TrimSpace(h.HostID())
+	h.lanesMu.RLock()
+	var nodeName, nodeID string
+	if h.cfg != nil && h.cfg.Node != nil {
+		nodeName, nodeID = strings.TrimSpace(h.cfg.Node.Name), strings.TrimSpace(h.cfg.Node.ID)
+	}
+	h.lanesMu.RUnlock()
+	localName := nodeName
+	if localName == "" {
+		localName = nodeID
+	}
+	if localName == "" {
+		localName = selfID
+	}
+	return placementViewContext{
+		selfID:           selfID,
+		localDisplayName: localName,
+		resolved:         true,
+	}
+}
+
 func (h *Hub) buildTaskPlacementViewFromRecord(rec taskPlacementRecord) *state.TaskPlacementView {
+	return h.buildTaskPlacementViewFromRecordWithCtx(rec, placementViewContext{})
+}
+
+func (h *Hub) buildTaskPlacementViewFromRecordWithCtx(rec taskPlacementRecord, pctx placementViewContext) *state.TaskPlacementView {
 	if rec.Decision.Mode == "" {
 		return nil
 	}
@@ -787,14 +819,29 @@ func (h *Hub) buildTaskPlacementViewFromRecord(rec taskPlacementRecord) *state.T
 	if targetID != "" && !strings.EqualFold(targetID, "local") && strings.TrimSpace(rec.TargetDeviceID) != "" {
 		targetIsLocal = h.isLocalNodeTarget(targetID)
 	}
-	selfID := strings.TrimSpace(h.HostID())
+	selfID := pctx.selfID
+	if !pctx.resolved {
+		selfID = strings.TrimSpace(h.HostID())
+	}
 	if agentIsLocal && (agentID == "" || strings.EqualFold(agentID, "local")) && selfID != "" {
 		agentID = selfID
 	}
 	if targetIsLocal && (targetID == "" || strings.EqualFold(targetID, "local")) && selfID != "" {
 		targetID = selfID
 	}
-	return &state.TaskPlacementView{Mode: string(d.Mode), AgentHostID: agentID, AgentHostName: h.resolvePlacementPeerDisplayName(agentID, d.BrainPeerName, agentIsLocal), TargetDeviceID: targetID, TargetDeviceName: h.resolvePlacementPeerDisplayName(targetID, d.HandsPeerName, targetIsLocal), Reason: sanitizeTaskPlacementReason(d.Reason)}
+	resolveName := func(peerID, recordedName string, isLocal bool) string {
+		if pctx.resolved && (isLocal || peerID == "" || strings.EqualFold(peerID, "local")) {
+			if pctx.localDisplayName != "" {
+				return pctx.localDisplayName
+			}
+			if recName := strings.TrimSpace(recordedName); recName != "" {
+				return recName
+			}
+			return cmp.Or(strings.TrimSpace(peerID), "local")
+		}
+		return h.resolvePlacementPeerDisplayName(peerID, recordedName, isLocal)
+	}
+	return &state.TaskPlacementView{Mode: string(d.Mode), AgentHostID: agentID, AgentHostName: resolveName(agentID, d.BrainPeerName, agentIsLocal), TargetDeviceID: targetID, TargetDeviceName: resolveName(targetID, d.HandsPeerName, targetIsLocal), Reason: sanitizeTaskPlacementReason(d.Reason)}
 }
 func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
 	rec, ok := h.getTaskPlacementRecord(taskID)
@@ -815,7 +862,12 @@ func (h *Hub) HydrateTasksPlacement(tasks []state.BotTask) {
 	}
 	st := h.execPlaneState()
 	var missing []string
-	var seen map[string]struct{}
+	var missingFirst map[string]int
+	type dupRef struct {
+		tid string
+		idx int
+	}
+	var missingDups []dupRef
 	type pendingView struct {
 		idx int
 		rec taskPlacementRecord
@@ -837,48 +889,70 @@ func (h *Hub) HydrateTasksPlacement(tasks []state.BotTask) {
 			continue
 		}
 		if h.store != nil {
-			if seen == nil {
-				seen = make(map[string]struct{}, 8)
+			if missingFirst == nil {
+				missingFirst = make(map[string]int, len(tasks)-i)
+				missing = make([]string, 0, len(tasks)-i)
 			}
-			if _, dup := seen[tid]; !dup {
-				seen[tid] = struct{}{}
+			if _, dup := missingFirst[tid]; !dup {
+				missingFirst[tid] = i
 				missing = append(missing, tid)
+			} else {
+				missingDups = append(missingDups, dupRef{tid: tid, idx: i})
 			}
 		}
 	}
 	st.mu.Unlock()
 	if len(missing) > 0 {
 		if evByTask, err := h.store.GetLatestBotTaskEventsByType(missing, TaskEventPlacement); err == nil {
+			if cap(toBuild)-len(toBuild) < len(missing) {
+				grown := make([]pendingView, len(toBuild), len(toBuild)+len(missing))
+				copy(grown, toBuild)
+				toBuild = grown
+			}
 			st.mu.Lock()
 			for _, tid := range missing {
-				if _, exists := st.taskPlacements[tid]; exists {
+				if entry, exists := st.taskPlacements[tid]; exists {
+					if entry.found && entry.rec.Decision.Mode != "" {
+						toBuild = append(toBuild, pendingView{idx: missingFirst[tid], rec: entry.rec})
+					}
 					continue
 				}
 				if ev, ok := evByTask[tid]; ok {
 					if rec, parsed := parseTaskPlacementEvent(ev); parsed {
 						putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{rec: rec, found: true})
+						if rec.Decision.Mode != "" {
+							toBuild = append(toBuild, pendingView{idx: missingFirst[tid], rec: rec})
+						}
 						continue
 					}
 				}
 				putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{found: false})
 			}
+			for _, dup := range missingDups {
+				if entry, exists := st.taskPlacements[dup.tid]; exists && entry.found && entry.rec.Decision.Mode != "" {
+					toBuild = append(toBuild, pendingView{idx: dup.idx, rec: entry.rec})
+				}
+			}
 			st.mu.Unlock()
-		}
-		for i := range tasks {
-			if tasks[i].Placement != nil {
-				continue
+		} else {
+			for _, tid := range missing {
+				if view := h.BuildTaskPlacementView(tid); view != nil {
+					tasks[missingFirst[tid]].Placement = view
+				}
 			}
-			tid := strings.TrimSpace(tasks[i].ID)
-			if tid == "" {
-				continue
-			}
-			if _, inMissing := seen[tid]; inMissing {
-				tasks[i].Placement = h.BuildTaskPlacementView(tid)
+			for _, dup := range missingDups {
+				if view := h.BuildTaskPlacementView(dup.tid); view != nil {
+					tasks[dup.idx].Placement = view
+				}
 			}
 		}
 	}
+	if len(toBuild) == 0 {
+		return
+	}
+	pctx := h.newPlacementViewContext()
 	for i := range toBuild {
-		tasks[toBuild[i].idx].Placement = h.buildTaskPlacementViewFromRecord(toBuild[i].rec)
+		tasks[toBuild[i].idx].Placement = h.buildTaskPlacementViewFromRecordWithCtx(toBuild[i].rec, pctx)
 	}
 }
 func buildSplitPlacementInstructions(rec taskPlacementRecord) string {

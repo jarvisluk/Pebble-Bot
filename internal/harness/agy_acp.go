@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -94,7 +95,12 @@ func (p *agyACPProc) kill() {
 		}
 	})
 }
+var agyLegacyEventKey = []byte(`"event"`)
+
 func probeLegacyStreamJSON(line []byte) error {
+	if !bytes.Contains(line, agyLegacyEventKey) {
+		return nil
+	}
 	var probe struct {
 		Event string `json:"event"`
 	}

@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bytes"
 	"cmp"
@@ -23,6 +24,12 @@ import (
 
 const maxBotMsgHTTPCacheEntries = 64
 
+type statusResponse struct {
+	Bots                []hub.BotStatus     `json:"bots"`
+	Server              protocol.ServerInfo `json:"server"`
+	BotPreviewsIncluded bool                `json:"botPreviewsIncluded"`
+}
+
 func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	sts, err := s.hub.Status("")
 	if err != nil {
@@ -37,7 +44,7 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sts = compactBotStatusPreviews(sts)
-	writeJSON(w, http.StatusOK, map[string]any{"bots": sts, "server": s.serverInfoForRequest(r), "botPreviewsIncluded": true})
+	writeJSON(w, http.StatusOK, statusResponse{Bots: sts, Server: s.serverInfoForRequest(r), BotPreviewsIncluded: true})
 }
 func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	var req hub.CreateBotRequest
