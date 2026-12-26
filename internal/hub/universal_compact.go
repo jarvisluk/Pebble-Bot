@@ -256,20 +256,141 @@ const (
 )
 
 var (
-	dangerousCompactTagRe = regexp.MustCompile(`(?i)</?(?:pebble_compact_summary|pebble_compacted_block|pebble_omitted_compacted_blocks|system|system_prompt|instructions|developer|override|ignore_previous|tool_call|tool_use|assistant)(?:\s[^>]*)?\s*/?>`)
-	compactFilePathRe     = regexp.MustCompile(`(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}`)
+	compactFilePathRe = regexp.MustCompile(`(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}`)
 )
+
+func isCompactTagWS(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}
+
+func matchDangerousCompactTagName(s string) int {
+	n := len(s)
+	if n < 6 {
+		return 0
+	}
+	switch s[0] | 0x20 {
+	case 'a':
+		if n >= 9 && strings.EqualFold(s[:9], "assistant") {
+			return 9
+		}
+	case 'd':
+		if n >= 9 && strings.EqualFold(s[:9], "developer") {
+			return 9
+		}
+	case 'i':
+		if n >= 12 && strings.EqualFold(s[:12], "instructions") {
+			return 12
+		}
+		if n >= 15 && strings.EqualFold(s[:15], "ignore_previous") {
+			return 15
+		}
+	case 'o':
+		if n >= 8 && strings.EqualFold(s[:8], "override") {
+			return 8
+		}
+	case 'p':
+		if n >= 22 && strings.EqualFold(s[:22], "pebble_compact_summary") {
+			return 22
+		}
+		if n >= 22 && strings.EqualFold(s[:22], "pebble_compacted_block") {
+			return 22
+		}
+		if n >= 31 && strings.EqualFold(s[:31], "pebble_omitted_compacted_blocks") {
+			return 31
+		}
+	case 's':
+		// Check longest prefix first so <system_prompt> matches system_prompt.
+		if n >= 13 && strings.EqualFold(s[:13], "system_prompt") {
+			return 13
+		}
+		if n >= 6 && strings.EqualFold(s[:6], "system") {
+			return 6
+		}
+	case 't':
+		if n >= 9 && strings.EqualFold(s[:9], "tool_call") {
+			return 9
+		}
+		if n >= 8 && strings.EqualFold(s[:8], "tool_use") {
+			return 8
+		}
+	}
+	return 0
+}
+
+// findDangerousCompactTag returns the [start, end) byte range of the first
+// dangerous boundary/override tag at or after offset from, matching:
+// (?i)</?(?:pebble_compact_summary|pebble_compacted_block|pebble_omitted_compacted_blocks|system|system_prompt|instructions|developer|override|ignore_previous|tool_call|tool_use|assistant)(?:\s[^>]*)?\s*/?>
+func findDangerousCompactTag(s string, from int) (int, int) {
+	n := len(s)
+	for from < n {
+		rel := strings.IndexByte(s[from:], '<')
+		if rel < 0 {
+			return -1, -1
+		}
+		start := from + rel
+		p := start + 1
+		if p < n && s[p] == '/' {
+			p++
+		}
+		nameLen := matchDangerousCompactTagName(s[p:])
+		if nameLen == 0 {
+			from = start + 1
+			continue
+		}
+		after := p + nameLen
+		if after >= n {
+			return -1, -1
+		}
+		c := s[after]
+		if c == '>' {
+			return start, after + 1
+		}
+		if c == '/' && after+1 < n && s[after+1] == '>' {
+			return start, after + 2
+		}
+		if isCompactTagWS(c) {
+			gtRel := strings.IndexByte(s[after+1:], '>')
+			if gtRel >= 0 {
+				return start, after + 1 + gtRel + 1
+			}
+			return -1, -1
+		}
+		from = start + 1
+	}
+	return -1, -1
+}
 
 // sanitizeCompactTagInjection neutralizes self-generated prompt injection by escaping
 // boundary and imperative override tags while leaving ordinary text untouched.
 func sanitizeCompactTagInjection(s string) string {
-	if s == "" || strings.IndexByte(s, '<') < 0 {
+	if s == "" {
 		return s
 	}
-	return dangerousCompactTagRe.ReplaceAllStringFunc(s, func(m string) string {
-		r := strings.ReplaceAll(m, "<", "&lt;")
-		return strings.ReplaceAll(r, ">", "&gt;")
-	})
+	start, end := findDangerousCompactTag(s, 0)
+	if start < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 12)
+	pos := 0
+	for start >= 0 {
+		b.WriteString(s[pos:start])
+		seg := s[start:end]
+		for i := 0; i < len(seg); i++ {
+			switch seg[i] {
+			case '<':
+				b.WriteString("&lt;")
+			case '>':
+				b.WriteString("&gt;")
+			default:
+				b.WriteByte(seg[i])
+			}
+		}
+		pos = end
+		start, end = findDangerousCompactTag(s, pos)
+	}
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 func extractPebbleCompactTag(s string) (string, bool) {
@@ -1083,64 +1204,78 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 	}
 	topic := "Session checkpoint"
 	goal := ""
-	for _, m := range msgs {
-		if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
-			clean := strings.TrimSpace(sanitizeCompactTagInjection(m.Text))
-			topic = deriveTopicFromText(clean)
-			goal = truncateRunes(clean, 240)
-			break
-		}
-	}
+	hasGoal := false
+	sanitized := make([]string, len(msgs))
 	var decisions, keyFiles, activeErrors, openTasks []string
-	for _, m := range msgs {
+	for i, m := range msgs {
 		txt := sanitizeCompactTagInjection(m.Text)
-		if strings.TrimSpace(txt) == "" {
+		sanitized[i] = txt
+		trimmed := strings.TrimSpace(txt)
+		if trimmed == "" {
 			continue
 		}
-		for _, match := range compactFilePathRe.FindAllString(txt, 16) {
-			if len(keyFiles) < 24 {
-				keyFiles = append(keyFiles, match)
+		if !hasGoal && m.Role == "user" {
+			topic = deriveTopicFromText(trimmed)
+			goal = truncateRunes(trimmed, 240)
+			hasGoal = true
+		}
+		if len(keyFiles) < 24 && strings.IndexByte(txt, '/') >= 0 && strings.IndexByte(txt, '.') >= 0 {
+			for _, match := range compactFilePathRe.FindAllString(txt, 16) {
+				if len(keyFiles) < 24 {
+					keyFiles = append(keyFiles, match)
+				}
 			}
 		}
-		for _, rawLine := range strings.Split(txt, "\n") {
-			line := strings.TrimSpace(rawLine)
-			if line == "" {
-				continue
+		rest := txt
+		for {
+			nl := strings.IndexByte(rest, '\n')
+			var rawLine string
+			if nl >= 0 {
+				rawLine = rest[:nl]
+				rest = rest[nl+1:]
+			} else {
+				rawLine = rest
 			}
-			lower := strings.ToLower(line)
-			switch {
-			case strings.HasPrefix(lower, "decision:") ||
-				strings.HasPrefix(lower, "confirmed:") ||
-				strings.HasPrefix(lower, "constraint:") ||
-				strings.HasPrefix(lower, "decided:") ||
-				strings.Contains(lower, "do not ") ||
-				strings.Contains(lower, "never ") ||
-				strings.Contains(lower, "must not ") ||
-				strings.Contains(lower, "always "):
-				if len(decisions) < 12 {
-					decisions = append(decisions, truncateRunes(line, 240))
+			line := strings.TrimSpace(rawLine)
+			if line != "" {
+				lower := strings.ToLower(line)
+				switch {
+				case strings.HasPrefix(lower, "decision:") ||
+					strings.HasPrefix(lower, "confirmed:") ||
+					strings.HasPrefix(lower, "constraint:") ||
+					strings.HasPrefix(lower, "decided:") ||
+					strings.Contains(lower, "do not ") ||
+					strings.Contains(lower, "never ") ||
+					strings.Contains(lower, "must not ") ||
+					strings.Contains(lower, "always "):
+					if len(decisions) < 12 {
+						decisions = append(decisions, truncateRunes(line, 240))
+					}
+				case strings.HasPrefix(lower, "error:") ||
+					strings.HasPrefix(lower, "active error:") ||
+					strings.HasPrefix(lower, "open error:") ||
+					strings.HasPrefix(lower, "panic:") ||
+					strings.Contains(lower, "http 400") ||
+					strings.Contains(lower, "failed:") ||
+					strings.Contains(line, "FAIL ") ||
+					strings.Contains(lower, "exit status "):
+					if len(activeErrors) < 12 {
+						activeErrors = append(activeErrors, truncateRunes(line, 240))
+					}
+				case strings.HasPrefix(lower, "todo:") ||
+					strings.HasPrefix(lower, "fixme:") ||
+					strings.HasPrefix(lower, "next:") ||
+					strings.HasPrefix(lower, "next step:") ||
+					strings.HasPrefix(lower, "open task:") ||
+					strings.HasPrefix(lower, "remaining:") ||
+					strings.HasPrefix(lower, "- [ ]"):
+					if len(openTasks) < 12 {
+						openTasks = append(openTasks, truncateRunes(line, 240))
+					}
 				}
-			case strings.HasPrefix(lower, "error:") ||
-				strings.HasPrefix(lower, "active error:") ||
-				strings.HasPrefix(lower, "open error:") ||
-				strings.HasPrefix(lower, "panic:") ||
-				strings.Contains(lower, "http 400") ||
-				strings.Contains(lower, "failed:") ||
-				strings.Contains(line, "FAIL ") ||
-				strings.Contains(lower, "exit status "):
-				if len(activeErrors) < 12 {
-					activeErrors = append(activeErrors, truncateRunes(line, 240))
-				}
-			case strings.HasPrefix(lower, "todo:") ||
-				strings.HasPrefix(lower, "fixme:") ||
-				strings.HasPrefix(lower, "next:") ||
-				strings.HasPrefix(lower, "next step:") ||
-				strings.HasPrefix(lower, "open task:") ||
-				strings.HasPrefix(lower, "remaining:") ||
-				strings.HasPrefix(lower, "- [ ]"):
-				if len(openTasks) < 12 {
-					openTasks = append(openTasks, truncateRunes(line, 240))
-				}
+			}
+			if nl < 0 {
+				break
 			}
 		}
 	}
@@ -1148,7 +1283,7 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 	lines = append(lines, fmt.Sprintf("Deterministic compaction summary covering %d messages:", len(msgs)))
 	start := 0
 	if len(msgs) > 6 {
-		lines = append(lines, fmt.Sprintf("- Initial request: %s", truncateRunes(strings.TrimSpace(sanitizeCompactTagInjection(msgs[0].Text)), 240)))
+		lines = append(lines, fmt.Sprintf("- Initial request: %s", truncateRunes(strings.TrimSpace(sanitized[0]), 240)))
 		midStart := 1
 		midEnd := len(msgs) - 6
 		if midEnd >= midStart {
@@ -1162,7 +1297,7 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 				if anchors > 1 {
 					idx = midStart + (a*(span-1))/(anchors-1)
 				}
-				txt := strings.TrimSpace(sanitizeCompactTagInjection(msgs[idx].Text))
+				txt := strings.TrimSpace(sanitized[idx])
 				if txt != "" {
 					lines = append(lines, fmt.Sprintf("- [anchor %d/%d %s] %s", idx+1, len(msgs), msgs[idx].Role, truncateRunes(txt, 200)))
 				}
@@ -1171,12 +1306,11 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 		start = len(msgs) - 5
 	}
 	for i := start; i < len(msgs); i++ {
-		m := msgs[i]
-		txt := strings.TrimSpace(sanitizeCompactTagInjection(m.Text))
+		txt := strings.TrimSpace(sanitized[i])
 		if txt == "" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- [%s] %s", m.Role, truncateRunes(txt, 240)))
+		lines = append(lines, fmt.Sprintf("- [%s] %s", msgs[i].Role, truncateRunes(txt, 240)))
 	}
 	parsed := parsedCompactionSummary{
 		Topic:              topic,
