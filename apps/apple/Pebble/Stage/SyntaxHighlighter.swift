@@ -423,6 +423,11 @@ enum SyntaxHighlighter {
     }
 
     @inline(__always) private static func findByte<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, _ needle: U, from: Int, to: Int) -> Int {
+        if U.bitWidth == 8, from < to, let base = buf.baseAddress {
+            let raw = UnsafeRawPointer(base).advanced(by: from)
+            guard let hit = memchr(raw, Int32(truncatingIfNeeded: needle), to - from) else { return to }
+            return UnsafeRawPointer(hit) - UnsafeRawPointer(base)
+        }
         var i = from
         while i < to {
             if buf[i] == needle { return i }

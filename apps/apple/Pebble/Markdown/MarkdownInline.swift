@@ -417,31 +417,37 @@ extension MarkdownText {
         return (href, String(src[u.index(after: gt)..<closeStart]), src.distance(from: src.startIndex, to: closeEnd))
     }
     private static func resolvedLinkURL(_ rawHref: String) -> URL? { switch WorkspaceLinkResolver.classifyHref(rawHref, allowMailto: true) { case .external: return WorkspaceLinkResolver.makeExternalURL(rawHref); case .file: return WorkspaceLinkResolver.makeInternalFileURL(rawHref); case .unsafe: return nil } }
+    private static let inlineSyntaxLUT: [UInt8] = {
+        var t = [UInt8](repeating: 0, count: 256)
+        for b: UInt8 in [92, 96, 60, 33, 91, 36, 42, 95, 126] { t[Int(b)] = 1 } // \ ` < ! [ $ * _ ~
+        t[104] = 2 // 'h'
+        return t
+    }()
     private static func hasNoInlineSyntax(_ src: String) -> Bool {
-        func scan(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
-            let n = buf.count
-            var i = 0
-            while i < n {
-                let b = buf[i]
-                switch b {
-                case 92, 96, 60, 33, 91, 36, 42, 95, 126:
-                    return false
-                case 104:
-                    if i + 7 < n && buf[i + 1] == 116 && buf[i + 2] == 116 && buf[i + 3] == 112 {
-                        if (buf[i + 4] == 58 && buf[i + 5] == 47 && buf[i + 6] == 47) ||
-                           (buf[i + 4] == 115 && buf[i + 5] == 58 && buf[i + 6] == 47 && buf[i + 7] == 47) {
-                            return false
+        inlineSyntaxLUT.withUnsafeBufferPointer { lut in
+            guard let lutBase = lut.baseAddress else { return true }
+            func scan(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+                let n = buf.count
+                guard let base = buf.baseAddress, n > 0 else { return true }
+                var i = 0
+                while i < n {
+                    let tag = lutBase[Int(base[i])]
+                    if tag != 0 {
+                        if tag == 1 { return false }
+                        if i + 7 < n && base[i + 1] == 116 && base[i + 2] == 116 && base[i + 3] == 112 {
+                            if (base[i + 4] == 58 && base[i + 5] == 47 && base[i + 6] == 47) ||
+                               (base[i + 4] == 115 && base[i + 5] == 58 && base[i + 6] == 47 && base[i + 7] == 47) {
+                                return false
+                            }
                         }
                     }
-                default:
-                    break
+                    i &+= 1
                 }
-                i += 1
+                return true
             }
-            return true
+            if let res = src.utf8.withContiguousStorageIfAvailable(scan) { return res }
+            return Array(src.utf8).withUnsafeBufferPointer(scan)
         }
-        if let res = src.utf8.withContiguousStorageIfAvailable(scan) { return res }
-        return Array(src.utf8).withUnsafeBufferPointer(scan)
     }
     static func buildInlineAttributed(_ src: String, palette: Palette, baseColor: Color, mathBaseSize: CGFloat = AppFont.body, depth: Int = 0, colorTag: UInt8 = 0, useCache: Bool = true) -> AttributedString {
         var result = AttributedString()
@@ -974,6 +980,34 @@ extension MarkdownText {
         return nil
     }
     private static func findSingleByteWithLineStopUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, target: UInt8) -> (found: String.Index?, stoppedAt: String.Index) {
+        let startOffset = u.distance(from: u.startIndex, to: start)
+        let fast: (found: Int?, stoppedAt: Int)? = u.withContiguousStorageIfAvailable { buf -> (found: Int?, stoppedAt: Int) in
+            guard let base = buf.baseAddress else { return (nil, buf.count) }
+            let n = buf.count
+            var i = startOffset
+            while i < n {
+                let b = base[i]
+                if b == 0x5C /* \ */ {
+                    let next = i &+ 1
+                    if next < n {
+                        if base[next] < 0x80 {
+                            i = next &+ 1
+                        } else {
+                            let sIdx = u.index(u.startIndex, offsetBy: next)
+                            i = u.distance(from: u.startIndex, to: src.index(after: sIdx))
+                        }
+                        continue
+                    }
+                }
+                if b == 0x0A /* \n */ { return (nil, i &+ 1) }
+                if b == target { return (i, i) }
+                i &+= 1
+            }
+            return (nil, n)
+        }
+        if let fast {
+            return (fast.found.map { u.index(u.startIndex, offsetBy: $0) }, u.index(u.startIndex, offsetBy: fast.stoppedAt))
+        }
         let end = u.endIndex
         var i = start
         while i < end {
@@ -992,6 +1026,36 @@ extension MarkdownText {
         return (nil, end)
     }
     private static func findMatchingParenUTF8(_ src: String, _ u: String.UTF8View, openIdx: String.Index) -> String.Index? {
+        let startOffset = u.distance(from: u.startIndex, to: openIdx)
+        let fast: Int?? = u.withContiguousStorageIfAvailable { buf -> Int? in
+            guard let base = buf.baseAddress else { return nil }
+            let n = buf.count
+            var depth = 0
+            var i = startOffset
+            while i < n {
+                let b = base[i]
+                if b == 0x5C /* \ */ {
+                    let next = i &+ 1
+                    if next < n {
+                        if base[next] < 0x80 {
+                            i = next &+ 1
+                        } else {
+                            let sIdx = u.index(u.startIndex, offsetBy: next)
+                            i = u.distance(from: u.startIndex, to: src.index(after: sIdx))
+                        }
+                        continue
+                    }
+                }
+                if b == 0x0A /* \n */ { return nil }
+                if b == 0x28 /* ( */ { depth &+= 1 }
+                else if b == 0x29 /* ) */ { depth &-= 1; if depth == 0 { return i } }
+                i &+= 1
+            }
+            return nil
+        }
+        if let fast {
+            return fast.map { u.index(u.startIndex, offsetBy: $0) }
+        }
         let end = u.endIndex
         var depth = 0
         var i = openIdx
@@ -1012,6 +1076,82 @@ extension MarkdownText {
         return nil
     }
     private static func findClosingDelimUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, delimByte: UInt8, count: Int, checkWord: Bool) -> String.Index? {
+        let startOffset = u.distance(from: u.startIndex, to: start)
+        let fast: Int?? = u.withContiguousStorageIfAvailable { buf -> Int? in
+            guard let base = buf.baseAddress else { return nil }
+            let n = buf.count
+            var i = startOffset
+            while i < n {
+                let b = base[i]
+                if b == 0x5C /* \ */ {
+                    let next = i &+ 1
+                    if next < n {
+                        if base[next] < 0x80 {
+                            i = next &+ 1
+                        } else {
+                            let sIdx = u.index(u.startIndex, offsetBy: next)
+                            i = u.distance(from: u.startIndex, to: src.index(after: sIdx))
+                        }
+                        continue
+                    }
+                }
+                if b == 0x60 /* ` */ {
+                    var ticks = 0
+                    var tIdx = i
+                    while tIdx < n && base[tIdx] == 0x60 { ticks &+= 1; tIdx &+= 1 }
+                    var pos = tIdx
+                    var foundClose: Int? = nil
+                    while pos < n {
+                        guard let hit = memchr(base.advanced(by: pos), 0x60, n - pos) else { break }
+                        let idx = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                        if ticks == 1 { foundClose = idx; break }
+                        var p = idx &+ 1
+                        var k = 1
+                        while k < ticks && p < n && base[p] == 0x60 { p &+= 1; k &+= 1 }
+                        if k == ticks { foundClose = idx; break }
+                        pos = idx &+ 1
+                    }
+                    if let closeIdx = foundClose {
+                        i = closeIdx &+ ticks
+                        continue
+                    }
+                }
+                if b == delimByte {
+                    var p = i &+ 1
+                    var k = 1
+                    while k < count && p < n && base[p] == delimByte {
+                        p &+= 1
+                        k &+= 1
+                    }
+                    if k == count && i > 0 {
+                        let prevOK: Bool
+                        let pb = base[i &- 1]
+                        if pb < 0x80 {
+                            prevOK = !isASCIIWSByte(pb)
+                        } else {
+                            let sIdx = u.index(u.startIndex, offsetBy: i)
+                            prevOK = !src[src.index(before: sIdx)].isWhitespace
+                        }
+                        if prevOK {
+                            if !checkWord || p >= n { return i }
+                            let nb = base[p]
+                            if nb < 0x80 {
+                                if !isASCIIWordByte(nb) { return i }
+                            } else {
+                                let pIdx = u.index(u.startIndex, offsetBy: p)
+                                let ch = src[pIdx]
+                                if !(ch.isLetter || ch.isNumber) { return i }
+                            }
+                        }
+                    }
+                }
+                i &+= 1
+            }
+            return nil
+        }
+        if let fast {
+            return fast.map { u.index(u.startIndex, offsetBy: $0) }
+        }
         let end = u.endIndex
         var i = start
         while i < end {

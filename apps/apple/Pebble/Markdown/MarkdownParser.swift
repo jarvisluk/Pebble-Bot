@@ -155,6 +155,48 @@ extension MarkdownText {
         let startIdx = s.utf8.index(s.utf8.startIndex, offsetBy: min(startOffset, s.utf8.count))
         return s.utf8[startIdx...].contains(target)
     }
+    private static func fastNormalizeCRLF(_ src: String) -> (normalized: String, hasCrLf: Bool) {
+        guard containsUTF8Byte(src, 0x0D) else { return (src, false) }
+        let fast: (String, Bool)? = src.utf8.withContiguousStorageIfAvailable { buf -> (String, Bool) in
+            let n = buf.count
+            guard let base = buf.baseAddress, n >= 2 else { return (src, false) }
+            var copyStart = -1
+            var pos = 0
+            while pos + 1 < n {
+                guard let hit = memchr(base.advanced(by: pos), 0x0D, n - pos) else { break }
+                let r = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                if r + 1 < n && base[r + 1] == 0x0A {
+                    copyStart = r
+                    break
+                }
+                pos = r &+ 1
+            }
+            guard copyStart >= 0 else { return (src, false) }
+            var out = [UInt8]()
+            out.reserveCapacity(n - 1)
+            if copyStart > 0 {
+                out.append(contentsOf: UnsafeBufferPointer(start: base, count: copyStart))
+            }
+            var i = copyStart &+ 1 // skip '\r'; keep '\n'
+            while i < n {
+                guard let hit = memchr(base.advanced(by: i), 0x0D, n - i) else {
+                    out.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: n - i))
+                    break
+                }
+                let r = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                if r + 1 < n && base[r + 1] == 0x0A {
+                    if r > i { out.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: r - i)) }
+                    i = r &+ 1 // skip '\r'; next iteration emits '\n'
+                } else {
+                    out.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: r - i + 1))
+                    i = r &+ 1
+                }
+            }
+            return (String(decoding: out, as: UTF8.self), true)
+        }
+        if let fast { return fast }
+        return src.contains("\r\n") ? (src.replacingOccurrences(of: "\r\n", with: "\n"), true) : (src, false)
+    }
     static func hasCachedBlocks(_ src: String) -> Bool { parsedCache.object(forKey: src as NSString) != nil }
     static func parse(_ src: String, useCache: Bool = true) -> [Block] {
         let cacheKey: NSString? = useCache ? (src as NSString) : nil
@@ -166,8 +208,7 @@ extension MarkdownText {
                !containsUTF8ByteFrom(src, 0x0D, from: hit.prefixUTF8Count) {
                 return parseStreamingWithMatch(raw: src, normalized: src, hasCrLf: false, hit: hit)
             }
-            let hasCrLf = containsUTF8Byte(src, 0x0D) && src.contains("\r\n")
-            let normalized = hasCrLf ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
+            let (normalized, hasCrLf) = fastNormalizeCRLF(src)
             if hasCrLf, let exact = streamParseCache.matchExactFull(for: normalized) {
                 streamParseCache.storeExactFull(raw: src, normalized: normalized, blocks: exact)
                 return exact
@@ -175,7 +216,7 @@ extension MarkdownText {
             let hit = streamParseCache.matchLongestPrefix(for: normalized)
             return parseStreamingWithMatch(raw: src, normalized: normalized, hasCrLf: hasCrLf, hit: hit)
         }
-        let normalized = containsUTF8Byte(src, 0x0D) && src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
+        let normalized = fastNormalizeCRLF(src).normalized
         let out = parseNormalized(normalized, useCache: true)
         if let cacheKey { parsedCache.setObject(ParsedBlocksBox(out), forKey: cacheKey) }
         return out
