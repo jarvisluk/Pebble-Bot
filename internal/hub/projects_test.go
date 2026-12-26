@@ -852,3 +852,108 @@ func TestHubAttachAndAddProjectMultiRootCommit(t *testing.T) {
 		t.Fatalf("expected ErrRootCommitMismatch for AddProject upstream with unrelated expected root, got %v", err)
 	}
 }
+
+func TestSyncProjectMirrorsFromPeerSerializesWithLockProject(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-primary", Name: "Primary"}
+	})
+	h2, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-standby", Name: "Standby"}
+	})
+	repo := filepath.Join(tmp, "repo")
+	initHubTestRepo(t, repo, "readme.txt", "v1\n")
+
+	ctx := context.Background()
+	tbMustf(t, tbDrop1(h1.AddProject(ctx, ProjectCreateRequest{
+		ID:           "lock-race-proj",
+		Name:         "Lock Race Proj",
+		InitialMount: &ProjectInitialMount{NodeID: "local", Path: repo},
+	})), "h1.AddProject failed: %v")
+	tbMustf(t, tbDrop1(h2.AddProject(ctx, ProjectCreateRequest{
+		ID:   "lock-race-proj",
+		Name: "Lock Race Proj",
+	})), "h2.AddProject failed: %v")
+
+	const peerTok = "lock-test-tok"
+	gitHandler := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors: h1.Mirrors(), PathPrefix: "/api/git/",
+		Authorize: func(r *http.Request, projectID, service string) (project.SmartHTTPAuth, error) {
+			if r.Header.Get("Authorization") != "Bearer "+peerTok {
+				return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "bad token"}
+			}
+			return project.SmartHTTPAuth{RefNamespace: h1.ProjectRefNamespace(projectID), AllowWrite: false}, nil
+		},
+	})
+	primarySrv := httptest.NewServer(gitHandler)
+	defer primarySrv.Close()
+
+	// Prime h2's inspect cache before holding the per-project mirror lock.
+	_, err := h2.Mirrors().EnsureMirror(ctx, "lock-race-proj")
+	tbFailIf(t, err != nil, "EnsureMirror failed: %v", err)
+	beforeSt, err := h2.Mirrors().InspectMirror(ctx, "lock-race-proj")
+	tbFailIf(t, err != nil || len(beforeSt.Nodes) != 0, "expected empty standby mirror before sync, got nodes=%d err=%v", len(beforeSt.Nodes), err)
+
+	unlock := h2.Mirrors().LockProject("lock-race-proj")
+	doneCh := make(chan struct {
+		synced int
+		err    error
+	}, 1)
+	go func() {
+		synced, syncErr := h2.SyncProjectMirrorsFromPeerWithDigests(ctx, primarySrv.URL, peerTok, map[string]string{"lock-race-proj": "peer-digest-changed"}, true)
+		doneCh <- struct {
+			synced int
+			err    error
+		}{synced: synced, err: syncErr}
+	}()
+
+	// SyncProjectMirrorsFromPeerWithDigests must block while LockProject is held.
+	select {
+	case res := <-doneCh:
+		unlock()
+		t.Fatalf("expected peer mirror sync to wait for LockProject, but it finished early: synced=%d err=%v", res.synced, res.err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	unlock()
+
+	select {
+	case res := <-doneCh:
+		tbFailIf(t, res.err != nil || res.synced != 1, "peer mirror sync failed after unlock: synced=%d err=%v", res.synced, res.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for peer mirror sync after releasing LockProject")
+	}
+
+	// Inspect cache must reflect newly fetched refs after peer mirror sync.
+	afterSt, err := h2.Mirrors().InspectMirror(ctx, "lock-race-proj")
+	tbFailIf(t, err != nil || len(afterSt.Nodes) != 1, "expected 1 synced node in standby mirror, got nodes=%d err=%v", len(afterSt.Nodes), err)
+}
+
+func TestProjectSyncTickRecordsMissingMountError(t *testing.T) {
+	t.Parallel()
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist-repo")
+	syncEnabled := true
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{
+			ID:   "hub-missing-mount",
+			Name: "Hub Missing Mount",
+			Workspaces: []config.NodeWorkspaceConfig{{
+				ID:          "missing-ws",
+				Name:        "Missing WS",
+				Path:        missingPath,
+				ProjectID:   "missing-proj",
+				SyncEnabled: &syncEnabled,
+			}},
+		}
+		cfg.Projects = []project.ProjectConfig{{
+			ID:   "missing-proj",
+			Name: "Missing Project",
+		}}
+	})
+	h.SetProjectSyncIntervals(time.Hour, time.Hour, time.Hour)
+
+	h.projectSyncTick(context.Background())
+
+	_, lastErr, _, _ := h.getMountRuntime("missing-proj", "hub-missing-mount", missingPath)
+	tbFailIf(t, strings.TrimSpace(lastErr) == "", "expected projectSyncTick to record lastError for missing mount path %q", missingPath)
+}

@@ -190,6 +190,13 @@ func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))
 }
 func (m *MirrorManager) MirrorsDir() string { return m.mirrorsDir }
+
+// LockProject acquires the per-project mirror mutex so callers that execute
+// direct git operations against a mirror repository serialize against
+// FetchUpstream, receive-pack, and concurrent peer mirror syncs.
+func (m *MirrorManager) LockProject(projectID string) func() {
+	return m.lockProject(projectID)
+}
 func (m *MirrorManager) lockProject(projectID string) func() {
 	m.mu.Lock()
 	pm, ok := m.locks[projectID]

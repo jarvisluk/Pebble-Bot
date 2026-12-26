@@ -49,7 +49,6 @@ var windowsExecAllowlist = map[string]string{
 	"internal/harness/opencode_api.go":   "legacy harness probe; migrate to procutil.HideWindow",
 	"internal/harness/pi.go":             "legacy harness spawn; migrate to procutil.HideWindow",
 	"internal/harness/quota.go":          "legacy harness probe; migrate to procutil.HideWindow",
-	"internal/hub/projects.go":           "legacy git helper; migrate to procutil.HideWindow",
 	"internal/mcp/aggregator.go":         "legacy mcp spawn; migrate to procutil.HideWindow",
 	"internal/node/project_sync.go":      "legacy git helper; migrate to procutil.HideWindow",
 	"internal/project/context.go":        "legacy git helper; migrate to procutil.HideWindow",

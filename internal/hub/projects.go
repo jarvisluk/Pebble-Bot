@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
+	"github.com/jarvisluk/pebble-kit/procutil"
 	"bytes"
 	"cmp"
 	"context"
@@ -2349,9 +2350,19 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
 				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, AutoFastForward: autoFF})
 				fcancel()
-				if ferr == nil && (fres == nil || !fres.Deferred) {
+				if ferr != nil {
+					h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, ferr)
 					h.projectsMu.Lock()
-					if st.fetchQueued = false; dueReconcile {
+					st.fetchQueued = false
+					if dueReconcile {
+						st.lastReconcile = now
+					}
+					h.projectsMu.Unlock()
+				} else if fres == nil || !fres.Deferred {
+					h.projectsMu.Lock()
+					st.fetchQueued = false
+					st.lastError = ""
+					if dueReconcile {
 						st.lastReconcile = now
 					}
 					h.projectsMu.Unlock()
@@ -2368,7 +2379,11 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
 		digest, derr := project.ComputeRefsDigest(dctx, ws.Path)
 		dcancel()
-		if derr != nil || digest == "" {
+		if derr != nil {
+			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, derr)
+			continue
+		}
+		if digest == "" {
 			continue
 		}
 		shouldPush := false
@@ -3048,19 +3063,32 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 				beforeDigest, _ := h.mirrorRefsDigestCached(proj.ID, ns)
 				peerGitURL := base + "/api/git/" + proj.ID + ".git"
 				args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "fetch", "--prune", "--no-tags", peerGitURL, fmt.Sprintf("+%s/*:%s/*", ns, ns), fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix)}
-				cmd := exec.CommandContext(ctx, "git", args...)
-				cmd.Env = baseEnv
-				var stderr bytes.Buffer
-				cmd.Stderr = &stderr
-				if err := cmd.Run(); err != nil {
-					msg := strings.TrimSpace(stderr.String())
-					if tok != "" && len(tok) >= 4 {
-						msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+				skipNotFound, fetchErr := func() (bool, error) {
+					unlock := h.mirrors.LockProject(proj.ID)
+					defer unlock()
+					cmd := exec.CommandContext(ctx, "git", args...)
+					procutil.HideWindowNoConsole(cmd)
+					cmd.Env = baseEnv
+					var stderr bytes.Buffer
+					cmd.Stderr = &stderr
+					if err := cmd.Run(); err != nil {
+						msg := strings.TrimSpace(stderr.String())
+						if tok != "" && len(tok) >= 4 {
+							msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+						}
+						if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
+							return true, nil
+						}
+						return false, fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg)
 					}
-					if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
-						continue
-					}
-					recordErr(fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg))
+					h.mirrors.InvalidateInspectCache(proj.ID)
+					return false, nil
+				}()
+				if skipNotFound {
+					continue
+				}
+				if fetchErr != nil {
+					recordErr(fetchErr)
 					continue
 				}
 				synced.Add(1)
@@ -3119,6 +3147,7 @@ func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToke
 	refspec := fmt.Sprintf("+%s/%s/*:%s/%s/*", ns, sourceNodeID, ns, sourceNodeID)
 	args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "push", "--prune", "--no-tags", peerGitURL, refspec}
 	cmd := exec.CommandContext(ctx, "git", args...)
+	procutil.HideWindowNoConsole(cmd)
 	cmd.Env = baseEnv
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
