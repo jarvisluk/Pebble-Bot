@@ -98,6 +98,10 @@ const (
 	lazyStmtIncrementInFlightRunRecovery
 	lazyStmtGetInFlightRunRecoveryCount
 	lazyStmtCreateRipple
+	lazyStmtListRipplesAll
+	lazyStmtListRipplesByBot
+	lazyStmtListRipplesByStatus
+	lazyStmtListRipplesByBotStatus
 	lazyStmtMarkDeliveriesDead
 	lazyStmtCount
 )
@@ -553,6 +557,10 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	`, isRead: false},
 	lazyStmtGetInFlightRunRecoveryCount: {query: `SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, isRead: false},
 	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},
+	lazyStmtListRipplesAll:              {query: `SELECT ` + rippleSelectCols + ` FROM ripples ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
+	lazyStmtListRipplesByBot:            {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
+	lazyStmtListRipplesByStatus:         {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
+	lazyStmtListRipplesByBotStatus:      {query: `SELECT ` + rippleSelectCols + ` FROM ripples WHERE bot_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, isRead: true},
 	lazyStmtMarkDeliveriesDead: {query: `
 		UPDATE agent_deliveries
 		SET status = 'dead', updated_at = ?

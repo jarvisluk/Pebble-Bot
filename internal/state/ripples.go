@@ -131,6 +131,7 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	}
 	if err == nil {
 		s.rippleByIDCache.bump()
+		s.rippleListCache.bump()
 	}
 	return r, err
 }
@@ -194,6 +195,7 @@ func (s *Store) UpdateRipple(r Ripple) error {
 		return ErrRippleNotFound
 	}
 	s.rippleByIDCache.bump()
+	s.rippleListCache.bump()
 	return nil
 }
 func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost float64) error {
@@ -218,6 +220,7 @@ func (s *Store) IncrementRippleStats(rippleID string, deltaTurns int, deltaCost 
 	}
 	if err == nil {
 		s.rippleByIDCache.bump()
+		s.rippleListCache.bump()
 	}
 	return err
 }
@@ -228,31 +231,57 @@ func (s *Store) ListRipples(botID string, filter RippleListFilter) ([]Ripple, er
 	limit := filter.Limit
 	zzIf(limit <= 0, func() { limit = 30 })
 	limit = min(limit, 200)
-	var where []string
-	var args []any
-	if b := strings.TrimSpace(botID); b != "" {
-		where, args = append(where, "bot_id = ?"), append(args, b)
+	b := strings.TrimSpace(botID)
+	st := strings.TrimSpace(filter.Status)
+	key := rippleListCacheKey{botID: b, status: st, limit: limit}
+	cached, ver, hit := s.rippleListCache.get(key)
+	if hit {
+		if len(cached) == 0 {
+			return []Ripple{}, nil
+		}
+		out := make([]Ripple, len(cached))
+		copy(out, cached)
+		return out, nil
 	}
-	if st := strings.TrimSpace(filter.Status); st != "" {
-		where, args = append(where, "status = ?"), append(args, st)
-	}
-	clause := ""
-	zzIf(len(where) > 0, func() { clause = "WHERE " + strings.Join(where, " AND ") })
-	args = append(args, limit)
-	rows, err := s.reader().Query(
-		`
-		SELECT `+rippleSelectCols+`
-		FROM ripples
-		`+clause+`
-		ORDER BY created_at DESC, rowid DESC
-		LIMIT ?
-	`,
-		args...,
+	var (
+		rows *sql.Rows
+		err  error
 	)
+	switch {
+	case b != "" && st != "":
+		if ps := s.getLazyStmt(lazyStmtListRipplesByBotStatus); ps != nil {
+			rows, err = ps.Query(b, st, limit)
+		} else {
+			rows, err = s.reader().Query(`SELECT `+rippleSelectCols+` FROM ripples WHERE bot_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, b, st, limit)
+		}
+	case b != "":
+		if ps := s.getLazyStmt(lazyStmtListRipplesByBot); ps != nil {
+			rows, err = ps.Query(b, limit)
+		} else {
+			rows, err = s.reader().Query(`SELECT `+rippleSelectCols+` FROM ripples WHERE bot_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, b, limit)
+		}
+	case st != "":
+		if ps := s.getLazyStmt(lazyStmtListRipplesByStatus); ps != nil {
+			rows, err = ps.Query(st, limit)
+		} else {
+			rows, err = s.reader().Query(`SELECT `+rippleSelectCols+` FROM ripples WHERE status = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`, st, limit)
+		}
+	default:
+		if ps := s.getLazyStmt(lazyStmtListRipplesAll); ps != nil {
+			rows, err = ps.Query(limit)
+		} else {
+			rows, err = s.reader().Query(`SELECT `+rippleSelectCols+` FROM ripples ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	return scanAllRows(rows, scanRippleRow, 8)
+	out, err := scanAllRows(rows, scanRippleRow, 8)
+	if err != nil {
+		return nil, err
+	}
+	s.rippleListCache.put(key, ver, cloneRipples(out), 128)
+	return out, nil
 }
 func (s *Store) ListRipplesWithTargetWorktree() ([]Ripple, error) {
 	if s == nil || s.reader() == nil {
@@ -378,6 +407,7 @@ func (s *Store) AppendRipplePost(p RipplePost) (RipplePost, error) {
 		_, _ = s.db.Exec(`UPDATE ripples SET updated_at = ? WHERE id = ?`, p.CreatedAt, rid)
 	}
 	s.rippleByIDCache.bump()
+	s.rippleListCache.bump()
 	s.ripplePostCountCache.bump()
 	s.rippleLatestPostCache.bump()
 	return p, nil

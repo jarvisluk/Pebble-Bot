@@ -188,6 +188,7 @@ func (s *Store) PurgeBotData(botID string) error {
 	s.routineSlotDoneCache.bump()
 	s.latestStageCache.bump()
 	s.rippleByIDCache.bump()
+	s.rippleListCache.bump()
 	s.ripplePostCountCache.bump()
 	s.rippleLatestPostCache.bump()
 	s.attachmentByIDCache.bump()

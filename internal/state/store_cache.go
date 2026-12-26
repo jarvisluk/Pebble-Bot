@@ -145,6 +145,21 @@ type routinePairKey struct {
 	routineID string
 }
 
+type rippleListCacheKey struct {
+	botID  string
+	status string
+	limit  int
+}
+
+func cloneRipples(in []Ripple) []Ripple {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Ripple, len(in))
+	copy(out, in)
+	return out
+}
+
 func cloneRipplePost(p *RipplePost) *RipplePost {
 	if p == nil {
 		return nil

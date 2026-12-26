@@ -214,6 +214,7 @@ type Store struct {
 	vaultRecordsCache                             versionedCache[struct{}, vaultRecordsSnapshot]
 	pendingDelivCountCache                        versionedCache[pendingDelivCacheKey, int]
 	rippleByIDCache                               versionedCache[string, optVal[Ripple]]
+	rippleListCache                               versionedCache[rippleListCacheKey, []Ripple]
 	ripplePostCountCache                          versionedCache[string, int]
 	rippleLatestPostCache                         versionedCache[string, *RipplePost]
 	latestRoutineRunCache                         versionedCache[routinePairKey, optVal[RoutineRun]]
