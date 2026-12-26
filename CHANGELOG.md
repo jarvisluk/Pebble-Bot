@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.94] - 2026-12-26
+
+### Features
+- **harness**: sync OpenAI >272K & Gemini 2.5 Pro >200K long-context billing rules, GPT-6 30m cache writes, and MiniMax-M4 (`0c13f5bea`)
+
+### Bug Fixes
+- **context**: drop legacy deferred archive notice and label compact rotation pills (`e75c87176`)
+- **state**: track minimum (created_at, id) per turn key in loadContextStatsTurnRows (`82502176a`)
+- **a11y**: preserve 48dp IconButton targets in Android VoiceRecordingHud, raise Apple vocab chip remove hit target, and guard voice/ package (`55098b4c7`)
+
+### Performance
+- **mobile**: optimize streaming markdown cache, chunk batching, and SSE refresh coalescing (`93174ccd4`)
+- **web**: extract reducedMotion helper and guard redundant bot_status SSE updates (`3e1739de0`)
+- **hub**: slab-allocate BotStatus slices, pool task count map, and batch pool env fingerprint keys (`0379ac8bc`)
+- **channel**: cache bot-message ETags, avoid admin principal boxing, and trim bootstrap/sync-delta allocs (`4c6efc78f`)
+- **state**: cache ListRipples with versioned invalidation and lazy prepared statements (`b38f72c3c`)
+- **mobile-voice**: batch PCM16 buffer writes, avoid VoiceRecordingHud relayout/allocs, and direct-write Swift WAV encoder (`4e9f65174`)
+- **web**: reuse cached reduced-motion query, guard jump pin reset, and bail out on missing wakeup bot (`f640c8b72`)
+- **harness**: avoid stream decoder const-string allocs and noReply holdBuf alloc (`9b0c57f06`)
+- **channel**: avoid header slice allocs on JSON/ETag/gzip paths and reuse WS frame buffers (`5c5ee96a7`)
+- **state**: batch session metadata lookups, drop temp B-tree sort, and trim snippet/obs allocations (`214d8da56`)
+- **mobile**: cache apple bot history reads, guard wakeup writes, drop duplicate connect_stage branch (`3c74eb83b`)
+- **web**: cache reduced-motion query, tighten LiveTurn deps, and guard empty resync state (`491f75dc3`)
+- **hub**: avoid sha256 concat/fmt copies, type context receipt JSON, RLock SyncConfigSnapshot (`372a72ffb`)
+- **syncer**: fix io.CopyBuffer pool bypass and trim project hot-path overhead (`83929113b`)
+- **memory**: lazy MMR pruning, zero-alloc ngram pair hash, single-pass secret scan (`5f91bb32d`)
+
+### Documentation
+- **prompt**: remove stale pre-expiry warm compaction, sync voice input, context receipts, and routine self-toggle (`57e65a201`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 526c4be (`ee12c48a6`)
+- **deps**: bump pebble-kit to 4659dc4 (`68d344020`)
+- **ci**: stabilize desktop setup route test and webPerfR7 i18n benchmark (`3aadfe204`)
+
 ## [v0.3.86] - 2026-12-25
 
 ### Features
