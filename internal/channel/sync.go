@@ -1384,21 +1384,31 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	rawQ := r.URL.RawQuery
-	var afterMsgID int64
-	if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-			afterMsgID = n
-		}
-	}
-	afterRunAt := strings.TrimSpace(queryParamFast(rawQ, "afterRunAt"))
-	afterAckAt := strings.TrimSpace(queryParamFast(rawQ, "afterAckAt"))
-	rawSessionAt, hasSessionParam := queryParamFastOK(rawQ, "afterSessionAt")
-	afterSessionAt := strings.TrimSpace(rawSessionAt)
-	excludeOrigin := strings.TrimSpace(queryParamFast(rawQ, "excludeOrigin"))
+	var (
+		afterMsgID      int64
+		afterRunAt      string
+		afterAckAt      string
+		afterSessionAt  string
+		hasSessionParam bool
+		excludeOrigin   string
+	)
 	limit := 1000
-	if rawLim := strings.TrimSpace(queryParamFast(rawQ, "limit")); rawLim != "" {
-		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
-			limit = n
+	if rawQ != "" {
+		if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+				afterMsgID = n
+			}
+		}
+		afterRunAt = strings.TrimSpace(queryParamFast(rawQ, "afterRunAt"))
+		afterAckAt = strings.TrimSpace(queryParamFast(rawQ, "afterAckAt"))
+		var rawSessionAt string
+		rawSessionAt, hasSessionParam = queryParamFastOK(rawQ, "afterSessionAt")
+		afterSessionAt = strings.TrimSpace(rawSessionAt)
+		excludeOrigin = strings.TrimSpace(queryParamFast(rawQ, "excludeOrigin"))
+		if rawLim := strings.TrimSpace(queryParamFast(rawQ, "limit")); rawLim != "" {
+			if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
+				limit = n
+			}
 		}
 	}
 	store := s.hub.Store()
@@ -1428,15 +1438,17 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if len(msgs) > 0 {
-		haveSess := make(map[string]bool, len(sessions))
+		haveSess := make(map[string]struct{}, len(sessions))
 		for _, sess := range sessions {
-			haveSess[sess.ID] = true
+			haveSess[sess.ID] = struct{}{}
 		}
 		var missingIDs []string
 		for _, m := range msgs {
-			if sid := strings.TrimSpace(m.SessionID); sid != "" && !haveSess[sid] {
-				haveSess[sid] = true
-				missingIDs = append(missingIDs, sid)
+			if sid := strings.TrimSpace(m.SessionID); sid != "" {
+				if _, ok := haveSess[sid]; !ok {
+					haveSess[sid] = struct{}{}
+					missingIDs = append(missingIDs, sid)
+				}
 			}
 		}
 		if len(missingIDs) > 0 {

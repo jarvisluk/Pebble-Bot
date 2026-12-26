@@ -226,6 +226,9 @@ type botMsgHTTPCacheKey struct {
 type botMsgHTTPCacheEntry struct {
 	epoch           string
 	ver, rewriteVer uint64
+	etag            string
+	etagVal         []string
+	weakETagVal     []string
 	raw, gz         []byte
 }
 type mediaTicket struct {
@@ -1275,17 +1278,22 @@ var (
 	canonicalHeaderApp          = http.CanonicalHeaderKey(compat.HeaderApp)
 	canonicalHeaderH2C          = http.CanonicalHeaderKey("X-Pebble-H2C")
 	canonicalHeaderAcceptGzip   = http.CanonicalHeaderKey("X-Pebble-Accept-Gzip")
-	canonicalHeaderContentType  = "Content-Type"
-	canonicalHeaderCacheControl = "Cache-Control"
-	canonicalHeaderVary         = "Vary"
-	headerValProtocol           = []string{currentProtocolHeaderVal}
-	headerValVersion            = []string{protocol.AppVersion}
-	headerValApp                = []string{compat.AppPebble}
-	headerValOne                = []string{"1"}
-	headerValJSONUTF8           = []string{"application/json; charset=utf-8"}
-	headerValJSON               = []string{"application/json"}
-	headerValNoCache            = []string{"no-cache"}
-	headerValAcceptEncoding     = []string{"Accept-Encoding"}
+	canonicalHeaderContentType     = "Content-Type"
+	canonicalHeaderCacheControl    = "Cache-Control"
+	canonicalHeaderVary            = "Vary"
+	canonicalHeaderETag            = "Etag"
+	canonicalHeaderIfNoneMatch     = "If-None-Match"
+	canonicalHeaderContentLength   = "Content-Length"
+	canonicalHeaderContentEncoding = "Content-Encoding"
+	headerValProtocol              = []string{currentProtocolHeaderVal}
+	headerValVersion               = []string{protocol.AppVersion}
+	headerValApp                   = []string{compat.AppPebble}
+	headerValOne                   = []string{"1"}
+	headerValJSONUTF8              = []string{"application/json; charset=utf-8"}
+	headerValJSON                  = []string{"application/json"}
+	headerValNoCache               = []string{"no-cache"}
+	headerValAcceptEncoding        = []string{"Accept-Encoding"}
+	headerValGzip                  = []string{"gzip"}
 )
 
 func isLoopbackRequestHost(host string) bool {

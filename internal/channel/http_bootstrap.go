@@ -342,25 +342,28 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 	if r != nil && r.URL != nil {
 		rawQ = r.URL.RawQuery
 	}
-	activeBot := strings.TrimSpace(queryParamFast(rawQ, "activeBot"))
-	activeBotAfterID := strings.TrimSpace(queryParamFast(rawQ, "activeBotAfterId"))
-	activeBotEtag := strings.TrimSpace(queryParamFast(rawQ, "activeBotEtag"))
+	var activeBot, activeBotAfterID, activeBotEtag string
 	messagesLimit := 200
-	if raw := strings.TrimSpace(queryParamFast(rawQ, "messagesLimit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			messagesLimit = n
-		}
-	}
 	tasksLimit := 50
-	if raw := strings.TrimSpace(queryParamFast(rawQ, "tasksLimit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			tasksLimit = n
-		}
-	}
 	ripplesLimit := 20
-	if raw := strings.TrimSpace(queryParamFast(rawQ, "ripplesLimit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			ripplesLimit = n
+	if rawQ != "" {
+		activeBot = strings.TrimSpace(queryParamFast(rawQ, "activeBot"))
+		activeBotAfterID = strings.TrimSpace(queryParamFast(rawQ, "activeBotAfterId"))
+		activeBotEtag = strings.TrimSpace(queryParamFast(rawQ, "activeBotEtag"))
+		if raw := strings.TrimSpace(queryParamFast(rawQ, "messagesLimit")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				messagesLimit = n
+			}
+		}
+		if raw := strings.TrimSpace(queryParamFast(rawQ, "tasksLimit")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				tasksLimit = n
+			}
+		}
+		if raw := strings.TrimSpace(queryParamFast(rawQ, "ripplesLimit")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+				ripplesLimit = n
+			}
 		}
 	}
 
@@ -590,6 +593,16 @@ func compactBotStatusPreviews(sts []hub.BotStatus) []hub.BotStatus {
 	if len(sts) == 0 {
 		return sts
 	}
+	needsCompact := false
+	for i := range sts {
+		if sts[i].LastMessage != nil {
+			needsCompact = true
+			break
+		}
+	}
+	if !needsCompact {
+		return sts
+	}
 	out := make([]hub.BotStatus, len(sts))
 	copy(out, sts)
 	for i := range out {
@@ -639,6 +652,16 @@ func compactBootstrapTasks(tasks []state.BotTask) []state.BotTask {
 	if len(tasks) == 0 {
 		return tasks
 	}
+	needsCompact := false
+	for i := range tasks {
+		if isTerminalTaskStatus(tasks[i].Status) {
+			needsCompact = true
+			break
+		}
+	}
+	if !needsCompact {
+		return tasks
+	}
 	out := make([]state.BotTask, len(tasks))
 	for i, t := range tasks {
 		if isTerminalTaskStatus(t.Status) {
@@ -664,13 +687,11 @@ func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
 	p := jsonBufPool.Get().(*pooledJSONEncoder)
 	p.buf.Reset()
 	err := p.enc.Encode(v)
-	defer func() {
-		if err == nil && p.buf.Cap() <= maxPooledJSONBufCap {
+	if err != nil {
+		if p.buf.Cap() <= maxPooledJSONBufCap {
 			p.buf.Reset()
 			jsonBufPool.Put(p)
 		}
-	}()
-	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
@@ -681,16 +702,30 @@ func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
 	}
 	etag := formatWeakSHA256ETag(sha256.Sum256(body))
 	h := w.Header()
-	h.Set("ETag", etag)
+	h[canonicalHeaderETag] = []string{etag}
 	h[canonicalHeaderCacheControl] = headerValNoCache
-	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+	var inm string
+	if r != nil {
+		if vals := r.Header[canonicalHeaderIfNoneMatch]; len(vals) > 0 {
+			inm = vals[0]
+		}
+	}
+	if inm != "" && etagMatches(inm, etag) {
 		w.WriteHeader(http.StatusNotModified)
+		if p.buf.Cap() <= maxPooledJSONBufCap {
+			p.buf.Reset()
+			jsonBufPool.Put(p)
+		}
 		return
 	}
 	h[canonicalHeaderContentType] = headerValJSON
-	h.Set("Content-Length", strconv.Itoa(len(body)))
+	h[canonicalHeaderContentLength] = []string{strconv.Itoa(len(body))}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
+	if p.buf.Cap() <= maxPooledJSONBufCap {
+		p.buf.Reset()
+		jsonBufPool.Put(p)
+	}
 }
 
 func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {

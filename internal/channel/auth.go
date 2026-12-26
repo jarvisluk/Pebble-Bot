@@ -46,7 +46,18 @@ func (p authPrincipal) canAccessProject(projectID string) bool {
 
 const authPrincipalKey ctxKey = 2
 
+var (
+	adminPrincipalVal any = authPrincipal{Kind: principalAdmin}
+	chiefPrincipalVal any = authPrincipal{Kind: principalAdmin, IsChief: true}
+)
+
 func withAuthPrincipal(ctx context.Context, p authPrincipal) context.Context {
+	if p.Kind == principalAdmin && p.TokenID == "" && p.NodeID == "" && len(p.Scopes) == 0 && p.BotID == "" && p.TaskID == "" && p.TaskKind == "" && p.DeviceID == "" && p.Role == "" && !p.CanApprove && !p.CanManageBots && len(p.AllowedProjects) == 0 {
+		if p.IsChief {
+			return context.WithValue(ctx, authPrincipalKey, chiefPrincipalVal)
+		}
+		return context.WithValue(ctx, authPrincipalKey, adminPrincipalVal)
+	}
 	return context.WithValue(ctx, authPrincipalKey, p)
 }
 func authPrincipalFromRequest(r *http.Request) authPrincipal {
