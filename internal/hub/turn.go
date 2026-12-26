@@ -79,6 +79,7 @@ type botLane struct {
 	stopping                                                                                                                         bool
 	queueMu                                                                                                                          sync.Mutex
 	pendingJobs                                                                                                                      []*queuedBotJob
+	inFlightClientMsgs                                                                                                               map[string]chan struct{}
 	nextMemSeq                                                                                                                       int64
 	wakeCh                                                                                                                           chan struct{}
 	queueHeld, stopRequested                                                                                                         atomic.Bool

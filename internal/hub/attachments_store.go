@@ -25,16 +25,52 @@ import (
 const stagedAttachmentTTL, chunkedUploadTTL, completedUploadRetainTTL, defaultUploadChunkBytes, attachmentGCInterval, runAttachmentStaleTTL = 24 * time.Hour, 6 * time.Hour, 10 * time.Minute, 1 << 20, 30 * time.Minute, 72 * time.Hour
 
 var (
-	ErrAttachmentNotFound = errors.New("attachment not found")
+	ErrAttachmentNotFound  = errors.New("attachment not found")
+	ErrAttachmentExpired   = errors.New("attachment expired or not found")
 	ErrAttachmentCommitted = errors.New("attachment already committed")
-	ErrAttachmentTooLarge = errors.New("attachment exceeds size limit")
-	ErrUploadNotFound = errors.New("chunked upload session not found")
+	ErrAttachmentTooLarge  = errors.New("attachment exceeds size limit")
+	ErrUploadNotFound      = errors.New("chunked upload session not found")
 	ErrUploadOffsetInvalid = errors.New("chunked upload offset mismatch")
-	ErrUploadHashMismatch = errors.New("chunked upload sha256 mismatch")
-	ErrUploadInterrupted = errors.New("upload stream interrupted before completion")
-	ErrUploadTimeout = errors.New("upload timed out")
-	ErrUploadEmpty = errors.New("attachment is empty")
+	ErrUploadHashMismatch  = errors.New("chunked upload sha256 mismatch")
+	ErrUploadInterrupted   = errors.New("upload stream interrupted before completion")
+	ErrUploadTimeout       = errors.New("upload timed out")
+	ErrUploadEmpty         = errors.New("attachment is empty")
 )
+
+type AttachmentExpiredError struct {
+	MissingIDs []string
+}
+
+func (e *AttachmentExpiredError) Error() string {
+	if e == nil || len(e.MissingIDs) == 0 {
+		return ErrAttachmentExpired.Error()
+	}
+	return fmt.Sprintf("attachment expired or not found: %s", strings.Join(e.MissingIDs, ", "))
+}
+
+func (e *AttachmentExpiredError) Unwrap() error {
+	return ErrAttachmentExpired
+}
+
+func isAttachmentRecordExpired(rec state.AttachmentRecord, now time.Time) bool {
+	if rec.Status == state.AttachmentStatusDeleted {
+		return true
+	}
+	if rec.Status != state.AttachmentStatusStaged {
+		return false
+	}
+	raw := strings.TrimSpace(rec.ExpiresAt)
+	if raw == "" {
+		return false
+	}
+	if exp, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return now.After(exp)
+	}
+	if exp, err := time.Parse(time.RFC3339, raw); err == nil {
+		return now.After(exp)
+	}
+	return false
+}
 
 func classifyUploadReadErr(err error) error {
 	if err == nil {
@@ -288,12 +324,16 @@ func (h *Hub) CheckInboundAttachmentByHash(ctx context.Context, botID, sha256Hex
 	att := h.cacheAndBuildInboundAttachment(rec, storagePath, true)
 	return AttachmentHashCheckResult{Hit: true, Attachment: &att}, nil
 }
-func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia, []harness.Attachment) {
+func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia, []harness.Attachment, error) {
 	if len(mediaIDs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var media []state.MessageMedia
-	var atts []harness.Attachment
+	now := h.now().UTC()
+	var (
+		media      []state.MessageMedia
+		atts       []harness.Attachment
+		missingIDs []string
+	)
 	for _, rawID := range mediaIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
@@ -303,20 +343,41 @@ func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia
 		entry, ok := h.inboundAtts[id]
 		h.inboundAttsMu.Unlock()
 		if ok {
+			if h.store != nil {
+				if rec, found, err := h.store.GetAttachment(id); err == nil && found {
+					storagePath := filepath.Join(h.mediaDir, rec.StorageMediaID())
+					st, serr := os.Stat(storagePath)
+					if isAttachmentRecordExpired(rec, now) || serr != nil || st.IsDir() {
+						h.inboundAttsMu.Lock()
+						delete(h.inboundAtts, id)
+						h.inboundAttsMu.Unlock()
+						missingIDs = append(missingIDs, id)
+						continue
+					}
+				}
+			}
 			media, atts = append(media, entry.media), append(atts, entry.att)
 			continue
 		}
+		resolved := false
 		if h.store != nil {
-			if rec, found, err := h.store.GetAttachment(id); err == nil && found && rec.Status != state.AttachmentStatusDeleted {
+			if rec, found, err := h.store.GetAttachment(id); err == nil && found && !isAttachmentRecordExpired(rec, now) {
 				storagePath := filepath.Join(h.mediaDir, rec.StorageMediaID())
 				if st, serr := os.Stat(storagePath); serr == nil && !st.IsDir() {
 					m, a := rec.ToMessageMedia(), harness.Attachment{ID: rec.ID, Kind: rec.Kind, Name: rec.Filename, MimeType: rec.MimeType, Path: storagePath, Size: rec.Size, BlobHash: rec.BlobHash, OriginPeerID: rec.OriginPeer, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary}
 					media, atts = append(media, m), append(atts, a)
+					resolved = true
 				}
 			}
 		}
+		if !resolved {
+			missingIDs = append(missingIDs, id)
+		}
 	}
-	return media, atts
+	if len(missingIDs) > 0 {
+		return nil, nil, &AttachmentExpiredError{MissingIDs: missingIDs}
+	}
+	return media, atts, nil
 }
 func (h *Hub) commitInboundAttachments(mediaIDs []string, sessionID, messageUID string) {
 	if len(mediaIDs) == 0 {

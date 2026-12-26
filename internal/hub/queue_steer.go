@@ -33,9 +33,10 @@ var (
 )
 
 type SendReceipt struct {
-	MessageID   string `json:"messageId,omitempty"`
-	AppliedMode string `json:"appliedMode"`
-	QueueItemID int64  `json:"queueItemId,omitempty"`
+	MessageID    string `json:"messageId,omitempty"`
+	AppliedMode  string `json:"appliedMode"`
+	QueueItemID  int64  `json:"queueItemId,omitempty"`
+	Deduplicated bool   `json:"deduplicated,omitempty"`
 }
 
 func normalizeDeliveryMode(raw string) string {
@@ -149,6 +150,7 @@ type botQueuePayload struct {
 	Source      string                `json:"source,omitempty"`
 	FromBotID   string                `json:"fromBotId,omitempty"`
 	Hop         int                   `json:"hop,omitempty"`
+	ClientMsgID string                `json:"clientMsgId,omitempty"`
 	Media       []state.MessageMedia  `json:"media,omitempty"`
 	Attachments []harness.Attachment  `json:"attachments,omitempty"`
 	Stage       *state.StageRef       `json:"stage,omitempty"`
@@ -197,7 +199,7 @@ func (q *queuedBotJob) toQueuedItem() state.QueuedItem {
 	}
 	kind, editable := state.ClassifyQueuedItem(q.job.opts.Source, q.job.opts.FromBotID)
 	display := state.FormatQueuedDisplayText(kind, txt)
-	return state.QueuedItem{ID: q.id, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: q.job.opts.Source, FromBotID: q.job.opts.FromBotID, Mode: q.mode, Priority: q.priority, Media: append([]state.MessageMedia(nil), q.media...), ReplyTo: cloneReplyTo(q.job.opts.ReplyTo), CreatedAt: q.createdAt}
+	return state.QueuedItem{ID: q.id, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: q.job.opts.Source, FromBotID: q.job.opts.FromBotID, Mode: q.mode, Priority: q.priority, Media: append([]state.MessageMedia(nil), q.media...), ReplyTo: cloneReplyTo(q.job.opts.ReplyTo), ClientMsgID: q.job.opts.ClientMsgID, CreatedAt: q.createdAt}
 }
 func (l *botLane) signalWake() {
 	select {
@@ -292,7 +294,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 		if strings.TrimSpace(p.Prompt) == "" && len(p.Attachments) == 0 {
 			continue
 		}
-		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), displayText: p.DisplayText}, d.Mode
+		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), displayText: p.DisplayText}, d.Mode
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
 		prio := d.Priority
 		if prio <= 0 {
@@ -326,17 +328,111 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 	if internalWakeup {
 		userMsg = h.appendInternalMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, From: from, To: to, Text: persistedText, Media: media})
 	} else {
-		userMsg = h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, Role: role, From: from, To: to, Text: persistedText, Media: media, ReplyTo: cloneReplyTo(opts.ReplyTo), Steered: opts.steered})
+		userMsg = h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, Role: role, From: from, To: to, Text: persistedText, Media: media, ReplyTo: cloneReplyTo(opts.ReplyTo), ClientMsgID: opts.ClientMsgID, Steered: opts.steered})
 	}
 	if len(opts.MediaIDs) > 0 {
 		h.commitInboundAttachments(opts.MediaIDs, sessID, userMsg.ID)
 	}
 	return userMsg, sessID, internalWakeup
 }
+func (l *botLane) acquireClientMsgFlight(ctx context.Context, clientMsgID string) (func(), error) {
+	if l == nil || clientMsgID == "" {
+		return func() {}, nil
+	}
+	for {
+		l.queueMu.Lock()
+		if waitCh, busy := l.inFlightClientMsgs[clientMsgID]; busy {
+			l.queueMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-l.stopCh:
+				return nil, ErrHubClosed
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if l.inFlightClientMsgs == nil {
+			l.inFlightClientMsgs = make(map[string]chan struct{})
+		}
+		doneCh := make(chan struct{})
+		l.inFlightClientMsgs[clientMsgID] = doneCh
+		l.queueMu.Unlock()
+		return func() {
+			l.queueMu.Lock()
+			if l.inFlightClientMsgs[clientMsgID] == doneCh {
+				delete(l.inFlightClientMsgs, clientMsgID)
+			}
+			l.queueMu.Unlock()
+			close(doneCh)
+		}, nil
+	}
+}
+
+func (h *Hub) findExistingBotClientMsgInLaneLocked(botID string, lane *botLane, clientMsgID string) (SendReceipt, bool) {
+	if clientMsgID == "" {
+		return SendReceipt{}, false
+	}
+	if h.store != nil {
+		if msgUID, ok := h.store.FindMessageByClientMsgID(botID, clientMsgID); ok {
+			return SendReceipt{MessageID: msgUID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+		}
+	} else if h.messages != nil {
+		if msgUID, ok := h.messages.FindByClientMsgID(botID, clientMsgID); ok {
+			return SendReceipt{MessageID: msgUID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+		}
+	}
+	if lane != nil {
+		for _, q := range lane.pendingJobs {
+			if q.job.opts.ClientMsgID != clientMsgID {
+				continue
+			}
+			if q.msgPersisted && q.job.userMsgID != "" {
+				return SendReceipt{MessageID: q.job.userMsgID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+			}
+			applied := AppliedDeliveryQueued
+			if q.mode == state.DeliveryModeQueuedFront {
+				applied = AppliedDeliveryQueuedFront
+			}
+			return SendReceipt{AppliedMode: applied, QueueItemID: q.id, Deduplicated: true}, true
+		}
+	}
+	if h.store != nil {
+		if d, ok := h.store.FindActiveDeliveryByClientMsgID(state.DeliveryTargetBot, botID, clientMsgID); ok {
+			applied := AppliedDeliveryQueued
+			if d.Mode == state.DeliveryModeQueuedFront {
+				applied = AppliedDeliveryQueuedFront
+			}
+			return SendReceipt{AppliedMode: applied, QueueItemID: d.ID, Deduplicated: true}, true
+		}
+	}
+	return SendReceipt{}, false
+}
+
+func (h *Hub) findExistingBotClientMsg(botID, clientMsgID string) (SendReceipt, bool) {
+	if clientMsgID == "" {
+		return SendReceipt{}, false
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		return h.findExistingBotClientMsgInLaneLocked(botID, nil, clientMsgID)
+	}
+	lane.queueMu.Lock()
+	defer lane.queueMu.Unlock()
+	return h.findExistingBotClientMsgInLaneLocked(botID, lane, clientMsgID)
+}
+
 func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts SendOptions, withResp, blocking bool) (*botLane, *queuedBotJob, SendReceipt, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return nil, nil, SendReceipt{}, err
+	}
+	opts.ClientMsgID = clientMsgID
 	if blocking {
 		select {
 		case <-ctx.Done():
@@ -363,7 +459,23 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		return nil, nil, SendReceipt{}, ErrHubClosed
 	default:
 	}
-	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
+	if opts.ClientMsgID != "" {
+		releaseFlight, ferr := lane.acquireClientMsgFlight(ctx, opts.ClientMsgID)
+		if ferr != nil {
+			return nil, nil, SendReceipt{}, ferr
+		}
+		defer releaseFlight()
+		lane.queueMu.Lock()
+		dupReceipt, dup := h.findExistingBotClientMsgInLaneLocked(botID, lane, opts.ClientMsgID)
+		lane.queueMu.Unlock()
+		if dup {
+			return lane, nil, dupReceipt, nil
+		}
+	}
+	media, atts, err := h.resolveInboundAttachments(opts.MediaIDs)
+	if err != nil {
+		return nil, nil, SendReceipt{}, err
+	}
 	opts.ReplyTo = h.resolveReplyTo(botID, opts.ReplyTo)
 	reqMode := normalizeDeliveryMode(opts.DeliveryMode)
 	if reqMode == DeliveryModeAuto {
@@ -483,7 +595,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	var itemID int64
 	persisted := false
 	if !fastStart && h.store != nil && !opts.autoCompact {
-		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo)})})
+		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo)})})
 		if enqErr != nil {
 			lane.queueMu.Unlock()
 			lane.enqueueMu.Unlock()
@@ -587,7 +699,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 	if target.job.prompt = text; strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
 	}
-	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo)}), target.toQueuedItem()
+	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo)}), target.toQueuedItem()
 	lane.queueMu.Unlock()
 	if persisted && h.store != nil {
 		if _, _, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetBot, botID, itemID, payload); err != nil {
@@ -744,7 +856,7 @@ func applyTaskPendingDeliveries(t *state.BotTask, pending []state.AgentDelivery,
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
 		kind, editable := state.ClassifyQueuedItem(d.Source, "")
 		display := state.FormatQueuedDisplayText(kind, txt)
-		items = append(items, state.QueuedItem{ID: d.ID, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: d.Source, Mode: mode, Priority: d.Priority, Media: append([]state.MessageMedia(nil), p.Media...), CreatedAt: d.CreatedAt})
+		items = append(items, state.QueuedItem{ID: d.ID, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: d.Source, Mode: mode, Priority: d.Priority, Media: append([]state.MessageMedia(nil), p.Media...), ClientMsgID: p.ClientMsgID, CreatedAt: d.CreatedAt})
 	}
 	if t.Queued = len(items); len(items) == 0 {
 		t.QueuedItems = nil
@@ -937,7 +1049,7 @@ func (h *Hub) UpdateTaskQueueItem(taskID string, itemID int64, text string) (*st
 	}
 	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
-	item := state.QueuedItem{ID: updated.ID, Text: text, Preview: firstLineSummary(text, 140), Kind: kind, Editable: editable, Source: updated.Source, Mode: updated.Mode, Priority: updated.Priority, Media: append([]state.MessageMedia(nil), p.Media...), CreatedAt: updated.CreatedAt}
+	item := state.QueuedItem{ID: updated.ID, Text: text, Preview: firstLineSummary(text, 140), Kind: kind, Editable: editable, Source: updated.Source, Mode: updated.Mode, Priority: updated.Priority, Media: append([]state.MessageMedia(nil), p.Media...), ClientMsgID: p.ClientMsgID, CreatedAt: updated.CreatedAt}
 	return &task, item, nil
 }
 func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int64) (*state.BotTask, SendReceipt, error) {
@@ -966,6 +1078,9 @@ func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int6
 			evPayload := map[string]any{"role": "user", "text": p.Text, "intent": "steer"}
 			if len(p.Media) > 0 {
 				evPayload["media"] = p.Media
+			}
+			if strings.TrimSpace(p.ClientMsgID) != "" {
+				evPayload["clientMsgId"] = strings.TrimSpace(p.ClientMsgID)
 			}
 			ev, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, evPayload)
 			if ev.Seq > 0 {

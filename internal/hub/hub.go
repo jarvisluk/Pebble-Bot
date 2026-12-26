@@ -336,6 +336,7 @@ type Hub struct {
 	rollingBackTasks                                             map[string]chan struct{}
 	taskOps                                                      map[string]string
 	taskOpDone                                                   map[string]chan struct{}
+	taskClientMsgInFlight                                        map[string]chan struct{}
 	inFlightWorktreeDirs                                         map[string]int
 	startupGCDone                                                chan struct{}
 	repoLocksMu                                                  sync.Mutex

@@ -417,6 +417,7 @@ type messageReq struct {
 	Async        bool                  `json:"async,omitempty"`
 	Mode         string                `json:"mode,omitempty"`
 	TargetHostID string                `json:"targetHostId,omitempty"`
+	ClientMsgID  string                `json:"clientMsgId,omitempty"`
 	ReplyTo      *state.MessageReplyTo `json:"replyTo,omitempty"`
 }
 
@@ -466,6 +467,12 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message or mediaIds is required"})
 		return
 	}
+	clientMsgID, err := hub.NormalizeClientMsgID(req.ClientMsgID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	req.ClientMsgID = clientMsgID
 	callerTaskID := strings.TrimSpace(req.FromTaskID)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
 		if req.FromBotID = p.BotID; p.TaskID != "" {
@@ -538,12 +545,16 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	if s.tryForwardWarmBotMessage(w, r, botID, req) {
 		return
 	}
-	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ReplyTo: req.ReplyTo}
+	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ClientMsgID: req.ClientMsgID, ReplyTo: req.ReplyTo}
 	if req.Async {
 		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
 		if err != nil {
 			if errors.Is(err, hub.ErrHubDraining) {
 				writeHubErr(w, err)
+				return
+			}
+			if errors.Is(err, hub.ErrAttachmentExpired) {
+				writeAttachmentErr(w, err)
 				return
 			}
 			status := http.StatusBadRequest
@@ -566,6 +577,9 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			if receipt.QueueItemID != 0 {
 				payload["queueItemId"] = receipt.QueueItemID
 			}
+			if receipt.Deduplicated {
+				payload["deduplicated"] = true
+			}
 			writeJSON(w, http.StatusAccepted, payload)
 			return
 		}
@@ -583,9 +597,15 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			writeHubErr(w, err)
 			return
 		}
+		if errors.Is(err, hub.ErrAttachmentExpired) {
+			writeAttachmentErr(w, err)
+			return
+		}
 		status := http.StatusBadGateway
 		if errors.Is(err, hub.ErrBotNotFound) {
 			status = http.StatusNotFound
+		} else if errors.Is(err, hub.ErrInvalidClientMsgID) {
+			status = http.StatusBadRequest
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return

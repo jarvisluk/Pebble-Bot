@@ -78,16 +78,18 @@ type TaskSpawnRequest struct {
 	OverridePrompt, RestoredScopedTokenHash string                `json:"-"`
 }
 type TaskSendOptions struct {
-	MediaIDs []string
-	Source   string
-	BoardSeq int64
-	Mode     string
+	MediaIDs    []string
+	Source      string
+	BoardSeq    int64
+	Mode        string
+	ClientMsgID string
 }
 type taskDeliveryPayload struct {
 	Text        string               `json:"text,omitempty"`
 	Media       []state.MessageMedia `json:"media,omitempty"`
 	Attachments []harness.Attachment `json:"attachments,omitempty"`
 	EventSeq    int64                `json:"eventSeq,omitempty"`
+	ClientMsgID string               `json:"clientMsgId,omitempty"`
 }
 
 func encodeTaskDeliveryPayload(p taskDeliveryPayload) string {
@@ -114,6 +116,7 @@ type TaskUpdate struct {
 type taskFollowUp struct {
 	Text        string
 	Attachments []harness.Attachment
+	ClientMsgID string
 }
 type activeTaskRun struct {
 	taskID, botID, kind, deviceID string
@@ -1242,6 +1245,68 @@ func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string,
 	tk, _, err := h.SendToTaskWithReceipt(ctx, taskID, message, opts)
 	return tk, err
 }
+func (h *Hub) acquireTaskClientMsgFlight(ctx context.Context, taskID, clientMsgID string) (func(), error) {
+	if h == nil || taskID == "" || clientMsgID == "" {
+		return func() {}, nil
+	}
+	key := taskID + "\x00" + clientMsgID
+	for {
+		h.tasksMu.Lock()
+		if waitCh, busy := h.taskClientMsgInFlight[key]; busy {
+			h.tasksMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if h.taskClientMsgInFlight == nil {
+			h.taskClientMsgInFlight = make(map[string]chan struct{})
+		}
+		doneCh := make(chan struct{})
+		h.taskClientMsgInFlight[key] = doneCh
+		h.tasksMu.Unlock()
+		return func() {
+			h.tasksMu.Lock()
+			if h.taskClientMsgInFlight[key] == doneCh {
+				delete(h.taskClientMsgInFlight, key)
+			}
+			h.tasksMu.Unlock()
+			close(doneCh)
+		}, nil
+	}
+}
+
+func (h *Hub) findExistingTaskClientMsg(taskID, clientMsgID string) (SendReceipt, bool) {
+	if h == nil || taskID == "" || clientMsgID == "" {
+		return SendReceipt{}, false
+	}
+	if h.store != nil {
+		if d, ok := h.store.FindActiveDeliveryByClientMsgID(state.DeliveryTargetTask, taskID, clientMsgID); ok {
+			p := decodeTaskDeliveryPayload(d.PayloadJSON)
+			if p.EventSeq > 0 {
+				return SendReceipt{AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+			}
+			applied := AppliedDeliveryQueued
+			if d.Mode == state.DeliveryModeQueuedFront {
+				applied = AppliedDeliveryQueuedFront
+			}
+			return SendReceipt{AppliedMode: applied, QueueItemID: d.ID, Deduplicated: true}, true
+		}
+		if ev, ok := h.store.FindTaskMessageEventByClientMsgID(taskID, clientMsgID); ok {
+			applied := AppliedDeliveryStarted
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if intent, _ := m["intent"].(string); intent == "steer" {
+					applied = AppliedDeliverySteered
+				}
+			}
+			return SendReceipt{AppliedMode: applied, Deduplicated: true}, true
+		}
+	}
+	return SendReceipt{}, false
+}
+
 func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string, opts TaskSendOptions) (*state.BotTask, SendReceipt, error) {
 	if h.isClosed() {
 		return nil, SendReceipt{}, ErrHubClosed
@@ -1252,16 +1317,14 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	clientMsgID, err := NormalizeClientMsgID(opts.ClientMsgID)
+	if err != nil {
+		return nil, SendReceipt{}, err
+	}
+	opts.ClientMsgID = clientMsgID
 	taskID, message = strings.TrimSpace(taskID), strings.TrimSpace(message)
 	if taskID == "" {
 		return nil, SendReceipt{}, state.ErrTaskNotFound
-	}
-	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
-	if len(opts.MediaIDs) > 0 && len(atts) > 0 {
-		h.commitInboundAttachments(opts.MediaIDs, "", "")
-	}
-	if message == "" && len(atts) == 0 {
-		return nil, SendReceipt{}, errors.New("message or attachments is required")
 	}
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
@@ -1270,11 +1333,35 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	if !ok {
 		return nil, SendReceipt{}, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
+	if clientMsgID != "" {
+		releaseFlight, ferr := h.acquireTaskClientMsgFlight(ctx, task.ID, clientMsgID)
+		if ferr != nil {
+			return nil, SendReceipt{}, ferr
+		}
+		defer releaseFlight()
+		if dupReceipt, dup := h.findExistingTaskClientMsg(task.ID, clientMsgID); dup {
+			if latest, found, gerr := h.store.GetBotTask(task.ID); gerr == nil && found {
+				task = latest
+			}
+			h.hydrateTaskLiveState(&task)
+			return &task, dupReceipt, nil
+		}
+	}
 	if task.Kind != state.TaskKindWorker && task.Kind != state.TaskKindDesktop {
 		return nil, SendReceipt{}, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks and active desktop tasks support follow-ups)", task.Kind)
 	}
 	if task.Status == state.TaskStatusCancelled {
 		return nil, SendReceipt{}, errors.New("cannot send message to cancelled task")
+	}
+	media, atts, err := h.resolveInboundAttachments(opts.MediaIDs)
+	if err != nil {
+		return nil, SendReceipt{}, err
+	}
+	if message == "" && len(atts) == 0 {
+		return nil, SendReceipt{}, errors.New("message or attachments is required")
+	}
+	if len(opts.MediaIDs) > 0 && len(atts) > 0 {
+		h.commitInboundAttachments(opts.MediaIDs, "", "")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
@@ -1295,6 +1382,9 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		}
 		if intent != "" {
 			ev["intent"] = intent
+		}
+		if clientMsgID != "" {
+			ev["clientMsgId"] = clientMsgID
 		}
 		return ev
 	}
@@ -1357,7 +1447,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 				priority := deliveryPriorityForTask(source, deliveryMode)
 				var queueItemID int64
 				if h.store != nil {
-					d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: task.ID, Source: source, BoardSeq: opts.BoardSeq, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: message, Media: media, Attachments: atts})})
+					d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: task.ID, Source: source, BoardSeq: opts.BoardSeq, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: message, Media: media, Attachments: atts, ClientMsgID: clientMsgID})})
 					if enqErr != nil {
 						run.mu.Unlock()
 						h.tasksMu.Unlock()
@@ -1365,7 +1455,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 					}
 					queueItemID = d.ID
 				} else {
-					run.followUps = append(run.followUps, taskFollowUp{Text: message, Attachments: atts})
+					run.followUps = append(run.followUps, taskFollowUp{Text: message, Attachments: atts, ClientMsgID: clientMsgID})
 				}
 				run.mu.Unlock()
 				h.tasksMu.Unlock()
@@ -1433,7 +1523,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		priorPending, _ := h.store.ListPendingDeliveries(state.DeliveryTargetTask, latest.ID, 1000)
 		priorCount := len(priorPending)
 		userEv, _ := h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventMessage, userEventPayload(""))
-		if _, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: latest.ID, Source: source, BoardSeq: opts.BoardSeq, Priority: deliveryPriorityForTask(source, state.DeliveryModeQueue), Mode: state.DeliveryModeQueue, PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: message, Media: media, Attachments: atts, EventSeq: userEv.Seq})}); enqErr != nil {
+		if _, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: latest.ID, Source: source, BoardSeq: opts.BoardSeq, Priority: deliveryPriorityForTask(source, state.DeliveryModeQueue), Mode: state.DeliveryModeQueue, PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: message, Media: media, Attachments: atts, EventSeq: userEv.Seq, ClientMsgID: clientMsgID})}); enqErr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
 			return nil, SendReceipt{}, enqErr
@@ -2807,6 +2897,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 					evPayload := map[string]any{"role": "user", "text": strings.TrimSpace(p.Text)}
 					if len(p.Media) > 0 {
 						evPayload["media"] = p.Media
+					}
+					if strings.TrimSpace(p.ClientMsgID) != "" {
+						evPayload["clientMsgId"] = strings.TrimSpace(p.ClientMsgID)
 					}
 					if ev, evErr := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, evPayload); evErr == nil {
 						if excludeEventSeqs == nil {

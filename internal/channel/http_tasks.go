@@ -284,14 +284,21 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Message  string   `json:"message"`
-		MediaIDs []string `json:"mediaIds"`
-		Mode     string   `json:"mode,omitempty"`
+		Message     string   `json:"message"`
+		MediaIDs    []string `json:"mediaIds"`
+		Mode        string   `json:"mode,omitempty"`
+		ClientMsgID string   `json:"clientMsgId,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	clientMsgID, err := hub.NormalizeClientMsgID(body.ClientMsgID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	body.ClientMsgID = clientMsgID
 	ctx := r.Context()
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if p.BotID != "" {
@@ -304,10 +311,14 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/send", body) {
 		return
 	}
-	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{MediaIDs: body.MediaIDs, Mode: body.Mode})
+	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{MediaIDs: body.MediaIDs, Mode: body.Mode, ClientMsgID: body.ClientMsgID})
 	if err != nil {
 		if errors.Is(err, state.ErrTaskNotFound) {
 			writeHubErr(w, err)
+			return
+		}
+		if errors.Is(err, hub.ErrAttachmentExpired) {
+			writeAttachmentErr(w, err)
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -318,9 +329,10 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		w, http.StatusOK,
 		struct {
 			*state.BotTask
-			AppliedMode string `json:"appliedMode,omitempty"`
-			QueueItemID int64  `json:"queueItemId,omitempty"`
-		}{BotTask: task, AppliedMode: receipt.AppliedMode, QueueItemID: receipt.QueueItemID},
+			AppliedMode  string `json:"appliedMode,omitempty"`
+			QueueItemID  int64  `json:"queueItemId,omitempty"`
+			Deduplicated bool   `json:"deduplicated,omitempty"`
+		}{BotTask: task, AppliedMode: receipt.AppliedMode, QueueItemID: receipt.QueueItemID, Deduplicated: receipt.Deduplicated},
 	)
 }
 func (s *HTTPServer) handleTaskQueueDelete(w http.ResponseWriter, r *http.Request) {
