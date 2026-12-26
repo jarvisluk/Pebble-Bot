@@ -314,16 +314,16 @@ func reconcileDuplicateActiveSessions(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func (s *Store) LatestSessionWarmHost(sessionID string) (originHost string, executedAt string, ok bool) {
+func (s *Store) LatestSessionWarmTurn(sessionID string) (originHost string, executedAt string, contextTokens int, ok bool) {
 	if s == nil || s.reader() == nil {
-		return "", "", false
+		return "", "", 0, false
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return "", "", false
+		return "", "", 0, false
 	}
 	err := s.reader().QueryRow(`
-		SELECT origin_host, created_at
+		SELECT origin_host, created_at, COALESCE(context_tokens, 0)
 		FROM messages
 		WHERE session_id = ?
 		  AND origin_host != ''
@@ -333,14 +333,22 @@ func (s *Store) LatestSessionWarmHost(sessionID string) (originHost string, exec
 		  AND (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0 OR context_tokens > 0 OR duration_ms > 0)
 		ORDER BY created_at DESC, id DESC
 		LIMIT 1
-	`, sessionID).Scan(&originHost, &executedAt)
+	`, sessionID).Scan(&originHost, &executedAt, &contextTokens)
 	if err != nil {
-		return "", "", false
+		return "", "", 0, false
 	}
 	originHost = strings.TrimSpace(originHost)
 	executedAt = NormalizeTimestampUTC(executedAt)
 	if originHost == "" || executedAt == "" {
-		return "", "", false
+		return "", "", 0, false
 	}
-	return originHost, executedAt, true
+	if contextTokens < 0 {
+		contextTokens = 0
+	}
+	return originHost, executedAt, contextTokens, true
+}
+
+func (s *Store) LatestSessionWarmHost(sessionID string) (originHost string, executedAt string, ok bool) {
+	originHost, executedAt, _, ok = s.LatestSessionWarmTurn(sessionID)
+	return originHost, executedAt, ok
 }

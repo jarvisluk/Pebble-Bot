@@ -477,3 +477,147 @@ func TestSyncSessionExportImportPreservesContextTelemetry(t *testing.T) {
 		t.Fatalf("older peer update wiped telemetry: %+v", gotBAfterOldPeer)
 	}
 }
+
+func TestImportSessionsUpdatesTelemetryOnCrossHostOwnerTakeover(t *testing.T) {
+	t.Parallel()
+	hostA, err := NewStore(filepath.Join(t.TempDir(), "host_a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostA.Close()
+	if err := hostA.SetMeta("sync_host_id", "host-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	touchA := "2026-12-20T08:00:00.000000000Z"
+	sess, err := hostA.EnsureActiveSession("pebble", "agy", "gemini-4-neon-medium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostA.RecordTurnDetail(sess.ID, TurnRecordUpdate{
+		RuntimeSessionID:    "rt-host-a-1",
+		Harness:             "agy",
+		Provider:            "google",
+		Model:               "gemini-4-neon-medium",
+		PromptTitle:         "Host A turn",
+		InputTokens:         5000,
+		CacheReadTokens:     20000,
+		CacheWriteTokens:    4335,
+		ContextTokens:       29335,
+		ContextWindowTokens: 1000000,
+		CacheTTLSec:         300,
+		CostUSD:             0.25,
+		TouchAt:             touchA,
+		IncrementTurn:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostA.DB().Exec(`UPDATE sessions SET owner_host = 'host-a' WHERE id = ?`, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy peer with empty OwnerHost must NOT overwrite local telemetry, harness, model, or runtime_session_id.
+	if _, err := hostA.ImportSessions([]SyncSessionRow{{
+		ID:                      sess.ID,
+		BotID:                   "pebble",
+		Status:                  "active",
+		Title:                   "Legacy peer title",
+		Harness:                 "opencode",
+		Provider:                "anthropic",
+		Model:                   "claude-sonnet-4-6",
+		TurnCount:               2,
+		CostUSD:                 0.30,
+		LastInputTokens:         9999,
+		LastContextTokens:       88888,
+		LastContextWindowTokens: 200000,
+		LastCacheTouchAt:        "2026-12-20T08:02:00.000000000Z",
+		LastCacheTTLSec:         600,
+		CreatedAt:               sess.CreatedAt,
+		LastActiveAt:            "2026-12-20T08:02:00.000000000Z",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	afterLegacy, ok := hostA.GetSessionByID(sess.ID)
+	if !ok {
+		t.Fatal("session missing after legacy import")
+	}
+	if afterLegacy.RuntimeSessionID != "rt-host-a-1" || afterLegacy.Harness != "agy" || afterLegacy.Model != "gemini-4-neon-medium" || afterLegacy.LastContextTokens != 29335 || afterLegacy.LastCacheTouchAt != touchA {
+		t.Fatalf("legacy empty-OwnerHost import mutated warm local telemetry/binding: %+v", afterLegacy)
+	}
+
+	// Host B takes over ownership with newer turns: Host A must update session telemetry
+	// while keeping its local runtime_session_id, harness, and model intact.
+	touchB1 := "2026-12-20T08:10:00.000000000Z"
+	if _, err := hostA.ImportSessions([]SyncSessionRow{{
+		ID:                      sess.ID,
+		BotID:                   "pebble",
+		Status:                  "active",
+		Title:                   "Host B turn",
+		Harness:                 "opencode",
+		Provider:                "anthropic",
+		Model:                   "claude-sonnet-4-6",
+		OwnerHost:               "host-b",
+		TurnCount:               3,
+		CostUSD:                 0.85,
+		LastInputTokens:         12000,
+		LastCacheReadTokens:     50000,
+		LastCacheWriteTokens:    3199,
+		LastContextTokens:       65199,
+		LastContextWindowTokens: 200000,
+		LastCacheTouchAt:        touchB1,
+		LastCacheTTLSec:         600,
+		CreatedAt:               sess.CreatedAt,
+		LastActiveAt:            touchB1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	afterTakeover, ok := hostA.GetSessionByID(sess.ID)
+	if !ok {
+		t.Fatal("session missing after cross-host takeover import")
+	}
+	if afterTakeover.RuntimeSessionID != "rt-host-a-1" || afterTakeover.Harness != "agy" || afterTakeover.Model != "gemini-4-neon-medium" {
+		t.Fatalf("cross-host takeover overwrote local runtime/harness/model: %+v", afterTakeover)
+	}
+	if afterTakeover.OwnerHost != "host-b" ||
+		afterTakeover.Provider != "anthropic" ||
+		afterTakeover.LastInputTokens != 12000 ||
+		afterTakeover.LastCacheReadTokens != 50000 ||
+		afterTakeover.LastCacheWriteTokens != 3199 ||
+		afterTakeover.LastContextTokens != 65199 ||
+		afterTakeover.LastContextWindowTokens != 200000 ||
+		afterTakeover.LastCacheTouchAt != touchB1 ||
+		afterTakeover.LastCacheTTLSec != 600 {
+		t.Fatalf("cross-host takeover failed to sync remote telemetry: %+v", afterTakeover)
+	}
+
+	// Subsequent turn on Host B (lOwnerHost == rOwnerHost == "host-b", still != localHost "host-a")
+	// must continue refreshing telemetry on Host A.
+	touchB2 := "2026-12-20T08:15:00.000000000Z"
+	if _, err := hostA.ImportSessions([]SyncSessionRow{{
+		ID:                      sess.ID,
+		BotID:                   "pebble",
+		Status:                  "active",
+		Title:                   "Host B turn 2",
+		Harness:                 "opencode",
+		Provider:                "anthropic",
+		Model:                   "claude-sonnet-4-6",
+		OwnerHost:               "host-b",
+		TurnCount:               4,
+		CostUSD:                 1.10,
+		LastInputTokens:         14000,
+		LastCacheReadTokens:     55000,
+		LastCacheWriteTokens:    2234,
+		LastContextTokens:       71234,
+		LastContextWindowTokens: 200000,
+		LastCacheTouchAt:        touchB2,
+		LastCacheTTLSec:         600,
+		CreatedAt:               sess.CreatedAt,
+		LastActiveAt:            touchB2,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	afterB2, _ := hostA.GetSessionByID(sess.ID)
+	if afterB2.LastContextTokens != 71234 || afterB2.LastCacheTouchAt != touchB2 || afterB2.RuntimeSessionID != "rt-host-a-1" {
+		t.Fatalf("subsequent remote-owner turn failed to refresh telemetry: %+v", afterB2)
+	}
+}

@@ -1135,7 +1135,7 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 			sumActualFirstTurn += rec.ActualFirstTurnContextTokens
 			summary.TotalSavedTokens += rec.SavedTokens
 			sumPrevCompleted += rec.PrevContextTokens
-			if rec.SavedTokens <= 0 {
+			if rec.SavedTokens <= 0 && !isForcedColdResetReason(rec.Reason) {
 				summary.NegativeSavingsCount++
 			}
 		}
@@ -1189,11 +1189,7 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 		}
 		if rec.NewSessionID != "" &&
 			(rec.OldSessionID == "" || rec.OldSessionID != rec.NewSessionID) &&
-			rec.Reason != "manual" &&
-			rec.Reason != "model_switched" &&
-			rec.Reason != "harness_switched" &&
-			rec.Reason != "cross_host_superseded" &&
-			rec.Reason != "instructions_updated" {
+			!isForcedColdResetReason(rec.Reason) {
 			if ns := strings.TrimSpace(rec.NewSessionID); ns != "" {
 				rotatedSessions[ns] = true
 			}
@@ -1636,6 +1632,15 @@ func reconcileContextStatsHitRate(summary *ContextStatsSummary) {
 	summary.CacheHitCount = int(math.Round(totalHits))
 	summary.TotalCacheHitRate = math.Round(totalHits/float64(totalEvals)*10000) / 10000
 }
+func isForcedColdResetReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case "manual", "model_switched", "harness_switched", "cross_host_superseded", "instructions_updated":
+		return true
+	default:
+		return false
+	}
+}
+
 func buildContextRotationDiagnostics(s *ContextStatsSummary) []ContextRotationDiagnostic {
 	if s == nil {
 		return []ContextRotationDiagnostic{}

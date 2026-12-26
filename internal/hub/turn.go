@@ -2244,20 +2244,28 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		sameHarness := strings.TrimSpace(sess.Harness) == "" || strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(bot.Harness))
 		staleRemoteOwner := false
+		var (
+			warmHost        string
+			warmExecAt      string
+			warmCtx         int
+			warmOK          bool
+			queriedWarmTurn bool
+		)
 		if hasBinding && strings.TrimSpace(binding.HostID) != "" && localHost != "" && !strings.EqualFold(strings.TrimSpace(binding.HostID), localHost) {
 			staleRemoteOwner = true
 		} else if hasBinding && effectiveRuntimeSessionID != "" && h.store != nil && sess.ID != "" && localHost != "" {
 			dbT0 := h.now()
-			lastHost, lastExecAt, ok := h.store.LatestSessionWarmHost(sess.ID)
+			warmHost, warmExecAt, warmCtx, warmOK = h.store.LatestSessionWarmTurn(sess.ID)
+			queriedWarmTurn = true
 			sessionDbDur += h.now().Sub(dbT0)
-			if ok && lastHost != "" && !strings.EqualFold(lastHost, localHost) {
+			if warmOK && warmHost != "" && !strings.EqualFold(warmHost, localHost) {
 				localTouch := state.NormalizeTimestampUTC(binding.LastCacheTouchAt)
 				if localTouch == "" {
 					localTouch = state.NormalizeTimestampUTC(binding.UpdatedAt)
 				}
-				if localTouch == "" || lastExecAt > localTouch {
+				if localTouch == "" || warmExecAt > localTouch {
 					staleRemoteOwner = true
-					log.Printf("[pebble] local harness binding for bot=%s session=%s harness=%s superseded by newer turn on host %s (local=%s localTouch=%s remoteExec=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, lastHost, localHost, localTouch, lastExecAt)
+					log.Printf("[pebble] local harness binding for bot=%s session=%s harness=%s superseded by newer turn on host %s (local=%s localTouch=%s remoteExec=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, warmHost, localHost, localTouch, warmExecAt)
 				}
 			}
 		} else if !hasBinding && !hasOtherHarnessBinding && pendingColdReason != state.ColdReasonHarnessSwitched && sess.TurnCount > 0 && sameHarness && localHost != "" {
@@ -2265,8 +2273,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if ownerHost := strings.TrimSpace(sess.OwnerHost); ownerHost != "" && !strings.EqualFold(ownerHost, localHost) {
 				remoteHost = ownerHost
 			} else if h.store != nil && sess.ID != "" {
-				if lastHost, _, ok := h.store.LatestSessionWarmHost(sess.ID); ok && lastHost != "" && !strings.EqualFold(lastHost, localHost) {
-					remoteHost = lastHost
+				dbT0 := h.now()
+				warmHost, warmExecAt, warmCtx, warmOK = h.store.LatestSessionWarmTurn(sess.ID)
+				queriedWarmTurn = true
+				sessionDbDur += h.now().Sub(dbT0)
+				if warmOK && warmHost != "" && !strings.EqualFold(warmHost, localHost) {
+					remoteHost = warmHost
 				}
 			}
 			if remoteHost != "" {
@@ -2277,6 +2289,26 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		preClearContextTokens := sess.LastContextTokens
 		if preClearContextTokens == 0 && hasBinding {
 			preClearContextTokens = binding.LastContextTokens
+		}
+		if staleRemoteOwner && h.store != nil && sess.ID != "" && (preClearContextTokens == 0 || (hasBinding && preClearContextTokens == binding.LastContextTokens)) {
+			if !queriedWarmTurn {
+				dbT0 := h.now()
+				warmHost, warmExecAt, warmCtx, warmOK = h.store.LatestSessionWarmTurn(sess.ID)
+				queriedWarmTurn = true
+				sessionDbDur += h.now().Sub(dbT0)
+			}
+			if warmOK && warmHost != "" && (localHost == "" || !strings.EqualFold(warmHost, localHost)) && warmCtx > 0 {
+				localTouch := ""
+				if hasBinding && (strings.TrimSpace(binding.HostID) == "" || localHost == "" || strings.EqualFold(strings.TrimSpace(binding.HostID), localHost)) {
+					localTouch = state.NormalizeTimestampUTC(binding.LastCacheTouchAt)
+					if localTouch == "" {
+						localTouch = state.NormalizeTimestampUTC(binding.UpdatedAt)
+					}
+				}
+				if localTouch == "" || warmExecAt > localTouch {
+					preClearContextTokens = warmCtx
+				}
+			}
 		}
 		clearedSessionContext := false
 		if staleRemoteOwner {

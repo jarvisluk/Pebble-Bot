@@ -1187,6 +1187,14 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 		defer updStmt.Close()
 	}
 	now := formatFixedUTC(time.Now())
+	localHost := ""
+	if cached, ok := s.hostIDCache.Load().(string); ok {
+		localHost = strings.TrimSpace(cached)
+	}
+	if localHost == "" {
+		_ = tx.QueryRow(`SELECT value FROM meta WHERE key = 'sync_host_id'`).Scan(&localHost)
+		localHost = strings.TrimSpace(localHost)
+	}
 	applied := 0
 	touchedActiveBots := make(map[string]struct{})
 	for _, r := range rows {
@@ -1325,6 +1333,7 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 		nextCacheTTL := lCacheTTL
 		remoteHasTelemetry := rContext > 0 || rContextWindow > 0 || rCacheTouch != "" || rCacheTTL > 0 || rInput > 0 || rCacheRead > 0 || rCacheWrite > 0 || rProvider != ""
 		remoteIsPostCreationReset := remoteNewer && !remoteHasTelemetry && rLast > rCreated
+		remoteSupersededOwner := rOwnerHost != "" && ((localHost != "" && !strings.EqualFold(rOwnerHost, localHost)) || (lOwnerHost != "" && !strings.EqualFold(rOwnerHost, lOwnerHost)))
 		if strings.TrimSpace(lRuntime) == "" && !localHasInFlight {
 			if rHarness != "" && (lHarness == "" || remoteNewer) {
 				nextHarness = rHarness
@@ -1332,6 +1341,8 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 			if rModel != "" && (lModel == "" || remoteNewer) {
 				nextModel = rModel
 			}
+		}
+		if !localHasInFlight && (strings.TrimSpace(lRuntime) == "" || remoteSupersededOwner) {
 			if (remoteNewer && (remoteHasTelemetry || remoteIsPostCreationReset)) || (rLast == lLast && lContext == 0 && rContext > 0) {
 				nextProvider = rProvider
 				nextInput = rInput

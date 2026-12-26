@@ -1121,3 +1121,85 @@ func TestContextStatsMissedColdTurnsExcludesIntentionalSkipDecisions(t *testing.
 	}
 	tbFailIf(t, !hasMissedDiag, "expected missed_cold_turns diagnostic in %+v", afterStats.Diagnostics)
 }
+
+func TestContextStatsNegativeSavingsExcludesForcedColdResets(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	now := time.Now().UTC()
+
+	// Forced cold resets with negative savings must keep honest SavedTokens / TotalSavedTokens /
+	// CompletedRotationCount, but NOT increment NegativeSavingsCount or emit negative_savings.
+	forcedReasons := []string{
+		"manual",
+		"model_switched",
+		"harness_switched",
+		"cross_host_superseded",
+		"instructions_updated",
+	}
+	for i, reason := range forcedReasons {
+		tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+			ID:                           NewContextRotationID(),
+			BotID:                        "forced-bot",
+			OldSessionID:                 "s_forced",
+			NewSessionID:                 "s_forced",
+			Harness:                      "agy",
+			Provider:                     "google",
+			Model:                        "gemini-4-neon-medium",
+			Reason:                       reason,
+			PrevContextTokens:            29335,
+			ActualFirstTurnContextTokens: 33000,
+			SavedTokens:                  -3665,
+			CreatedAt:                    now.Add(-time.Duration(20-i*2) * time.Minute).Format(time.RFC3339Nano),
+			CompletedAt:                  now.Add(-time.Duration(19-i*2) * time.Minute).Format(time.RFC3339Nano),
+		})))
+	}
+
+	forcedStats := tbVal(store.GetContextStats("forced-bot", 7, 10))(t)
+	tbFailIf(t, forcedStats.CompletedRotationCount != len(forcedReasons),
+		"expected CompletedRotationCount=%d, got %d", len(forcedReasons), forcedStats.CompletedRotationCount)
+	tbFailIf(t, forcedStats.TotalSavedTokens != len(forcedReasons)*-3665,
+		"expected honest TotalSavedTokens=%d, got %d", len(forcedReasons)*-3665, forcedStats.TotalSavedTokens)
+	tbFailIf(t, forcedStats.NegativeSavingsCount != 0,
+		"expected forced cold resets excluded from NegativeSavingsCount, got %d", forcedStats.NegativeSavingsCount)
+	for _, d := range forcedStats.Diagnostics {
+		tbFailIf(t, d.Code == "negative_savings", "unexpected negative_savings diagnostic for forced cold resets: %+v", forcedStats.Diagnostics)
+	}
+
+	// Voluntary policy rotations with SavedTokens <= 0 MUST still increment NegativeSavingsCount
+	// and emit the negative_savings diagnostic.
+	voluntaryReasons := []string{
+		"cache_expired",
+		"cost_optimal_uncertain_zone",
+		"auto_compact",
+	}
+	for i, reason := range voluntaryReasons {
+		tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
+			ID:                           NewContextRotationID(),
+			BotID:                        "voluntary-bot",
+			OldSessionID:                 "s_vol_old",
+			NewSessionID:                 "s_vol_new",
+			Harness:                      "claude",
+			Provider:                     "anthropic",
+			Model:                        "claude-sonnet-4-6",
+			Reason:                       reason,
+			PrevContextTokens:            25000,
+			ActualFirstTurnContextTokens: 28000,
+			SavedTokens:                  -3000,
+			CreatedAt:                    now.Add(-time.Duration(10-i*2) * time.Minute).Format(time.RFC3339Nano),
+			CompletedAt:                  now.Add(-time.Duration(9-i*2) * time.Minute).Format(time.RFC3339Nano),
+		})))
+	}
+
+	volStats := tbVal(store.GetContextStats("voluntary-bot", 7, 10))(t)
+	tbFailIf(t, volStats.NegativeSavingsCount != len(voluntaryReasons),
+		"expected NegativeSavingsCount=%d for voluntary rotations, got %d", len(voluntaryReasons), volStats.NegativeSavingsCount)
+	var foundNegDiag bool
+	for _, d := range volStats.Diagnostics {
+		if d.Code == "negative_savings" && d.Severity == "warn" && d.Count == len(voluntaryReasons) {
+			foundNegDiag = true
+		}
+	}
+	tbFailIf(t, !foundNegDiag, "expected negative_savings warn diagnostic with count=%d, got %+v", len(voluntaryReasons), volStats.Diagnostics)
+}

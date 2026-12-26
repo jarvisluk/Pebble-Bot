@@ -1327,3 +1327,64 @@ func TestPassiveObservationPersistsRotateDecision(t *testing.T) {
 			"expected skip:cache_likely_warm miss to be counted in MissedColdTurns, got %+v", stats)
 	})
 }
+
+func TestCrossHostTakeoverUsesRemoteContextTokensForRotationSavings(t *testing.T) {
+	t.Parallel()
+	autoOff := false
+	mock := &cacheTestHarness{
+		kind: "agy",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "google", model: "gemini-4-neon-medium", text: "turn 1 on host A", usage: harness.Usage{InputTokens: 29335, OutputTokens: 100}},
+			{provider: "google", model: "gemini-4-neon-medium", text: "turn 3 back on host A", usage: harness.Usage{InputTokens: 33000, OutputTokens: 100, CacheReadTokens: 0}},
+		},
+	}
+	h, now, nowMu := newCacheTestHub(t, mock, []config.BotConfig{
+		{ID: "agy-xhost-ctx", Name: "Agy XHost Ctx", Harness: "agy", Model: "gemini-4-neon-medium"},
+	}, &config.SessionContextConfig{AutoRotate: &autoOff})
+	nowMu.Lock()
+	*now = time.Now().UTC().Add(-20 * time.Minute)
+	nowMu.Unlock()
+
+	tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-xhost-ctx", "turn 1 local", SendOptions{Source: "web"})), "turn 1: %v")
+	sess, ok := h.store.Get("agy-xhost-ctx")
+	tbFailNowIf(t, !ok, "expected active session after turn 1")
+	tbFailIf(t, sess.LastContextTokens != 29335, "expected turn 1 LastContextTokens=29335, got %d", sess.LastContextTokens)
+
+	// Simulate Host B running turn 2 with 65199 context tokens while Host A's sessions row
+	// and harness_bindings row still hold stale 29335 (e.g. pre-upgrade row or lagged session sync).
+	remoteTime := time.Now().UTC().Add(2 * time.Minute)
+	nowMu.Lock()
+	*now = remoteTime.Add(5 * time.Minute)
+	nowMu.Unlock()
+	zero := 0.0
+	tbMustf(t, tbDrop1(h.store.AppendMessage(state.ChatMessage{
+		BotID:                  "agy-xhost-ctx",
+		SessionID:              sess.ID,
+		Turn:                   2,
+		Role:                   "assistant",
+		From:                   "bot:agy-xhost-ctx",
+		Text:                   "turn 2 on remote host",
+		InputTokens:            65199,
+		ContextTokens:          65199,
+		FirstStepContextTokens: 65199,
+		CacheHitRate:           &zero,
+		OriginHost:             "host-remote-b",
+		CreatedAt:              remoteTime.Format(state.FixedWidthUTCFormat),
+	})), "append remote turn 2: %v")
+	tbMustf(t, tbDrop1(h.store.DB().Exec(`UPDATE sessions SET turn_count = 2 WHERE id = ?`, sess.ID)), "bump turn_count: %v")
+
+	// Turn 3 returns to Host A: cross_host_superseded must read 65199 from remote turn (not stale 29335).
+	tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-xhost-ctx", "turn 3 back on host A", SendOptions{Source: "web"})), "turn 3: %v")
+
+	stats := tbVal(h.store.GetContextStats("agy-xhost-ctx", 30, 10))(t, "GetContextStats: %v")
+	tbFailIf(t, len(stats.RecentRotations) != 1, "expected 1 cross_host_superseded rotation, got %+v", stats.RecentRotations)
+	rot := stats.RecentRotations[0]
+	tbFailIf(t, rot.Reason != "cross_host_superseded", "expected reason=cross_host_superseded, got %q", rot.Reason)
+	tbFailIf(t, rot.PrevContextTokens != 65199, "expected PrevContextTokens=65199 from remote host turn, got %d", rot.PrevContextTokens)
+	tbFailIf(t, rot.ActualFirstTurnContextTokens != 33000, "expected ActualFirstTurnContextTokens=33000, got %d", rot.ActualFirstTurnContextTokens)
+	tbFailIf(t, rot.SavedTokens != 32199, "expected positive SavedTokens=32199 (65199-33000), got %d", rot.SavedTokens)
+	tbFailIf(t, stats.NegativeSavingsCount != 0, "expected NegativeSavingsCount=0, got %d", stats.NegativeSavingsCount)
+	for _, d := range stats.Diagnostics {
+		tbFailIf(t, d.Code == "negative_savings", "unexpected negative_savings diagnostic: %+v", stats.Diagnostics)
+	}
+}
