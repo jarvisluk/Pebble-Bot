@@ -649,14 +649,22 @@ object MarkdownParser {
             cells.add(line.substring(cs, ce))
             return cells
         }
-        val cur = StringBuilder()
+        val cur = StringBuilder(minOf(end - start, 64))
+        fun addTrimmedCell() {
+            var cs = 0
+            var ce = cur.length
+            while (cs < ce && cur[cs] <= ' ') cs++
+            while (ce > cs && cur[ce - 1] <= ' ') ce--
+            cells.add(if (cs < ce) cur.substring(cs, ce) else "")
+            cur.setLength(0)
+        }
         var i = start
         while (i < end) {
             if (line[i] == '\\' && i + 1 < end && line[i + 1] == '|') { cur.append('|'); i += 2; continue }
-            if (line[i] == '|') { cells.add(cur.toString().trim()); cur.setLength(0) } else { cur.append(line[i]) }
+            if (line[i] == '|') { addTrimmedCell() } else { cur.append(line[i]) }
             i += 1
         }
-        cells.add(cur.toString().trim())
+        addTrimmedCell()
         return cells
     }
     internal fun parseTableAlignments(line: String): List<TableAlign>? = parseTableAlignmentsRange(line, 0, line.length)

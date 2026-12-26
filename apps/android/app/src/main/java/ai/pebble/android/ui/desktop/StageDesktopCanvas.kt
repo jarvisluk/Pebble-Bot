@@ -1432,23 +1432,24 @@ internal fun StageDesktopCanvas(
                     (sessionState == DesktopSessionState.DegradedPolling && fallbackBitmap != null) ||
                     sessionState == DesktopSessionState.Paused ||
                     (sessionState == DesktopSessionState.Reconnecting && (streamConnected || fallbackBitmap != null))
-                val revealScale by animateFloatAsState(
+                val revealScaleState = animateFloatAsState(
                     targetValue = if (frameReady || reducedMotion) 1f else 0.975f,
                     animationSpec = PebbleMotion.sheetTween(reducedMotion),
                     label = "desktop_first_frame_scale",
                 )
-                val revealAlpha by animateFloatAsState(
+                val revealAlphaState = animateFloatAsState(
                     targetValue = if (frameReady) 1f else 0f,
                     animationSpec = PebbleMotion.sheetTween(reducedMotion),
                     label = "desktop_first_frame_alpha",
                 )
                 Box(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val revealScale = revealScaleState.value
                         scaleX = viewport.scale * revealScale
                         scaleY = viewport.scale * revealScale
                         translationX = viewport.offsetX
                         translationY = viewport.offsetY
-                        alpha = revealAlpha
+                        alpha = revealAlphaState.value
                     },
                 ) {
                     if (activeTier == DesktopTransportTier.DEGRADED_POLLING) {

@@ -1143,11 +1143,26 @@ class EventStream {
                     event = "message"; eventId = ""; dataBuilder.setLength(0); hasData = false
                 }
                 line.startsWith(":") -> Unit
-                line.startsWith("id:") -> { val raw = line.substring(3).trim(); if (raw.isNotEmpty()) eventId = raw }
-                line.startsWith("event:") -> { event = line.substring(6).trim() }
+                line.startsWith("id:") -> {
+                    var s = 3
+                    var e = line.length
+                    while (s < e && line[s].isWhitespace()) s++
+                    while (e > s && line[e - 1].isWhitespace()) e--
+                    if (s < e) eventId = line.substring(s, e)
+                }
+                line.startsWith("event:") -> {
+                    var s = 6
+                    var e = line.length
+                    while (s < e && line[s].isWhitespace()) s++
+                    while (e > s && line[e - 1].isWhitespace()) e--
+                    event = if (s < e) line.substring(s, e) else ""
+                }
                 line.startsWith("data:") -> {
+                    var s = 5
+                    val e = line.length
+                    while (s < e && line[s].isWhitespace()) s++
                     if (hasData) dataBuilder.append('\n')
-                    dataBuilder.append(line.substring(5).trimStart())
+                    dataBuilder.append(line, s, e)
                     hasData = true
                 }
             }

@@ -180,10 +180,10 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
                         }
                     } else {
                         val mainWorkspaceHidden = router.inSettings
-                        val workspaceScale by animateFloatAsState(targetValue = if (mainWorkspaceHidden) 0.96f else 1f, animationSpec = tween(340, easing = FastOutSlowInEasing), label = "settingsBgScale")
-                        val workspaceAlpha by animateFloatAsState(targetValue = if (mainWorkspaceHidden) 0.72f else 1f, animationSpec = tween(340, easing = FastOutSlowInEasing), label = "settingsBgAlpha")
+                        val workspaceScaleState = animateFloatAsState(targetValue = if (mainWorkspaceHidden) 0.96f else 1f, animationSpec = tween(340, easing = FastOutSlowInEasing), label = "settingsBgScale")
+                        val workspaceAlphaState = animateFloatAsState(targetValue = if (mainWorkspaceHidden) 0.72f else 1f, animationSpec = tween(340, easing = FastOutSlowInEasing), label = "settingsBgAlpha")
                         Box(modifier = Modifier.fillMaxSize().background(p.page)) { Unit;
-                            Box(modifier = Modifier .fillMaxSize() .graphicsLayer { scaleX = workspaceScale; scaleY = workspaceScale; alpha = workspaceAlpha } .occluded(mainWorkspaceHidden)) { Unit;
+                            Box(modifier = Modifier .fillMaxSize() .graphicsLayer { val s = workspaceScaleState.value; scaleX = s; scaleY = s; alpha = workspaceAlphaState.value } .occluded(mainWorkspaceHidden)) { Unit;
                                 CompositionLocalProvider(LocalIsLifecycleStarted provides (mainLayerStarted && !mainWorkspaceHidden)) {
                                     Row(modifier = Modifier.fillMaxSize()) { Unit;
                                         Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) { Unit; BotListScreen(store = store, selectedBotId = router.selectedBotId, compact = false, onSelectBot = { router.openBot(it) }, onDeletedBot = { if (router.selectedBotId == it) router.closeBot() }, onOpenSettings = { router.openSettings(compact = false) }, onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) }, onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) }, onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) }, onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() }, onOpenConnect = { router.sheet = SheetRoute.Connect(false) }, onCreateBot = { router.sheet = SheetRoute.CreateBot }) }

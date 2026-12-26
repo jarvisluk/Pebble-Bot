@@ -207,17 +207,17 @@ private fun findClosingDelim(src: String, from: Int, limit: Int, delim: Char, co
     }
     return -1
 }
-internal fun splitTrailingPunct(url: String): Pair<String, String> {
-    var end = url.length
+internal fun trailingUrlEnd(url: String, start: Int, fullEnd: Int): Int {
+    var end = fullEnd
     var parenBalance = Int.MIN_VALUE
-    while (end > 0) {
+    while (end > start) {
         val last = url[end - 1]
         if (isTrailingUrlPunct(last)) {
             end -= 1
         } else if (last == ')') {
             if (parenBalance == Int.MIN_VALUE) {
                 var bal = 0
-                for (k in 0 until end) {
+                for (k in start until end) {
                     val c = url[k]
                     if (c == ')') bal += 1 else if (c == '(') bal -= 1
                 }
@@ -233,6 +233,10 @@ internal fun splitTrailingPunct(url: String): Pair<String, String> {
             break
         }
     }
+    return end
+}
+internal fun splitTrailingPunct(url: String): Pair<String, String> {
+    val end = trailingUrlEnd(url, 0, url.length)
     if (end == url.length) return url to ""
     return url.substring(0, end) to url.substring(end)
 }
@@ -278,9 +282,10 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     p: PebblePalette,
     baseColor: Color,
     depth: Int,
+    sharedBaseSpan: SpanStyle? = null,
 ) {
     if (start >= end) return
-    val baseSpan = SpanStyle(color = baseColor)
+    val baseSpan = sharedBaseSpan ?: SpanStyle(color = baseColor)
     if (depth > 8) {
         withStyle(baseSpan) { append(cleaned, start, end) }
         return
@@ -290,6 +295,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var unclosedMask = 0
     var unclosedHtmlMask = 0
     var noCloseBracketBefore = -1
+    var noCloseDollarBefore = -1
     val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
     var cachedMathPadSpan: SpanStyle? = null
     fun mathPadSpan(): SpanStyle = cachedMathPadSpan ?: SpanStyle(background = p.s1).also { cachedMathPadSpan = it }
@@ -303,6 +309,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     fun strikeSpan(): SpanStyle = cachedStrikeSpan ?: SpanStyle(textDecoration = TextDecoration.LineThrough, color = p.text2).also { cachedStrikeSpan = it }
     var cachedMarkSpan: SpanStyle? = null
     fun markSpan(): SpanStyle = cachedMarkSpan ?: SpanStyle(background = p.s2).also { cachedMarkSpan = it }
+    var cachedFootnoteSpan: SpanStyle? = null
+    fun footnoteSpan(): SpanStyle = cachedFootnoteSpan ?: SpanStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, color = p.text2, baselineShift = BaselineShift(0.35f)).also { cachedFootnoteSpan = it }
     fun flushPlain() {
         if (plainBuf.isNotEmpty()) {
             withStyle(baseSpan) { append(plainBuf) }
@@ -311,7 +319,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     }
     fun appendStyledRange(subStart: Int, subEnd: Int, style: SpanStyle) {
         val childColor = style.color.takeIf { it != Color.Unspecified } ?: baseColor
-        withStyle(style) { appendInlineMarkdown(cleaned, subStart, subEnd, p, childColor, depth + 1) }
+        withStyle(style) { appendInlineMarkdown(cleaned, subStart, subEnd, p, childColor, depth + 1, if (childColor == baseColor) baseSpan else null) }
     }
     while (i < end) {
         val ch = cleaned[i]
@@ -487,7 +495,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
             if (closeB > idStart && closeB < end && (closeB + 1 >= cleaned.length || cleaned[closeB + 1] != ':')) {
                 flushPlain()
-                withStyle(SpanStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, color = p.text2, baselineShift = BaselineShift(0.35f))) {
+                withStyle(footnoteSpan()) {
                     append('[')
                     append(cleaned, idStart, closeB)
                     append(']')
@@ -520,19 +528,23 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 }
             }
         }
-        if (ch == '$' && (i == start || cleaned[i - 1] != '$') && i + 1 < end && cleaned[i + 1] != '$' && !cleaned[i + 1].isWhitespace()) {
+        if (ch == '$' && (i == start || cleaned[i - 1] != '$') && i + 1 < end && cleaned[i + 1] != '$' && !cleaned[i + 1].isWhitespace() && (noCloseDollarBefore < 0 || i >= noCloseDollarBefore)) {
             var closeDollar = -1
+            var sawDollar = false
             var j = i + 1
             while (j < end) {
                 if (cleaned[j] == '\\' && j + 1 < end) { j += 2; continue }
                 if (cleaned[j] == '\n') break
                 if (cleaned[j] == '$') {
+                    sawDollar = true
                     if (j > i + 1 && !cleaned[j - 1].isWhitespace() && !(j + 1 < end && cleaned[j + 1].isDigit())) { closeDollar = j }
                     break
                 }
                 j += 1
             }
-            if (closeDollar >= 0 && !isPureNumber(cleaned, i + 1, closeDollar)) {
+            if (!sawDollar) {
+                noCloseDollarBefore = j + 1
+            } else if (closeDollar >= 0 && !isPureNumber(cleaned, i + 1, closeDollar)) {
                 flushPlain()
                 val expr = cleaned.substring(i + 1, closeDollar)
                 withStyle(mathPadSpan()) { append(" ") }
@@ -604,12 +616,12 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             var urlEnd = i + if (cleaned[i + 4] == 's') 8 else 7
             while (urlEnd < end && !cleaned[urlEnd].isWhitespace() && cleaned[urlEnd] != '<') urlEnd += 1
             if (urlEnd > i + 7) {
-                val rawUrl = cleaned.substring(i, urlEnd)
-                val (cleanUrl, trailing) = splitTrailingPunct(rawUrl)
-                if (cleanUrl.length > 8) {
+                val cleanEnd = trailingUrlEnd(cleaned, i, urlEnd)
+                if (cleanEnd - i > 8) {
+                    val cleanUrl = cleaned.substring(i, cleanEnd)
                     flushPlain()
                     withLink(LinkAnnotation.Url(url = cleanUrl, styles = linkStyles())) { append(cleanUrl) }
-                    plainBuf.append(trailing)
+                    if (cleanEnd < urlEnd) plainBuf.append(cleaned, cleanEnd, urlEnd)
                     i = urlEnd
                     continue
                 }

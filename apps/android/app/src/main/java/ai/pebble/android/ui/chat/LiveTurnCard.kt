@@ -464,7 +464,7 @@ internal object StreamDripPacer {
 @Composable
 private fun LiveProseTailDot(color: Color) {
     val dotTransition = rememberInfiniteTransition(label = "pebble_rise_dot")
-    val dotAlpha by dotTransition.animateFloat(
+    val dotAlphaState = dotTransition.animateFloat(
         initialValue = 0.32f,
         targetValue = 0.92f,
         animationSpec = infiniteRepeatable(
@@ -479,7 +479,7 @@ private fun LiveProseTailDot(color: Color) {
             .testTag("chat.liveTurn.prose.streamingDot"),
     ) {
         drawCircle(
-            color = color.copy(alpha = dotAlpha),
+            color = color.copy(alpha = dotAlphaState.value),
             radius = size.minDimension / 2f,
         )
     }
