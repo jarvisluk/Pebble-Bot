@@ -4209,42 +4209,46 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.cancelIdleCompactTimer(lane, "session_rotated")
 			if commitRes.ArchivedSession != nil {
 				h.clearSessionAllow(bot.ID)
-				if rotateStatus == "compacted" {
-					beforeTok := pendingRotateBeforeTok
-					if actualContextTokens > beforeTok {
-						beforeTok = actualContextTokens
-					}
-					nowStr := h.now().UTC().Format(time.RFC3339Nano)
-					// Leave ActualFirstTurnContextTokens/SavedTokens/CompletedAt empty until the next
-					// session's first turn reports real token usage.
-					rotRec := state.ContextRotationRecord{
-						ID:                state.NewContextRotationID(),
-						BotID:             bot.ID,
-						OldSessionID:      sess.ID,
-						NewSessionID:      "",
-						Harness:           target.Harness,
-						Provider:          target.Provider,
-						Model:             modelToSave,
-						Reason:            "checkpoint_session",
-						PrevContextTokens: beforeTok,
-						CreatedAt:         nowStr,
-					}
-					rotCopy := rotRec
-					dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, turnNum, h.now())
-					dividerMsg := h.appendMessage(state.ChatMessage{
-						BotID:     bot.ID,
-						SessionID: sess.ID,
-						Turn:      turnNum,
-						Role:      "context_rotation",
-						From:      "system",
-						Text:      "",
-						Rotation:  &rotCopy,
-						CreatedAt: dividerCreatedAt,
-					})
-					rotRec.DividerMsgUID = dividerMsg.ID
-					_, _ = h.store.InsertContextRotation(rotRec)
+				beforeTok := pendingRotateBeforeTok
+				if actualContextTokens > beforeTok {
+					beforeTok = actualContextTokens
 				}
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
+				if commitRes.ArchivedSession.LastContextTokens > beforeTok {
+					beforeTok = commitRes.ArchivedSession.LastContextTokens
+				}
+				rotReason := "manual"
+				if rotateStatus == "compacted" {
+					rotReason = "checkpoint_session"
+				}
+				nowStr := h.now().UTC().Format(time.RFC3339Nano)
+				// Leave ActualFirstTurnContextTokens/SavedTokens/CompletedAt empty until the next
+				// session's first turn reports real token usage.
+				rotRec := state.ContextRotationRecord{
+					ID:                state.NewContextRotationID(),
+					BotID:             bot.ID,
+					OldSessionID:      sess.ID,
+					NewSessionID:      "",
+					Harness:           target.Harness,
+					Provider:          target.Provider,
+					Model:             modelToSave,
+					Reason:            rotReason,
+					PrevContextTokens: beforeTok,
+					CreatedAt:         nowStr,
+				}
+				rotCopy := rotRec
+				dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, turnNum, h.now())
+				dividerMsg := h.appendMessage(state.ChatMessage{
+					BotID:     bot.ID,
+					SessionID: sess.ID,
+					Turn:      turnNum,
+					Role:      "context_rotation",
+					From:      "system",
+					Text:      "",
+					Rotation:  &rotCopy,
+					CreatedAt: dividerCreatedAt,
+				})
+				rotRec.DividerMsgUID = dividerMsg.ID
+				_, _ = h.store.InsertContextRotation(rotRec)
 				if handoff == "" && turnNum >= 3 {
 					h.triggerSessionFlushAsync(bot.ID, sess.ID, "session_rotate")
 				}

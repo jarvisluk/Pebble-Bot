@@ -560,6 +560,7 @@ func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
 		if m.Role == "context_rotation" && m.Rotation != nil && m.Rotation.Reason == "checkpoint_session" {
 			foundDivider = true
 		}
+		tbFailIf(t, m.Role == "system" && strings.Contains(m.Text, "Session archived"), "deferred checkpoint must not emit legacy Session archived system message, got %+v", m)
 	}
 	tbFailIf(t, !foundDivider, "expected context_rotation divider message for deferred checkpoint")
 }

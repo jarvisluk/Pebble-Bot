@@ -88,7 +88,9 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const disp = rot ? formatRotationDisplay(rot) : null;
     const isAutoCompact = Boolean(disp?.isAutoCompact);
     const isManualRotate = Boolean(disp?.isManual);
+    const isCompactHandoff = Boolean(disp?.isCompactHandoff);
     const hasAfter = Boolean(disp?.hasAfter);
+    const reasonKey = rotationReasonKey(rot?.reason); const reasonText = reasonKey ? t(reasonKey) : (rot?.reason ? rot.reason.replace(/_/g, ' ') : t('ctxRotCleanStart'));
     let summaryText = m.text || t('ctxRotCleanStart');
     let savedBadge = '';
     if (rot && disp) {
@@ -98,6 +100,9 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
       } else if (isManualRotate) {
         summaryText = rot.prevContextTokens > 0 ? t('ctxRotManualDividerSummary', { from: disp.fromStr, to: disp.toStr }) : t('ctxRotManualDividerEmpty');
         if (disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
+      } else if (isCompactHandoff) {
+        summaryText = disp.transition ? `${reasonText} · ${disp.transition}` : reasonText;
+        if (hasAfter && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
       } else if (rot.prevContextTokens > 0) {
         summaryText = hasAfter && disp.savedTokens > 0
           ? t('ctxRotDividerSummarySaved', { from: disp.fromStr, to: disp.toStr, saved: formatTokenCount(disp.savedTokens) })
@@ -110,7 +115,6 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const showSeed = Boolean(rot && !isAutoCompact && !isManualRotate && (rot.seedMessages > 0 || rot.seedChars > 0));
     const showMemory = Boolean(rot && !isAutoCompact && !isManualRotate && rot.memorySnapshotChars > 0);
     const modelLabel = rot ? [rot.harness, rot.provider, rot.model].filter(Boolean).join(' / ') : '';
-    const reasonKey = rotationReasonKey(rot?.reason); const reasonText = reasonKey ? t(reasonKey) : (rot?.reason ? rot.reason.replace(/_/g, ' ') : t('ctxRotCleanStart'));
     return (
       <>
         {stampEl}
