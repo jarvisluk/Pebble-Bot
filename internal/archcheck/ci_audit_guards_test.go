@@ -312,6 +312,9 @@ func TestAsyncTestSleepDiscipline(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if !bytes.Contains(raw, []byte("Sleep")) {
+				return nil
+			}
 			sleepLines, err := countUnapprovedTimeSleeps(rel, string(raw))
 			if err != nil {
 				return err

@@ -135,7 +135,14 @@ sanitize_slug() {
 }
 sleep_ms() {
   local ms="${1:-800}"
-  python3 -c 'import sys,time; time.sleep(max(0.05, int(sys.argv[1])/1000.0))' "$ms"
+  if [ "$ms" -lt 50 ] 2>/dev/null; then
+    ms=50
+  fi
+  local sec=$((ms / 1000))
+  local rem=$((ms % 1000))
+  local frac
+  printf -v frac '%03d' "$rem"
+  sleep "${sec}.${frac}"
 }
 write_target_result() {
   local out_json="$1"; local target="$2"; local status="$3"; local reason="$4"; local cleanup="$5"; local captures_jsonl="$6"

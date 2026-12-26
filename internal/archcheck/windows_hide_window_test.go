@@ -1,6 +1,7 @@
 package archcheck
 
 import (
+	"bytes"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
@@ -149,6 +150,7 @@ func fileCallsProcutilHideWindow(file *ast.File) (bool, bool) {
 }
 
 func TestWindowsExecUsesProcutilHideWindow(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	required := []string{
 		"internal/intranet/discover_windows.go",
@@ -203,6 +205,9 @@ func TestWindowsExecUsesProcutilHideWindow(t *testing.T) {
 			src, err := os.ReadFile(path)
 			if err != nil {
 				return err
+			}
+			if !bytes.Contains(src, []byte("Command")) || !bytes.Contains(src, []byte("exec")) {
+				return nil
 			}
 			if !buildTagAllowsWindows(src) {
 				return nil

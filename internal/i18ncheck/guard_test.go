@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"github.com/jarvisluk/pebble-kit/checkkit"
 	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"testing"
@@ -42,13 +43,56 @@ var allLocaleSpecs = []localeClientSpec{
 	{Canonical: "de", WebFile: "de.ts", WebExport: "de", AppleFile: "strings-de.json", AndroidKt: "StringsDe.kt", AndroidVal: "deStrings", AppleLproj: "de", AndroidRes: "values-de"},
 }
 
+var (
+	repoRootOnce  sync.Once
+	repoRootVal   string
+	repoRootErr   error
+	fileCache     sync.Map
+	strippedCache sync.Map
+)
+
+type cachedFile struct {
+	data []byte
+	err  error
+}
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	root, err := checkkit.FindRepoRoot(".")
-	if err != nil {
-		t.Fatal(err)
+	repoRootOnce.Do(func() {
+		repoRootVal, repoRootErr = checkkit.FindRepoRoot(".")
+	})
+	if repoRootErr != nil {
+		t.Fatal(repoRootErr)
 	}
-	return root
+	return repoRootVal
+}
+
+func readFileCached(path string) ([]byte, error) {
+	if v, ok := fileCache.Load(path); ok {
+		cf := v.(cachedFile)
+		return cf.data, cf.err
+	}
+	data, err := os.ReadFile(path)
+	fileCache.Store(path, cachedFile{data: data, err: err})
+	return data, err
+}
+
+func hasNonASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func stripCommentsCached(path string, raw []byte, ext string) []string {
+	if v, ok := strippedCache.Load(path); ok {
+		return v.([]string)
+	}
+	out := stripCommentsLineByLine(string(raw), ext)
+	strippedCache.Store(path, out)
+	return out
 }
 func hasCJK(s string) bool {
 	return checkkit.HasCJK(s)
@@ -94,11 +138,14 @@ func scanTreeForCJK(t *testing.T, root string, relDirs []string, exts map[string
 			if skipPath != nil && skipPath(rel) {
 				return nil
 			}
-			raw, err := os.ReadFile(path)
+			raw, err := readFileCached(path)
 			if err != nil {
 				return err
 			}
-			stripped := stripCommentsLineByLine(string(raw), ext)
+			if !hasNonASCII(raw) {
+				return nil
+			}
+			stripped := stripCommentsCached(path, raw, ext)
 			for i, line := range stripped {
 				if hasCJK(line) {
 					snippet := strings.TrimSpace(line)
@@ -477,11 +524,11 @@ func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool
 		if !exts[ext] || (skipPath != nil && skipPath(rel)) {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readFileCached(path)
 		if err != nil {
 			return err
 		}
-		stripped := strings.Join(stripCommentsLineByLine(string(raw), ext), "\n")
+		stripped := strings.Join(stripCommentsCached(path, raw, ext), "\n")
 		seen := map[string]bool{}
 		for _, k := range extractStaticI18nKeys(stripped, callRe) {
 			if !dict[k] && !seen[k] {
