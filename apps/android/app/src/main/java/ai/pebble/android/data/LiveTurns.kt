@@ -803,6 +803,7 @@ internal data class LiveTurnStaticTimeline(
     val activeCreatedAt: Long,
     val useOrder: Boolean,
     val activeInsertIdx: Int,
+    val hasSegment: Boolean = false,
 )
 
 internal fun buildLiveTurnStaticTimeline(liveTurn: LiveTurn): LiveTurnStaticTimeline {
@@ -840,11 +841,13 @@ internal fun buildLiveTurnStaticTimeline(liveTurn: LiveTurn): LiveTurnStaticTime
     }
 
     val entries = ArrayList<RawTimelineEntry>(nonBlankSegCount + rawSteps.size)
+    var addedSegCount = 0
     if (rawSegments != null && nonBlankSegCount > 0) {
         for (i in 0 until rawSegments.size) {
             val seg = rawSegments[i]
             if (seg.text.isBlank()) continue
             if (skipSeq > 0L && seg.seq == skipSeq) continue
+            addedSegCount += 1
             val normKind = seg.kind.trim().ifEmpty { "prose" }
             val item = LiveTimelineItem.Segment(
                 id = if (seg.seq > 0L) "seg_${seg.seq}" else "seg_${seg.order}_${seg.createdAt}",
@@ -967,6 +970,7 @@ internal fun buildLiveTurnStaticTimeline(liveTurn: LiveTurn): LiveTurnStaticTime
         activeCreatedAt = liveTurn.startedAt,
         useOrder = useOrder,
         activeInsertIdx = activeInsertIdx,
+        hasSegment = addedSegCount > 0,
     )
 }
 
@@ -976,7 +980,7 @@ internal fun resolveLiveTurnTimeline(
     fallbackText: String?,
 ): List<LiveTimelineItem> {
     val rawActiveText = activeTextRaw?.trim().orEmpty().ifEmpty {
-        if (staticTimeline.items.none { it is LiveTimelineItem.Segment }) fallbackText?.trim().orEmpty() else ""
+        if (!staticTimeline.hasSegment) fallbackText?.trim().orEmpty() else ""
     }
     val activeText = if (staticTimeline.activeKind == "prose" && isNoReplyMarker(rawActiveText)) "" else rawActiveText
     if (activeText.isEmpty()) return staticTimeline.items

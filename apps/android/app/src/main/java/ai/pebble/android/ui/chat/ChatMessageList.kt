@@ -89,10 +89,7 @@ private fun isOver300Seconds(prev: java.time.Instant, cur: java.time.Instant): B
 internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats: Boolean): List<TimelineEntry> {
     if (messages.isEmpty()) return emptyList()
     val ordered = orderMessagesForDisplay(messages)
-    var hasAgentReply = false
-    for (idx in ordered.indices) {
-        if (ordered[idx].role == "agent_reply") { hasAgentReply = true; break }
-    }
+    val hasAgentReply = ordered !== messages
     val hideAgentReply = if (hasAgentReply) {
         val hide = BooleanArray(ordered.size)
         var nextBarrier: ChatMessage? = null

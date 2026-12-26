@@ -184,7 +184,18 @@ private fun extractPrimaryCommand(cmd: String): String {
     }
     return cmd
 }
+private const val TOOL_CHIP_LABEL_CACHE_MAX = 256
+private val toolChipLabelCache = object : LinkedHashMap<String, String>(TOOL_CHIP_LABEL_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > TOOL_CHIP_LABEL_CACHE_MAX
+}
 internal fun formatToolChipLabel(raw: String): String {
+    if (raw.isEmpty()) return ""
+    synchronized(toolChipLabelCache) { toolChipLabelCache[raw]?.let { return it } }
+    val formatted = formatToolChipLabelUncached(raw)
+    synchronized(toolChipLabelCache) { toolChipLabelCache[raw] = formatted }
+    return formatted
+}
+private fun formatToolChipLabelUncached(raw: String): String {
     val normalized = normalizeToolLabel(raw)
     if (normalized.isEmpty()) return ""
     var body = normalized

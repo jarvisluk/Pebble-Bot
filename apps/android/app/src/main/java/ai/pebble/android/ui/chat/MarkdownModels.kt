@@ -141,6 +141,18 @@ object MarkdownParser {
         if (lastCopied < n) out.append(src, lastCopied, n)
         return out.toString()
     }
+    private fun hasUnsafeTagFrom(src: String, from: Int): Boolean {
+        val n = src.length
+        var i = src.indexOf('<', from)
+        while (i >= 0 && i < n) {
+            var p = i + 1
+            if (p < n && src[p] == '/') p += 1
+            val tagLen = matchUnsafeTagLen(src, p, n)
+            if (tagLen > 0 && src.indexOf('>', p + tagLen) >= 0) return true
+            i = src.indexOf('<', i + 1)
+        }
+        return false
+    }
     private fun hasCrLfFrom(s: String, from: Int): Boolean {
         val last = s.length - 1
         var i = from
@@ -176,7 +188,7 @@ object MarkdownParser {
         } else null
         if (fastMatch != null) {
             val baseOffset = fastMatch.prefix.length
-            if (!hasCrLfFrom(src, baseOffset) && src.indexOf('<', baseOffset) < 0) {
+            if (!hasCrLfFrom(src, baseOffset) && !hasUnsafeTagFrom(src, baseOffset)) {
                 val res = parseStreamingWithMatch(src, 0, fastMatch)
                 synchronized(streamCache) { lastStreamFullRaw = src; lastStreamFullBlocks = res }
                 return res
@@ -193,8 +205,8 @@ object MarkdownParser {
         while (pos < n) {
             val nl = cleaned.indexOf('\n', pos); if (nl == -1) break
             var s = pos; var e = nl
-            while (s < e && cleaned[s].isWhitespace()) s++
-            while (e > s && cleaned[e - 1].isWhitespace()) e--
+            while (s < e && cleaned[s] <= ' ') s++
+            while (e > s && cleaned[e - 1] <= ' ') e--
             val nextPos = nl + 1
             if (fenceLen > 0) {
                 if (isFenceCloseRange(cleaned, s, e, fenceChar, fenceLen)) { fenceLen = 0 }
@@ -479,9 +491,11 @@ object MarkdownParser {
             if (c0 == '-' || c0 == '*' || c0 == '_' || c0 == '<') {
                 if (isRuleRange(cleaned, ts, te, c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); pos = nextPos; continue }
             }
-            var hasPipeInLine = false
-            for (k in ts until te) { if (cleaned[k] == '|') { hasPipeInLine = true; break } }
-            if (hasPipeInLine && nextPos < n) {
+            val hasPipeInLine = if (nextPos < n) {
+                val pipeIdx = cleaned.indexOf('|', ts)
+                pipeIdx in ts until te
+            } else false
+            if (hasPipeInLine) {
                 val alignEnd = nextLineEnd(nextPos)
                 val alignNext = if (alignEnd < n) alignEnd + 1 else n
                 val aligns = parseTableAlignmentsRange(cleaned, nextPos, alignEnd)

@@ -1150,21 +1150,21 @@ class EventStream {
                 line.startsWith("id:") -> {
                     var s = 3
                     var e = line.length
-                    while (s < e && line[s].isWhitespace()) s++
-                    while (e > s && line[e - 1].isWhitespace()) e--
+                    while (s < e && line[s] <= ' ') s++
+                    while (e > s && line[e - 1] <= ' ') e--
                     if (s < e) eventId = line.substring(s, e)
                 }
                 line.startsWith("event:") -> {
                     var s = 6
                     var e = line.length
-                    while (s < e && line[s].isWhitespace()) s++
-                    while (e > s && line[e - 1].isWhitespace()) e--
+                    while (s < e && line[s] <= ' ') s++
+                    while (e > s && line[e - 1] <= ' ') e--
                     event = if (s < e) line.substring(s, e) else ""
                 }
                 line.startsWith("data:") -> {
                     var s = 5
                     val e = line.length
-                    while (s < e && line[s].isWhitespace()) s++
+                    while (s < e && line[s] <= ' ') s++
                     if (hasData) dataBuilder.append('\n')
                     dataBuilder.append(line, s, e)
                     hasData = true
