@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -140,6 +141,37 @@ func (h *Hub) activeTaskCountForBot(botID string) int {
 	}
 	return count
 }
+var activeTaskCountsPool = sync.Pool{
+	New: func() any { return make(map[string]int, 16) },
+}
+
+func (h *Hub) borrowActiveTaskCountsByBot() map[string]int {
+	if h == nil {
+		return nil
+	}
+	h.tasksMu.Lock()
+	if len(h.taskRuns) == 0 {
+		h.tasksMu.Unlock()
+		return nil
+	}
+	counts := activeTaskCountsPool.Get().(map[string]int)
+	for _, run := range h.taskRuns {
+		if run != nil && run.botID != "" {
+			counts[run.botID]++
+		}
+	}
+	h.tasksMu.Unlock()
+	return counts
+}
+
+func releaseActiveTaskCountsByBot(counts map[string]int) {
+	if counts == nil || len(counts) > 256 {
+		return
+	}
+	clear(counts)
+	activeTaskCountsPool.Put(counts)
+}
+
 func (h *Hub) activeTaskCountsByBot() map[string]int {
 	if h == nil {
 		return nil
@@ -550,15 +582,30 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 	return h.snapshotLaneLockedWithCaches(lane, nil, nil)
 }
 func (h *Hub) snapshotLaneLockedWithCaches(lane *botLane, defaultSC *config.SessionContextConfig, steerCache map[string]bool) botLaneSnapshot {
+	return h.snapshotLaneLockedWithSlab(lane, defaultSC, steerCache, nil)
+}
+func cloneStringSliceIntoSlab(slab *[]string, src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	if slab == nil {
+		return config.CloneStringSlice(src)
+	}
+	start := len(*slab)
+	*slab = append(*slab, src...)
+	end := len(*slab)
+	return (*slab)[start:end:end]
+}
+func (h *Hub) snapshotLaneLockedWithSlab(lane *botLane, defaultSC *config.SessionContextConfig, steerCache map[string]bool, strSlab *[]string) botLaneSnapshot {
 	botCopy := lane.bot
 	botCopy.Schedules, botCopy.Env = nil, nil
 	if lane.bot.CoordinatorCanApprove != nil {
 		v := *lane.bot.CoordinatorCanApprove
 		botCopy.CoordinatorCanApprove = &v
 	}
-	botCopy.AllowedProjects = config.CloneAllowedProjects(lane.bot.AllowedProjects)
+	botCopy.AllowedProjects = cloneStringSliceIntoSlab(strSlab, lane.bot.AllowedProjects)
 	botCopy.EnvRefs = config.CloneEnvRefs(lane.bot.EnvRefs)
-	botCopy.RequiresBins = config.CloneStringSlice(lane.bot.RequiresBins)
+	botCopy.RequiresBins = cloneStringSliceIntoSlab(strSlab, lane.bot.RequiresBins)
 	botCopy.SessionContext = cloneSessionContextConfig(lane.bot.SessionContext)
 	enabledRoutines := lane.enabledRoutines
 	effectiveSC := defaultSC
@@ -697,16 +744,31 @@ func (h *Hub) Status(botID string) ([]BotStatus, error) {
 		}
 		snaps = []botLaneSnapshot{h.snapshotLaneLocked(lane)}
 	} else {
-		snaps = make([]botLaneSnapshot, 0, len(h.order))
+		var stackSnaps [16]botLaneSnapshot
+		if len(h.order) <= len(stackSnaps) {
+			snaps = stackSnaps[:0]
+		} else {
+			snaps = make([]botLaneSnapshot, 0, len(h.order))
+		}
 		var defaultSC *config.SessionContextConfig
 		var steerCache map[string]bool
+		var strSlab []string
 		if len(h.order) > 1 {
 			defaultSC = (config.BotConfig{}).EffectiveSessionContext(h.cfg)
 			steerCache = make(map[string]bool, 4)
+			totalStrs := 0
+			for _, id := range h.order {
+				if lane := h.lanes[id]; lane != nil {
+					totalStrs += len(lane.bot.AllowedProjects) + len(lane.bot.RequiresBins)
+				}
+			}
+			if totalStrs > 0 {
+				strSlab = make([]string, 0, totalStrs)
+			}
 		}
 		for _, id := range h.order {
 			if lane := h.lanes[id]; lane != nil {
-				snaps = append(snaps, h.snapshotLaneLockedWithCaches(lane, defaultSC, steerCache))
+				snaps = append(snaps, h.snapshotLaneLockedWithSlab(lane, defaultSC, steerCache, &strSlab))
 			}
 		}
 	}
@@ -716,12 +778,13 @@ func (h *Hub) Status(botID string) ([]BotStatus, error) {
 		out[0] = h.buildBotStatus(snaps[0])
 		return out, nil
 	}
-	activeCounts := h.activeTaskCountsByBot()
+	activeCounts := h.borrowActiveTaskCountsByBot()
 	lastMsgs := make([]state.ChatMessage, len(snaps))
 	sessRecs := make([]state.SessionRecord, len(snaps))
 	for i := range snaps {
 		out[i] = h.buildBotStatusFromSnapPtr(&snaps[i], activeCounts[snaps[i].bot.ID], &lastMsgs[i], &sessRecs[i])
 	}
+	releaseActiveTaskCountsByBot(activeCounts)
 	return out, nil
 }
 

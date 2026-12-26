@@ -136,7 +136,6 @@ func sha256String(s string) [32]byte {
 }
 
 func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFingerprint {
-	h := sha256.New()
 	capHint := len(opts.Bot.Env) + len(opts.ExtraEnv) + 3
 	if scope&poolDigestIncludeMCP != 0 {
 		capHint += len(opts.MCPEnv)
@@ -144,15 +143,22 @@ func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFi
 	fpKeys := make(map[string][32]byte, capHint)
 	var stackKeys [24]string
 	keys := stackKeys[:0]
-	var stackBuf [256]byte
+	var stackBuf [512]byte
 	buf := stackBuf[:0]
+	type fpKeyEntry struct {
+		start, end int
+		digest     [32]byte
+	}
+	var stackEntries [24]fpKeyEntry
+	entries := stackEntries[:0]
+	var stackKeyBuf [256]byte
+	keyBuf := stackKeyBuf[:0]
 
 	writeMap := func(tag string, m map[string]string, skipTransient bool) {
-		buf = append(buf[:0], tag...)
+		buf = append(buf, tag...)
 		buf = append(buf, 0)
 		if len(m) == 0 {
 			buf = append(buf, 0)
-			_, _ = h.Write(buf)
 			return
 		}
 		keys = keys[:0]
@@ -165,7 +171,11 @@ func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFi
 		slices.Sort(keys)
 		for _, k := range keys {
 			v := m[k]
-			fpKeys[tag+":"+k] = sha256String(v)
+			start := len(keyBuf)
+			keyBuf = append(keyBuf, tag...)
+			keyBuf = append(keyBuf, ':')
+			keyBuf = append(keyBuf, k...)
+			entries = append(entries, fpKeyEntry{start: start, end: len(keyBuf), digest: sha256String(v)})
 			buf = strconv.AppendInt(buf, int64(len(k)), 10)
 			buf = append(buf, ':')
 			buf = append(buf, k...)
@@ -176,26 +186,31 @@ func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFi
 			buf = append(buf, 0)
 		}
 		buf = append(buf, 0)
-		_, _ = h.Write(buf)
 	}
 	writeMap("bot", opts.Bot.Env, false)
 	writeMap("extra", opts.ExtraEnv, true)
 	if scope&poolDigestIncludeMCP != 0 {
 		writeMap("mcp", opts.MCPEnv, true)
 	}
+	if len(entries) > 0 {
+		allKeys := string(keyBuf)
+		for _, e := range entries {
+			fpKeys[allKeys[e.start:e.end]] = e.digest
+		}
+	}
 	if opts.WorkspaceSandbox {
 		fpKeys["workspace_sandbox"] = sha256LiteralOne
-		_, _ = h.Write([]byte("workspace_sandbox\x001\x00"))
+		buf = append(buf, "workspace_sandbox\x001\x00"...)
 	} else {
 		fpKeys["workspace_sandbox"] = sha256LiteralZero
-		_, _ = h.Write([]byte("workspace_sandbox\x000\x00"))
+		buf = append(buf, "workspace_sandbox\x000\x00"...)
 	}
 	if opts.InheritHostConfig {
 		fpKeys["inherit_host_config"] = sha256LiteralOne
-		_, _ = h.Write([]byte("inherit_host_config\x001\x00"))
+		buf = append(buf, "inherit_host_config\x001\x00"...)
 	} else {
 		fpKeys["inherit_host_config"] = sha256LiteralZero
-		_, _ = h.Write([]byte("inherit_host_config\x000\x00"))
+		buf = append(buf, "inherit_host_config\x000\x00"...)
 	}
 	if scope&poolDigestIncludeWindow != 0 {
 		var cwBuf [24]byte
@@ -204,15 +219,13 @@ func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFi
 		cpBytes := strconv.AppendInt(cpBuf[:0], int64(opts.AutoCompactThresholdPct), 10)
 		fpKeys["context_window"] = sha256.Sum256(cwBytes)
 		fpKeys["compact_pct"] = sha256.Sum256(cpBytes)
-		buf = append(buf[:0], "context_window\x00"...)
+		buf = append(buf, "context_window\x00"...)
 		buf = append(buf, cwBytes...)
 		buf = append(buf, "\x00compact_pct\x00"...)
 		buf = append(buf, cpBytes...)
 		buf = append(buf, 0)
-		_, _ = h.Write(buf)
 	}
-	var sum [32]byte
-	h.Sum(sum[:0])
+	sum := sha256.Sum256(buf)
 	var hexBuf [64]byte
 	hex.Encode(hexBuf[:], sum[:])
 	return poolEnvFingerprint{
