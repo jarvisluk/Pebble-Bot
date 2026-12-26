@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import io; import json; import os; import re; import shutil; import sqlite3; import subprocess; import sys; import tempfile; import unittest; import urllib.error; import urllib.request; from pathlib import Path; SCRIPTS_DIR = Path(__file__).resolve().parent
+import atexit; import io; import json; import os; import re; import shutil; import sqlite3; import subprocess; import sys; import tempfile; import unittest; import urllib.error; import urllib.request; from pathlib import Path; SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent; sys.path.insert(0, str(SCRIPTS_DIR)); import regression_seed as rs
 def _write_fake_png(path: Path, size: int = 2048) -> Path: path.parent.mkdir(parents=True, exist_ok=True); payload = rs.PNG_MAGIC + (b"\x00" * max(0, size - len(rs.PNG_MAGIC))); path.write_bytes(payload); return path
 def _parse_go_version_tuple(raw: str) -> tuple[int, int, int] | None:
@@ -18,11 +18,26 @@ def _installed_go_version(go_bin: str) -> tuple[int, int, int] | None:
     env = dict(os.environ); env["GOTOOLCHAIN"] = "local"; proc = subprocess.run([go_bin, "version"], capture_output=True, text=True, env=env, check=False)
     if proc.returncode != 0: return None
     m = re.search(r"\bgo(\d+\.\d+(?:\.\d+)?)\b", proc.stdout); return _parse_go_version_tuple(m.group(1)) if m else None
+_CACHED_PEBBLE_BIN: str | None = None
+_CACHED_PEBBLE_TMP: tempfile.TemporaryDirectory[str] | None = None
+def _cleanup_cached_pebble_bin() -> None:
+    global _CACHED_PEBBLE_TMP
+    if _CACHED_PEBBLE_TMP is not None:
+        _CACHED_PEBBLE_TMP.cleanup()
+        _CACHED_PEBBLE_TMP = None
+atexit.register(_cleanup_cached_pebble_bin)
 def _resolve_or_build_pebble_bin() -> tuple[str, tempfile.TemporaryDirectory[str] | None]:
+    global _CACHED_PEBBLE_BIN, _CACHED_PEBBLE_TMP
+    if _CACHED_PEBBLE_BIN and os.path.isfile(_CACHED_PEBBLE_BIN) and os.access(_CACHED_PEBBLE_BIN, os.X_OK):
+        return _CACHED_PEBBLE_BIN, None
     local_bin = REPO_ROOT / "bin" / "pebble"
-    if local_bin.is_file() and os.access(local_bin, os.X_OK): return str(local_bin), None
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        _CACHED_PEBBLE_BIN = str(local_bin)
+        return _CACHED_PEBBLE_BIN, None
     found = rs._find_pebble_binary()
-    if found is not None: return str(found), None
+    if found is not None:
+        _CACHED_PEBBLE_BIN = str(found)
+        return _CACHED_PEBBLE_BIN, None
     go_bin = shutil.which("go")
     if not go_bin: raise unittest.SkipTest("go toolchain and bin/pebble unavailable")
     req_ver = _go_mod_required_version(REPO_ROOT); got_ver = _installed_go_version(go_bin)
@@ -31,7 +46,9 @@ def _resolve_or_build_pebble_bin() -> tuple[str, tempfile.TemporaryDirectory[str
     if tags_file.is_file():
         tags = [ln.strip() for ln in tags_file.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
         if tags: cmd.append(f"-tags={','.join(tags)}")
-    cmd.extend(["-o", str(built), "./cmd/pebble"]); env = dict(os.environ); env["GOTOOLCHAIN"] = "local"; subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=True, capture_output=True, text=True); return str(built), temp_dir
+    cmd.extend(["-o", str(built), "./cmd/pebble"]); env = dict(os.environ); env["GOTOOLCHAIN"] = "local"; subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=True, capture_output=True, text=True)
+    _CACHED_PEBBLE_BIN = str(built); _CACHED_PEBBLE_TMP = temp_dir
+    return _CACHED_PEBBLE_BIN, None
 class RegressionSeedTests(unittest.TestCase):
     _temp_bin_dir: tempfile.TemporaryDirectory[str] | None = None; _temp_db_dir: tempfile.TemporaryDirectory[str] | None = None; _pebble_bin: str = ""; _template_db: Path | None = None
     @classmethod

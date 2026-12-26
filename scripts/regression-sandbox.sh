@@ -23,7 +23,30 @@ Usage:
 EOF
 }
 resolve_abs_path() {
-  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
+  local target="$1"
+  if [ -d "$target" ]; then
+    (cd "$target" 2>/dev/null && pwd -P) && return 0
+  fi
+  local dir="${target%/*}"
+  local base="${target##*/}"
+  if [ "$dir" = "$target" ]; then
+    printf '%s/%s\n' "$(pwd -P)" "$base"
+    return 0
+  fi
+  if [ -z "$dir" ]; then
+    dir="/"
+  fi
+  if [ -d "$dir" ]; then
+    local abs_dir
+    abs_dir="$(cd "$dir" 2>/dev/null && pwd -P)"
+    if [ "$abs_dir" = "/" ]; then
+      printf '/%s\n' "$base"
+    else
+      printf '%s/%s\n' "$abs_dir" "$base"
+    fi
+    return 0
+  fi
+  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$target"
 }
 find_default_bin() {
   if [ -x "$REPO_ROOT/bin/pebble" ]; then
@@ -50,6 +73,11 @@ is_sandbox_pid() {
   is_pid_alive "$pid" || return 1
   local cmdline=""
   cmdline="$(ps -ww -p "$pid" -o command= 2>/dev/null || ps -ww -p "$pid" -o args= 2>/dev/null || true)"
+  if [ -n "$cmdline" ]; then
+    case "$cmdline" in
+      *"${sandbox_dir}/config/bots.json"*) return 0 ;;
+    esac
+  fi
   python3 - "$pid" "$cmdline" "$sandbox_dir" "$recorded_dir" <<'PY'
 import ctypes, ctypes.util, os, sys
 pid, cmdline, sdir, rec_dir = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
@@ -71,13 +99,18 @@ sys.exit(0 if any(os.path.join(d, "config", "bots.json") in cmdline for d in can
 PY
 }
 wait_pid_exit() {
-  local pid="$1"; local max_tenths="${2:-50}"; local i=0
-  while [ "$i" -lt "$max_tenths" ]; do
+  local pid="$1"; local max_tenths="${2:-50}"; local elapsed_ms=0; local max_ms=$((max_tenths * 100))
+  while [ "$elapsed_ms" -lt "$max_ms" ]; do
     if ! is_pid_alive "$pid"; then
       return 0
     fi
-    sleep 0.1
-    i=$((i + 1))
+    if [ "$elapsed_ms" -lt 500 ]; then
+      sleep 0.02
+      elapsed_ms=$((elapsed_ms + 20))
+    else
+      sleep 0.1
+      elapsed_ms=$((elapsed_ms + 100))
+    fi
   done
   return 1
 }
@@ -124,8 +157,8 @@ stop_pid_and_wait_port() {
   fi
 }
 wait_healthz() {
-  local pid="$1"; local url="$2"; local log_file="$3"; local label="${4:-pebble sandbox}"; local max_attempts="${5:-150}"; local attempt=0
-  while [ "$attempt" -lt "$max_attempts" ]; do
+  local pid="$1"; local url="$2"; local log_file="$3"; local label="${4:-pebble sandbox}"; local max_attempts="${5:-150}"; local elapsed_ms=0; local max_ms=$((max_attempts * 100))
+  while [ "$elapsed_ms" -lt "$max_ms" ]; do
     if ! is_pid_alive "$pid"; then
       echo "ERROR: ${label} process (pid $pid) exited prematurely" >&2
       if [ -f "$log_file" ]; then
@@ -137,8 +170,13 @@ wait_healthz() {
     if curl -fsS --max-time 1 "${url}/healthz" >/dev/null 2>&1; then
       return 0
     fi
-    sleep 0.1
-    attempt=$((attempt + 1))
+    if [ "$elapsed_ms" -lt 500 ]; then
+      sleep 0.02
+      elapsed_ms=$((elapsed_ms + 20))
+    else
+      sleep 0.1
+      elapsed_ms=$((elapsed_ms + 100))
+    fi
   done
   echo "ERROR: ${label} timed out waiting for ${url}/healthz (15s)" >&2
   if [ -f "$log_file" ]; then
@@ -217,11 +255,26 @@ cmd_start() {
       echo "ERROR: invalid --port '$port' (must be 1..65535 and never 3789)" >&2
       exit 1
     fi
-  else
-    port="$(python3 "$SEED_PY" free-port --host 127.0.0.1)"
   fi
-  if [ "$no_token" -eq 0 ] && [ "$token_set" -eq 0 ]; then
-    token="$(python3 "$SEED_PY" gen-token --prefix regress_)"
+  if [ -z "$port" ] && [ "$no_token" -eq 0 ] && [ "$token_set" -eq 0 ]; then
+    {
+      IFS= read -r port
+      IFS= read -r token
+    } < <(python3 - "$SCRIPT_DIR" <<'PY'
+import secrets, sys
+sys.path.insert(0, sys.argv[1])
+import regression_seed as rs
+print(rs.pick_free_port("127.0.0.1"))
+print(f"regress_{secrets.token_hex(12)}")
+PY
+    )
+  else
+    if [ -z "$port" ]; then
+      port="$(python3 "$SEED_PY" free-port --host 127.0.0.1)"
+    fi
+    if [ "$no_token" -eq 0 ] && [ "$token_set" -eq 0 ]; then
+      token="$(python3 "$SEED_PY" gen-token --prefix regress_)"
+    fi
   fi
   if [ -z "$sandbox_dir" ]; then
     sandbox_dir="$(mktemp -d "${TMPDIR:-/tmp}/pebble-regress-XXXXXX")"

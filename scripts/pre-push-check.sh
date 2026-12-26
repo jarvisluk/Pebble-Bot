@@ -205,26 +205,25 @@ run_scripts_unittests_parallel() {
 import glob, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-def run_suite(py_bin, directory):
-    files = sorted(glob.glob(os.path.join(directory, "test_*.py")))
-    if not files:
-        return []
-    results = []
-    def run_one(f):
-        t0 = time.monotonic()
-        p = subprocess.run([py_bin, "-m", "unittest", f], capture_output=True, text=True)
-        return (f, p.returncode, time.monotonic() - t0, p.stdout, p.stderr)
-    workers = min(len(files), max(2, os.cpu_count() or 4))
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(run_one, f) for f in files]
-        for fut in as_completed(futs):
-            results.append(fut.result())
-    results.sort(key=lambda r: r[0])
-    return results
-
-all_results = run_suite(sys.executable, "scripts")
+tasks = [(sys.executable, f) for f in sorted(glob.glob(os.path.join("scripts", "test_*.py")))]
 if os.path.isdir("scripts/e2e"):
-    all_results.extend(run_suite("python3", "scripts/e2e"))
+    tasks.extend(("python3", f) for f in sorted(glob.glob(os.path.join("scripts/e2e", "test_*.py"))))
+
+if not tasks:
+    sys.exit(0)
+
+def run_one(py_bin, f):
+    t0 = time.monotonic()
+    p = subprocess.run([py_bin, "-m", "unittest", f], capture_output=True, text=True)
+    return (f, p.returncode, time.monotonic() - t0, p.stdout, p.stderr)
+
+all_results = []
+workers = min(len(tasks), max(2, os.cpu_count() or 4))
+with ThreadPoolExecutor(max_workers=workers) as ex:
+    futs = [ex.submit(run_one, py_bin, f) for py_bin, f in tasks]
+    for fut in as_completed(futs):
+        all_results.append(fut.result())
+all_results.sort(key=lambda r: r[0])
 
 failed = 0
 for f, rc, dt, out, err in all_results:
