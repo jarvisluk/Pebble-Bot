@@ -3,6 +3,9 @@ name: TestFlight Public Sync
 on:
   release:
     types: [published]
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   schedule:
     # Periodic fallback sync every 6 hours in case Xcode Cloud takes longer than the release wait window
     - cron: "15 */6 * * *"
@@ -23,6 +26,7 @@ permissions:
 
 jobs:
   sync:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
