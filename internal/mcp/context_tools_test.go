@@ -295,3 +295,108 @@ func BenchmarkMCPContextToolsCall(b *testing.B) {
 		}
 	}
 }
+
+func TestMCPCompactContextStructuredFields(t *testing.T) {
+	t.Parallel()
+
+	// 1. Verify schema exposes optional goal, confirmedDecisions, activeErrors.
+	defs := contextToolDefinitions()
+	var props map[string]any
+	for _, d := range defs {
+		if d["name"] == "compact_context" {
+			schema, _ := d["inputSchema"].(map[string]any)
+			props, _ = schema["properties"].(map[string]any)
+			break
+		}
+	}
+	if props == nil {
+		t.Fatal("compact_context definition or inputSchema.properties not found")
+	}
+	for _, field := range []string{"goal", "confirmedDecisions", "activeErrors"} {
+		if _, ok := props[field]; !ok {
+			t.Fatalf("expected compact_context schema to include %q property", field)
+		}
+	}
+	if g, _ := props["goal"].(map[string]any); g["type"] != "string" {
+		t.Fatalf("expected goal schema type 'string', got %v", g["type"])
+	}
+	for _, arrField := range []string{"confirmedDecisions", "activeErrors"} {
+		spec, _ := props[arrField].(map[string]any)
+		items, _ := spec["items"].(map[string]any)
+		if spec["type"] != "array" || items["type"] != "string" {
+			t.Fatalf("expected %q schema type array of string, got %+v", arrField, spec)
+		}
+	}
+
+	// 2. Verify forwarding when provided and omission when absent.
+	var mu sync.Mutex
+	var bodies []map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/api/bots/ops/checkpoint" {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			bodies = append(bodies, body)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true,"blockId":"cmp_struct"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"compact_context","arguments":{"topic":"Structured","summary":"Done.","goal":"Populate compact columns","confirmedDecisions":["Keep client API unchanged"],"activeErrors":["none"]}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"checkpoint_session","arguments":{"topic":"Omitted","summary":"Plain."}}}`,
+		"",
+	}, "\n")
+	var out bytes.Buffer
+	srv := NewServerWithOptions(ServerOptions{HubURL: api.URL, SelfBotID: "ops", Toolset: ToolsetCore})
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+	byID, _ := responsesByID(t, out.String())
+	if strings.Contains(byID["1"], `"isError":true`) || strings.Contains(byID["2"], `"isError":true`) {
+		t.Fatalf("expected both calls to succeed, got 1=%s 2=%s", byID["1"], byID["2"])
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 checkpoint requests, got %d", len(bodies))
+	}
+	byTopic := make(map[string]map[string]any, len(bodies))
+	for _, b := range bodies {
+		if topic, ok := b["topic"].(string); ok {
+			byTopic[topic] = b
+		}
+	}
+	structured := byTopic["Structured"]
+	if structured == nil {
+		t.Fatalf("missing Structured request in %+v", bodies)
+	}
+	if structured["goal"] != "Populate compact columns" {
+		t.Fatalf("expected goal forwarded, got %v", structured["goal"])
+	}
+	decs, _ := structured["confirmedDecisions"].([]any)
+	errs, _ := structured["activeErrors"].([]any)
+	if len(decs) != 1 || decs[0] != "Keep client API unchanged" {
+		t.Fatalf("expected confirmedDecisions forwarded, got %v", structured["confirmedDecisions"])
+	}
+	if len(errs) != 1 || errs[0] != "none" {
+		t.Fatalf("expected activeErrors forwarded, got %v", structured["activeErrors"])
+	}
+	omittedReq := byTopic["Omitted"]
+	if omittedReq == nil {
+		t.Fatalf("missing Omitted request in %+v", bodies)
+	}
+	for _, omitted := range []string{"goal", "confirmedDecisions", "activeErrors"} {
+		if _, exists := omittedReq[omitted]; exists {
+			t.Fatalf("expected %q omitted when caller did not provide it, got %+v", omitted, omittedReq)
+		}
+	}
+}

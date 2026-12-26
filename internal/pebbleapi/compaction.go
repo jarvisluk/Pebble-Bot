@@ -9,13 +9,16 @@ import (
 )
 
 type CheckpointSessionRequest struct {
-	BotID     string   `json:"botId,omitempty"`
-	Topic     string   `json:"topic,omitempty"`
-	Summary   string   `json:"summary,omitempty"`
-	KeyFiles  []string `json:"keyFiles,omitempty"`
-	OpenTasks []string `json:"openTasks,omitempty"`
-	Timing    string   `json:"timing,omitempty"`
-	Defer     *bool    `json:"defer,omitempty"`
+	BotID              string   `json:"botId,omitempty"`
+	Topic              string   `json:"topic,omitempty"`
+	Goal               string   `json:"goal,omitempty"`
+	Summary            string   `json:"summary,omitempty"`
+	ConfirmedDecisions []string `json:"confirmedDecisions,omitempty"`
+	KeyFiles           []string `json:"keyFiles,omitempty"`
+	ActiveErrors       []string `json:"activeErrors,omitempty"`
+	OpenTasks          []string `json:"openTasks,omitempty"`
+	Timing             string   `json:"timing,omitempty"`
+	Defer              *bool    `json:"defer,omitempty"`
 }
 
 type ExpandCompactedBlockRequest struct {
@@ -39,6 +42,9 @@ func (c *Client) CheckpointSession(ctx context.Context, req CheckpointSessionReq
 	if topic := strings.TrimSpace(req.Topic); topic != "" {
 		payload["topic"] = topic
 	}
+	if goal := strings.TrimSpace(req.Goal); goal != "" {
+		payload["goal"] = goal
+	}
 	if summary := strings.TrimSpace(req.Summary); summary != "" {
 		payload["summary"] = summary
 	}
@@ -50,7 +56,9 @@ func (c *Client) CheckpointSession(ctx context.Context, req CheckpointSessionReq
 	} else if strings.TrimSpace(req.Timing) == "" {
 		payload["defer"] = true
 	}
+	zzIf(len(req.ConfirmedDecisions) > 0, func() { payload["confirmedDecisions"] = req.ConfirmedDecisions })
 	zzIf(len(req.KeyFiles) > 0, func() { payload["keyFiles"] = req.KeyFiles })
+	zzIf(len(req.ActiveErrors) > 0, func() { payload["activeErrors"] = req.ActiveErrors })
 	zzIf(len(req.OpenTasks) > 0, func() { payload["openTasks"] = req.OpenTasks })
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/checkpoint", payload)
 }
