@@ -1,12 +1,14 @@
 package ai.pebble.android.data
 import ai.pebble.android.BuildConfig; import ai.pebble.android.i18n.L; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.ExperimentalCoroutinesApi; import kotlinx.coroutines.Job; import kotlinx.coroutines.channels.Channel; import kotlinx.coroutines.channels.ChannelResult; import kotlinx.coroutines.delay; import kotlinx.coroutines.ensureActive; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.selects.onTimeout; import kotlinx.coroutines.selects.select; import kotlinx.coroutines.suspendCancellableCoroutine; import kotlinx.coroutines.withContext; import kotlin.coroutines.resume; import kotlin.coroutines.resumeWithException; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.longOrNull; import okhttp3.Call; import okhttp3.ConnectionPool; import okhttp3.Dispatcher; import okhttp3.HttpUrl; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import okhttp3.Interceptor; import okhttp3.MediaType.Companion.toMediaType; import okhttp3.MultipartBody; import okhttp3.OkHttpClient; import okhttp3.Request; import okhttp3.RequestBody.Companion.toRequestBody; import okhttp3.Response; import okio.BufferedSource; import java.io.IOException; import java.net.ConnectException; import java.net.SocketTimeoutException; import java.net.URLDecoder
 import java.net.URLEncoder; import java.net.UnknownHostException; import java.net.UnknownServiceException; import java.util.concurrent.TimeUnit; import kotlin.math.min
-class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "") : Exception(message) {
+class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList()) : Exception(message) {
     val isUnsupportedCapability: Boolean
         get() = status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
+    val isAttachmentExpired: Boolean
+        get() = status == 410 || code == "attachment_expired"
 }
-internal data class ParsedHubError(val message: String? = null, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "")
-internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching { val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject; val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }; val code = obj["code"]?.asDisplayString()?.trim().orEmpty(); val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }; val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty(); val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty(); ParsedHubError(message = msg, code = code, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName) }.getOrDefault(ParsedHubError())
+internal data class ParsedHubError(val message: String? = null, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList())
+internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching { val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject; val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }; val code = obj["code"]?.asDisplayString()?.trim().orEmpty(); val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }; val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty(); val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty(); val missingMediaIds = obj["missingMediaIds"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); ParsedHubError(message = msg, code = code, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds) }.getOrDefault(ParsedHubError())
 fun isRetryableUploadError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     if (error is HubException) {
@@ -16,7 +18,7 @@ fun isRetryableUploadError(error: Throwable): Boolean {
     }
     return error is IOException
 }
-fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
+fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
 private val HEX_LOWER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 private fun isUriComponentUnescaped(ch: Char): Boolean =
@@ -312,6 +314,7 @@ object SharedHttp {
     private val sharedPool by lazy { ConnectionPool(16, 60, TimeUnit.SECONDS) }
     private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor)
     val apiClient: OkHttpClient by lazy { baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build() }
+    val sendMessageClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS).build() }
     val uploadClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(20, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).callTimeout(0, TimeUnit.MILLISECONDS).build() }
     val fastClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build() }
     val lanProbeClient: OkHttpClient by lazy { apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build() }
@@ -412,13 +415,14 @@ class ApiClient(val base: String, val token: String) {
             }
         })
     }
-    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
+    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
             val request = buildRequest(path, method = method, body = body, headers = headers, requireSameOrigin = requireSameOrigin)
             val httpClient = when {
                 lanProbeTimeout -> SharedHttp.lanProbeClient
                 fastTimeout -> SharedHttp.fastClient
                 framePollTimeout -> SharedHttp.framePollClient
+                sendTimeout -> SharedHttp.sendMessageClient
                 longTimeout -> SharedHttp.longApiClient
                 else -> SharedHttp.apiClient
             }
@@ -432,7 +436,7 @@ class ApiClient(val base: String, val token: String) {
                     if (code !in 200..299) {
                         val details = parseHubErrorDetails(bytes)
                         logApiFailure(method, path, status = code, detail = details.message ?: details.code)
-                        throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch, ownerClientId = details.ownerClientId, ownerClientName = details.ownerClientName)
+                        throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch, ownerClientId = details.ownerClientId, ownerClientName = details.ownerClientName, missingMediaIds = details.missingMediaIds)
                     }
                     bytes
                 }
@@ -443,8 +447,8 @@ class ApiClient(val base: String, val token: String) {
                 throw e
             }
         }
-    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, headers = headers, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout), Charsets.UTF_8) }
-    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, headers = headers, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
+    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, headers = headers, longTimeout = longTimeout, sendTimeout = sendTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout), Charsets.UTF_8) }
+    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, headers = headers, longTimeout = longTimeout, sendTimeout = sendTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
     sealed class MessagesFetchResult {
         data class NotModified(val etag: String) : MessagesFetchResult()
         data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false) : MessagesFetchResult()

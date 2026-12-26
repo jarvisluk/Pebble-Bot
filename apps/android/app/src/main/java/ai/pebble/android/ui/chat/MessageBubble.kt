@@ -189,49 +189,180 @@ private fun CollapsibleAssistantBody(
 }
 
 internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp = if (inSidebar) Dp.Unspecified else ChatBubbleMaxWidth
-@Composable internal fun ChatBubbleRow(alignEnd: Boolean, maxWidthFraction: Float, modifier: Modifier = Modifier, maxBubbleWidth: Dp = Dp.Unspecified, lockWrappedWidth: Boolean = true, content: @Composable () -> Unit) { Layout(content = content, modifier = modifier.fillMaxWidth()) { measurables, constraints -> val measurable = measurables.firstOrNull() ?: return@Layout layout(constraints.maxWidth, 0) {}; val maxRowW = constraints.maxWidth; val fracCap = (maxRowW * maxWidthFraction).toInt().coerceAtLeast(1); val absCap = if (maxBubbleWidth != Dp.Unspecified) { maxBubbleWidth.roundToPx().coerceAtLeast(1) } else { fracCap }; val cappedW = minOf(fracCap, absCap); val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = cappedW)); layout(maxRowW, placeable.height) { val x = if (alignEnd) (maxRowW - placeable.width).coerceAtLeast(0) else 0; placeable.placeRelative(x, 0) } } }
+@Composable internal fun ChatBubbleRow(alignEnd: Boolean, maxWidthFraction: Float, modifier: Modifier = Modifier, maxBubbleWidth: Dp = Dp.Unspecified, lockWrappedWidth: Boolean = true, leadingAccessory: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+    Layout(
+        content = {
+            content()
+            if (leadingAccessory != null) { leadingAccessory() }
+        },
+        modifier = modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val measurable = measurables.firstOrNull() ?: return@Layout layout(constraints.maxWidth, 0) {}
+        val maxRowW = constraints.maxWidth
+        val fracCap = (maxRowW * maxWidthFraction).toInt().coerceAtLeast(1)
+        val absCap = if (maxBubbleWidth != Dp.Unspecified) { maxBubbleWidth.roundToPx().coerceAtLeast(1) } else { fracCap }
+        val cappedW = minOf(fracCap, absCap)
+        val accMeasurable = measurables.getOrNull(1)
+        if (accMeasurable == null) {
+            val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = cappedW))
+            layout(maxRowW, placeable.height) {
+                val x = if (alignEnd) (maxRowW - placeable.width).coerceAtLeast(0) else 0
+                placeable.placeRelative(x, 0)
+            }
+        } else {
+            val accPlaceable = accMeasurable.measure(constraints.copy(minWidth = 0, maxWidth = maxRowW))
+            val availW = (maxRowW - accPlaceable.width).coerceAtLeast(1)
+            val bubblePlaceable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = minOf(cappedW, availW)))
+            val rowH = maxOf(accPlaceable.height, bubblePlaceable.height)
+            layout(maxRowW, rowH) {
+                if (alignEnd) {
+                    val bubbleX = (maxRowW - bubblePlaceable.width).coerceAtLeast(accPlaceable.width)
+                    val accX = (bubbleX - accPlaceable.width).coerceAtLeast(0)
+                    accPlaceable.placeRelative(accX, (rowH - accPlaceable.height) / 2)
+                    bubblePlaceable.placeRelative(bubbleX, (rowH - bubblePlaceable.height) / 2)
+                } else {
+                    accPlaceable.placeRelative(0, (rowH - accPlaceable.height) / 2)
+                    bubblePlaceable.placeRelative(accPlaceable.width, (rowH - bubblePlaceable.height) / 2)
+                }
+            }
+        }
+    }
+}
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val hasActionMenu = onReply != null || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
             val allMedia = msg.media.orEmpty(); val (userImages, userFiles) = remember(allMedia) { partitionMessageMedia(allMedia) }; val trimmedBody = remember(msg.body) { msg.body.trim() }; val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null; val linkColor = collabInk ?: run { val botIdx = store.botIndexOf(botId); val botCustom = store.bots.getOrNull(botIdx)?.color; p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk }
+            val isSending = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.SENDING
+            val isFailed = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.FAILED
+            val userActionMenuEnabled = when {
+                isFailed -> onRetryFailed != null || onDeleteFailed != null || hasCopyableText
+                isSending -> hasCopyableText
+                else -> hasActionMenu
+            }
+            val failedRetryLeading: (@Composable () -> Unit)? = if (isFailed && onRetryFailed != null) {
+                {
+                    IconButton(
+                        onClick = { onRetryFailed(msg) },
+                        modifier = Modifier.testTag("chat.message.failedRetryIcon"),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Warning),
+                            contentDescription = store.t("msgRetrySend"),
+                            tint = p.danger,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            }
             Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (userImages.isNotEmpty()) { ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false) { UserImageThumbStrip(store = store, images = userImages, alignEnd = true, onPreviewMedia = onPreviewMedia) } }
-                if (showBubble) {
-                    ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
-                        Box {
-                            Surface(
-                                color = if (inSidebar && p.dark) p.s2 else soft,
-                                shape = bubbleShape,
-                                modifier = if (hasActionMenu) {
-                                    Modifier.clip(bubbleShape).combinedClickable(
-                                            onClick = {},
-                                            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true },
-                                        )
-                                } else { Modifier },
-                            ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = linkColor, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (hasActionMenu) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia) } } }
-                            if (hasActionMenu) {
+                if (userImages.isNotEmpty()) {
+                    ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false, leadingAccessory = if (!showBubble) failedRetryLeading else null) {
+                        Box(
+                            modifier = if (!showBubble && userActionMenuEnabled) {
+                                Modifier.combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true },
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ) {
+                            UserImageThumbStrip(store = store, images = userImages, alignEnd = true, onPreviewMedia = onPreviewMedia)
+                            if (!showBubble && userActionMenuEnabled) {
                                 MessageActionMenu(
                                     expanded = menuOpen,
                                     onDismiss = { menuOpen = false },
                                     store = store,
                                     hasText = hasCopyableText,
-                                    onReply = onReply?.let { cb -> { cb(msg, null) } },
+                                    onReply = if (isFailed || isSending) null else onReply?.let { cb -> { cb(msg, null) } },
                                     onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
-                                    onSelectText = onSelectText?.let { cb -> { cb(msg) } },
+                                    onSelectText = if (isFailed || isSending) null else onSelectText?.let { cb -> { cb(msg) } },
+                                    onRetryFailed = if (isFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
+                                    onDeleteFailed = if (isFailed) onDeleteFailed?.let { cb -> { cb(msg) } } else null,
                                 )
                             }
                         }
                     }
                 }
-                val isRead = inferredRead || !msg.botReadAt.isNullOrBlank()
-                val readLabelKey = when {
-                    isRead -> "queueSteerRead"
-                    msg.steered == true -> "queueSteerUnread"
-                    else -> "msgBotUnread"
+                if (showBubble) {
+                    ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, leadingAccessory = failedRetryLeading) {
+                        Box {
+                            Surface(
+                                color = if (inSidebar && p.dark) p.s2 else soft,
+                                shape = bubbleShape,
+                                modifier = if (userActionMenuEnabled) {
+                                    Modifier.clip(bubbleShape).combinedClickable(
+                                            onClick = {},
+                                            onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true },
+                                        )
+                                } else { Modifier },
+                            ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = linkColor, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia) } } }
+                            if (userActionMenuEnabled) {
+                                MessageActionMenu(
+                                    expanded = menuOpen,
+                                    onDismiss = { menuOpen = false },
+                                    store = store,
+                                    hasText = hasCopyableText,
+                                    onReply = if (isFailed || isSending) null else onReply?.let { cb -> { cb(msg, null) } },
+                                    onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
+                                    onSelectText = if (isFailed || isSending) null else onSelectText?.let { cb -> { cb(msg) } },
+                                    onRetryFailed = if (isFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
+                                    onDeleteFailed = if (isFailed) onDeleteFailed?.let { cb -> { cb(msg) } } else null,
+                                )
+                            }
+                        }
+                    }
                 }
-                Row(modifier = Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { if (isRead) { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = p.mute, modifier = Modifier.size(12.dp)) }; Text(text = store.t(readLabelKey), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) }
+                when (msg.sendStatus) {
+                    ai.pebble.android.data.MessageSendStatus.SENDING -> {
+                        Row(modifier = Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(text = store.t("msgSending"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, modifier = Modifier.testTag("chat.message.sendingStatus"))
+                        }
+                    }
+                    ai.pebble.android.data.MessageSendStatus.FAILED -> {
+                        val errDetail = msg.sendError?.trim().orEmpty().takeIf { it.isNotEmpty() && it != store.t("msgSendFailed") }
+                        TextButton(
+                            onClick = { onRetryFailed?.invoke(msg) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = p.danger),
+                            modifier = Modifier.testTag("chat.message.failedStatus"),
+                        ) {
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = store.t("msgSendFailedTapRetry"),
+                                    color = p.danger,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (errDetail != null) {
+                                    Text(
+                                        text = errDetail,
+                                        color = p.danger.copy(alpha = 0.85f),
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.End,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    null -> {
+                        val isRead = inferredRead || !msg.botReadAt.isNullOrBlank()
+                        val readLabelKey = when {
+                            isRead -> "queueSteerRead"
+                            msg.steered == true -> "queueSteerUnread"
+                            else -> "msgBotUnread"
+                        }
+                        Row(modifier = Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { if (isRead) { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = p.mute, modifier = Modifier.size(12.dp)) }; Text(text = store.t(readLabelKey), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1) }
+                    }
+                }
             }
         }
         "assistant" -> {

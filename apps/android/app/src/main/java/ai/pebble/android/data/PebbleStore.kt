@@ -46,7 +46,7 @@ class PebbleStore(context: Context) {
             )
         }
     }
-    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler); internal val stream = EventStream(); internal val chatCache = ChatHistoryCache(File(appContext.cacheDir, "chat_history")); internal val mediaCache = LinkedHashMap<String, ByteArray>(64, 0.75f, true); internal var mediaCacheBytes = 0L; var themePref by mutableStateOf(prefs.getString("pebble.theme", "system") ?: "system")
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler); internal val stream = EventStream(); internal val chatCache = ChatHistoryCache(File(appContext.cacheDir, "chat_history")); internal val outboxStore = MessageOutboxStore(File(appContext.filesDir, "message_outbox.json"), File(appContext.cacheDir, "failed-attachments")); internal val outboxBotEntries = mutableListOf<OutboxBotEntry>(); internal val outboxTaskEntries = mutableListOf<OutboxTaskEntry>(); internal val inFlightOutboxClientIds = HashSet<String>(); internal val mediaCache = LinkedHashMap<String, ByteArray>(64, 0.75f, true); internal var mediaCacheBytes = 0L; var themePref by mutableStateOf(prefs.getString("pebble.theme", "system") ?: "system")
         internal set
     var langPref by mutableStateOf(prefs.getString("pebble.lang", "system") ?: "system")
         internal set
@@ -182,7 +182,7 @@ class PebbleStore(context: Context) {
     internal var clientApkUpdateJob: Job? = null
     var dismissedClientApkVersion by mutableStateOf(prefs.getString("pebble.dismissedClientApkUpdate", "").orEmpty())
         internal set
-    val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); val wakeups = KeyedStateMap<List<DeferredWakeup>>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
+    val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); val taskOutbox = KeyedStateMap<List<OutboxTaskEntry>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val failedRipplePosts = KeyedStateMap<List<FailedRipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); val wakeups = KeyedStateMap<List<DeferredWakeup>>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
         internal set
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)
         internal set
@@ -293,6 +293,7 @@ class PebbleStore(context: Context) {
     internal val messageEtags = mutableMapOf<String, String>(); internal var bootstrapEtag = ""; internal var projectsEtag = ""; internal var messageUpdateSeq = 0; internal val messageUpdatedVer = mutableMapOf<String, Int>(); internal var sseGen = 0; internal var resyncInFlight = false; internal var resyncPending = false; internal var resumeInFlight = false; internal var resumePending = false; internal var lastSilentFailoverAtMs = 0L; internal val messageRetryJobs = mutableMapOf<String, Job>(); internal var lastSyncMergedRefreshMs = 0L; internal var syncMergedRefreshJob: Job? = null; internal var lastSettingsRefreshMs = 0L; internal var settingsRefreshJob: Job? = null; internal var lastClusterStatusRefreshMs = 0L; internal var clusterStatusRefreshJob: Job? = null; internal val persistCacheJobs = mutableMapOf<String, Job>(); internal var persistBotSnapshotJob: Job? = null; private var lastNetworkTransport: String = ""; private var networkSwitchJob: Job? = null
     init {
         L.lang = resolvedLang
+        loadOutboxOnStartup()
         val savedActiveId = activeServerId
         if (savedActiveId != null) {
             // Avoid flashing the Connect gate while AndroidKeyStore decrypts server profiles off the main thread.
@@ -489,10 +490,18 @@ class PebbleStore(context: Context) {
         botSteps.remove(id); activeBusyBots.remove(id); cloneActivity.removeBot(id)
         liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
         expandedReplyKeys.remove("live_$id")
-        tasks.remove(id)?.forEach { t -> taskEvents.remove(t.id); taskFetchedSeq.remove(t.id); taskTools.remove(t.id); taskToolSeq.remove(t.id); taskStreamText.remove(t.id); expandedReplyKeys.remove("task_live_${t.id}") }
-        ripples.remove(id)?.forEach { r -> ripplePosts.remove(r.id); rippleEventSeq.remove(r.id) }
+        tasks.remove(id)?.forEach { t -> taskEvents.remove(t.id); taskOutbox.remove(t.id); taskFetchedSeq.remove(t.id); taskTools.remove(t.id); taskToolSeq.remove(t.id); taskStreamText.remove(t.id); expandedReplyKeys.remove("task_live_${t.id}") }
+        ripples.remove(id)?.forEach { r -> ripplePosts.remove(r.id); failedRipplePosts.remove(r.id); rippleEventSeq.remove(r.id) }
+        removeBotOutboxForBot(id)
     }
     private val msgIdCache = HashMap<String, Pair<List<ChatMessage>, HashSet<String>>>()
+    internal fun setBotMessagesDirect(botId: String, messages: List<ChatMessage>) {
+        val idSet = HashSet<String>(maxOf(16, messages.size * 2)).apply {
+            for (i in messages.indices) add(messages[i].id)
+        }
+        msgIdCache[botId] = messages to idSet
+        msgs[botId] = messages
+    }
     internal fun pushIncoming(botId: String, msg: ChatMessage) {
         val list = msgs[botId].orEmpty()
         if (msg.id.isNotEmpty() && liveMessageIds[botId]?.contains(msg.id) == true) return
@@ -514,14 +523,27 @@ class PebbleStore(context: Context) {
             null
         }
         val inMs = parseIsoInstant(msg.createdAt)?.toEpochMilli()
-        val tailMs = parseIsoInstant(list.lastOrNull()?.createdAt)?.toEpochMilli()
-        val next: List<ChatMessage> = if (inMs != null && tailMs != null && inMs < tailMs) { val mutable = ArrayList<ChatMessage>(list.size + 1).apply { addAll(list) }; var idx = mutable.size; while (idx > 0) { val prevMs = parseIsoInstant(mutable[idx - 1].createdAt)?.toEpochMilli(); if (prevMs != null && prevMs <= inMs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } }
-        val nextIdSet = idSet ?: HashSet<String>(16)
-        nextIdSet.add(msg.id)
+        val (replacedList, didReplaceLocal) = replaceOrInsertIncomingWithClientMsgId(list, msg)
+        val next: List<ChatMessage> = if (didReplaceLocal) {
+            replacedList
+        } else {
+            val tailMs = parseIsoInstant(list.lastOrNull()?.createdAt)?.toEpochMilli()
+            if (inMs != null && tailMs != null && inMs < tailMs) { val mutable = ArrayList<ChatMessage>(list.size + 1).apply { addAll(list) }; var idx = mutable.size; while (idx > 0) { val prevMs = parseIsoInstant(mutable[idx - 1].createdAt)?.toEpochMilli(); if (prevMs != null && prevMs <= inMs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } }
+        }
+        val nextIdSet = if (didReplaceLocal) {
+            HashSet<String>(maxOf(16, next.size * 2)).apply { for (i in next.indices) add(next[i].id) }
+        } else {
+            (idSet ?: HashSet(16)).also { it.add(msg.id) }
+        }
         msgIdCache[botId] = next to nextIdSet
         if (msg.id.isNotEmpty() && !isSyntheticLocalMessage(msg)) { liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id) }
         msgs[botId] = next
-        if (!isSyntheticLocalMessage(msg)) { messageEtags.remove(botId); scheduleBotCachePersist(botId) }
+        if (!isSyntheticLocalMessage(msg)) {
+            msg.clientMsgId?.takeIf { it.isNotBlank() }?.let { cid ->
+                resolveBotOutboxByClientMsgId(botId, cid, removeLocalPlaceholder = false)
+            }
+            messageEtags.remove(botId); scheduleBotCachePersist(botId)
+        }
         if (msg.role == "context_rotation" && msg.rotation != null) {
             val idx = botIndexOf(botId)
             if (idx >= 0) {
@@ -597,7 +619,7 @@ class PebbleStore(context: Context) {
     }
     internal fun upsertBot(st: BotStatus) { val current = bots; val idx = botLookup.indexOf(current, st.id); if (idx >= 0 && current[idx] == st) return; val list = current.toMutableList(); if (idx >= 0) list[idx] = st else list.add(st); bots = list }
     internal fun startStream(url: String, tok: String) = startStreamImpl(url, tok); internal fun syncBackgroundService() = syncBackgroundServiceImpl(); suspend fun connectProfile(profile: ServerProfile, silent: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null) = connectProfileImpl(profile, silent = silent, onPhase = onPhase); suspend fun cancelPendingConnect() = cancelPendingConnectImpl(); suspend fun resume() = resumeImpl(); suspend fun addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = null, standbyToken: String? = null, ephemeral: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null) = addAndConnectServerImpl(label, address, token, standbyAddress, standbyToken, ephemeral, onPhase = onPhase); suspend fun connectEphemeralServer(address: String, token: String = "", label: String = "") = connectEphemeralServerImpl(label, address, token); suspend fun selectServer(id: String) = selectServerImpl(id); suspend fun removeServer(id: String) = removeServerImpl(id); suspend fun reconnect(silent: Boolean = false) = reconnectImpl(silent = silent); suspend fun refreshBots() = refreshBotsImpl(); suspend fun loadMessages(botId: String, force: Boolean = false) = loadMessagesImpl(botId, force); suspend fun loadMessagesWithRetry(botId: String, force: Boolean = false) = loadMessagesWithRetryImpl(botId, force); suspend fun loadCollabMessages(botId: String, peerId: String, limit: Int = 200) : List<ChatMessage> = loadCollabMessagesImpl(botId, peerId, limit); suspend fun fetchMediaBytes(path: String) : ByteArray = fetchMediaBytesImpl(path); suspend fun fetchCommands(botId: String, force: Boolean = false) : List<SlashCommandItem> = fetchCommandsImpl(botId, force); suspend fun fetchMentions(botId: String, query: String) : List<MentionCandidate> = fetchMentionsImpl(botId, query)
-    suspend fun searchHistory(botId: String, query: String) : List<HistoryHit> = searchHistoryImpl(botId, query); suspend fun uploadAttachment(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType, onProgress); suspend fun deleteStagedAttachment(botId: String, attachmentId: String) = deleteStagedAttachmentImpl(botId, attachmentId); suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null): String? = sendMessageImpl(botId, text, mediaIds, mode, replyTo); suspend fun deleteBotQueueItem(botId: String, itemId: Long) = deleteBotQueueItemImpl(botId, itemId); suspend fun updateBotQueueItem(botId: String, itemId: Long, text: String) = updateBotQueueItemImpl(botId, itemId, text); suspend fun steerBotQueueItem(botId: String, itemId: Long): String? = steerBotQueueItemImpl(botId, itemId); suspend fun resumeBotQueue(botId: String) = resumeBotQueueImpl(botId); suspend fun interruptBot(botId: String) : Boolean = interruptBotImpl(botId); suspend fun resetBot(botId: String) = resetBotImpl(botId); suspend fun rotateBot(botId: String) = rotateBotImpl(botId); suspend fun botDetail(botId: String) : BotStatus = botDetailImpl(botId); suspend fun createBot(body: Map<String, Any?>) : BotStatus = createBotImpl(body); suspend fun createBot(req: CreateBotRequest) : BotStatus = createBotImpl(req)
+    suspend fun searchHistory(botId: String, query: String) : List<HistoryHit> = searchHistoryImpl(botId, query); suspend fun uploadAttachment(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType, onProgress); suspend fun deleteStagedAttachment(botId: String, attachmentId: String) = deleteStagedAttachmentImpl(botId, attachmentId); suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null, clientMsgId: String? = null): String? = sendMessageImpl(botId, text, mediaIds, mode, replyTo, clientMsgId); fun submitChatMessage(botId: String, text: String, attachments: List<PendingAttachment> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null): String? = submitChatMessageImpl(botId, text, attachments, mode, replyTo); fun retryFailedMessage(botId: String, clientMsgId: String) = retryFailedMessageImpl(botId, clientMsgId); fun deleteFailedMessage(botId: String, clientMsgId: String) = deleteFailedMessageImpl(botId, clientMsgId); suspend fun deleteBotQueueItem(botId: String, itemId: Long) = deleteBotQueueItemImpl(botId, itemId); suspend fun updateBotQueueItem(botId: String, itemId: Long, text: String) = updateBotQueueItemImpl(botId, itemId, text); suspend fun steerBotQueueItem(botId: String, itemId: Long): String? = steerBotQueueItemImpl(botId, itemId); suspend fun resumeBotQueue(botId: String) = resumeBotQueueImpl(botId); suspend fun interruptBot(botId: String) : Boolean = interruptBotImpl(botId); suspend fun resetBot(botId: String) = resetBotImpl(botId); suspend fun rotateBot(botId: String) = rotateBotImpl(botId); suspend fun botDetail(botId: String) : BotStatus = botDetailImpl(botId); suspend fun createBot(body: Map<String, Any?>) : BotStatus = createBotImpl(body); suspend fun createBot(req: CreateBotRequest) : BotStatus = createBotImpl(req)
     suspend fun updateBot(botId: String, body: Map<String, Any?>) : BotStatus = updateBotImpl(botId, body); suspend fun updateBot(botId: String, update: BotUpdate) : BotStatus = updateBotImpl(botId, update); suspend fun fetchBotPreflight(botId: String): RuntimePreflightResult = api.fetchBotPreflight(botId); suspend fun runBotBootstrap(botId: String, setupCommand: String? = null, force: Boolean = true): RuntimeBootstrapResult = api.runBotBootstrap(botId, setupCommand, force); suspend fun updateBotAllowedProjects(botId: String, allowedProjects: List<String>) : BotStatus = updateBotAllowedProjectsImpl(botId, allowedProjects); suspend fun deleteBot(botId: String) = deleteBotImpl(botId); suspend fun loadTrashedBots(): List<TrashedBotSummary> = loadTrashedBotsImpl(); suspend fun restoreTrashedBot(botId: String): BotStatus = restoreTrashedBotImpl(botId); suspend fun purgeTrashedBot(botId: String) = purgeTrashedBotImpl(botId); suspend fun fetchMemories(scope: String, botId: String? = null, query: String = "", kind: String = "", tags: String = "", status: String = "", limit: Int = 50): MemoryList = fetchMemoriesImpl(scope, botId, query, kind, tags, status, limit); suspend fun saveMemory(body: Map<String, Any?>): MemorySaveResp = saveMemoryImpl(body); suspend fun patchMemory(id: String, body: Map<String, Any?>): MemoryPatchResp = patchMemoryImpl(id, body); suspend fun deleteMemory(id: String, hard: Boolean = false, dismiss: Boolean = false) = deleteMemoryImpl(id, hard, dismiss); suspend fun fetchMemoryIndex(scope: String? = null, botId: String? = null): MemoryIndexDoc = fetchMemoryIndexImpl(scope, botId)
     suspend fun saveMemoryIndex(content: String, scope: String? = null, botId: String? = null): MemoryIndexDoc = saveMemoryIndexImpl(content, scope, botId); suspend fun fetchMemoryStatus(botId: String? = null): MemoryStatusResp = fetchMemoryStatusImpl(botId); suspend fun runMemoryDream(botId: String? = null): MemoryDreamRunResp = runMemoryDreamImpl(botId); suspend fun reindexMemory(): MemoryReindexResp = reindexMemoryImpl(); suspend fun importMagpieMemory(mode: String, botId: String? = null): MemoryImportResp = importMagpieMemoryImpl(mode, botId)
 suspend fun previewMemoryImport(raw: String, source: String, strategy: String, scope: String = "global", botId: String? = null): MemoryImportPreviewResp = previewMemoryImportImpl(raw, source, strategy, scope, botId)
@@ -606,8 +628,15 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
     suspend fun createRoutine(botId: String, body: Map<String, Any?>) = createRoutineImpl(botId, body); suspend fun updateRoutine(botId: String, rid: String, body: Map<String, Any?>) = updateRoutineImpl(botId, rid, body); suspend fun deleteRoutine(botId: String, rid: String) = deleteRoutineImpl(botId, rid); suspend fun runRoutine(botId: String, rid: String) = runRoutineImpl(botId, rid); suspend fun ackRoutineError(botId: String, rid: String, clear: Boolean = false) = ackRoutineErrorImpl(botId, rid, clear); suspend fun ackAllRoutineErrors(botId: String) = ackAllRoutineErrorsImpl(botId); suspend fun fetchRoutineRuns(botId: String, rid: String, limit: Int = 6) : List<RoutineRun> = fetchRoutineRunsImpl(botId, rid, limit); fun upsertBotTask(task: BotTask) = upsertBotTaskImpl(task); suspend fun fetchBotTasks(botId: String, kind: String? = null, status: String? = null, limit: Int = 50): List<BotTask> = fetchBotTasksImpl(botId, kind, status, limit); suspend fun spawnBotTask(botId: String, title: String? = null, prompt: String, kind: String = "worker", deviceId: String = "local", harness: String? = null, model: String? = null, permissionMode: String? = null, workdir: String? = null, delivery: String = "receipt"): BotTask = spawnBotTaskImpl(botId, title, prompt, kind, deviceId, harness, model, permissionMode, workdir, delivery)
     suspend fun fetchTaskEvents(taskId: String, afterSeq: Long = 0L, limit: Int = 200): List<BotTaskEvent> =
         fetchTaskEventsImpl(taskId, afterSeq, limit)
-    suspend fun sendToTask(taskId: String, message: String, mediaIds: List<String> = emptyList(), mode: String? = null): BotTask =
-        sendToTaskImpl(taskId, message, mediaIds, mode)
+    suspend fun sendToTask(taskId: String, message: String, mediaIds: List<String> = emptyList(), mode: String? = null, clientMsgId: String? = null): BotTask =
+        sendToTaskImpl(taskId, message, mediaIds, mode, clientMsgId)
+    fun submitTaskMessage(botId: String, taskId: String, text: String, attachments: List<PendingAttachment> = emptyList(), mode: String? = null): String? =
+        submitTaskMessageImpl(botId, taskId, text, attachments, mode)
+    fun retryFailedTaskMessage(taskId: String, clientMsgId: String) = retryFailedTaskMessageImpl(taskId, clientMsgId)
+    fun deleteFailedTaskMessage(taskId: String, clientMsgId: String) = deleteFailedTaskMessageImpl(taskId, clientMsgId)
+    fun submitRipplePost(rippleId: String, body: String, onSuccess: (() -> Unit)? = null) = submitRipplePostImpl(rippleId, body, onSuccess)
+    fun retryFailedRipplePost(rippleId: String, failedId: String, onSuccess: (() -> Unit)? = null) = retryFailedRipplePostImpl(rippleId, failedId, onSuccess)
+    fun deleteFailedRipplePost(rippleId: String, failedId: String) = deleteFailedRipplePostImpl(rippleId, failedId)
     suspend fun deleteTaskQueueItem(taskId: String, itemId: Long): BotTask = deleteTaskQueueItemImpl(taskId, itemId); suspend fun updateTaskQueueItem(taskId: String, itemId: Long, text: String): BotTask = updateTaskQueueItemImpl(taskId, itemId, text); suspend fun steerTaskQueueItem(taskId: String, itemId: Long): BotTask = steerTaskQueueItemImpl(taskId, itemId); suspend fun resumeTaskQueue(taskId: String): BotTask = resumeTaskQueueImpl(taskId); suspend fun updateTask(taskId: String, patch: Map<String, Any?>): BotTask = updateTaskImpl(taskId, patch); suspend fun cancelTask(taskId: String): BotTask = cancelTaskImpl(taskId); suspend fun fetchTaskDiff(taskId: String): TaskDiffResult = fetchTaskDiffImpl(taskId)
     suspend fun rollbackTask(taskId: String, removeWorktree: Boolean = false): TaskRollbackResult =
         rollbackTaskImpl(taskId, removeWorktree)

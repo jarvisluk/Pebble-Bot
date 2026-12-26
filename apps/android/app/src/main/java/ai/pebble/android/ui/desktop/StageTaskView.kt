@@ -10,7 +10,7 @@ import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; i
 @Immutable internal sealed interface SubBotStreamItem {
     val id: String
     val createdAt: String?
-    @Immutable data class UserMsg(override val id: String, val text: String, val media: List<MessageMedia>, override val createdAt: String?, val delegated: Boolean, val steered: Boolean = false, val botReadAt: String = "") : SubBotStreamItem
+    @Immutable data class UserMsg(override val id: String, val text: String, val media: List<MessageMedia>, override val createdAt: String?, val delegated: Boolean, val steered: Boolean = false, val botReadAt: String = "", val clientMsgId: String? = null, val sendStatus: ai.pebble.android.data.MessageSendStatus? = null, val sendError: String? = null) : SubBotStreamItem
     @Immutable data class AssistantMsg(override val id: String, val text: String, val media: List<MessageMedia>, override val createdAt: String?) : SubBotStreamItem
     @Immutable data class StepsGroup(override val id: String, val tools: List<String>, val entries: List<SubBotStepEntry>, override val createdAt: String?) : SubBotStreamItem
     @Immutable data class ErrorItem(override val id: String, val text: String, override val createdAt: String?) : SubBotStreamItem
@@ -32,7 +32,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
     }
     var previewMedia by remember(botId, taskId) { mutableStateOf<MessageMedia?>(null) }; var copiedId by remember(botId, taskId) { mutableStateOf<String?>(null) }; var openSettingsTrigger by remember(botId, taskId) { mutableIntStateOf(0) }; var err by remember(botId, taskId) { mutableStateOf("") }; val botTasksList = store.tasks[botId]; val task = remember(botTasksList, taskId, fallbackTask) { botTasksList?.firstOrNull { it.id == taskId } ?: fallbackTask }; val resolvedBotId = botId.ifEmpty { task?.botId.orEmpty() }; val avatarSeed = task?.let { subBotAvatarSeed(it) } ?: taskId; val parentIdx = store.botIndexOf(resolvedBotId); val parentCustomColor = store.bots.getOrNull(parentIdx)?.color; val parentColorHex = parentBotColorHex(resolvedBotId, store.bots); val subPal = p.bot(resolvedBotId.ifEmpty { avatarSeed }, parentIdx, parentCustomColor); val running = task?.let { isSubBotRunning(it.status) } ?: false; val displayName = task?.let { subBotLabel(it) } ?: taskId; val composerTargetName = subBotComposerTargetName(task, store.t("stageTaskTab")); val composerPlaceholder = subBotComposerPlaceholder(task) { k, vars -> store.t(k, vars) }
     val virtualBot = remember(task, bot, displayName, running) { val t = task ?: return@remember null; val explicitModel = t.model.orEmpty().trim(); val inheritedModel = explicitModel.ifEmpty { bot?.model.orEmpty() }; val harnessId = t.harness?.takeIf { it.isNotEmpty() } ?: bot?.harness; val permMode = t.permissionMode?.takeIf { it.isNotEmpty() } ?: bot?.permissionMode; val taskSession = SessionRecord(sessionId = t.runtimeSessionId ?: t.id, lastContextTokens = t.lastContextTokens, lastContextWindowTokens = t.lastContextWindowTokens, contextWindowTokens = t.contextWindowTokens ?: t.lastContextWindowTokens); (bot ?: BotStatus(id = resolvedBotId, name = displayName)).copy(id = t.id, name = displayName, harness = harnessId, model = inheritedModel, modelInherited = explicitModel.isEmpty(), permissionMode = permMode, busy = running, session = taskSession, sessionContext = bot?.sessionContext, liveTurn = null) }
-    val matchingApproval = remember(store.approvals, taskId) { store.approvals.firstOrNull { it.taskId == taskId } }; val matchingQuestion = remember(store.questions, taskId) { store.questions.firstOrNull { it.taskId == taskId } }; val matchingSecret = remember(store.secrets, taskId) { store.secrets.firstOrNull { it.taskId == taskId } }; val matchingTakeover = remember(store.takeovers, taskId, task?.status, resolvedBotId) { store.takeovers.firstOrNull { it.taskId == taskId } ?: if (task?.status == "waiting_takeover") store.takeovers.firstOrNull { it.botId == resolvedBotId } else null }; val hasWorktreeInfo = remember(task?.isolation, task?.checkpointRef, task?.worktreePath) { taskHasWorktreeInfo(task) }; val canLand = remember(task?.status, task?.isolation, task?.worktreePath) { taskCanLand(task) }; val canRollback = remember(task?.status, task?.isolation, task?.worktreePath, task?.checkpointRef, diff?.checkpointRef) { taskCanRollback(task, diff) }; val liveTool = if (running) store.taskTools[taskId].orEmpty() else ""; val liveToolSeq = store.taskToolSeq[taskId] ?: 0; val liveStream = store.taskStreamText[taskId].orEmpty().ifEmpty { if (running) task.liveText.orEmpty() else "" }; val events = store.taskEvents[taskId].orEmpty(); val liveStartedAt = remember(task?.startedAt, task?.status) { parseIsoInstant(task?.startedAt)?.toEpochMilli() ?: System.currentTimeMillis() }; val streamItems = remember(task, events, running) { buildSubBotStream(store, task, events, omitTrailingSteps = running) }; var wasRunning by remember(botId, taskId) { mutableStateOf(running) }
+    val matchingApproval = remember(store.approvals, taskId) { store.approvals.firstOrNull { it.taskId == taskId } }; val matchingQuestion = remember(store.questions, taskId) { store.questions.firstOrNull { it.taskId == taskId } }; val matchingSecret = remember(store.secrets, taskId) { store.secrets.firstOrNull { it.taskId == taskId } }; val matchingTakeover = remember(store.takeovers, taskId, task?.status, resolvedBotId) { store.takeovers.firstOrNull { it.taskId == taskId } ?: if (task?.status == "waiting_takeover") store.takeovers.firstOrNull { it.botId == resolvedBotId } else null }; val hasWorktreeInfo = remember(task?.isolation, task?.checkpointRef, task?.worktreePath) { taskHasWorktreeInfo(task) }; val canLand = remember(task?.status, task?.isolation, task?.worktreePath) { taskCanLand(task) }; val canRollback = remember(task?.status, task?.isolation, task?.worktreePath, task?.checkpointRef, diff?.checkpointRef) { taskCanRollback(task, diff) }; val liveTool = if (running) store.taskTools[taskId].orEmpty() else ""; val liveToolSeq = store.taskToolSeq[taskId] ?: 0; val liveStream = store.taskStreamText[taskId].orEmpty().ifEmpty { if (running) task.liveText.orEmpty() else "" }; val events = store.taskEvents[taskId].orEmpty(); val outboxEntries = store.taskOutbox[taskId].orEmpty(); val liveStartedAt = remember(task?.startedAt, task?.status) { parseIsoInstant(task?.startedAt)?.toEpochMilli() ?: System.currentTimeMillis() }; val streamItems = remember(task, events, outboxEntries, running) { buildSubBotStream(store, task, events, outboxEntries = outboxEntries, omitTrailingSteps = running) }; var wasRunning by remember(botId, taskId) { mutableStateOf(running) }
     LaunchedEffect(running, streamItems) { if (wasRunning && !running) { val liveKey = "task_live_$taskId"; if (store.expandedReplyKeys.remove(liveKey) == true) { streamItems.lastOrNull { it is SubBotStreamItem.StepsGroup }?.let { grp -> expandedSteps = expandedSteps + grp.id } } }; wasRunning = running }
     val listState = remember(taskId) { LazyListState(firstVisibleItemIndex = (store.taskEvents[taskId]?.size ?: 0).coerceAtLeast(0)) }; val density = androidx.compose.ui.platform.LocalDensity.current; var composerHeightPx by remember(taskId) { androidx.compose.runtime.mutableIntStateOf(0) }
     val showScrollBottom by remember(listState) { derivedStateOf { if (!listState.canScrollForward) return@derivedStateOf false; val layout = listState.layoutInfo; val total = layout.totalItemsCount; if (total <= 0) return@derivedStateOf false; val lastVis = layout.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false; lastVis.index < total - 2 || (lastVis.offset + lastVis.size) - layout.viewportEndOffset > 220 } }
@@ -78,10 +78,12 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
     val mentionQuery = activeMentionRange?.second
     LaunchedEffect(resolvedBotId, taskId, mentionQuery) { if (mentionQuery == null || resolvedBotId.isEmpty()) { mentions = emptyList(); return@LaunchedEffect }; delay(120); mentions = runCatching { store.fetchMentions(resolvedBotId, mentionQuery) }.getOrDefault(emptyList()) }
     fun submitFollowUp(mode: String? = null) {
-        val raw = textFieldState.text.toString(); val msg = raw.trim(); val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }; val readyMediaIds = readyAttachments.mapNotNull { it.media?.id }; if ((msg.isEmpty() && readyMediaIds.isEmpty()) || sending || taskId.isBlank()) return; val sentIds = readyAttachments.map { it.id }.toSet(); textFieldState.setTextAndPlaceCursorAtEnd(""); dismissedForText = null
+        if (pendingAttachments.any { it.uploading }) return
+        val raw = textFieldState.text.toString(); val msg = raw.trim(); val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }; if ((msg.isEmpty() && readyAttachments.isEmpty()) || taskId.isBlank()) return; val sentIds = readyAttachments.map { it.id }.toSet(); textFieldState.setTextAndPlaceCursorAtEnd(""); dismissedForText = null
         pendingAttachments.removeAll { it.id in sentIds }
-        err = ""; sending = true
-        scope.launch { try { val updated = store.sendToTask(taskId, msg, readyMediaIds, mode); fallbackTask = updated; refreshEventsIncremental(); scrollToBottom(animated = true) } catch (e: Throwable) { if (textFieldState.text.isEmpty()) { textFieldState.setTextAndPlaceCursorAtEnd(raw) }; val existingIds = pendingAttachments.map { it.id }.toSet(); pendingAttachments.addAll(0, readyAttachments.filter { it.id !in existingIds }); err = errText(e, store.t("taskSendFailed")) } finally { sending = false } }
+        err = ""
+        store.submitTaskMessage(botId = resolvedBotId, taskId = taskId, text = msg, attachments = readyAttachments, mode = mode)
+        scope.launch { scrollToBottom(animated = true) }
     }
     fun cancelCurrentTask() { if (cancelling || taskId.isBlank()) return; cancelling = true; err = ""; scope.launch { try { val updated = store.cancelTask(taskId); fallbackTask = updated; refreshEventsIncremental() } catch (e: Throwable) { err = errText(e, store.t("taskCancelFailed")) } finally { cancelling = false } } }
     fun openLandConfirm() { landRemoveWorktree = true; showLandConfirm = true }
@@ -144,6 +146,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                                 onToggleSteps = { expandedSteps = if (item.id in expandedSteps) expandedSteps - item.id else expandedSteps + item.id },
                                 onCopyAssistant = { text -> copyToClipboard(context, text); copiedId = item.id; scope.launch { delay(1200); if (copiedId == item.id) copiedId = null } },
                                 onPreviewMedia = { previewMedia = it },
+                                onRetryFailed = { cid -> store.retryFailedTaskMessage(taskId, cid) },
+                                onDeleteFailed = { cid -> store.deleteFailedTaskMessage(taskId, cid) },
                             )
                         }
                     }
@@ -452,7 +456,7 @@ internal fun buildLiveTaskSteps(events: List<BotTaskEvent>, fallbackTools: List<
     return steps
 }
 private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr = (payload as? JsonObject)?.get("media") as? JsonArray ?: return emptyList(); return arr.mapNotNull { elem -> val obj = elem as? JsonObject ?: return@mapNotNull null; val id = obj["id"]?.asDisplayString().orEmpty(); val url = obj["url"]?.asDisplayString().orEmpty(); if (id.isEmpty() && url.isEmpty()) return@mapNotNull null; MessageMedia(id = id.ifEmpty { url }, kind = obj["kind"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, url = url.ifEmpty { "/api/media/$id" }, mimeType = obj["mimeType"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, name = obj["name"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, alt = obj["alt"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, size = obj["size"]?.jsonPrimitive?.longOrNull) } }
-@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit) {
+@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
     val p = LocalPalette.current
     when (item) {
         is SubBotStreamItem.UserMsg -> {
@@ -461,6 +465,9 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
                 else item.media.partition { it.isImage }
             }
             val hasText = item.text.trim().isNotEmpty(); val showBox = hasText || userFiles.isNotEmpty(); val who = store.t(if (item.delegated) "subBotRoleDelegated" else "subBotYou"); val ts = formatShortTime(item.createdAt)
+            val isFailed = item.sendStatus == ai.pebble.android.data.MessageSendStatus.FAILED
+            val isSending = item.sendStatus == ai.pebble.android.data.MessageSendStatus.SENDING
+            val cid = item.clientMsgId?.takeIf { it.isNotBlank() }
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (userImages.isNotEmpty()) { UserImageThumbStrip(store = store, images = userImages, alignEnd = false, onPreviewMedia = onPreviewMedia) }
                 if (showBox) {
@@ -469,13 +476,26 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(text = who, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                                 if (!item.delegated) {
-                                    val isRead = item.botReadAt.isNotBlank()
-                                    val readLabelKey = when {
-                                        isRead -> "queueSteerRead"
-                                        item.steered -> "queueSteerUnread"
-                                        else -> "msgBotUnread"
+                                    when {
+                                        isSending -> {
+                                            Text(text = store.t("msgSending"), color = p.mute, fontSize = PebbleFont.caption)
+                                        }
+                                        isFailed -> {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(painter = painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.danger, modifier = Modifier.size(14.dp))
+                                                Text(text = store.t("msgSendFailed"), color = p.danger, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        else -> {
+                                            val isRead = item.botReadAt.isNotBlank()
+                                            val readLabelKey = when {
+                                                isRead -> "queueSteerRead"
+                                                item.steered -> "queueSteerUnread"
+                                                else -> "msgBotUnread"
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { if (isRead) { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = p.mute, modifier = Modifier.size(12.dp)) }; Text(text = store.t(readLabelKey), color = p.mute, fontSize = PebbleFont.caption) }
+                                        }
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { if (isRead) { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = p.mute, modifier = Modifier.size(12.dp)) }; Text(text = store.t(readLabelKey), color = p.mute, fontSize = PebbleFont.caption) }
                                 }
                             }
                             if (ts.isNotEmpty()) { Text(text = ts, color = p.mute, fontSize = PebbleFont.caption) }
@@ -483,7 +503,51 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
                         if (hasText) { SelectionContainer { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = item.text, images = userImages, linkColor = collabInk, onPreviewMedia = onPreviewMedia) } else { Text(text = item.text, color = p.text, fontSize = PebbleFont.body) } } }
                         if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia) }
                     }
-                } else { Text(text = if (ts.isEmpty()) who else "$who · $ts", color = p.mute, fontSize = PebbleFont.caption) }
+                } else {
+                    val statusSuffix = when {
+                        isSending -> " · ${store.t("msgSending")}"
+                        isFailed -> " · ${store.t("msgSendFailed")}"
+                        else -> ""
+                    }
+                    Text(text = (if (ts.isEmpty()) who else "$who · $ts") + statusSuffix, color = if (isFailed) p.danger else p.mute, fontSize = PebbleFont.caption)
+                }
+                if (isFailed && cid != null) {
+                    val errDetail = item.sendError?.trim().orEmpty().takeIf { it.isNotEmpty() && it != store.t("msgSendFailed") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (onRetryFailed != null) {
+                            IconButton(onClick = { onRetryFailed(cid) }) {
+                                Icon(painter = painterResource(PebbleIcons.Warning), contentDescription = store.t("msgRetrySend"), tint = p.danger, modifier = Modifier.size(18.dp))
+                            }
+                            TextButton(
+                                onClick = { onRetryFailed(cid) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                            ) {
+                                Text(
+                                    text = if (errDetail != null) "${store.t("msgSendFailedTapRetry")} · $errDetail" else store.t("msgSendFailedTapRetry"),
+                                    color = p.danger,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (onDeleteFailed != null) {
+                            TextButton(
+                                onClick = { onDeleteFailed(cid) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(text = store.t("msgDeleteFailed"), color = p.text2, fontSize = PebbleFont.caption)
+                            }
+                        }
+                    }
+                }
             }
         }
         is SubBotStreamItem.StepsGroup -> {
@@ -507,8 +571,10 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
     }
 }
 private fun computeSubBotStamps(items: List<SubBotStreamItem>): List<String?> { if (items.isEmpty()) return emptyList(); val out = ArrayList<String?>(items.size); var prevInst: java.time.Instant? = null; for (idx in items.indices) { val curIso = items[idx].createdAt; val curInst = if (curIso != null) parseIsoInstant(curIso) else null; if (curIso == null || curInst == null) { out.add(null); continue }; val show = idx == 0 || prevInst == null || (curInst.epochSecond - prevInst.epochSecond) > 300L; prevInst = curInst; out.add(if (show) formatStamp(curIso).takeIf { it.isNotEmpty() } else null) }; return out }
-private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<BotTaskEvent>, omitTrailingSteps: Boolean = false): List<SubBotStreamItem> {
+private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<BotTaskEvent>, outboxEntries: List<ai.pebble.android.data.OutboxTaskEntry> = emptyList(), omitTrailingSteps: Boolean = false): List<SubBotStreamItem> {
     if (task == null) return emptyList(); val items = mutableListOf<SubBotStreamItem>(); val pending = mutableListOf<SubBotStepEntry>(); var hasAssistantMsg = false
+    val remoteClientIds = HashSet<String>()
+    task.queuedItems.orEmpty().forEach { q -> q.clientMsgId?.takeIf { it.isNotBlank() }?.let { remoteClientIds.add(it) } }
     fun flushSteps() { if (pending.isEmpty()) return; val tools = pending.mapNotNull { it.toolName }; items.add(SubBotStreamItem.StepsGroup(id = "steps_${pending.first().seq}", tools = tools, entries = pending.toList(), createdAt = pending.first().createdAt)); pending.clear() }
     val promptTrim = task.prompt.trim(); val firstMsg = events.firstOrNull { it.eventType == "message" }
     val firstIsDup = firstMsg != null &&
@@ -517,12 +583,27 @@ private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<B
     if (promptTrim.isNotEmpty() && !firstIsDup) { items.add(SubBotStreamItem.UserMsg(id = "prompt_${task.id}", text = promptTrim, media = emptyList(), createdAt = task.createdAt, delegated = true)) }
     for (ev in events) {
         if (ev.eventType == "chunk" || ev.eventType == "placement") continue
-        if (ev.eventType == "message") { flushSteps(); val role = eventField(ev.payload, "role") ?: "assistant"; val txt = eventField(ev.payload, "text")?.trim().orEmpty(); val media = parseEventMedia(ev.payload); if (txt.isEmpty() && media.isEmpty()) continue; if (role == "user") { val isSteered = eventField(ev.payload, "intent") == "steer"; val botReadAt = eventField(ev.payload, "botReadAt")?.trim().orEmpty(); items.add(SubBotStreamItem.UserMsg(id = "msg_${ev.seq}", text = txt, media = media, createdAt = ev.createdAt, delegated = false, steered = isSteered, botReadAt = botReadAt)) } else { hasAssistantMsg = true; items.add(SubBotStreamItem.AssistantMsg("msg_${ev.seq}", txt, media, ev.createdAt)) }; continue }
+        if (ev.eventType == "message") { flushSteps(); val role = eventField(ev.payload, "role") ?: "assistant"; val txt = eventField(ev.payload, "text")?.trim().orEmpty(); val media = parseEventMedia(ev.payload); val cid = eventField(ev.payload, "clientMsgId"); if (!cid.isNullOrBlank()) remoteClientIds.add(cid); if (txt.isEmpty() && media.isEmpty()) continue; if (role == "user") { val isSteered = eventField(ev.payload, "intent") == "steer"; val botReadAt = eventField(ev.payload, "botReadAt")?.trim().orEmpty(); items.add(SubBotStreamItem.UserMsg(id = "msg_${ev.seq}", text = txt, media = media, createdAt = ev.createdAt, delegated = false, steered = isSteered, botReadAt = botReadAt, clientMsgId = cid)) } else { hasAssistantMsg = true; items.add(SubBotStreamItem.AssistantMsg("msg_${ev.seq}", txt, media, ev.createdAt)) }; continue }
         if (ev.eventType == "error") { flushSteps(); val errMsg = eventField(ev.payload, "error") ?: store.t("opFailed"); items.add(SubBotStreamItem.ErrorItem("err_${ev.seq}", errMsg, ev.createdAt)); continue }
         val (text, toolName) = when (ev.eventType) { "status" -> { val st = eventField(ev.payload, "status").orEmpty(); "${store.t("taskEvent_status")}: ${taskStatusText(st, store)}" to null }; "tool_use" -> { val tool = eventField(ev.payload, "tool") ?: "tool"; "${store.t("taskEvent_tool_use")}: $tool" to tool }; "approval" -> { val tool = eventField(ev.payload, "toolName") ?: eventField(ev.payload, "title") ?: store.t("approvalTitle"); "${store.t("taskEvent_approval")}: $tool" to null }; "question" -> { val title = eventField(ev.payload, "title") ?: store.t("questionTitle"); "${store.t("taskEvent_question")}: $title" to null }; "takeover" -> { val target = eventField(ev.payload, "target") ?: "local"; "${store.t("taskEvent_takeover")}: $target" to null } else -> ev.eventType to null }
         pending.add(SubBotStepEntry(ev.seq, toolName, text, ev.createdAt))
     }
     if (!omitTrailingSteps) { flushSteps() }
     if (!hasAssistantMsg) { val out = task.output?.trim().orEmpty(); if (out.isNotEmpty()) { items.add(SubBotStreamItem.AssistantMsg("out_${task.id}", out, emptyList(), task.finishedAt ?: task.startedAt)) } }
+    for (entry in outboxEntries) {
+        if (entry.clientMsgId in remoteClientIds) continue
+        items.add(
+            SubBotStreamItem.UserMsg(
+                id = entry.localMessageId,
+                text = entry.text,
+                media = entry.attachments.map { it.toMessageMedia() },
+                createdAt = entry.createdAt,
+                delegated = false,
+                clientMsgId = entry.clientMsgId,
+                sendStatus = entry.status,
+                sendError = entry.error,
+            ),
+        )
+    }
     return items
 }

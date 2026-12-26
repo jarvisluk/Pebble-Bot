@@ -121,7 +121,7 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIndex = store.botIndexOf(botId); val bot = store.botById(botId); val pal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color); var fallbackRipple by remember(botId, rippleId) { mutableStateOf<Ripple?>(null) }; val draftKey = rippleDraftKey(rippleId); var postDraft by remember(draftKey) { mutableStateOf(store.getChatDraft(draftKey)) }; val draftSyncToken = store.chatDraftSyncToken(draftKey); LaunchedEffect(draftKey, draftSyncToken) { val stored = store.getChatDraft(draftKey); if (postDraft != stored) { postDraft = stored } }
     var posting by remember(botId, rippleId) { mutableStateOf(false) }; var busyAction by remember(botId, rippleId) { mutableStateOf(false) }; var err by remember(botId, rippleId) { mutableStateOf("") }; var notice by remember(botId, rippleId) { mutableStateOf("") }; var landConflicts by remember(botId, rippleId) { mutableStateOf<List<String>>(emptyList()) }; var landConflictBranch by remember(botId, rippleId) { mutableStateOf<String?>(null) }; var timelineOpen by remember(botId, rippleId) { mutableStateOf(false) }; var moreMenuOpen by remember(botId, rippleId) { mutableStateOf(false) }; var showDetailsDialog by remember(botId, rippleId) { mutableStateOf(false) }; var showCloseDialog by remember(botId, rippleId) { mutableStateOf(false) }; var closeCleanupWorktrees by remember(botId, rippleId) { mutableStateOf(true) }; var landMemberTarget by remember(botId, rippleId) { mutableStateOf<BotTask?>(null) }
     var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(true) }; var showAddMember by remember(botId, rippleId) { mutableStateOf(false) }; var addAlias by remember(botId, rippleId) { mutableStateOf("") }; var addRole by remember(botId, rippleId) { mutableStateOf("worker") }; var addIsolation by remember(botId, rippleId) { mutableStateOf("worktree") }; var addHarness by remember(botId, rippleId) { mutableStateOf("") }; var addModel by remember(botId, rippleId) { mutableStateOf("") }; var addForkFrom by remember(botId, rippleId) { mutableStateOf("") }; var addBrief by remember(botId, rippleId) { mutableStateOf("") }; var addingMember by remember(botId, rippleId) { mutableStateOf(false) }; var addErr by remember(botId, rippleId) { mutableStateOf("") }; val ripple = store.ripples[botId]?.firstOrNull { it.id == rippleId } ?: fallbackRipple
-    val members = remember(store.tasks[botId], ripple?.members, rippleId) { val fromTasks = store.tasks[botId].orEmpty().filter { it.rippleId == rippleId }; val base = if (fromTasks.isNotEmpty()) fromTasks else ripple?.members.orEmpty(); base.sortedBy { it.createdAt.orEmpty() } }; val posts = store.ripplePosts[rippleId].orEmpty(); val live = ripple?.isActive == true; val membersSummary = remember(members) { summarizeRippleMembers(members) }; val workers = membersSummary.workers; val reviews = membersSummary.reviews; val blockedMembers = membersSummary.blockedMembers; val landableMembers = membersSummary.landableMembers; val completedWorkersCount = membersSummary.completedWorkersCount; val runningReviewsCount = membersSummary.runningReviewsCount; val runningAnyCount = membersSummary.runningAnyCount; suspend fun refreshIncremental() { val lastSeq = store.ripplePosts[rippleId]?.lastOrNull()?.seq ?: 0L; runCatching { store.fetchRipplePosts(rippleId, afterSeq = lastSeq, limit = 200) }; runCatching { store.fetchRipple(rippleId) }.onSuccess { updated -> fallbackRipple = updated; updated.members.orEmpty().forEach { store.upsertBotTask(it) } } }
+    val members = remember(store.tasks[botId], ripple?.members, rippleId) { val fromTasks = store.tasks[botId].orEmpty().filter { it.rippleId == rippleId }; val base = if (fromTasks.isNotEmpty()) fromTasks else ripple?.members.orEmpty(); base.sortedBy { it.createdAt.orEmpty() } }; val posts = store.ripplePosts[rippleId].orEmpty(); val failedPosts = store.failedRipplePosts[rippleId].orEmpty(); val live = ripple?.isActive == true; val membersSummary = remember(members) { summarizeRippleMembers(members) }; val workers = membersSummary.workers; val reviews = membersSummary.reviews; val blockedMembers = membersSummary.blockedMembers; val landableMembers = membersSummary.landableMembers; val completedWorkersCount = membersSummary.completedWorkersCount; val runningReviewsCount = membersSummary.runningReviewsCount; val runningAnyCount = membersSummary.runningAnyCount; suspend fun refreshIncremental() { val lastSeq = store.ripplePosts[rippleId]?.lastOrNull()?.seq ?: 0L; runCatching { store.fetchRipplePosts(rippleId, afterSeq = lastSeq, limit = 200) }; runCatching { store.fetchRipple(rippleId) }.onSuccess { updated -> fallbackRipple = updated; updated.members.orEmpty().forEach { store.upsertBotTask(it) } } }
     LaunchedEffect(botId, rippleId) { err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null; if (rippleId.isEmpty()) return@LaunchedEffect; runCatching { val fetched = store.fetchRipple(rippleId); fallbackRipple = fetched; fetched.members.orEmpty().forEach { store.upsertBotTask(it) }; store.fetchRipplePosts(rippleId, afterSeq = 0L, limit = 300) }.onFailure { err = errText(it, store.t("opFailed")) } }; val eventSeq = store.rippleEventSeq[rippleId] ?: 0; LaunchedEffect(eventSeq) { if (eventSeq > 0) refreshIncremental() }; val sectionBg = p.card; val pageBg = p.page; val sectionShape = RoundedCornerShape(16.dp)
     fun authorLabel(post: RipplePost): String = when (post.authorKind) {
         "coordinator" -> store.t("rippleAuthorCoordinator"); "user" -> store.t("rippleAuthorUser")
@@ -130,13 +130,8 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
     }
     fun memberSummaryLine(m: BotTask): String { if (m.status == "failed" && !m.error.isNullOrBlank()) { return firstReadableLine(m.error) }; val activeTool = store.taskTools[m.id].orEmpty().trim(); if (isSubBotRunning(m.status)) { if (activeTool.isNotEmpty()) { return store.t("callingTool", mapOf("tool" to activeTool)) }; if (!m.liveText.isNullOrBlank()) { return firstReadableLine(m.liveText) } }; if (!m.output.isNullOrBlank()) { return firstReadableLine(m.output) }; val prompt = firstReadableLine(m.prompt); if (prompt.isNotEmpty() && !prompt.startsWith("[Ripple Member Session]")) { return prompt }; return store.t("rippleNoSummary") }
     fun sendBoardPost() {
-        val text = postDraft.trim(); if (text.isEmpty() || posting) return; postDraft = ""; store.setChatDraft(draftKey, ""); posting = true; err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null
-        scope.launch {
-            runCatching { store.postRippleBoard(rippleId, text) }
-                .onSuccess { timelineOpen = true; refreshIncremental() }
-                .onFailure { postDraft = text; store.setChatDraft(draftKey, text); err = errText(it, store.t("opFailed")) }
-            posting = false
-        }
+        val text = postDraft.trim(); if (text.isEmpty()) return; postDraft = ""; store.setChatDraft(draftKey, ""); err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null
+        store.submitRipplePost(rippleId = rippleId, body = text, onSuccess = { timelineOpen = true })
     }
     fun performLandMember(alias: String, removeWorktree: Boolean) { if (busyAction || alias.isEmpty()) return; busyAction = true; err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null; scope.launch { try { val res = store.landRippleMember(rippleId, alias, removeWorktree = removeWorktree); notice = formatLandSuccessMessage(res, store::t); refreshIncremental() } catch (ex: CancellationException) { throw ex } catch (ex: Throwable) { val hubEx = ex as? HubException; landConflicts = hubEx?.conflicts.orEmpty(); landConflictBranch = hubEx?.branch; err = errText(ex, store.t("taskLandFailed")) } finally { busyAction = false } } }; fun performLandAll() { if (busyAction || landableMembers.isEmpty()) return; busyAction = true; err = ""; notice = ""; landConflicts = emptyList(); landConflictBranch = null; scope.launch { var mergedCount = 0; try { for (m in landableMembers) { val alias = m.alias.orEmpty().trim(); if (alias.isEmpty()) continue; try { store.landRippleMember(rippleId, alias, removeWorktree = true); mergedCount += 1 } catch (ex: CancellationException) { throw ex } catch (ex: Throwable) { val hubEx = ex as? HubException; landConflicts = hubEx?.conflicts.orEmpty(); landConflictBranch = hubEx?.branch; err = errText(ex, store.t("taskLandFailed")); break } }; if (mergedCount > 0) { notice = store.t("rippleMergeDoneAll", mapOf("n" to mergedCount)) }; refreshIncremental() } finally { busyAction = false } } }
     val status = ripple?.status ?: "active"; val headerStatus: Pair<String, Color> = when { !live -> rippleStatusText(status, store) to if (status == "completed") p.sageInk else p.mute; blockedMembers.isNotEmpty() -> store.t("rippleBlockedCount", mapOf("n" to blockedMembers.size)) to p.busyInk; workers.isNotEmpty() || runningReviewsCount > 0 -> { val parts = buildList { if (workers.isNotEmpty()) { add(store.t("rippleProgressSummary", mapOf("done" to completedWorkersCount, "total" to workers.size))) }; if (runningReviewsCount > 0) { add(store.t("rippleReviewingCount", mapOf("n" to runningReviewsCount))) } }; parts.joinToString(" · ") to if (runningAnyCount > 0) p.sageInk else p.mute } else -> rippleStatusText(status, store) to if (status == "paused") p.busyInk else p.sageInk }
@@ -200,6 +195,81 @@ internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String
                         verticalAlignment = Alignment.CenterVertically,
                     ) { Text(text = store.t("rippleTimelineTitle", mapOf("n" to posts.size)), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); Text(text = if (timelineOpen) store.t("rippleTimelineCollapse") else store.t("rippleTimelineExpand"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) }
                     if (timelineOpen) { if (posts.isEmpty()) { Text(text = store.t("rippleBoardEmpty"), color = p.mute, fontSize = PebbleFont.caption, modifier = Modifier.padding(horizontal = 4.dp)) } else { Column(modifier = Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { posts.forEach { post -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = formatShortTime(post.createdAt), color = p.mute, fontFamily = MonoFont, fontSize = PebbleFont.caption); Text(text = authorLabel(post), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold); Text(text = firstReadableLine(post.body, maxLen = 200), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f)) } } } } }
+                }
+            }
+        }
+        if (failedPosts.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(pageBg)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                failedPosts.forEach { fp ->
+                    val errDetail = fp.error.trim().takeIf { it.isNotEmpty() && it != store.t("msgSendFailed") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 760.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(p.card)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Warning),
+                                contentDescription = null,
+                                tint = p.danger,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (errDetail != null) "${store.t("msgSendFailed")} · $errDetail" else store.t("msgSendFailed"),
+                                color = p.danger,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Text(
+                            text = fp.body,
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { store.deleteFailedRipplePost(rippleId, fp.id) },
+                                enabled = !fp.retrying,
+                            ) {
+                                Text(text = store.t("msgDeleteFailed"), color = p.text2, fontSize = PebbleFont.caption)
+                            }
+                            TextButton(
+                                onClick = { store.retryFailedRipplePost(rippleId, fp.id, onSuccess = { timelineOpen = true }) },
+                                enabled = !fp.retrying,
+                                colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                            ) {
+                                Text(
+                                    text = if (fp.retrying) store.t("msgSending") else store.t("msgRetrySend"),
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
