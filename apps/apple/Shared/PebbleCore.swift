@@ -4,7 +4,7 @@
 import CoreGraphics
 import Foundation
 
-public let pebbleLegacySeeds: [String: String] = ["pebble-1": "pebble-v6", "pebble-2": "pebble-v1", "pebble-3": "pebble-v30", "pebble-4": "pebble-v11", "pebble-5": "pebble-v21", "pebble-6": "pebble-v17", "pebble-7": "pebble-v15"]
+public let pebbleLegacySeeds: [String: String] = ["pebble-1": "pebble-v6", "pebble-2": "pebble-v37", "pebble-3": "pebble-v30", "pebble-4": "pebble-v11", "pebble-5": "pebble-v21", "pebble-6": "pebble-v17", "pebble-7": "pebble-v15"]
 private let pebbleLegacyAliases: [String: String] = ["squircle": "pebble-1", "cat": "pebble-2", "bear": "pebble-3", "cloud": "pebble-4", "ghost": "pebble-5", "star": "pebble-6", "sprout": "pebble-7"]
 private let pebbleTokenChars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
 

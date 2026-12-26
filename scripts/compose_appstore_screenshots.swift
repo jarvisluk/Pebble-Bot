@@ -19,7 +19,7 @@ import UniformTypeIdentifiers
 
 let pebbleLegacySeeds: [String: String] = [
     "pebble-1": "pebble-v6",
-    "pebble-2": "pebble-v1",
+    "pebble-2": "pebble-v37",
     "pebble-3": "pebble-v30",
     "pebble-4": "pebble-v11",
     "pebble-5": "pebble-v21",
