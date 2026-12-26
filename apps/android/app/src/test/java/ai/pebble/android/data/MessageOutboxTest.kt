@@ -1,0 +1,365 @@
+package ai.pebble.android.data
+
+import ai.pebble.android.i18n.L
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.io.InterruptedIOException
+import java.nio.file.Files
+
+class MessageOutboxTest {
+
+    private fun botEntry(
+        scope: String = "profile:s1",
+        botId: String = "alpha",
+        clientMsgId: String = "cid-1",
+        text: String = "hello world",
+        status: MessageSendStatus = MessageSendStatus.FAILED,
+        error: String? = "Network unreachable",
+        createdAt: String = "2026-12-26T10:00:00Z",
+        attachments: List<OutboxAttachment> = emptyList(),
+    ): OutboxBotEntry = OutboxBotEntry(
+        scope = scope,
+        botId = botId,
+        clientMsgId = clientMsgId,
+        text = text,
+        attachments = attachments,
+        createdAt = createdAt,
+        status = status,
+        error = error,
+    )
+
+    private fun taskEntry(
+        scope: String = "profile:s1",
+        botId: String = "alpha",
+        taskId: String = "tsk-1",
+        clientMsgId: String = "tcid-1",
+        text: String = "follow up",
+        status: MessageSendStatus = MessageSendStatus.FAILED,
+        error: String? = "Timed out",
+        createdAt: String = "2026-12-26T10:00:00Z",
+        attachments: List<OutboxAttachment> = emptyList(),
+    ): OutboxTaskEntry = OutboxTaskEntry(
+        scope = scope,
+        botId = botId,
+        taskId = taskId,
+        clientMsgId = clientMsgId,
+        text = text,
+        attachments = attachments,
+        createdAt = createdAt,
+        status = status,
+        error = error,
+    )
+
+    @Test
+    fun outboxPersistsDowngradesStaleSendingAndIsolatesScopes() {
+        val tmpDir = Files.createTempDirectory("pebble-outbox-test").toFile()
+        try {
+            val storageFile = File(tmpDir, "message_outbox.json")
+            val attDir = File(tmpDir, "failed-attachments")
+            val store = MessageOutboxStore(storageFile, attDir)
+
+            val imgBytes = byteArrayOf(1, 2, 3, 4, 5)
+            val stagedName = store.stageAttachmentFile("cid-sending", 0, "photo.png", imgBytes)
+            assertNotNull(stagedName)
+            assertArrayEquals(imgBytes, store.readAttachmentBytes(stagedName))
+
+            // Create an orphan file that should be cleaned up on load
+            File(attDir, "orphan_file.bin").writeBytes(byteArrayOf(9, 9))
+
+            val bots = listOf(
+                botEntry(
+                    scope = "profile:s1",
+                    botId = "alpha",
+                    clientMsgId = "cid-sending",
+                    status = MessageSendStatus.SENDING,
+                    error = null,
+                    attachments = listOf(
+                        OutboxAttachment(
+                            mediaId = "m-1",
+                            name = "photo.png",
+                            mimeType = "image/png",
+                            isImage = true,
+                            url = "/api/media/m-1",
+                            localFileName = stagedName,
+                        ),
+                    ),
+                ),
+                botEntry(
+                    scope = "profile:s2",
+                    botId = "beta",
+                    clientMsgId = "cid-failed",
+                    status = MessageSendStatus.FAILED,
+                    error = "HTTP 502",
+                ),
+                botEntry(
+                    scope = "ephemeral:http://127.0.0.1:3789",
+                    botId = "alpha",
+                    clientMsgId = "cid-ephemeral",
+                    status = MessageSendStatus.FAILED,
+                ),
+            )
+            val tasks = listOf(
+                taskEntry(
+                    scope = "profile:s1",
+                    taskId = "tsk-1",
+                    clientMsgId = "tcid-sending",
+                    status = MessageSendStatus.SENDING,
+                    error = null,
+                ),
+            )
+            store.saveSnapshot(bots, tasks)
+
+            // Simulate app restart
+            val reloaded = store.loadAndDowngradeStaleSending(defaultError = "Failed to send")
+            // Ephemeral entry must not have been persisted
+            assertEquals(2, reloaded.bots.size)
+            assertEquals(1, reloaded.tasks.size)
+
+            val downgradedBot = reloaded.bots.first { it.clientMsgId == "cid-sending" }
+            assertEquals(MessageSendStatus.FAILED, downgradedBot.status)
+            assertEquals("Failed to send", downgradedBot.error)
+            assertEquals("profile:s1", downgradedBot.scope)
+
+            val preservedFailedBot = reloaded.bots.first { it.clientMsgId == "cid-failed" }
+            assertEquals(MessageSendStatus.FAILED, preservedFailedBot.status)
+            assertEquals("HTTP 502", preservedFailedBot.error)
+            assertEquals("profile:s2", preservedFailedBot.scope)
+
+            val downgradedTask = reloaded.tasks.first()
+            assertEquals(MessageSendStatus.FAILED, downgradedTask.status)
+            assertEquals("Failed to send", downgradedTask.error)
+
+            // Referenced attachment kept, orphan deleted
+            assertNotNull(store.readAttachmentBytes(stagedName))
+            assertFalse(File(attDir, "orphan_file.bin").exists())
+
+            // Path traversal rejected
+            assertNull(store.readAttachmentBytes("../message_outbox.json"))
+            assertNull(store.readAttachmentBytes("sub/file.png"))
+
+            // Remove scope cleans up entries and attachments for that scope only
+            val (afterBots, afterTasks) = store.removeScope("profile:s1", reloaded.bots, reloaded.tasks)
+            assertEquals(listOf("cid-failed"), afterBots.map { it.clientMsgId })
+            assertTrue(afterTasks.isEmpty())
+            assertNull(store.readAttachmentBytes(stagedName))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reconcileBotMessagesDeduplicatesByClientMsgIdAndQueuedItems() {
+        val remoteM1 = ChatMessage(
+            id = "srv-1",
+            botId = "alpha",
+            role = "user",
+            text = "already delivered",
+            createdAt = "2026-12-26T10:00:00Z",
+            clientMsgId = "cid-delivered",
+        )
+        val staleLocalDelivered = botEntry(
+            clientMsgId = "cid-delivered",
+            text = "already delivered",
+            createdAt = "2026-12-26T10:00:00Z",
+        ).toChatMessage()
+        val entryDelivered = botEntry(
+            clientMsgId = "cid-delivered",
+            text = "already delivered",
+            createdAt = "2026-12-26T10:00:00Z",
+        )
+        val entryQueued = botEntry(
+            clientMsgId = "cid-queued",
+            text = "in server queue",
+            createdAt = "2026-12-26T10:01:00Z",
+        )
+        val entryStillFailed = botEntry(
+            clientMsgId = "cid-failed",
+            text = "still failed",
+            status = MessageSendStatus.FAILED,
+            error = "Timeout",
+            createdAt = "2026-12-26T10:02:00Z",
+        )
+
+        val res = reconcileBotMessagesWithOutbox(
+            messages = listOf(remoteM1, staleLocalDelivered),
+            outboxEntries = listOf(entryDelivered, entryQueued, entryStillFailed),
+            queuedClientMsgIds = setOf("cid-queued"),
+        )
+
+        assertEquals(listOf("srv-1", "local_cid-failed"), res.messages.map { it.id })
+        assertEquals(MessageSendStatus.FAILED, res.messages[1].sendStatus)
+        assertEquals("Timeout", res.messages[1].sendError)
+        assertEquals(listOf("cid-failed"), res.remainingOutbox.map { it.clientMsgId })
+        assertEquals(setOf("cid-delivered", "cid-queued"), res.resolvedEntries.map { it.clientMsgId }.toSet())
+    }
+
+    @Test
+    fun sseIncomingReplacesLocalPlaceholderInPlaceByClientMsgId() {
+        val m0 = ChatMessage(id = "srv-0", botId = "alpha", role = "assistant", text = "hi", createdAt = "2026-12-26T09:59:00Z")
+        val localSending = botEntry(
+            clientMsgId = "cid-42",
+            text = "my message",
+            status = MessageSendStatus.SENDING,
+            error = null,
+            createdAt = "2026-12-26T10:00:00Z",
+        ).toChatMessage()
+        val incomingServer = ChatMessage(
+            id = "srv-42",
+            botId = "alpha",
+            role = "user",
+            text = "my message",
+            createdAt = "2026-12-26T10:00:01Z",
+            clientMsgId = "cid-42",
+        )
+
+        val (next, replaced) = replaceOrInsertIncomingWithClientMsgId(listOf(m0, localSending), incomingServer)
+        assertTrue(replaced)
+        assertEquals(listOf("srv-0", "srv-42"), next.map { it.id })
+        assertNull(next[1].sendStatus)
+        assertEquals("cid-42", next[1].clientMsgId)
+    }
+
+    @Test
+    fun mergeFetchedAndCacheStripResolvedLocalMessagesAndNeverCacheSending() {
+        val localA = botEntry(clientMsgId = "cid-a", text = "A", status = MessageSendStatus.SENDING, error = null).toChatMessage()
+        val localB = botEntry(clientMsgId = "cid-b", text = "B", status = MessageSendStatus.FAILED, error = "err").toChatMessage()
+        val srvA = ChatMessage(id = "srv-a", botId = "alpha", role = "user", text = "A", createdAt = "2026-12-26T10:00:00Z", clientMsgId = "cid-a")
+
+        // prepareMessagesForCache must exclude local sending/failed entries
+        val cached = prepareMessagesForCache(listOf(srvA, localA, localB))
+        assertEquals(listOf("srv-a"), cached.map { it.id })
+
+        // mergeFetchedMessages drops localA (same clientMsgId as srvA) and preserves unresolved localB
+        val merged = mergeFetchedMessages(
+            fetched = listOf(srvA),
+            current = listOf(localA, localB),
+            preFetchIds = setOf(localA.id, localB.id),
+        )
+        assertEquals(listOf("srv-a", "local_cid-b"), merged.messages.map { it.id })
+
+        // mergeCachedWithInMemory likewise drops localA when srvA is already cached
+        val hydrated = mergeCachedWithInMemory(cached = listOf(srvA), inMemory = listOf(localA, localB))
+        assertEquals(listOf("srv-a", "local_cid-b"), hydrated.messages.map { it.id })
+    }
+
+    @Test
+    fun reconcileTaskOutboxMatchesEventPayloadAndQueueClientMsgId() {
+        val e1 = taskEntry(clientMsgId = "tcid-1", text = "one")
+        val e2 = taskEntry(clientMsgId = "tcid-2", text = "two")
+        val e3 = taskEntry(clientMsgId = "tcid-3", text = "three")
+        val events = listOf(
+            BotTaskEvent(
+                seq = 10L,
+                taskId = "tsk-1",
+                botId = "alpha",
+                eventType = "message",
+                payload = JsonObject(
+                    mapOf(
+                        "role" to JsonPrimitive("user"),
+                        "text" to JsonPrimitive("one"),
+                        "clientMsgId" to JsonPrimitive("tcid-1"),
+                    ),
+                ),
+                createdAt = "2026-12-26T10:00:05Z",
+            ),
+        )
+        val res = reconcileTaskOutboxWithEvents(
+            outboxEntries = listOf(e1, e2, e3),
+            events = events,
+            queuedClientMsgIds = setOf("tcid-2"),
+        )
+        assertEquals(listOf("tcid-3"), res.remainingOutbox.map { it.clientMsgId })
+        assertEquals(setOf("tcid-1", "tcid-2"), res.resolvedEntries.map { it.clientMsgId }.toSet())
+    }
+
+    @Test
+    fun parsesAttachmentExpired410WithMissingMediaIdsAndTimeoutErrors() {
+        val body = """{"error":"attachment expired","code":"attachment_expired","missingMediaIds":["med_1","med_2"]}"""
+        val parsed = parseHubErrorDetails(body.toByteArray(Charsets.UTF_8))
+        assertEquals("attachment expired", parsed.message)
+        assertEquals("attachment_expired", parsed.code)
+        assertEquals(listOf("med_1", "med_2"), parsed.missingMediaIds)
+
+        val ex = HubException(
+            message = parsed.message ?: "HTTP 410",
+            status = 410,
+            code = parsed.code,
+            missingMediaIds = parsed.missingMediaIds,
+        )
+        assertTrue(ex.isAttachmentExpired)
+        assertTrue(isAttachmentExpiredError(ex))
+        assertEquals(setOf("med_1", "med_2"), extractMissingMediaIds(ex))
+
+        // Code-only detection (even if status differs)
+        val codeOnly = HubException(message = "expired", status = 400, code = "attachment_expired")
+        assertTrue(isAttachmentExpiredError(codeOnly))
+        assertTrue(extractMissingMediaIds(codeOnly).isEmpty())
+
+        // Non-expired error
+        val other = HubException(message = "bad gateway", status = 502, code = "tunnel_bad_gateway")
+        assertFalse(isAttachmentExpiredError(other))
+        assertTrue(extractMissingMediaIds(other).isEmpty())
+
+        // OkHttp callTimeout throws InterruptedIOException("timeout")
+        L.lang = "en"
+        assertEquals(L.t("netTimeout"), errText(InterruptedIOException("timeout"), "fallback"))
+    }
+
+    @Test
+    fun modelsAndQueuedModeContractSerializeCleanly() {
+        val resp = HubJson.decodeFromString<TextResp>(
+            """{"async":true,"accepted":true,"messageId":"m-99","appliedMode":"queued_front","queueItemId":7,"deduplicated":true}""",
+        )
+        assertEquals(true, resp.accepted)
+        assertEquals("m-99", resp.messageId)
+        assertEquals("queued_front", resp.appliedMode)
+        assertEquals(7L, resp.queueItemId)
+        assertEquals(true, resp.deduplicated)
+
+        assertTrue(isQueuedAppliedMode("queued"))
+        assertTrue(isQueuedAppliedMode("queued_front"))
+        assertFalse(isQueuedAppliedMode("steer"))
+        assertFalse(isQueuedAppliedMode(null))
+
+        val qItem = HubJson.decodeFromString<QueuedItem>(
+            """{"id":5,"text":"hi","mode":"queue","clientMsgId":"cid-q5"}""",
+        )
+        assertEquals("cid-q5", qItem.clientMsgId)
+
+        val msg = ChatMessage(
+            id = "local_cid-1",
+            role = "user",
+            text = "retry me",
+            clientMsgId = "cid-1",
+            sendStatus = MessageSendStatus.FAILED,
+            sendError = "Network unreachable",
+        )
+        val roundTripped = HubJson.decodeFromString<ChatMessage>(HubJson.encodeToString(msg))
+        assertEquals(msg, roundTripped)
+    }
+
+    @Test
+    fun sendPathsUseShortSendTimeoutAndStoreScope() {
+        val dataDir = File("src/main/java/ai/pebble/android/data")
+        val storeBotsKt = File(dataDir, "PebbleStoreBots.kt").readText()
+        val apiClientKt = File(dataDir, "ApiClient.kt").readText()
+        val chatScreenKt = File("src/main/java/ai/pebble/android/ui/chat/ChatScreen.kt").readText()
+        val taskViewKt = File("src/main/java/ai/pebble/android/ui/desktop/StageTaskView.kt").readText()
+
+        assertTrue(apiClientKt.contains("val sendMessageClient: OkHttpClient"))
+        assertTrue(apiClientKt.contains(".callTimeout(20, TimeUnit.SECONDS)"))
+        assertTrue(storeBotsKt.contains("sendTimeout = true"))
+        assertFalse(storeBotsKt.contains("longTimeout = true"))
+        assertTrue(chatScreenKt.contains("store.submitChatMessage("))
+        assertTrue(taskViewKt.contains("store.submitTaskMessage("))
+    }
+}

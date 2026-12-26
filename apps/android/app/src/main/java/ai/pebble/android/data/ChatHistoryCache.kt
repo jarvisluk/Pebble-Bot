@@ -24,6 +24,7 @@ internal fun shouldShowConnectionGate(hasActiveServer: Boolean, connState: ConnS
 internal data class MergedMessagesResult(val messages: List<ChatMessage>, val hasConcurrentDurableChange: Boolean)
 internal data class HydratedMessagesResult(val messages: List<ChatMessage>, val dirty: Boolean)
 internal fun isSyntheticLocalMessage(msg: ChatMessage): Boolean {
+    if (msg.sendStatus != null) return true
     if (msg.role == "system" && (msg.from == "command" || msg.from == "error")) { return true }; val id = msg.id; return id.startsWith("cmd_") ||
         id.startsWith("local-") || id.startsWith("local_") || id.startsWith("command_") || id.startsWith("error_")
 }
@@ -79,11 +80,12 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     val useSteered = incoming.steered == null && existing.steered != null
     val useBotReadAt = incoming.botReadAt.isNullOrBlank() && !existing.botReadAt.isNullOrBlank()
     val useOriginHost = incoming.originHost.isNullOrEmpty() && !existing.originHost.isNullOrEmpty()
+    val useClientMsgId = incoming.clientMsgId.isNullOrEmpty() && !existing.clientMsgId.isNullOrEmpty()
     if (!useBotId && !useSessionId && !useTurn && !useFrom && !useTo && !useText &&
         !useMedia && !useStage && !useCard && !useNextSteps && !useReplyTo && !useCreatedAt &&
         !useTools && !useDurationMs && !useGenerationDurationMs && !useCostUsd && !useOutputTokens &&
         !useContextTokens && !useCacheReadTokens && !useCacheWriteTokens && !useCacheHitRate &&
-        !useColdReason && !useRotation && !useSteered && !useBotReadAt && !useOriginHost
+        !useColdReason && !useRotation && !useSteered && !useBotReadAt && !useOriginHost && !useClientMsgId
     ) {
         return incoming
     }
@@ -114,6 +116,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
         steered = if (useSteered) existing.steered else incoming.steered,
         botReadAt = if (useBotReadAt) existing.botReadAt else incoming.botReadAt,
         originHost = if (useOriginHost) existing.originHost else incoming.originHost,
+        clientMsgId = if (useClientMsgId) existing.clientMsgId else incoming.clientMsgId,
     )
 }
 internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessage) {
@@ -139,7 +142,39 @@ internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessa
     }
     list.add(msg)
 }
-internal fun mergeFetchedMessages(fetched: List<ChatMessage>, current: List<ChatMessage>, preFetchIds: Set<String>, updatedIds: Set<String> = emptySet()): MergedMessagesResult { if (current.isEmpty()) return MergedMessagesResult(fetched, hasConcurrentDurableChange = false); val fetchedIds = HashSet<String>(fetched.size); for (m in fetched) { if (m.id.isNotEmpty()) fetchedIds.add(m.id) }; val currentUpdatedById = if (updatedIds.isEmpty()) { emptyMap() } else { buildMap { for (m in current) { if (m.id in updatedIds) put(m.id, m) } } }; var hasConcurrentDurableChange = false; val result = ArrayList<ChatMessage>(fetched.size + 4); for (m in fetched) { val newer = currentUpdatedById[m.id]; if (newer != null) { if (newer != m) hasConcurrentDurableChange = true; result.add(newer) } else { result.add(m) } }; for (m in current) { if (m.id.isEmpty() || m.id in fetchedIds) continue; val isSynthetic = isSyntheticLocalMessage(m); if (m.id !in preFetchIds || isSynthetic) { insertMessageOrdered(result, m); if (!isSynthetic) { hasConcurrentDurableChange = true } } }; return MergedMessagesResult(result, hasConcurrentDurableChange) }
+internal fun mergeFetchedMessages(fetched: List<ChatMessage>, current: List<ChatMessage>, preFetchIds: Set<String>, updatedIds: Set<String> = emptySet()): MergedMessagesResult {
+    if (current.isEmpty()) return MergedMessagesResult(fetched, hasConcurrentDurableChange = false)
+    val fetchedIds = HashSet<String>(fetched.size)
+    val fetchedClientIds = HashSet<String>()
+    for (m in fetched) {
+        if (m.id.isNotEmpty()) fetchedIds.add(m.id)
+        if (!isSyntheticLocalMessage(m)) {
+            m.clientMsgId?.takeIf { it.isNotBlank() }?.let { fetchedClientIds.add(it) }
+        }
+    }
+    val currentUpdatedById = if (updatedIds.isEmpty()) { emptyMap() } else { buildMap { for (m in current) { if (m.id in updatedIds) put(m.id, m) } } }
+    var hasConcurrentDurableChange = false
+    val result = ArrayList<ChatMessage>(fetched.size + 4)
+    for (m in fetched) {
+        val newer = currentUpdatedById[m.id]
+        if (newer != null) {
+            if (newer != m) hasConcurrentDurableChange = true
+            result.add(newer)
+        } else {
+            result.add(m)
+        }
+    }
+    for (m in current) {
+        if (m.id.isEmpty() || m.id in fetchedIds) continue
+        val isSynthetic = isSyntheticLocalMessage(m)
+        if (isSynthetic && !m.clientMsgId.isNullOrBlank() && m.clientMsgId in fetchedClientIds) continue
+        if (m.id !in preFetchIds || isSynthetic) {
+            insertMessageOrdered(result, m)
+            if (!isSynthetic) { hasConcurrentDurableChange = true }
+        }
+    }
+    return MergedMessagesResult(result, hasConcurrentDurableChange)
+}
 internal data class BootstrapMessageFetchSnapshot(
     val botId: String,
     val preFetchIds: Set<String>,
@@ -207,7 +242,39 @@ internal fun resolveBootstrapActiveMessagesMerge(
         hasConcurrentDurableChange = hasConcurrent,
     )
 }
-internal fun mergeCachedWithInMemory(cached: List<ChatMessage>, inMemory: List<ChatMessage>): HydratedMessagesResult { if (inMemory.isEmpty()) { return HydratedMessagesResult(cached, dirty = false) }; if (cached.isEmpty()) { val dirty = inMemory.any { !isSyntheticLocalMessage(it) }; return HydratedMessagesResult(inMemory, dirty = dirty) }; val liveById = HashMap<String, ChatMessage>(inMemory.size); for (m in inMemory) { if (m.id.isNotEmpty()) liveById[m.id] = m }; var dirty = false; val seen = HashSet<String>(cached.size + inMemory.size); val out = ArrayList<ChatMessage>(cached.size + inMemory.size); for (m in cached) { if (m.id.isNotEmpty()) seen.add(m.id); val live = liveById[m.id]; if (live != null) { val merged = mergeMessageUpdate(m, live); if (merged != m && !isSyntheticLocalMessage(merged)) { dirty = true }; out.add(merged) } else { out.add(m) } }; for (m in inMemory) { if (m.id.isEmpty() || !seen.add(m.id)) continue; insertMessageOrdered(out, m); if (!isSyntheticLocalMessage(m)) { dirty = true } }; return HydratedMessagesResult(out, dirty = dirty) }; internal fun sha256Hex(input: String): String { sha256Cache[input]?.let { return it }; val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8)); val chars = CharArray(digest.size * 2); for (i in digest.indices) { val v = digest[i].toInt() and 0xFF; chars[i * 2] = HEX_CHARS[v ushr 4]; chars[i * 2 + 1] = HEX_CHARS[v and 0x0F] }; val hex = String(chars); if (sha256Cache.size >= MAX_SHA256_CACHE_ENTRIES) { sha256Cache.clear() }; sha256Cache[input] = hex; return hex }
+internal fun mergeCachedWithInMemory(cached: List<ChatMessage>, inMemory: List<ChatMessage>): HydratedMessagesResult {
+    if (inMemory.isEmpty()) { return HydratedMessagesResult(cached, dirty = false) }
+    if (cached.isEmpty()) { val dirty = inMemory.any { !isSyntheticLocalMessage(it) }; return HydratedMessagesResult(inMemory, dirty = dirty) }
+    val liveById = HashMap<String, ChatMessage>(inMemory.size)
+    for (m in inMemory) { if (m.id.isNotEmpty()) liveById[m.id] = m }
+    val cachedClientIds = HashSet<String>()
+    for (m in cached) {
+        if (!isSyntheticLocalMessage(m)) {
+            m.clientMsgId?.takeIf { it.isNotBlank() }?.let { cachedClientIds.add(it) }
+        }
+    }
+    var dirty = false
+    val seen = HashSet<String>(cached.size + inMemory.size)
+    val out = ArrayList<ChatMessage>(cached.size + inMemory.size)
+    for (m in cached) {
+        if (m.id.isNotEmpty()) seen.add(m.id)
+        val live = liveById[m.id]
+        if (live != null) {
+            val merged = mergeMessageUpdate(m, live)
+            if (merged != m && !isSyntheticLocalMessage(merged)) { dirty = true }
+            out.add(merged)
+        } else {
+            out.add(m)
+        }
+    }
+    for (m in inMemory) {
+        if (m.id.isEmpty() || !seen.add(m.id)) continue
+        if (isSyntheticLocalMessage(m) && !m.clientMsgId.isNullOrBlank() && m.clientMsgId in cachedClientIds) continue
+        insertMessageOrdered(out, m)
+        if (!isSyntheticLocalMessage(m)) { dirty = true }
+    }
+    return HydratedMessagesResult(out, dirty = dirty)
+}; internal fun sha256Hex(input: String): String { sha256Cache[input]?.let { return it }; val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8)); val chars = CharArray(digest.size * 2); for (i in digest.indices) { val v = digest[i].toInt() and 0xFF; chars[i * 2] = HEX_CHARS[v ushr 4]; chars[i * 2 + 1] = HEX_CHARS[v and 0x0F] }; val hex = String(chars); if (sha256Cache.size >= MAX_SHA256_CACHE_ENTRIES) { sha256Cache.clear() }; sha256Cache[input] = hex; return hex }
 internal class ChatHistoryCache(private val baseDir: File) {
     private data class BotWriteKey(val scope: String, val botId: String)
     private data class BotWriteFingerprint(val etag: String, val messages: List<ChatMessage>)

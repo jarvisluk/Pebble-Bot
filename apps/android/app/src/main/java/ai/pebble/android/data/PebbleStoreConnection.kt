@@ -706,7 +706,7 @@ internal suspend fun PebbleStore.connectUsingExistingTunnelImpl(
     bootstrapEtag = ""
     projectsEtag = ""
     val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
-    if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; if (targetScope != null) { prehydrateCachedScope(targetScope) } }
+    if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); failedRipplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; projectOutboxForActiveScope(); if (targetScope != null) { prehydrateCachedScope(targetScope) } }
     connState = ConnState.CONNECTING; connError = ""; serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; meshStatus = null; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
     return try {
         onPhase?.invoke(PairingPhase.LOADING_WORKSPACE)
@@ -813,7 +813,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, sile
     )
     val keepConnectedDuringRace = silent && connState == ConnState.CONNECTED && bots.isNotEmpty() && targetScope == activeCacheScope
     connSeq += 1; val seq = connSeq; cancelAllMessageRetries(); stream.stop(); online = false; usingStandby = false; bootstrapEtag = ""; projectsEtag = ""
-    if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; if (targetScope != null) { prehydrateCachedScope(targetScope) } }
+    if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); failedRipplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; projectOutboxForActiveScope(); if (targetScope != null) { prehydrateCachedScope(targetScope) } }
     val primaryNorm = normalizeAddress(profile.address)
     var silentGraceJob: kotlinx.coroutines.Job? = null
     if (keepConnectedDuringRace) {
@@ -1126,7 +1126,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         boot.tasksByBot?.forEach { (bid, list) ->
             if (bid in validIds) {
                 tasks[bid] = list
-                list.forEach { hydrateTaskLiveState(it) }
+                list.forEach { t -> hydrateTaskLiveState(t); reconcileTaskOutbox(t.id, taskEvents[t.id].orEmpty(), t.queuedItems) }
                 cloneActivity.syncTasksForBot(bid, list)
             }
         }
@@ -1181,19 +1181,20 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
                     combineDelta = { existing, delta -> combineDeltaMessages(existing, delta, limit = 200) },
                 )
                 val effectiveEtag = mergeRes.effectiveEtag
+                val reconciledMsgs = reconcileAndApplyBotOutbox(activeBot, mergeRes.messages)
                 if (effectiveEtag.isNotEmpty()) messageEtags[activeBot] = effectiveEtag else messageEtags.remove(activeBot)
                 hydratedMessageBots.add(activeBot)
                 if (online) syncedMessageBots.add(activeBot)
-                liveMessageIds[activeBot]?.let { live -> val kept = mergeRes.messages.mapTo(HashSet()) { it.id }; live.retainAll(kept); if (live.isEmpty()) liveMessageIds.remove(activeBot) }
-                if (msgs[activeBot] != mergeRes.messages) msgs[activeBot] = mergeRes.messages
-                val nextPreview = pickLastPreviewMessage(mergeRes.messages)
+                liveMessageIds[activeBot]?.let { live -> val kept = reconciledMsgs.mapTo(HashSet()) { it.id }; live.retainAll(kept); if (live.isEmpty()) liveMessageIds.remove(activeBot) }
+                if (msgs[activeBot] != reconciledMsgs) setBotMessagesDirect(activeBot, reconciledMsgs)
+                val nextPreview = pickLastPreviewMessage(reconciledMsgs)
                 if (nextPreview != null) {
                     if (last[activeBot] != nextPreview) last[activeBot] = nextPreview
                 } else if (last[activeBot]?.id in preFetchIds) {
                     last.remove(activeBot)
                 }
                 messageSyncSeq[activeBot] = (messageSyncSeq[activeBot] ?: 0) + 1
-                persistActivePair = activeBot to (mergeRes.messages to effectiveEtag)
+                persistActivePair = activeBot to (reconciledMsgs to effectiveEtag)
                 activeHandled = true
             }
         }
@@ -1272,7 +1273,8 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             if (switchingScope) { pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false) } else { settings?.let { reconcilePinnedBotsFromSettings(it) } }
             if (!sameScope) { cancelAllPersistJobs(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); messageEtags.clear() } else { msgs.keys.toList().filter { it !in validIds }.forEach { msgs.remove(it) }; messageSyncSeq.keys.toList().filter { it !in validIds }.forEach { messageSyncSeq.remove(it) }; loadingMessageBots = loadingMessageBots.filterTo(HashSet()) { it in validIds }; last.keys.toList().filter { it !in validIds }.forEach { last.remove(it) }; hydratedMessageBots.retainAll(validIds); liveMessageIds.keys.retainAll(validIds); messageEtags.keys.retainAll(validIds) }
             sseGen += 1; syncedMessageBots.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); activeCacheScope = nextScope; unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); wakeups.clear(); cloneActivity.clear()
-            list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
+            list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy); resolveBotOutboxFromQueuedItems(it.id, it.queuedItems) }
+            projectOutboxForActiveScope()
             syncLiveTurnsFromBots(list); resetModelsCache()
         }
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
@@ -1515,9 +1517,10 @@ internal suspend fun PebbleStore.selectServerImpl(id: String) { val target = ser
 internal suspend fun PebbleStore.removeServerImpl(id: String) {
     val list = servers.filterNot { it.id == id }
     scope.launch { chatCache.removeScope("profile:$id") }
+    removeOutboxForScope("profile:$id")
     val removingActive = activeServerId == id; servers = list; if (removingActive) activeServerId = list.firstOrNull()?.id; persistServers(); if (!removingActive) return; clearActiveNotificationsAndService(); val next = list.firstOrNull()
     if (next != null) { connectProfile(next) } else {
-        connSeq += 1; sseGen += 1; cancelAllPersistJobs(); activeCacheScope = null; hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); bootstrapEtag = ""; projectsEtag = ""; commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); stream.stop(); PebbleTunnel.stop(); baseURL = ""; authToken = ""; bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); wakeups.clear(); cloneActivity.clear(); takeovers = emptyList(); questions = emptyList(); secrets = emptyList(); approvals = emptyList(); activeTakeoverIds.clear(); activeApprovalIds.clear(); serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false; pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false); connState = ConnState.IDLE; connError = ""; syncBackgroundService()
+        connSeq += 1; sseGen += 1; cancelAllPersistJobs(); activeCacheScope = null; hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); bootstrapEtag = ""; projectsEtag = ""; commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); stream.stop(); PebbleTunnel.stop(); baseURL = ""; authToken = ""; bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); tasks.clear(); taskEvents.clear(); taskOutbox.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); failedRipplePosts.clear(); wakeups.clear(); cloneActivity.clear(); takeovers = emptyList(); questions = emptyList(); secrets = emptyList(); approvals = emptyList(); activeTakeoverIds.clear(); activeApprovalIds.clear(); serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false; pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false); connState = ConnState.IDLE; connError = ""; syncBackgroundService()
     }
 }
 internal suspend fun PebbleStore.reconnectImpl(silent: Boolean = false) { activeServer?.let { connectProfile(it, silent = silent) } }

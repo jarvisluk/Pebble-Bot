@@ -36,10 +36,17 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
         IconButton(onClick = onCancel) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("msgCancelReply"), tint = p.mute, modifier = Modifier.size(18.dp)) }
     }
 }
-@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?) {
+@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null) {
     val p = LocalPalette.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = p.card) {
-        if (onReply != null) {
+        if (onRetryFailed != null) {
+            DropdownMenuItem(
+                text = { Text(store.t("msgRetrySend"), color = p.text, fontSize = PebbleFont.body) },
+                leadingIcon = { Icon(painter = painterResource(PebbleIcons.Refresh), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); onRetryFailed() },
+            )
+        }
+        if (onReply != null && onRetryFailed == null) {
             DropdownMenuItem(
                 text = { Text(store.t("msgReply"), color = p.text, fontSize = PebbleFont.body) },
                 leadingIcon = { Icon(painter = painterResource(PebbleIcons.Reply), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
@@ -53,11 +60,18 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
                 onClick = { onDismiss(); onCopy() },
             )
         }
-        if (hasText && onSelectText != null) {
+        if (hasText && onSelectText != null && onRetryFailed == null) {
             DropdownMenuItem(
                 text = { Text(store.t("msgSelectText"), color = p.text, fontSize = PebbleFont.body) },
                 leadingIcon = { Icon(painter = painterResource(PebbleIcons.FormatQuote), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
                 onClick = { onDismiss(); onSelectText() },
+            )
+        }
+        if (onDeleteFailed != null) {
+            DropdownMenuItem(
+                text = { Text(store.t("msgDeleteFailed"), color = p.danger, fontSize = PebbleFont.body) },
+                leadingIcon = { Icon(painter = painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.danger, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); onDeleteFailed() },
             )
         }
     }
