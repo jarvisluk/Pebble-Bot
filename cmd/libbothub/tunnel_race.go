@@ -25,15 +25,73 @@ type tunnelRaceCandidate struct {
 }
 
 type tunnelRaceSpec struct {
-	Candidates        []tunnelRaceCandidate `json:"candidates"`
-	DirectTimeoutMs   int                   `json:"directTimeoutMs,omitempty"`
-	StaggerMs         int                   `json:"staggerMs,omitempty"`
-	DirectOnly        bool                  `json:"directOnly,omitempty"`
-	OnCellular        bool                  `json:"onCellular,omitempty"`
-	ProbePath         string                `json:"probePath,omitempty"`
-	ProbeTimeoutMs    int                   `json:"probeTimeoutMs,omitempty"`
-	UnderlayTimeoutMs int                   `json:"underlayTimeoutMs,omitempty"`
-	PrimaryPeerID     string                `json:"primaryPeerId,omitempty"`
+	Candidates           []tunnelRaceCandidate `json:"candidates"`
+	DirectTimeoutMs      int                   `json:"directTimeoutMs,omitempty"`
+	StaggerMs            int                   `json:"staggerMs,omitempty"`
+	DirectOnly           bool                  `json:"directOnly,omitempty"`
+	OnCellular           bool                  `json:"onCellular,omitempty"`
+	ProbePath            string                `json:"probePath,omitempty"`
+	ProbeTimeoutMs       int                   `json:"probeTimeoutMs,omitempty"`
+	UnderlayTimeoutMs    int                   `json:"underlayTimeoutMs,omitempty"`
+	PrimaryPeerID        string                `json:"primaryPeerId,omitempty"`
+	IndirectGraceMs      int                   `json:"indirectGraceMs,omitempty"`
+	DisableIndirectGrace bool                  `json:"disableIndirectGrace,omitempty"`
+	PrimaryGraceMs       int                   `json:"primaryGraceMs,omitempty"`
+	DisablePrimaryGrace  bool                  `json:"disablePrimaryGrace,omitempty"`
+}
+
+const (
+	defaultIndirectGrace = 100 * time.Millisecond
+	maxIndirectGrace     = 500 * time.Millisecond
+	defaultPrimaryGrace  = 50 * time.Millisecond
+	maxPrimaryGrace      = 300 * time.Millisecond
+)
+
+func resolveRaceGrace(ms int, disabled bool, def, maxVal time.Duration) time.Duration {
+	if disabled {
+		return 0
+	}
+	if ms <= 0 {
+		return def
+	}
+	d := time.Duration(ms) * time.Millisecond
+	if d > maxVal {
+		return maxVal
+	}
+	return d
+}
+
+func isDirectLANSource(source string) bool {
+	return source == "lan" || source == "mdns"
+}
+
+func isDirectRaceSource(source string) bool {
+	return source == "lan" || source == "mdns" || source == "wan"
+}
+
+func isIndirectRaceSource(source string) bool {
+	return source == "tailcat" || source == "tailscale" || source == "relay"
+}
+
+func raceOutcomeTier(out raceDialOutcome) int {
+	if isDirectLANSource(out.source) {
+		return 0
+	}
+	if isDirectRaceSource(out.source) {
+		return 1
+	}
+	return 2
+}
+
+func shouldReplaceProvisional(cur, cand raceDialOutcome) bool {
+	curTier, candTier := raceOutcomeTier(cur), raceOutcomeTier(cand)
+	if candTier < curTier {
+		return true
+	}
+	if candTier == curTier && cand.isPrimary && !cur.isPrimary {
+		return true
+	}
+	return false
 }
 
 var cgnatIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
@@ -134,6 +192,7 @@ type raceDialOutcome struct {
 	usesSharedMesh bool
 	isPrimary      bool
 	source         string
+	probeRTT       time.Duration
 	err            error
 }
 
@@ -425,7 +484,10 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		return "", "", "", context.Canceled
 	}
 
-	outcome := dialTunnelRace(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, spec.DirectOnly)
+	indirectGrace := resolveRaceGrace(spec.IndirectGraceMs, spec.DisableIndirectGrace, defaultIndirectGrace, maxIndirectGrace)
+	primaryGrace := resolveRaceGrace(spec.PrimaryGraceMs, spec.DisablePrimaryGrace, defaultPrimaryGrace, maxPrimaryGrace)
+
+	outcome := dialTunnelRaceWithGrace(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, spec.DirectOnly, indirectGrace, primaryGrace)
 
 	tunnelMu.Lock()
 	zzIf(tunnelGen == myGen, func() { connecting, connectingIsTS = nil, false })
@@ -616,9 +678,14 @@ func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath st
 }
 
 func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string, probeTimeout time.Duration) error {
+	_, err := probeRaceOutcomeWithRTT(ctx, out, probePath, probeTimeout)
+	return err
+}
+
+func probeRaceOutcomeWithRTT(ctx context.Context, out raceDialOutcome, probePath string, probeTimeout time.Duration) (time.Duration, error) {
 	probePath = normalizeRaceProbePath(probePath)
 	if probePath == "" || out.dial == nil {
-		return nil
+		return 0, nil
 	}
 	maxAttempts := 1
 	attemptTimeout := probeTimeout
@@ -637,7 +704,7 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 	var lastErr error
 	for attempt := range maxAttempts {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 		timeout := attemptTimeout
 		if attempt == maxAttempts-1 {
@@ -645,9 +712,10 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 				timeout = rem
 			}
 		}
+		start := time.Now()
 		err := probeRaceOutcomeOnce(ctx, out, probePath, timeout)
 		if err == nil {
-			return nil
+			return time.Since(start), nil
 		}
 		lastErr = err
 		if attempt+1 < maxAttempts && ctx.Err() == nil && isTransientRaceProbeError(err) {
@@ -658,12 +726,16 @@ func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string
 		break
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
-	return sanitizeRaceProbeError(lastErr, probeTimeout)
+	return 0, sanitizeRaceProbeError(lastErr, probeTimeout)
 }
 
 func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger, underlayTimeout time.Duration, probePath string, probeTimeout time.Duration, directOnly bool) raceDialOutcome {
+	return dialTunnelRaceWithGrace(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, directOnly, defaultIndirectGrace, defaultPrimaryGrace)
+}
+
+func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger, underlayTimeout time.Duration, probePath string, probeTimeout time.Duration, directOnly bool, indirectGrace, primaryGrace time.Duration) raceDialOutcome {
 	raceCtx, raceCancel := context.WithCancel(ctx)
 	defer raceCancel()
 
@@ -713,6 +785,30 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		return raceDialOutcome{err: errors.New("no dialable tunnel candidates")}
 	}
 
+	inFlightLAN := 0
+	if enableMDNSRecovery {
+		inFlightLAN++
+	}
+	inFlightPrimary := 0
+	for _, mp := range directPeers {
+		if hasTruePrivateLANAddr(mp.directAddrs) {
+			inFlightLAN++
+		}
+		if mp.isPrimary {
+			inFlightPrimary++
+		}
+	}
+	for _, mp := range underlayPeers {
+		if mp.isPrimary {
+			inFlightPrimary++
+		}
+	}
+	for _, ot := range others {
+		if ot.isPrimary {
+			inFlightPrimary++
+		}
+	}
+
 	resCh := make(chan raceDialOutcome, totalWorkers)
 	directDone := make(chan struct{})
 
@@ -754,9 +850,11 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					isPrimary:      peer.isPrimary,
 					source:         source,
 				}
-				if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+				if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 					resCh <- raceDialOutcome{source: source, isPrimary: peer.isPrimary, err: err}
 					return
+				} else {
+					cand.probeRTT = rtt
 				}
 				resCh <- cand
 			}()
@@ -792,9 +890,9 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					defer timer.Stop()
 					select {
 					case <-raceCtx.Done():
-						for range wanDirectPeers {
+						for _, mp := range wanDirectPeers {
 							directWG.Done()
-							resCh <- raceDialOutcome{source: "wan", err: raceCtx.Err()}
+							resCh <- raceDialOutcome{source: "wan", isPrimary: mp.isPrimary, err: raceCtx.Err()}
 						}
 						return
 					case <-lanDone:
@@ -883,10 +981,14 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 							token:          match.mp.token,
 							matchedLink:    recoveredLink,
 							usesSharedMesh: true,
+							isPrimary:      match.mp.isPrimary,
+							source:         "mdns",
 						}
-						if perr := probeRaceOutcome(mdnsCtx, cand, probePath, probeTimeout); perr != nil {
+						if rtt, perr := probeRaceOutcomeWithRTT(mdnsCtx, cand, probePath, probeTimeout); perr != nil {
 							candCh <- raceDialOutcome{err: perr}
 							return
+						} else {
+							cand.probeRTT = rtt
 						}
 						candCh <- cand
 					}()
@@ -914,7 +1016,31 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		meshConnect := meshConnectFn
 		tunnelConnect := tunnelConnectFn
 		go func() {
-			if len(directPeers) > 0 {
+			inFlightLAN := 0
+	if enableMDNSRecovery {
+		inFlightLAN++
+	}
+	inFlightPrimary := 0
+	for _, mp := range directPeers {
+		if hasTruePrivateLANAddr(mp.directAddrs) {
+			inFlightLAN++
+		}
+		if mp.isPrimary {
+			inFlightPrimary++
+		}
+	}
+	for _, mp := range underlayPeers {
+		if mp.isPrimary {
+			inFlightPrimary++
+		}
+	}
+	for _, ot := range others {
+		if ot.isPrimary {
+			inFlightPrimary++
+		}
+	}
+
+	if len(directPeers) > 0 {
 				timer := time.NewTimer(stagger)
 				select {
 				case <-directDone:
@@ -930,12 +1056,16 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			}
 			for _, mp := range underlayPeers {
 				peer := mp
+				underlaySource := "tailcat"
+				if peer.tailcatAddr == "" && peer.relay != "" {
+					underlaySource = "relay"
+				}
 				go func() {
 					uctx, ucancel := context.WithTimeout(raceCtx, underlayTimeout)
 					dial, closeFn, err := meshConnect(uctx, peer.underlayURL)
 					ucancel()
 					if err != nil {
-						resCh <- raceDialOutcome{source: "tailcat", isPrimary: peer.isPrimary, err: err}
+						resCh <- raceDialOutcome{source: underlaySource, isPrimary: peer.isPrimary, err: err}
 						return
 					}
 					cand := raceDialOutcome{
@@ -944,14 +1074,16 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						token:       peer.token,
 						matchedLink: peer.fullLink,
 						isPrimary:   peer.isPrimary,
-						source:      "tailcat",
+						source:      underlaySource,
 					}
-					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+					if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
 							_ = closeFn()
 						}
-						resCh <- raceDialOutcome{source: "tailcat", isPrimary: peer.isPrimary, err: err}
+						resCh <- raceDialOutcome{source: underlaySource, isPrimary: peer.isPrimary, err: err}
 						return
+					} else {
+						cand.probeRTT = rtt
 					}
 					resCh <- cand
 				}()
@@ -977,9 +1109,11 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 							isPrimary:   target.isPrimary,
 							source:      "tailscale",
 						}
-						if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+						if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 							resCh <- raceDialOutcome{source: "tailscale", isPrimary: target.isPrimary, err: err}
 							return
+						} else {
+							cand.probeRTT = rtt
 						}
 						resCh <- cand
 						return
@@ -999,12 +1133,14 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						isPrimary:   target.isPrimary,
 						source:      target.kind,
 					}
-					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+					if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
 							_ = closeFn()
 						}
 						resCh <- raceDialOutcome{source: target.kind, isPrimary: target.isPrimary, err: err}
 						return
+					} else {
+						cand.probeRTT = rtt
 					}
 					resCh <- cand
 				}()
@@ -1028,54 +1164,120 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 		}
 	}
 
-	var winner *raceDialOutcome
+	var provisional *raceDialOutcome
+	var graceTimer *time.Timer
+	var graceC <-chan time.Time
 	var lastErr error
 	var lastUnauthErr error
 	var primaryUnauthErr error
 	primaryNonUnauthFailed := false
 	var errEntries []mesh.RaceErrorEntry
 	received := 0
+
+	stopGraceTimer := func() {
+		if graceTimer != nil {
+			if !graceTimer.Stop() {
+				select {
+				case <-graceTimer.C:
+				default:
+				}
+			}
+			graceTimer = nil
+			graceC = nil
+		}
+	}
+	closeLoser := func(o raceDialOutcome) {
+		if o.err == nil && o.closeClient != nil && !o.usesSharedMesh {
+			_ = o.closeClient()
+		}
+	}
+	neededGrace := func(p *raceDialOutcome) time.Duration {
+		var wait time.Duration
+		if isIndirectRaceSource(p.source) && inFlightLAN > 0 && indirectGrace > 0 {
+			wait = indirectGrace
+		}
+		if hasPrimaryFlag && !p.isPrimary && inFlightPrimary > 0 && primaryGrace > 0 {
+			if primaryGrace > wait {
+				wait = primaryGrace
+			}
+		}
+		return wait
+	}
+	finalizeWinner := func(w raceDialOutcome) raceDialOutcome {
+		stopGraceTimer()
+		raceCancel()
+		go func(rem int, winnerUsesShared bool) {
+			if !winnerUsesShared {
+				closeShared()
+			}
+			for range rem {
+				loser := <-resCh
+				closeLoser(loser)
+			}
+		}(totalWorkers-received, w.usesSharedMesh)
+		return w
+	}
+
 	for received < totalWorkers {
 		var out raceDialOutcome
 		select {
 		case out = <-resCh:
-		case <-ctx.Done():
-			raceCancel()
-			if winner == nil {
-				go func(rem int) {
-					closeShared()
-					for range rem {
-						loser := <-resCh
-						if loser.err == nil && loser.closeClient != nil && !loser.usesSharedMesh {
-							_ = loser.closeClient()
-						}
-					}
-				}(totalWorkers - received)
-				return raceDialOutcome{err: ctx.Err()}
+		case <-graceC:
+			if provisional != nil {
+				return finalizeWinner(*provisional)
 			}
-			return *winner
-		}
-		received++
-		if out.err == nil && out.dial != nil && winner == nil {
-			w := out
-			winner = &w
+			stopGraceTimer()
+			continue
+		case <-ctx.Done():
+			stopGraceTimer()
 			raceCancel()
-			go func(rem int, winnerUsesShared bool) {
-				if !winnerUsesShared {
-					closeShared()
-				}
+			if provisional != nil {
+				closeLoser(*provisional)
+			}
+			go func(rem int) {
+				closeShared()
 				for range rem {
 					loser := <-resCh
-					if loser.err == nil && loser.closeClient != nil && !loser.usesSharedMesh {
-						_ = loser.closeClient()
-					}
+					closeLoser(loser)
 				}
-			}(totalWorkers-received, winner.usesSharedMesh)
-			return *winner
+			}(totalWorkers - received)
+			return raceDialOutcome{err: ctx.Err()}
 		}
-		if out.err == nil && out.closeClient != nil && !out.usesSharedMesh {
-			_ = out.closeClient()
+		received++
+		if isDirectLANSource(out.source) && inFlightLAN > 0 {
+			inFlightLAN--
 		}
+		if out.isPrimary && out.source != "mdns" && inFlightPrimary > 0 {
+			inFlightPrimary--
+		}
+		if out.err == nil && out.dial != nil {
+			if provisional == nil {
+				w := out
+				provisional = &w
+				wait := neededGrace(provisional)
+				if wait == 0 {
+					return finalizeWinner(*provisional)
+				}
+				graceTimer = time.NewTimer(wait)
+				graceC = graceTimer.C
+				continue
+			}
+			if shouldReplaceProvisional(*provisional, out) {
+				closeLoser(*provisional)
+				w := out
+				provisional = &w
+				if neededGrace(provisional) == 0 {
+					return finalizeWinner(*provisional)
+				}
+				continue
+			}
+			closeLoser(out)
+			if neededGrace(provisional) == 0 {
+				return finalizeWinner(*provisional)
+			}
+			continue
+		}
+		closeLoser(out)
 		if out.err != nil {
 			lastErr = out.err
 			if isRaceProbeUnauthorizedError(out.err) {
@@ -1088,7 +1290,14 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			}
 			errEntries = append(errEntries, mesh.RaceErrorEntry{Source: out.source, Err: out.err})
 		}
+		if provisional != nil && neededGrace(provisional) == 0 {
+			return finalizeWinner(*provisional)
+		}
 	}
+	if provisional != nil {
+		return finalizeWinner(*provisional)
+	}
+	stopGraceTimer()
 	closeShared()
 	if hasPrimaryFlag {
 		if primaryUnauthErr != nil {

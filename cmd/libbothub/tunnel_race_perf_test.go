@@ -3,6 +3,7 @@ package main
 import (
 	"bot-hub/internal/tunnel"
 	"context"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -224,4 +225,126 @@ func TestPrepareRaceTargetsPrioritizesTrueLANOverTailscaleCGNAT(t *testing.T) {
 			t.Fatalf("directAddrs[%d]: got %q want %q (full=%v)", i, got[i], want[i], got)
 		}
 	}
+}
+
+func TestTunnelRaceIndirectGraceVsBaseline(t *testing.T) {
+	origTC := tunnelConnectFn
+	origBrowse := browseLANPeersForRaceFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		browseLANPeersForRaceFn = origBrowse
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	srvTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = srvTr.Close() }()
+	ln, err := srvTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = ln.Close() }()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	_, realAddr, err := tunnel.ParseMeshLink(srvTr.Link())
+	tbMust(t, err)
+	staleLAN := tunnel.FormatMeshLink(srvTr.PeerID(), "192.0.2.1:4789")
+	tcLink := makeValidTailcatTestLink(t, "")
+
+	tunnelConnectFn = func(_ context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+		return func(_ context.Context) (net.Conn, error) { return nil, nil }, func() error { return nil }, nil
+	}
+	browseLANPeersForRaceFn = func(ctx context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
+		select {
+		case <-time.After(30 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return []mesh.LANDiscoveredPeer{{PeerID: srvTr.PeerID().String(), Addrs: []string{realAddr}}}, nil
+	}
+
+	const trials = 5
+	baseLANWins, optLANWins := 0, 0
+	var baseTotal, optTotal time.Duration
+	for range trials {
+		meshPeers, others := prepareRaceTargets(tunnelRaceSpec{
+			Candidates: []tunnelRaceCandidate{{Link: staleLAN, Token: "tok"}, {Link: tcLink, Token: "tok"}},
+		}, "tok")
+		s := time.Now()
+		bo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 0, 0)
+		baseTotal += time.Since(s)
+		if isDirectLANSource(bo.source) {
+			baseLANWins++
+		}
+		if bo.closeClient != nil {
+			_ = bo.closeClient()
+		}
+
+		s = time.Now()
+		oo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+		optTotal += time.Since(s)
+		if isDirectLANSource(oo.source) {
+			optLANWins++
+		}
+		if oo.closeClient != nil {
+			_ = oo.closeClient()
+		}
+	}
+	tbFailIf(t, optLANWins != trials, "expected 100%% LAN/mDNS wins with grace, got %d/%d", optLANWins, trials)
+	t.Logf("[GoTunnelRaceBench] P0.2 indirect_grace trials=%d baseline_lan_wins=%d/%d(avg=%v) opt_lan_wins=%d/%d(avg=%v)",
+		trials, baseLANWins, trials, baseTotal/trials, optLANWins, trials, optTotal/trials)
+}
+
+func TestTunnelRacePrimaryGraceVsBaseline(t *testing.T) {
+	origTC := tunnelConnectFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	siblingLink := makeValidTailcatTestLink(t, "")
+	primaryLink := makeValidTailcatTestLink(t, "")
+
+	tunnelConnectFn = func(uctx context.Context, link string) (func(context.Context) (net.Conn, error), func() error, error) {
+		if link == primaryLink {
+			select {
+			case <-time.After(20 * time.Millisecond):
+			case <-uctx.Done():
+				return nil, nil, uctx.Err()
+			}
+		}
+		return func(_ context.Context) (net.Conn, error) { return nil, nil }, func() error { return nil }, nil
+	}
+
+	const trials = 5
+	basePriWins, optPriWins := 0, 0
+	var baseTotal, optTotal time.Duration
+	for range trials {
+		meshPeers, others := prepareRaceTargets(tunnelRaceSpec{
+			Candidates: []tunnelRaceCandidate{
+				{Link: siblingLink, Token: "tok", Primary: false},
+				{Link: primaryLink, Token: "tok", Primary: true},
+			},
+		}, "tok")
+		s := time.Now()
+		bo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 0, 0)
+		baseTotal += time.Since(s)
+		if bo.isPrimary {
+			basePriWins++
+		}
+
+		s = time.Now()
+		oo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+		optTotal += time.Since(s)
+		if oo.isPrimary {
+			optPriWins++
+		}
+	}
+	tbFailIf(t, optPriWins != trials, "expected 100%% primary wins with grace, got %d/%d", optPriWins, trials)
+	t.Logf("[GoTunnelRaceBench] P2.7 primary_grace trials=%d baseline_primary_wins=%d/%d(avg=%v) opt_primary_wins=%d/%d(avg=%v)",
+		trials, basePriWins, trials, baseTotal/trials, optPriWins, trials, optTotal/trials)
 }

@@ -932,3 +932,248 @@ func TestStartTunnelRaceAggregatesCandidateErrors(t *testing.T) {
 	tbFailIf(t, !strings.Contains(resp.Error, "tailcat: tailcat relay timeout"), "expected tailcat error in aggregate, got %q", resp.Error)
 	tbFailIf(t, !strings.Contains(resp.Error, "wan:"), "expected direct wan error in aggregate, got %q", resp.Error)
 }
+
+func TestResolveRaceGraceClamping(t *testing.T) {
+	cases := []struct {
+		name     string
+		ms       int
+		disabled bool
+		def      time.Duration
+		maxVal   time.Duration
+		want     time.Duration
+	}{
+		{"default on zero", 0, false, defaultIndirectGrace, maxIndirectGrace, defaultIndirectGrace},
+		{"default on negative", -20, false, defaultIndirectGrace, maxIndirectGrace, defaultIndirectGrace},
+		{"explicit value in range", 75, false, defaultIndirectGrace, maxIndirectGrace, 75 * time.Millisecond},
+		{"clamped to max indirect", 999, false, defaultIndirectGrace, maxIndirectGrace, maxIndirectGrace},
+		{"clamped to max primary", 600, false, defaultPrimaryGrace, maxPrimaryGrace, maxPrimaryGrace},
+		{"disabled overrides value", 200, true, defaultIndirectGrace, maxIndirectGrace, 0},
+	}
+	for _, tc := range cases {
+		if got := resolveRaceGrace(tc.ms, tc.disabled, tc.def, tc.maxVal); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDialTunnelRaceIndirectGracePrefersMDNSOverEarlierTailcat(t *testing.T) {
+	origTC := tunnelConnectFn
+	origBrowse := browseLANPeersForRaceFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		browseLANPeersForRaceFn = origBrowse
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	srvTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = srvTr.Close() }()
+	ln, err := srvTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = ln.Close() }()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"via":"mdns"}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	_, realAddr, err := tunnel.ParseMeshLink(srvTr.Link())
+	tbMust(t, err)
+	staleLAN := tunnel.FormatMeshLink(srvTr.PeerID(), "192.0.2.1:4789")
+	tcLink := makeValidTailcatTestLink(t, "")
+
+	var tailcatClosed sync.WaitGroup
+	tailcatClosed.Add(1)
+	var closeOnce sync.Once
+	tunnelConnectFn = func(_ context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+		return func(dctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(dctx, "tcp", "127.0.0.1:0")
+		}, func() error {
+			closeOnce.Do(tailcatClosed.Done)
+			return nil
+		}, nil
+	}
+
+	// Delay mDNS by 30ms after tailcat wins (which wins right away with no probe).
+	browseLANPeersForRaceFn = func(ctx context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
+		select {
+		case <-time.After(35 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return []mesh.LANDiscoveredPeer{{
+			PeerID: srvTr.PeerID().String(),
+			Addrs:  []string{realAddr},
+		}}, nil
+	}
+
+	meshPeers, others := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: staleLAN, Token: "tok-g"},
+			{Link: tcLink, Token: "tok-g"},
+		},
+	}, "tok-g")
+
+	// With grace enabled (default 100ms), mDNS wins over earlier tailcat.
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+	tbFailIf(t, out.err != nil, "expected mDNS winner, got err=%v", out.err)
+	tbFailIf(t, out.source != "mdns", "expected source=mdns during grace window, got %q (link=%q)", out.source, out.matchedLink)
+	tbFailIf(t, !strings.Contains(out.matchedLink, realAddr), "expected recovered addr %q in %q", realAddr, out.matchedLink)
+	if out.closeClient != nil {
+		defer func() { _ = out.closeClient() }()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		tailcatClosed.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("expected provisional tailcat client to be closed when mDNS won")
+	}
+}
+
+func TestDialTunnelRaceIndirectGracePromotesImmediatelyWhenLANDiesEarly(t *testing.T) {
+	origTC := tunnelConnectFn
+	origBrowse := browseLANPeersForRaceFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		browseLANPeersForRaceFn = origBrowse
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	deadID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	deadLAN := mesh.FormatPeerLink(deadID.PeerID, "192.168.1.250:4789")
+	tcLink := makeValidTailcatTestLink(t, "")
+
+	// Force LAN direct worker to fail quickly by returning error from mesh transport.
+	origMeshRace := meshRaceTransportFn
+	t.Cleanup(func() { meshRaceTransportFn = origMeshRace })
+	browseLANPeersForRaceFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
+		return nil, errors.New("no lan peers")
+	}
+
+	tunnelConnectFn = func(_ context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+		return func(_ context.Context) (net.Conn, error) { return nil, errors.New("unused") }, func() error { return nil }, nil
+	}
+
+	meshPeers, others := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: deadLAN, Token: "tok-e"},
+			{Link: tcLink, Token: "tok-e"},
+		},
+	}, "tok-e")
+
+	// Set a long 400ms indirect grace so we can deterministically prove early promotion.
+	// Note: use DirectTimeoutMs=150ms; deadLAN fails at ~150ms, mDNS fails at ~25ms.
+	// With tailcat winning immediately (stagger 25ms), it MUST promote right after deadLAN
+	// finishes (~150ms), NOT wait an extra 400ms!
+	start := time.Now()
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 150*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 400*time.Millisecond, 50*time.Millisecond)
+	elapsed := time.Since(start)
+	tbFailIf(t, out.err != nil, "expected tailcat fallback, got err=%v", out.err)
+	tbFailIf(t, out.source != "tailcat", "expected source=tailcat, got %q", out.source)
+	tbFailIf(t, elapsed >= 350*time.Millisecond, "expected immediate promotion when LAN fails early (without 400ms grace), took %v", elapsed)
+}
+
+func TestDialTunnelRacePrimaryGracePrefersPrimaryOverEarlierSibling(t *testing.T) {
+	origTC := tunnelConnectFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	siblingLink := makeValidTailcatTestLink(t, "")
+	primaryLink := makeValidTailcatTestLink(t, "")
+
+	var siblingClosed sync.WaitGroup
+	siblingClosed.Add(1)
+	var closeOnce sync.Once
+
+	tunnelConnectFn = func(uctx context.Context, link string) (func(context.Context) (net.Conn, error), func() error, error) {
+		if link == primaryLink {
+			select {
+			case <-time.After(20 * time.Millisecond):
+			case <-uctx.Done():
+				return nil, nil, uctx.Err()
+			}
+			return func(_ context.Context) (net.Conn, error) { return nil, errors.New("unused") }, func() error { return nil }, nil
+		}
+		return func(_ context.Context) (net.Conn, error) { return nil, errors.New("unused") }, func() error {
+			closeOnce.Do(siblingClosed.Done)
+			return nil
+		}, nil
+	}
+
+	meshPeers, others := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: siblingLink, Token: "tok-s", Primary: false},
+			{Link: primaryLink, Token: "tok-p", Primary: true},
+		},
+	}, "tok")
+
+	start := time.Now()
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+	elapsed := time.Since(start)
+	tbFailIf(t, out.err != nil, "expected primary winner, got err=%v", out.err)
+	tbFailIf(t, !out.isPrimary || out.matchedLink != primaryLink, "expected primary peer to win, got isPrimary=%v link=%q", out.isPrimary, out.matchedLink)
+	tbFailIf(t, elapsed > 150*time.Millisecond, "expected primary grace promotion within window, took %v", elapsed)
+
+	done := make(chan struct{})
+	go func() {
+		siblingClosed.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("expected provisional sibling client to be closed when primary won")
+	}
+}
+
+func TestDialTunnelRacePrimaryGraceDoesNotReplaceDirectLANWithPrimaryIndirect(t *testing.T) {
+	origTC := tunnelConnectFn
+	t.Cleanup(func() {
+		tunnelConnectFn = origTC
+		resetLastFastPeerForTest()
+	})
+	resetLastFastPeerForTest()
+
+	srvTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{ListenAddr: "127.0.0.1:0", StreamKind: mesh.StreamHTTP})
+	tbMust(t, err)
+	defer func() { _ = srvTr.Close() }()
+	ln, err := srvTr.Listen()
+	tbMust(t, err)
+	defer func() { _ = ln.Close() }()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	primaryTC := makeValidTailcatTestLink(t, "")
+	tunnelConnectFn = func(_ context.Context, _ string) (func(context.Context) (net.Conn, error), func() error, error) {
+		return func(_ context.Context) (net.Conn, error) { return nil, errors.New("unused") }, func() error { return nil }, nil
+	}
+
+	meshPeers, others := prepareRaceTargets(tunnelRaceSpec{
+		Candidates: []tunnelRaceCandidate{
+			{Link: srvTr.Link(), Token: "tok-lan", Primary: false},
+			{Link: primaryTC, Token: "tok-pri", Primary: true},
+		},
+	}, "tok")
+
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "/api/health", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+	tbFailIf(t, out.err != nil, "expected direct LAN winner, got err=%v", out.err)
+	tbFailIf(t, !isDirectLANSource(out.source), "expected direct LAN source to win over primary indirect, got %q", out.source)
+	tbFailIf(t, out.probeRTT <= 0, "expected probeRTT > 0 when probePath is set, got %v", out.probeRTT)
+	if out.closeClient != nil {
+		defer func() { _ = out.closeClient() }()
+	}
+}
