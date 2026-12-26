@@ -691,7 +691,7 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	if !s.routineRunsNoLegacyTS.Load() {
 		var legacyMarker int
 		hasLegacyRows = s.reader().QueryRow(
-			`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != 30 LIMIT 1`,
+			`SELECT 1 FROM routine_runs INDEXED BY idx_routine_runs_legacy_ts WHERE LENGTH(started_at) != 30 LIMIT 1`,
 		).Scan(&legacyMarker) == nil
 		if !hasLegacyRows {
 			s.routineRunsNoLegacyTS.Store(true)
