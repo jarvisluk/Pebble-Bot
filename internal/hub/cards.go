@@ -54,6 +54,9 @@ func stripControlAndSpaceLower(s string) string {
 }
 
 func isDangerousURLScheme(raw string, strictData bool) bool {
+	if raw == "" || strings.IndexByte(raw, ':') < 0 {
+		return false
+	}
 	norm := stripControlAndSpaceLower(raw)
 	if strings.HasPrefix(norm, "javascript:") || strings.HasPrefix(norm, "vbscript:") {
 		return true
@@ -81,14 +84,18 @@ func validateCardText(field, val string, maxLen int, strictData bool) error {
 	if isDangerousURLScheme(val, strictData) {
 		return fmt.Errorf("%s contains a disallowed URL scheme", field)
 	}
-	for _, m := range markdownLinkTargetRe.FindAllStringSubmatch(val, -1) {
-		if len(m) > 1 && isDangerousURLScheme(m[1], true) {
-			return fmt.Errorf("%s contains a disallowed URL scheme in link", field)
+	if strings.Contains(val, "](") {
+		for _, m := range markdownLinkTargetRe.FindAllStringSubmatch(val, -1) {
+			if len(m) > 1 && isDangerousURLScheme(m[1], true) {
+				return fmt.Errorf("%s contains a disallowed URL scheme in link", field)
+			}
 		}
 	}
-	for _, m := range htmlAttrURLRe.FindAllStringSubmatch(val, -1) {
-		if len(m) > 1 && isDangerousURLScheme(m[1], true) {
-			return fmt.Errorf("%s contains a disallowed URL scheme in attribute", field)
+	if strings.IndexByte(val, '=') >= 0 {
+		for _, m := range htmlAttrURLRe.FindAllStringSubmatch(val, -1) {
+			if len(m) > 1 && isDangerousURLScheme(m[1], true) {
+				return fmt.Errorf("%s contains a disallowed URL scheme in attribute", field)
+			}
 		}
 	}
 	return nil

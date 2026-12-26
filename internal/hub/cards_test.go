@@ -278,3 +278,18 @@ func TestBuildCardWakePromptFramesUntrustedData(t *testing.T) {
 		t.Fatalf("expected spoofed role headers neutralized, got %q", prompt)
 	}
 }
+
+func BenchmarkValidateCardText_Clean(b *testing.B) {
+	samples := []string{
+		"Deploy release v1.2.25 to production?",
+		"Approve weekly maintenance window for eu-west-1",
+		"Build passed with 128 tests green and zero regressions",
+		"Confirm rotation of workspace session credentials",
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if err := validateCardText("title", samples[i&3], 200, false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
