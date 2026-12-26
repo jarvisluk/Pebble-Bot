@@ -92,13 +92,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	compactionBlocks, latestCompactionAt, blockSessionIDs := h.collectDreamCompactionBlocks(bot.ID, cur.LastCompactionBlockAt)
 	if !force && msgCount < minNew && len(compactionBlocks) == 0 {
 		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d) and no new compaction blocks", msgCount, minNew)
-		if !bot.PrivateSessions {
-			if projIDs := h.dreamProjectsForBot(bot); len(projIDs) > 0 {
-				for _, pid := range projIDs {
-					res.ProjectResults = append(res.ProjectResults, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt))
-				}
-			}
-		}
+		res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt)
 		return res
 	}
 	if len(blockSessionIDs) > 0 {
@@ -170,12 +164,45 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	nextCur.RunCount++
 	_ = h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur)
 	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
-	if !bot.PrivateSessions {
-		for _, pid := range h.dreamProjectsForBot(bot) {
-			res.ProjectResults = append(res.ProjectResults, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt))
-		}
-	}
+	res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt)
 	return res
+}
+
+func (h *Hub) runProjectDreamsForBot(
+	ctx context.Context,
+	bot config.BotConfig,
+	bgConfigured bool,
+	minNew int,
+	force bool,
+	maxRowID int64,
+	lastSessID string,
+	sessionIDs []string,
+	excerpts []string,
+	compactionBlocks []memory.DreamCompactionBlock,
+	latestCompactionAt string,
+) []ProjectDreamResult {
+	if bot.PrivateSessions {
+		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
+			"bot":     bot.ID,
+			"project": "",
+			"reason":  "private_sessions",
+		})
+		return nil
+	}
+	projIDs := h.dreamProjectsForBot(bot)
+	if len(projIDs) == 0 {
+		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
+			"bot":     bot.ID,
+			"project": "",
+			"reason":  "no_projects_resolved",
+		})
+		return nil
+	}
+	results := make([]ProjectDreamResult, 0, len(projIDs))
+	for _, pid := range projIDs {
+		results = append(results, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt))
+	}
+	return results
 }
 
 type projectDreamCursor struct {
@@ -213,6 +240,8 @@ func (h *Hub) setProjectDreamCursor(projectID string, cur projectDreamCursor) er
 	return h.store.SetMeta(projectDreamCursorKey(projectID), string(raw))
 }
 
+const maxDreamProjectsPerBot = 5
+
 func (h *Hub) dreamProjectsForBot(bot config.BotConfig) []string {
 	if h == nil || bot.PrivateSessions {
 		return nil
@@ -221,7 +250,19 @@ func (h *Hub) dreamProjectsForBot(bot config.BotConfig) []string {
 	var out []string
 	add := func(raw string) {
 		pid := strings.TrimSpace(raw)
-		if pid == "" || seen[pid] || !bot.CanAccessProject(pid) {
+		if pid == "" || seen[pid] || len(out) >= maxDreamProjectsPerBot {
+			return
+		}
+		if !bot.CanAccessProject(pid) {
+			return
+		}
+		// Must not be called while holding h.lanesMu (ProjectExists acquires RLock).
+		if !h.ProjectExists(pid) {
+			h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
+				"bot":     bot.ID,
+				"project": pid,
+				"reason":  "project_not_found",
+			})
 			return
 		}
 		seen[pid] = true
@@ -233,10 +274,16 @@ func (h *Hub) dreamProjectsForBot(bot config.BotConfig) []string {
 	}
 	if h.store != nil && h.store.DB() != nil {
 		rows, err := h.store.DB().Query(
-			`SELECT DISTINCT project_id FROM bot_tasks WHERE bot_id = ? AND TRIM(project_id) != '' ORDER BY updated_at DESC LIMIT 5`,
+			`SELECT project_id FROM bot_tasks WHERE bot_id = ? AND TRIM(project_id) != '' GROUP BY project_id ORDER BY MAX(created_at) DESC LIMIT 5`,
 			bot.ID,
 		)
-		if err == nil {
+		if err != nil {
+			h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+				"bot":     bot.ID,
+				"project": "",
+				"reason":  "bot_tasks_query_failed",
+			})
+		} else {
 			defer rows.Close()
 			for rows.Next() {
 				var pid string
@@ -244,6 +291,11 @@ func (h *Hub) dreamProjectsForBot(bot config.BotConfig) []string {
 					add(pid)
 				}
 			}
+		}
+	}
+	if len(out) == 0 && len(bot.AllowedProjects) > 0 {
+		for _, pid := range bot.AllowedProjects {
+			add(pid)
 		}
 	}
 	return out
@@ -304,10 +356,20 @@ func (h *Hub) runProjectDreamPass(
 	res := ProjectDreamResult{ProjectID: projectID}
 	if bot.PrivateSessions {
 		res.Skipped, res.Reason = true, "privateSessions blocks project dream"
+		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
+			"bot":     bot.ID,
+			"project": strings.TrimSpace(projectID),
+			"reason":  "private_sessions",
+		})
 		return res
 	}
 	if projectID = strings.TrimSpace(projectID); projectID == "" || !bot.CanAccessProject(projectID) {
 		res.Skipped, res.Reason = true, "project not accessible"
+		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
+			"bot":     bot.ID,
+			"project": projectID,
+			"reason":  "project_not_accessible",
+		})
 		return res
 	}
 	cur := h.getProjectDreamCursor(projectID)
@@ -321,6 +383,11 @@ func (h *Hub) runProjectDreamPass(
 	hasNewCompaction := latestCompactionAt != "" && latestCompactionAt > cur.LastCompactionBlockAt
 	if !force && len(projDailyLogs) == 0 && !hasNewMsgs && !hasNewCompaction {
 		res.Skipped, res.Reason = true, "no new project activity"
+		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
+			"bot":     bot.ID,
+			"project": projectID,
+			"reason":  "no_new_project_activity",
+		})
 		return res
 	}
 	var existingItems []memory.Item
@@ -346,6 +413,11 @@ func (h *Hub) runProjectDreamPass(
 		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskMemoryDream, BotID: bot.ID, Prompt: prompt, TimeoutSec: 180})
 		if err != nil {
 			res.Error = err.Error()
+			h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+				"bot":     bot.ID,
+				"project": projectID,
+				"reason":  "background_task_failed",
+			})
 			return res
 		}
 		zzIf(bgRes != nil, func() { outputText = bgRes.Text })
@@ -353,6 +425,11 @@ func (h *Hub) runProjectDreamPass(
 		turnRes, err := h.RunIsolated(ctx, bot.ID, prompt, IsolatedOptions{Source: "memory_dream", PermissionMode: config.PermissionModePlan, TimeoutSec: 180, TextOnly: true})
 		if err != nil {
 			res.Error = err.Error()
+			h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+				"bot":     bot.ID,
+				"project": projectID,
+				"reason":  "isolated_run_failed",
+			})
 			return res
 		}
 		zzIf(turnRes != nil, func() { outputText = turnRes.Text })
@@ -360,12 +437,22 @@ func (h *Hub) runProjectDreamPass(
 	plan, err := memory.ParseDreamPlan(outputText)
 	if err != nil {
 		res.Error = err.Error()
+		h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+			"bot":     bot.ID,
+			"project": projectID,
+			"reason":  "parse_plan_failed",
+		})
 		return res
 	}
 	now := time.Now().UTC()
 	applied, err := h.applyProjectDreamPlan(ctx, projectID, plan, bot.ID, projSessionIDs, now)
 	if err != nil {
 		res.Error = err.Error()
+		h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+			"bot":     bot.ID,
+			"project": projectID,
+			"reason":  "apply_plan_failed",
+		})
 		return res
 	}
 	nextCur := cur
@@ -383,7 +470,13 @@ func (h *Hub) runProjectDreamPass(
 	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
 	zzIf(latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
 	nextCur.RunCount++
-	_ = h.setProjectDreamCursor(projectID, nextCur)
+	if err := h.setProjectDreamCursor(projectID, nextCur); err != nil {
+		h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+			"bot":     bot.ID,
+			"project": projectID,
+			"reason":  "cursor_persist_failed",
+		})
+	}
 	res.Summary, res.Applied = plan.Summary, applied
 	return res
 }

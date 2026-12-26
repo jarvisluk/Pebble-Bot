@@ -2,14 +2,17 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
+	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -295,5 +298,143 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 	resLegacy := h.runProjectDreamPass(ctx, botA, "proj-legacy", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
 	if !resLegacy.Skipped {
 		t.Fatalf("expected legacy cursor to skip already-processed rows, got %+v", resLegacy)
+	}
+}
+
+func insertTestBotTask(t *testing.T, st *state.Store, id, botID, projectID, createdAt string) {
+	t.Helper()
+	_, err := st.DB().Exec(
+		`INSERT INTO bot_tasks (id, bot_id, kind, title, prompt, status, project_id, created_at) VALUES (?, ?, 'worker', ?, 'prompt', 'done', ?, ?)`,
+		id, botID, id, projectID, createdAt,
+	)
+	if err != nil {
+		t.Fatalf("insert bot_tasks %s: %v", id, err)
+	}
+}
+
+func assertDiagFieldsOnlyAllowedKeys(t *testing.T, entry diaglog.Entry) {
+	t.Helper()
+	allowed := map[string]bool{"bot": true, "project": true, "reason": true}
+	for k := range entry.Fields {
+		if !allowed[k] {
+			t.Fatalf("unexpected diag field %q in %s: %+v", k, entry.Message, entry.Fields)
+		}
+	}
+}
+
+func TestDreamProjectsForBotHardeningAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	var shouldFail atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shouldFail.Load() {
+			http.Error(w, "boom", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	botFallback := config.BotConfig{
+		ID:              "bot-fallback",
+		Name:            "Fallback",
+		AllowedProjects: []string{"p1", "missing-proj", "p2", "p3", "p4", "p5", "p6"},
+	}
+	botEmpty := config.BotConfig{
+		ID:   "bot-empty",
+		Name: "Empty",
+	}
+	botTaskStale := config.BotConfig{
+		ID:   "bot-task-stale",
+		Name: "TaskStale",
+	}
+	botPriv := config.BotConfig{
+		ID:              "bot-priv",
+		Name:            "Private",
+		PrivateSessions: true,
+		AllowedProjects: []string{"p1", "p2"},
+	}
+	h, st, _ := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{botFallback, botEmpty, botTaskStale, botPriv})
+	h.cfg.Projects = []project.ProjectConfig{
+		{ID: "p1"}, {ID: "p2"}, {ID: "p3"}, {ID: "p4"}, {ID: "p5"}, {ID: "p6"},
+	}
+
+	// 1. AllowedProjects fallback activates when projectTarget is empty and bot_tasks has 0 rows,
+	// rejecting non-existent IDs and capping at 5.
+	gotFallback := h.dreamProjectsForBot(botFallback)
+	wantFallback := []string{"p1", "p2", "p3", "p4", "p5"}
+	if !reflect.DeepEqual(gotFallback, wantFallback) {
+		t.Fatalf("dreamProjectsForBot(fallback) = %v, want %v", gotFallback, wantFallback)
+	}
+
+	// 2. Empty/nil AllowedProjects with no projectTarget and no bot_tasks yields 0 projects (no fan-out).
+	if gotEmpty := h.dreamProjectsForBot(botEmpty); len(gotEmpty) != 0 {
+		t.Fatalf("expected no fan-out for unrestricted bot with no target/tasks, got %v", gotEmpty)
+	}
+
+	// 3. Stale/unconfigured project ID in bot_tasks is rejected by h.ProjectExists(pid); valid one passes.
+	insertTestBotTask(t, st, "t-stale", botTaskStale.ID, "deleted-proj", "2026-12-25T10:00:00Z")
+	insertTestBotTask(t, st, "t-valid", botTaskStale.ID, "p2", "2026-12-25T09:00:00Z")
+	gotTask := h.dreamProjectsForBot(botTaskStale)
+	if !reflect.DeepEqual(gotTask, []string{"p2"}) {
+		t.Fatalf("dreamProjectsForBot(taskStale) = %v, want [p2]", gotTask)
+	}
+
+	// 4. PrivateSessions=true bot never runs ScopeProject dream even with AllowedProjects configured.
+	if gotPriv := h.dreamProjectsForBot(botPriv); len(gotPriv) != 0 {
+		t.Fatalf("expected PrivateSessions bot dreamProjectsForBot empty, got %v", gotPriv)
+	}
+	resPriv := h.runDreamForBot(context.Background(), botPriv, true, 4, false)
+	if len(resPriv.ProjectResults) != 0 {
+		t.Fatalf("expected no project dream results for PrivateSessions bot, got %+v", resPriv.ProjectResults)
+	}
+
+	// 5. Verify diagnostic logs for skipped and error paths use exact schema and expected reasons.
+	resEmpty := h.runDreamForBot(context.Background(), botEmpty, true, 4, false)
+	if !resEmpty.Skipped {
+		t.Fatalf("expected botEmpty dream skipped, got %+v", resEmpty)
+	}
+
+	shouldFail.Store(true)
+	resErr := h.runProjectDreamPass(context.Background(), botFallback, "p1", true, 4, true, 0, "", nil, nil, nil, "")
+	if resErr.Error == "" {
+		t.Fatalf("expected error from failing LLM backend, got %+v", resErr)
+	}
+
+	entries := h.DiagLogs().Query(diaglog.QueryFilter{Category: "cache", Limit: 100}).Entries
+	var sawNotFoundFallback, sawNotFoundTask, sawPrivSkip, sawNoProjectsSkip, sawBgErr bool
+	for _, e := range entries {
+		if e.Message != "memory_dream_project_skipped" && e.Message != "memory_dream_project_error" {
+			continue
+		}
+		assertDiagFieldsOnlyAllowedKeys(t, e)
+		if e.Message == "memory_dream_project_skipped" {
+			if e.Level != "info" {
+				t.Fatalf("expected info level for memory_dream_project_skipped, got %q (%+v)", e.Level, e)
+			}
+			switch {
+			case e.Fields["bot"] == botFallback.ID && e.Fields["project"] == "missing-proj" && e.Fields["reason"] == "project_not_found":
+				sawNotFoundFallback = true
+			case e.Fields["bot"] == botTaskStale.ID && e.Fields["project"] == "deleted-proj" && e.Fields["reason"] == "project_not_found":
+				sawNotFoundTask = true
+			case e.Fields["bot"] == botPriv.ID && e.Fields["reason"] == "private_sessions":
+				sawPrivSkip = true
+			case e.Fields["bot"] == botEmpty.ID && e.Fields["reason"] == "no_projects_resolved":
+				sawNoProjectsSkip = true
+			}
+		}
+		if e.Message == "memory_dream_project_error" &&
+			e.Level == "error" &&
+			e.Fields["bot"] == botFallback.ID &&
+			e.Fields["project"] == "p1" &&
+			e.Fields["reason"] == "background_task_failed" {
+			sawBgErr = true
+		}
+	}
+	if !sawNotFoundFallback || !sawNotFoundTask || !sawPrivSkip || !sawNoProjectsSkip || !sawBgErr {
+		t.Fatalf(
+			"missing expected diagnostics: notFoundFallback=%v notFoundTask=%v privSkip=%v noProjectsSkip=%v bgErr=%v (entries=%+v)",
+			sawNotFoundFallback, sawNotFoundTask, sawPrivSkip, sawNoProjectsSkip, sawBgErr, entries,
+		)
 	}
 }
