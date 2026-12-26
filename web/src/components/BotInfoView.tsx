@@ -1,3 +1,5 @@
+import '../styles/features/panel-settings.css';
+import '../styles/features/stage-shell.css';
 import React, { useCallback, useEffect, useState } from 'react';
 import type {
   BotDetail,

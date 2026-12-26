@@ -1,3 +1,4 @@
+import '../styles/features/onboarding.css';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { LANJoinRequestView, ResolvedLang } from '../types';

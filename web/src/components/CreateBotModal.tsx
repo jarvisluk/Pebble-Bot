@@ -1,3 +1,4 @@
+import '../styles/features/panel-settings.css';
 import React, { useEffect, useState } from 'react';
 import type { BotStatus, CreateBotRequest, PermissionMode, ProjectSummary, ResolvedLang, SettingsData } from '../types';
 import { createBot, fetchProjects } from '../lib/api';

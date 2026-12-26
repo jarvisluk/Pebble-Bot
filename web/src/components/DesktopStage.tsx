@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/pebble-health-dock.css';
+import '../styles/features/panel-settings.css';
 import type {
   ActiveDesktopTarget,
   DesktopFrame,

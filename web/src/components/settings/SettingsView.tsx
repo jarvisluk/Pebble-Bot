@@ -1,3 +1,4 @@
+import '../../styles/features/panel-settings.css';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
