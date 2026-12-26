@@ -55,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -67,6 +66,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -509,7 +509,7 @@ fun PebbleStageCompactTopPill(
         statusTone == PebbleStageStatusTone.ALERT || statusTone == PebbleStageStatusTone.OFFLINE -> 0.85f
         else -> 0.45f
     }
-    val pillAlpha by animateFloatAsState(
+    val pillAlphaState = animateFloatAsState(
         targetValue = targetAlpha,
         animationSpec = PebbleMotion.viewTween(reducedMotion),
         label = "pebbleCompactTopPillAlpha",
@@ -527,7 +527,7 @@ fun PebbleStageCompactTopPill(
 
     Row(
         modifier = modifier
-            .alpha(pillAlpha)
+            .graphicsLayer { alpha = pillAlphaState.value }
             .clip(CircleShape)
             .background(colors.surface.copy(alpha = 0.86f))
             .border(0.75.dp, colors.border, CircleShape)

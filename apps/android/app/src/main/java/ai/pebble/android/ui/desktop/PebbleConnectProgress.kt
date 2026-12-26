@@ -236,18 +236,18 @@ fun PebbleConnectProgress(
 
     val isDetailsExpanded = diagnostics?.let { userToggledDetails ?: it.isStalled } ?: false
 
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = phase.progress,
         animationSpec = PebbleMotion.sheetTween(reduced),
         label = "pebble_connect_progress",
     )
-    val fillColor by animateColorAsState(
+    val fillColorState = animateColorAsState(
         targetValue = if (phase == PebbleConnectPhase.Ready) readyColor else accentColor,
         animationSpec = PebbleMotion.viewTween(reduced),
         label = "pebble_connect_color",
     )
 
-    val sheenProgress = if (!reduced && phase != PebbleConnectPhase.Ready) {
+    val sheenProgressState = if (!reduced && phase != PebbleConnectPhase.Ready) {
         val transition = rememberInfiniteTransition(label = "pebble_connect_sheen")
         transition.animateFloat(
             initialValue = -0.35f,
@@ -257,9 +257,9 @@ fun PebbleConnectProgress(
                 repeatMode = RepeatMode.Restart,
             ),
             label = "pebble_connect_sheen_x",
-        ).value
+        )
     } else {
-        -1f
+        null
     }
 
     val trackMaxWidth = when {
@@ -297,6 +297,9 @@ fun PebbleConnectProgress(
                 )
 
                 // Active fill
+                val animatedProgress = animatedProgressState.value
+                val fillColor = fillColorState.value
+                val sheenProgress = sheenProgressState?.value ?: -1f
                 val fillW = (size.width * animatedProgress).coerceAtLeast(12.dp.toPx())
                 drawRoundRect(
                     color = fillColor,
