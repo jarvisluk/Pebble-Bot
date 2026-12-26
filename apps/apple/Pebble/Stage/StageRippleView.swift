@@ -1,7 +1,14 @@
 import SwiftUI
 struct StageRippleView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var botId: String; var rippleId: String; var inWideStage: Bool = false
+    private struct FailedRipplePost: Identifiable, Equatable {
+        let id: UUID
+        let body: String
+        var status: MessageSendStatus
+        var error: String
+    }
     @State private var fallbackRipple: Ripple?
+    @State private var failedPosts: [FailedRipplePost] = []
     @FocusState private var postFocused: Bool; private var rippleDraftKey: String { HubStore.rippleDraftKey(rippleId) }; private var postDraftText: String { hub.draftChannel(rippleDraftKey).rippleText }; @State private var posting = false; @State private var busyAction = false; @State private var err = ""; @State private var conflictFiles: [String] = []; @State private var conflictBranch: String? = nil; @State private var notice = ""; @State private var timelineOpen = false; @State private var showDetailsSheet = false; @State private var showCloseConfirm = false; @State private var closeCleanupWorktrees = true
     @State private var landingMember: BotTask?
     @State private var landRemoveWorktree = true; @State private var showAddMember = false; @State private var addAlias = ""; @State private var addRole = "worker"; @State private var addIsolation = "worktree"; @State private var addHarness = ""; @State private var addModel = ""; @State private var addForkFrom = ""; @State private var addBrief = ""; @State private var addingMember = false; @State private var addErr = ""; @State private var feedbackCount = 0; private var botIndex: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var pal: (accent: Color, text: Color, soft: Color) { p.bot(botId, max(0, botIndex), custom: bot?.color) }; private var ripple: Ripple? { hub.ripple(for: rippleId, botId: botId) ?? fallbackRipple }
@@ -20,20 +27,65 @@ struct StageRippleView: View {
                 timelineSection
             }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 16).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }.scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap()
-        .hubFloatingComposerBar(isPresented: live, fadeColor: pageBg) {
-            if live {
-                HStack(alignment: .bottom, spacing: 8) {
-                    TextField(hub.t("rippleSteerPlaceholder"), text: hub.chatDraftBinding(for: rippleDraftKey), axis: .vertical).lineLimit(1...4).textFieldStyle(.plain).font(AppFont.font(.body)).focused($postFocused).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 28, alignment: .center).padding(.horizontal, 14).padding(.vertical, 8).background(sectionFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).onTapGesture { postFocused = true }.onSubmit { sendBoardPost() }
-                    Button {
-                        feedbackCount += 1
-                        sendBoardPost()
-                    } label: {
-                        HubLoadingLabel(loading: posting) { Image(systemName: "arrow.up").font(AppFont.font(.secondary, weight: .semibold)) }
-                    }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: posting || postDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, activeForeground: pal.text)
-                    .controlSize(platformControlSize)
-                    .accessibilityLabel(hub.t("ripplePostSend")).help(hub.t("ripplePostSend")).disabled(posting || postDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 792).frame(maxWidth: .infinity)
-            }
+        .hubFloatingComposerBar(isPresented: live || !failedPosts.isEmpty, fadeColor: pageBg) {
+            VStack(spacing: 8) {
+                if !failedPosts.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(failedPosts) { failed in
+                            let retrying = failed.status == .sending
+                            let errSummary = fastTrimWhitespace(failed.error)
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(AppFont.font(.secondary))
+                                    .foregroundStyle(p.danger)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(retrying ? hub.t("msgSending") : (errSummary.isEmpty ? hub.t("msgSendFailed") : "\(hub.t("msgSendFailed")) · \(errSummary)"))
+                                        .font(AppFont.font(.caption, weight: .medium))
+                                        .foregroundStyle(retrying ? p.mute : p.danger)
+                                        .lineLimit(1)
+                                    Text(firstReadableLine(failed.body, maxLen: 100))
+                                        .font(AppFont.font(.caption))
+                                        .foregroundStyle(p.text2)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Button(hub.t("msgRetrySend")) {
+                                    feedbackCount += 1
+                                    retryFailedPost(failed.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(retrying)
+                                Button(hub.t("msgDeleteFailed"), role: .destructive) {
+                                    feedbackCount += 1
+                                    discardFailedPost(failed.id)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(retrying)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(sectionFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+                }
+                if live {
+                    HStack(alignment: .bottom, spacing: 8) {
+                        TextField(hub.t("rippleSteerPlaceholder"), text: hub.chatDraftBinding(for: rippleDraftKey), axis: .vertical).lineLimit(1...4).textFieldStyle(.plain).font(AppFont.font(.body)).focused($postFocused).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 28, alignment: .center).padding(.horizontal, 14).padding(.vertical, 8).background(sectionFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).onTapGesture { postFocused = true }.onSubmit { sendBoardPost() }
+                        Button {
+                            feedbackCount += 1
+                            sendBoardPost()
+                        } label: {
+                            HubLoadingLabel(loading: posting) { Image(systemName: "arrow.up").font(AppFont.font(.secondary, weight: .semibold)) }
+                        }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: posting || postDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, activeForeground: pal.text)
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(hub.t("ripplePostSend")).help(hub.t("ripplePostSend")).disabled(posting || postDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 792).frame(maxWidth: .infinity)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(pageBg).sensoryFeedback(.selection, trigger: feedbackCount)
         .sheet(isPresented: $showDetailsSheet) { detailsSheet }
         .sheet(isPresented: $showCloseConfirm) { closeRippleSheet }
@@ -161,9 +213,53 @@ struct StageRippleView: View {
     private func isReviewerRole(_ role: String?) -> Bool { RippleMembersSnapshot.isReviewerRole(role) }; private func canLandMember(_ m: BotTask) -> Bool { RippleMembersSnapshot.canLandMember(m) }; private func memberDisplayName(_ m: BotTask) -> String { let alias = (m.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = (m.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !title.isEmpty && title != "@\(alias)" && title != alias { return title }; if !alias.isEmpty { return alias }; return m.displayTitle }
     private func memberSummaryLine(_ m: BotTask) -> String { if m.status == "failed", let e = m.error, !e.isEmpty { return firstReadableLine(e, maxLen: 110) }; let activeTool = hub.taskLiveChannel(m.id).activeTool.trimmingCharacters(in: .whitespacesAndNewlines); if isSubBotRunning(m.status) { if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }; if let live = m.liveText, !live.isEmpty { return firstReadableLine(live, maxLen: 110) } }; if let out = m.output, !out.isEmpty { return firstReadableLine(out, maxLen: 110) }; let prompt = firstReadableLine(m.prompt, maxLen: 110); if !prompt.isEmpty && !prompt.hasPrefix("[Ripple Member Session]") { return prompt }; return hub.t("rippleNoSummary") }
     private func firstReadableLine(_ raw: String?, maxLen: Int) -> String { rippleFirstReadableLine(raw, maxLen: maxLen) }
-    private func authorLabel(_ post: RipplePost) -> String { switch post.authorKind { case "coordinator": return hub.t("rippleAuthorCoordinator"); case "user": return hub.t("rippleAuthorUser"); case "system": return hub.t("rippleAuthorSystem"); default: let a = (post.authorAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return a.isEmpty ? post.authorKind : a } }; private func loadAll() async { err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; do { let fetched = try await hub.fetchRipple(rippleId); guard !Task.isCancelled else { return }; fallbackRipple = fetched; if let list = fetched.members { for m in list { hub.upsertBotTask(m) } }; _ = try await hub.fetchRipplePosts(rippleId, afterSeq: 0, limit: 300) } catch is CancellationError { return } catch { err = errText(error, hub.t("opFailed")) } }
+    private func authorLabel(_ post: RipplePost) -> String { switch post.authorKind { case "coordinator": return hub.t("rippleAuthorCoordinator"); case "user": return hub.t("rippleAuthorUser"); case "system": return hub.t("rippleAuthorSystem"); default: let a = (post.authorAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return a.isEmpty ? post.authorKind : a } }; private func loadAll() async { err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; failedPosts = []; do { let fetched = try await hub.fetchRipple(rippleId); guard !Task.isCancelled else { return }; fallbackRipple = fetched; if let list = fetched.members { for m in list { hub.upsertBotTask(m) } }; _ = try await hub.fetchRipplePosts(rippleId, afterSeq: 0, limit: 300) } catch is CancellationError { return } catch { err = errText(error, hub.t("opFailed")) } }
     private func refreshIncremental() async { let lastSeq = hub.rippleFetchedMaxSeq[rippleId] ?? 0; _ = try? await hub.fetchRipplePosts(rippleId, afterSeq: lastSeq, limit: 200); if let updated = try? await hub.fetchRipple(rippleId) { fallbackRipple = updated; if let list = updated.members { for m in list { hub.upsertBotTask(m) } } } }; private func togglePause() async { guard !busyAction, let r = ripple else { return }; busyAction = true; defer { busyAction = false }; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; let nextStatus = r.status == "paused" ? "active" : "paused"; do { fallbackRipple = try await hub.updateRipple(rippleId, status: nextStatus) } catch { err = errText(error, hub.t("opFailed")) } }; private func closeRipple(cleanupWorktrees: Bool) async { guard !busyAction else { return }; busyAction = true; defer { busyAction = false }; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; do { fallbackRipple = try await hub.updateRipple(rippleId, status: "completed", cleanupWorktrees: cleanupWorktrees); await refreshIncremental() } catch { err = errText(error, hub.t("opFailed")) } }
-    private func sendBoardPost() { let text = postDraftText.trimmingCharacters(in: .whitespacesAndNewlines); guard !text.isEmpty, !posting else { return }; hub.setChatDraft("", for: rippleDraftKey); posting = true; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; Task { defer { posting = false }; do { _ = try await hub.postRippleBoard(rippleId, body: text); timelineOpen = true; await refreshIncremental() } catch { hub.setChatDraft(text, for: rippleDraftKey); err = errText(error, hub.t("opFailed")) } } }; private func submitAddMember() async { let alias = addAlias.trimmingCharacters(in: .whitespacesAndNewlines); let brief = addBrief.trimmingCharacters(in: .whitespacesAndNewlines); guard !alias.isEmpty, !brief.isEmpty, !addingMember else { return }; addingMember = true; defer { addingMember = false }; addErr = ""; var body: [String: Any] = ["alias": alias, "role": addRole, "isolation": addIsolation, "brief": brief]; let h = addHarness.trimmingCharacters(in: .whitespacesAndNewlines); let m = addModel.trimmingCharacters(in: .whitespacesAndNewlines); if !h.isEmpty { body["harness"] = h }; if !m.isEmpty { body["model"] = m }; if !addForkFrom.isEmpty { body["forkFrom"] = addForkFrom }; do { _ = try await hub.addRippleMembers(rippleId, body); addAlias = ""; addBrief = ""; addForkFrom = ""; showAddMember = false; await refreshIncremental() } catch { addErr = errText(error, hub.t("opFailed")) } }
+    private func sendBoardPost() {
+        let text = postDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !posting else { return }
+        hub.setChatDraft("", for: rippleDraftKey)
+        posting = true; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""
+        let targetRippleId = rippleId
+        Task {
+            defer { posting = false }
+            do {
+                _ = try await hub.postRippleBoard(targetRippleId, body: text)
+                guard rippleId == targetRippleId else { return }
+                timelineOpen = true
+                await refreshIncremental()
+            } catch {
+                guard rippleId == targetRippleId else { return }
+                // Never overwrite any new draft text the user typed while this post was in flight.
+                failedPosts.append(FailedRipplePost(id: UUID(), body: text, status: .failed, error: errText(error, hub.t("msgSendFailed"))))
+            }
+        }
+    }
+    private func retryFailedPost(_ id: UUID) {
+        guard let idx = failedPosts.firstIndex(where: { $0.id == id }), failedPosts[idx].status != .sending else { return }
+        let body = failedPosts[idx].body
+        failedPosts[idx].status = .sending
+        failedPosts[idx].error = ""
+        let targetRippleId = rippleId
+        Task {
+            do {
+                _ = try await hub.postRippleBoard(targetRippleId, body: body)
+                guard rippleId == targetRippleId else { return }
+                failedPosts.removeAll { $0.id == id }
+                timelineOpen = true
+                await refreshIncremental()
+            } catch {
+                guard rippleId == targetRippleId else { return }
+                if let curIdx = failedPosts.firstIndex(where: { $0.id == id }) {
+                    failedPosts[curIdx].status = .failed
+                    failedPosts[curIdx].error = errText(error, hub.t("msgSendFailed"))
+                }
+            }
+        }
+    }
+    private func discardFailedPost(_ id: UUID) {
+        failedPosts.removeAll { $0.id == id }
+    }; private func submitAddMember() async { let alias = addAlias.trimmingCharacters(in: .whitespacesAndNewlines); let brief = addBrief.trimmingCharacters(in: .whitespacesAndNewlines); guard !alias.isEmpty, !brief.isEmpty, !addingMember else { return }; addingMember = true; defer { addingMember = false }; addErr = ""; var body: [String: Any] = ["alias": alias, "role": addRole, "isolation": addIsolation, "brief": brief]; let h = addHarness.trimmingCharacters(in: .whitespacesAndNewlines); let m = addModel.trimmingCharacters(in: .whitespacesAndNewlines); if !h.isEmpty { body["harness"] = h }; if !m.isEmpty { body["model"] = m }; if !addForkFrom.isEmpty { body["forkFrom"] = addForkFrom }; do { _ = try await hub.addRippleMembers(rippleId, body); addAlias = ""; addBrief = ""; addForkFrom = ""; showAddMember = false; await refreshIncremental() } catch { addErr = errText(error, hub.t("opFailed")) } }
     private func performLandMember(alias: String, removeWorktree: Bool) async { guard !busyAction else { return }; busyAction = true; defer { busyAction = false }; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; do { let res = try await hub.landRippleMember(rippleId, alias: alias, removeWorktree: removeWorktree); if res.clean == true { notice = hub.t("taskLandClean") } else { let count = res.appliedFiles?.count ?? 0; let tb = (res.targetBranch ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !tb.isEmpty { notice = hub.t("taskLandDoneBranch", ["n": count, "branch": tb]) } else { notice = hub.t("taskLandDone", ["n": count]) } }; await refreshIncremental() } catch { if let he = error as? HubError, let conflicts = he.conflicts, !conflicts.isEmpty { conflictFiles = conflicts; conflictBranch = he.branch }; err = errText(error, hub.t("taskLandFailed")) } }
     private func performLandAll(_ landableMembers: [BotTask]) async { guard !busyAction, !landableMembers.isEmpty else { return }; busyAction = true; defer { busyAction = false }; err = ""; conflictFiles = []; conflictBranch = nil; notice = ""; var mergedCount = 0; for member in landableMembers { let alias = (member.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if alias.isEmpty { continue }; do { _ = try await hub.landRippleMember(rippleId, alias: alias, removeWorktree: true); mergedCount += 1 } catch { if let he = error as? HubError, let conflicts = he.conflicts, !conflicts.isEmpty { conflictFiles = conflicts; conflictBranch = he.branch }; err = errText(error, hub.t("taskLandFailed")); break } }; if mergedCount > 0 { notice = hub.t("rippleMergeDoneAll", ["n": mergedCount]) }; await refreshIncremental() }
 }

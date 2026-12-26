@@ -110,6 +110,127 @@ struct StageTaskView: View {
         }
         return stamps
     }
+    private var visibleTaskOutboxEntries: [OutboxEntry] {
+        let entries = hub.taskOutbox[taskId] ?? []
+        guard !entries.isEmpty else { return [] }
+        let events = hub.taskLiveChannel(taskId).events
+        if events.isEmpty { return entries }
+        var confirmed = Set<String>()
+        for ev in events {
+            if let cid = MessageOutboxLogic.extractTaskEventClientMsgId(ev) {
+                confirmed.insert(cid)
+            }
+        }
+        guard !confirmed.isEmpty else { return entries }
+        return entries.filter { !confirmed.contains($0.clientMsgId) }
+    }
+    @ViewBuilder private func taskOutboxRow(_ entry: OutboxEntry) -> some View {
+        let userImages = entry.media.filter(\.isImage)
+        let userFiles = entry.media.filter { !$0.isImage }
+        let hasText = !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showBox = hasText || !userFiles.isEmpty
+        let linkInk = p.botCollab(botId, max(0, botIndex), custom: bot?.color).ink
+        let clock = fastFormatShortTime(entry.createdAt)
+        let isFailed = entry.status == .failed
+        let isSending = entry.status == .sending
+        let rawErr = fastTrimWhitespace(entry.error ?? "")
+        let showErrDetail = !rawErr.isEmpty && rawErr != hub.t("msgSendFailed") && rawErr != hub.t("msgSendFailedTapRetry")
+        let failedCaption = showErrDetail ? "\(hub.t("msgSendFailedTapRetry")) · \(rawErr)" : hub.t("msgSendFailedTapRetry")
+        VStack(alignment: .leading, spacing: 6) {
+            if !userImages.isEmpty {
+                UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: { previewMedia = $0 })
+                    .opacity(isSending ? 0.78 : 1.0)
+            }
+            if showBox || isFailed || isSending {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if isFailed {
+                            Button {
+                                feedbackCount += 1
+                                hub.retryFailedTaskMessage(taskId: taskId, clientMsgId: entry.clientMsgId) { updated in
+                                    fallbackTask = updated
+                                }
+                            } label: {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(AppFont.font(.cardTitle))
+                                    .foregroundStyle(p.danger)
+                                    .hubTouchTarget()
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(hub.t("msgRetrySend"))
+                            .help(hub.t("msgRetrySend"))
+                        }
+                        Text(hub.t("subBotYou")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
+                        if isSending {
+                            Text(hub.t("msgSending")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        } else if isFailed {
+                            Text(hub.t("msgSendFailed")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.danger)
+                        }
+                        Spacer(minLength: 8)
+                        if !clock.isEmpty { Text(clock).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                    }
+                    if hasText {
+                        if !userImages.isEmpty {
+                            UserMessageInlineText(text: entry.text, images: userImages, linkColor: linkInk, onPreviewMedia: { previewMedia = $0 }).frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Text(entry.text).font(AppFont.font(.body)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    if !userFiles.isEmpty {
+                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 })
+                    }
+                    if isFailed {
+                        Button {
+                            feedbackCount += 1
+                            hub.retryFailedTaskMessage(taskId: taskId, clientMsgId: entry.clientMsgId) { updated in
+                                fallbackTask = updated
+                            }
+                        } label: {
+                            Text(failedCaption)
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.danger)
+                                .lineLimit(2)
+                                .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.vertical, platformIsTouch ? -10 : -4)
+                        .accessibilityLabel(hub.t("msgRetrySend"))
+                        .help(showErrDetail ? rawErr : hub.t("msgSendFailedTapRetry"))
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .opacity(isSending ? 0.78 : 1.0)
+                .contextMenu {
+                    if isFailed {
+                        Button {
+                            feedbackCount += 1
+                            hub.retryFailedTaskMessage(taskId: taskId, clientMsgId: entry.clientMsgId) { updated in
+                                fallbackTask = updated
+                            }
+                        } label: {
+                            Label(hub.t("msgRetrySend"), systemImage: "arrow.clockwise")
+                        }
+                    }
+                    if hasText {
+                        Button { copyToClipboard(entry.text) } label: {
+                            Label(hub.t("copy"), systemImage: "doc.on.doc")
+                        }
+                    }
+                    if isFailed {
+                        Button(role: .destructive) {
+                            feedbackCount += 1
+                            hub.deleteFailedTaskMessage(taskId: taskId, clientMsgId: entry.clientMsgId)
+                        } label: {
+                            Label(hub.t("msgDeleteFailed"), systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+    }
     var body: some View {
         let t = task; let running = t.map { isSubBotRunning($0.status) } ?? false; let cardFill = p.card; let displayName = t.map { subBotLabel($0) } ?? taskId; let liveTool = running ? hub.taskLiveChannel(taskId).activeTool : ""; let diffCount = diff?.files.count ?? 0; let items = streamItems
         VStack(spacing: 0) {
@@ -322,6 +443,9 @@ struct StageTaskView: View {
                             }
                         }
                         if running && subBotLiveIdx >= items.count { SubBotLiveStatusView(taskId: taskId, avatarSeed: avatarSeed, parentColorHex: parentColorHex, scrollCtl: scrollCtl) }
+                        ForEach(visibleTaskOutboxEntries) { outboxEntry in
+                            taskOutboxRow(outboxEntry)
+                        }
                         if let apr = matchingApproval { ApprovalCardView(approval: apr, pal: parentPal) }
                         if let q = matchingQuestion { QuestionCardView(question: q, pal: parentPal) }
                         if let sec = matchingSecret {
@@ -447,6 +571,9 @@ struct StageTaskView: View {
                 }.onChange(of: hub.taskLiveChannel(taskId).events.count) { _, _ in
                     guard ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) else { return }
                     scrollCtl.scrollToEdge(.bottom, animated: false)
+                }.onChange(of: hub.taskOutbox[taskId]?.count ?? 0) { _, _ in
+                    guard ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) else { return }
+                    scrollCtl.scrollToEdge(.bottom, animated: false)
                 }.onChange(of: liveTool) { _, _ in
                     if running && ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { scrollCtl.scrollToEdge(.bottom, animated: false) }
                 }
@@ -488,10 +615,16 @@ struct StageTaskView: View {
                                         await refreshEventsIncremental()
                                     },
                                     allowRotate: false,
-                                    onCustomSend: { text, mediaIds, mode in
-                                        let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
-                                        fallbackTask = updated
-                                        await refreshEventsIncremental()
+                                    onCustomSendAttachments: { text, attachments, mode in
+                                        hub.sendTaskMessageWithOutbox(
+                                            botId: botId,
+                                            taskId: taskId,
+                                            text: text,
+                                            attachments: attachments,
+                                            mode: mode
+                                        ) { updated in
+                                            fallbackTask = updated
+                                        }
                                     },
                                     onCustomStop: {
                                         let updated = try await hub.cancelTask(taskId)
@@ -552,6 +685,7 @@ struct StageTaskView: View {
         }
         .sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media) }
         .task(id: "\(botId)|\(taskId)") {
+            hub.hydrateTaskOutbox(taskId)
             let cached = hub.cachedCommands(for: botId)
             if !cached.isEmpty && commands != cached { commands = cached }
             await loadInspectorData()

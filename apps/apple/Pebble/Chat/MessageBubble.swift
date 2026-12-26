@@ -180,14 +180,65 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
         return hub.bot(for: botId)?.displayName ?? botId
     }
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
-    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? { let canReply = onReply != nil; let nonEmpty = hasBody ?? !fastTrimWhitespace(msg.body).isEmpty; let canCopy = copyable && nonEmpty; let canSelect = onSelectText != nil && nonEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
+    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? {
+        let nonEmpty = hasBody ?? !fastTrimWhitespace(msg.body).isEmpty
+        let canCopy = copyable && nonEmpty
+        if msg.sendStatus == .failed {
+            let retryCb: (() -> Void)? = onRetryFailed != nil ? { onRetryFailed?(msg) } : nil
+            let deleteCb: (() -> Void)? = onDeleteFailed != nil ? { onDeleteFailed?(msg) } : nil
+            guard retryCb != nil || canCopy || deleteCb != nil else { return nil }
+            return MessageActionCallbacks(
+                messageId: msg.id,
+                onReply: nil,
+                onQuoteSelection: nil,
+                onCopy: canCopy ? { copyToClipboard(msg.body) } : nil,
+                onSelectText: nil,
+                onRetry: retryCb,
+                onDeleteFailed: deleteCb
+            )
+        }
+        if msg.sendStatus == .sending {
+            guard canCopy else { return nil }
+            return MessageActionCallbacks(
+                messageId: msg.id,
+                onReply: nil,
+                onQuoteSelection: nil,
+                onCopy: { copyToClipboard(msg.body) },
+                onSelectText: nil
+            )
+        }
+        let canReply = onReply != nil
+        let canSelect = onSelectText != nil && nonEmpty
+        guard canReply || canCopy || canSelect else { return nil }
+        return MessageActionCallbacks(
+            messageId: msg.id,
+            onReply: canReply ? { onReply?(msg, nil) } : nil,
+            onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil,
+            onCopy: canCopy ? { copyToClipboard(msg.body) } : nil,
+            onSelectText: canSelect ? { onSelectText?(msg) } : nil
+        )
+    }
+    private var failedRetryIconButton: some View {
+        Button {
+            onRetryFailed?(msg)
+        } label: {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(AppFont.font(.cardTitle))
+                .foregroundStyle(p.danger)
+                .hubTouchTarget()
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(hub.t("msgRetrySend"))
+        .help(hub.t("msgRetrySend"))
+        .accessibilityIdentifier("chat.message.retryBtn")
+    }
     var body: some View {
         let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
@@ -199,32 +250,92 @@ struct MessageBubble: View {
                 for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
-            let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody)
+            let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed
             VStack(alignment: .trailing, spacing: 6) {
-                if !userImages.isEmpty { ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) { UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia) } }
-                if showBubble {
-                    ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
-                            if hasBody {
-                                if !userImages.isEmpty {
-                                    let linkIdx = hub.botIndex(for: botId) ?? 0
-                                    let linkBot = hub.bot(for: botId)
-                                    let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
-                                    UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia)
-                                } else {
-                                    HubSelectablePlainText(text: msg.body)
-                                }
-                            }
-                            if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
-                        }.environment(\.messageActionCallbacks, actions)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
+                if !userImages.isEmpty {
+                    ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+                        HStack(alignment: .center, spacing: 4) {
+                            if isFailed && !showBubble { failedRetryIconButton }
+                            UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, compactFit: isFailed && !showBubble, onPreviewMedia: onPreviewMedia)
+                                .opacity(isSending ? 0.78 : 1.0)
+                        }
+                    }
+                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
                 }
-                let isRead = inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
-                HStack(spacing: 3) {
-                    if isRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
-                    Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
+                if showBubble {
+                    let bubbleBody = VStack(alignment: .leading, spacing: 6) {
+                        if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
+                        if hasBody {
+                            if !userImages.isEmpty {
+                                let linkIdx = hub.botIndex(for: botId) ?? 0
+                                let linkBot = hub.bot(for: botId)
+                                let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia)
+                            } else {
+                                HubSelectablePlainText(text: msg.body)
+                            }
+                        }
+                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
+                    }.environment(\.messageActionCallbacks, actions)
+                    if isFailed {
+                        ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+                            HStack(alignment: .center, spacing: 4) {
+                                failedRetryIconButton
+                                bubbleBody
+                                    .padding(.horizontal, hPad)
+                                    .padding(.vertical, vPad)
+                                    .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(soft))
+                            }
+                        }
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                    } else {
+                        ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
+                            bubbleBody
+                        }
+                        .opacity(isSending ? 0.78 : 1.0)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                    }
+                }
+                if isSending {
+                    HStack(spacing: 4) {
+                        Text(hub.t("msgSending"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityIdentifier("chat.message.sendingStatus")
+                } else if isFailed {
+                    let rawErr = fastTrimWhitespace(msg.sendError ?? "")
+                    let showErrDetail = !rawErr.isEmpty && rawErr != hub.t("msgSendFailed") && rawErr != hub.t("msgSendFailedTapRetry")
+                    let failedLabel = showErrDetail ? "\(hub.t("msgSendFailedTapRetry")) · \(rawErr)" : hub.t("msgSendFailedTapRetry")
+                    HStack(spacing: 4) {
+                        Button {
+                            onRetryFailed?(msg)
+                        } label: {
+                            Text(failedLabel)
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.danger)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.trailing)
+                                .frame(minHeight: platformMinHitTarget, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.vertical, platformIsTouch ? -10 : -4)
+                        .accessibilityLabel(hub.t("msgRetrySend"))
+                        .help(showErrDetail ? rawErr : hub.t("msgSendFailedTapRetry"))
+                        .accessibilityIdentifier("chat.message.failedStatus")
+                    }
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    let isRead = inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
+                    HStack(spacing: 3) {
+                        if isRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
+                        Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
+                }
             }
         case "assistant":
             let (assistantImages, assistantFiles) = partitionMessageMedia(msg.media)
@@ -603,11 +714,11 @@ func removeImageTokenFromDraft(_ draft: String, removedIndex: Int) -> String {
     return collapsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : collapsed
 }
 struct UserImageThumbStrip: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var images: [MessageMedia]; var alignment: HorizontalAlignment = .trailing; var inSidebar: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var images: [MessageMedia]; var alignment: HorizontalAlignment = .trailing; var inSidebar: Bool = false; var compactFit: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     var body: some View {
         if !images.isEmpty {
             HStack(spacing: 0) {
-                if alignment == .trailing { Spacer(minLength: 0) }
+                if !compactFit && alignment == .trailing { Spacer(minLength: 0) }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(Array(images.enumerated()), id: \.element.id) { idx, img in
@@ -621,7 +732,7 @@ struct UserImageThumbStrip: View {
                         }
                     }
                 }.fixedSize(horizontal: images.count <= (inSidebar ? 2 : 3), vertical: true)
-                if alignment == .leading { Spacer(minLength: 0) }
+                if !compactFit && alignment == .leading { Spacer(minLength: 0) }
             }
         }
     }

@@ -6,7 +6,8 @@ import PebbleTunnelC
 import Darwin
 #endif
 struct HubError: LocalizedError, Equatable {
-    var message: String; var unauthorized = false; var status = 0; var code = ""; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var errorDescription: String? { message }
+    var message: String; var unauthorized = false; var status = 0; var code = ""; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
+    var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var errorDescription: String? { message }
     static func fromHTTPResponse(status: Int, data: Data) -> HubError {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]; let rawMessage = (obj?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let rawCode = (obj?["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let conflicts = (obj?["conflicts"] as? [Any])?
@@ -17,9 +18,13 @@ struct HubError: LocalizedError, Equatable {
             .compactMap { $0 as? String }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let missingMediaIds = (obj?["missingMediaIds"] as? [Any])?
+            .compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         let rawBranch = (obj?["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let branch = (rawBranch?.isEmpty == false) ? rawBranch : nil; let rawOwnerId = (obj?["ownerClientId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let ownerClientId = (rawOwnerId?.isEmpty == false) ? rawOwnerId : nil; let rawOwnerName = (obj?["ownerClientName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let ownerClientName = (rawOwnerName?.isEmpty == false) ? rawOwnerName : nil
-        let effectiveCode: String = { if !rawCode.isEmpty { return rawCode }; if status == 409, let conflicts, !conflicts.isEmpty { return "land_conflict" }; return "" }()
-        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : "HTTP \(status)", status: status, code: effectiveCode, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName)
+        let effectiveCode: String = { if !rawCode.isEmpty { return rawCode }; if status == 409, let conflicts, !conflicts.isEmpty { return "land_conflict" }; if status == 410 { return "attachment_expired" }; return "" }()
+        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : "HTTP \(status)", status: status, code: effectiveCode, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil)
     }
 }
 func isCancellationError(_ error: Error) -> Bool { if error is CancellationError { return true }; if let u = error as? URLError, u.code == .cancelled { return true }; let ns = error as NSError; return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled }

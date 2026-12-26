@@ -373,6 +373,12 @@ struct ChatView: View {
                 }
             }
         }
+        rowActions.onRetryFailed = { target in
+            hub.retryFailedBotMessage(botId: botId, msg: target)
+        }
+        rowActions.onDeleteFailed = { target in
+            hub.deleteFailedBotMessage(botId: botId, msg: target)
+        }
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)", targets: hub.terminalTargets) { code, target in
             Task {
                 do {
@@ -908,6 +914,8 @@ private final class ChatRowActions {
     var onSelectText: ((ChatMessage) -> Void)?
     var onJumpToMessage: ((String) -> Void)?
     var onToggleExpand: ((String) -> Void)?
+    var onRetryFailed: ((ChatMessage) -> Void)?
+    var onDeleteFailed: ((ChatMessage) -> Void)?
     var onWillSend: (() -> Void)?
 }
 
@@ -1039,7 +1047,9 @@ private struct EquatableTimelineRow: View, Equatable {
                         onReply: { target, quote in actions.onReply?(target, quote) },
                         onSelectText: { target in actions.onSelectText?(target) },
                         onJumpToMessage: { targetId in actions.onJumpToMessage?(targetId) },
-                        onToggleExpand: { actions.onToggleExpand?(m.id) }
+                        onToggleExpand: { actions.onToggleExpand?(m.id) },
+                        onRetryFailed: { target in actions.onRetryFailed?(target) },
+                        onDeleteFailed: { target in actions.onDeleteFailed?(target) }
                     )
                 }
             }

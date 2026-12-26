@@ -119,6 +119,11 @@ final class HubStore {
         return c
     }()
     @ObservationIgnored let chatCache = ChatHistoryCache()
+    @ObservationIgnored let messageOutbox = MessageOutboxStore()
+    var botOutbox: [String: [OutboxEntry]] = [:]
+    var taskOutbox: [String: [OutboxEntry]] = [:]
+    @ObservationIgnored var inFlightOutboxIds: Set<String> = []
+    @ObservationIgnored var outboxReconcileTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var activeCacheScope: String? = nil
     @ObservationIgnored var hydratedMessageBots: Set<String> = []
     @ObservationIgnored var syncedMessageBots: Set<String> = []
