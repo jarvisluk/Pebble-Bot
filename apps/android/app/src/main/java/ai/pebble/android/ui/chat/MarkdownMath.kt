@@ -105,6 +105,21 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
                 i = next2
                 flush()
                 val subSize = maxOf(11f, baseSizeSp * 0.85f)
+                val simpleNum = a1.indexOf('\\') < 0 && a1.indexOf('^') < 0 && a1.indexOf('_') < 0 && a1.indexOf('{') < 0 && a1.indexOf('}') < 0 && a1.indexOf('\n') < 0
+                val simpleDen = a2.indexOf('\\') < 0 && a2.indexOf('^') < 0 && a2.indexOf('_') < 0 && a2.indexOf('{') < 0 && a2.indexOf('}') < 0 && a2.indexOf('\n') < 0
+                if (simpleNum && simpleDen) {
+                    val subItalic = SpanStyle(fontFamily = FontFamily.Serif, fontSize = subSize.sp, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = baseColor, background = baseBg)
+                    val numParen = hasLatexOpChar(a1)
+                    val denParen = hasLatexOpChar(a2)
+                    if (numParen) withStyle(opStyle) { append('(') }
+                    if (a1.isNotEmpty()) withStyle(subItalic) { append(a1) }
+                    if (numParen) withStyle(opStyle) { append(')') }
+                    withStyle(opStyle) { append('/') }
+                    if (denParen) withStyle(opStyle) { append('(') }
+                    if (a2.isNotEmpty()) withStyle(subItalic) { append(a2) }
+                    if (denParen) withStyle(opStyle) { append(')') }
+                    continue
+                }
                 val numA = renderMathAnnotated(a1, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false)
                 val denA = renderMathAnnotated(a2, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false)
                 val numParen = hasLatexOpChar(numA.text)

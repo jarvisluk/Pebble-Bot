@@ -16,9 +16,19 @@ internal const val BUBBLE_COLLAPSE_NEWLINE_THRESHOLD = 12
 internal val BUBBLE_COLLAPSED_MAX_HEIGHT = 240.dp
 
 internal fun shouldCollapseBubbleText(text: String): Boolean {
-    if (text.isEmpty()) return false
-    return text.length > BUBBLE_COLLAPSE_CHAR_THRESHOLD ||
-        text.count { it == '\n' } >= BUBBLE_COLLAPSE_NEWLINE_THRESHOLD
+    val len = text.length
+    if (len == 0) return false
+    if (len > BUBBLE_COLLAPSE_CHAR_THRESHOLD) return true
+    var newlines = 0
+    var i = 0
+    while (i < len) {
+        if (text[i] == '\n') {
+            newlines += 1
+            if (newlines >= BUBBLE_COLLAPSE_NEWLINE_THRESHOLD) return true
+        }
+        i += 1
+    }
+    return false
 }
 
 internal fun shouldCollapseAssistantMessage(role: String, text: String): Boolean =
@@ -61,19 +71,27 @@ private fun CollapsibleAssistantBody(
             ) {
                 content()
             }
+            val verticalFade = remember(fadeColor) {
+                Brush.verticalGradient(
+                    0f to fadeColor.copy(alpha = 0f),
+                    0.55f to fadeColor.copy(alpha = 0.86f),
+                    0.82f to fadeColor,
+                    1f to fadeColor,
+                )
+            }
+            val horizontalFade = remember(fadeColor) {
+                Brush.horizontalGradient(
+                    0f to fadeColor.copy(alpha = 0f),
+                    0.36f to fadeColor.copy(alpha = 0.96f),
+                    1f to fadeColor,
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(64.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to fadeColor.copy(alpha = 0f),
-                            0.55f to fadeColor.copy(alpha = 0.86f),
-                            0.82f to fadeColor,
-                            1f to fadeColor,
-                        ),
-                    ),
+                    .background(verticalFade),
             )
             Box(
                 contentAlignment = Alignment.BottomEnd,
@@ -89,13 +107,7 @@ private fun CollapsibleAssistantBody(
             ) {
                 Box(
                     modifier = Modifier
-                        .background(
-                            Brush.horizontalGradient(
-                                0f to fadeColor.copy(alpha = 0f),
-                                0.36f to fadeColor.copy(alpha = 0.96f),
-                                1f to fadeColor,
-                            ),
-                        )
+                        .background(horizontalFade)
                         .padding(start = 28.dp, top = 2.dp),
                 ) {
                     Text(
@@ -183,7 +195,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val hasActionMenu = onReply != null || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
-            val allMedia = msg.media.orEmpty(); val userImages = remember(allMedia) { allMedia.filter { it.isImage } }; val userFiles = remember(allMedia) { allMedia.filterNot { it.isImage } }; val trimmedBody = remember(msg.body) { msg.body.trim() }; val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null; val linkColor = collabInk ?: run { val botIdx = store.botIndexOf(botId); val botCustom = store.bots.getOrNull(botIdx)?.color; p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk }
+            val allMedia = msg.media.orEmpty(); val (userImages, userFiles) = remember(allMedia) { partitionMessageMedia(allMedia) }; val trimmedBody = remember(msg.body) { msg.body.trim() }; val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null; val linkColor = collabInk ?: run { val botIdx = store.botIndexOf(botId); val botCustom = store.bots.getOrNull(botIdx)?.color; p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk }
             Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (userImages.isNotEmpty()) { ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false) { UserImageThumbStrip(store = store, images = userImages, alignEnd = true, onPreviewMedia = onPreviewMedia) } }
                 if (showBubble) {
@@ -258,20 +270,20 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = false, onJump = onJumpToMessage) }
                             if (msg.body.isNotEmpty()) {
                                 val isCollapsible = remember(msg.body) { shouldCollapseBubbleText(msg.body) }
+                                val msgCtx = remember(msg.role, msg.originHost) {
+                                    MarkdownMessageContext(role = msg.role, originHost = msg.originHost)
+                                }
                                 if (!isCollapsible) {
                                     androidx.compose.runtime.CompositionLocalProvider(
-                                        LocalMarkdownMessageContext provides MarkdownMessageContext(
-                                            role = msg.role,
-                                            originHost = msg.originHost,
-                                        ),
+                                        LocalMarkdownMessageContext provides msgCtx,
                                     ) {
                                         MarkdownText(text = msg.body, selectable = !hasActionMenu)
                                     }
                                 } else {
                                     var localExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
                                     val expanded = isBodyExpanded ?: localExpanded
-                                    val toggleExpanded: () -> Unit = {
-                                        if (onToggleBodyExpanded != null) onToggleBodyExpanded() else localExpanded = !localExpanded
+                                    val toggleExpanded: () -> Unit = remember(onToggleBodyExpanded, msg.id) {
+                                        { if (onToggleBodyExpanded != null) onToggleBodyExpanded() else localExpanded = !localExpanded }
                                     }
                                     CollapsibleAssistantBody(
                                         expanded = expanded,
@@ -288,10 +300,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         },
                                     ) {
                                         androidx.compose.runtime.CompositionLocalProvider(
-                                            LocalMarkdownMessageContext provides MarkdownMessageContext(
-                                                role = msg.role,
-                                                originHost = msg.originHost,
-                                            ),
+                                            LocalMarkdownMessageContext provides msgCtx,
                                         ) {
                                             MarkdownText(text = msg.body, selectable = !hasActionMenu)
                                         }

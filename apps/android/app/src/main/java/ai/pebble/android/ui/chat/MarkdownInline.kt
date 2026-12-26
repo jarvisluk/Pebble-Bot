@@ -301,6 +301,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     fun mediumLinkStyles(): TextLinkStyles = cachedMediumLinkStyles ?: TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)).also { cachedMediumLinkStyles = it }
     var cachedStrikeSpan: SpanStyle? = null
     fun strikeSpan(): SpanStyle = cachedStrikeSpan ?: SpanStyle(textDecoration = TextDecoration.LineThrough, color = p.text2).also { cachedStrikeSpan = it }
+    var cachedMarkSpan: SpanStyle? = null
+    fun markSpan(): SpanStyle = cachedMarkSpan ?: SpanStyle(background = p.s2).also { cachedMarkSpan = it }
     fun flushPlain() {
         if (plainBuf.isNotEmpty()) {
             withStyle(baseSpan) { append(plainBuf) }
@@ -310,10 +312,6 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     fun appendStyledRange(subStart: Int, subEnd: Int, style: SpanStyle) {
         val childColor = style.color.takeIf { it != Color.Unspecified } ?: baseColor
         withStyle(style) { appendInlineMarkdown(cleaned, subStart, subEnd, p, childColor, depth + 1) }
-    }
-    fun appendStyledString(sub: String, style: SpanStyle) {
-        val childColor = style.color.takeIf { it != Color.Unspecified } ?: baseColor
-        withStyle(style) { appendInlineMarkdown(sub, 0, sub.length, p, childColor, depth + 1) }
     }
     while (i < end) {
         val ch = cleaned[i]
@@ -418,17 +416,17 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             if (tagBit == 0 || (unclosedHtmlMask and tagBit) == 0) {
                                 val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, tag)
                                 if (closeLt >= 0) {
-                                    val inner = cleaned.substring(gtIdx + 1, closeLt)
+                                    val innerStart = gtIdx + 1
                                     flushPlain()
                                     when (tag) {
-                                        "code", "kbd" -> withStyle(codeSpan()) { append('\u2009'); append(inner); append('\u2009') }
-                                        "sup" -> appendStyledString(inner, SUP_SPAN)
-                                        "sub" -> appendStyledString(inner, SUB_SPAN)
-                                        "mark" -> appendStyledString(inner, SpanStyle(background = p.s2))
-                                        "b", "strong" -> appendStyledString(inner, BOLD_SPAN)
-                                        "i", "em" -> appendStyledString(inner, ITALIC_SPAN)
-                                        "s", "del" -> appendStyledString(inner, strikeSpan())
-                                        "u" -> appendStyledString(inner, UNDERLINE_SPAN)
+                                        "code", "kbd" -> withStyle(codeSpan()) { append('\u2009'); append(cleaned, innerStart, closeLt); append('\u2009') }
+                                        "sup" -> appendStyledRange(innerStart, closeLt, SUP_SPAN)
+                                        "sub" -> appendStyledRange(innerStart, closeLt, SUB_SPAN)
+                                        "mark" -> appendStyledRange(innerStart, closeLt, markSpan())
+                                        "b", "strong" -> appendStyledRange(innerStart, closeLt, BOLD_SPAN)
+                                        "i", "em" -> appendStyledRange(innerStart, closeLt, ITALIC_SPAN)
+                                        "s", "del" -> appendStyledRange(innerStart, closeLt, strikeSpan())
+                                        "u" -> appendStyledRange(innerStart, closeLt, UNDERLINE_SPAN)
                                     }
                                     i = closeLt + tag.length + 3
                                     continue

@@ -385,33 +385,40 @@ object MarkdownParser {
                 }
             }
             if ((c0 == '$' && te - ts >= 2 && cleaned[ts + 1] == '$') || (c0 == '\\' && te - ts >= 2 && cleaned[ts + 1] == '[')) {
-                val t = cleaned.substring(ts, te)
                 val closeDelim = if (c0 == '$') "$$" else "\\]"
                 flushPara(); flushList()
-                if (t.length > 4 && t.endsWith(closeDelim)) {
-                    val inner = t.substring(2, t.length - 2).trim()
-                    out.add(MarkdownBlock.Math(inner))
+                if (te - ts > 4 && endsWithRange(cleaned, ts, te, closeDelim)) {
+                    val innerS = trimStartIdx(ts + 2, te - 2)
+                    val innerE = trimEndIdx(innerS, te - 2)
+                    out.add(MarkdownBlock.Math(if (innerS < innerE) cleaned.substring(innerS, innerE) else ""))
                     pos = nextPos
                     continue
                 }
-                val exprLines = ArrayList<String>(4)
-                val firstRest = t.substring(2).trim()
-                if (firstRest.isNotEmpty()) exprLines.add(firstRest)
+                val exprBuf = StringBuilder()
+                val firstS = trimStartIdx(ts + 2, te)
+                val firstE = trimEndIdx(firstS, te)
+                if (firstS < firstE) exprBuf.append(cleaned, firstS, firstE)
                 var cur = nextPos
                 while (cur < n) {
                     val ce = nextLineEnd(cur)
                     val cNext = if (ce < n) ce + 1 else n
-                    val ct = cleaned.substring(trimStartIdx(cur, ce), trimEndIdx(cur, ce))
-                    if (ct.endsWith(closeDelim)) {
-                        val tail = ct.substring(0, ct.length - 2).trim()
-                        if (tail.isNotEmpty()) exprLines.add(tail)
+                    val cts = trimStartIdx(cur, ce)
+                    val cte = trimEndIdx(cts, ce)
+                    if (endsWithRange(cleaned, cts, cte, closeDelim)) {
+                        val tailS = trimStartIdx(cts, cte - 2)
+                        val tailE = trimEndIdx(tailS, cte - 2)
+                        if (tailS < tailE) {
+                            if (exprBuf.isNotEmpty()) exprBuf.append('\n')
+                            exprBuf.append(cleaned, tailS, tailE)
+                        }
                         cur = cNext
                         break
                     }
-                    exprLines.add(cleaned.substring(cur, ce))
+                    if (exprBuf.isNotEmpty()) exprBuf.append('\n')
+                    exprBuf.append(cleaned, cur, ce)
                     cur = cNext
                 }
-                out.add(MarkdownBlock.Math(exprLines.joinToString("\n").trim()))
+                out.add(MarkdownBlock.Math(exprBuf.toString().trim()))
                 pos = cur
                 continue
             }
@@ -506,7 +513,8 @@ object MarkdownParser {
             if (c0 == '>') {
                 flushPara(); flushList()
                 var baseLevel = 0
-                val qLines = ArrayList<String>(4)
+                var firstLine: String? = null
+                var qBuf: StringBuilder? = null
                 var cur = pos
                 while (cur < n) {
                     val qe = nextLineEnd(cur)
@@ -522,10 +530,20 @@ object MarkdownParser {
                         while (pIdx < qte && cleaned[pIdx] <= ' ') pIdx += 1
                     }
                     baseLevel = maxOf(baseLevel, lvl)
-                    qLines.add(cleaned.substring(pIdx, qte))
+                    if (firstLine == null) {
+                        firstLine = cleaned.substring(pIdx, qte)
+                    } else {
+                        val buf = qBuf ?: StringBuilder(firstLine.length + (qte - pIdx) + 16).also {
+                            it.append(firstLine)
+                            qBuf = it
+                        }
+                        buf.append('\n')
+                        buf.append(cleaned, pIdx, qte)
+                    }
                     cur = qNext
                 }
-                out.add(MarkdownBlock.Quote(baseLevel, if (qLines.size == 1) qLines[0] else qLines.joinToString("\n")))
+                val qText = qBuf?.toString() ?: firstLine.orEmpty()
+                out.add(MarkdownBlock.Quote(baseLevel, qText))
                 pos = cur
                 continue
             }
