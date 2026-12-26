@@ -1,4 +1,6 @@
-import React, { Suspense, lazy, useState } from 'react'; import type { BotDetail, BotStatus, BotTask, ChatMessage, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData } from '../types'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { ConfirmModal, LoginModal } from './Modals';
+import React, { Suspense, lazy, useState } from 'react'; import type { BotDetail, BotStatus, BotTask, ChatMessage, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData } from '../types'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo';
+const ConfirmModal = lazy(() => import('./Modals').then((m) => ({ default: m.ConfirmModal })));
+const LoginModal = lazy(() => import('./Modals').then((m) => ({ default: m.LoginModal })));
 const CreateBotModal = lazy(() => import('./CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const BotDetailPanel = lazy(() => import('./BotDetailPanel').then((m) => ({ default: m.BotDetailPanel })));
 const CollabPanel = lazy(() => import('./CollabPanel').then((m) => ({ default: m.CollabPanel })));
@@ -11,9 +13,13 @@ const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, pa
   const [panelMounted, setPanelMounted] = useState(false);
   const [collabMounted, setCollabMounted] = useState(false);
   const [createMounted, setCreateMounted] = useState(false);
+  const [confirmMounted, setConfirmMounted] = useState(false);
+  const [loginMounted, setLoginMounted] = useState(false);
   if (panelOpen && !panelMounted) setPanelMounted(true);
   if (collabPeerId && !collabMounted) setCollabMounted(true);
   if (createOpen && !createMounted) setCreateMounted(true);
+  if (confirmOpts && !confirmMounted) setConfirmMounted(true);
+  if (loginOpen && !loginMounted) setLoginMounted(true);
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   return (
     <>
@@ -25,9 +31,9 @@ const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, pa
 
     {createMounted && (<Suspense fallback={null}><CreateBotModal open={createOpen} bots={bots} settings={settings} models={modelsMap} modelNames={modelNames} lang={lang} onClose={() => setCreateOpen(false)} onCreated={async (st) => { setCreateOpen(false); setBots((prev) => (prev.some((b) => b.id === st.id) ? prev : [...prev, st])); showToast(t('botOnlineToast', { name: st.name })); await selectBot(st.id); }} onLoadModels={loadModels} /></Suspense>)}
 
-    <ConfirmModal options={confirmOpts} lang={lang} onClose={() => setConfirmOpts(null)} onToast={showToast} />
+    {confirmMounted && (<Suspense fallback={null}><ConfirmModal options={confirmOpts} lang={lang} onClose={() => setConfirmOpts(null)} onToast={showToast} /></Suspense>)}
 
-    <LoginModal open={loginOpen} lang={lang} onSuccess={onLoginSuccess} />
+    {loginMounted && (<Suspense fallback={null}><LoginModal open={loginOpen} lang={lang} onSuccess={onLoginSuccess} /></Suspense>)}
 
     {toastMsg && (<div className="toast" role="status" aria-live="polite">{toastMsg}</div>)}
     </>

@@ -60,7 +60,9 @@ import { CollabRow, MessageRow } from './MessageRow';
 const QueuedTray = lazy(() =>
   import('./QueuedTray').then((m) => ({ default: m.QueuedTray }))
 );
-import { SubBotCard } from './SubBotCard';
+const SubBotCard = lazy(() =>
+  import('./SubBotCard').then((m) => ({ default: m.SubBotCard }))
+);
 import { useSearchHighlight } from './useSearchHighlight';
 
 const EMPTY_TASKS: BotTask[] = [];
@@ -905,16 +907,18 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     if (p.kind === 'task') {
       return (
         <div key={overlay.key} className="msg bot stage-jump-row">
-          <SubBotCard
-            botId={activeBot!.id}
-            bots={bots}
-            task={p.task}
-            tasks={EMPTY_TASKS}
-            liveTool={taskToolMap[p.task.id] || ''}
-            lang={lang}
-            onInspectTask={onInspectTask}
-            onInspectRipple={onInspectRipple}
-          />
+          <Suspense fallback={null}>
+            <SubBotCard
+              botId={activeBot!.id}
+              bots={bots}
+              task={p.task}
+              tasks={EMPTY_TASKS}
+              liveTool={taskToolMap[p.task.id] || ''}
+              lang={lang}
+              onInspectTask={onInspectTask}
+              onInspectRipple={onInspectRipple}
+            />
+          </Suspense>
         </div>
       );
     }
