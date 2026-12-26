@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { prefersReducedMotion } from './reducedMotion.ts';
+
+export { prefersReducedMotion };
 
 export const DEFAULT_DRIP_CHARS_PER_SEC = 54;
 
@@ -72,26 +75,6 @@ export function advanceDripText(
     nextCarry: nextEnd >= target.length ? 0 : nextCarry,
     done: nextEnd >= target.length,
   };
-}
-
-let cachedReducedMotionQuery: MediaQueryList | null | undefined;
-let cachedReducedMotionValue = false;
-
-export function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  if (cachedReducedMotionQuery === undefined) {
-    cachedReducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    cachedReducedMotionValue = Boolean(cachedReducedMotionQuery.matches);
-    const onChange = (e: MediaQueryListEvent) => {
-      cachedReducedMotionValue = e.matches;
-    };
-    if (typeof cachedReducedMotionQuery.addEventListener === 'function') {
-      cachedReducedMotionQuery.addEventListener('change', onChange);
-    } else if (typeof cachedReducedMotionQuery.addListener === 'function') {
-      cachedReducedMotionQuery.addListener(onChange);
-    }
-  }
-  return cachedReducedMotionValue;
 }
 
 function isDocumentHidden(): boolean {

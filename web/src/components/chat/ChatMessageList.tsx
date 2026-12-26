@@ -19,7 +19,7 @@ import type {
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveTurnStore';
-import { prefersReducedMotion } from '../../lib/streamDrip';
+import { prefersReducedMotion } from '../../lib/reducedMotion';
 import { botColor, parseIsoMs } from '../../lib/theme';
 import {
   computeReadUserMessageIds,

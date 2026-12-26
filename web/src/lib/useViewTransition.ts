@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'; import { prefersReducedMotion } from './streamDrip'; export type ViewState = 'active' | 'leaving' | 'hidden'; export type ViewDir = 'forward' | 'back'; export interface ViewTransitionResult<T extends string> { dir: ViewDir; leaving: T | null; animating: boolean; stateOf: (key: T) => ViewState; }
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'; import { prefersReducedMotion } from './reducedMotion'; export type ViewState = 'active' | 'leaving' | 'hidden'; export type ViewDir = 'forward' | 'back'; export interface ViewTransitionResult<T extends string> { dir: ViewDir; leaving: T | null; animating: boolean; stateOf: (key: T) => ViewState; }
 export function useViewTransition<T extends string>(
   active: T, order: readonly T[], durationMs = 220
 ): ViewTransitionResult<T> {
