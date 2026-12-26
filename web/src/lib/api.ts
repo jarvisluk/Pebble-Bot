@@ -1,4 +1,4 @@
-import type { ActiveDesktopTarget, AttachProjectRequest, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
+import type { ActiveDesktopTarget, AttachProjectRequest, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, MessageReplyTo, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, VoicePolishResult, VoiceTranscribeResult, WorkspaceFileContent, WorkspaceListResult } from '../types'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'X-Pebble-App': 'pebble', 'Content-Type': 'application/json' });
 const SAFE_HTTPS_URL_CACHE_MAX = 256;
 const safeHttpsUrlCache = new Map<string, string>();
 
@@ -105,13 +105,13 @@ export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROT
   const params = new URLSearchParams(queryPart);
   params.set('proto', String(protocol));
   return `${pathPart}?${params.toString()}${hash}`;
-} export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; payload?: unknown; }
+} export const SEND_MESSAGE_TIMEOUT_MS = 20_000; export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown; }
 export class APIError extends Error {
-  status: number; code?: string; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; payload?: unknown; constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) { super(message); this.name = 'APIError'; this.status = status; this.code = code; this.requiredCapability = requiredCapability; this.minProtocol = minProtocol; this.conflicts = details?.conflicts; this.files = details?.files; this.branch = details?.branch; this.payload = details?.payload; }
+  status: number; code?: string; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown; constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) { super(message); this.name = 'APIError'; this.status = status; this.code = code; this.requiredCapability = requiredCapability; this.minProtocol = minProtocol; this.conflicts = details?.conflicts; this.files = details?.files; this.branch = details?.branch; this.missingMediaIds = details?.missingMediaIds; this.payload = details?.payload; }
 }
 function parseStringArray(value: unknown): string[] | undefined { if (!Array.isArray(value)) return undefined; return value.filter((item): item is string => typeof item === 'string'); }
-function buildAPIError(status: number, data: unknown): APIError { const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null; const message = obj && typeof obj.error === 'string' && obj.error.trim() ? obj.error : `HTTP ${status}`; const code = obj && typeof obj.code === 'string' && obj.code ? obj.code : undefined; const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined; const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined; const conflicts = obj ? parseStringArray(obj.conflicts) : undefined; const files = obj ? parseStringArray(obj.files) : undefined; const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined; return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, payload: data }); }
-export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && UNLANDED_ERR_RE.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); } let unauthorizedHandler: (() => void) | null = null; export function setUnauthorizedHandler(fn: (() => void) | null): void { unauthorizedHandler = fn; }
+function buildAPIError(status: number, data: unknown): APIError { const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null; const message = obj && typeof obj.error === 'string' && obj.error.trim() ? obj.error : `HTTP ${status}`; const code = obj && typeof obj.code === 'string' && obj.code ? obj.code : undefined; const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined; const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined; const conflicts = obj ? parseStringArray(obj.conflicts) : undefined; const files = obj ? parseStringArray(obj.files) : undefined; const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined; const missingMediaIds = obj ? parseStringArray(obj.missingMediaIds) : undefined; return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, payload: data }); }
+export function isAttachmentExpiredError(err: unknown): err is APIError { return (err instanceof APIError && (err.status === 410 || err.code === 'attachment_expired')); } export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && UNLANDED_ERR_RE.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); } let unauthorizedHandler: (() => void) | null = null; export function setUnauthorizedHandler(fn: (() => void) | null): void { unauthorizedHandler = fn; }
 export type ApiErrorReporter = (level: 'warn' | 'error', message: string, fields?: Record<string, string>) => void;
 let apiErrorReporter: ApiErrorReporter | null = null;
 export function setApiErrorReporter(fn: ApiErrorReporter | null): void { apiErrorReporter = fn; }
@@ -576,12 +576,101 @@ export async function upsertIntranetForward(req: { id?: string; name?: string; t
 export async function reorderMeshDevices(deviceOrder: string[], onDemandDevices?: string[]): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api('/api/mesh/devices/order', { method: 'POST', body: onDemandDevices !== undefined ? { deviceOrder, onDemandDevices } : { deviceOrder } }); } export async function setPeerScheduleMode(peerId: string, mode: 'auto' | 'on_demand'): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api(`/api/mesh/devices/${encodeURIComponent(peerId)}/schedule`, { method: 'POST', body: { mode } }); } export async function leaveMeshNetwork(): Promise<{ ok: boolean; roleState: string; disconnectedPeers?: number; removedSyncPeers?: number; removedNodes?: number; removedMobileClients?: number; revokedInvites?: number; clearedJoinRequests?: number; mesh?: MeshStatus; }> { return api('/api/mesh/leave', { method: 'POST', body: {} }); }
 export async function fetchBotTasks(botId: string, opts: { kind?: string; status?: string; limit?: number; } = {}): Promise<BotTask[]> { const qs = new URLSearchParams(); if (opts.kind) qs.set('kind', opts.kind); if (opts.status) qs.set('status', opts.status); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); const data = await api<{ tasks?: BotTask[]; }>(`/api/bots/${encodeURIComponent(botId)}/tasks${q ? `?${q}` : ''}`); return data.tasks || []; } export async function spawnBotTask(botId: string, req: SpawnTaskRequest): Promise<BotTask> { return api<BotTask>(`/api/bots/${encodeURIComponent(botId)}/tasks`, { method: 'POST', body: req }); } export async function fetchTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}`); }
 export async function fetchTaskEvents(taskId: string, opts: { afterSeq?: number; limit?: number; excludeChunks?: boolean; } = {}): Promise<BotTaskEvent[]> { const qs = new URLSearchParams(); if (typeof opts.afterSeq === 'number' && opts.afterSeq > 0) { qs.set('afterSeq', String(opts.afterSeq)); } if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); if (opts.excludeChunks) qs.set('excludeChunks', '1'); const q = qs.toString(); const data = await api<{ events?: BotTaskEvent[]; }>(`/api/tasks/${encodeURIComponent(taskId)}/events${q ? `?${q}` : ''}`); return data.events || []; }
-export async function sendToTask(taskId: string, message: string, mediaIds?: string[], mode?: 'steer' | 'queue'): Promise<BotTask & { appliedMode?: string; queueItemId?: number; }> { const body: { message: string; mediaIds?: string[]; mode?: string; } = { message }; if (mediaIds && mediaIds.length > 0) { body.mediaIds = mediaIds; } if (mode) { body.mode = mode; } return api<BotTask & { appliedMode?: string; queueItemId?: number; }>(`/api/tasks/${encodeURIComponent(taskId)}/send`, { method: 'POST', body }); } export async function deleteBotQueueItem(botId: string, itemId: number): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'DELETE' }); } export async function updateBotQueueItem(botId: string, itemId: number, text: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'PATCH', body: { text } }); }
+export interface SendBotMessageRequest {
+  message: string;
+  source?: string;
+  async?: boolean;
+  mediaIds?: string[];
+  mode?: 'steer' | 'queue';
+  replyTo?: MessageReplyTo | null;
+  clientMsgId?: string;
+}
+export interface SendBotMessageResponse {
+  async?: boolean;
+  accepted?: boolean;
+  text?: string;
+  messageId?: string;
+  appliedMode?: string;
+  queueItemId?: number;
+  deduplicated?: boolean;
+}
+export async function sendBotMessage(
+  botId: string,
+  req: SendBotMessageRequest,
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<SendBotMessageResponse> {
+  const body: Record<string, unknown> = {
+    message: req.message,
+    source: req.source ?? 'web',
+    async: req.async ?? true,
+  };
+  if (req.mediaIds && req.mediaIds.length > 0) body.mediaIds = req.mediaIds;
+  if (req.mode) body.mode = req.mode;
+  if (req.replyTo && req.replyTo.messageId) body.replyTo = req.replyTo;
+  if (req.clientMsgId) body.clientMsgId = req.clientMsgId;
+  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
+  const attempt = createAttemptSignal(opts.signal, timeoutMs);
+  try {
+    return await api<SendBotMessageResponse>(`/api/bots/${encodeURIComponent(botId)}/message`, {
+      method: 'POST',
+      body,
+      signal: attempt.signal,
+    });
+  } catch (err) {
+    if (attempt.timedOut()) {
+      throw new APIError('Request timed out', 408, 'send_timeout');
+    }
+    throw err;
+  } finally {
+    attempt.cleanup();
+  }
+}
+export async function sendToTask(
+  taskId: string,
+  message: string,
+  mediaIds?: string[],
+  mode?: 'steer' | 'queue',
+  opts: { clientMsgId?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<BotTask & { appliedMode?: string; queueItemId?: number; deduplicated?: boolean; }> {
+  const body: { message: string; mediaIds?: string[]; mode?: string; clientMsgId?: string; } = { message };
+  if (mediaIds && mediaIds.length > 0) { body.mediaIds = mediaIds; }
+  if (mode) { body.mode = mode; }
+  if (opts.clientMsgId) { body.clientMsgId = opts.clientMsgId; }
+  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
+  const attempt = createAttemptSignal(opts.signal, timeoutMs);
+  try {
+    return await api<BotTask & { appliedMode?: string; queueItemId?: number; deduplicated?: boolean; }>(`/api/tasks/${encodeURIComponent(taskId)}/send`, { method: 'POST', body, signal: attempt.signal });
+  } catch (err) {
+    if (attempt.timedOut()) {
+      throw new APIError('Request timed out', 408, 'send_timeout');
+    }
+    throw err;
+  } finally {
+    attempt.cleanup();
+  }
+} export async function deleteBotQueueItem(botId: string, itemId: number): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'DELETE' }); } export async function updateBotQueueItem(botId: string, itemId: number, text: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'PATCH', body: { text } }); }
 export async function steerBotQueueItem(botId: string, itemId: number): Promise<{ appliedMode?: string; queueItemId?: number; messageId?: string; }> { return api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}/steer`, { method: 'POST' }); } export async function resumeBotQueue(botId: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/resume`, { method: 'POST' }); } export async function deleteTaskQueueItem(taskId: string, itemId: number): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}`, { method: 'DELETE' }); } export async function updateTaskQueueItem(taskId: string, itemId: number, text: string): Promise<{ task: BotTask; }> { return api<{ task: BotTask; }>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}`, { method: 'PATCH', body: { text } }); }
 export async function steerTaskQueueItem(taskId: string, itemId: number): Promise<BotTask & { appliedMode?: string; }> { return api<BotTask & { appliedMode?: string; }>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}/steer`, { method: 'POST' }); } export async function resumeTaskQueue(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/queue/resume`, { method: 'POST' }); } export async function updateTask(taskId: string, patch: { harness?: string; model?: string; permissionMode?: string; }): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: patch }); } export async function cancelTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }); } export async function fetchTaskDiff(taskId: string): Promise<TaskDiffResult> { return api<TaskDiffResult>(`/api/tasks/${encodeURIComponent(taskId)}/diff`); }
 export async function rollbackTask(taskId: string, removeWorktree = false): Promise<TaskRollbackResult> { return api<TaskRollbackResult>(`/api/tasks/${encodeURIComponent(taskId)}/rollback`, { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }); } export async function landTask(taskId: string, removeWorktree = false): Promise<TaskLandResult> { return api<TaskLandResult>(`/api/tasks/${encodeURIComponent(taskId)}/land`, { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }); } export async function fetchBotRipples(botId: string, opts: { status?: string; limit?: number; } = {}): Promise<Ripple[]> { const qs = new URLSearchParams(); if (opts.status) qs.set('status', opts.status); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); const data = await api<{ ripples?: Ripple[]; }>(`/api/bots/${encodeURIComponent(botId)}/ripples${q ? `?${q}` : ''}`); return data.ripples || []; } export async function fetchRipple(rippleId: string): Promise<Ripple> { return api<Ripple>(`/api/ripples/${encodeURIComponent(rippleId)}`); }
 export async function createRipple(botId: string, req: { title?: string; goal: string; maxTurns?: number; workdir?: string; targetBranch?: string; setupCmd?: string; }): Promise<Ripple> { return api<Ripple>(`/api/bots/${encodeURIComponent(botId)}/ripples`, { method: 'POST', body: req }); } export async function updateRipple(rippleId: string, patch: { title?: string; goal?: string; status?: string; summary?: string; cleanupWorktrees?: boolean; }): Promise<Ripple> { return api<Ripple>(`/api/ripples/${encodeURIComponent(rippleId)}`, { method: 'PATCH', body: patch }); } export async function addRippleMembers(rippleId: string, req: { alias: string; role?: string; brief: string; harness?: string; model?: string; isolation?: string; workdir?: string; setupCmd?: string; forkFrom?: string; }): Promise<BotTask[]> { const data = await api<{ members?: BotTask[]; }>(`/api/ripples/${encodeURIComponent(rippleId)}/members`, { method: 'POST', body: req }); return data.members || []; }
-export async function fetchRipplePosts(rippleId: string, opts: { afterSeq?: number; limit?: number; member?: string; } = {}): Promise<RipplePost[]> { const qs = new URLSearchParams(); if (typeof opts.afterSeq === 'number' && opts.afterSeq > 0) qs.set('afterSeq', String(opts.afterSeq)); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); if (opts.member) qs.set('member', opts.member); const q = qs.toString(); const data = await api<{ posts?: RipplePost[]; }>(`/api/ripples/${encodeURIComponent(rippleId)}/posts${q ? `?${q}` : ''}`); return data.posts || []; } export async function postRippleBoard(rippleId: string, req: { body: string; kind?: string; authorKind?: string; authorAlias?: string; mentions?: string[]; }): Promise<RipplePost> { return api<RipplePost>(`/api/ripples/${encodeURIComponent(rippleId)}/posts`, { method: 'POST', body: req }); }
+export async function fetchRipplePosts(rippleId: string, opts: { afterSeq?: number; limit?: number; member?: string; } = {}): Promise<RipplePost[]> { const qs = new URLSearchParams(); if (typeof opts.afterSeq === 'number' && opts.afterSeq > 0) qs.set('afterSeq', String(opts.afterSeq)); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); if (opts.member) qs.set('member', opts.member); const q = qs.toString(); const data = await api<{ posts?: RipplePost[]; }>(`/api/ripples/${encodeURIComponent(rippleId)}/posts${q ? `?${q}` : ''}`); return data.posts || []; } export async function postRippleBoard(
+  rippleId: string,
+  req: { body: string; kind?: string; authorKind?: string; authorAlias?: string; mentions?: string[]; },
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<RipplePost> {
+  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
+  const attempt = createAttemptSignal(opts.signal, timeoutMs);
+  try {
+    return await api<RipplePost>(`/api/ripples/${encodeURIComponent(rippleId)}/posts`, { method: 'POST', body: req, signal: attempt.signal });
+  } catch (err) {
+    if (attempt.timedOut()) {
+      throw new APIError('Request timed out', 408, 'send_timeout');
+    }
+    throw err;
+  } finally {
+    attempt.cleanup();
+  }
+}
 export async function switchRippleMemberModel(rippleId: string, alias: string, req: { harness?: string; model?: string; reason?: string; resume?: boolean; }): Promise<BotTask> { return api<BotTask>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/model`, { method: 'POST', body: req }); } export async function landRippleMember(rippleId: string, alias: string, removeWorktree = false): Promise<TaskLandResult> { return api<TaskLandResult>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/land`, { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }); } export async function retireRippleMember(rippleId: string, alias: string, force = false): Promise<BotTask> { return api<BotTask>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/retire`, { method: 'POST', body: { force: Boolean(force) } }); } export async function fetchCacheWindows(): Promise<CacheWindowsResponse> { return api<CacheWindowsResponse>('/api/cache-windows'); }
 export async function startCacheProbe(req: { harness: string; provider?: string; model: string; botId?: string; }): Promise<CacheProbeJob> { return api<CacheProbeJob>('/api/cache-windows/probe', { method: 'POST', body: req }); } export async function cancelCacheProbe(profileKey: string): Promise<{ cancelled: boolean; }> { return api<{ cancelled: boolean; }>('/api/cache-windows/probe/cancel', { method: 'POST', body: { profileKey } }); } export async function deleteCacheWindowProfile(profileKey: string): Promise<{ deleted: boolean; }> { return api<{ deleted: boolean; }>('/api/cache-windows/profile/delete', { method: 'POST', body: { profileKey } }); }
 export async function fetchContextStats(opts: { botId?: string; days?: number; limit?: number; } = {}): Promise<ContextStatsSummary> { const qs = new URLSearchParams(); if (opts.botId) qs.set('botId', opts.botId); if (typeof opts.days === 'number' && opts.days > 0) qs.set('days', String(opts.days)); if (typeof opts.limit === 'number' && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); return api<ContextStatsSummary>(`/api/context-stats${q ? `?${q}` : ''}`); } export async function fetchProjects(): Promise<ProjectSummary[]> { const data = await api<{ projects?: ProjectSummary[]; }>('/api/projects?include=mirror'); return data.projects || []; } export async function fetchProject(projectId: string): Promise<ProjectSummary> { return api<ProjectSummary>(`/api/projects/${encodeURIComponent(projectId)}`); } export async function createProject(req: CreateProjectRequest): Promise<ProjectSummary> { return api<ProjectSummary>('/api/projects', { method: 'POST', body: req }); }

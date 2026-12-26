@@ -501,6 +501,7 @@ export function computeReadUserMessageIds(
       continue;
     }
     if (m.role !== 'user' || !m.id) continue;
+    if (m.sendStatus === 'sending' || m.sendStatus === 'failed') continue;
     if (m.botReadAt && m.botReadAt.trim().length > 0) {
       readIds.add(m.id);
       continue;

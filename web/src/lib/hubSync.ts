@@ -1,5 +1,94 @@
-import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
-export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage { const merged: ChatMessage = { ...existing, ...incoming }; if (!incoming.text && existing.text) { merged.text = existing.text; } if (!incoming.botReadAt && existing.botReadAt) { merged.botReadAt = existing.botReadAt; } return merged; }
+import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
+export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage { const merged: ChatMessage = { ...existing, ...incoming }; if (!incoming.text && existing.text) { merged.text = existing.text; } if (!incoming.botReadAt && existing.botReadAt) { merged.botReadAt = existing.botReadAt; } if (!isSyntheticLocalMessage(incoming)) { delete merged.sendStatus; delete merged.sendError; delete merged.localRetryPayload; } return merged; }
+export function isLocalPlaceholderForClientMsgId(m: ChatMessage | undefined | null, clientMsgId: string): boolean {
+  if (!m || !clientMsgId) return false;
+  if (m.id === `local_${clientMsgId}`) return true;
+  return isSyntheticLocalMessage(m) && m.clientMsgId === clientMsgId;
+}
+export function removeLocalPlaceholderByClientMsgId(list: ChatMessage[], clientMsgId: string): ChatMessage[] {
+  if (!clientMsgId || list.length === 0) return list;
+  let found = false;
+  for (let i = 0; i < list.length; i += 1) {
+    if (isLocalPlaceholderForClientMsgId(list[i], clientMsgId)) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) return list;
+  return list.filter((m) => !isLocalPlaceholderForClientMsgId(m, clientMsgId));
+}
+export function upsertIncomingMessage(
+  list: ChatMessage[],
+  incoming: ChatMessage,
+): { list: ChatMessage[]; replacedPlaceholder: boolean; changed: boolean } {
+  const cmsgId = incoming.clientMsgId?.trim() || '';
+  let existingIdIdx = -1;
+  let placeholderIdx = -1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const item = list[i];
+    if (incoming.id && item.id === incoming.id && existingIdIdx < 0) {
+      existingIdIdx = i;
+    }
+    if (cmsgId && isLocalPlaceholderForClientMsgId(item, cmsgId) && placeholderIdx < 0) {
+      placeholderIdx = i;
+    }
+  }
+  if (existingIdIdx >= 0) {
+    const existing = list[existingIdIdx];
+    const merged = mergeMessageUpdate(existing, incoming);
+    const sameRef =
+      existing.id === merged.id &&
+      existing.text === merged.text &&
+      existing.sessionId === merged.sessionId &&
+      existing.turn === merged.turn &&
+      existing.botReadAt === merged.botReadAt &&
+      existing.sendStatus === merged.sendStatus &&
+      existing.sendError === merged.sendError &&
+      existing.media === merged.media;
+    if (sameRef && placeholderIdx < 0) {
+      return { list, replacedPlaceholder: false, changed: false };
+    }
+    const next: ChatMessage[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (i === existingIdIdx) {
+        next.push(merged);
+      } else if (cmsgId && isLocalPlaceholderForClientMsgId(list[i], cmsgId)) {
+        continue;
+      } else {
+        next.push(list[i]);
+      }
+    }
+    return { list: next, replacedPlaceholder: placeholderIdx >= 0, changed: true };
+  }
+  if (placeholderIdx >= 0) {
+    const next: ChatMessage[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      if (i === placeholderIdx) {
+        next.push(incoming);
+      } else if (cmsgId && isLocalPlaceholderForClientMsgId(list[i], cmsgId)) {
+        continue;
+      } else {
+        next.push(list[i]);
+      }
+    }
+    return { list: next, replacedPlaceholder: true, changed: true };
+  }
+  const tail = list[list.length - 1];
+  const inMs = parseIsoMs(incoming.createdAt);
+  const tailMs = parseIsoMs(tail?.createdAt);
+  if (Number.isFinite(inMs) && Number.isFinite(tailMs) && inMs < tailMs) {
+    let idx = list.length;
+    while (idx > 0) {
+      const prevMs = parseIsoMs(list[idx - 1]?.createdAt);
+      if (Number.isFinite(prevMs) && prevMs <= inMs) break;
+      idx -= 1;
+    }
+    const next = [...list];
+    next.splice(idx, 0, incoming);
+    return { list: next, replacedPlaceholder: false, changed: true };
+  }
+  return { list: [...list, incoming], replacedPlaceholder: false, changed: true };
+}
 function findTimestampInsertIndex(out: ChatMessage[], mTs: number, isMonotonic: boolean): number {
   const len = out.length;
   if (isMonotonic) {
@@ -52,7 +141,11 @@ export function mergeFetchedMessages(
     }
   }
   const fetchedIds = new Set<string>();
-  for (const m of fetched) { if (m.id) fetchedIds.add(m.id); }
+  const fetchedClientMsgIds = new Set<string>();
+  for (const m of fetched) {
+    if (m.id) fetchedIds.add(m.id);
+    if (m.clientMsgId && !isSyntheticLocalMessage(m)) fetchedClientMsgIds.add(m.clientMsgId);
+  }
   let currentUpdatedById: Map<string, ChatMessage> | null = null;
   if (updatedIds && updatedIds.size > 0) {
     currentUpdatedById = new Map<string, ChatMessage>();
@@ -75,6 +168,7 @@ export function mergeFetchedMessages(
   const preserved: ChatMessage[] = [];
   for (const m of current) {
     if (!m.id || fetchedIds.has(m.id)) continue;
+    if (isSyntheticLocalMessage(m) && m.clientMsgId && fetchedClientMsgIds.has(m.clientMsgId)) continue;
     if (!preFetchIds.has(m.id) || isSyntheticLocalMessage(m)) {
       preserved.push(m);
     }

@@ -1,0 +1,1116 @@
+import type {
+  BotTaskEvent,
+  ChatMessage,
+  MessageMedia,
+  MessageReplyTo,
+  MessageSendStatus,
+  OutboxAttachmentMeta,
+  PendingAttachment,
+  QueuedItem,
+} from '../types';
+import { isSyntheticLocalMessage } from './hubSync.ts';
+import { parseIsoMs } from './theme.ts';
+
+const STORAGE_PREFIX = 'pebble.chatOutbox.v1.';
+const LAST_SCOPE_PREFIX = 'pebble.chatOutbox.lastScope.';
+const BLOB_DB_NAME = 'pebble-chat-outbox-blobs';
+const BLOB_DB_VERSION = 1;
+const BLOB_STORE_NAME = 'blobs';
+const MAX_OUTBOX_ITEMS_PER_BUCKET = 50;
+
+export interface BotOutboxItem {
+  clientMsgId: string;
+  id: string;
+  botId: string;
+  text: string;
+  mediaIds?: string[];
+  attachments?: OutboxAttachmentMeta[];
+  mode?: 'steer' | 'queue';
+  replyTo?: MessageReplyTo | null;
+  createdAt: string;
+  sendStatus: MessageSendStatus;
+  sendError?: string;
+}
+
+export interface TaskOutboxItem {
+  clientMsgId: string;
+  id: string;
+  taskId: string;
+  botId: string;
+  text: string;
+  mediaIds?: string[];
+  attachments?: OutboxAttachmentMeta[];
+  mode?: 'steer' | 'queue';
+  createdAt: string;
+  sendStatus: MessageSendStatus;
+  sendError?: string;
+}
+
+export interface RippleOutboxItem {
+  id: string;
+  rippleId: string;
+  body: string;
+  createdAt: string;
+  sendStatus: MessageSendStatus;
+  sendError?: string;
+}
+
+interface StoredScopeData {
+  version: number;
+  bots: Record<string, BotOutboxItem[]>;
+  tasks: Record<string, TaskOutboxItem[]>;
+  ripples: Record<string, RippleOutboxItem[]>;
+}
+
+export interface CachedBlobEntry {
+  blob: Blob;
+  name: string;
+  mimeType: string;
+}
+
+export interface OutboxBlobStore {
+  put(key: string, blob: Blob, name: string, mimeType?: string): Promise<void>;
+  get(key: string): Promise<CachedBlobEntry | null>;
+  delete(key: string): Promise<void>;
+  deleteMany(keys: string[]): Promise<void>;
+}
+
+export interface OutboxStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export function generateClientMsgId(): string {
+  try {
+    if (typeof globalThis !== 'undefined' && typeof globalThis.crypto?.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID();
+    }
+  } catch {
+    // Fallback below
+  }
+  return `cmsg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function localOutboxMessageId(clientMsgId: string): string {
+  return `local_${clientMsgId}`;
+}
+
+export function makeOutboxBlobKey(clientMsgId: string, mediaId: string, idx: number): string {
+  return `${clientMsgId}:${mediaId || idx}`;
+}
+
+export function buildOutboxAttachments(
+  clientMsgId: string,
+  mediaIds?: string[],
+  pendingAttachments?: PendingAttachment[],
+): { attachments: OutboxAttachmentMeta[]; filesByBlobKey: Map<string, { blob: Blob; name: string; mimeType: string }> } {
+  const attachments: OutboxAttachmentMeta[] = [];
+  const filesByBlobKey = new Map<string, { blob: Blob; name: string; mimeType: string }>();
+  const byMediaId = new Map<string, PendingAttachment>();
+  if (Array.isArray(pendingAttachments)) {
+    for (const a of pendingAttachments) {
+      if (a.media?.id) byMediaId.set(a.media.id, a);
+    }
+  }
+  const ids = Array.isArray(mediaIds) ? mediaIds : [];
+  for (let i = 0; i < ids.length; i += 1) {
+    const mid = ids[i];
+    if (!mid) continue;
+    const matched = byMediaId.get(mid);
+    const name = matched?.media?.name || matched?.name || matched?.file?.name || 'file';
+    const kind: 'image' | 'file' = matched?.media?.kind === 'image' || matched?.kind === 'image' ? 'image' : 'file';
+    const mimeType = matched?.media?.mimeType || matched?.file?.type || undefined;
+    const size = matched?.media?.size ?? matched?.file?.size;
+    const url = matched?.media?.url || `/api/media/${encodeURIComponent(mid)}`;
+    let localBlobKey: string | undefined;
+    if (matched?.file) {
+      localBlobKey = makeOutboxBlobKey(clientMsgId, mid, i);
+      filesByBlobKey.set(localBlobKey, {
+        blob: matched.file,
+        name,
+        mimeType: mimeType || matched.file.type || 'application/octet-stream',
+      });
+    }
+    attachments.push({ mediaId: mid, name, kind, mimeType, size, url, localBlobKey });
+  }
+  return { attachments, filesByBlobKey };
+}
+
+export function outboxAttachmentsToMedia(attachments?: OutboxAttachmentMeta[]): MessageMedia[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  return attachments.map((a) => ({
+    id: a.mediaId,
+    kind: a.kind,
+    url: a.url || `/api/media/${encodeURIComponent(a.mediaId)}`,
+    mimeType: a.mimeType,
+    name: a.name,
+    size: a.size,
+  }));
+}
+
+export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
+  return {
+    id: item.id || localOutboxMessageId(item.clientMsgId),
+    botId: item.botId,
+    role: 'user',
+    from: 'web',
+    text: item.text,
+    media: outboxAttachmentsToMedia(item.attachments),
+    replyTo: item.replyTo || undefined,
+    createdAt: item.createdAt,
+    clientMsgId: item.clientMsgId,
+    steered: item.mode === 'steer' ? true : undefined,
+    sendStatus: item.sendStatus,
+    sendError: item.sendError,
+    localRetryPayload: {
+      clientMsgId: item.clientMsgId,
+      text: item.text,
+      mediaIds: item.mediaIds ? [...item.mediaIds] : undefined,
+      attachments: item.attachments ? item.attachments.map((a) => ({ ...a })) : undefined,
+      mode: item.mode,
+      replyTo: item.replyTo ?? null,
+    },
+  };
+}
+
+export function extractConfirmedClientMsgIds(
+  messages: ChatMessage[],
+  queuedItems?: QueuedItem[],
+): Set<string> {
+  const confirmed = new Set<string>();
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (m && !isSyntheticLocalMessage(m) && m.clientMsgId) {
+      confirmed.add(m.clientMsgId);
+    }
+  }
+  if (Array.isArray(queuedItems)) {
+    for (let i = 0; i < queuedItems.length; i += 1) {
+      const q = queuedItems[i];
+      if (q && q.clientMsgId) confirmed.add(q.clientMsgId);
+    }
+  }
+  return confirmed;
+}
+
+export function extractConfirmedTaskClientMsgIds(
+  events: BotTaskEvent[],
+  queuedItems?: QueuedItem[],
+): Set<string> {
+  const confirmed = new Set<string>();
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    if (ev.eventType !== 'message' || !ev.payload || typeof ev.payload !== 'object') continue;
+    const cmsg = (ev.payload as Record<string, unknown>).clientMsgId;
+    if (typeof cmsg === 'string' && cmsg.trim()) {
+      confirmed.add(cmsg.trim());
+    }
+  }
+  if (Array.isArray(queuedItems)) {
+    for (let i = 0; i < queuedItems.length; i += 1) {
+      const q = queuedItems[i];
+      if (q && q.clientMsgId) confirmed.add(q.clientMsgId);
+    }
+  }
+  return confirmed;
+}
+
+export function mergeOutboxIntoMessages(
+  messages: ChatMessage[],
+  outboxItems: BotOutboxItem[],
+): ChatMessage[] {
+  const confirmedIds = extractConfirmedClientMsgIds(messages);
+  const activeByClientId = new Map<string, BotOutboxItem>();
+  for (let i = 0; i < outboxItems.length; i += 1) {
+    const item = outboxItems[i];
+    if (!item.clientMsgId || confirmedIds.has(item.clientMsgId)) continue;
+    activeByClientId.set(item.clientMsgId, item);
+  }
+
+  let changed = false;
+  const seenClientIds = new Set<string>();
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (isSyntheticLocalMessage(m) && m.clientMsgId) {
+      if (confirmedIds.has(m.clientMsgId)) {
+        changed = true;
+        continue;
+      }
+      const fromOutbox = activeByClientId.get(m.clientMsgId);
+      if (fromOutbox) {
+        seenClientIds.add(m.clientMsgId);
+        const nextMsg = outboxItemToChatMessage(fromOutbox);
+        if (
+          m.sendStatus !== nextMsg.sendStatus ||
+          m.sendError !== nextMsg.sendError ||
+          m.text !== nextMsg.text ||
+          (m.media?.length ?? 0) !== (nextMsg.media?.length ?? 0)
+        ) {
+          changed = true;
+          out.push(nextMsg);
+        } else {
+          out.push(m);
+        }
+        continue;
+      }
+    }
+    out.push(m);
+  }
+
+  for (const item of activeByClientId.values()) {
+    if (seenClientIds.has(item.clientMsgId)) continue;
+    changed = true;
+    const nextMsg = outboxItemToChatMessage(item);
+    const mTs = parseIsoMs(nextMsg.createdAt);
+    const tailTs = out.length > 0 ? parseIsoMs(out[out.length - 1].createdAt) : Number.NaN;
+    if (!Number.isFinite(mTs) || out.length === 0 || (Number.isFinite(tailTs) && tailTs <= mTs)) {
+      out.push(nextMsg);
+    } else {
+      let insertAt = out.length;
+      while (insertAt > 0) {
+        const prevTs = parseIsoMs(out[insertAt - 1].createdAt);
+        if (Number.isFinite(prevTs) && prevTs <= mTs) break;
+        insertAt -= 1;
+      }
+      out.splice(insertAt, 0, nextMsg);
+    }
+  }
+
+  return changed ? out : messages;
+}
+
+export class MemoryAndIndexedDBBlobStore implements OutboxBlobStore {
+  private memory = new Map<string, CachedBlobEntry>();
+  private dbPromise: Promise<IDBDatabase | null> | null = null;
+  private enableIndexedDB: boolean;
+
+  constructor(opts: { enableIndexedDB?: boolean } = {}) {
+    this.enableIndexedDB = opts.enableIndexedDB !== false;
+  }
+
+  private open(): Promise<IDBDatabase | null> {
+    if (!this.enableIndexedDB || typeof indexedDB === 'undefined') {
+      return Promise.resolve(null);
+    }
+    if (this.dbPromise) return this.dbPromise;
+    this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+      try {
+        const req = indexedDB.open(BLOB_DB_NAME, BLOB_DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(BLOB_STORE_NAME)) {
+            db.createObjectStore(BLOB_STORE_NAME, { keyPath: 'key' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return this.dbPromise;
+  }
+
+  async put(key: string, blob: Blob, name: string, mimeType?: string): Promise<void> {
+    if (!key || !blob) return;
+    const entry: CachedBlobEntry = {
+      blob,
+      name: name || 'file',
+      mimeType: mimeType || blob.type || 'application/octet-stream',
+    };
+    this.memory.set(key, entry);
+    const db = await this.open();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        tx.objectStore(BLOB_STORE_NAME).put({
+          key,
+          blob: entry.blob,
+          name: entry.name,
+          mimeType: entry.mimeType,
+          savedAt: Date.now(),
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async get(key: string): Promise<CachedBlobEntry | null> {
+    if (!key) return null;
+    const mem = this.memory.get(key);
+    if (mem) return mem;
+    const db = await this.open();
+    if (!db) return null;
+    return await new Promise<CachedBlobEntry | null>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readonly');
+        const req = tx.objectStore(BLOB_STORE_NAME).get(key);
+        req.onsuccess = () => {
+          const rec = req.result as { blob?: Blob; name?: string; mimeType?: string } | undefined;
+          if (rec && rec.blob instanceof Blob) {
+            const entry: CachedBlobEntry = {
+              blob: rec.blob,
+              name: typeof rec.name === 'string' && rec.name ? rec.name : 'file',
+              mimeType: typeof rec.mimeType === 'string' && rec.mimeType ? rec.mimeType : rec.blob.type || 'application/octet-stream',
+            };
+            this.memory.set(key, entry);
+            resolve(entry);
+          } else {
+            resolve(null);
+          }
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async delete(key: string): Promise<void> {
+    if (!key) return;
+    this.memory.delete(key);
+    const db = await this.open();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        tx.objectStore(BLOB_STORE_NAME).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  async deleteMany(keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    for (const k of keys) {
+      if (k) this.memory.delete(k);
+    }
+    const db = await this.open();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(BLOB_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(BLOB_STORE_NAME);
+        for (const k of keys) {
+          if (k) store.delete(k);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+}
+
+function defaultOrigin(): string {
+  return typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local';
+}
+
+function emptyScopeData(): StoredScopeData {
+  return { version: 1, bots: {}, tasks: {}, ripples: {} };
+}
+
+function collectBlobKeysFromAttachments(attachments?: OutboxAttachmentMeta[]): string[] {
+  if (!attachments || attachments.length === 0) return [];
+  const keys: string[] = [];
+  for (const a of attachments) {
+    if (a.localBlobKey) keys.push(a.localBlobKey);
+  }
+  return keys;
+}
+
+function toFileObject(entry: CachedBlobEntry, fallbackName: string, fallbackType?: string): File {
+  const name = entry.name || fallbackName || 'file';
+  const type = entry.mimeType || fallbackType || entry.blob.type || 'application/octet-stream';
+  if (typeof File !== 'undefined') {
+    if (entry.blob instanceof File && entry.blob.name === name) {
+      return entry.blob;
+    }
+    return new File([entry.blob], name, { type });
+  }
+  return Object.assign(entry.blob, { name, lastModified: Date.now() }) as unknown as File;
+}
+
+const EMPTY_BOT_ITEMS: BotOutboxItem[] = Object.freeze([]) as unknown as BotOutboxItem[];
+const EMPTY_TASK_ITEMS: TaskOutboxItem[] = Object.freeze([]) as unknown as TaskOutboxItem[];
+const EMPTY_RIPPLE_ITEMS: RippleOutboxItem[] = Object.freeze([]) as unknown as RippleOutboxItem[];
+
+export class ChatOutboxStore {
+  private storage: OutboxStorageLike | null;
+  private blobStore: OutboxBlobStore;
+  private origin: string;
+  private activeScope: string;
+  private scopes = new Map<string, StoredScopeData>();
+  private loadedScopes = new Set<string>();
+  private listeners = new Map<string, Set<() => void>>();
+
+  constructor(opts: {
+    scope?: string;
+    origin?: string;
+    storage?: OutboxStorageLike | null;
+    blobStore?: OutboxBlobStore;
+  } = {}) {
+    this.storage = opts.storage === undefined
+      ? (typeof localStorage !== 'undefined' ? localStorage : null)
+      : opts.storage;
+    this.blobStore = opts.blobStore ?? new MemoryAndIndexedDBBlobStore();
+    this.origin = opts.origin ?? defaultOrigin();
+    if (opts.scope) {
+      this.activeScope = opts.scope;
+    } else {
+      let remembered = '';
+      if (this.storage) {
+        try {
+          remembered = this.storage.getItem(`${LAST_SCOPE_PREFIX}${this.origin}`) || '';
+        } catch {
+          remembered = '';
+        }
+      }
+      this.activeScope = remembered || `origin:${this.origin}`;
+    }
+  }
+
+  getActiveScope(): string {
+    return this.activeScope;
+  }
+
+  setActiveScope(nextScope: string): void {
+    const clean = (nextScope || '').trim();
+    if (!clean || clean === this.activeScope) return;
+    const prevScope = this.activeScope;
+    this.activeScope = clean;
+    if (this.storage) {
+      try {
+        this.storage.setItem(`${LAST_SCOPE_PREFIX}${this.origin}`, clean);
+      } catch {}
+    }
+    this.ensureScopeLoaded(clean);
+    // Notify wildcard and all subscribed keys so active views pick up the resolved scope.
+    this.notifyAll();
+    void prevScope;
+  }
+
+  private ensureScopeLoaded(scope: string): StoredScopeData {
+    if (this.loadedScopes.has(scope)) {
+      let data = this.scopes.get(scope);
+      if (!data) {
+        data = emptyScopeData();
+        this.scopes.set(scope, data);
+      }
+      return data;
+    }
+    this.loadedScopes.add(scope);
+    const data = emptyScopeData();
+    let downgraded = false;
+    if (this.storage) {
+      try {
+        const raw = this.storage.getItem(`${STORAGE_PREFIX}${scope}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<StoredScopeData>;
+          if (parsed && parsed.version === 1) {
+            if (parsed.bots && typeof parsed.bots === 'object') {
+              for (const [botId, items] of Object.entries(parsed.bots)) {
+                if (!botId || !Array.isArray(items) || items.length === 0) continue;
+                const cleanItems: BotOutboxItem[] = [];
+                for (const it of items) {
+                  if (!it || typeof it.clientMsgId !== 'string' || !it.clientMsgId) continue;
+                  const wasSending = it.sendStatus === 'sending';
+                  if (wasSending) downgraded = true;
+                  cleanItems.push({
+                    ...it,
+                    id: it.id || localOutboxMessageId(it.clientMsgId),
+                    botId: it.botId || botId,
+                    text: typeof it.text === 'string' ? it.text : '',
+                    createdAt: typeof it.createdAt === 'string' && it.createdAt ? it.createdAt : new Date().toISOString(),
+                    sendStatus: 'failed',
+                    sendError: typeof it.sendError === 'string' ? it.sendError : undefined,
+                  });
+                }
+                if (cleanItems.length > 0) data.bots[botId] = cleanItems;
+              }
+            }
+            if (parsed.tasks && typeof parsed.tasks === 'object') {
+              for (const [taskId, items] of Object.entries(parsed.tasks)) {
+                if (!taskId || !Array.isArray(items) || items.length === 0) continue;
+                const cleanItems: TaskOutboxItem[] = [];
+                for (const it of items) {
+                  if (!it || typeof it.clientMsgId !== 'string' || !it.clientMsgId) continue;
+                  const wasSending = it.sendStatus === 'sending';
+                  if (wasSending) downgraded = true;
+                  cleanItems.push({
+                    ...it,
+                    id: it.id || localOutboxMessageId(it.clientMsgId),
+                    taskId: it.taskId || taskId,
+                    botId: typeof it.botId === 'string' ? it.botId : '',
+                    text: typeof it.text === 'string' ? it.text : '',
+                    createdAt: typeof it.createdAt === 'string' && it.createdAt ? it.createdAt : new Date().toISOString(),
+                    sendStatus: 'failed',
+                    sendError: typeof it.sendError === 'string' ? it.sendError : undefined,
+                  });
+                }
+                if (cleanItems.length > 0) data.tasks[taskId] = cleanItems;
+              }
+            }
+            if (parsed.ripples && typeof parsed.ripples === 'object') {
+              for (const [rippleId, items] of Object.entries(parsed.ripples)) {
+                if (!rippleId || !Array.isArray(items) || items.length === 0) continue;
+                const cleanItems: RippleOutboxItem[] = [];
+                for (const it of items) {
+                  if (!it || typeof it.id !== 'string' || !it.id || typeof it.body !== 'string') continue;
+                  const wasSending = it.sendStatus === 'sending';
+                  if (wasSending) downgraded = true;
+                  cleanItems.push({
+                    ...it,
+                    rippleId: it.rippleId || rippleId,
+                    createdAt: typeof it.createdAt === 'string' && it.createdAt ? it.createdAt : new Date().toISOString(),
+                    sendStatus: 'failed',
+                    sendError: typeof it.sendError === 'string' ? it.sendError : undefined,
+                  });
+                }
+                if (cleanItems.length > 0) data.ripples[rippleId] = cleanItems;
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore corrupt storage entry
+      }
+    }
+    this.scopes.set(scope, data);
+    if (downgraded) {
+      this.persistScope(scope);
+    }
+    return data;
+  }
+
+  private persistScope(scope: string): void {
+    if (!this.storage) return;
+    const data = this.scopes.get(scope);
+    const key = `${STORAGE_PREFIX}${scope}`;
+    const hasAny = Boolean(
+      data &&
+      (Object.keys(data.bots).length > 0 ||
+        Object.keys(data.tasks).length > 0 ||
+        Object.keys(data.ripples).length > 0)
+    );
+    try {
+      if (!hasAny) {
+        this.storage.removeItem(key);
+      } else {
+        this.storage.setItem(key, JSON.stringify(data));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  subscribe(key: string, fn: () => void): () => void {
+    let set = this.listeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(key, set);
+    }
+    set.add(fn);
+    return () => {
+      const cur = this.listeners.get(key);
+      if (!cur) return;
+      cur.delete(fn);
+      if (cur.size === 0) this.listeners.delete(key);
+    };
+  }
+
+  private notify(key: string): void {
+    const exact = this.listeners.get(key);
+    if (exact) {
+      for (const fn of exact) fn();
+    }
+    const wildcard = this.listeners.get('*');
+    if (wildcard) {
+      for (const fn of wildcard) fn();
+    }
+  }
+
+  private notifyAll(): void {
+    const called = new Set<() => void>();
+    for (const set of this.listeners.values()) {
+      for (const fn of set) {
+        if (called.has(fn)) continue;
+        called.add(fn);
+        fn();
+      }
+    }
+  }
+
+  // --- Bot Outbox ---
+
+  getBotItems(botId: string, scope = this.activeScope): BotOutboxItem[] {
+    if (!botId) return EMPTY_BOT_ITEMS;
+    const data = this.ensureScopeLoaded(scope);
+    return data.bots[botId] || EMPTY_BOT_ITEMS;
+  }
+
+  getBotItem(botId: string, clientMsgId: string, scope = this.activeScope): BotOutboxItem | undefined {
+    if (!botId || !clientMsgId) return undefined;
+    return this.getBotItems(botId, scope).find((it) => it.clientMsgId === clientMsgId);
+  }
+
+  hasSendingBotItems(botId: string, scope = this.activeScope): boolean {
+    const items = this.getBotItems(botId, scope);
+    for (let i = 0; i < items.length; i += 1) {
+      if (items[i].sendStatus === 'sending') return true;
+    }
+    return false;
+  }
+
+  listBotIdsWithItems(scope = this.activeScope): string[] {
+    const data = this.ensureScopeLoaded(scope);
+    return Object.keys(data.bots);
+  }
+
+  upsertBotItem(
+    item: BotOutboxItem,
+    filesByBlobKey?: Map<string, { blob: Blob; name: string; mimeType: string }>,
+    scope = this.activeScope,
+  ): BotOutboxItem {
+    const normalized: BotOutboxItem = {
+      ...item,
+      id: item.id || localOutboxMessageId(item.clientMsgId),
+    };
+    if (filesByBlobKey && filesByBlobKey.size > 0) {
+      for (const [k, v] of filesByBlobKey.entries()) {
+        void this.blobStore.put(k, v.blob, v.name, v.mimeType);
+      }
+    }
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.bots[normalized.botId] || [];
+    const idx = prev.findIndex((x) => x.clientMsgId === normalized.clientMsgId);
+    let next: BotOutboxItem[];
+    if (idx >= 0) {
+      next = prev.slice();
+      next[idx] = normalized;
+    } else {
+      next = [...prev, normalized];
+      if (next.length > MAX_OUTBOX_ITEMS_PER_BUCKET) {
+        const dropped = next.slice(0, next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
+        next = next.slice(next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
+        const dropKeys = dropped.flatMap((d) => collectBlobKeysFromAttachments(d.attachments));
+        if (dropKeys.length > 0) void this.blobStore.deleteMany(dropKeys);
+      }
+    }
+    data.bots[normalized.botId] = next;
+    this.persistScope(scope);
+    this.notify(`bot:${normalized.botId}`);
+    return normalized;
+  }
+
+  updateBotItem(
+    botId: string,
+    clientMsgId: string,
+    patch: Partial<Pick<BotOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments'>>,
+    scope = this.activeScope,
+  ): BotOutboxItem | null {
+    if (!botId || !clientMsgId) return null;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.bots[botId];
+    if (!prev || prev.length === 0) return null;
+    const idx = prev.findIndex((x) => x.clientMsgId === clientMsgId);
+    if (idx < 0) return null;
+    const updated: BotOutboxItem = { ...prev[idx], ...patch };
+    const next = prev.slice();
+    next[idx] = updated;
+    data.bots[botId] = next;
+    this.persistScope(scope);
+    this.notify(`bot:${botId}`);
+    return updated;
+  }
+
+  removeBotItem(botId: string, clientMsgId: string, scope = this.activeScope): boolean {
+    if (!botId || !clientMsgId) return false;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.bots[botId];
+    if (!prev || prev.length === 0) return false;
+    const idx = prev.findIndex((x) => x.clientMsgId === clientMsgId);
+    if (idx < 0) return false;
+    const removed = prev[idx];
+    const next = prev.filter((x) => x.clientMsgId !== clientMsgId);
+    if (next.length === 0) delete data.bots[botId];
+    else data.bots[botId] = next;
+    const blobKeys = collectBlobKeysFromAttachments(removed.attachments);
+    if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
+    this.persistScope(scope);
+    this.notify(`bot:${botId}`);
+    return true;
+  }
+
+  clearBot(botId: string, scope = this.activeScope): void {
+    if (!botId) return;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.bots[botId];
+    if (!prev || prev.length === 0) return;
+    delete data.bots[botId];
+    const blobKeys = prev.flatMap((it) => collectBlobKeysFromAttachments(it.attachments));
+    if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
+    this.persistScope(scope);
+    this.notify(`bot:${botId}`);
+  }
+
+  reconcileBotItems(
+    botId: string,
+    confirmedClientMsgIds: ReadonlySet<string>,
+    scope = this.activeScope,
+  ): boolean {
+    if (!botId || confirmedClientMsgIds.size === 0) return false;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.bots[botId];
+    if (!prev || prev.length === 0) return false;
+    const kept: BotOutboxItem[] = [];
+    const removedBlobKeys: string[] = [];
+    let removedAny = false;
+    for (const it of prev) {
+      if (confirmedClientMsgIds.has(it.clientMsgId)) {
+        removedAny = true;
+        removedBlobKeys.push(...collectBlobKeysFromAttachments(it.attachments));
+      } else {
+        kept.push(it);
+      }
+    }
+    if (!removedAny) return false;
+    if (kept.length === 0) delete data.bots[botId];
+    else data.bots[botId] = kept;
+    if (removedBlobKeys.length > 0) void this.blobStore.deleteMany(removedBlobKeys);
+    this.persistScope(scope);
+    this.notify(`bot:${botId}`);
+    return true;
+  }
+
+  // --- Task Outbox ---
+
+  getTaskItems(taskId: string, scope = this.activeScope): TaskOutboxItem[] {
+    if (!taskId) return EMPTY_TASK_ITEMS;
+    const data = this.ensureScopeLoaded(scope);
+    return data.tasks[taskId] || EMPTY_TASK_ITEMS;
+  }
+
+  getTaskItem(taskId: string, clientMsgId: string, scope = this.activeScope): TaskOutboxItem | undefined {
+    if (!taskId || !clientMsgId) return undefined;
+    return this.getTaskItems(taskId, scope).find((it) => it.clientMsgId === clientMsgId);
+  }
+
+  upsertTaskItem(
+    item: TaskOutboxItem,
+    filesByBlobKey?: Map<string, { blob: Blob; name: string; mimeType: string }>,
+    scope = this.activeScope,
+  ): TaskOutboxItem {
+    const normalized: TaskOutboxItem = {
+      ...item,
+      id: item.id || localOutboxMessageId(item.clientMsgId),
+    };
+    if (filesByBlobKey && filesByBlobKey.size > 0) {
+      for (const [k, v] of filesByBlobKey.entries()) {
+        void this.blobStore.put(k, v.blob, v.name, v.mimeType);
+      }
+    }
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.tasks[normalized.taskId] || [];
+    const idx = prev.findIndex((x) => x.clientMsgId === normalized.clientMsgId);
+    let next: TaskOutboxItem[];
+    if (idx >= 0) {
+      next = prev.slice();
+      next[idx] = normalized;
+    } else {
+      next = [...prev, normalized];
+      if (next.length > MAX_OUTBOX_ITEMS_PER_BUCKET) {
+        const dropped = next.slice(0, next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
+        next = next.slice(next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
+        const dropKeys = dropped.flatMap((d) => collectBlobKeysFromAttachments(d.attachments));
+        if (dropKeys.length > 0) void this.blobStore.deleteMany(dropKeys);
+      }
+    }
+    data.tasks[normalized.taskId] = next;
+    this.persistScope(scope);
+    this.notify(`task:${normalized.taskId}`);
+    return normalized;
+  }
+
+  updateTaskItem(
+    taskId: string,
+    clientMsgId: string,
+    patch: Partial<Pick<TaskOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments'>>,
+    scope = this.activeScope,
+  ): TaskOutboxItem | null {
+    if (!taskId || !clientMsgId) return null;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.tasks[taskId];
+    if (!prev || prev.length === 0) return null;
+    const idx = prev.findIndex((x) => x.clientMsgId === clientMsgId);
+    if (idx < 0) return null;
+    const updated: TaskOutboxItem = { ...prev[idx], ...patch };
+    const next = prev.slice();
+    next[idx] = updated;
+    data.tasks[taskId] = next;
+    this.persistScope(scope);
+    this.notify(`task:${taskId}`);
+    return updated;
+  }
+
+  removeTaskItem(taskId: string, clientMsgId: string, scope = this.activeScope): boolean {
+    if (!taskId || !clientMsgId) return false;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.tasks[taskId];
+    if (!prev || prev.length === 0) return false;
+    const idx = prev.findIndex((x) => x.clientMsgId === clientMsgId);
+    if (idx < 0) return false;
+    const removed = prev[idx];
+    const next = prev.filter((x) => x.clientMsgId !== clientMsgId);
+    if (next.length === 0) delete data.tasks[taskId];
+    else data.tasks[taskId] = next;
+    const blobKeys = collectBlobKeysFromAttachments(removed.attachments);
+    if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
+    this.persistScope(scope);
+    this.notify(`task:${taskId}`);
+    return true;
+  }
+
+  reconcileTaskItems(
+    taskId: string,
+    confirmedClientMsgIds: ReadonlySet<string>,
+    scope = this.activeScope,
+  ): boolean {
+    if (!taskId || confirmedClientMsgIds.size === 0) return false;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.tasks[taskId];
+    if (!prev || prev.length === 0) return false;
+    const kept: TaskOutboxItem[] = [];
+    const removedBlobKeys: string[] = [];
+    let removedAny = false;
+    for (const it of prev) {
+      if (confirmedClientMsgIds.has(it.clientMsgId)) {
+        removedAny = true;
+        removedBlobKeys.push(...collectBlobKeysFromAttachments(it.attachments));
+      } else {
+        kept.push(it);
+      }
+    }
+    if (!removedAny) return false;
+    if (kept.length === 0) delete data.tasks[taskId];
+    else data.tasks[taskId] = kept;
+    if (removedBlobKeys.length > 0) void this.blobStore.deleteMany(removedBlobKeys);
+    this.persistScope(scope);
+    this.notify(`task:${taskId}`);
+    return true;
+  }
+
+  // --- Ripple Outbox ---
+
+  getRippleItems(rippleId: string, scope = this.activeScope): RippleOutboxItem[] {
+    if (!rippleId) return EMPTY_RIPPLE_ITEMS;
+    const data = this.ensureScopeLoaded(scope);
+    return data.ripples[rippleId] || EMPTY_RIPPLE_ITEMS;
+  }
+
+  upsertRippleItem(item: RippleOutboxItem, scope = this.activeScope): RippleOutboxItem {
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.ripples[item.rippleId] || [];
+    const idx = prev.findIndex((x) => x.id === item.id);
+    let next: RippleOutboxItem[];
+    if (idx >= 0) {
+      next = prev.slice();
+      next[idx] = item;
+    } else {
+      next = [...prev, item];
+      if (next.length > MAX_OUTBOX_ITEMS_PER_BUCKET) {
+        next = next.slice(next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
+      }
+    }
+    data.ripples[item.rippleId] = next;
+    this.persistScope(scope);
+    this.notify(`ripple:${item.rippleId}`);
+    return item;
+  }
+
+  updateRippleItem(
+    rippleId: string,
+    id: string,
+    patch: Partial<Pick<RippleOutboxItem, 'sendStatus' | 'sendError'>>,
+    scope = this.activeScope,
+  ): RippleOutboxItem | null {
+    if (!rippleId || !id) return null;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.ripples[rippleId];
+    if (!prev || prev.length === 0) return null;
+    const idx = prev.findIndex((x) => x.id === id);
+    if (idx < 0) return null;
+    const updated: RippleOutboxItem = { ...prev[idx], ...patch };
+    const next = prev.slice();
+    next[idx] = updated;
+    data.ripples[rippleId] = next;
+    this.persistScope(scope);
+    this.notify(`ripple:${rippleId}`);
+    return updated;
+  }
+
+  removeRippleItem(rippleId: string, id: string, scope = this.activeScope): boolean {
+    if (!rippleId || !id) return false;
+    const data = this.ensureScopeLoaded(scope);
+    const prev = data.ripples[rippleId];
+    if (!prev || prev.length === 0) return false;
+    const idx = prev.findIndex((x) => x.id === id);
+    if (idx < 0) return false;
+    const next = prev.filter((x) => x.id !== id);
+    if (next.length === 0) delete data.ripples[rippleId];
+    else data.ripples[rippleId] = next;
+    this.persistScope(scope);
+    this.notify(`ripple:${rippleId}`);
+    return true;
+  }
+
+  // --- Attachment Re-upload Helper (410 attachment_expired) ---
+
+  async getAttachmentFile(att: OutboxAttachmentMeta): Promise<File | null> {
+    if (!att.localBlobKey) return null;
+    const entry = await this.blobStore.get(att.localBlobKey);
+    if (!entry) return null;
+    return toFileObject(entry, att.name, att.mimeType);
+  }
+
+  async reuploadExpiredAttachments(
+    botId: string,
+    attachments: OutboxAttachmentMeta[] | undefined,
+    missingMediaIds: string[] | undefined,
+    uploadFn: (botId: string, file: File) => Promise<{ media: MessageMedia }>,
+  ): Promise<{ mediaIds: string[]; attachments: OutboxAttachmentMeta[] }> {
+    if (!attachments || attachments.length === 0) {
+      throw new Error('Attachment expired and cannot be re-uploaded');
+    }
+    const missingSet = missingMediaIds && missingMediaIds.length > 0 ? new Set(missingMediaIds) : null;
+    const nextAttachments: OutboxAttachmentMeta[] = [];
+    const nextMediaIds: string[] = [];
+    for (let i = 0; i < attachments.length; i += 1) {
+      const att = attachments[i];
+      const needsReupload = !missingSet || missingSet.has(att.mediaId);
+      if (!needsReupload) {
+        nextAttachments.push(att);
+        nextMediaIds.push(att.mediaId);
+        continue;
+      }
+      const file = await this.getAttachmentFile(att);
+      if (!file) {
+        throw new Error(`Attachment expired: ${att.name}`);
+      }
+      const res = await uploadFn(botId, file);
+      const newId = res.media.id;
+      const updatedAtt: OutboxAttachmentMeta = {
+        ...att,
+        mediaId: newId,
+        url: res.media.url || `/api/media/${encodeURIComponent(newId)}`,
+        mimeType: res.media.mimeType || att.mimeType,
+        size: res.media.size ?? att.size,
+      };
+      nextAttachments.push(updatedAtt);
+      nextMediaIds.push(newId);
+    }
+    return { mediaIds: nextMediaIds, attachments: nextAttachments };
+  }
+
+  async sendWithAttachmentRetry<T>(opts: {
+    botId: string;
+    mediaIds?: string[];
+    attachments?: OutboxAttachmentMeta[];
+    send: (mediaIds: string[] | undefined) => Promise<T>;
+    upload: (botId: string, file: File) => Promise<{ media: MessageMedia }>;
+    onAttachmentsUpdated?: (mediaIds: string[], attachments: OutboxAttachmentMeta[]) => void;
+  }): Promise<T> {
+    try {
+      return await opts.send(opts.mediaIds);
+    } catch (err) {
+      const apiErr = err as { status?: unknown; code?: unknown; missingMediaIds?: unknown } | null;
+      const isExpired = Boolean(
+        apiErr && (apiErr.status === 410 || apiErr.code === 'attachment_expired'),
+      );
+      if (!isExpired || !opts.attachments || opts.attachments.length === 0) {
+        throw err;
+      }
+      const missingMediaIds = Array.isArray(apiErr?.missingMediaIds)
+        ? apiErr.missingMediaIds.filter((x): x is string => typeof x === 'string')
+        : undefined;
+      const reuploaded = await this.reuploadExpiredAttachments(
+        opts.botId,
+        opts.attachments,
+        missingMediaIds,
+        opts.upload,
+      );
+      opts.onAttachmentsUpdated?.(reuploaded.mediaIds, reuploaded.attachments);
+      return await opts.send(reuploaded.mediaIds);
+    }
+  }
+}
+
+export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'copy' | 'delete_failed';
+
+export function getMessageContextMenuActions(
+  msg: Pick<ChatMessage, 'sendStatus' | 'text'>,
+  selectedText = '',
+): MessageContextMenuActionId[] {
+  const hasCopy = Boolean((selectedText || msg.text || '').trim());
+  if (msg.sendStatus === 'failed') {
+    const actions: MessageContextMenuActionId[] = ['retry'];
+    if (hasCopy) actions.push('copy');
+    actions.push('delete_failed');
+    return actions;
+  }
+  if (msg.sendStatus === 'sending') {
+    return hasCopy ? ['copy'] : [];
+  }
+  const actions: MessageContextMenuActionId[] = [];
+  if (selectedText) actions.push('quote');
+  actions.push('reply');
+  if (hasCopy) actions.push('copy');
+  return actions;
+}
+
+export interface UserSendStatusView {
+  kind: 'sending' | 'failed' | 'sent';
+  showRetryButton: boolean;
+  showHoverReply: boolean;
+  statusLabelKey: 'msgSending' | 'msgSendFailedTapRetry' | null;
+}
+
+export function resolveUserSendStatusView(msg: Pick<ChatMessage, 'sendStatus'>): UserSendStatusView {
+  if (msg.sendStatus === 'sending') {
+    return {
+      kind: 'sending',
+      showRetryButton: false,
+      showHoverReply: false,
+      statusLabelKey: 'msgSending',
+    };
+  }
+  if (msg.sendStatus === 'failed') {
+    return {
+      kind: 'failed',
+      showRetryButton: true,
+      showHoverReply: false,
+      statusLabelKey: 'msgSendFailedTapRetry',
+    };
+  }
+  return {
+    kind: 'sent',
+    showRetryButton: false,
+    showHoverReply: true,
+    statusLabelKey: null,
+  };
+}
+
+export const chatOutboxStore = new ChatOutboxStore();

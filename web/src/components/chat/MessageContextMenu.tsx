@@ -1,7 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatMessage, ResolvedLang } from '../../types';
+import { getMessageContextMenuActions, type MessageContextMenuActionId } from '../../lib/chatOutbox';
 import { translate } from '../../lib/i18n';
+
+export { getMessageContextMenuActions, type MessageContextMenuActionId };
 
 export interface MessageContextMenuState {
   msg: ChatMessage;
@@ -13,12 +16,22 @@ export interface MessageContextMenuState {
 interface MessageContextMenuProps {
   menu: MessageContextMenuState | null;
   lang: ResolvedLang;
-  onReply: (msg: ChatMessage, quote?: string) => void;
+  onReply?: (msg: ChatMessage, quote?: string) => void;
+  onRetryFailed?: (msg: ChatMessage) => void;
+  onDeleteFailed?: (msg: ChatMessage) => void;
   onCopy: (text: string) => void;
   onClose: () => void;
 }
 
-export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({ menu, lang, onReply, onCopy, onClose }) => {
+export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
+  menu,
+  lang,
+  onReply,
+  onRetryFailed,
+  onDeleteFailed,
+  onCopy,
+  onClose,
+}) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
@@ -64,17 +77,36 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({ menu, la
   }, [menu]);
 
   if (!menu || typeof document === 'undefined') return null;
+  const actions = getMessageContextMenuActions(menu.msg, menu.selectedText);
+  if (actions.length === 0) return null;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const menuW = 196;
-  const menuH = menu.selectedText ? 132 : 92;
+  const menuH = actions.length * 40 + 12;
   const left = pos?.left ?? Math.max(8, Math.min(menu.x, vw - menuW - 8));
   const top = pos?.top ?? Math.max(8, Math.min(menu.y, vh - menuH - 8));
   const copySource = menu.selectedText || menu.msg.text || '';
 
   return createPortal(
     <div ref={menuRef} className="msg-ctx-menu" role="menu" style={{ left, top }}>
-      {menu.selectedText && (
+      {actions.includes('retry') && onRetryFailed && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item"
+          onClick={() => {
+            onRetryFailed(menu.msg);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+          <span>{t('msgRetrySend')}</span>
+        </button>
+      )}
+      {actions.includes('quote') && onReply && (
         <button
           type="button"
           role="menuitem"
@@ -91,22 +123,24 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({ menu, la
           <span>{t('msgQuoteSelection')}</span>
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        className="msg-ctx-item"
-        onClick={() => {
-          onReply(menu.msg);
-          onClose();
-        }}
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <polyline points="9 17 4 12 9 7" />
-          <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
-        </svg>
-        <span>{t('msgReply')}</span>
-      </button>
-      {copySource.trim() && (
+      {actions.includes('reply') && onReply && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item"
+          onClick={() => {
+            onReply(menu.msg);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="9 17 4 12 9 7" />
+            <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+          </svg>
+          <span>{t('msgReply')}</span>
+        </button>
+      )}
+      {actions.includes('copy') && (
         <button
           type="button"
           role="menuitem"
@@ -121,6 +155,24 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({ menu, la
             <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
           </svg>
           <span>{t('copy')}</span>
+        </button>
+      )}
+      {actions.includes('delete_failed') && onDeleteFailed && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item is-danger"
+          onClick={() => {
+            onDeleteFailed(menu.msg);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 6h18" />
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+          </svg>
+          <span>{t('msgDeleteFailed')}</span>
         </button>
       )}
     </div>,

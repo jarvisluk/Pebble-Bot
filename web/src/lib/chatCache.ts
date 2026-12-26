@@ -248,7 +248,8 @@ export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
     a.durationMs !== b.durationMs || a.generationDurationMs !== b.generationDurationMs || a.costUsd !== b.costUsd || a.outputTokens !== b.outputTokens ||
     a.cacheReadTokens !== b.cacheReadTokens || a.cacheWriteTokens !== b.cacheWriteTokens ||
     a.contextTokens !== b.contextTokens || a.cacheHitRate !== b.cacheHitRate ||
-    a.coldReason !== b.coldReason || a.botReadAt !== b.botReadAt || a.steered !== b.steered
+    a.coldReason !== b.coldReason || a.botReadAt !== b.botReadAt || a.steered !== b.steered ||
+    a.sendStatus !== b.sendStatus || a.sendError !== b.sendError || a.clientMsgId !== b.clientMsgId
   ) {
     return false;
   }

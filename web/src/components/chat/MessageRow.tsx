@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { getSelectionTextInContainer, shouldCollapseBubbleText, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
+import { resolveUserSendStatusView } from '../../lib/chatOutbox';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => import('../ActionCard').then((m) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => import('./ChatErrorCard').then((m) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => import('../stage/StageJumpCard').then((m) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => import('./SubBotCard').then((m) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
 const EMPTY_MEDIA: MessageMedia[] = [];
 const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const NOOP_HL_SUBSCRIBE = () => () => {}; const ZERO_HL_VERSION = () => 0; interface CollabRowProps { peerId: string; peerName: string; peerColor?: string; peerAvatar?: string; midsAttr: string; itemCount: number; createdAt: string; showStamp: boolean; freshClass: string; lang: ResolvedLang; onOpenCollab?: (peerId: string) => void; }
@@ -25,6 +26,7 @@ interface MessageRowProps {
   onToggleReply: (id: string) => void;
   onPreviewImage: (media: MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
+  onRetryFailedMessage?: (msg: ChatMessage) => void;
   onJumpToMessage?: (messageId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
   bots?: BotStatus[];
@@ -50,7 +52,7 @@ interface MessageRowProps {
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -130,15 +132,72 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   }
   const { toolCount, durText, baseFoot, ctxFoot, costFoot } = metaFoot;
   if (m.role === 'user') {
-    const via = m.from && !['web', 'user', 'cli'].includes(m.from) ? (<div className="label">{t('fromLabel', { from: m.from })}</div>) : null; const userFiles = m.media && m.media.length > 0 ? m.media.filter((x) => !isImageMedia(x)) : EMPTY_MEDIA; const hasText = Boolean(m.text && m.text.trim()); const showBubble = hasText || userFiles.length > 0 || Boolean(m.replyTo);
+    const via = m.from && !['web', 'user', 'cli'].includes(m.from) ? (<div className="label">{t('fromLabel', { from: m.from })}</div>) : null;
+    const userFiles = m.media && m.media.length > 0 ? m.media.filter((x) => !isImageMedia(x)) : EMPTY_MEDIA;
+    const hasText = Boolean(m.text && m.text.trim());
+    const showBubble = hasText || userFiles.length > 0 || Boolean(m.replyTo);
+    const sendView = resolveUserSendStatusView(m);
+    const isSending = sendView.kind === 'sending';
+    const isFailed = sendView.kind === 'failed';
+    const retryIconBtn = sendView.showRetryButton ? (
+      <button
+        type="button"
+        className="msg-failed-retry-btn"
+        aria-label={t('msgRetrySend')}
+        title={m.sendError || t('msgRetrySend')}
+        onClick={() => onRetryFailedMessage?.(m)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" />
+          <path d="M12 7.5v5.5" />
+          <circle cx="12" cy="16.2" r="0.9" fill="currentColor" stroke="none" />
+        </svg>
+      </button>
+    ) : null;
     return (
       <>
         {stampEl}
-        <div className={`msg me${freshClass}`} data-mid={m.id} data-msg-role={m.role}>
+        <div className={`msg me${freshClass}${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`} data-mid={m.id} data-msg-role={m.role} data-send-status={m.sendStatus || undefined}>
           {via}
-          <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
-          {showBubble && (<div className="msg-bubble-row is-me">{onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}<div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)} {hasText ? (hasUserImages ? (<UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null} {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} />)}</div></div>)}
-          {(() => { const isRead = Boolean((m.botReadAt && m.botReadAt.trim()) || inferredRead); return (<div className={`msg-steer-status${isRead ? ' is-read' : ''}`}>{isRead && (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4.5 4.5L19 8" /></svg>)}<span>{isRead ? t('queueSteerRead') : m.steered ? t('queueSteerUnread') : t('msgBotUnread')}</span></div>); })()}
+          {!showBubble && isFailed ? (
+            <div className="msg-bubble-row is-me">
+              {retryIconBtn}
+              <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
+            </div>
+          ) : (
+            <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
+          )}
+          {showBubble && (
+            <div className="msg-bubble-row is-me">
+              {retryIconBtn}
+              {sendView.showHoverReply && onReplyMessage && (
+                <button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg>
+                </button>
+              )}
+              <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`}>
+                {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
+                {hasText ? (hasUserImages ? (<UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}
+                {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} />)}
+              </div>
+            </div>
+          )}
+          {isSending ? (
+            <div className="msg-steer-status is-sending" role="status">
+              <span>{t('msgSending')}</span>
+            </div>
+          ) : isFailed ? (
+            <div className="msg-steer-status is-failed">
+              <button
+                type="button"
+                className="msg-failed-status-btn"
+                title={m.sendError || t('msgSendFailed')}
+                onClick={() => onRetryFailedMessage?.(m)}
+              >
+                <span>{t('msgSendFailedTapRetry')}</span>
+              </button>
+            </div>
+          ) : (() => { const isRead = Boolean((m.botReadAt && m.botReadAt.trim()) || inferredRead); return (<div className={`msg-steer-status${isRead ? ' is-read' : ''}`}>{isRead && (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 13l4.5 4.5L19 8" /></svg>)}<span>{isRead ? t('queueSteerRead') : m.steered ? t('queueSteerUnread') : t('msgBotUnread')}</span></div>); })()}
         </div>
       </>
     );
