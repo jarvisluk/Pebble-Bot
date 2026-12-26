@@ -451,6 +451,23 @@ def distribute_testflight_public(
     bar_state = inc.get(("betaAppReviewSubmissions", bar_id), {}).get("betaReviewState") if bar_id else None
     attached_gids = {g["id"] for g in (rels.get("betaGroups") or {}).get("data", [])}
 
+    # Ensure internal testing groups (exempt from Beta App Review) also receive the latest build immediately.
+    for ig in groups_resp.get("data", []):
+        if (ig.get("attributes") or {}).get("isInternalGroup"):
+            ig_id = ig["id"]
+            if ig_id not in attached_gids:
+                if dry_run:
+                    print(f"DRY-RUN: Would also attach build {cand_mver} ({bnum}) to internal group '{ig['attributes'].get('name')}'")
+                else:
+                    if ba.get("usesNonExemptEncryption") is None:
+                        client.req("PATCH", f"/v1/builds/{bid}", {
+                            "data": {"type": "builds", "id": bid, "attributes": {"usesNonExemptEncryption": False}}
+                        })
+                    client.req("POST", f"/v1/betaGroups/{ig_id}/relationships/builds", {
+                        "data": [{"type": "builds", "id": bid}]
+                    })
+                    print(f"OK: Attached build {cand_mver} ({bnum}) to internal group '{ig['attributes'].get('name')}' (instant IN_BETA_TESTING)")
+
     if pub_gid in attached_gids and (
         ext_state in {"IN_BETA_TESTING", "WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW", "BETA_APPROVED"}
         or bar_state in {"WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED"}
