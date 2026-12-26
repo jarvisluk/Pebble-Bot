@@ -500,13 +500,23 @@ extension MarkdownText {
         }
         @inline(__always)
         func flushPlain(upTo limit: String.Index? = nil) {
-            commitPlainRun(upTo: limit ?? i)
-            if !plainBuf.isEmpty {
-                var a = AttributedString(plainBuf)
-                a.foregroundColor = baseColor
-                result.append(a)
-                plainBuf.removeAll(keepingCapacity: true)
+            let stop = limit ?? i
+            if plainBuf.isEmpty {
+                if let start = plainRunStart {
+                    plainRunStart = nil
+                    if stop > start {
+                        var a = AttributedString(src[start..<stop])
+                        a.foregroundColor = baseColor
+                        result.append(a)
+                    }
+                }
+                return
             }
+            commitPlainRun(upTo: stop)
+            var a = AttributedString(plainBuf)
+            a.foregroundColor = baseColor
+            result.append(a)
+            plainBuf.removeAll(keepingCapacity: true)
         }
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) {
             if hasNoInlineSyntax(sub) {
@@ -923,6 +933,30 @@ extension MarkdownText {
     }
     private static func findByteRunUTF8(_ u: String.UTF8View, from start: String.Index, byte: UInt8, count: Int) -> String.Index? {
         let end = u.endIndex
+        guard start < end else { return nil }
+        let startOffset = u.distance(from: u.startIndex, to: start)
+        let fastOffset: Int?? = u.withContiguousStorageIfAvailable { buf -> Int? in
+            guard let base = buf.baseAddress else { return nil }
+            let total = buf.count
+            var pos = startOffset
+            while pos < total {
+                guard let hit = memchr(base.advanced(by: pos), Int32(byte), total - pos) else { return nil }
+                let idx = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                if count == 1 { return idx }
+                var p = idx + 1
+                var k = 1
+                while k < count && p < total && buf[p] == byte {
+                    p &+= 1
+                    k &+= 1
+                }
+                if k == count { return idx }
+                pos = idx + 1
+            }
+            return nil
+        }
+        if let found = fastOffset {
+            return found.map { u.index(u.startIndex, offsetBy: $0) }
+        }
         var i = start
         while i < end {
             if u[i] == byte {

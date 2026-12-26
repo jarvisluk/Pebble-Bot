@@ -328,34 +328,68 @@ enum SyntaxHighlighter {
 
     // MARK: - Single-Pass UTF-16 Tokenizer -> NSMutableAttributedString
 
+    private static func isAllASCII(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard let base = buf.baseAddress else { return true }
+        let n = buf.count
+        var i = 0
+        while i + 8 <= n {
+            var w: UInt64 = 0
+            memcpy(&w, base.advanced(by: i), 8)
+            if (w & 0x8080_8080_8080_8080) != 0 { return false }
+            i += 8
+        }
+        while i < n {
+            if (buf[i] & 0x80) != 0 { return false }
+            i += 1
+        }
+        return true
+    }
+
+    private static func applyFamily<U: FixedWidthInteger & UnsignedInteger>(
+        _ out: NSMutableAttributedString,
+        _ buf: UnsafeBufferPointer<U>,
+        family fam: LangFamily,
+        colors c: ResolvedColors
+    ) {
+        switch fam {
+        case .diff:
+            applyDiff(out, buf, colors: c)
+        case .html:
+            applyHTML(out, buf, colors: c)
+        case .json:
+            applyJSON(out, buf, colors: c)
+        case .yaml, .toml:
+            applyConfig(out, buf, family: fam, colors: c)
+        case .dockerfile, .makefile:
+            applyBuildFile(out, buf, family: fam, colors: c)
+        case .css:
+            applyCSS(out, buf, colors: c)
+        default:
+            applyCode(out, buf, family: fam, colors: c)
+        }
+    }
+
     private static func highlightImpl(_ source: String, family fam: LangFamily, colors c: ResolvedColors) -> AttributedString {
+        guard !source.isEmpty else { return AttributedString("") }
         let out = NSMutableAttributedString(string: source, attributes: [.foregroundColor: c.text])
-        let units = Array(source.utf16)
-        guard !units.isEmpty else { return AttributedString(out) }
         out.beginEditing()
-        units.withUnsafeBufferPointer { buf in
-            switch fam {
-            case .diff:
-                applyDiff(out, buf, colors: c)
-            case .html:
-                applyHTML(out, buf, colors: c)
-            case .json:
-                applyJSON(out, buf, colors: c)
-            case .yaml, .toml:
-                applyConfig(out, buf, family: fam, colors: c)
-            case .dockerfile, .makefile:
-                applyBuildFile(out, buf, family: fam, colors: c)
-            case .css:
-                applyCSS(out, buf, colors: c)
-            default:
-                applyCode(out, buf, family: fam, colors: c)
+        let usedUTF8 = source.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            guard !buf.isEmpty else { return true }
+            guard isAllASCII(buf) else { return false }
+            applyFamily(out, buf, family: fam, colors: c)
+            return true
+        } ?? false
+        if !usedUTF8 {
+            let units = Array(source.utf16)
+            units.withUnsafeBufferPointer { buf in
+                applyFamily(out, buf, family: fam, colors: c)
             }
         }
         out.endEditing()
         return AttributedString(out)
     }
 
-    // MARK: - UTF-16 Fast Predicates
+    // MARK: - ASCII/UTF-16 Fast Predicates
 
     @inline(__always) private static func setFG(_ out: NSMutableAttributedString, _ start: Int, _ end: Int, _ color: PlatformColor) {
         if start < end {
@@ -369,26 +403,26 @@ enum SyntaxHighlighter {
         }
     }
 
-    @inline(__always) private static func isDigit(_ u: UInt16) -> Bool { u >= 48 && u <= 57 }
-    @inline(__always) private static func isUpper(_ u: UInt16) -> Bool { u >= 65 && u <= 90 }
-    @inline(__always) private static func isLower(_ u: UInt16) -> Bool { u >= 97 && u <= 122 }
-    @inline(__always) private static func isLetter(_ u: UInt16) -> Bool { isUpper(u) || isLower(u) }
-    @inline(__always) private static func isIdentPart(_ u: UInt16) -> Bool { isLetter(u) || isDigit(u) || u == 95 }
-    @inline(__always) private static func isHex(_ u: UInt16) -> Bool { isDigit(u) || (u >= 65 && u <= 70) || (u >= 97 && u <= 102) }
-    @inline(__always) private static func isHSpace(_ u: UInt16) -> Bool { u == 32 || u == 9 }
+    @inline(__always) private static func isDigit<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { u >= 48 && u <= 57 }
+    @inline(__always) private static func isUpper<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { u >= 65 && u <= 90 }
+    @inline(__always) private static func isLower<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { u >= 97 && u <= 122 }
+    @inline(__always) private static func isLetter<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { isUpper(u) || isLower(u) }
+    @inline(__always) private static func isIdentPart<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { isLetter(u) || isDigit(u) || u == 95 }
+    @inline(__always) private static func isHex<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { isDigit(u) || (u >= 65 && u <= 70) || (u >= 97 && u <= 102) }
+    @inline(__always) private static func isHSpace<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> Bool { u == 32 || u == 9 }
 
-    @inline(__always) private static func matches(_ buf: UnsafeBufferPointer<UInt16>, at idx: Int, ascii: StaticString) -> Bool {
+    @inline(__always) private static func matches<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, at idx: Int, ascii: StaticString) -> Bool {
         let len = ascii.utf8CodeUnitCount
         guard idx + len <= buf.count else { return false }
         return ascii.withUTF8Buffer { pat in
             for k in 0..<len {
-                if buf[idx + k] != UInt16(pat[k]) { return false }
+                if buf[idx + k] != U(pat[k]) { return false }
             }
             return true
         }
     }
 
-    @inline(__always) private static func findByte(_ buf: UnsafeBufferPointer<UInt16>, _ needle: UInt16, from: Int, to: Int) -> Int {
+    @inline(__always) private static func findByte<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, _ needle: U, from: Int, to: Int) -> Int {
         var i = from
         while i < to {
             if buf[i] == needle { return i }
@@ -397,18 +431,18 @@ enum SyntaxHighlighter {
         return to
     }
 
-    private static func findASCII(_ buf: UnsafeBufferPointer<UInt16>, _ ascii: StaticString, from: Int) -> Int? {
+    private static func findASCII<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, _ ascii: StaticString, from: Int) -> Int? {
         let len = ascii.utf8CodeUnitCount
         guard from + len <= buf.count else { return nil }
         return ascii.withUTF8Buffer { pat in
-            let first = UInt16(pat[0])
+            let first = U(pat[0])
             let limit = buf.count - len
             var i = from
             while i <= limit {
                 if buf[i] == first {
                     var ok = true
                     for k in 1..<len {
-                        if buf[i + k] != UInt16(pat[k]) { ok = false; break }
+                        if buf[i + k] != U(pat[k]) { ok = false; break }
                     }
                     if ok { return i + len }
                 }
@@ -418,7 +452,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    @inline(__always) private static func asciiLower(_ u: UInt16) -> UInt16 {
+    @inline(__always) private static func asciiLower<U: FixedWidthInteger & UnsignedInteger>(_ u: U) -> U {
         (u >= 65 && u <= 90) ? (u &+ 32) : u
     }
 
@@ -469,7 +503,7 @@ enum SyntaxHighlighter {
         }
 
         @inline(__always)
-        func contains(_ buf: UnsafeBufferPointer<UInt16>, start: Int, end: Int) -> Bool {
+        func contains<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, start: Int, end: Int) -> Bool {
             let len = end - start
             guard len >= minLen && len <= maxLen else { return false }
             let bucket = buckets[len - minLen]
@@ -478,12 +512,12 @@ enum SyntaxHighlighter {
             let first = caseInsensitive ? asciiLower(buf[start]) : buf[start]
             var offset = 0
             while offset < count {
-                if UInt16(bucket[offset]) == first {
+                if U(bucket[offset]) == first {
                     var match = true
                     var k = 1
                     while k < len {
                         let ch = caseInsensitive ? asciiLower(buf[start + k]) : buf[start + k]
-                        if ch != UInt16(bucket[offset + k]) { match = false; break }
+                        if ch != U(bucket[offset + k]) { match = false; break }
                         k += 1
                     }
                     if match { return true }
@@ -496,7 +530,7 @@ enum SyntaxHighlighter {
 
     // MARK: - Scanners
 
-    private static func applyDiff(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+    private static func applyDiff<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, colors c: ResolvedColors) {
         let count = buf.count
         var idx = 0
         while idx < count {
@@ -518,7 +552,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyHTML(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+    private static func applyHTML<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, colors c: ResolvedColors) {
         let count = buf.count
         var i = 0
         while i < count {
@@ -571,7 +605,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyJSON(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+    private static func applyJSON<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, colors c: ResolvedColors) {
         let count = buf.count
         var i = 0
         while i < count {
@@ -605,9 +639,9 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyConfig(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
+    private static func applyConfig<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, family: LangFamily, colors c: ResolvedColors) {
         let count = buf.count
-        let sep: UInt16 = (family == .toml) ? 61 /* = */ : 58 /* : */
+        let sep: U = (family == .toml) ? 61 /* = */ : 58 /* : */
         var i = 0
         while i < count {
             let lineEnd = findByte(buf, 10, from: i, to: count)
@@ -644,7 +678,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyConfigValue(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, from: Int, to: Int, colors c: ResolvedColors) {
+    private static func applyConfigValue<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, from: Int, to: Int, colors c: ResolvedColors) {
         var i = from
         while i < to {
             let u = buf[i]
@@ -671,7 +705,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyBuildFile(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
+    private static func applyBuildFile<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, family: LangFamily, colors c: ResolvedColors) {
         let count = buf.count
         var i = 0
         while i < count {
@@ -700,7 +734,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyCSS(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, colors c: ResolvedColors) {
+    private static func applyCSS<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, colors c: ResolvedColors) {
         let count = buf.count
         var i = 0
         while i < count {
@@ -740,7 +774,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func applyCode(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<UInt16>, family: LangFamily, colors c: ResolvedColors) {
+    private static func applyCode<U: FixedWidthInteger & UnsignedInteger>(_ out: NSMutableAttributedString, _ buf: UnsafeBufferPointer<U>, family: LangFamily, colors c: ResolvedColors) {
         let count = buf.count
         let keywords = keywordTables[family]
         let usesHashComment = (family == .python || family == .shell)
@@ -835,7 +869,7 @@ enum SyntaxHighlighter {
         }
     }
 
-    private static func scanString(_ buf: UnsafeBufferPointer<UInt16>, from start: Int, quote: UInt16, allowEscape: Bool, limit: Int) -> Int {
+    private static func scanString<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, from start: Int, quote: U, allowEscape: Bool, limit: Int) -> Int {
         var i = start + 1
         while i < limit {
             let u = buf[i]
@@ -850,7 +884,7 @@ enum SyntaxHighlighter {
         return limit
     }
 
-    private static func scanNumber(_ buf: UnsafeBufferPointer<UInt16>, from start: Int, limit: Int) -> Int {
+    private static func scanNumber<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, from start: Int, limit: Int) -> Int {
         var i = start
         if buf[i] == 45 /* - */ { i += 1 }
         if i < limit && buf[i] == 48 /* 0 */ && i + 1 < limit {
@@ -965,10 +999,21 @@ enum SyntaxHighlighter {
         guard let delimByte = delimiter.asciiValue else {
             return parseCSVFallback(text, delimiter: delimiter)
         }
-        let bytes = Array(text.utf8)
+        if let rows = text.utf8.withContiguousStorageIfAvailable({ buf in
+            parseCSVBytes(buf, delimByte: delimByte)
+        }) {
+            return rows
+        }
+        return Array(text.utf8).withUnsafeBufferPointer { buf in
+            parseCSVBytes(buf, delimByte: delimByte)
+        }
+    }
+
+    private static func parseCSVBytes(_ bytes: UnsafeBufferPointer<UInt8>, delimByte: UInt8) -> [[String]] {
         let count = bytes.count
         var rows: [[String]] = []
         var row: [String] = []
+        var expectedCols = 0
         var scratch: [UInt8] = []
         var usingScratch = false
         var fieldStart = 0
@@ -982,7 +1027,7 @@ enum SyntaxHighlighter {
                 usingScratch = false
                 return s
             }
-            return fieldStart < end ? String(decoding: bytes[fieldStart..<end], as: UTF8.self) : ""
+            return fieldStart < end ? String(decoding: UnsafeBufferPointer(rebasing: bytes[fieldStart..<end]), as: UTF8.self) : ""
         }
 
         while i < count {
@@ -1018,9 +1063,11 @@ enum SyntaxHighlighter {
                     if b == 13 && i + 1 < count && bytes[i + 1] == 10 { i += 1 }
                     fieldStart = i + 1
                     if !row.allSatisfy({ $0.isEmpty }) || !rows.isEmpty {
+                        if expectedCols == 0 { expectedCols = row.count }
                         rows.append(row)
                     }
                     row = []
+                    if expectedCols > 0 { row.reserveCapacity(expectedCols) }
                 } else if usingScratch {
                     scratch.append(b)
                 }
