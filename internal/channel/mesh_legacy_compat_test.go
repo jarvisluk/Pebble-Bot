@@ -188,3 +188,72 @@ func TestPortableSyncPropagatesHashedDeviceTokensAndRevocationAcrossHosts(t *tes
 	_ = hubB
 	_ = config.DeviceTokenConfig{}
 }
+
+func TestMeshIDConvergenceInvalidatesPortableExportCache(t *testing.T) {
+	srvMini, hubMini := newMeshOnboardingTestServer(t, "tok-mini-cache")
+	srvMBP, hubMBP := newMeshOnboardingTestServer(t, "tok-mbp-cache")
+	_ = srvMini
+
+	const explicitID = "f3bb99851e18"
+	if _, err := hubMini.SetGenesisMeshID(explicitID); err != nil {
+		t.Fatalf("SetGenesisMeshID(mini): %v", err)
+	}
+	if hubMBP.Config().Mesh != nil {
+		hubMBP.Config().Mesh.MeshID = ""
+	}
+	_ = hubMBP.Store().SetMeta(hub.GenesisMeshIDMetaKey, "")
+	_ = hubMBP.Store().SetMeta(hub.GenesisMeshIDAutoConvergedMetaKey, "")
+	legacyID := hubMBP.GenesisMeshID()
+	if legacyID == "" || legacyID == explicitID {
+		t.Fatalf("expected distinct legacy meshId, got %q", legacyID)
+	}
+
+	doMBP := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
+		req.Header.Set("Authorization", "Bearer tok-mbp-cache")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srvMBP.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Warm MBP's portable export cache with its pre-convergence legacy meshId.
+	getBefore := doMBP(http.MethodGet, "/api/sync/portable", "")
+	if getBefore.Code != http.StatusOK {
+		t.Fatalf("GET /api/sync/portable before status=%d body=%s", getBefore.Code, getBefore.Body.String())
+	}
+	var beforeBundle config.PortableBundle
+	if err := json.Unmarshal(getBefore.Body.Bytes(), &beforeBundle); err != nil {
+		t.Fatalf("unmarshal before bundle: %v", err)
+	}
+	if beforeBundle.MeshIdentity == nil || beforeBundle.MeshIdentity.MeshID != legacyID {
+		t.Fatalf("expected warm cache meshId=%q, got %+v", legacyID, beforeBundle.MeshIdentity)
+	}
+
+	// Push Mini's bundle (identical bots/settings, only MeshIdentity converges).
+	miniBundle := hubMini.ExportPortableBundle("mac-mini")
+	miniJSON, err := json.Marshal(miniBundle)
+	if err != nil {
+		t.Fatalf("marshal mini bundle: %v", err)
+	}
+	postRec := doMBP(http.MethodPost, "/api/sync/portable", string(miniJSON))
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sync/portable status=%d body=%s", postRec.Code, postRec.Body.String())
+	}
+
+	// Next GET /api/sync/portable must immediately reflect the converged meshId, not stale cache.
+	getAfter := doMBP(http.MethodGet, "/api/sync/portable", "")
+	if getAfter.Code != http.StatusOK {
+		t.Fatalf("GET /api/sync/portable after status=%d body=%s", getAfter.Code, getAfter.Body.String())
+	}
+	var afterBundle config.PortableBundle
+	if err := json.Unmarshal(getAfter.Body.Bytes(), &afterBundle); err != nil {
+		t.Fatalf("unmarshal after bundle: %v", err)
+	}
+	if afterBundle.MeshIdentity == nil || afterBundle.MeshIdentity.MeshID != explicitID {
+		t.Fatalf("expected invalidated cache to export converged meshId=%q, got %+v", explicitID, afterBundle.MeshIdentity)
+	}
+}

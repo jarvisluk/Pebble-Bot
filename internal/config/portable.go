@@ -88,6 +88,7 @@ type PortableApplyOptions struct {
 type PortableApplyResult struct {
 	Changed            bool               `json:"changed"`
 	NeedsWorkspaceGlue bool               `json:"-"`
+	MeshIDConverged    bool               `json:"-"`
 	Added              []string           `json:"added,omitempty"`
 	Updated            []string           `json:"updated,omitempty"`
 	Deleted            []string           `json:"deleted,omitempty"`

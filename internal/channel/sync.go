@@ -79,12 +79,16 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 		}
 		if s.syncSvc = syncer.NewWithStore(cfg, store); s.hub != nil {
 			s.syncSvc.SetApplyPortableFunc(func(bundle config.PortableBundle) (bool, []string, []string, *config.HubConfig, error) {
-				changed, added, updated, cfgSnap, err := s.hub.ApplyPortableBundle(bundle)
-				if err == nil && changed {
-					s.syncAuthDeviceTokensFromHub()
-					s.invalidatePortableExportCache()
+				res, cfgSnap, err := s.hub.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
+				if err == nil {
+					if res.Changed {
+						s.syncAuthDeviceTokensFromHub()
+					}
+					if res.Changed || res.MeshIDConverged {
+						s.invalidatePortableExportCache()
+					}
 				}
-				return changed, added, updated, cfgSnap, err
+				return res.Changed, res.Added, res.Updated, cfgSnap, err
 			})
 			s.syncSvc.SetExportPortableFunc(s.hub.ExportPortableBundle)
 			s.syncSvc.SetSyncConfigFunc(s.hub.SyncConfigSnapshot)
@@ -741,6 +745,8 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	}
 	if res.Changed {
 		s.syncAuthDeviceTokensFromHub()
+	}
+	if res.Changed || res.MeshIDConverged {
 		s.invalidatePortableExportCache()
 	}
 	s.hub.RecordAppliedPortablePayloadHash(payloadHash)

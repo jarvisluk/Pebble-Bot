@@ -1536,7 +1536,9 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 			h.clearPendingInitialMeshSync()
 		}
 		if bundle.MeshIdentity != nil && strings.TrimSpace(bundle.MeshIdentity.MeshID) != "" {
-			_, _ = h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit)
+			if _, converged := h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit); converged {
+				res.MeshIDConverged = true
+			}
 		}
 		return res, cfgSnap, nil
 	}
@@ -1716,7 +1718,9 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.rebuildMeshTrustSnapshot()
 	}
 	if bundle.MeshIdentity != nil && strings.TrimSpace(bundle.MeshIdentity.MeshID) != "" {
-		_, _ = h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit)
+		if _, converged := h.ConvergeLegacyMeshID(bundle.MeshIdentity.MeshID, bundle.MeshIdentity.Explicit); converged {
+			res.MeshIDConverged = true
+		}
 	}
 	if res.Changed && strings.TrimSpace(cfgPath) != "" {
 		persistOpts := opts

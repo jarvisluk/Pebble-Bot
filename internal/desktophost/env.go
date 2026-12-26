@@ -37,6 +37,13 @@ func hasInitializedDataDir(dir string) bool {
 func resolveDefaultDataDir(base string) string {
 	pebbleDir := filepath.Join(base, paths.AppPebble)
 	legacyDir := filepath.Join(base, "bot-hub")
+	// Score existing candidates by canonical authority (active hub.db/eventlog.db,
+	// config/bots.json, mesh-identity.json) so a stub Pebble/ directory (e.g. a
+	// 0-byte hub.db or small desktop.json) never hijacks an active legacy bot-hub/
+	// installation during upgrades.
+	if res := paths.ResolveCanonicalPebbleDirFromCandidates([]string{pebbleDir, legacyDir}); res.Score > 0 && res.CanonicalDir != "" {
+		return res.CanonicalDir
+	}
 	if hasInitializedDataDir(pebbleDir) {
 		return pebbleDir
 	}
