@@ -61,7 +61,7 @@ struct MarkdownText: View {
         case let .heading(level, t):
             let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body
             renderInline(t, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: level >= 5 ? p.text2 : fg, colorTag: level >= 5 ? 2 : fgTag, useCache: useInlineCache).font(AppFont.font(role, weight: .bold)).foregroundStyle(level >= 5 ? p.text2 : fg).lineSpacing(2).padding(.top, isFirst ? 0 : 4)
-        case .rule: Rectangle().fill(p.s3).frame(height: 1).padding(.vertical, 4)
+        case .rule: Rectangle().fill(p.s3).frame(height: 1).padding(.vertical, 4).hubCollapsibleWidgetTap()
         case let .quote(level, t):
             HStack(alignment: .top, spacing: 8) {
                 ForEach(0..<max(1, min(level, 4)), id: \.self) { _ in RoundedRectangle(cornerRadius: 2).fill(p.s3).frame(width: 3) }

@@ -368,7 +368,7 @@ struct MathBlockView: View {
                         }
                     }
                 }
-            }.padding(.horizontal, 14).padding(.vertical, 10)
+            }.padding(.horizontal, 14).padding(.vertical, 10).hubCollapsibleWidgetTap(inScrollView: true)
         }.frame(maxWidth: .infinity, alignment: .center).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     private func splitTopLevelLines(_ s: String) -> [String] {

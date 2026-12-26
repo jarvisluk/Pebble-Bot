@@ -65,7 +65,7 @@ struct CollabSheetView: View {
         .task(id: "\(botId)-\(peerId)") { loading = true; history = (try? await hub.loadCollabMessages(botId, peerId: peerId)) ?? []; loading = false }
     }
 }
-private struct CollabEntryRow: View {
+struct CollabEntryRow: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var msg: ChatMessage; var isOut: Bool; var senderId: String; var senderIdx: Int; var senderObj: BotStatus?; var senderName: String; var targetName: String; var accentInk: Color; var surface: Color; var expanded: Bool; var onToggleExpand: () -> Void; var onPreviewMedia: (MessageMedia) -> Void; @State private var copied = false; @State private var copySeq = 0; private var displayText: String { cleanCollabDisplayText(msg.body) }; private var collapsible: Bool { isLongCollabBody(displayText) }; private var clamped: Bool { collapsible && !expanded }; private var cardBg: Color { p.dark ? p.s1 : p.card }; private var fadeColor: Color { isOut ? cardBg : surface }; private var metaText: String { let clock = formatClockTime(msg.createdAt); let dur = formatDurationMs(msg.durationMs); let cost = (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : ""; return [clock, dur, cost].filter { !$0.isEmpty }.joined(separator: " · ") }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -91,7 +91,25 @@ private struct CollabEntryRow: View {
             HStack(alignment: .top, spacing: 10) {
                 Capsule().fill(accentInk.opacity(0.85)).frame(width: 2.5).padding(.vertical, 2)
                 VStack(alignment: .leading, spacing: 6) {
-                    if !displayText.isEmpty { if clamped { CollapsedHeightClampLayout(maxHeight: 148) { MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading) }.clipped().contentShape(Rectangle()).overlay(alignment: .bottom) { LinearGradient(colors: [fadeColor.opacity(0), fadeColor], startPoint: .top, endPoint: .bottom).frame(height: 48).allowsHitTesting(false) } } else { MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading) } }
+                    if !displayText.isEmpty {
+                        let bodyToggle: (() -> Void)? = collapsible ? onToggleExpand : nil
+                        if clamped {
+                            CollapsedHeightClampLayout(maxHeight: 148) {
+                                MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .clipped()
+                            .hubCollapsibleBodyTap(bodyToggle)
+                            .overlay(alignment: .bottom) {
+                                LinearGradient(colors: [fadeColor.opacity(0), fadeColor], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 48)
+                                    .allowsHitTesting(false)
+                            }
+                        } else {
+                            MarkdownText(text: displayText)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .hubCollapsibleBodyTap(bodyToggle)
+                        }
+                    }
                     if let media = msg.media, !media.isEmpty { MessageMediaGrid(media: media, onPreviewMedia: onPreviewMedia) }
                     if collapsible {
                         Button(action: onToggleExpand) {

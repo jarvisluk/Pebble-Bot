@@ -17,9 +17,81 @@ extension EnvironmentValues {
         set { self[BubbleBodyPlainClickActionKey.self] = newValue }
     }
 }
+#if os(macOS)
+private final class HubMacPlainClickNSView: NSView {
+    var onPlainClick: (() -> Void)?
+    private var downPointInView: NSPoint?
+    private var downClickCount = 0
+    private var downHasModifier = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        downPointInView = convert(event.locationInWindow, from: nil)
+        downClickCount = event.clickCount
+        downHasModifier = !event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let start = downPointInView else { return }
+        downPointInView = nil
+        let end = convert(event.locationInWindow, from: nil)
+        let drag = hypot(Double(end.x - start.x), Double(end.y - start.y))
+        if ChatBubbleFold.shouldToggleOnPlainClick(
+            clickCount: downClickCount,
+            hasModifier: downHasModifier,
+            hadSelectionBefore: false,
+            hasSelectionAfter: false,
+            clickedLink: false,
+            dragDistance: drag
+        ) {
+            onPlainClick?()
+        }
+    }
+}
+
+private struct HubMacPlainClickBridge: NSViewRepresentable {
+    var onPlainClick: () -> Void
+    func makeNSView(context: Context) -> HubMacPlainClickNSView {
+        let v = HubMacPlainClickNSView()
+        v.onPlainClick = onPlainClick
+        return v
+    }
+    func updateNSView(_ nsView: HubMacPlainClickNSView, context: Context) {
+        nsView.onPlainClick = onPlainClick
+    }
+}
+#endif
+
+private struct HubCollapsibleWidgetTapModifier: ViewModifier {
+    @Environment(\.bubbleBodyPlainClickAction) private var plainClickAction
+    var useAppKitBridge: Bool = false
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        if let plainClickAction {
+            if useAppKitBridge {
+                content
+                    .overlay {
+                        HubMacPlainClickBridge(onPlainClick: plainClickAction)
+                    }
+            } else {
+                content
+                    .contentShape(Rectangle())
+                    .onTapGesture { plainClickAction() }
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
 extension View {
     @ViewBuilder func hubCollapsibleBodyTap(_ onToggle: (() -> Void)?) -> some View {
         if let onToggle {
+            #if os(macOS)
             self
                 .environment(\.bubbleBodyPlainClickAction, onToggle)
                 .background {
@@ -27,9 +99,19 @@ extension View {
                         .contentShape(Rectangle())
                         .onTapGesture { onToggle() }
                 }
+            #else
+            self
+                .environment(\.bubbleBodyPlainClickAction, onToggle)
+                .contentShape(Rectangle())
+                .onTapGesture { onToggle() }
+            #endif
         } else {
             self
         }
+    }
+
+    func hubCollapsibleWidgetTap(inScrollView: Bool = false) -> some View {
+        modifier(HubCollapsibleWidgetTapModifier(useAppKitBridge: inScrollView))
     }
 }
 enum MarkdownRenderSegment: Hashable {

@@ -2,6 +2,7 @@ package ai.pebble.android
 
 import ai.pebble.android.data.ChatMessage
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.ui.chat.CollabSheetView
 import ai.pebble.android.ui.chat.MessageBubble
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleTheme
@@ -331,5 +332,47 @@ class MessageBubbleCollapseUiTest {
         composeRule.waitForIdle()
         assertEquals(1, toggleCount)
         assertEquals(true, expanded)
+    }
+
+    @Test
+    fun collabSheetLongEntryBodyTapTogglesExpandedAndButtonDoesNotDoubleToggle() {
+        val store = newStore()
+        val longCollabBody = (1..10).joinToString("\n") { "Collab line $it: synchronized analysis across peer bots." }
+        store.msgs["alpha"] = listOf(
+            ChatMessage(
+                id = "collab-long-1",
+                botId = "alpha",
+                sessionId = "ses-1",
+                turn = 1,
+                role = "bot_out",
+                from = "bot:alpha",
+                to = "bot:beta",
+                text = longCollabBody,
+                createdAt = "2026-12-26T10:15:00Z",
+            ),
+        )
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                CollabSheetView(store = store, botId = "alpha", peerId = "beta", onClose = {})
+            }
+        }
+
+        composeRule.onNodeWithText(store.t("collabShowMore")).assertIsDisplayed()
+
+        // Tap collapsed collab body -> expands once.
+        composeRule.onNodeWithTag("collab.entry.foldBody", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(store.t("collabShowLess")).assertIsDisplayed()
+
+        // Tap expanded collab body -> collapses back.
+        composeRule.onNodeWithTag("collab.entry.foldBody", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(store.t("collabShowMore")).assertIsDisplayed()
+
+        // Tap explicit Show more button -> expands once without double-toggling.
+        composeRule.onNodeWithTag("collab.entry.expandToggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(store.t("collabShowLess")).assertIsDisplayed()
     }
 }

@@ -254,4 +254,439 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let linkCenter = NSPoint(x: linkRect.midX + tv.textContainerOrigin.x, y: linkRect.midY + tv.textContainerOrigin.y)
         XCTAssertTrue(tv.hasLink(at: linkCenter), "link text point must be classified as link")
     }
+
+    // MARK: - Real macOS Click & Gesture Regression Tests
+
+    private final class KeyableTestWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        override var canBecomeMain: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
+    private final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    private func makeHostedWindow<V: View>(width: CGFloat = 460, height: CGFloat = 760, @ViewBuilder content: () -> V) -> (NSWindow, NSHostingView<V>) {
+        let host = FirstMouseHostingView(rootView: content())
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        let window = KeyableTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        return (window, host)
+    }
+
+    private func findSubviews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        if let match = root as? T { result.append(match) }
+        for child in root.subviews {
+            result.append(contentsOf: findSubviews(ofType: type, in: child))
+        }
+        return result
+    }
+
+    private func dispatchLeftClick(in window: NSWindow, atWindowPoint point: NSPoint, clickCount: Int = 1, modifiers: NSEvent.ModifierFlags = []) {
+        // Drain any stale mouse events before dispatching.
+        while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged], until: nil, inMode: .default, dequeue: true) != nil {}
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let down = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: point,
+            modifierFlags: modifiers,
+            timestamp: now,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 100,
+            clickCount: clickCount,
+            pressure: 1.0
+        ),
+        let up = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: point,
+            modifierFlags: modifiers,
+            timestamp: now + 0.02,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 101,
+            clickCount: clickCount,
+            pressure: 0.0
+        ) else {
+            XCTFail("Failed to synthesize mouse events")
+            return
+        }
+        let hitView = window.contentView?.hitTest(point)
+        if hitView is HubSelectableNSTextView {
+            // NSTextView.mouseDown runs an internal modal nextEvent(matching: .leftMouseUp) tracking loop.
+            window.postEvent(up, atStart: false)
+            window.sendEvent(down)
+        } else {
+            // Deliver through NSWindow event dispatch so NSHostingView's gesture bridge and NSView click bridges receive both down & up.
+            window.sendEvent(down)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            window.sendEvent(up)
+        }
+        while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged], until: nil, inMode: .default, dequeue: true) != nil {}
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+    }
+
+    private func centerInWindow(of view: NSView) -> NSPoint {
+        view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
+
+    func testCollapsibleAssistantBodyProseAndWhitespaceClicksToggleOnceWithoutDoubleTrigger() {
+        final class ToggleTracker {
+            var expanded = false
+            var count = 0
+        }
+        let tracker = ToggleTracker()
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+
+        struct Harness: View {
+            @State var expanded = false
+            let tracker: ToggleTracker
+            let markdown: String
+            var body: some View {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: expanded, onToggle: {
+                        tracker.count += 1
+                        expanded.toggle()
+                        tracker.expanded = expanded
+                    }) {
+                        MarkdownText(text: markdown)
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 700, alignment: .topLeading)
+            }
+        }
+
+        // First line is intentionally short ("Short") so right-hand side inside 420pt is blank whitespace.
+        let shortFirstLineMarkdown = "Short\n\n" + (1...16).map { "Line \($0): collapsible body text for real click regression." }.joined(separator: "\n")
+        let (window, host) = makeHostedWindow(width: 460, height: 700) {
+            Harness(tracker: tracker, markdown: shortFirstLineMarkdown)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+        }
+        defer { window.orderOut(nil) }
+
+        let textViews = findSubviews(ofType: HubSelectableNSTextView.self, in: host)
+        XCTAssertFalse(textViews.isEmpty, "Expected HubSelectableNSTextView inside CollapsibleAssistantBody")
+        guard let proseTV = textViews.first else { return }
+
+        // 1. Plain click on prose text in collapsed state -> toggles ONCE (no double toggle with background).
+        let textPoint = proseTV.convert(NSPoint(x: 16, y: 12), to: nil)
+        dispatchLeftClick(in: window, atWindowPoint: textPoint)
+        XCTAssertEqual(tracker.count, 1, "Collapsed prose click must toggle exactly once")
+        XCTAssertTrue(tracker.expanded, "Collapsed prose click must expand body")
+
+        // 2. Plain click on prose text in expanded state -> toggles ONCE back to collapsed.
+        host.layoutSubtreeIfNeeded()
+        let expandedTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first ?? proseTV
+        let expandedPoint = expandedTV.convert(NSPoint(x: 16, y: 12), to: nil)
+        dispatchLeftClick(in: window, atWindowPoint: expandedPoint)
+        XCTAssertEqual(tracker.count, 2, "Expanded prose click must toggle exactly once")
+        XCTAssertFalse(tracker.expanded, "Expanded prose click must collapse body")
+
+        // 3. Click while selection is active in NSTextView -> clears selection without toggling.
+        host.layoutSubtreeIfNeeded()
+        let activeTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first ?? proseTV
+        activeTV.setSelectedRange(NSRange(location: 0, length: 5))
+        let selPoint = activeTV.convert(NSPoint(x: 16, y: 12), to: nil)
+        dispatchLeftClick(in: window, atWindowPoint: selPoint)
+        XCTAssertEqual(tracker.count, 2, "Clicking with active text selection must not toggle bubble")
+        XCTAssertFalse(tracker.expanded)
+    }
+
+    func testCollapsedWhitespaceFallsThroughToBackgroundWithoutForegroundContentShapeBlocker() {
+        final class ToggleTracker {
+            var count = 0
+        }
+        let tracker = ToggleTracker()
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+
+        // Narrow text on the left leaves >250pt of empty whitespace on the right inside the 420pt clamped box.
+        let (window, host) = makeHostedWindow(width: 460, height: 340) {
+            VStack(alignment: .leading, spacing: 0) {
+                CollapsibleAssistantBody(isExpanded: false, onToggle: {
+                    tracker.count += 1
+                }) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(0..<14, id: \.self) { idx in
+                            Text("Row \(idx)")
+                                .frame(width: 80, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(width: 420, alignment: .leading)
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(width: 460, height: 340, alignment: .topLeading)
+            .environment(hub)
+            .environment(\.palette, Palette.dark)
+        }
+        defer { window.orderOut(nil) }
+
+        // Click in the blank right-hand area of the collapsed box (x=340, well clear of 80pt left column and bottom-right expand button).
+        // Top of host in AppKit coordinates (origin bottom-left) is y = height - 16 - 40.
+        let blankPoint = NSPoint(x: 340, y: 340 - 16 - 50)
+        let hitBefore = window.contentView?.hitTest(blankPoint)
+        dispatchLeftClick(in: window, atWindowPoint: blankPoint)
+        XCTAssertEqual(
+            tracker.count,
+            1,
+            "Blank whitespace inside collapsed box must fall through to background tap on macOS (hit=\(String(describing: hitBefore)), isKey=\(window.isKeyWindow), appActive=\(NSApp.isActive), hostFrame=\(host.frame))"
+        )
+    }
+
+    func testMacNonProseMarkdownWidgetsToggleOnPlainClickAndButtonsDoNot() {
+        final class ToggleTracker {
+            var count = 0
+        }
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+
+        // 1. Horizontal rule (.rule) inside CollapsibleAssistantBody -> toggles once.
+        do {
+            let tracker = ToggleTracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 200) {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: true, onToggle: { tracker.count += 1 }) {
+                        MarkdownText(text: "---")
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 200, alignment: .topLeading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+            let rulePt = NSPoint(x: 120, y: 200 - 16 - 4)
+            dispatchLeftClick(in: window, atWindowPoint: rulePt)
+            XCTAssertEqual(tracker.count, 1, ".rule plain click must toggle collapsible body once on macOS")
+        }
+
+        // 2. CodeCard header non-button area toggles once; Copy button does NOT toggle; Collapse button toggles once.
+        do {
+            let tracker = ToggleTracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 240) {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: true, onToggle: { tracker.count += 1 }) {
+                        CodeCard(lang: "swift", code: "let x = 1")
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 240, alignment: .topLeading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+            // CodeCard header is at top of CollapsibleAssistantBody (y = 240 - 16 - 14).
+            // Left side (x = 48) is language label / empty header bar; right side (x = 415) is Copy button.
+            let headerNonButtonPt = NSPoint(x: 48, y: 240 - 16 - 14)
+            dispatchLeftClick(in: window, atWindowPoint: headerNonButtonPt)
+            XCTAssertEqual(tracker.count, 1, "CodeCard header non-button area must toggle collapsible body once on macOS")
+
+            let copyBtnPt = NSPoint(x: 410, y: 240 - 16 - 14)
+            dispatchLeftClick(in: window, atWindowPoint: copyBtnPt)
+            XCTAssertEqual(tracker.count, 1, "CodeCard Copy button must NOT toggle collapsible body")
+        }
+
+        // 3. DetailsBlockView summary button does NOT toggle collapsible body.
+        do {
+            let tracker = ToggleTracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 200) {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: true, onToggle: { tracker.count += 1 }) {
+                        DetailsBlockView(summary: "More details", initiallyOpen: false) {
+                            Text("Hidden content")
+                        }
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 200, alignment: .topLeading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+            let detailsHeaderPt = NSPoint(x: 100, y: 200 - 16 - 18)
+            dispatchLeftClick(in: window, atWindowPoint: detailsHeaderPt)
+            XCTAssertEqual(tracker.count, 0, "DetailsBlockView summary button must NOT toggle collapsible body")
+        }
+
+        // 4. TableBlockView plain click toggles once.
+        do {
+            let tracker = ToggleTracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 240) {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: true, onToggle: { tracker.count += 1 }) {
+                        TableBlockView(
+                            headers: ["ColA", "ColB"],
+                            aligns: [.left, .left],
+                            rows: [["Val1", "Val2"]],
+                            inlineBuilder: { text, _, _ in Text(text) }
+                        )
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 240, alignment: .topLeading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+            let tablePt = NSPoint(x: 60, y: 240 - 16 - 24)
+            dispatchLeftClick(in: window, atWindowPoint: tablePt)
+            XCTAssertEqual(tracker.count, 1, "TableBlockView plain click must toggle collapsible body once on macOS")
+        }
+
+        // 5. MathBlockView plain click toggles once.
+        do {
+            let tracker = ToggleTracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 200) {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: true, onToggle: { tracker.count += 1 }) {
+                        MathBlockView(expr: "E = mc^2", color: Palette.dark.text)
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 200, alignment: .topLeading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+            let mathPt = NSPoint(x: 50, y: 200 - 16 - 20)
+            dispatchLeftClick(in: window, atWindowPoint: mathPt)
+            XCTAssertEqual(tracker.count, 1, "MathBlockView plain click must toggle collapsible body once on macOS")
+        }
+
+        // 6. Explicit Expand button in collapsed state toggles ONCE (never double-toggles).
+        do {
+            let tracker = ToggleTracker()
+            let (window, _) = makeHostedWindow(width: 460, height: 320) {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollapsibleAssistantBody(isExpanded: false, onToggle: { tracker.count += 1 }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(0..<16, id: \.self) { idx in
+                                Text("Collapsed line \(idx)")
+                            }
+                        }
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 320, alignment: .topLeading)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+            // Bottom-right corner of 240pt clamped box: x = 16 + 420 - 16 = 420, y = 320 - 16 - 240 + 10 = 74
+            let expandBtnPt = NSPoint(x: 420, y: 320 - 16 - 240 + 10)
+            dispatchLeftClick(in: window, atWindowPoint: expandBtnPt)
+            XCTAssertEqual(tracker.count, 1, "Expand overlay button must toggle exactly once (never double-toggle)")
+        }
+    }
+
+    func testCollabEntryRowCollapsibleBodyTogglesOnProseClick() {
+        final class ToggleTracker {
+            var expanded = false
+            var count = 0
+        }
+        let tracker = ToggleTracker()
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let longCollabText = (1...12).map { "Collab detail line \($0): synchronizing analysis across peer bots." }.joined(separator: "\n")
+        let msg = ChatMessage(
+            id: "collab-fold-1",
+            botId: "alpha",
+            sessionId: "ses-1",
+            turn: 1,
+            role: "bot_out",
+            from: "bot:alpha",
+            to: "bot:beta",
+            text: longCollabText,
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-26T10:00:00Z",
+            tools: nil,
+            durationMs: nil,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+
+        struct CollabHarness: View {
+            @State var expanded = false
+            let msg: ChatMessage
+            let tracker: ToggleTracker
+            var body: some View {
+                VStack(alignment: .leading, spacing: 0) {
+                    CollabEntryRow(
+                        msg: msg,
+                        isOut: true,
+                        senderId: "alpha",
+                        senderIdx: 0,
+                        senderObj: nil,
+                        senderName: "Alpha",
+                        targetName: "Beta",
+                        accentInk: Palette.dark.accent,
+                        surface: Palette.dark.card,
+                        expanded: expanded,
+                        onToggleExpand: {
+                            tracker.count += 1
+                            expanded.toggle()
+                            tracker.expanded = expanded
+                        },
+                        onPreviewMedia: { _ in }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 520, alignment: .topLeading)
+            }
+        }
+
+        let (window, host) = makeHostedWindow(width: 460, height: 520) {
+            CollabHarness(msg: msg, tracker: tracker)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+        }
+        defer { window.orderOut(nil) }
+
+        guard let proseTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first else {
+            XCTFail("Expected HubSelectableNSTextView inside CollabEntryRow")
+            return
+        }
+        let clickPt = proseTV.convert(NSPoint(x: 20, y: 12), to: nil)
+        dispatchLeftClick(in: window, atWindowPoint: clickPt)
+        XCTAssertEqual(tracker.count, 1, "CollabEntryRow collapsed prose click must expand once")
+        XCTAssertTrue(tracker.expanded)
+
+        host.layoutSubtreeIfNeeded()
+        let expandedTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first ?? proseTV
+        dispatchLeftClick(in: window, atWindowPoint: expandedTV.convert(NSPoint(x: 20, y: 12), to: nil))
+        XCTAssertEqual(tracker.count, 2, "CollabEntryRow expanded prose click must collapse once")
+        XCTAssertFalse(tracker.expanded)
+    }
 }

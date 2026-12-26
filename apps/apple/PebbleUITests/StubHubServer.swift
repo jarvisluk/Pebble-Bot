@@ -23,6 +23,7 @@ final class StubHubServer: @unchecked Sendable {
         var includeImageMessage: Bool = false
         var imageName: String = "perf-chart.png"
         var tailUserText: String = "Final user prompt right above the live turn card for keyboard dismissal geometry checks."
+        var tailAssistantText: String? = nil
         var extraBots: [ExtraBot] = []
     }
 
@@ -748,6 +749,18 @@ final class StubHubServer: @unchecked Sendable {
                 ]
             }
             out.append(item)
+        }
+        if isExtra == nil, let tailAssistantText = scenario.tailAssistantText {
+            let ts = iso.string(from: Date(timeIntervalSince1970: baseEpoch + Double(count * 30)))
+            out.append([
+                "id": "msg-\(targetBotId)-tail-assistant",
+                "botId": targetBotId,
+                "sessionId": "sess-\(targetBotId)-1",
+                "turn": (count / 2) + 2,
+                "role": "assistant",
+                "text": tailAssistantText,
+                "createdAt": ts,
+            ])
         }
         if let posted = postedMessagesByBot[targetBotId] {
             out.append(contentsOf: posted)

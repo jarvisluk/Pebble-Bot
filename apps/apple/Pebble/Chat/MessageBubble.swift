@@ -92,7 +92,7 @@ private struct ChatBubbleSurface<Content: View>: View {
         }
     }
 }
-private struct CollapsibleAssistantBody<BodyContent: View>: View {
+struct CollapsibleAssistantBody<BodyContent: View>: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     var isExpanded: Bool
@@ -109,7 +109,6 @@ private struct CollapsibleAssistantBody<BodyContent: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .clipped()
-            .contentShape(Rectangle())
             .hubCollapsibleBodyTap(onToggle)
             .overlay(alignment: .bottom) {
                     LinearGradient(

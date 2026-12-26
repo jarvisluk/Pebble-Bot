@@ -6,6 +6,7 @@ import {
   BUBBLE_COLLAPSE_CHAR_THRESHOLD,
   BUBBLE_COLLAPSE_MAX_HEIGHT_PX,
   BUBBLE_COLLAPSE_NEWLINE_THRESHOLD,
+  getSelectionTextInContainer,
   shouldCollapseBubbleText,
   shouldToggleBubbleOnBodyClick,
 } from './chatBubbleCollapse.ts';
@@ -132,11 +133,80 @@ test('shouldToggleBubbleOnBodyClick ignores interactive child elements and modif
   }
 });
 
-test('MessageRow wires body click handler without nesting toggle button or disabling selection', () => {
+test('getSelectionTextInContainer only blocks when selection intersects current bubble', () => {
+  const insideNode = { id: 'inside-text' };
+  const outsideNode = { id: 'other-bubble-text' };
+  const bubbleContainer = {
+    contains(node) {
+      return node === insideNode;
+    },
+  };
+
+  // Selection intersecting current bubble -> returns selected text
+  const intersectingSel = {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => 'selected inside',
+    getRangeAt: () => ({
+      intersectsNode: (node) => node === bubbleContainer,
+    }),
+  };
+  assert.equal(getSelectionTextInContainer(intersectingSel, bubbleContainer), 'selected inside');
+
+  // Lingering selection in a completely different region -> returns ''
+  const disjointSel = {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => 'lingering other bubble text',
+    getRangeAt: () => ({
+      intersectsNode: () => false,
+    }),
+  };
+  assert.equal(getSelectionTextInContainer(disjointSel, bubbleContainer), '');
+  assert.equal(
+    shouldToggleBubbleOnBodyClick({
+      target: makeMockElement(['p']),
+      selectionText: getSelectionTextInContainer(disjointSel, bubbleContainer),
+    }),
+    true,
+    'lingering selection in another region must not block clicking this bubble',
+  );
+
+  // Collapsed selection -> returns ''
+  const collapsedSel = {
+    isCollapsed: true,
+    rangeCount: 1,
+    toString: () => 'ignored',
+    getRangeAt: () => ({ intersectsNode: () => true }),
+  };
+  assert.equal(getSelectionTextInContainer(collapsedSel, bubbleContainer), '');
+
+  // Fallback without intersectsNode uses container.contains
+  const fallbackInside = {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => 'fallback inside',
+    getRangeAt: () => ({ startContainer: insideNode, endContainer: insideNode }),
+  };
+  const fallbackOutside = {
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => 'fallback outside',
+    getRangeAt: () => ({ startContainer: outsideNode, endContainer: outsideNode }),
+  };
+  assert.equal(getSelectionTextInContainer(fallbackInside, bubbleContainer), 'fallback inside');
+  assert.equal(getSelectionTextInContainer(fallbackOutside, bubbleContainer), '');
+});
+
+test('MessageRow and CollabPanel wire container-scoped selection and body click handlers', () => {
   const rowSrc = readFileSync(new URL('../components/chat/MessageRow.tsx', import.meta.url), 'utf8');
+  const collabSrc = readFileSync(new URL('../components/CollabPanel.tsx', import.meta.url), 'utf8');
   const cssSrc = readFileSync(new URL('../styles/features/chat.css', import.meta.url), 'utf8');
   assert.ok(rowSrc.includes('shouldToggleBubbleOnBodyClick'), 'MessageRow must use shouldToggleBubbleOnBodyClick');
-  assert.ok(rowSrc.includes('window.getSelection()?.toString()'), 'MessageRow must guard against active text selection');
+  assert.ok(
+    rowSrc.includes('getSelectionTextInContainer(window.getSelection(), e.currentTarget)'),
+    'MessageRow must scope selection check to current bubble container',
+  );
   assert.ok(
     rowSrc.includes('onClick={handleBubbleBodyClick}') && rowSrc.includes('className={`bubble-fold-body'),
     'MessageRow must attach body click handler to .bubble-fold-body',
@@ -147,8 +217,30 @@ test('MessageRow wires body click handler without nesting toggle button or disab
     /<div className=\{`bubble-fold-body\$\{collapsed \? ' is-collapsed' : ''\}`\}[^>]*\/>\s*<button[^>]*className="bubble-fold-toggle"/,
     'toggle button must remain a sibling of .bubble-fold-body to avoid double toggle',
   );
+
+  // CollabPanel must mirror body click toggle with container-scoped selection and sibling toggle button.
+  assert.ok(collabSrc.includes('shouldToggleBubbleOnBodyClick'), 'CollabPanel must use shouldToggleBubbleOnBodyClick');
+  assert.ok(
+    collabSrc.includes('getSelectionTextInContainer(window.getSelection(), e.currentTarget)'),
+    'CollabPanel must scope selection check to current collab entry body',
+  );
+  assert.ok(
+    collabSrc.includes('onClick={collapsible ? (e) => handleToggleCollabBody(m.id, e) : undefined}'),
+    'CollabPanel must wire body click toggle only when entry is collapsible',
+  );
+  assert.match(
+    collabSrc,
+    /className=\{`collab-entry-body md\$\{clamped \? ' is-clamped' : ''\}`\}[\s\S]*?\/>\)\s*:\s*null\}<MessageAttachments[^>]*\/>\{collapsible \? \(<button[^>]*className="collab-toggle-btn"/,
+    'CollabPanel toggle button must remain a sibling of .collab-entry-body',
+  );
+
   const foldBodyRule = cssSrc.match(/\.bubble-fold-body\s*\{[^}]*\}/)?.[0] ?? '';
   const foldBodyCollapsedRule = cssSrc.match(/\.bubble-fold-body\.is-collapsed\s*\{[^}]*\}/)?.[0] ?? '';
+  const collabBodyRule = cssSrc.match(/\.collab-entry-body\s*\{[^}]*\}/)?.[0] ?? '';
+  const collabBodyClampedRule = cssSrc.match(/\.collab-entry-body\.is-clamped\s*\{[^}]*\}/)?.[0] ?? '';
   assert.ok(!foldBodyRule.includes('user-select: none'), '.bubble-fold-body must keep text selectable');
   assert.ok(!foldBodyCollapsedRule.includes('user-select: none'), '.bubble-fold-body.is-collapsed must keep text selectable');
+  assert.ok(!collabBodyRule.includes('user-select: none'), '.collab-entry-body must keep text selectable');
+  assert.ok(!collabBodyClampedRule.includes('user-select: none'), '.collab-entry-body.is-clamped must keep text selectable');
+  assert.ok(collabBodyClampedRule.includes('cursor: pointer'), '.collab-entry-body.is-clamped should advertise pointer cursor');
 });

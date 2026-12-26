@@ -17,6 +17,7 @@ struct DetailsBlockView<Content: View>: View {
             .sensoryFeedback(.selection, trigger: expanded).accessibilityHint(L.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
             if expanded { Rectangle().fill(p.s2).frame(height: 0.5).padding(.bottom, 8); content().padding(.horizontal, 12).padding(.bottom, 9) }
         }.background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .environment(\.bubbleBodyPlainClickAction, nil)
     }
 }
 struct TableBlockView<Cell: View>: View {
@@ -28,8 +29,14 @@ struct TableBlockView<Cell: View>: View {
         for row in rows { lines.append(row.joined(separator: ", ")) }
         return lines.joined(separator: "\n")
     }
+    private var hasInteractiveLinks: Bool {
+        func hasLink(_ s: String) -> Bool { s.contains("](") || s.contains("http://") || s.contains("https://") }
+        if headers.contains(where: hasLink) { return true }
+        return rows.contains { $0.contains(where: hasLink) }
+    }
     var body: some View {
         let colCount = max(headers.count, aligns.count)
+        let useScrollBridge = !hasInteractiveLinks
         ScrollView(.horizontal, showsIndicators: false) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
@@ -55,7 +62,9 @@ struct TableBlockView<Cell: View>: View {
                     }
                     if rIdx < rows.count - 1 { Rectangle().fill(p.s2).frame(height: 0.5) }
                 }
-            }.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 0.5)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .hubCollapsibleWidgetTap(inScrollView: useScrollBridge)
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 0.5)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }.fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibleTableSummary)
@@ -162,8 +171,12 @@ struct CodeCard: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
-                Text(lang.isEmpty ? "code" : lang).font(AppFont.font(.caption)).foregroundStyle(p.mute)
-                Spacer()
+                HStack(spacing: 4) {
+                    Text(lang.isEmpty ? "code" : lang).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    Spacer(minLength: 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hubCollapsibleWidgetTap()
                 if let runCodeBlock, isRunnableShellLang(lang) {
                     if runCodeBlock.targets.count > 1 {
                         Menu {

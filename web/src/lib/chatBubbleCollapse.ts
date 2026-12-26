@@ -17,6 +17,75 @@ export interface BubbleBodyClickContext {
   hasModifierKey?: boolean;
 }
 
+export interface SelectionRangeLike<N = unknown> {
+  intersectsNode?: (node: N) => boolean;
+  startContainer?: unknown;
+  endContainer?: unknown;
+  commonAncestorContainer?: { contains?: (node: N) => boolean } | unknown;
+}
+
+export interface SelectionLike<N = unknown> {
+  isCollapsed?: boolean;
+  rangeCount?: number;
+  anchorNode?: unknown;
+  focusNode?: unknown;
+  toString: () => string;
+  getRangeAt?: (index: number) => SelectionRangeLike<N>;
+}
+
+export interface ContainerNodeLike<N = unknown> {
+  contains?: (node: N) => boolean;
+}
+
+export function getSelectionTextInContainer<N extends ContainerNodeLike<never>>(
+  selection: SelectionLike<N> | null | undefined,
+  container: N | null | undefined,
+): string {
+  if (!selection || selection.isCollapsed) return '';
+  const text = selection.toString();
+  if (!text || !text.trim()) return '';
+  if (!container) return text;
+  const containsFn = typeof container.contains === 'function' ? (container.contains as (node: unknown) => boolean) : null;
+  const rangeCount = typeof selection.rangeCount === 'number' ? selection.rangeCount : 0;
+  if (rangeCount > 0 && typeof selection.getRangeAt === 'function') {
+    for (let i = 0; i < rangeCount; i += 1) {
+      try {
+        const range = selection.getRangeAt(i);
+        if (!range) continue;
+        if (typeof range.intersectsNode === 'function') {
+          if (range.intersectsNode(container)) return text;
+          continue;
+        }
+        if (
+          containsFn &&
+          ((range.startContainer && containsFn.call(container, range.startContainer)) ||
+            (range.endContainer && containsFn.call(container, range.endContainer)) ||
+            (range.commonAncestorContainer && containsFn.call(container, range.commonAncestorContainer)))
+        ) {
+          return text;
+        }
+        const common = range.commonAncestorContainer as { contains?: (node: unknown) => boolean } | undefined;
+        if (common && typeof common.contains === 'function' && common.contains(container)) {
+          return text;
+        }
+      } catch {
+        // Detached or cross-document range cannot intersect current container.
+      }
+    }
+    return '';
+  }
+  if (containsFn) {
+    if (
+      (selection.anchorNode && containsFn.call(container, selection.anchorNode)) ||
+      (selection.focusNode && containsFn.call(container, selection.focusNode))
+    ) {
+      return text;
+    }
+    return '';
+  }
+  return text;
+}
+
 export function shouldCollapseBubbleText(text: string): boolean {
   if (!text) return false;
   const len = text.length;
