@@ -386,10 +386,7 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(repeatedAttempts, 2)
     }
 
-    func testSendTimeoutsConvergedTo20Seconds() throws {
-        let appleRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let botsSwift = try String(contentsOf: appleRoot.appendingPathComponent("Pebble/Store/HubStore+Bots.swift"), encoding: .utf8)
-        XCTAssertFalse(botsSwift.contains("timeout: 3600"), "sendMessage must not use 3600s timeout")
-        XCTAssertTrue(botsSwift.contains("method: \"POST\", body: body, timeout: 20"), "sendMessage/sendToTask must use 20s timeout")
+    func testSendTimeoutsConvergedTo20Seconds() {
+        XCTAssertEqual(HubStore.sendRequestTimeout, 20, "sendMessage/sendToTask/postRippleBoard must use 20s timeout instead of 3600s")
     }
 }
