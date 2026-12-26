@@ -55,7 +55,10 @@ const SecretRequestCard = lazy(() =>
 import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
 const loadLiveTurnCard = () => import('./LiveTurnCard').then((m) => ({ default: m.LiveTurnCard }));
 const LiveTurnCard = lazy(loadLiveTurnCard);
-import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
+import type { MessageContextMenuState } from './MessageContextMenu';
+const MessageContextMenu = lazy(() =>
+  import('./MessageContextMenu').then((m) => ({ default: m.MessageContextMenu }))
+);
 import { CollabRow, MessageRow } from './MessageRow';
 const QueuedTray = lazy(() =>
   import('./QueuedTray').then((m) => ({ default: m.QueuedTray }))
@@ -1240,14 +1243,16 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           </>
         )}
       </div>
-      {onReplyMessage && (
-        <MessageContextMenu
-          menu={ctxMenu}
-          lang={lang}
-          onReply={onReplyMessage}
-          onCopy={handleCopyText}
-          onClose={handleCloseCtxMenu}
-        />
+      {onReplyMessage && ctxMenu && (
+        <Suspense fallback={null}>
+          <MessageContextMenu
+            menu={ctxMenu}
+            lang={lang}
+            onReply={onReplyMessage}
+            onCopy={handleCopyText}
+            onClose={handleCloseCtxMenu}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,0 +1,129 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { ChatMessage, ResolvedLang } from '../../types';
+import { translate } from '../../lib/i18n';
+
+export interface MessageContextMenuState {
+  msg: ChatMessage;
+  x: number;
+  y: number;
+  selectedText: string;
+}
+
+interface MessageContextMenuProps {
+  menu: MessageContextMenuState | null;
+  lang: ResolvedLang;
+  onReply: (msg: ChatMessage, quote?: string) => void;
+  onCopy: (text: string) => void;
+  onClose: () => void;
+}
+
+export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({ menu, lang, onReply, onCopy, onClose }) => {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+
+  useEffect(() => {
+    if (!menu) {
+      setPos(null);
+      return;
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    const onScroll = () => onClose();
+    const onResize = () => onClose();
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [menu, onClose]);
+
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    const nextLeft = Math.max(margin, Math.min(menu.x, window.innerWidth - rect.width - margin));
+    const nextTop = Math.max(margin, Math.min(menu.y, window.innerHeight - rect.height - margin));
+    setPos((prev) => (prev && prev.left === nextLeft && prev.top === nextTop ? prev : { left: nextLeft, top: nextTop }));
+  }, [menu]);
+
+  if (!menu || typeof document === 'undefined') return null;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const menuW = 196;
+  const menuH = menu.selectedText ? 132 : 92;
+  const left = pos?.left ?? Math.max(8, Math.min(menu.x, vw - menuW - 8));
+  const top = pos?.top ?? Math.max(8, Math.min(menu.y, vh - menuH - 8));
+  const copySource = menu.selectedText || menu.msg.text || '';
+
+  return createPortal(
+    <div ref={menuRef} className="msg-ctx-menu" role="menu" style={{ left, top }}>
+      {menu.selectedText && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item"
+          onClick={() => {
+            onReply(menu.msg, menu.selectedText);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V21z" />
+            <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3z" />
+          </svg>
+          <span>{t('msgQuoteSelection')}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        className="msg-ctx-item"
+        onClick={() => {
+          onReply(menu.msg);
+          onClose();
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="9 17 4 12 9 7" />
+          <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+        </svg>
+        <span>{t('msgReply')}</span>
+      </button>
+      {copySource.trim() && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item"
+          onClick={() => {
+            onCopy(copySource);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+          </svg>
+          <span>{t('copy')}</span>
+        </button>
+      )}
+    </div>,
+    document.body
+  );
+};
