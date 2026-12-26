@@ -87,6 +87,11 @@ func Java_bothub_tunnel_BothubTunnelModule_nativeStartTunnel(env *C.JNIEnv, obj 
 func Java_bothub_tunnel_BothubTunnelModule_nativeStopTunnel(env *C.JNIEnv, obj C.jobject) {
 	stopTunnelInternal()
 }
+
+//export Java_bothub_tunnel_BothubTunnelModule_nativeNotifyNetworkChanged
+func Java_bothub_tunnel_BothubTunnelModule_nativeNotifyNetworkChanged(env *C.JNIEnv, obj C.jobject) {
+	NotifyNetworkChanged()
+}
 func jniStr(env *C.JNIEnv, js C.jstring) string {
 	cs := C.jstrToCStr(env, js)
 	if cs == nil {

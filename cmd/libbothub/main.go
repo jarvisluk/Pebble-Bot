@@ -24,6 +24,11 @@ func BothubStopTunnel() {
 	stopTunnelInternal()
 }
 
+//export PebbleNotifyNetworkChanged
+func PebbleNotifyNetworkChanged() {
+	NotifyNetworkChanged()
+}
+
 //export BothubFreeString
 func BothubFreeString(s *C.char) {
 	if s != nil {

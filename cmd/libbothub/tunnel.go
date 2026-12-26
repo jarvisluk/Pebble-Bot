@@ -62,6 +62,7 @@ type tunnelInstance struct {
 	preJoinReusable bool
 	updateToken     func(string)
 	isTailscale     bool
+	tr              *tunnel.AdaptiveTransport
 }
 
 func tryReusePreJoinMeshTunnel(targetPeerID, newToken string) (string, string, string, bool) {
@@ -421,7 +422,7 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 	localURL := "http://" + ln.Addr().String()
 	handler, tr, setToken := newTunnelProxyHandler(dial, tok)
 	srv, done := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}, make(chan struct{})
-	inst := &tunnelInstance{ctx: ctx, cancel: cancel, done: done, url: localURL, token: tok, peerID: strings.TrimSpace(peerID), matchedLink: strings.TrimSpace(matchedLink), preJoinReusable: strings.TrimSpace(tok) == "" && strings.TrimSpace(peerID) != "", updateToken: setToken, isTailscale: isTailscale}
+	inst := &tunnelInstance{ctx: ctx, cancel: cancel, done: done, url: localURL, token: tok, peerID: strings.TrimSpace(peerID), matchedLink: strings.TrimSpace(matchedLink), preJoinReusable: strings.TrimSpace(tok) == "" && strings.TrimSpace(peerID) != "", updateToken: setToken, isTailscale: isTailscale, tr: tr}
 	tunnelMu.Lock()
 	if tunnelGen != expectedGen {
 		tunnelMu.Unlock()
@@ -452,6 +453,20 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 	}()
 	return localURL, tok, nil
 }
+func NotifyNetworkChanged() {
+	clearLastFastPeer()
+	tunnelMu.Lock()
+	inst := active
+	var tr *tunnel.AdaptiveTransport
+	if inst != nil {
+		tr = inst.tr
+	}
+	tunnelMu.Unlock()
+	if tr != nil {
+		tr.OnNetworkChanged()
+	}
+}
+
 func stopTunnelInternal() {
 	tunnelMu.Lock()
 	tunnelGen++
