@@ -224,6 +224,10 @@ func appendEventSuffixFast(dst []byte, evt Event) ([]byte, bool) {
 		dst = strconv.AppendInt(dst, int64(p.Turn), 10)
 		dst = append(dst, `,"startedAt":`...)
 		dst = strconv.AppendInt(dst, p.StartedAt, 10)
+		if p.AfterMessageID != "" {
+			dst = append(dst, `,"afterMessageId":`...)
+			dst = appendJSONStringSSE(dst, p.AfterMessageID)
+		}
 		dst = append(dst, `,"plan":`...)
 		dst = appendLiveTurnPlanJSON(dst, p.Plan)
 		dst = append(dst, '}')
@@ -261,6 +265,10 @@ func appendLiveTurnChunkPayloadJSON(dst []byte, p *liveTurnChunkPayload) []byte 
 	dst = appendJSONStringSSE(dst, p.Chunk)
 	dst = append(dst, `,"startedAt":`...)
 	dst = strconv.AppendInt(dst, p.StartedAt, 10)
+	if p.AfterMessageID != "" {
+		dst = append(dst, `,"afterMessageId":`...)
+		dst = appendJSONStringSSE(dst, p.AfterMessageID)
+	}
 	if p.SegmentSeq != 0 {
 		dst = append(dst, `,"segmentSeq":`...)
 		dst = strconv.AppendInt(dst, p.SegmentSeq, 10)
@@ -310,6 +318,10 @@ func appendLiveToolUseDetailPayloadJSON(dst []byte, p *liveToolUseDetailPayload)
 	}
 	dst = append(dst, `,"startedAt":`...)
 	dst = strconv.AppendInt(dst, p.StartedAt, 10)
+	if p.AfterMessageID != "" {
+		dst = append(dst, `,"afterMessageId":`...)
+		dst = appendJSONStringSSE(dst, p.AfterMessageID)
+	}
 	dst = append(dst, `,"tools":`...)
 	dst = appendStringSliceJSON(dst, p.Tools)
 	dst = append(dst, `,"toolCount":`...)

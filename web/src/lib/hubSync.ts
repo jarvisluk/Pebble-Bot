@@ -192,7 +192,7 @@ export function mergeFetchedMessages(
     return true;
   };
   for (const m of preserved) {
-    if (isSyntheticLocalMessage(m) && m.createdAt) {
+    if (m.createdAt) {
       const mTs = parseIsoMs(m.createdAt);
       if (Number.isFinite(mTs)) {
         const tailTs = out.length > 0 ? parseIsoMs(out[out.length - 1].createdAt) : Number.NaN;

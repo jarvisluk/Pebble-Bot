@@ -111,7 +111,7 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
           for (let scan = beforeNode === -1 ? -1 : prevNode[beforeNode]; scan !== -1; scan = prevNode[scan]) {
             const item = messages[scan];
             const iRole = item.role;
-            if (iRole !== 'user' && iRole !== 'assistant' && iRole !== 'stage' && iRole !== 'card' && iRole !== 'bot_out' && iRole !== 'bot_in') { break; }
+            if (iRole !== 'user' && iRole !== 'assistant' && iRole !== 'bot_out' && iRole !== 'bot_in') { break; }
             if (mSession && item.sessionId && item.sessionId !== mSession) { break; }
             const itemTurn = item.turn ?? 0;
             if (itemTurn === mTurn && (!mSession || (item.sessionId ?? '') === mSession || iRole === 'user')) { found = true; break; }
@@ -127,7 +127,7 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
           const pRole = prev.role;
           const prevTurn = prev.turn ?? 0;
           const prevSession = prev.sessionId ?? '';
-          if ((pRole === 'assistant' || pRole === 'stage' || pRole === 'card' || pRole === 'bot_out' || pRole === 'bot_in') && prevTurn === mTurn && prevSession === mSession) {
+          if ((pRole === 'assistant' || pRole === 'bot_out' || pRole === 'bot_in') && prevTurn === mTurn && prevSession === mSession) {
             insertBefore = cur;
             cur = prevNode[cur];
             continue;
@@ -175,7 +175,7 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
         const turn = m.turn ?? 0;
         const session = m.sessionId ?? '';
         const keepsAnchor =
-          (role === 'assistant' || role === 'stage' || role === 'card' || role === 'bot_out' || role === 'bot_in') &&
+          (role === 'assistant' || role === 'bot_out' || role === 'bot_in') &&
           turn === anchorTurn &&
           session === anchorSession;
         if (!keepsAnchor) anchorNode = -1;
@@ -250,11 +250,26 @@ export function shouldDisplayAgentReplyEntry(
   return true;
 }
 export function findLiveTurnInsertIndex(
-  entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[]; }>, sessionId?: string, turn?: number, queuedCount = 0, liveStartedAtMs = 0
+  entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[]; }>, sessionId?: string, turn?: number, queuedCount = 0, liveStartedAtMs = 0, afterMessageId?: string
 ): number {
   const hasTurn = typeof turn === 'number' && turn > 0;
   let remainingQueued = Math.max(0, Math.floor(queuedCount || 0));
-  if (!hasTurn && remainingQueued === 0 && (!liveStartedAtMs || liveStartedAtMs <= 0)) { return entries.length; }
+  const targetAfterId = (afterMessageId || '').trim();
+  let afterBoundaryIdx = -1;
+  if (targetAfterId) {
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const e = entries[i];
+      if (e.kind === 'msg' && e.msg?.id === targetAfterId) {
+        afterBoundaryIdx = i;
+        break;
+      }
+      if (e.kind === 'collab' && e.items?.some((it) => it.id === targetAfterId)) {
+        afterBoundaryIdx = i;
+        break;
+      }
+    }
+  }
+  if (!hasTurn && remainingQueued === 0 && (!liveStartedAtMs || liveStartedAtMs <= 0) && afterBoundaryIdx < 0) { return entries.length; }
   const targetSession = sessionId ?? '';
   const matchesSession = (msg: ChatMessage): boolean => !targetSession || (msg.sessionId ?? '') === targetSession;
   const matchesSessionOrEmpty = (msg: ChatMessage): boolean => !targetSession || !msg.sessionId || msg.sessionId === targetSession;
@@ -264,6 +279,7 @@ export function findLiveTurnInsertIndex(
     return Number.isFinite(msgMs) && msgMs - liveStartedAtMs > 100;
   };
   const isAtOrBeforeLiveStart = (msg: ChatMessage): boolean => {
+    if (afterBoundaryIdx >= 0) return false;
     if (!liveStartedAtMs || liveStartedAtMs <= 0 || !msg.createdAt) return false;
     const msgMs = parseIsoMs(msg.createdAt);
     return Number.isFinite(msgMs) && msgMs <= liveStartedAtMs;
@@ -276,6 +292,7 @@ export function findLiveTurnInsertIndex(
     let stop = -1;
     let found = false;
     for (let i = beforeIdx - 1; i >= 0; i -= 1) {
+      if (afterBoundaryIdx >= 0 && i <= afterBoundaryIdx) { stop = i; found = true; break; }
       const entry = entries[i];
       if (entry.kind === 'collab') {
         const items = entry.items;
@@ -303,6 +320,7 @@ export function findLiveTurnInsertIndex(
   };
   let idx = entries.length;
   while (idx > 0) {
+    if (afterBoundaryIdx >= 0 && idx - 1 <= afterBoundaryIdx) break;
     const entry = entries[idx - 1];
     if (entry.kind === 'collab') {
       const items = entry.items;
@@ -441,8 +459,12 @@ export function groupTimelineOverlays<T>(
   const cmp = (a: TimelineOverlayItem<T>, b: TimelineOverlayItem<T>): number => {
     const am = a.createdAt ? parseIsoMs(a.createdAt) : NaN;
     const bm = b.createdAt ? parseIsoMs(b.createdAt) : NaN;
-    if (Number.isFinite(am) && Number.isFinite(bm)) return am - bm;
-    return 0;
+    if (Number.isFinite(am) && Number.isFinite(bm)) {
+      if (am !== bm) return am - bm;
+    } else if (Number.isFinite(am) !== Number.isFinite(bm)) {
+      return Number.isFinite(am) ? -1 : 1;
+    }
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
   };
   for (const bucket of byRenderIndex.values()) bucket.sort(cmp);
   trailing.sort(cmp);

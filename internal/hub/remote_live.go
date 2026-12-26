@@ -558,6 +558,9 @@ func mergeLiveTurnMonotonic(dst, prev *LiveTurnStatus) {
 	if dst.ContextWindowTokens == 0 && prev.ContextWindowTokens > 0 {
 		dst.ContextWindowTokens = prev.ContextWindowTokens
 	}
+	if dst.AfterMessageID == "" && prev.AfterMessageID != "" {
+		dst.AfterMessageID = prev.AfterMessageID
+	}
 }
 
 func mergeLiveSegments(existing, incoming []LiveTurnSegment) []LiveTurnSegment {
@@ -1690,7 +1693,7 @@ func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {
 	h.remoteLiveMu.Unlock()
 }
 
-func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string, turn int, startedAt int64, now time.Time) (*remoteLiveBotEntry, bool) {
+func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string, turn int, startedAt int64, afterMessageID string, now time.Time) (*remoteLiveBotEntry, bool) {
 	if h.remoteLiveBots == nil {
 		h.remoteLiveBots = make(map[string]*remoteLiveBotEntry)
 	}
@@ -1716,10 +1719,11 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 	lt := entry.state.LiveTurn
 	if lt == nil || (turnID != "" && lt.TurnID != "" && lt.TurnID != turnID) {
 		lt = &LiveTurnStatus{
-			TurnID:    turnID,
-			SessionID: sessionID,
-			Turn:      turn,
-			StartedAt: startedAt,
+			TurnID:         turnID,
+			SessionID:      sessionID,
+			Turn:           turn,
+			StartedAt:      startedAt,
+			AfterMessageID: afterMessageID,
 		}
 		entry.state.LiveTurn = lt
 		entry.resetLiveTextBuffers()
@@ -1736,27 +1740,31 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 		if lt.StartedAt <= 0 && startedAt > 0 {
 			lt.StartedAt = startedAt
 		}
+		if afterMessageID != "" {
+			lt.AfterMessageID = afterMessageID
+		}
 	}
 	return entry, newlyBusy
 }
 
 func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessage) {
 	var p struct {
-		BotID       string            `json:"botId"`
-		Tool        string            `json:"tool"`
-		TurnID      string            `json:"turnId"`
-		SessionID   string            `json:"sessionId"`
-		Turn        int               `json:"turn"`
-		Seq         int64             `json:"seq"`
-		CreatedAt   int64             `json:"createdAt"`
-		StartedAt   int64             `json:"startedAt"`
-		Tools       []string          `json:"tools"`
-		ToolCount   int               `json:"toolCount"`
-		SegmentSeq  int64             `json:"segmentSeq"`
-		InterimKind string            `json:"interimKind"`
-		InterimText string            `json:"interimText"`
-		Segments    []LiveTurnSegment `json:"segments"`
-		Plan        *LiveTurnPlan     `json:"plan"`
+		BotID          string            `json:"botId"`
+		Tool           string            `json:"tool"`
+		TurnID         string            `json:"turnId"`
+		SessionID      string            `json:"sessionId"`
+		Turn           int               `json:"turn"`
+		Seq            int64             `json:"seq"`
+		CreatedAt      int64             `json:"createdAt"`
+		StartedAt      int64             `json:"startedAt"`
+		AfterMessageID string            `json:"afterMessageId"`
+		Tools          []string          `json:"tools"`
+		ToolCount      int               `json:"toolCount"`
+		SegmentSeq     int64             `json:"segmentSeq"`
+		InterimKind    string            `json:"interimKind"`
+		InterimText    string            `json:"interimText"`
+		Segments       []LiveTurnSegment `json:"segments"`
+		Plan           *LiveTurnPlan     `json:"plan"`
 	}
 	if err := json.Unmarshal(rawPayload, &p); err != nil {
 		return
@@ -1774,7 +1782,7 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 
 	now := h.now()
 	h.remoteLiveMu.Lock()
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, now)
+	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
 	lt := entry.state.LiveTurn
 	if p.Tool != "" {
 		lt.LastTool = p.Tool
@@ -1835,16 +1843,17 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 
 func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMessage) {
 	var p struct {
-		BotID       string            `json:"botId"`
-		TurnID      string            `json:"turnId"`
-		SessionID   string            `json:"sessionId"`
-		Turn        int               `json:"turn"`
-		Chunk       string            `json:"chunk"`
-		StartedAt   int64             `json:"startedAt"`
-		SegmentSeq  int64             `json:"segmentSeq"`
-		InterimKind string            `json:"interimKind"`
-		InterimText string            `json:"interimText"`
-		Segments    []LiveTurnSegment `json:"segments"`
+		BotID          string            `json:"botId"`
+		TurnID         string            `json:"turnId"`
+		SessionID      string            `json:"sessionId"`
+		Turn           int               `json:"turn"`
+		Chunk          string            `json:"chunk"`
+		StartedAt      int64             `json:"startedAt"`
+		AfterMessageID string            `json:"afterMessageId"`
+		SegmentSeq     int64             `json:"segmentSeq"`
+		InterimKind    string            `json:"interimKind"`
+		InterimText    string            `json:"interimText"`
+		Segments       []LiveTurnSegment `json:"segments"`
 	}
 	if err := json.Unmarshal(rawPayload, &p); err != nil {
 		return
@@ -1862,7 +1871,7 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 
 	now := h.now()
 	h.remoteLiveMu.Lock()
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, now)
+	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
 	lt := entry.state.LiveTurn
 	if p.Chunk != "" {
 		entry.appendLiveText(p.Chunk)
@@ -1922,9 +1931,10 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 		BotID     string        `json:"botId"`
 		TurnID    string        `json:"turnId"`
 		SessionID string        `json:"sessionId"`
-		Turn      int           `json:"turn"`
-		StartedAt int64         `json:"startedAt"`
-		Plan      *LiveTurnPlan `json:"plan"`
+		Turn           int           `json:"turn"`
+		StartedAt      int64         `json:"startedAt"`
+		AfterMessageID string        `json:"afterMessageId"`
+		Plan           *LiveTurnPlan `json:"plan"`
 	}
 	if err := json.Unmarshal(rawPayload, &p); err != nil || p.Plan == nil || p.Plan.Total <= 0 {
 		return
@@ -1942,7 +1952,7 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 
 	now := h.now()
 	h.remoteLiveMu.Lock()
-	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, now)
+	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
 	planCopy := *p.Plan
 	entry.state.LiveTurn.Plan = &planCopy
 	h.remoteLiveMu.Unlock()

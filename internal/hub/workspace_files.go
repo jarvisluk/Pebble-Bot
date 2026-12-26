@@ -874,7 +874,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 	if !protocol.IsValidStageKind(kind) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidStageKind, kind)
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := h.now().UTC().Format(time.RFC3339Nano)
 	out := StageOpenPayload{ID: strings.TrimSpace(req.ID), Kind: kind, Title: strings.TrimSpace(req.Title), Subtitle: strings.TrimSpace(req.Subtitle), BotID: botID, Path: strings.TrimSpace(req.Path), URL: strings.TrimSpace(req.URL), ResourceURI: strings.TrimSpace(req.ResourceURI), Target: strings.TrimSpace(req.Target), TaskID: strings.TrimSpace(req.TaskID), RippleID: strings.TrimSpace(req.RippleID), TerminalID: strings.TrimSpace(req.TerminalID), Closable: req.Closable, AutoOpen: req.AutoOpen, Silent: req.Silent, CreatedAt: now, Payload: req.Payload}
 	if kind == "file" || (kind == "files" && out.Path != "") {
 		if out.Path == "" {
@@ -1053,7 +1053,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			fallbackText = out.Kind
 		}
 		sessID, turn := h.currentMessageTurnContext(botID)
-		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: fallbackText, Stage: &ref, CreatedAt: out.CreatedAt})
+		h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: fallbackText, Stage: &ref, CreatedAt: out.CreatedAt})
 	}
 	if st, err := h.statusOne(botID); err == nil {
 		h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})

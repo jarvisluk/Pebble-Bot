@@ -459,11 +459,14 @@ extension HubStore {
            live.count > (taskStreamText[task.id]?.count ?? 0) { setTaskStreamText(task.id, live) }
     }
     func upsertBotTask(_ task: BotTask, finishedSummary: String? = nil) {
-        var list = tasks[task.botId] ?? []; var merged = task
-        if let idx = list.firstIndex(where: { $0.id == task.id }) {
-            if merged.placement == nil { merged.placement = list[idx].placement }; let prevStatus = list[idx].status; list[idx] = merged
+        let existingList = tasks[task.botId] ?? []
+        var merged = task
+        if let idx = existingList.firstIndex(where: { $0.id == task.id }) {
+            if merged.placement == nil { merged.placement = existingList[idx].placement }
+            let prevStatus = existingList[idx].status
             if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
-        } else { list.insert(merged, at: 0) }
+        }
+        let list = upsertBotTaskOrdered(existingList, merged)
         tasks[merged.botId] = list; syncSingleTaskChannel(merged, botTaskList: list); syncTaskLiveState(merged); reconcileTaskOutbox(taskId: merged.id, events: taskEvents[merged.id], queuedItems: merged.queuedItems); let botName = bot(for: merged.botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
     }
     @discardableResult func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {

@@ -265,21 +265,48 @@ internal suspend fun PebbleStore.ackAllRoutineErrorsImpl(botId: String) { api.ra
 internal suspend fun PebbleStore.fetchRoutineRunsImpl(botId: String, rid: String, limit: Int = 6): List<RoutineRun> =
     api.call<RunsResp>("/api/bots/${encodeURIComponent(botId)}/routine-runs?routineId=${encodeURIComponent(rid)}&limit=$limit").runs.orEmpty()
 internal fun PebbleStore.hydrateTaskLiveState(task: BotTask) { if (task.status == "running") { val lt = task.liveText.orEmpty(); if (lt.isNotEmpty() && lt.length >= (taskStreamText[task.id]?.length ?: 0)) { taskStreamText[task.id] = lt } } }
-internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
-    val current = tasks[task.botId].orEmpty()
+internal fun upsertBotTaskOrdered(current: List<BotTask>, task: BotTask): List<BotTask> {
+    fun taskEpochMs(t: BotTask): Long = parseIsoInstant(t.createdAt)?.toEpochMilli() ?: Long.MIN_VALUE
+    fun comesBefore(a: BotTask, b: BotTask): Boolean {
+        val aMs = taskEpochMs(a)
+        val bMs = taskEpochMs(b)
+        if (aMs != bMs) return aMs > bMs
+        return a.id > b.id
+    }
     val idx = current.indexOfFirst { it.id == task.id }
     val merged = if (idx >= 0 && task.placement == null && current[idx].placement != null) {
         task.copy(placement = current[idx].placement)
     } else {
         task
     }
-    if (idx >= 0 && current[idx] == merged) {
-        hydrateTaskLiveState(merged)
+    if (idx >= 0 && current[idx] == merged) return current
+    val list = ArrayList<BotTask>(current.size + if (idx >= 0) 0 else 1).apply { addAll(current) }
+    if (idx >= 0) {
+        if (taskEpochMs(current[idx]) == taskEpochMs(merged)) {
+            list[idx] = merged
+            return list
+        }
+        list.removeAt(idx)
+    }
+    var insertAt = list.size
+    for (i in list.indices) {
+        if (comesBefore(merged, list[i])) {
+            insertAt = i
+            break
+        }
+    }
+    list.add(insertAt, merged)
+    return list
+}
+internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) {
+    val current = tasks[task.botId].orEmpty()
+    val updated = upsertBotTaskOrdered(current, task)
+    if (updated === current) {
+        hydrateTaskLiveState(task)
         return
     }
-    val list = ArrayList<BotTask>(current.size + if (idx >= 0) 0 else 1).apply { addAll(current) }
-    if (idx >= 0) { list[idx] = merged } else { list.add(0, merged) }
-    tasks[task.botId] = list
+    val merged = updated.firstOrNull { it.id == task.id } ?: task
+    tasks[task.botId] = updated
     hydrateTaskLiveState(merged)
     cloneActivity.onTaskUpserted(merged)
 }

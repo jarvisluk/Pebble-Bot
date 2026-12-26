@@ -197,7 +197,7 @@ func clearFastTimeCaches() {
 func fastEpochMs(_ iso: String?) -> Int64? {
     guard let iso, !iso.isEmpty else { return nil }
     if let ms = parseFastRFC3339EpochMs(iso) { return ms }
-    if let d = parseISO(iso) { return Int64((d.timeIntervalSince1970 * 1000.0).rounded()) }
+    if let d = parseISO(iso) { return Int64(d.timeIntervalSince1970 * 1000.0) }
     return nil
 }
 func fastFormatShortTime(_ iso: String?) -> String { guard let iso, !iso.isEmpty else { return "" }; let minuteBucket = Int64(Date().timeIntervalSince1970) / 60; let lang = L.lang; fastTimeCacheLock.lock(); if fastShortTimeCacheBucket == minuteBucket && fastShortTimeCacheLang == lang { if let hit = fastShortTimeCache[iso] { fastTimeCacheLock.unlock(); return hit } } else { fastShortTimeCacheBucket = minuteBucket; fastShortTimeCacheLang = lang; fastShortTimeCache.removeAll(keepingCapacity: true) }; fastTimeCacheLock.unlock(); let computed = formatShortTime(iso); fastTimeCacheLock.lock(); if fastShortTimeCacheBucket == minuteBucket && fastShortTimeCacheLang == lang { if fastShortTimeCache.count >= fastTimeCacheLimit { fastShortTimeCache.removeAll(keepingCapacity: true) }; fastShortTimeCache[iso] = computed }; fastTimeCacheLock.unlock(); return computed }

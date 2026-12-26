@@ -10,8 +10,8 @@ import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text
 internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMessage> {
     if (messages.none { it.role == "agent_reply" }) return messages
     val out = ArrayList<ChatMessage>(messages.size)
-    fun hasEarlierSameTurn(beforeIdx: Int, turn: Int, session: String): Boolean { for (i in (beforeIdx - 1) downTo 0) { val m = out[i]; if (m.role != "user" && m.role != "assistant" && m.role != "stage" && m.role != "card" && m.role != "bot_out" && m.role != "bot_in") { return false }; val ms = m.sessionId.orEmpty(); if (session.isNotEmpty() && ms.isNotEmpty() && ms != session) return false; val mt = m.turn ?: 0; if (mt == turn && (session.isEmpty() || ms == session || m.role == "user")) return true; if (m.role == "user" && (mt > turn || mt == 0)) continue; return false }; return false }
-    for (m in messages) { if (m.role == "agent_reply") { val mTurn = m.turn ?: 0; val mSession = m.sessionId.orEmpty(); if (mTurn <= 0) { out.add(m); continue }; var idx = out.size; while (idx > 0) { val prev = out[idx - 1]; val prevTurn = prev.turn ?: 0; val prevSession = prev.sessionId.orEmpty(); if ((prev.role == "assistant" || prev.role == "stage" || prev.role == "card" || prev.role == "bot_out" || prev.role == "bot_in") && prevTurn == mTurn && prevSession == mSession) { idx -= 1; continue }; if (prev.role == "user" && (mSession.isEmpty() || prevSession.isEmpty() || prevSession == mSession)) { if (prev.steered == true) { break }; if (prevTurn > mTurn && (mSession.isEmpty() || prevSession == mSession)) { idx -= 1; continue }; if ((prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(idx - 1, mTurn, mSession)) { idx -= 1; continue } }; break }; out.add(idx, m) } else { out.add(m) } }
+    fun hasEarlierSameTurn(beforeIdx: Int, turn: Int, session: String): Boolean { for (i in (beforeIdx - 1) downTo 0) { val m = out[i]; if (m.role != "user" && m.role != "assistant" && m.role != "bot_out" && m.role != "bot_in") { return false }; val ms = m.sessionId.orEmpty(); if (session.isNotEmpty() && ms.isNotEmpty() && ms != session) return false; val mt = m.turn ?: 0; if (mt == turn && (session.isEmpty() || ms == session || m.role == "user")) return true; if (m.role == "user" && (mt > turn || mt == 0)) continue; return false }; return false }
+    for (m in messages) { if (m.role == "agent_reply") { val mTurn = m.turn ?: 0; val mSession = m.sessionId.orEmpty(); if (mTurn <= 0) { out.add(m); continue }; var idx = out.size; while (idx > 0) { val prev = out[idx - 1]; val prevTurn = prev.turn ?: 0; val prevSession = prev.sessionId.orEmpty(); if ((prev.role == "assistant" || prev.role == "bot_out" || prev.role == "bot_in") && prevTurn == mTurn && prevSession == mSession) { idx -= 1; continue }; if (prev.role == "user" && (mSession.isEmpty() || prevSession.isEmpty() || prevSession == mSession)) { if (prev.steered == true) { break }; if (prevTurn > mTurn && (mSession.isEmpty() || prevSession == mSession)) { idx -= 1; continue }; if ((prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(idx - 1, mTurn, mSession)) { idx -= 1; continue } }; break }; out.add(idx, m) } else { out.add(m) } }
     return out
 }
 internal fun shouldDisplayAgentReply(ordered: List<ChatMessage>, index: Int): Boolean {
@@ -42,14 +42,26 @@ internal fun shouldDisplayAgentReply(ordered: List<ChatMessage>, index: Int): Bo
     }
     return true
 }
-internal fun findLiveTurnInsertIndex(entries: List<TimelineEntry>, sessionId: String?, turn: Int?, queuedCount: Int = 0, liveStartedAtMs: Long = 0L): Int {
-    if (entries.isEmpty()) return 0; val targetSession = sessionId.orEmpty(); val hasTurn = turn != null && turn > 0; var remainingQueued = queuedCount.coerceAtLeast(0); if (!hasTurn && remainingQueued == 0 && liveStartedAtMs <= 0L) return entries.size; fun sameSessionStrict(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.orEmpty() == targetSession
+internal fun findLiveTurnInsertIndex(entries: List<TimelineEntry>, sessionId: String?, turn: Int?, queuedCount: Int = 0, liveStartedAtMs: Long = 0L, afterMessageId: String? = null): Int {
+    if (entries.isEmpty()) return 0; val targetSession = sessionId.orEmpty(); val hasTurn = turn != null && turn > 0; var remainingQueued = queuedCount.coerceAtLeast(0)
+    val targetAfterId = afterMessageId?.trim().orEmpty()
+    var afterBoundaryIdx = -1
+    if (targetAfterId.isNotEmpty()) {
+        for (i in entries.lastIndex downTo 0) {
+            when (val e = entries[i]) {
+                is TimelineEntry.Message -> if (e.msg.id == targetAfterId) { afterBoundaryIdx = i; break }
+                is TimelineEntry.Collab -> if (e.items.any { it.id == targetAfterId }) { afterBoundaryIdx = i; break }
+            }
+        }
+    }
+    if (!hasTurn && remainingQueued == 0 && liveStartedAtMs <= 0L && afterBoundaryIdx < 0) return entries.size; fun sameSessionStrict(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.orEmpty() == targetSession
 fun sameSession(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.isNullOrEmpty() || msg.sessionId == targetSession
     fun isAfterLiveStart(msg: ChatMessage): Boolean { if (liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() - liveStartedAtMs > 100L }
-    fun isAtOrBeforeLiveStart(msg: ChatMessage): Boolean { if (liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() <= liveStartedAtMs }
-    fun hasEarlierCurrentTurnEntry(beforeExclusive: Int): Boolean { for (i in (beforeExclusive - 1) downTo 0) { when (val prev = entries[i]) { is TimelineEntry.Collab -> { val first = prev.items.firstOrNull() ?: continue; return hasTurn && sameSessionStrict(first) && (first.turn ?: 0) == turn }; is TimelineEntry.Message -> { val m = prev.msg; if (m.role != "user" && m.role != "assistant" && m.role != "stage" && m.role != "card") { return false }; if (!sameSession(m)) return false; if (!hasTurn) { return m.role == "user" }; val mTurn = m.turn ?: 0; if (mTurn == turn) return true; if (m.role == "user" && (mTurn > turn!! || mTurn == 0)) continue; return false } } }; return false }
+    fun isAtOrBeforeLiveStart(msg: ChatMessage): Boolean { if (afterBoundaryIdx >= 0) return false; if (liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() <= liveStartedAtMs }
+    fun hasEarlierCurrentTurnEntry(beforeExclusive: Int): Boolean { for (i in (beforeExclusive - 1) downTo 0) { if (afterBoundaryIdx >= 0 && i <= afterBoundaryIdx) return true; when (val prev = entries[i]) { is TimelineEntry.Collab -> { val first = prev.items.firstOrNull() ?: continue; return hasTurn && sameSessionStrict(first) && (first.turn ?: 0) == turn }; is TimelineEntry.Message -> { val m = prev.msg; if (m.role != "user" && m.role != "assistant" && m.role != "stage" && m.role != "card") { return false }; if (!sameSession(m)) return false; if (!hasTurn) { return m.role == "user" }; val mTurn = m.turn ?: 0; if (mTurn == turn) return true; if (m.role == "user" && (mTurn > turn!! || mTurn == 0)) continue; return false } } }; return false }
     var idx = entries.size
     while (idx > 0) {
+        if (afterBoundaryIdx >= 0 && idx - 1 <= afterBoundaryIdx) break
         when (val prevEntry = entries[idx - 1]) { is TimelineEntry.Collab -> { val first = prevEntry.items.firstOrNull(); if (hasTurn && first != null && sameSessionStrict(first) && (first.turn ?: 0) == turn && !isAtOrBeforeLiveStart(first)) { idx -= 1; continue }; break }; is TimelineEntry.Message -> { val msg = prevEntry.msg; val msgTurn = msg.turn ?: 0; when (msg.role) { "assistant", "stage", "card" -> { if (hasTurn && msgTurn == turn && sameSessionStrict(msg) && !isAtOrBeforeLiveStart(msg)) { idx -= 1 } else { break } }; "user" -> { if (msg.steered == true) { break }; val strictlyFutureTurn = hasTurn && msgTurn > turn!! && sameSessionStrict(msg); val matchesTurnOrNewer = !hasTurn || msgTurn == 0 || msgTurn >= turn!!; val queuedByTime = sameSession(msg) && matchesTurnOrNewer && isAfterLiveStart(msg); val queuedByCount = remainingQueued > 0 && sameSession(msg) && matchesTurnOrNewer && hasEarlierCurrentTurnEntry(idx - 1); if (strictlyFutureTurn || queuedByTime || queuedByCount) { idx -= 1; if (remainingQueued > 0) remainingQueued -= 1 } else { break } } else -> break } } }
     }
     return idx
@@ -266,7 +278,7 @@ internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTur
     }
     return false
 }
-@Immutable private data class LiveTurnAnchor(val turnId: String, val sessionId: String?, val turn: Int?, val startedAt: Long)
+@Immutable private data class LiveTurnAnchor(val turnId: String, val sessionId: String?, val turn: Int?, val startedAt: Long, val afterMessageId: String? = null)
 private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry) { is TimelineEntry.Collab -> "collab"; is TimelineEntry.Message -> "msg_${entry.msg.role}" }
 @Composable private fun LiveTurnSlot(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, waiting: Boolean, inSidebar: Boolean, compact: Boolean = false) { val liveTurn = store.liveTurns[botId] ?: return; LiveTurnCard(store = store, liveTurn = liveTurn, inSidebar = inSidebar, compact = compact, expandKey = liveTurn.turnId.ifEmpty { "live_$botId" }, botId = botId, avatarIndex = index, avatar = bot?.avatar, avatarColor = bot?.color, waiting = waiting) }
 @Composable
@@ -334,7 +346,7 @@ private fun CollabEntryPill(
                 if (live == null || isLiveTurnAlreadyPersisted(live, timelineEntries)) {
                     null
                 } else {
-                    LiveTurnAnchor(live.turnId, live.sessionId, live.turn, live.startedAt)
+                    LiveTurnAnchor(live.turnId, live.sessionId, live.turn, live.startedAt, live.afterMessageId)
                 }
             }
         }
@@ -355,7 +367,7 @@ private fun CollabEntryPill(
     }
     val liveInsertIdx = remember(timelineEntries, hasInlineLive, liveAnchor, userQueuedCount) {
         if (hasInlineLive) {
-            findLiveTurnInsertIndex(entries = timelineEntries, sessionId = liveAnchor!!.sessionId, turn = liveAnchor!!.turn, queuedCount = userQueuedCount, liveStartedAtMs = liveAnchor!!.startedAt)
+            findLiveTurnInsertIndex(entries = timelineEntries, sessionId = liveAnchor!!.sessionId, turn = liveAnchor!!.turn, queuedCount = userQueuedCount, liveStartedAtMs = liveAnchor!!.startedAt, afterMessageId = liveAnchor!!.afterMessageId)
         } else {
             timelineEntries.size
         }
@@ -422,7 +434,12 @@ internal data class TimelineOverlayPlan(
 )
 private val EMPTY_TIMELINE_OVERLAY_PLAN = TimelineOverlayPlan(emptyMap(), emptyList())
 private val TIMELINE_OVERLAY_COMPARATOR = Comparator<TimelineAnchoredOverlay> { a, b ->
-    if (a.hasCachedEpochMs && b.hasCachedEpochMs) a.cachedEpochMs.compareTo(b.cachedEpochMs) else 0
+    val tsCmp = when {
+        a.hasCachedEpochMs && b.hasCachedEpochMs -> a.cachedEpochMs.compareTo(b.cachedEpochMs)
+        a.hasCachedEpochMs != b.hasCachedEpochMs -> if (a.hasCachedEpochMs) -1 else 1
+        else -> 0
+    }
+    if (tsCmp != 0) tsCmp else a.key.compareTo(b.key)
 }
 internal fun findTimelineOverlayInsertIndex(entries: List<TimelineEntry>, overlayCreatedAt: String?): Int {
     val total = entries.size

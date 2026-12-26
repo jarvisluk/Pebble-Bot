@@ -67,7 +67,7 @@ func shouldShowMacSetup(isRegressionMode: Bool, ephemeralPrefs: Bool, hasReceive
 }
 func fastEpochMs(_ iso: String?) -> Int64? {
     guard let iso, !iso.isEmpty, let d = parseISO(iso) else { return nil }
-    return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+    return Int64(d.timeIntervalSince1970 * 1000.0)
 }
 enum SharedJSONCodec {
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

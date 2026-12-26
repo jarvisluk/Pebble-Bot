@@ -59,6 +59,33 @@ func (s *Store) botMsgRewriteCounter(botID string, create bool) *atomic.Uint64 {
 	s.msgVerMu.Unlock()
 	return c
 }
+func (s *Store) ensureBotMaxCreatedAt(botID string) {
+	if s == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	s.msgVerMu.RLock()
+	_, ok := s.msgMaxCreatedAt[botID]
+	s.msgVerMu.RUnlock()
+	if ok {
+		return
+	}
+	var latest string
+	if r := s.reader(); r != nil {
+		_ = r.QueryRow(`SELECT created_at FROM messages WHERE bot_id = ? AND role != 'internal' ORDER BY created_at DESC, id DESC LIMIT 1`, botID).Scan(&latest)
+	}
+	s.msgVerMu.Lock()
+	if s.msgMaxCreatedAt == nil {
+		s.msgMaxCreatedAt = make(map[string]string)
+	}
+	if _, exists := s.msgMaxCreatedAt[botID]; !exists {
+		s.msgMaxCreatedAt[botID] = latest
+	}
+	s.msgVerMu.Unlock()
+}
 func (s *Store) bumpBotMessageAppendVersion(botID string) {
 	if s == nil {
 		return
@@ -69,15 +96,50 @@ func (s *Store) bumpBotMessageAppendVersion(botID string) {
 	}
 	s.botMsgCounter(botID, true).Add(1)
 }
-func (s *Store) bumpBotMessageVersion(botID string) {
+func (s *Store) bumpBotMessageAppendVersionWithTimestamp(botID, role, createdAt string) {
 	if s == nil {
 		return
 	}
 	if botID = strings.TrimSpace(botID); botID == "" {
 		s.msgGlobalVer.Add(1)
+		return
+	}
+	if role == "internal" {
+		s.botMsgCounter(botID, true).Add(1)
+		return
+	}
+	outOfOrder := false
+	s.msgVerMu.Lock()
+	if s.msgMaxCreatedAt == nil {
+		s.msgMaxCreatedAt = make(map[string]string)
+	}
+	prev, hasPrev := s.msgMaxCreatedAt[botID]
+	if hasPrev && prev != "" && createdAt != "" && createdAt < prev {
+		outOfOrder = true
+	} else if !hasPrev || createdAt > prev {
+		s.msgMaxCreatedAt[botID] = createdAt
+	}
+	s.msgVerMu.Unlock()
+	s.botMsgCounter(botID, true).Add(1)
+	if outOfOrder {
+		s.botMsgRewriteCounter(botID, true).Add(1)
+	}
+}
+func (s *Store) bumpBotMessageVersion(botID string) {
+	if s == nil {
+		return
+	}
+	if botID = strings.TrimSpace(botID); botID == "" {
+		s.msgVerMu.Lock()
+		clear(s.msgMaxCreatedAt)
+		s.msgVerMu.Unlock()
+		s.msgGlobalVer.Add(1)
 		s.msgGlobalRewriteVer.Add(1)
 		return
 	}
+	s.msgVerMu.Lock()
+	delete(s.msgMaxCreatedAt, botID)
+	s.msgVerMu.Unlock()
 	s.botMsgCounter(botID, true).Add(1)
 	s.botMsgRewriteCounter(botID, true).Add(1)
 }
@@ -264,6 +326,9 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64
 func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	p := s.prepareMessageInsert(msg)
 	msg = p.msg
+	if msg.Role != "internal" {
+		s.ensureBotMaxCreatedAt(msg.BotID)
+	}
 	var rowID int64
 	var insertStmt *sql.Stmt
 	if p.summary == "" {
@@ -293,7 +358,7 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	s.appendToHistoryIndex(rowID, msg)
 	s.recordStageCardCache(msg)
 	s.recordInteractiveMsgCache(msg)
-	s.bumpBotMessageAppendVersion(msg.BotID)
+	s.bumpBotMessageAppendVersionWithTimestamp(msg.BotID, msg.Role, msg.CreatedAt)
 	if p.summary != "" {
 		s.activeSessionCache.bump()
 	}

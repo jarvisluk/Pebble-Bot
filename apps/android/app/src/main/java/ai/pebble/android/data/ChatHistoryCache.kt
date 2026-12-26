@@ -120,7 +120,7 @@ internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): C
     )
 }
 internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessage) {
-    if (isSyntheticLocalMessage(msg) && list.isNotEmpty()) {
+    if (list.isNotEmpty()) {
         val msgInst = parseIsoInstant(msg.createdAt)
         if (msgInst != null) {
             var firstAfter = -1

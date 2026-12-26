@@ -202,6 +202,37 @@ enum P15ContractTests {
         let liveAfterTask = LiveTurn(turnId: "s1:5:\(tStart + 5000):s3", sessionId: "s1", turn: 5, startedAt: tStart + 5000)
         expectEqual(anchor([u1, aMid], live: liveAfterSend, queued: 0), 2, "live turn started at/after mid-turn assistant stays below assistant")
         expectEqual(anchor([u1, aMid, stMid], live: liveAfterTask, queued: 0), 3, "live turn started at/after task stage card stays below stage card")
+
+        // Explicit afterMessageId hard boundary stops even with skewed startedAt and allows queued follow-ups below
+        let stMid2 = msg("st_mid_2", role: "stage", turn: 5, ts: "2025-12-06T05:46:46.500Z", text: "Worker task 2")
+        let skewedLive = LiveTurn(turnId: "s1:5:\(tStart):s4", sessionId: "s1", turn: 5, startedAt: tStart, afterMessageId: "st_mid_2")
+        expectEqual(anchor([u1, stMid, stMid2], live: skewedLive, queued: 0), 3, "afterMessageId stops hard below st_mid_2 even when startedAt is skewed earlier")
+        let uQueuedAfterSt2 = msg("uq_after_st2", role: "user", turn: 5, ts: "2025-12-06T05:46:49.000Z", text: "queued")
+        expectEqual(anchor([u1, stMid, stMid2, uQueuedAfterSt2], live: skewedLive, queued: 1), 3, "afterMessageId keeps live turn between st_mid_2 and trailing queued user message")
+
+        // orderMessagesForDisplay must not cross stage/card boundaries when rewinding agent_reply
+        let stageBoundaryOrder = orderMessagesForDisplay([u1, aMid, stMid, msg("r_after_st", role: "agent_reply", turn: 5)]).map(\.id)
+        expectEqual(stageBoundaryOrder, ["u1", "a_mid", "st_mid", "r_after_st"], "orderMessagesForDisplay keeps agent_reply below stage boundary")
+        let cardBoundaryOrder = orderMessagesForDisplay([u1, msg("c1", role: "card", turn: 5), msg("r_after_card", role: "agent_reply", turn: 5)]).map(\.id)
+        expectEqual(cardBoundaryOrder, ["u1", "c1", "r_after_card"], "orderMessagesForDisplay keeps agent_reply below card boundary")
+
+        // groupTimelineOverlays uses deterministic secondary key sort when timestamps tie
+        let tiedTasks = [
+            BotTask(id: "tsk_z", botId: "b1", kind: "worker", prompt: "z", status: "running", createdAt: "2025-12-06T05:46:41.000Z"),
+            BotTask(id: "tsk_a", botId: "b1", kind: "worker", prompt: "a", status: "running", createdAt: "2025-12-06T05:46:41.000Z"),
+        ]
+        let tiedPlan = groupTimelineOverlays(count: 2, entryDateAt: { idx in parseISO([u1, aMid][idx].createdAt) }, startIdx: 0, tasks: tiedTasks, approvals: [], questions: [], secrets: [])
+        expectEqual(tiedPlan.byRowIndex[1]?.map(\.id), ["live-task-tsk_a", "live-task-tsk_z"], "groupTimelineOverlays breaks equal-timestamp ties deterministically by key")
+
+        // upsertBotTaskOrdered maintains (createdAt DESC, id DESC)
+        let tOld = BotTask(id: "tsk_1", botId: "b1", kind: "worker", prompt: "old", status: "running", createdAt: "2025-12-06T05:46:40.000Z")
+        let tNewA = BotTask(id: "tsk_a", botId: "b1", kind: "worker", prompt: "newA", status: "running", createdAt: "2025-12-06T05:46:45.000Z")
+        let tNewB = BotTask(id: "tsk_b", botId: "b1", kind: "worker", prompt: "newB", status: "running", createdAt: "2025-12-06T05:46:45.000Z")
+        var orderedTasks: [BotTask] = []
+        orderedTasks = upsertBotTaskOrdered(orderedTasks, tNewA)
+        orderedTasks = upsertBotTaskOrdered(orderedTasks, tOld)
+        orderedTasks = upsertBotTaskOrdered(orderedTasks, tNewB)
+        expectEqual(orderedTasks.map(\.id), ["tsk_b", "tsk_a", "tsk_1"], "upsertBotTaskOrdered sorts by (createdAt DESC, id DESC)")
     }
     private static func testLiveTurnInsertIndexWithQueuedMessages() {
         let tStart: Int64 = 1_765_000_000_000; let tsBefore = "2025-12-06T05:46:39.000Z"; let tsAfter1 = "2025-12-06T05:46:42.000Z"; let tsAfter2 = "2025-12-06T05:46:45.000Z"; let live1 = LiveTurn(turnId: "s1:1:\(tStart)", sessionId: "s1", turn: 1, startedAt: tStart); expectEqual(anchor([msg("u1", role: "user", turn: 1, ts: tsBefore)], live: live1, queued: 0), 1, "normal turn: live card after user prompt"); expectEqual(anchor([msg("u1", role: "user", turn: 1, ts: tsBefore), msg("u2", role: "user", turn: 1, ts: tsAfter1)], live: live1, queued: 1), 1, "1 queued user bubble: live card stays above queued bubble"); expectEqual(anchor([msg("u1", role: "user", turn: 1, ts: tsBefore), msg("u2", role: "user", turn: 1, ts: tsAfter1), msg("u3", role: "user", turn: 1, ts: tsAfter2)], live: live1, queued: 2), 1, "2 queued user bubbles: live card stays above both"); expectEqual(anchor([ msg("u1", role: "user", turn: 1, ts: tsBefore), msg("a1", role: "assistant", turn: 1, ts: tsAfter1), msg("u2", role: "user", turn: 1, ts: tsAfter1), msg("a2", role: "assistant", turn: 1, ts: tsAfter2) ], live: live1, queued: 1), 1, "mid-turn assistant + queued user + mid-turn assistant: anchored right after u1")
