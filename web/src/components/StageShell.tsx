@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, BotTaskEvent, ChatMessage, ConfirmOptions, DeferredWakeup, HarnessInfo, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PermissionMode, ResolvedLang, ResolvedUIMode, Ripple, ScreenState, SecretRespondPayload, SettingsData, StageRef, StageTab, TakeoverRequest, TerminalSession, TerminalTarget } from '../types'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats'; import type { DesktopFullscreenMode } from '../lib/desktopFullscreen'; import type { HashRouteScrollRequest } from '../lib/hashRoute'; import type { LiveTurnState } from '../lib/liveTurn'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { type BotStageState, createBrowserTab, createDesktopGridTab, createDesktopTab, createFileTab, createFilesTab, createNewTab, createRippleTab, createTaskTab, ensureNonEmptyStageState, parseBrowserTabPortAndPath } from '../lib/stageTabs';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, BotTaskEvent, ChatMessage, ConfirmOptions, DeferredWakeup, HarnessInfo, MessageReplyTo, NodeInfo, PendingApproval, PendingAttachment, PendingQuestion, PendingSecretRequest, PermissionMode, ResolvedLang, ResolvedUIMode, Ripple, ScreenState, SecretRespondPayload, SettingsData, StageRef, StageTab, TakeoverRequest, TerminalSession, TerminalTarget } from '../types'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats'; import type { DesktopFullscreenMode } from '../lib/desktopFullscreen'; import type { HashRouteScrollRequest } from '../lib/hashRoute'; import type { LiveTurnState } from '../lib/liveTurn'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo'; import { type BotStageState, createBrowserTab, createDesktopGridTab, createDesktopTab, createFileTab, createFilesTab, createNewTab, createRippleTab, createTaskTab, ensureNonEmptyStageState, parseBrowserTabPortAndPath } from '../lib/stageTabs';
 import { botColor, contrastText } from '../lib/theme'; import { api, listTerminalTargets } from '../lib/api'; import { ChatView } from './ChatView'; import type { BotRuntimePatch } from './chat/ChatSettingsPopover'; import type { GridLayoutMode } from './desktop/DesktopGridPane'; import { StageExtensionPane } from './stage/StageExtensionPane'; import { StageNewTabPane } from './stage/StageNewTabPane'; import { StageTabBar } from './stage/StageTabBar'; const WorkspaceFilesPane = lazy(() => import('./WorkspaceFilesPane').then((m) => ({ default: m.WorkspaceFilesPane }))); const StageFilePreviewPane = lazy(() => import('./stage/StageFilePreviewPane').then((m) => ({ default: m.StageFilePreviewPane }))); const StageRipplePane = lazy(() => import('./stage/StageRipplePane').then((m) => ({ default: m.StageRipplePane }))); const StageTaskPane = lazy(() => import('./stage/StageTaskPane').then((m) => ({ default: m.StageTaskPane }))); const DesktopStage = lazy(() => import('./DesktopStage').then((m) => ({ default: m.DesktopStage }))); const DesktopGridPane = lazy(() => import('./desktop/DesktopGridPane').then((m) => ({ default: m.DesktopGridPane }))); const StageTerminalPane = lazy(() => import('./stage/StageTerminalPane').then((m) => ({ default: m.StageTerminalPane }))); const StageBrowserPane = lazy(() => import('./stage/StageBrowserPane').then((m) => ({ default: m.StageBrowserPane })));
 interface StageShellProps {
   authenticated?: boolean;
@@ -95,7 +95,15 @@ interface StageShellProps {
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   handleUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
   handleResolveTakeover: (to: TakeoverRequest, opts?: { cancelled?: boolean }) => Promise<void>;
-  handleSendMessage: (text: string, mediaIds?: string[], mode?: 'steer' | 'queue') => Promise<boolean | void>;
+  handleSendMessage: (
+    text: string,
+    mediaIds?: string[],
+    mode?: 'steer' | 'queue',
+    replyTo?: MessageReplyTo | null,
+    attachments?: PendingAttachment[]
+  ) => Promise<boolean | void>;
+  handleRetryFailedMessage?: (msg: ChatMessage) => void;
+  handleDeleteFailedMessage?: (msg: ChatMessage) => void;
   handleInterrupt: () => Promise<void>;
   onInspectTask: (taskId: string) => void;
   onInspectRipple: (rippleId: string) => void;
@@ -190,6 +198,8 @@ const StageShellInner: React.FC<StageShellProps> = ({
   handleUpdateBotRuntime,
   handleResolveTakeover,
   handleSendMessage,
+  handleRetryFailedMessage,
+  handleDeleteFailedMessage,
   handleInterrupt,
   onInspectTask,
   onInspectRipple,
@@ -266,7 +276,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
         {deskOpen && deskChatOpen && (
           <ChatView
             hidden={false} resolvedUiMode={resolvedUiMode} viewState="active" viewDir="forward" viewAnim={false} bots={bots} activeBot={activeBot} messages={activeBotMessages} messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0} messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])} tasks={activeBotTasks} tasksMap={tasksMap} wakeups={activeBotId ? (wakeupsMap?.[`bot:${activeBotId}`] ?? activeBot?.pendingWakeups) : undefined} onWakeupsChange={onWakeupsChange} ripples={activeBotRipples} taskToolMap={taskToolMap} nodes={nodes} seenIds={seenIds} liveMessageIds={liveMessageIds} toolName={activeBotId ? toolMap[activeBotId] : undefined} liveTurn={activeBotId ? liveTurnMap?.[activeBotId] : undefined} takeovers={takeovers} approvals={activeBotApprovals} questions={activeBotQuestions} secrets={activeBotSecrets} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} deskOpen={deskOpen} canUseTerminal={canUseTerminal} inDesktopSidebar lang={lang} inputRef={deskInputRef} scrollRequest={scrollRequest} pendingInsert={stageInsert} onConsumePendingInsert={handleConsumePendingInsert} onReplyApproval={handleReplyApproval} onRespondCard={handleRespondCard} onSelectNextStep={handleSelectNextStep}
-            onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onChangePermissionMode={handleChangePermissionMode} onLoadModels={onLoadModels} onUpdateBotRuntime={handleUpdateBotRuntime} onOpenMenu={NOOP} onToggleDesktop={NOOP} onOpenDesktopTarget={handleSideOpenDesktopTarget} onOpenStageRef={onOpenStageRef} onResolveTakeover={handleSideResolveTakeover} onOpenDetail={NOOP} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} onOpenCollab={handleSideOpenCollab} onOpenCreate={handleSideOpenCreate} onSelectBot={handleSideSelectBot} onCloseDesktopChat={handleCloseDesktopChat} onBackFromDesktop={handleBackFromDesktop} onSendMessage={handleSendMessage} onInterrupt={handleInterrupt}
+            onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onChangePermissionMode={handleChangePermissionMode} onLoadModels={onLoadModels} onUpdateBotRuntime={handleUpdateBotRuntime} onOpenMenu={NOOP} onToggleDesktop={NOOP} onOpenDesktopTarget={handleSideOpenDesktopTarget} onOpenStageRef={onOpenStageRef} onResolveTakeover={handleSideResolveTakeover} onOpenDetail={NOOP} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} onOpenCollab={handleSideOpenCollab} onOpenCreate={handleSideOpenCreate} onSelectBot={handleSideSelectBot} onCloseDesktopChat={handleCloseDesktopChat} onBackFromDesktop={handleBackFromDesktop} onSendMessage={handleSendMessage} onRetryFailedMessage={handleRetryFailedMessage} onDeleteFailedMessage={handleDeleteFailedMessage} onInterrupt={handleInterrupt}
           />
         )}
       </aside>

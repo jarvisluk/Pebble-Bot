@@ -1,0 +1,548 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+  APIError,
+  SEND_MESSAGE_TIMEOUT_MS,
+  isAttachmentExpiredError,
+  postRippleBoard,
+  sendBotMessage,
+  sendToTask,
+} from './api.ts';
+import { areMessagesEquivalent, prepareMessagesForCache } from './chatCache.ts';
+import {
+  ChatOutboxStore,
+  buildOutboxAttachments,
+  extractConfirmedClientMsgIds,
+  extractConfirmedTaskClientMsgIds,
+  getMessageContextMenuActions,
+  localOutboxMessageId,
+  mergeOutboxIntoMessages,
+  outboxItemToChatMessage,
+  resolveUserSendStatusView,
+} from './chatOutbox.ts';
+import { computeReadUserMessageIds } from './chatTimeline.ts';
+import {
+  isSyntheticLocalMessage,
+  mergeFetchedMessages,
+  removeLocalPlaceholderByClientMsgId,
+  upsertIncomingMessage,
+} from './hubSync.ts';
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem(key) {
+      return map.has(key) ? map.get(key) : null;
+    },
+    setItem(key, value) {
+      map.set(key, String(value));
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+    dump() {
+      return Object.fromEntries(map.entries());
+    },
+  };
+}
+
+function createMemoryBlobStore() {
+  const map = new Map();
+  return {
+    map,
+    async put(key, blob, name, mimeType) {
+      map.set(key, { blob, name, mimeType: mimeType || blob.type || 'application/octet-stream' });
+    },
+    async get(key) {
+      return map.get(key) || null;
+    },
+    async delete(key) {
+      map.delete(key);
+    },
+    async deleteMany(keys) {
+      for (const k of keys) map.delete(k);
+    },
+  };
+}
+
+test('ChatOutboxStore persists bot, task, and ripple items by scope and downgrades sending -> failed on reload', () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store1 = new ChatOutboxStore({ scope: 'hub:host-a', storage, blobStore });
+
+  store1.upsertBotItem({
+    clientMsgId: 'c1',
+    id: localOutboxMessageId('c1'),
+    botId: 'bot-1',
+    text: 'hello bot',
+    createdAt: '2026-12-26T10:00:00Z',
+    sendStatus: 'sending',
+  });
+  store1.upsertBotItem({
+    clientMsgId: 'c2',
+    id: localOutboxMessageId('c2'),
+    botId: 'bot-1',
+    text: 'failed bot msg',
+    createdAt: '2026-12-26T10:01:00Z',
+    sendStatus: 'failed',
+    sendError: 'network down',
+  });
+  store1.upsertTaskItem({
+    clientMsgId: 'tc1',
+    id: localOutboxMessageId('tc1'),
+    taskId: 'task-9',
+    botId: 'bot-1',
+    text: 'follow up task',
+    createdAt: '2026-12-26T10:02:00Z',
+    sendStatus: 'sending',
+  });
+  store1.upsertRippleItem({
+    id: 'rp1',
+    rippleId: 'rip-7',
+    body: 'steer ripple',
+    createdAt: '2026-12-26T10:03:00Z',
+    sendStatus: 'sending',
+  });
+
+  // Simulate full page reload with a brand new store instance reading the same storage
+  const store2 = new ChatOutboxStore({ scope: 'hub:host-a', storage, blobStore });
+  const reloadedBot = store2.getBotItems('bot-1');
+  assert.equal(reloadedBot.length, 2);
+  assert.equal(reloadedBot[0].clientMsgId, 'c1');
+  assert.equal(reloadedBot[0].sendStatus, 'failed');
+  assert.equal(reloadedBot[1].clientMsgId, 'c2');
+  assert.equal(reloadedBot[1].sendStatus, 'failed');
+  assert.equal(reloadedBot[1].sendError, 'network down');
+
+  const reloadedTask = store2.getTaskItems('task-9');
+  assert.equal(reloadedTask.length, 1);
+  assert.equal(reloadedTask[0].sendStatus, 'failed');
+
+  const reloadedRipple = store2.getRippleItems('rip-7');
+  assert.equal(reloadedRipple.length, 1);
+  assert.equal(reloadedRipple[0].sendStatus, 'failed');
+
+  // Different cacheScope is isolated
+  const otherScopeStore = new ChatOutboxStore({ scope: 'hub:host-b', storage, blobStore });
+  assert.equal(otherScopeStore.getBotItems('bot-1').length, 0);
+  assert.equal(otherScopeStore.getTaskItems('task-9').length, 0);
+  assert.equal(otherScopeStore.getRippleItems('rip-7').length, 0);
+});
+
+test('outbox reconciliation clears confirmed clientMsgIds from messages, queuedItems, and task events and cleans blobs', async () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store = new ChatOutboxStore({ scope: 'hub:s1', storage, blobStore });
+
+  const fileA = new Blob(['png-bytes'], { type: 'image/png' });
+  const { attachments, filesByBlobKey } = buildOutboxAttachments('cid-att', ['m1'], [
+    {
+      id: 'tmp1',
+      name: 'shot.png',
+      kind: 'image',
+      media: { id: 'm1', kind: 'image', url: '/api/media/m1', name: 'shot.png', mimeType: 'image/png', size: 9 },
+      file: fileA,
+    },
+  ]);
+
+  store.upsertBotItem(
+    {
+      clientMsgId: 'cid-att',
+      id: localOutboxMessageId('cid-att'),
+      botId: 'bot-1',
+      text: 'check image',
+      mediaIds: ['m1'],
+      attachments,
+      createdAt: '2026-12-26T10:00:00Z',
+      sendStatus: 'failed',
+      sendError: 'timeout',
+    },
+    filesByBlobKey,
+  );
+  store.upsertBotItem({
+    clientMsgId: 'cid-queued',
+    id: localOutboxMessageId('cid-queued'),
+    botId: 'bot-1',
+    text: 'queued one',
+    createdAt: '2026-12-26T10:01:00Z',
+    sendStatus: 'failed',
+  });
+  store.upsertBotItem({
+    clientMsgId: 'cid-keep',
+    id: localOutboxMessageId('cid-keep'),
+    botId: 'bot-1',
+    text: 'still failed',
+    createdAt: '2026-12-26T10:02:00Z',
+    sendStatus: 'failed',
+  });
+
+  assert.equal(blobStore.map.size, 1);
+
+  const serverMessages = [
+    {
+      id: 'srv-101',
+      botId: 'bot-1',
+      role: 'user',
+      text: 'check image',
+      clientMsgId: 'cid-att',
+      createdAt: '2026-12-26T10:00:01Z',
+    },
+  ];
+  const queuedItems = [
+    { id: 12, text: 'queued one', mode: 'queue', priority: 0, clientMsgId: 'cid-queued' },
+  ];
+
+  const confirmed = extractConfirmedClientMsgIds(serverMessages, queuedItems);
+  assert.equal(confirmed.has('cid-att'), true);
+  assert.equal(confirmed.has('cid-queued'), true);
+  assert.equal(confirmed.has('cid-keep'), false);
+
+  const removed = store.reconcileBotItems('bot-1', confirmed);
+  assert.equal(removed, true);
+  assert.equal(blobStore.map.size, 0);
+  assert.deepEqual(
+    store.getBotItems('bot-1').map((i) => i.clientMsgId),
+    ['cid-keep'],
+  );
+
+  // Merge outbox into fetched server messages preserves unconfirmed failed item and excludes confirmed one
+  const merged = mergeOutboxIntoMessages(serverMessages, store.getBotItems('bot-1'));
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ['srv-101', 'local_cid-keep'],
+  );
+  assert.equal(merged[1].sendStatus, 'failed');
+
+  // Task reconciliation via task_event + queuedItems
+  store.upsertTaskItem({
+    clientMsgId: 'tk-1',
+    id: localOutboxMessageId('tk-1'),
+    taskId: 't-1',
+    botId: 'bot-1',
+    text: 'task msg 1',
+    createdAt: '2026-12-26T10:05:00Z',
+    sendStatus: 'failed',
+  });
+  store.upsertTaskItem({
+    clientMsgId: 'tk-2',
+    id: localOutboxMessageId('tk-2'),
+    taskId: 't-1',
+    botId: 'bot-1',
+    text: 'task msg 2',
+    createdAt: '2026-12-26T10:06:00Z',
+    sendStatus: 'failed',
+  });
+  const taskConfirmed = extractConfirmedTaskClientMsgIds(
+    [{ seq: 5, taskId: 't-1', botId: 'bot-1', eventType: 'message', payload: { role: 'user', text: 'task msg 1', clientMsgId: 'tk-1' }, createdAt: '2026-12-26T10:05:01Z' }],
+    [],
+  );
+  store.reconcileTaskItems('t-1', taskConfirmed);
+  assert.deepEqual(
+    store.getTaskItems('t-1').map((i) => i.clientMsgId),
+    ['tk-2'],
+  );
+});
+
+test('upsertIncomingMessage and mergeFetchedMessages deduplicate and replace local_<clientMsgId> in-place', () => {
+  const localMsg = outboxItemToChatMessage({
+    clientMsgId: 'abc-1',
+    id: localOutboxMessageId('abc-1'),
+    botId: 'bot-1',
+    text: 'hi there',
+    createdAt: '2026-12-26T10:00:00Z',
+    sendStatus: 'sending',
+  });
+  const earlier = { id: 'm0', botId: 'bot-1', role: 'assistant', text: 'welcome', createdAt: '2026-12-26T09:59:00Z' };
+  const later = { id: 'm2', botId: 'bot-1', role: 'assistant', text: 'next', createdAt: '2026-12-26T10:01:00Z' };
+
+  // Local synthetic messages are excluded from durable chatHistoryCache
+  assert.equal(isSyntheticLocalMessage(localMsg), true);
+  assert.deepEqual(
+    prepareMessagesForCache([earlier, localMsg]).map((m) => m.id),
+    ['m0'],
+  );
+
+  // Sending/failed user messages are never marked read
+  assert.equal(computeReadUserMessageIds([localMsg, later]).has(localMsg.id), false);
+
+  // areMessagesEquivalent detects sendStatus / sendError transitions
+  const failedCopy = { ...localMsg, sendStatus: 'failed', sendError: 'timeout' };
+  assert.equal(areMessagesEquivalent(localMsg, failedCopy), false);
+
+  // SSE incoming message replaces local placeholder in-place
+  const serverMsg = {
+    id: 'srv-1',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'hi there',
+    clientMsgId: 'abc-1',
+    sessionId: 'sess-1',
+    turn: 2,
+    createdAt: '2026-12-26T10:00:01Z',
+  };
+  const upserted = upsertIncomingMessage([earlier, localMsg, later], serverMsg);
+  assert.equal(upserted.replacedPlaceholder, true);
+  assert.equal(upserted.changed, true);
+  assert.deepEqual(
+    upserted.list.map((m) => m.id),
+    ['m0', 'srv-1', 'm2'],
+  );
+  assert.equal(upserted.list[1].sendStatus, undefined);
+
+  // Duplicate SSE arrival with same id is a no-op
+  const dup = upsertIncomingMessage(upserted.list, serverMsg);
+  assert.equal(dup.changed, false);
+
+  // mergeFetchedMessages drops local_<clientMsgId> when fetched already has matching clientMsgId,
+  // while keeping another unconfirmed local failed message intact
+  const stillFailed = outboxItemToChatMessage({
+    clientMsgId: 'abc-2',
+    id: localOutboxMessageId('abc-2'),
+    botId: 'bot-1',
+    text: 'unsent',
+    createdAt: '2026-12-26T10:02:00Z',
+    sendStatus: 'failed',
+  });
+  const merged = mergeFetchedMessages(
+    [earlier, serverMsg],
+    [earlier, localMsg, stillFailed],
+    new Set(['m0', localMsg.id, stillFailed.id]),
+  );
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ['m0', 'srv-1', stillFailed.id],
+  );
+
+  // removeLocalPlaceholderByClientMsgId removes queued placeholder cleanly
+  const afterQueued = removeLocalPlaceholderByClientMsgId([earlier, localMsg], 'abc-1');
+  assert.deepEqual(
+    afterQueued.map((m) => m.id),
+    ['m0'],
+  );
+});
+
+test('sendBotMessage, sendToTask, and postRippleBoard enforce timeout (default 20s) and transmit clientMsgId', async () => {
+  assert.equal(SEND_MESSAGE_TIMEOUT_MS, 20_000);
+
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. Timeout rejection turns into APIError(408, 'send_timeout')
+    globalThis.fetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal.reason || new DOMException('Aborted', 'AbortError'));
+        });
+      });
+
+    await assert.rejects(
+      () => sendBotMessage('bot-1', { message: 'hello', clientMsgId: 'cid-timeout' }, { timeoutMs: 25 }),
+      (err) => err instanceof APIError && err.status === 408 && err.code === 'send_timeout',
+    );
+    await assert.rejects(
+      () => sendToTask('task-1', 'hello task', undefined, undefined, { clientMsgId: 'cid-t-timeout', timeoutMs: 25 }),
+      (err) => err instanceof APIError && err.status === 408 && err.code === 'send_timeout',
+    );
+    await assert.rejects(
+      () => postRippleBoard('rip-1', { body: 'hello ripple' }, { timeoutMs: 25 }),
+      (err) => err instanceof APIError && err.status === 408 && err.code === 'send_timeout',
+    );
+
+    // 2. Successful 202 response transmits clientMsgId and parses receipt fields
+    let capturedBody = null;
+    globalThis.fetch = async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body || '{}'));
+      return new Response(
+        JSON.stringify({ async: true, accepted: true, messageId: 'm-202', appliedMode: 'started', deduplicated: false }),
+        { status: 202, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const res = await sendBotMessage('bot-1', { message: 'hi', clientMsgId: 'cid-ok', mode: 'steer' });
+    assert.equal(capturedBody.clientMsgId, 'cid-ok');
+    assert.equal(capturedBody.async, true);
+    assert.equal(capturedBody.mode, 'steer');
+    assert.equal(res.messageId, 'm-202');
+    assert.equal(res.appliedMode, 'started');
+
+    // 3. HTTP 410 attachment_expired parses missingMediaIds and matches isAttachmentExpiredError
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({ error: 'attachment expired', code: 'attachment_expired', missingMediaIds: ['m2'] }),
+        { status: 410, headers: { 'Content-Type': 'application/json' } },
+      );
+    await assert.rejects(
+      () => sendBotMessage('bot-1', { message: 'retry', mediaIds: ['m1', 'm2'], clientMsgId: 'cid-410' }),
+      (err) => isAttachmentExpiredError(err) && err.status === 410 && JSON.stringify(err.missingMediaIds) === '["m2"]',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('sendWithAttachmentRetry retries with original mediaIds first, then re-uploads only missingMediaIds on 410 and resends with same clientMsgId', async () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store = new ChatOutboxStore({ scope: 'hub:r1', storage, blobStore });
+
+  const blob1 = new Blob(['img-1'], { type: 'image/png' });
+  const blob2 = new Blob(['doc-2'], { type: 'text/plain' });
+  const { attachments, filesByBlobKey } = buildOutboxAttachments('cid-retry-att', ['m1', 'm2'], [
+    {
+      id: 'p1',
+      name: 'a.png',
+      kind: 'image',
+      media: { id: 'm1', kind: 'image', url: '/api/media/m1', name: 'a.png', mimeType: 'image/png', size: 5 },
+      file: blob1,
+    },
+    {
+      id: 'p2',
+      name: 'b.txt',
+      kind: 'file',
+      media: { id: 'm2', kind: 'file', url: '/api/media/m2', name: 'b.txt', mimeType: 'text/plain', size: 5 },
+      file: blob2,
+    },
+  ]);
+
+  store.upsertBotItem(
+    {
+      clientMsgId: 'cid-retry-att',
+      id: localOutboxMessageId('cid-retry-att'),
+      botId: 'bot-1',
+      text: 'with files',
+      mediaIds: ['m1', 'm2'],
+      attachments,
+      createdAt: '2026-12-26T10:10:00Z',
+      sendStatus: 'failed',
+    },
+    filesByBlobKey,
+  );
+
+  // Reload into a new store sharing the persisted blobStore (simulates reload before retry)
+  const reloaded = new ChatOutboxStore({ scope: 'hub:r1', storage, blobStore });
+  const item = reloaded.getBotItem('bot-1', 'cid-retry-att');
+  assert.ok(item);
+
+  const sendCalls = [];
+  const uploadedFiles = [];
+  let updatedSnapshot = null;
+
+  const result = await reloaded.sendWithAttachmentRetry({
+    botId: 'bot-1',
+    mediaIds: item.mediaIds,
+    attachments: item.attachments,
+    send: async (mediaIds) => {
+      sendCalls.push([...(mediaIds || [])]);
+      if (sendCalls.length === 1) {
+        throw new APIError('attachment expired', 410, 'attachment_expired', undefined, undefined, {
+          missingMediaIds: ['m2'],
+        });
+      }
+      return { accepted: true, messageId: 'srv-after-reupload', appliedMode: 'started' };
+    },
+    upload: async (_botId, file) => {
+      uploadedFiles.push(file.name);
+      return {
+        media: {
+          id: 'm2_new',
+          kind: 'file',
+          url: '/api/media/m2_new',
+          name: file.name,
+          mimeType: file.type,
+          size: file.size,
+        },
+      };
+    },
+    onAttachmentsUpdated: (newMediaIds, newAttachments) => {
+      updatedSnapshot = { newMediaIds, newAttachments };
+      reloaded.updateBotItem('bot-1', 'cid-retry-att', {
+        mediaIds: newMediaIds,
+        attachments: newAttachments,
+      });
+    },
+  });
+
+  assert.equal(result.messageId, 'srv-after-reupload');
+  assert.deepEqual(sendCalls, [
+    ['m1', 'm2'],
+    ['m1', 'm2_new'],
+  ]);
+  assert.deepEqual(uploadedFiles, ['b.txt']);
+  assert.deepEqual(updatedSnapshot.newMediaIds, ['m1', 'm2_new']);
+  assert.equal(updatedSnapshot.newAttachments[1].url, '/api/media/m2_new');
+  // Local blob key stays intact until final confirmation removes the item
+  assert.ok(updatedSnapshot.newAttachments[1].localBlobKey);
+});
+
+test('MessageRow and MessageContextMenu expose failed/sending states, block Reply on failed, and meet native UI contracts', () => {
+  // 1. Context menu action resolution
+  assert.deepEqual(
+    getMessageContextMenuActions({ sendStatus: 'failed', text: 'oops' }, 'oops'),
+    ['retry', 'copy', 'delete_failed'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ sendStatus: 'failed', text: '' }, ''),
+    ['retry', 'delete_failed'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ sendStatus: 'sending', text: 'in flight' }, 'in'),
+    ['copy'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ sendStatus: 'sending', text: '' }, ''),
+    [],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ text: 'normal' }, ''),
+    ['reply', 'copy'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ text: 'normal' }, 'norm'),
+    ['quote', 'reply', 'copy'],
+  );
+
+  // 2. MessageRow send-state view model
+  assert.deepEqual(resolveUserSendStatusView({ sendStatus: 'sending' }), {
+    kind: 'sending',
+    showRetryButton: false,
+    showHoverReply: false,
+    statusLabelKey: 'msgSending',
+  });
+  assert.deepEqual(resolveUserSendStatusView({ sendStatus: 'failed' }), {
+    kind: 'failed',
+    showRetryButton: true,
+    showHoverReply: false,
+    statusLabelKey: 'msgSendFailedTapRetry',
+  });
+  assert.deepEqual(resolveUserSendStatusView({}), {
+    kind: 'sent',
+    showRetryButton: false,
+    showHoverReply: true,
+    statusLabelKey: null,
+  });
+
+  // 3. Component & CSS wiring contracts
+  const rowSrc = readFileSync(new URL('../components/chat/MessageRow.tsx', import.meta.url), 'utf8');
+  assert.ok(rowSrc.includes('msg-failed-retry-btn'), 'MessageRow must render left red retry icon button');
+  assert.ok(rowSrc.includes("aria-label={t('msgRetrySend')}"), 'Retry button must have aria-label msgRetrySend');
+  assert.ok(rowSrc.includes("t('msgSending')"), 'MessageRow must render msgSending in msg-steer-status');
+  assert.ok(rowSrc.includes("t('msgSendFailedTapRetry')"), 'MessageRow must render msgSendFailedTapRetry in msg-steer-status');
+
+  const menuSrc = readFileSync(new URL('../components/chat/MessageContextMenu.tsx', import.meta.url), 'utf8');
+  assert.ok(menuSrc.includes("t('msgRetrySend')"), 'MessageContextMenu must offer msgRetrySend');
+  assert.ok(menuSrc.includes("t('msgDeleteFailed')"), 'MessageContextMenu must offer msgDeleteFailed');
+  assert.ok(menuSrc.includes('getMessageContextMenuActions'), 'MessageContextMenu must use getMessageContextMenuActions');
+
+  const chatCss = readFileSync(new URL('../styles/features/chat.css', import.meta.url), 'utf8');
+  assert.ok(chatCss.includes('.msg-failed-retry-btn') && chatCss.includes('var(--danger)'), 'Retry button must use --danger token');
+  assert.ok(chatCss.includes('.msg-failed-retry-btn:focus-visible'), 'Retry button must style :focus-visible');
+  assert.ok(chatCss.includes('min-width: 44px; min-height: 44px'), 'Touch target must be >= 44x44px');
+
+  // 4. Main chat failure no longer injects duplicate from: 'error' system cards
+  const actionsSrc = readFileSync(new URL('../hooks/useHubActions.ts', import.meta.url), 'utf8');
+  assert.equal(actionsSrc.includes("pushLocal('error'"), false, 'Send failures must not push duplicate from: error cards');
+
+  // 5. StageRipplePane never overwrites draft on failure
+  const rippleSrc = readFileSync(new URL('../components/stage/StageRipplePane.tsx', import.meta.url), 'utf8');
+  assert.ok(rippleSrc.includes('ripple-outbox-list'), 'StageRipplePane must render outbox retry/discard list');
+  assert.ok(rippleSrc.includes("t('msgRetrySend')") && rippleSrc.includes("t('msgDeleteFailed')"), 'StageRipplePane must offer retry and delete actions');
+});

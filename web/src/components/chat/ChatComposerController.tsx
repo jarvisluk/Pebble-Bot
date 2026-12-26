@@ -34,7 +34,8 @@ export interface ChatComposerControllerProps {
     text: string,
     mediaIds?: string[],
     mode?: 'steer' | 'queue',
-    replyTo?: MessageReplyTo | null
+    replyTo?: MessageReplyTo | null,
+    attachments?: PendingAttachment[]
   ) => Promise<boolean | void>;
   replyTo?: MessageReplyTo | null;
   onCancelReply?: () => void;
@@ -115,8 +116,8 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
           return;
         }
       }
-      if ((!text && readyMediaIds.length === 0) || hasUploading || sending || !scopeId || !activeBot) return; const sendScopeId = scopeId; const sentMediaIds = [...readyMediaIds]; const sentAttIds = new Set(readyAttachments.map((a) => a.id)); const sentReply = replyTo ?? null; const optimisticCleared = optimisticClear && scopeIdRef.current === sendScopeId; onBeforeSend?.(); if (optimisticCleared) { setDraft(''); setCursorPos(0); setAcDismissed(false); if (sentReply) onCancelReply?.(); } setSendingByScope((prev) => ({ ...prev, [sendScopeId]: (prev[sendScopeId] ?? 0) + 1 })); let ok = false;
-      try { const res = await onSendMessage(text, sentMediaIds, mode, sentReply); ok = res !== false; } catch { ok = false; } finally { if (mountedRef.current) { setSendingByScope((prev) => { const nextCount = (prev[sendScopeId] ?? 1) - 1; if (nextCount <= 0) { if (!(sendScopeId in prev)) return prev; const next = { ...prev }; delete next[sendScopeId]; return next; } return { ...prev, [sendScopeId]: nextCount }; }); } } if (!mountedRef.current || scopeIdRef.current !== sendScopeId) return; if (!ok) { if (optimisticCleared) { setDraft((cur) => (cur === '' ? rawDraft : cur)); if (sentReply) onRestoreReply?.(sentReply); } return; } if (!optimisticCleared) { setDraft(''); setCursorPos(0); setAcDismissed(false); if (sentReply) onCancelReply?.(); } setAttachments((prev) => { const kept: PendingAttachment[] = []; for (const a of prev) { if (sentAttIds.has(a.id)) { if (a.previewUrl) URL.revokeObjectURL(a.previewUrl); } else { kept.push(a); } } return kept; });
+      if ((!text && readyMediaIds.length === 0) || hasUploading || (!optimisticClear && sending) || !scopeId || !activeBot) return; const sendScopeId = scopeId; const sentMediaIds = [...readyMediaIds]; const sentAttachments = [...readyAttachments]; const sentAttIds = new Set(readyAttachments.map((a) => a.id)); const sentReply = replyTo ?? null; const optimisticCleared = optimisticClear && scopeIdRef.current === sendScopeId; onBeforeSend?.(); if (optimisticCleared) { setDraft(''); setCursorPos(0); setAcDismissed(false); if (sentReply) onCancelReply?.(); if (sentAttIds.size > 0) { setAttachments((prev) => { const kept: PendingAttachment[] = []; for (const a of prev) { if (sentAttIds.has(a.id)) { if (a.previewUrl) URL.revokeObjectURL(a.previewUrl); } else { kept.push(a); } } return kept; }); } void Promise.resolve(onSendMessage(text, sentMediaIds, mode, sentReply, sentAttachments)).catch(() => {}); return; } setSendingByScope((prev) => ({ ...prev, [sendScopeId]: (prev[sendScopeId] ?? 0) + 1 })); let ok = false;
+      try { const res = await onSendMessage(text, sentMediaIds, mode, sentReply, sentAttachments); ok = res !== false; } catch { ok = false; } finally { if (mountedRef.current) { setSendingByScope((prev) => { const nextCount = (prev[sendScopeId] ?? 1) - 1; if (nextCount <= 0) { if (!(sendScopeId in prev)) return prev; const next = { ...prev }; delete next[sendScopeId]; return next; } return { ...prev, [sendScopeId]: nextCount }; }); } } if (!mountedRef.current || scopeIdRef.current !== sendScopeId) return; if (!ok) { return; } setDraft(''); setCursorPos(0); setAcDismissed(false); if (sentReply) onCancelReply?.(); setAttachments((prev) => { const kept: PendingAttachment[] = []; for (const a of prev) { if (sentAttIds.has(a.id)) { if (a.previewUrl) URL.revokeObjectURL(a.previewUrl); } else { kept.push(a); } } return kept; });
     },
     [activeBot, draft, hasUploading, onBeforeSend, onCancelReply, onInterrupt, onOpenWakeup, onRestoreReply, onSendMessage, optimisticClear, readyAttachments, readyMediaIds, replyTo, scopeId, sending, setAcDismissed, setAttachments, setDraft, stopMode]
   );
