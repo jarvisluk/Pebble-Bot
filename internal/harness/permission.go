@@ -706,15 +706,26 @@ func isSensitiveKey(key string) bool {
 	return false
 }
 func truncatePermString(s string, maxRunes int) string {
-	if maxRunes <= 0 {
+	if maxRunes <= 0 || len(s) <= maxRunes {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
-		return s
+	cutAt := maxRunes
+	if maxRunes > 16 {
+		cutAt = maxRunes - 12
 	}
-	if maxRunes <= 16 {
-		return string(r[:maxRunes])
+	count := 0
+	cut := 0
+	for i := range s {
+		if count == cutAt {
+			cut = i
+		}
+		if count == maxRunes {
+			if maxRunes <= 16 {
+				return s[:i]
+			}
+			return s[:cut] + "…(truncated)"
+		}
+		count++
 	}
-	return string(r[:maxRunes-12]) + "…(truncated)"
+	return s
 }

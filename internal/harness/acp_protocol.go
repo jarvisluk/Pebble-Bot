@@ -1287,9 +1287,18 @@ func (u acpSessionUpdate) turnUsage() *acpUsagePayload {
 	return nil
 }
 func isACPTerminalToolStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "completed", "failed", "error", "cancelled", "canceled", "done":
-		return true
+	s := strings.TrimSpace(status)
+	switch len(s) {
+	case 4:
+		return strings.EqualFold(s, "done")
+	case 5:
+		return strings.EqualFold(s, "error")
+	case 6:
+		return strings.EqualFold(s, "failed")
+	case 8:
+		return strings.EqualFold(s, "canceled")
+	case 9:
+		return strings.EqualFold(s, "completed") || strings.EqualFold(s, "cancelled")
 	default:
 		return false
 	}
@@ -1307,11 +1316,21 @@ func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
 const acpToolDisplayNameMaxRunes = 120
 
 func truncateACPToolDisplayName(s string) string {
-	r := []rune(s)
-	if len(r) <= acpToolDisplayNameMaxRunes {
+	if len(s) <= acpToolDisplayNameMaxRunes {
 		return s
 	}
-	return string(r[:acpToolDisplayNameMaxRunes-1]) + "…"
+	count := 0
+	cut := 0
+	for i := range s {
+		if count == acpToolDisplayNameMaxRunes-1 {
+			cut = i
+		}
+		if count == acpToolDisplayNameMaxRunes {
+			return s[:cut] + "…"
+		}
+		count++
+	}
+	return s
 }
 
 func NormalizeToolDisplayName(raw string) string {
@@ -1364,11 +1383,11 @@ func buildACPPlanProgress(entries []acpPlanEntry) (PlanProgress, bool) {
 	}
 	done, current, firstPending := 0, "", ""
 	for _, e := range entries {
-		st, label := strings.ToLower(strings.TrimSpace(e.Status)), strings.TrimSpace(e.Content)
-		switch st {
-		case "completed", "done":
+		st, label := strings.TrimSpace(e.Status), strings.TrimSpace(e.Content)
+		switch {
+		case (len(st) == 9 && strings.EqualFold(st, "completed")) || (len(st) == 4 && strings.EqualFold(st, "done")):
 			done++
-		case "in_progress", "inprogress", "active":
+		case (len(st) == 11 && strings.EqualFold(st, "in_progress")) || (len(st) == 10 && strings.EqualFold(st, "inprogress")) || (len(st) == 6 && strings.EqualFold(st, "active")):
 			if current == "" && label != "" {
 				current = label
 			}

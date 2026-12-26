@@ -1784,17 +1784,24 @@ func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
 	return strings.Join(lines, "\n")
 }
 func truncateRunes(s string, max int) string {
-	if max <= 0 {
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+	count := 0
+	cut := 0
+	for i := range s {
+		if count == max-1 {
+			cut = i
+		}
+		if count == max {
+			if max <= 1 {
+				return s[:i]
+			}
+			return s[:cut] + "…"
+		}
+		count++
 	}
-	if max <= 1 {
-		return string(r[:max])
-	}
-	return string(r[:max-1]) + "…"
+	return s
 }
 func formatToolCounts(order []string, counts map[string]int) []string {
 	if len(order) == 0 {

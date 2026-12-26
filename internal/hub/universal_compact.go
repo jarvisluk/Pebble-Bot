@@ -14,7 +14,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -255,9 +254,126 @@ const (
 	pebbleCompactCloseTag       = "</pebble_compact_summary>"
 )
 
-var (
-	compactFilePathRe = regexp.MustCompile(`(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}`)
-)
+func isCompactPathSegChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'
+}
+
+func isCompactExtChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// appendCompactFilePaths scans s for substrings matching
+// (?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10} without regexp overhead.
+func appendCompactFilePaths(dst []string, s string, maxMatches, maxTotal int) []string {
+	n := len(s)
+	found := 0
+	for i := 0; i < n && found < maxMatches && len(dst) < maxTotal; {
+		if !isCompactPathSegChar(s[i]) {
+			i++
+			continue
+		}
+		matchStart := i
+		hasSlash := false
+		lastSlash := -1
+		for {
+			segStart := i
+			for i < n && isCompactPathSegChar(s[i]) {
+				i++
+			}
+			if i == segStart {
+				break
+			}
+			if i < n && s[i] == '/' {
+				hasSlash = true
+				lastSlash = i
+				i++
+				continue
+			}
+			break
+		}
+		if !hasSlash {
+			continue
+		}
+		fileStart := lastSlash + 1
+		fileEnd := i
+		if fileEnd <= fileStart {
+			continue
+		}
+		dot := -1
+		for j := fileEnd - 1; j > fileStart; j-- {
+			if s[j] == '.' && j+1 < fileEnd && isCompactExtChar(s[j+1]) {
+				dot = j
+				break
+			}
+		}
+		if dot < 0 {
+			continue
+		}
+		extEnd := dot + 1
+		extLimit := dot + 11
+		if extLimit > fileEnd {
+			extLimit = fileEnd
+		}
+		for extEnd < extLimit && isCompactExtChar(s[extEnd]) {
+			extEnd++
+		}
+		dst = append(dst, s[matchStart:extEnd])
+		found++
+		if extEnd < i {
+			i = extEnd
+		}
+	}
+	return dst
+}
+
+func asciiFoldLower(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c | 0x20
+	}
+	return c
+}
+
+// hasPrefixFoldASCII reports whether s starts with lowerPrefix (which must be lowercase ASCII).
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		if asciiFoldLower(s[i]) != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// containsFoldASCII reports whether s contains lowerSub (which must be lowercase ASCII).
+func containsFoldASCII(s, lowerSub string) bool {
+	subLen := len(lowerSub)
+	if subLen == 0 {
+		return true
+	}
+	if len(s) < subLen {
+		return false
+	}
+	first := lowerSub[0]
+	limit := len(s) - subLen
+	for i := 0; i <= limit; i++ {
+		if asciiFoldLower(s[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < subLen; j++ {
+			if asciiFoldLower(s[i+j]) != lowerSub[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
 
 func isCompactTagWS(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
@@ -1220,11 +1336,7 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 			hasGoal = true
 		}
 		if len(keyFiles) < 24 && strings.IndexByte(txt, '/') >= 0 && strings.IndexByte(txt, '.') >= 0 {
-			for _, match := range compactFilePathRe.FindAllString(txt, 16) {
-				if len(keyFiles) < 24 {
-					keyFiles = append(keyFiles, match)
-				}
-			}
+			keyFiles = appendCompactFilePaths(keyFiles, txt, 16, 24)
 		}
 		rest := txt
 		for {
@@ -1238,37 +1350,36 @@ func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompact
 			}
 			line := strings.TrimSpace(rawLine)
 			if line != "" {
-				lower := strings.ToLower(line)
 				switch {
-				case strings.HasPrefix(lower, "decision:") ||
-					strings.HasPrefix(lower, "confirmed:") ||
-					strings.HasPrefix(lower, "constraint:") ||
-					strings.HasPrefix(lower, "decided:") ||
-					strings.Contains(lower, "do not ") ||
-					strings.Contains(lower, "never ") ||
-					strings.Contains(lower, "must not ") ||
-					strings.Contains(lower, "always "):
+				case hasPrefixFoldASCII(line, "decision:") ||
+					hasPrefixFoldASCII(line, "confirmed:") ||
+					hasPrefixFoldASCII(line, "constraint:") ||
+					hasPrefixFoldASCII(line, "decided:") ||
+					containsFoldASCII(line, "do not ") ||
+					containsFoldASCII(line, "never ") ||
+					containsFoldASCII(line, "must not ") ||
+					containsFoldASCII(line, "always "):
 					if len(decisions) < 12 {
 						decisions = append(decisions, truncateRunes(line, 240))
 					}
-				case strings.HasPrefix(lower, "error:") ||
-					strings.HasPrefix(lower, "active error:") ||
-					strings.HasPrefix(lower, "open error:") ||
-					strings.HasPrefix(lower, "panic:") ||
-					strings.Contains(lower, "http 400") ||
-					strings.Contains(lower, "failed:") ||
+				case hasPrefixFoldASCII(line, "error:") ||
+					hasPrefixFoldASCII(line, "active error:") ||
+					hasPrefixFoldASCII(line, "open error:") ||
+					hasPrefixFoldASCII(line, "panic:") ||
+					containsFoldASCII(line, "http 400") ||
+					containsFoldASCII(line, "failed:") ||
 					strings.Contains(line, "FAIL ") ||
-					strings.Contains(lower, "exit status "):
+					containsFoldASCII(line, "exit status "):
 					if len(activeErrors) < 12 {
 						activeErrors = append(activeErrors, truncateRunes(line, 240))
 					}
-				case strings.HasPrefix(lower, "todo:") ||
-					strings.HasPrefix(lower, "fixme:") ||
-					strings.HasPrefix(lower, "next:") ||
-					strings.HasPrefix(lower, "next step:") ||
-					strings.HasPrefix(lower, "open task:") ||
-					strings.HasPrefix(lower, "remaining:") ||
-					strings.HasPrefix(lower, "- [ ]"):
+				case hasPrefixFoldASCII(line, "todo:") ||
+					hasPrefixFoldASCII(line, "fixme:") ||
+					hasPrefixFoldASCII(line, "next:") ||
+					hasPrefixFoldASCII(line, "next step:") ||
+					hasPrefixFoldASCII(line, "open task:") ||
+					hasPrefixFoldASCII(line, "remaining:") ||
+					strings.HasPrefix(line, "- [ ]"):
 					if len(openTasks) < 12 {
 						openTasks = append(openTasks, truncateRunes(line, 240))
 					}
