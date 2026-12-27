@@ -810,7 +810,7 @@ public struct PebbleStageCompactTopPill: View {
         .pebbleStageGlassCapsule()
         .opacity(targetOpacity)
         .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: targetOpacity)
-        .task(id: "\(interactionTick)-\(isDrawerOpen)-\(config.autoFadeDelay)") {
+        .task(id: ChromeFadeTaskKey(interactionTick: interactionTick, isDrawerOpen: isDrawerOpen, autoFadeDelay: config.autoFadeDelay)) {
             guard !isDrawerOpen, config.autoFadeDelay > 0 else {
                 isDimmed = false
                 return
@@ -823,6 +823,7 @@ public struct PebbleStageCompactTopPill: View {
             }
         }
     }
+    private struct ChromeFadeTaskKey: Equatable { let interactionTick: Int; let isDrawerOpen: Bool; let autoFadeDelay: TimeInterval }
 
     private var pillDivider: some View {
         Rectangle()

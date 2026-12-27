@@ -352,10 +352,11 @@ struct MathBlockView: View {
         let lines = splitTopLevelLines(expr); let displaySize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); let fracSize = AppFont.scaledPointSize(.secondary, for: dynamicTypeSize)
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .center, spacing: 6) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    let segs = splitTopLevelFracs(line)
+                ForEach(lines.indices, id: \.self) { lineIdx in
+                    let segs = splitTopLevelFracs(lines[lineIdx])
                     HStack(alignment: .center, spacing: 3) {
-                        ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                        ForEach(segs.indices, id: \.self) { segIdx in
+                            let seg = segs[segIdx]
                             switch seg {
                             case let .text(sub): Text(MarkdownText.renderMathAttributed(sub, baseColor: color, baseSize: displaySize, displayMode: true))
                             case let .frac(num, den):

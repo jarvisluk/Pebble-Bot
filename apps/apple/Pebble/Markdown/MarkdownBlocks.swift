@@ -30,7 +30,41 @@ struct TableBlockView<Cell: View>: View {
         return lines.joined(separator: "\n")
     }
     private var hasInteractiveLinks: Bool {
-        func hasLink(_ s: String) -> Bool { s.contains("](") || s.contains("http://") || s.contains("https://") }
+        func hasLink(_ s: String) -> Bool {
+            let utf8 = s.utf8
+            guard utf8.count >= 2 else { return false }
+            let end = utf8.endIndex
+            var i = utf8.startIndex
+            while i < end {
+                let b = utf8[i]
+                if b == 0x5D /* ] */ {
+                    let n1 = utf8.index(after: i)
+                    if n1 < end && utf8[n1] == 0x28 /* ( */ { return true }
+                } else if b == 0x68 /* h */ {
+                    let rem = utf8.distance(from: i, to: end)
+                    if rem >= 7 {
+                        let p1 = utf8.index(after: i)
+                        let p2 = utf8.index(after: p1)
+                        let p3 = utf8.index(after: p2)
+                        let p4 = utf8.index(after: p3)
+                        if utf8[p1] == 0x74 && utf8[p2] == 0x74 && utf8[p3] == 0x70 {
+                            if utf8[p4] == 0x3A /* : */ {
+                                let p5 = utf8.index(after: p4)
+                                let p6 = utf8.index(after: p5)
+                                if utf8[p5] == 0x2F && utf8[p6] == 0x2F { return true }
+                            } else if utf8[p4] == 0x73 /* s */ && rem >= 8 {
+                                let p5 = utf8.index(after: p4)
+                                let p6 = utf8.index(after: p5)
+                                let p7 = utf8.index(after: p6)
+                                if utf8[p5] == 0x3A && utf8[p6] == 0x2F && utf8[p7] == 0x2F { return true }
+                            }
+                        }
+                    }
+                }
+                i = utf8.index(after: i)
+            }
+            return false
+        }
         if headers.contains(where: hasLink) { return true }
         return rows.contains { $0.contains(where: hasLink) }
     }

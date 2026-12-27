@@ -285,12 +285,16 @@ extension HubStore {
                    let inMs,
                    let tailMs = fastEpochMs(tail.createdAt),
                    inMs < tailMs {
-                    let list = msgs[botId]!
-                    var idx = list.count
-                    while idx > 0 {
-                        if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
-                    }
-                    msgs[botId]!.insert(msg, at: idx)
+                    let insertIdx: Int = {
+                        let list = msgs[botId]!
+                        var idx = list.count
+                        while idx > 0 {
+                            if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }
+                            idx -= 1
+                        }
+                        return idx
+                    }()
+                    msgs[botId]!.insert(msg, at: insertIdx)
                 } else { msgs[botId]!.append(msg) }
             } else { msgs[botId] = [msg] }
             if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }

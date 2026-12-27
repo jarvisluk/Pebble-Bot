@@ -153,7 +153,8 @@ struct ActionCardSettingsView: View {
         .overlay {
             if !locked {
                 Menu {
-                    ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                    ForEach(options.indices, id: \.self) { idx in
+                        let opt = options[idx]
                         Button { selection.wrappedValue = opt.0 } label: { if selection.wrappedValue == opt.0 { Label(opt.1, systemImage: "checkmark") } else { Text(opt.1) } }
                     }
                 } label: {

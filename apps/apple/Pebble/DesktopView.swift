@@ -318,7 +318,7 @@ struct DesktopView: View {
         }.onChange(of: hub.supports("stage.files")) { _, canFiles in
             if !canFiles { router.stripFileTabs(newTabTitle: hub.t("stageNewTab")) }
         }
-        .task(id: "\(hub.isConnected)-\(standalone)-\(standaloneGridMode)-\(activeTab.kind.rawValue)-\(target)-\(resolvedBotId)") {
+        .task(id: ViewerFocusTaskKey(isConnected: hub.isConnected, standalone: standalone, standaloneGridMode: standaloneGridMode, tabKind: activeTab.kind, target: target, resolvedBotId: resolvedBotId)) {
             guard hub.isConnected else { return }; let isGrid = standalone ? standaloneGridMode : activeTab.kind == .desktopGrid; let isSingle = standalone ? !standaloneGridMode : activeTab.kind == .desktop
             guard isGrid || isSingle else { await hub.reportViewerFocus(clientId: viewerClientId, clear: true); return }
             while !Task.isCancelled { if isGrid { await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "grid", targets: hub.desktopTargets.map(\.id)) } else { let label = hub.desktopTargets.first(where: { $0.id == target })?.name ?? target; await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "single", target: target, name: label) }; try? await Task.sleep(nanoseconds: 45_000_000_000) }
@@ -328,6 +328,14 @@ struct DesktopView: View {
             if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset, animated: false) }
             let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) }
         }
+    }
+    private struct ViewerFocusTaskKey: Equatable {
+        let isConnected: Bool
+        let standalone: Bool
+        let standaloneGridMode: Bool
+        let tabKind: StageKind
+        let target: String
+        let resolvedBotId: String
     }
     @ViewBuilder private var stageBody: some View {
         if standalone {

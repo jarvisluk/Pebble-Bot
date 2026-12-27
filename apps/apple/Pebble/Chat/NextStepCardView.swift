@@ -69,7 +69,6 @@ struct NextStepCardView: View {
         } else {
             let pal = botColorMeta
             let useTwoColumns = !compact && !inSidebar && card.options.count >= 2
-            let indexedOptions = Array(card.options.enumerated())
             VStack(alignment: .leading, spacing: 8) {
                 if let title = card.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                     Text(title)
@@ -78,15 +77,16 @@ struct NextStepCardView: View {
                         .padding(.horizontal, 2)
                 }
                 if useTwoColumns {
-                    let rowCount = (indexedOptions.count + 1) / 2
+                    let opts = card.options
+                    let rowCount = (opts.count + 1) / 2
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(0..<rowCount, id: \.self) { row in
                             let leftIdx = row * 2
                             let rightIdx = leftIdx + 1
                             HStack(alignment: .top, spacing: 8) {
-                                optionCard(indexedOptions[leftIdx].element, index: indexedOptions[leftIdx].offset, pal: pal, stretchHeight: true)
-                                if rightIdx < indexedOptions.count {
-                                    optionCard(indexedOptions[rightIdx].element, index: indexedOptions[rightIdx].offset, pal: pal, stretchHeight: true)
+                                optionCard(opts[leftIdx], index: leftIdx, pal: pal, stretchHeight: true)
+                                if rightIdx < opts.count {
+                                    optionCard(opts[rightIdx], index: rightIdx, pal: pal, stretchHeight: true)
                                 } else {
                                     Color.clear
                                         .frame(maxWidth: .infinity)
@@ -98,8 +98,9 @@ struct NextStepCardView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(indexedOptions, id: \.element.id) { idx, opt in
-                            optionCard(opt, index: idx, pal: pal, stretchHeight: false)
+                        let opts = card.options
+                        ForEach(opts.indices, id: \.self) { idx in
+                            optionCard(opts[idx], index: idx, pal: pal, stretchHeight: false)
                         }
                     }
                 }

@@ -99,7 +99,8 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
                 )
             case .menu:
                 Menu {
-                    ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                    ForEach(options.indices, id: \.self) { idx in
+                        let opt = options[idx]
                         Button {
                             selection = opt.0
                         } label: {
@@ -129,7 +130,7 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
             }
         } else {
             Picker("", selection: $selection) {
-                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in Text(opt.1).tag(opt.0) }
+                ForEach(options.indices, id: \.self) { idx in let opt = options[idx]; Text(opt.1).tag(opt.0) }
             }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
         }
     }
@@ -156,7 +157,8 @@ struct HubOptionGrid<Selection: Hashable>: View {
 
     var body: some View {
         LazyVGrid(columns: gridColumns, spacing: 8) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+            ForEach(options.indices, id: \.self) { idx in
+                let opt = options[idx]
                 let isSelected = opt.0 == selection
                 if isSelected {
                     Button {
@@ -204,7 +206,8 @@ struct HubMenuPicker<Selection: Hashable>: View {
         if disabled || options.isEmpty { LabeledContent { Text(currentLabel).foregroundStyle(p.mute).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle) } label: { Text(title).lineLimit(2).multilineTextAlignment(.leading) }.frame(minHeight: platformIsTouch ? 24 : 0, alignment: .leading) } else {
             LabeledContent {
                 Menu {
-                    ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                    ForEach(options.indices, id: \.self) { idx in
+                        let opt = options[idx]
                         Button { selection = opt.0 } label: {
                             if selection == opt.0 { Label(opt.1, systemImage: "checkmark") } else { Text(opt.1) }
                         }

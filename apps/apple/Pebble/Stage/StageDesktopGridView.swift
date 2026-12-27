@@ -33,7 +33,7 @@ struct StageDesktopGridView: View {
                 }
             } else { baseGrid }
         }.background(pageBg).sensoryFeedback(.selection, trigger: selectionFeedback)
-        .task(id: "\(isActive)-\(desktopKeepalive)") {
+        .task(id: GridStreamTaskKey(isActive: isActive, desktopKeepalive: desktopKeepalive)) {
             guard isActive, desktopKeepalive else { client.disconnect(clearImages: !isActive); return }
             if !visibleScreens.isEmpty { reconnectStream(preserveImages: true) }
             await refreshDirectory()
@@ -50,6 +50,7 @@ struct StageDesktopGridView: View {
             reconnectStream(preserveImages: true)
         }.onDisappear { client.disconnect() }
     }
+    private struct GridStreamTaskKey: Equatable { let isActive: Bool; let desktopKeepalive: Bool }
     @ViewBuilder private func gridTopBarControls(showSelfToggle: Bool, showLayoutPicker: Bool) -> some View {
         if showSelfToggle {
             if filteringSelf { Text(hub.t("stageGridSelfHiddenPill")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }

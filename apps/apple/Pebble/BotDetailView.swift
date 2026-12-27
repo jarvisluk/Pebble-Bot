@@ -69,17 +69,17 @@ struct BotDetailView: View {
         Group {
             if platformInspectorUsesWindowToolbarTitle { panelScrollBody.hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }
         }.onChange(of: botId) { _, _ in selectedPreviewTarget = nil }
-        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)") {
+        .task(id: PanelLoadKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected)) {
             guard isPresented, hub.isConnected else { return }
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled, isPresented, hub.isConnected else { return }; _ = try? await hub.refreshDesktopTargets(); _ = try? await hub.fetchRoutines(botId)
         }
-        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(desktopKeepalive)-\(effectiveTarget)-viewer") {
+        .task(id: PanelViewerFocusKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected, desktopKeepalive: desktopKeepalive, target: effectiveTarget)) {
             guard isPresented, desktopKeepalive, hub.isConnected else { let cid = viewerClientId; await hub.reportViewerFocus(clientId: cid, clear: true); return }
             try? await Task.sleep(for: .milliseconds(320))
             while !Task.isCancelled && isPresented { await hub.reportViewerFocus(clientId: viewerClientId, botId: botId, mode: "single", target: effectiveTarget, name: targetBadgeLabel); try? await Task.sleep(nanoseconds: 45_000_000_000) }
         }
-        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(desktopKeepalive)-\(effectiveTarget)-\(hub.baseURL)-\(hub.authToken)") {
+        .task(id: PanelPreviewStreamKey(botId: botId, isPresented: isPresented, isConnected: hub.isConnected, desktopKeepalive: desktopKeepalive, target: effectiveTarget, baseURL: hub.baseURL, authToken: hub.authToken)) {
             guard isPresented, desktopKeepalive, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else { previewGrid.disconnect(clearImages: !isPresented); return }
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, isPresented else { return }
@@ -89,6 +89,9 @@ struct BotDetailView: View {
             previewGrid.setPaused(paused)
         }.onDisappear { previewGrid.disconnect(); let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
     }
+    private struct PanelLoadKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool }
+    private struct PanelViewerFocusKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool; let desktopKeepalive: Bool; let target: String }
+    private struct PanelPreviewStreamKey: Equatable { let botId: String; let isPresented: Bool; let isConnected: Bool; let desktopKeepalive: Bool; let target: String; let baseURL: String; let authToken: String }
     private var desktopPreviewCard: some View {
         let img = previewImage; let st = previewState; let statusMessage: String? = switch st { case "permission_denied": hub.t("deskScreenRecordingDenied"); case "frozen", "stopped": hub.t("stageScreenFrozen"); case "offline": hub.t("deskTargetOffline"); default: nil }; let cardSurface = p.dark ? p.formCard : p.s1; let shape = RoundedRectangle(cornerRadius: 16, style: .continuous); let badgeSize = min(expandIconSize, 36)
         return Button { router.openDesktop(effectiveTarget) } label: { ZStack { cardSurface; if let img { Image(platform: img).resizable().aspectRatio(contentMode: .fit) }; if img == nil { VStack(spacing: 6) { if let statusMessage { HubEmptyIcon("display", size: .compact).foregroundStyle(.secondary); Text(statusMessage).font(AppFont.font(.caption)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(2).padding(.horizontal, 12) } else { ProgressView().tint(p.dark ? .white : .primary) } } } }.frame(minWidth: 0, maxWidth: .infinity).aspectRatio(previewAspectRatio, contentMode: .fit).clipShape(shape).overlay(alignment: .topTrailing) { Image(systemName: "arrow.up.left.and.arrow.down.right").font(AppFont.font(.caption, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(.white).frame(width: badgeSize, height: badgeSize).background(.black.opacity(0.55), in: Circle()).overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.75)).padding(8).accessibilityHidden(true) }.overlay(shape.stroke(Color.primary.opacity(p.dark ? 0.12 : 0.08), lineWidth: 0.5)).contentShape(shape) }.buttonStyle(PressStyle()).accessibilityLabel(hub.t("remoteDesktop"))
