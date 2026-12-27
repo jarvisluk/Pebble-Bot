@@ -25,7 +25,8 @@ struct MarkdownText: View {
     var body: some View {
         let blocks = Self.parse(text, useCache: !isStreaming); let segments = Self.groupRenderSegments(blocks); let lastSegIdx = segments.count - 1
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
+            ForEach(segments.indices, id: \.self) { idx in
+                let seg = segments[idx]
                 let useSegCache = !isStreaming || idx < lastSegIdx
                 switch seg {
                 case let .prose(proseBlocks):
@@ -143,7 +144,8 @@ private struct MarkdownProseSegmentView: View, Equatable {
         let ax = Self.accessibleSummary(for: blocks)
         let content = HubSelectableMarkdownProse(blocks: blocks, baseColor: color, useInlineCache: useInlineCache) {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { pIdx, b in
+                ForEach(blocks.indices, id: \.self) { pIdx in
+                    let b = blocks[pIdx]
                     MarkdownText.renderBlock(b, palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: isFirstSegment && pIdx == 0, useInlineCache: useInlineCache || pIdx < blocks.count - 1)
                 }
             }

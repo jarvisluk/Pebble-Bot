@@ -14,6 +14,16 @@ struct ChatView: View {
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private struct TailBodyKey: Equatable { let id: String; let utf8Count: Int }
+    private struct ListTailKey: Equatable { let count: Int; let lastId: String }
+    private struct SyncIndicatorTaskKey: Equatable { let botId: String; let isSyncing: Bool; let isConnected: Bool; let isEmpty: Bool }
+    private struct ConnectingDelayTaskKey: Equatable { let isConnecting: Bool; let isEmpty: Bool }
+    private struct ChatLoadTaskKey: Equatable { let botId: String; let isConnected: Bool; let online: Bool }
+    private static func messageIdSet(in list: [ChatMessage]) -> Set<String> {
+        var ids = Set<String>()
+        ids.reserveCapacity(list.count)
+        for m in list where !m.id.isEmpty { ids.insert(m.id) }
+        return ids
+    }
     private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
         let ch = hub.botLiveChannel(botId)
         let effectiveLive: LiveTurn? = ch.liveTurnActive
@@ -35,7 +45,7 @@ struct ChatView: View {
             isCompacting: bot?.isCompacting == true
         )
     }
-    private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.msgs[botId] ?? [] }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: String { "\(list.count)-\(list.last?.id ?? "")" }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { guard hub.cachedAttentionSnapshot().approvalBotIds.contains(botId) else { return [] }; return hub.approvals.filter { $0.botId == botId } }
+    private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.msgs[botId] ?? [] }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: ListTailKey { ListTailKey(count: list.count, lastId: list.last?.id ?? "") }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { guard hub.cachedAttentionSnapshot().approvalBotIds.contains(botId) else { return [] }; return hub.approvals.filter { $0.botId == botId } }
     private var botQuestions: [PendingQuestion] { guard hub.cachedAttentionSnapshot().questionBotIds.contains(botId) else { return [] }; return hub.questions.filter { $0.botId == botId } }; private var botSecrets: [PendingSecretRequest] { guard hub.cachedAttentionSnapshot().secretBotIds.contains(botId) else { return [] }; return hub.secrets.filter { $0.botId == botId } }; private var pendingPromptCount: Int { botApprovals.count + botQuestions.count + botSecrets.count }
     @ViewBuilder private func anchoredOverlayView(_ overlay: TimelineAnchoredOverlay, pal: (accent: Color, text: Color, soft: Color)) -> some View {
         switch overlay {
@@ -114,7 +124,7 @@ struct ChatView: View {
                 if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
                 resetHistoryWindow()
             }
-            .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)-\(list.isEmpty)") {
+            .task(id: SyncIndicatorTaskKey(botId: botId, isSyncing: isSyncingMessages, isConnected: hub.isConnected, isEmpty: list.isEmpty)) {
                 guard ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: isSyncingMessages, hasMessages: !list.isEmpty) else {
                     showSyncIndicator = false
                     return
@@ -124,14 +134,14 @@ struct ChatView: View {
                       ChatSyncIndicatorPolicy.shouldShowMessageLoader(isSyncingMessages: isSyncingMessages, hasMessages: !list.isEmpty) else { return }
                 showSyncIndicator = true
             }
-            .task(id: "\(hub.connState == .connecting)-\(hub.bots.isEmpty)") {
+            .task(id: ConnectingDelayTaskKey(isConnecting: hub.connState == .connecting, isEmpty: hub.bots.isEmpty)) {
                 guard hub.connState == .connecting else { showDelayedConnecting = false; return }
                 let delayMs = ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: !hub.bots.isEmpty)
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled, hub.connState == .connecting else { return }
                 showDelayedConnecting = true
             }
-            .task(id: "\(botId)-\(hub.isConnected)-\(hub.online)") {
+            .task(id: ChatLoadTaskKey(botId: botId, isConnected: hub.isConnected, online: hub.online)) {
                 hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
                 let cachedCmds = hub.cachedCommands(for: botId)
                 if !cachedCmds.isEmpty && commands != cachedCmds { commands = cachedCmds }
@@ -387,6 +397,17 @@ struct ChatView: View {
                 } catch { hub.showToast(errText(error, hub.t("terminalCreateFailed"))) }
             }
         } : nil
+        let overlayByRowId: [String: [TimelineAnchoredOverlay]]
+        if overlayPlan.byRowIndex.isEmpty {
+            overlayByRowId = [:]
+        } else {
+            var mapped: [String: [TimelineAnchoredOverlay]] = [:]
+            mapped.reserveCapacity(overlayPlan.byRowIndex.count)
+            for (idx, items) in overlayPlan.byRowIndex where idx >= startIdx && idx < entries.count {
+                mapped[entries[idx].id] = items
+            }
+            overlayByRowId = mapped
+        }
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
         let stackContent = Group {
             Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
@@ -402,9 +423,8 @@ struct ChatView: View {
                         if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id { expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy) }
                     }
                 }
-                ForEach(Array(beforeRows.enumerated()), id: \.element.id) { localIdx, row in
-                    let globalIdx = startIdx + localIdx
-                    if let anchored = overlayPlan.byRowIndex[globalIdx], !anchored.isEmpty {
+                ForEach(beforeRows) { row in
+                    if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
@@ -413,9 +433,8 @@ struct ChatView: View {
                     liveTurnSection
                         .id("live-turn-section")
                 }
-                ForEach(Array(afterRows.enumerated()), id: \.element.id) { localIdx, row in
-                    let globalIdx = splitGlobalIdx + localIdx
-                    if let anchored = overlayPlan.byRowIndex[globalIdx], !anchored.isEmpty {
+                ForEach(afterRows) { row in
+                    if let anchored = overlayByRowId[row.id], !anchored.isEmpty {
                         ForEach(anchored) { overlay in anchoredOverlayView(overlay, pal: pal) }
                     }
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
@@ -507,7 +526,7 @@ struct ChatView: View {
                 scrollToSearchTarget(jump.entryId, proxy: proxy)
             }
             .onAppear {
-                scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
+                scrollCtl.syncBaselineIds = Self.messageIdSet(in: list)
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -541,7 +560,7 @@ struct ChatView: View {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
                 } else if !scrollCtl.didInitialScroll && !list.isEmpty { performInitialBottomScroll() } else if !list.isEmpty {
-                    let oldLastId = oldKey.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""; let curLastId = list.last?.id ?? ""; let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"
+                    let oldLastId = oldKey.lastId; let curLastId = list.last?.id ?? ""; let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"
                     if userMsg {
                         scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false
                         setAwayFromBottom(false)
@@ -552,7 +571,7 @@ struct ChatView: View {
             }.onChange(of: messageSyncSeq) { _, nextSeq in
                 guard nextSeq > 0, !list.isEmpty else { return }
                 let firstNewId = ChatSearchLogic.firstSyncedNewMessageId(baseline: scrollCtl.syncBaselineIds, messages: list)
-                scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
+                scrollCtl.syncBaselineIds = Self.messageIdSet(in: list)
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -581,7 +600,7 @@ struct ChatView: View {
                 }
                 scrollCtl.cancelAllTasks()
                 scrollCtl.pendingRestoreY = nil
-                scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
+                scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Self.messageIdSet(in: list)
                 if let req = router.pendingChatScroll, req.botId == nextBotId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -686,7 +705,7 @@ struct ChatView: View {
     }
     private func performInitialBottomScroll() {
         guard !scrollCtl.didInitialScroll else { return }; scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false
-        if scrollCtl.syncBaselineIds.isEmpty && !list.isEmpty { scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id }) }
+        if scrollCtl.syncBaselineIds.isEmpty && !list.isEmpty { scrollCtl.syncBaselineIds = Self.messageIdSet(in: list) }
         setAwayFromBottom(false)
         scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
         scrollCtl.cancelAutoScroll()

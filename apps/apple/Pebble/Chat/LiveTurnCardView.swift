@@ -146,6 +146,11 @@ private struct LiveProseBubbleView: View {
         _targetBox = State(initialValue: LiveProseTargetBox(text))
     }
 
+    private struct ProseTaskKey: Equatable {
+        let isStreaming: Bool
+        let reduceMotion: Bool
+        let windowVisible: Bool
+    }
     var body: some View {
         let renderText = (isStreaming && !reduceMotion && windowVisible) ? displayedText : text
         let hasVisibleText = !fastTrimWhitespace(renderText).isEmpty
@@ -175,7 +180,7 @@ private struct LiveProseBubbleView: View {
         .onChange(of: text) { _, newValue in
             targetBox.text = newValue
         }
-        .task(id: "\(isStreaming)|\(reduceMotion)|\(windowVisible)") {
+        .task(id: ProseTaskKey(isStreaming: isStreaming, reduceMotion: reduceMotion, windowVisible: windowVisible)) {
             if !isStreaming || reduceMotion || !windowVisible {
                 carry = 0
                 displayedText = targetBox.text
@@ -266,6 +271,11 @@ private struct ElapsedTimerLabel: View {
         return elapsed >= 1000 ? formatDurationMs(elapsed) : ""
     }
 
+    private struct ElapsedTaskKey: Equatable {
+        let turnId: String
+        let startedAt: Int64
+        let windowVisible: Bool
+    }
     var body: some View {
         Group {
             let t = text
@@ -274,7 +284,7 @@ private struct ElapsedTimerLabel: View {
                 Text(t).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).fixedSize()
             }
         }
-        .task(id: "\(turnId)|\(startedAt ?? 0)|\(windowVisible)") {
+        .task(id: ElapsedTaskKey(turnId: turnId, startedAt: startedAt ?? 0, windowVisible: windowVisible)) {
             guard windowVisible, startedDate != nil else { return }
             tick = Date()
             while !Task.isCancelled {

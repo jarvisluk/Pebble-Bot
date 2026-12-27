@@ -218,7 +218,7 @@ extension HubStore {
         setLiveTurn(botId, fresh)
     }
     private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn, deltaChunk: String = "") {
-        let curSeq = target.segmentSeq ?? 0; let inSeq = incoming.segmentSeq ?? 0; let inKind = (incoming.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let inInterim = incoming.interimText ?? ""; let maxLiveChars = 64 * 1024
+        let curSeq = target.segmentSeq ?? 0; let inSeq = incoming.segmentSeq ?? 0; let inKind = fastTrimWhitespace(incoming.interimKind ?? ""); let inInterim = incoming.interimText ?? ""; let maxLiveChars = 64 * 1024
         if inSeq > curSeq {
             target.segmentSeq = inSeq; if !inKind.isEmpty { target.interimKind = inKind }; target.interimOrder = (incoming.interimOrder ?? 0) > 0 ? incoming.interimOrder : nil
             if !inInterim.isEmpty { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose", !deltaChunk.isEmpty {

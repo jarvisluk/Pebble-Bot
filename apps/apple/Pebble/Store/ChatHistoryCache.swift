@@ -123,7 +123,10 @@ struct BootstrapMessageFetchSnapshot: Equatable, Sendable {
 
     init(botId: String, messages: [ChatMessage], updateSeq: Int) {
         self.botId = botId
-        self.preFetchIds = Set(messages.map(\.id).filter { !$0.isEmpty })
+        var ids = Set<String>()
+        ids.reserveCapacity(messages.count)
+        for m in messages where !m.id.isEmpty { ids.insert(m.id) }
+        self.preFetchIds = ids
         self.fetchStartUpdateSeq = updateSeq
     }
 
