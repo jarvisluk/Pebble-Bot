@@ -934,7 +934,13 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		}
 	}
 	h.lanesMu.RLock()
-	targetHarness, _ := bot.ResolveSubagentTarget(h.cfg, req.Harness, req.Model)
+	target := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+		Bot:                 &bot,
+		RequestedHarness:    req.Harness,
+		RequestedModel:      req.Model,
+		UseSubagentDefaults: true,
+	})
+	targetHarness := target.Harness
 	h.lanesMu.RUnlock()
 	if !remote {
 		if _, err := h.registry.Get(targetHarness); err != nil {
@@ -1762,9 +1768,9 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 	defaultModelForNewHarness := ""
 	if newHarness != "" && newModel == "" {
 		h.lanesMu.RLock()
-		if h.cfg != nil {
-			defaultModelForNewHarness = h.cfg.DefaultModelFor(newHarness)
-		}
+		defaultModelForNewHarness = ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+			RequestedHarness: newHarness,
+		}).Model
 		h.lanesMu.RUnlock()
 	}
 	var prevHarness, prevModel string

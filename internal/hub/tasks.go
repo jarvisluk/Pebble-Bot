@@ -882,25 +882,15 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			rawDeviceID, req.DeviceID = autoDev, autoDev
 		}
 	}
-	var targetHarness, targetModel string
-	if kind == state.TaskKindWorker {
-		h.lanesMu.RLock()
-		targetHarness, targetModel = bot.ResolveSubagentTarget(h.cfg, req.Harness, req.Model)
-		h.lanesMu.RUnlock()
-	} else {
-		targetHarness = strings.TrimSpace(req.Harness)
-		zzSet(targetHarness == "", &targetHarness, bot.Harness)
-		targetModel = strings.TrimSpace(req.Model)
-		if targetModel == "" {
-			if targetHarness == bot.Harness {
-				targetModel = bot.Model
-			} else {
-				h.lanesMu.RLock()
-				targetModel = h.cfg.DefaultModelFor(targetHarness)
-				h.lanesMu.RUnlock()
-			}
-		}
-	}
+	h.lanesMu.RLock()
+	resolvedTarget := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+		Bot:                 &bot,
+		RequestedHarness:    req.Harness,
+		RequestedModel:      req.Model,
+		UseSubagentDefaults: kind == state.TaskKindWorker,
+	})
+	h.lanesMu.RUnlock()
+	targetHarness, targetModel := resolvedTarget.Harness, resolvedTarget.Model
 	placementTarget, placementTaskKind := h.resolvePlacementTargetDevice(kind, rawDeviceID), h.inferPlacementTaskKind(req, kind)
 	projectGitSynced := h.isProjectGitSyncedForTask(rawProjectID, placementTarget, rawWorkspaceID)
 	preferredPeerID := ""
@@ -931,10 +921,12 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	if decision.HarnessFallback && decision.SelectedHarness != "" {
 		if !strings.EqualFold(decision.SelectedHarness, targetHarness) {
-			targetHarness = decision.SelectedHarness
 			h.lanesMu.RLock()
-			targetModel = h.cfg.DefaultModelFor(targetHarness)
+			fbTarget := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+				RequestedHarness: decision.SelectedHarness,
+			})
 			h.lanesMu.RUnlock()
+			targetHarness, targetModel = fbTarget.Harness, fbTarget.Model
 		}
 	}
 	if decision.Mode == execplane.ModeSplitGitSync && rawProjectID != "" && !h.peerHasProjectMount(decision.BrainPeerID, rawProjectID) {

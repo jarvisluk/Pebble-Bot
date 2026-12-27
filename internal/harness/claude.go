@@ -381,7 +381,12 @@ func claudeCLIPermMode(mode string) string {
 var claudeAllowedEffort = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 func resolveClaudeModelOptions(bot config.BotConfig) (string, string, bool) {
-	baseModel, suffixEffort := splitModelEffortSuffix(bot.Model, claudeAllowedEffort)
+	resolved := ResolveModel(bot.Model, ResolveModelOptions{
+		ThoughtSeparators:      "-:",
+		AllowedThoughtSuffixes: claudeAllowedEffort,
+		Fallback:               ModelFallbackPassThrough,
+	})
+	baseModel, suffixEffort := resolved.BaseModel, resolved.ThoughtLevel
 	effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
 	if effort == "" {
 		effort = suffixEffort

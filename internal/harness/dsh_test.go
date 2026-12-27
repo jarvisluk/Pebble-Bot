@@ -203,32 +203,26 @@ func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lp2.kill()
-	c1 := newDshConn(lp1)
-	c2 := newDshConn(lp2)
-	ch1 := make(chan acpResponse, 1)
-	c1.pending[1] = ch1
-	ch2 := make(chan acpResponse, 1)
-	c2.pending[1] = ch2
+	c1 := h.newConn(lp1)
+	c2 := h.newConn(lp2)
+	ch1 := make(chan rpcResponse, 1)
+	if _, err := c1.mux.AllocRequestWithChan(ch1, "test"); err != nil {
+		t.Fatal(err)
+	}
+	ch2 := make(chan rpcResponse, 1)
+	if _, err := c2.mux.AllocRequestWithChan(ch2, "test"); err != nil {
+		t.Fatal(err)
+	}
 	h.mu.Lock()
 	h.conn = c2
 	h.mu.Unlock()
-	loop1Done := make(chan struct{})
-	go func() {
-		h.readLoop(c1)
-		close(loop1Done)
-	}()
 	lp1.kill()
-	select {
-	case <-loop1Done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("c1 readLoop did not exit after kill")
-	}
 	select {
 	case res := <-ch1:
 		if res.Err == nil {
 			t.Fatal("expected error for c1 pending request")
 		}
-	default:
+	case <-time.After(3 * time.Second):
 		t.Fatal("expected c1 pending request to be failed on c1 exit")
 	}
 	select {
@@ -236,10 +230,7 @@ func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 		t.Fatalf("old c1 readLoop must not fail newer c2 pending request: %+v", res)
 	default:
 	}
-	c2.mu.Lock()
-	_, c2StillPending := c2.pending[1]
-	c2.mu.Unlock()
-	if !c2StillPending {
+	if !c2.mux.HasPending() {
 		t.Fatal("old c1 readLoop deleted newer c2 pending entry")
 	}
 	h.mu.Lock()
@@ -662,11 +653,8 @@ done
 	case <-time.After(3 * time.Second):
 		t.Fatal("sibling Bot B hung after Bot A cancelDeadline")
 	}
-	conn.mu.Lock()
-	pendingLeft := len(conn.pending)
-	conn.mu.Unlock()
-	if pendingLeft != 0 {
-		t.Fatalf("expected 0 leaked pending entries after both turns finished, got %d", pendingLeft)
+	if conn.mux.HasPending() {
+		t.Fatal("expected 0 leaked pending entries after both turns finished")
 	}
 	rawPids, err := os.ReadFile(pidLog)
 	if err != nil {

@@ -51,7 +51,10 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 	if bot.Model != "" {
 		if cached, ok := h.modelsCache.peek(); ok && len(cached) > 0 {
-			if resolved := resolveLocalModelID(bot.Model, cached); resolved != "" && resolved != bot.Model {
+			if resolved := ResolveModel(bot.Model, ResolveModelOptions{
+				Available: cached,
+				Fallback:  ModelFallbackPassThrough,
+			}).ModelID; resolved != "" && resolved != bot.Model {
 				bot.Model = resolved
 				opts.Bot.Model = resolved
 			}
