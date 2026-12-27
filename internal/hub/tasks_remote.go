@@ -457,6 +457,8 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	defer streamer.Close()
 	remoteBot := bot
 	remoteBot.Workspace = ""
+	remoteBot.Env = nil
+	remoteBot.SetupCommand = ""
 	turnReq := execplane.TurnRequest{
 		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: remoteBot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv,
 		OnText: func(chunk string) {
@@ -692,7 +694,11 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventError, map[string]any{"error": errMsg})
 	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg})
 	h.broadcast(Event{Type: "task_completed", BotID: t.BotID, Payload: t})
-	h.deliverTaskResult(t, 0)
+	if t.RippleID != "" {
+		h.broadcastRippleUpdated(t.RippleID)
+		h.notifyRippleWorkerFailed(t, errMsg)
+	}
+	h.deliverTaskOutcomeOnce(nil, t, 0, false)
 	h.notifyTaskWaiters(t.ID)
 	h.removeRemoteBridge(t.ID)
 }

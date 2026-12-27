@@ -532,8 +532,10 @@ func TestWorktreeSetupCmdSuccessFailureAndCancelRace(t *testing.T) {
 	tbFailNowIf(t, raceTaskID == "", "failed to find in-flight prepare task in store")
 	tbMustf(t, tbDrop1(h.CancelTask(raceTaskID)), "CancelTask during prepare: %v")
 	<-spawnDone
-	tbFailIf(t, spawnErr != nil, "unexpected error from cancelled SpawnTask: %v", spawnErr)
-	tbFailIf(t, spawnTask == nil || spawnTask.Status != state.TaskStatusCancelled || spawnTask.WorktreePath != "", "expected cancelled task with cleared WorktreePath, got %+v", spawnTask)
+	tbFailIf(t, !errors.Is(spawnErr, context.Canceled), "expected context.Canceled from cancelled SpawnTask, got: %v", spawnErr)
+	tbFailIf(t, spawnTask != nil, "expected nil task from cancelled SpawnTask, got %+v", spawnTask)
+	cancelledCur, okCur, errCur := store.GetBotTask(raceTaskID)
+	tbFailIf(t, errCur != nil || !okCur || cancelledCur.Status != state.TaskStatusCancelled || cancelledCur.WorktreePath != "", "expected cancelled task with cleared WorktreePath in store, got %+v ok=%v err=%v", cancelledCur, okCur, errCur)
 	if _, ran := ranTasks.Load("cancel-during-prepare"); ran {
 		t.Fatal("runBotTask must NOT execute when task was cancelled during prepareTaskIsolation")
 	}

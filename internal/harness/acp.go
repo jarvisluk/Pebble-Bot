@@ -212,6 +212,12 @@ func (h *ACPHarness) DetectBinary() (bool, string) {
 func (h *ACPHarness) resolveBinary() (string, error) {
 	if h.opts.EnvPrefix != "" {
 		if v := strings.TrimSpace(os.Getenv(h.opts.EnvPrefix + "_BIN")); v != "" {
+			if info, err := os.Stat(v); err == nil && !info.IsDir() {
+				return v, nil
+			}
+			if p, ok := findBinary(v); ok {
+				return p, nil
+			}
 			return v, nil
 		}
 	}

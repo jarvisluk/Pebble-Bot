@@ -22,11 +22,13 @@ type AgyHarness struct {
 	modelsFetchMu     sync.Mutex
 	models            []string
 	modelNames        map[string]string
+	modelsMeta        binaryProbeMeta
 	optionsMu         sync.Mutex
 	optionDescriptors []ModelOptionDescriptor
-	acpProbeMu       sync.Mutex
-	acpSupported     map[string]bool
-	probeTimeout     time.Duration
+	acpProbeMu        sync.Mutex
+	acpSupported      map[string]bool
+	acpSupportedMeta  map[string]binaryProbeMeta
+	probeTimeout      time.Duration
 	commands         acpCommandCache
 }
 type agyProc struct {
@@ -205,8 +207,10 @@ func (h *AgyHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]Ag
 	return mergeAgents(local), nil
 }
 func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
+	bin, ok := h.resolveBinary()
+	now := time.Now()
 	h.modelsMu.Lock()
-	if len(h.models) > 0 {
+	if len(h.models) > 0 && (h.modelsMeta.probedAt.IsZero() || h.modelsMeta.isFresh(bin, now, defaultBinaryCacheTTL)) {
 		cached := append([]string(nil), h.models...)
 		h.modelsMu.Unlock()
 		return cached, nil
@@ -214,14 +218,14 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	h.modelsMu.Unlock()
 	h.modelsFetchMu.Lock()
 	defer h.modelsFetchMu.Unlock()
+	now = time.Now()
 	h.modelsMu.Lock()
-	if len(h.models) > 0 {
+	if len(h.models) > 0 && (h.modelsMeta.probedAt.IsZero() || h.modelsMeta.isFresh(bin, now, defaultBinaryCacheTTL)) {
 		cached := append([]string(nil), h.models...)
 		h.modelsMu.Unlock()
 		return cached, nil
 	}
 	h.modelsMu.Unlock()
-	bin, ok := h.resolveBinary()
 	if !ok {
 		return nil, nil
 	}
@@ -242,6 +246,7 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 		} else {
 			h.modelNames = nil
 		}
+		h.modelsMeta = newBinaryProbeMeta(bin, time.Now())
 	}
 	res := append([]string(nil), h.models...)
 	h.modelsMu.Unlock()
@@ -316,10 +321,11 @@ func (h *AgyHarness) Reload() {
 	h.pool.clear()
 	h.acpPool.clear()
 	h.modelsMu.Lock()
-	h.models, h.modelNames = nil, nil
+	h.models, h.modelNames, h.modelsMeta = nil, nil, binaryProbeMeta{}
 	h.modelsMu.Unlock()
 	h.acpProbeMu.Lock()
 	h.acpSupported = make(map[string]bool)
+	h.acpSupportedMeta = nil
 	h.acpProbeMu.Unlock()
 }
 func (h *AgyHarness) effectiveProbeTimeout() time.Duration {
@@ -329,11 +335,17 @@ func (h *AgyHarness) effectiveProbeTimeout() time.Duration {
 	return 3 * time.Second
 }
 func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) {
+	now := time.Now()
 	h.acpProbeMu.Lock()
 	if h.acpSupported != nil {
 		if ok, cached := h.acpSupported[bin]; cached {
-			h.acpProbeMu.Unlock()
-			return ok, nil
+			meta, hasMeta := h.acpSupportedMeta[bin]
+			if !hasMeta || meta.isFresh(bin, now, defaultBinaryCacheTTL) {
+				h.acpProbeMu.Unlock()
+				return ok, nil
+			}
+			delete(h.acpSupported, bin)
+			delete(h.acpSupportedMeta, bin)
 		}
 	}
 	h.acpProbeMu.Unlock()
@@ -370,7 +382,9 @@ func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) 
 func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 	h.acpProbeMu.Lock()
 	zzIf(h.acpSupported == nil, func() { h.acpSupported = make(map[string]bool) })
+	zzIf(h.acpSupportedMeta == nil, func() { h.acpSupportedMeta = make(map[string]binaryProbeMeta) })
 	h.acpSupported[bin] = supported
+	h.acpSupportedMeta[bin] = newBinaryProbeMeta(bin, time.Now())
 	h.acpProbeMu.Unlock()
 }
 func writeAgyRulesFile(agentsDir string, opts RunOptions) error {

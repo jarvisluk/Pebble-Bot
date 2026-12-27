@@ -211,6 +211,37 @@ func (s *Store) DeletePendingTaskWakesByBot(botID string) error {
 	return err
 }
 
+func (s *Store) DeletePendingTaskWakesByTaskIDs(botID string, taskIDs []string) error {
+	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" || len(taskIDs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, id := range taskIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, botID)
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	_, err := s.db.Exec(`DELETE FROM pending_task_wakes WHERE bot_id = ? AND task_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	return err
+}
+
 func (s *Store) ListAllPendingTaskWakes() ([]PendingTaskWakeRow, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil

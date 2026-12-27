@@ -699,7 +699,9 @@ func TestDeliverTaskResultHopLimitDegradesToCleanReceipt(t *testing.T) {
 		tbFailIf(t, m.Role == "assistant" && m.From == "task:Silent Check", "NO_REPLY task at hop limit must not emit assistant bubble: %+v", m)
 	}
 
-	// 3. Direct unit checks for failed & cancelled tasks at MaxBotHopDepth.
+	// 3. Direct unit checks for failed & cancelled tasks at MaxBotHopDepth:
+	//    - worker tasks already have a role:"stage" card, so failed/cancelled skips duplicate English bubbles;
+	//    - routine tasks have no stage card, so failed/cancelled falls back to Role:"system", From:"error".
 	h.deliverTaskResult(state.BotTask{
 		ID:       "tsk_hop_fail",
 		BotID:    "ops",
@@ -718,21 +720,40 @@ func TestDeliverTaskResultHopLimitDegradesToCleanReceipt(t *testing.T) {
 		Delivery: state.TaskDeliveryWake,
 		Error:    "cancelled by user",
 	}, MaxBotHopDepth)
+	h.deliverTaskResult(state.BotTask{
+		ID:       "tsk_hop_routine_fail",
+		BotID:    "ops",
+		Kind:     state.TaskKindRoutine,
+		Title:    "Nightly Audit",
+		Status:   state.TaskStatusFailed,
+		Delivery: state.TaskDeliveryWake,
+		Error:    "upstream returned 503",
+	}, MaxBotHopDepth)
+	h.deliverTaskResult(state.BotTask{
+		ID:       "tsk_hop_routine_cancel",
+		BotID:    "ops",
+		Kind:     state.TaskKindRoutine,
+		Title:    "Nightly Backup",
+		Status:   state.TaskStatusCancelled,
+		Delivery: state.TaskDeliveryWake,
+		Error:    "cancelled by user",
+	}, MaxBotHopDepth)
 
 	msgs, err = h.Messages("ops", 50)
 	tbMust(t, err)
 	assertNoLeakedPrompts(msgs)
-	foundFail, foundCancel := false, false
+	foundRoutineFail, foundRoutineCancel := false, false
 	for _, m := range msgs {
-		if m.Role == "assistant" && m.From == "task:Deploy Check" && m.Text == "Task failed: upstream returned 503" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_fail" {
-			foundFail = true
+		tbFailIf(t, m.Stage != nil && (m.Stage.TaskID == "tsk_hop_fail" || m.Stage.TaskID == "tsk_hop_cancel"), "worker with stage card must skip duplicate failed/cancelled receipt bubble: %+v", m)
+		if m.Role == "system" && m.From == "error" && m.Text == "Task failed: upstream returned 503" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_routine_fail" {
+			foundRoutineFail = true
 		}
-		if m.Role == "assistant" && m.From == "task:Backup Sync" && m.Text == "Task cancelled: cancelled by user" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_cancel" {
-			foundCancel = true
+		if m.Role == "system" && m.From == "error" && m.Text == "Task cancelled: cancelled by user" && m.Stage != nil && m.Stage.TaskID == "tsk_hop_routine_cancel" {
+			foundRoutineCancel = true
 		}
 	}
-	tbFailIf(t, !foundFail, "missing clean failed receipt at hop limit: %+v", msgs)
-	tbFailIf(t, !foundCancel, "missing clean cancelled receipt at hop limit: %+v", msgs)
+	tbFailIf(t, !foundRoutineFail, "missing fallback system error card for routine failure at hop limit: %+v", msgs)
+	tbFailIf(t, !foundRoutineCancel, "missing fallback system error card for routine cancel at hop limit: %+v", msgs)
 
 	// 4. Busy main bot + hop limit -> single clean receipt (no duplicate, no raw system fallback).
 	mainDone := make(chan error, 1)

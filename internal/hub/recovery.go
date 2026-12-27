@@ -405,8 +405,7 @@ func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 		if _, ok := h.GetBot(tk.BotID); !ok {
 			continue
 		}
-		h.deliverTaskResult(tk, 0)
-		h.deliverTaskBotReply(tk, 0)
+		h.deliverTaskOutcomeOnce(nil, tk, 0, false)
 	}
 }
 func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
@@ -513,7 +512,7 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 		zzIf(scopedDev == "", func() { scopedDev = strings.TrimSpace(task.DeviceID) })
 		revokeRestored = h.RestoreScopedTokenHash(meta.ScopedTokenHash, ScopedTokenClaims{BotID: task.BotID, TaskID: task.ID, TaskKind: task.Kind, DeviceID: scopedDev, Role: mcpRole, CanApprove: false})
 	}
-	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), req: req}
+	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), started: true, req: req}
 	h.tasksMu.Lock()
 	if h.activeTaskRunLocked(task.ID) != nil {
 		h.tasksMu.Unlock()

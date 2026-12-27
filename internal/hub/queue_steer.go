@@ -1144,6 +1144,8 @@ func (h *Hub) ResumeTaskQueue(ctx context.Context, taskID string) (*state.BotTas
 
 type pendingTaskWakeEntry struct {
 	taskID, summary string
+	label           string
+	task            *state.BotTask
 	stage           *state.StageRef
 	hop             int
 }
@@ -1252,10 +1254,15 @@ func (h *Hub) recoverPendingTaskWakes() {
 }
 
 func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextHop int) {
-	if h == nil || h.isClosed() || h.IsDraining() {
+	if h == nil || h.isClosed() {
 		return
 	}
-	entry := pendingTaskWakeEntry{taskID: task.ID, summary: summary, stage: TaskStageRef(task), hop: nextHop}
+	taskCopy := task
+	label := strings.TrimSpace(task.Title)
+	if label == "" {
+		label = task.ID
+	}
+	entry := pendingTaskWakeEntry{taskID: task.ID, summary: summary, label: label, task: &taskCopy, stage: TaskStageRef(task), hop: nextHop}
 	if h.store != nil {
 		stageJSON := ""
 		if entry.stage != nil {
@@ -1271,6 +1278,9 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 			Hop:        entry.hop,
 			EnqueuedAt: h.now().UTC().Format(state.FixedWidthUTCFormat),
 		})
+	}
+	if h.IsDraining() {
+		return
 	}
 	if h.bgCtx == nil {
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
@@ -1337,9 +1347,6 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
 		return
 	}
-	if h.store != nil {
-		_ = h.store.DeletePendingTaskWakesByBot(botID)
-	}
 	if !h.tryAddTask() {
 		return
 	}
@@ -1348,6 +1355,25 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 		ctx := h.taskBaseCtx
 		if ctx == nil {
 			ctx = context.Background()
+		}
+		laneBusy := h.isBotLaneBusyOrQueued(botID)
+		if laneBusy {
+			for i := range entries {
+				tk := entries[i].task
+				if tk == nil || tk.Status != state.TaskStatusCompleted || strings.TrimSpace(tk.RippleID) != "" || strings.TrimSpace(tk.ReplyToBotID) != "" {
+					continue
+				}
+				lbl := strings.TrimSpace(entries[i].label)
+				if lbl == "" {
+					lbl = strings.TrimSpace(tk.Title)
+				}
+				if lbl == "" {
+					lbl = entries[i].taskID
+				}
+				if h.appendTaskDirectReceipt(*tk, lbl) {
+					entries[i].summary += "\n\n[Note: this worker's raw result was already surfaced directly to the user in chat while you were busy; avoid repeating it verbatim and only add synthesis or follow-up actions if needed.]"
+				}
+			}
 		}
 		var (
 			prompt  string
@@ -1373,12 +1399,16 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 			prompt, source = strings.Join(parts, "\n\n"), "task:batch"
 		}
 		if _, err := h.Send(ctx, botID, prompt, SendOptions{Source: source, Hop: maxHop, Stage: stage}); err != nil {
+			if errors.Is(err, ErrBotNotFound) && h.store != nil {
+				_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
+			}
 			if !errors.Is(err, context.Canceled) {
 				log.Printf("[tasks] wake bot=%s for tasks=%v failed: %v", botID, taskIDs, err)
 			}
 			return
 		}
 		if h.store != nil {
+			_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
 			_ = h.store.MarkReceiptsInjected(taskIDs)
 		}
 	}()

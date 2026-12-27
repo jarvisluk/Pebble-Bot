@@ -467,14 +467,20 @@ func TestAsyncDesktopTaskCancelNotifiesMainSession(t *testing.T) {
 	waitForHubCondition(t, 2*time.Second, func() bool {
 		msgs, _ := h.Messages("ops", 50)
 		for _, m := range msgs {
-			if strings.Contains(m.Text, "Task cancelled:") && m.Stage != nil && m.Stage.TaskID == receiptRes.TaskID {
+			if m.Role == "stage" && m.Stage != nil && m.Stage.TaskID == receiptRes.TaskID && m.Stage.Subtitle == state.TaskStatusCancelled {
 				return true
 			}
 		}
 		return false
 	},
-		"main session received cancelled task receipt",
+		"main session stage card updated to cancelled",
 	)
+	msgs, _ := h.Messages("ops", 50)
+	for _, m := range msgs {
+		if m.Role != "stage" && strings.Contains(m.Text, "Task cancelled:") && m.Stage != nil && m.Stage.TaskID == receiptRes.TaskID {
+			t.Fatalf("cancelled receipt desktop task with stage card must not emit duplicate Task cancelled bubble: %+v", m)
+		}
+	}
 }
 func TestMainChatInterruptDoesNotKillAsyncDesktopTaskOrTakeover(t *testing.T) {
 	t.Parallel()

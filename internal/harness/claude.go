@@ -277,8 +277,9 @@ func (h *ClaudeHarness) supportsAutoCompactFlag(bin string) bool {
 	if bin == "" {
 		return false
 	}
+	cacheKey := binaryStatCacheKey(bin)
 	h.mu.Lock()
-	if cached, ok := h.autoCompactFlagCache[bin]; ok {
+	if cached, ok := h.autoCompactFlagCache[cacheKey]; ok {
 		h.mu.Unlock()
 		return cached
 	}
@@ -298,7 +299,7 @@ func (h *ClaudeHarness) supportsAutoCompactFlag(bin string) bool {
 	if h.autoCompactFlagCache == nil {
 		h.autoCompactFlagCache = make(map[string]bool)
 	}
-	h.autoCompactFlagCache[bin] = supported
+	h.autoCompactFlagCache[cacheKey] = supported
 	h.mu.Unlock()
 	return supported
 }
@@ -460,7 +461,12 @@ func (h *ClaudeHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([
 	return mergeAgents(local, builtins), nil
 }
 func (h *ClaudeHarness) Close()  { h.pool.close() }
-func (h *ClaudeHarness) Reload() { h.pool.clear() }
+func (h *ClaudeHarness) Reload() {
+	h.pool.clear()
+	h.mu.Lock()
+	h.autoCompactFlagCache = nil
+	h.mu.Unlock()
+}
 func (h *ClaudeHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("CLAUDE_BIN", "claude", h.binary)
 }

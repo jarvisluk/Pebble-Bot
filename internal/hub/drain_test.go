@@ -137,9 +137,10 @@ func TestHubDrainWaitsForTaskAndSkipsWakeReceipt(t *testing.T) {
 	got, err := h.GetTask(task.ID)
 	tbFailIf(t, err != nil, "GetTask: %v", err)
 	tbFailIf(t, got.Status != state.TaskStatusCompleted, "expected completed task, got %+v", got)
-	tbFailIf(t, got.Delivery != state.TaskDeliveryReceipt || got.InjectedAt != "", "expected wake task to be preserved as pending receipt during drain, got delivery=%q injectedAt=%q", got.Delivery, got.InjectedAt)
-	if receipts, err := h.Store().ListPendingTaskReceipts("dev", 10); err != nil || len(receipts) != 1 || receipts[0].ID != task.ID {
-		t.Fatalf("expected task %s in pending receipts after drain, got %+v err=%v", task.ID, receipts, err)
+	tbFailIf(t, got.Delivery != state.TaskDeliveryWake || got.InjectedAt != "", "expected wake task to keep delivery=wake and defer via pending_task_wakes during drain, got delivery=%q injectedAt=%q", got.Delivery, got.InjectedAt)
+	wakes, wErr := h.Store().ListAllPendingTaskWakes()
+	if wErr != nil || len(wakes) != 1 || wakes[0].TaskID != task.ID || wakes[0].BotID != "dev" {
+		t.Fatalf("expected task %s in pending_task_wakes after drain, got %+v err=%v", task.ID, wakes, wErr)
 	}
 }
 func TestHubEndDrainCancelsWaitAndResumesWork(t *testing.T) {

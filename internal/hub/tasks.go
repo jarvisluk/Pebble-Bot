@@ -125,7 +125,7 @@ type activeTaskRun struct {
 	cancel                        context.CancelFunc
 	done                          chan struct{}
 	mu                            sync.Mutex
-	cancelled, finishing          bool
+	started, cancelled, finishing bool
 	followUps                     []taskFollowUp
 	liveText                      string
 	liveTools                     []string
@@ -1151,6 +1151,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, err
 	}
 	run := h.registerTaskRunLocked(task, hop, req)
+	run.mu.Lock()
+	run.started = false
+	run.mu.Unlock()
 	run.divergenceNotice = divergenceNotice
 	h.tasksMu.Unlock()
 	h.notifyDrainState()
@@ -1206,10 +1209,6 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		h.notifyTaskWaiters(task.ID)
 		h.notifyDrainState()
 		h.taskWg.Done()
-		if hasCur {
-			cur.WorktreePath, cur.WorktreeBranch, cur.BaseRef, cur.CheckpointRef = "", "", "", ""
-			return &cur, nil
-		}
 		return nil, context.Canceled
 	}
 	if task.WorktreePath != "" || task.WorktreeBranch != "" || task.BaseRef != "" || (gErr == nil && hasCur && (task.Isolation != cur.Isolation || task.Workdir != cur.Workdir)) {
@@ -1242,9 +1241,28 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	}
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, queuedPayload)
 	h.hydrateTaskLiveState(&task)
+	if run.isCancelled() {
+		h.tasksMu.Lock()
+		h.clearTaskRunLocked(task.ID, run)
+		if h.activeTaskRunLocked(task.ID) == nil {
+			h.deleteTaskFrozenSysPromptLocked(task.ID)
+		}
+		h.tasksMu.Unlock()
+		h.cleanupTaskIsolation(ctx, task)
+		cleanupSplitSnapshot()
+		_ = h.store.UpdateBotTaskWorktree(task.ID, "", "", "", "")
+		close(run.done)
+		h.notifyTaskWaiters(task.ID)
+		h.notifyDrainState()
+		h.taskWg.Done()
+		return nil, context.Canceled
+	}
 	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
 		h.appendTaskStageCard(task)
 	}
+	run.mu.Lock()
+	run.started = true
+	run.mu.Unlock()
 	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	go func() {
 		if releaseSplitInFlight != nil {
@@ -1366,7 +1384,7 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 	run := &activeTaskRun{
 		taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID,
 		alias: strings.TrimSpace(task.Alias), title: strings.TrimSpace(task.Title), rippleID: strings.TrimSpace(task.RippleID),
-		hop: hop, cancel: cancel, done: make(chan struct{}), req: req,
+		hop: hop, cancel: cancel, done: make(chan struct{}), started: true, req: req,
 	}
 	h.taskStateLocked(task.ID).run = run
 	return run
@@ -2334,6 +2352,7 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	var run *activeTaskRun
 	var managedDelivery bool
 	var hop int
+	startedBeforeCancel := true
 	h.tasksMu.Lock()
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
@@ -2353,6 +2372,7 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 		run = activeRun
 		activeRun.mu.Lock()
 		activeRun.cancelled = true
+		startedBeforeCancel = activeRun.started
 		cancelFn = activeRun.cancel
 		managedDelivery = activeRun.req.ManagedDelivery
 		hop = activeRun.hop
@@ -2405,7 +2425,7 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 		}
 	}
 	h.notifyTaskWaiters(task.ID)
-	if !suppressDelivery && !h.isClosed() {
+	if !suppressDelivery && !h.isClosed() && startedBeforeCancel {
 		h.deliverTaskOutcomeOnce(run, task, hop, managedDelivery)
 	}
 	return &task, nil
@@ -4680,7 +4700,9 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	}
 	replyText := strings.TrimSpace(task.Output)
 	zzSet(replyText == "" && strings.TrimSpace(task.Error) != "", &replyText, "Error: "+strings.TrimSpace(task.Error))
+	zzSet(replyText == "" && task.Status == state.TaskStatusFailed, &replyText, "Task failed")
 	zzSet(replyText == "" && task.Status == state.TaskStatusCancelled, &replyText, "Task cancelled")
+	zzSet(replyText == "" && task.Status == state.TaskStatusCompleted, &replyText, "(no output)")
 	if replyText == "" {
 		return
 	}
@@ -4988,6 +5010,9 @@ func (h *Hub) waitTaskTakeoverOrCardResume(ctx context.Context, run *activeTaskR
 	return h.waitTaskInteractiveResume(ctx, run, task, pendingTakeover, nil, pendingCard)
 }
 func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
+	if (task.Status == state.TaskStatusFailed || task.Status == state.TaskStatusCancelled) && shouldEmitTaskStageCard(task, false) {
+		return false
+	}
 	var text string
 	switch task.Status {
 	case state.TaskStatusCompleted:
@@ -5024,7 +5049,11 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 			sessID = rec.ID
 		}
 	}
-	h.appendBoundaryMessageAndCheckpoint(task.BotID, state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: 0, Role: "assistant", From: "task:" + label, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
+	role, from := "assistant", "task:"+label
+	if task.Status == state.TaskStatusFailed || task.Status == state.TaskStatusCancelled {
+		role, from = "system", "error"
+	}
+	h.appendBoundaryMessageAndCheckpoint(task.BotID, state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: 0, Role: role, From: from, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
 	return true
 }
 const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and call `send_message` to deliver a concise reply focusing on plain-language outcomes and next steps (ordinary text here is stored as internal trace; end with `NO_REPLY` once sent or if no further action is needed).]"
@@ -5032,7 +5061,15 @@ const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this wo
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
 	zzSet(label == "", &label, task.ID)
-	switch task.Delivery {
+	delivery := strings.ToLower(strings.TrimSpace(task.Delivery))
+	if delivery == "" {
+		if task.Kind == state.TaskKindWorker && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
+			delivery = state.TaskDeliveryWake
+		} else {
+			delivery = state.TaskDeliveryReceipt
+		}
+	}
+	switch delivery {
 	case state.TaskDeliverySilent:
 		return
 	case state.TaskDeliveryReceipt:
@@ -5045,16 +5082,6 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			}
 			_ = h.appendTaskDirectReceipt(task, label)
 			return
-		}
-		if h.IsDraining() {
-			if task.Delivery = state.TaskDeliveryReceipt; h.store != nil {
-				_ = h.store.UpdateBotTask(task)
-			}
-			return
-		}
-		surfacedDirect := false
-		if task.Status == state.TaskStatusCompleted && h.isBotLaneBusy(task.BotID) && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
-			surfacedDirect = h.appendTaskDirectReceipt(task, label)
 		}
 		var summary string
 		switch task.Status {
@@ -5078,9 +5105,6 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 				summary += "\nOutput:\n" + body
 			}
 			summary += taskWakeCoordinatorActionSuffix
-		}
-		if surfacedDirect {
-			summary += "\n\n[Note: this worker's raw result was already surfaced directly to the user in chat while you were busy; avoid repeating it verbatim and only add synthesis or follow-up actions if needed.]"
 		}
 		h.enqueueTaskWakeCoalesced(task, summary, hop+1)
 	}

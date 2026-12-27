@@ -28,6 +28,7 @@ type PiHarness struct {
 	modelsMu             sync.Mutex
 	models               []string
 	modelNames           map[string]string
+	modelsMeta           binaryProbeMeta
 }
 
 func (h *PiHarness) effectiveFirstResponseTimeout(ctx context.Context) time.Duration {
@@ -298,12 +299,13 @@ func (h *PiHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]Age
 }
 func (h *PiHarness) resolveBinary() (string, bool) { return resolveBinaryFor("PI_BIN", "pi", h.binary) }
 func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
+	bin, ok := h.resolveBinary()
+	now := time.Now()
 	h.modelsMu.Lock()
 	defer h.modelsMu.Unlock()
-	if len(h.models) > 0 {
+	if len(h.models) > 0 && (h.modelsMeta.probedAt.IsZero() || h.modelsMeta.isFresh(bin, now, defaultBinaryCacheTTL)) {
 		return append([]string(nil), h.models...), nil
 	}
-	bin, ok := h.resolveBinary()
 	if !ok {
 		return nil, nil
 	}
@@ -324,6 +326,7 @@ func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 		} else {
 			h.modelNames = nil
 		}
+		h.modelsMeta = newBinaryProbeMeta(bin, time.Now())
 	}
 	return append([]string(nil), h.models...), nil
 }
@@ -739,7 +742,7 @@ func (h *PiHarness) Close() { h.pool.close() }
 func (h *PiHarness) Reload() {
 	h.pool.clear()
 	h.modelsMu.Lock()
-	h.models, h.modelNames = nil, nil
+	h.models, h.modelNames, h.modelsMeta = nil, nil, binaryProbeMeta{}
 	h.modelsMu.Unlock()
 }
 func (h *PiHarness) drop(botID string, p *piProc) { h.pool.drop(botID, p) }

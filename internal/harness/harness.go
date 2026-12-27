@@ -1231,3 +1231,64 @@ func (r *Registry) Close() {
 		h.Close()
 	}
 }
+
+const defaultBinaryCacheTTL = 5 * time.Minute
+
+type binaryStatKey struct {
+	path    string
+	modTime int64
+	size    int64
+}
+
+type binaryProbeMeta struct {
+	stamp    binaryStatKey
+	hasStamp bool
+	probedAt time.Time
+}
+
+func binaryStatStamp(bin string) (binaryStatKey, bool) {
+	bin = strings.TrimSpace(bin)
+	if bin == "" {
+		return binaryStatKey{}, false
+	}
+	info, err := os.Stat(bin)
+	if err != nil || info.IsDir() {
+		return binaryStatKey{}, false
+	}
+	return binaryStatKey{
+		path:    bin,
+		modTime: info.ModTime().UnixNano(),
+		size:    info.Size(),
+	}, true
+}
+
+func newBinaryProbeMeta(bin string, now time.Time) binaryProbeMeta {
+	stamp, ok := binaryStatStamp(bin)
+	return binaryProbeMeta{stamp: stamp, hasStamp: ok, probedAt: now}
+}
+
+func (m binaryProbeMeta) isFresh(bin string, now time.Time, ttl time.Duration) bool {
+	if m.probedAt.IsZero() {
+		return false
+	}
+	if ttl > 0 && now.Sub(m.probedAt) >= ttl {
+		return false
+	}
+	cur, ok := binaryStatStamp(bin)
+	if m.hasStamp {
+		if !ok || cur != m.stamp {
+			return false
+		}
+	} else if ok {
+		return false
+	}
+	return true
+}
+
+func binaryStatCacheKey(bin string) string {
+	bin = strings.TrimSpace(bin)
+	if st, ok := binaryStatStamp(bin); ok {
+		return fmt.Sprintf("%s|%d|%d", st.path, st.modTime, st.size)
+	}
+	return bin
+}

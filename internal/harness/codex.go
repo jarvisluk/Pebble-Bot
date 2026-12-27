@@ -35,6 +35,7 @@ type CodexHarness struct {
 	pool                      procPool[*codexAppProc]
 	probeMu                   sync.Mutex
 	appServerSupported        map[string]bool
+	appServerSupportedMeta    map[string]binaryProbeMeta
 	modelsCache               ttlCache[codexModelCatalog]
 	probeTimeout, initTimeout time.Duration
 }
@@ -295,6 +296,7 @@ func (h *CodexHarness) Reload() {
 	h.pool.clear()
 	h.probeMu.Lock()
 	h.appServerSupported = make(map[string]bool)
+	h.appServerSupportedMeta = nil
 	h.probeMu.Unlock()
 	h.modelsCache.invalidate()
 }
@@ -354,11 +356,17 @@ func (h *CodexHarness) effectiveInitTimeout() time.Duration {
 	return 30 * time.Second
 }
 func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool, error) {
+	now := time.Now()
 	h.probeMu.Lock()
 	if h.appServerSupported != nil {
 		if ok, cached := h.appServerSupported[bin]; cached {
-			h.probeMu.Unlock()
-			return ok, nil
+			meta, hasMeta := h.appServerSupportedMeta[bin]
+			if !hasMeta || meta.isFresh(bin, now, defaultBinaryCacheTTL) {
+				h.probeMu.Unlock()
+				return ok, nil
+			}
+			delete(h.appServerSupported, bin)
+			delete(h.appServerSupportedMeta, bin)
 		}
 	}
 	h.probeMu.Unlock()
@@ -395,7 +403,9 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 func (h *CodexHarness) setAppServerSupported(bin string, supported bool) {
 	h.probeMu.Lock()
 	zzIf(h.appServerSupported == nil, func() { h.appServerSupported = make(map[string]bool) })
+	zzIf(h.appServerSupportedMeta == nil, func() { h.appServerSupportedMeta = make(map[string]binaryProbeMeta) })
 	h.appServerSupported[bin] = supported
+	h.appServerSupportedMeta[bin] = newBinaryProbeMeta(bin, time.Now())
 	h.probeMu.Unlock()
 }
 func (h *CodexHarness) isAppServerConfirmed(bin string) bool {
