@@ -428,6 +428,9 @@ func parsePiAvailableModels(raw []byte) ([]string, map[string]string) {
 	if json.Unmarshal(raw, &resp) != nil {
 		return nil, nil
 	}
+	if len(resp.Models) == 0 {
+		return nil, nil
+	}
 	seen := make(map[string]struct{})
 	names := make(map[string]string)
 	var list []string
@@ -571,29 +574,131 @@ func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...strin
 	}
 	return parsePiModelList(string(out))
 }
-func parsePiModelList(raw string) []string {
-	cleaned := stripANSISequences(raw)
-	lines, headerIdx := strings.Split(cleaned, "\n"), -1
-	for i, line := range lines {
-		if f := strings.Fields(strings.TrimSpace(line)); len(f) >= 2 && strings.EqualFold(f[0], "provider") && strings.EqualFold(f[1], "model") {
-			headerIdx = i
+func firstTwoFields(s string) (string, string, bool) {
+	i := 0
+	for i < len(s) {
+		b := s[i]
+		if b >= 0x80 {
+			f := strings.Fields(s[i:])
+			if len(f) < 2 {
+				return "", "", false
+			}
+			return f[0], f[1], true
+		}
+		if b != ' ' && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r' {
 			break
 		}
+		i++
 	}
-	start := 0
-	if headerIdx >= 0 {
-		start = headerIdx + 1
+	if i >= len(s) {
+		return "", "", false
+	}
+	f0Start := i
+	for i < len(s) {
+		b := s[i]
+		if b >= 0x80 {
+			f := strings.Fields(s[f0Start:])
+			if len(f) < 2 {
+				return "", "", false
+			}
+			return f[0], f[1], true
+		}
+		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+			break
+		}
+		i++
+	}
+	f0 := s[f0Start:i]
+	for i < len(s) {
+		b := s[i]
+		if b >= 0x80 {
+			f := strings.Fields(s[i:])
+			if len(f) < 1 {
+				return "", "", false
+			}
+			return f0, f[0], true
+		}
+		if b != ' ' && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r' {
+			break
+		}
+		i++
+	}
+	if i >= len(s) {
+		return "", "", false
+	}
+	f1Start := i
+	for i < len(s) {
+		b := s[i]
+		if b >= 0x80 {
+			f := strings.Fields(s[f1Start:])
+			if len(f) < 1 {
+				return "", "", false
+			}
+			return f0, f[0], true
+		}
+		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+			break
+		}
+		i++
+	}
+	return f0, s[f1Start:i], true
+}
+
+func parsePiModelList(raw string) []string {
+	cleaned := stripANSISequences(raw)
+	if cleaned == "" {
+		return nil
+	}
+	// First scan for a "provider model" header; if found, parse only rows after it.
+	// Otherwise fall back to skipping the very first line.
+	dataStart := -1
+	offset := 0
+	for rem := cleaned; ; {
+		var line string
+		nextOffset := len(cleaned)
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line, rem = rem[:nl], rem[nl+1:]
+			nextOffset = offset + nl + 1
+		} else {
+			line, rem = rem, ""
+		}
+		if f0, f1, ok := firstTwoFields(line); ok && strings.EqualFold(f0, "provider") && strings.EqualFold(f1, "model") {
+			dataStart = nextOffset
+			break
+		}
+		if rem == "" {
+			break
+		}
+		offset = nextOffset
+	}
+	var rem string
+	if dataStart >= 0 {
+		if dataStart >= len(cleaned) {
+			return nil
+		}
+		rem = cleaned[dataStart:]
 	} else {
-		start = 1
+		nl := strings.IndexByte(cleaned, '\n')
+		if nl < 0 || nl+1 >= len(cleaned) {
+			return nil
+		}
+		rem = cleaned[nl+1:]
 	}
-	seen := make(map[string]struct{})
-	var list []string
-	for i := start; i < len(lines); i++ {
-		f := strings.Fields(strings.TrimSpace(lines[i]))
-		if len(f) < 2 {
+	var (
+		seen map[string]struct{}
+		list []string
+	)
+	for rem != "" {
+		var line string
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line, rem = rem[:nl], rem[nl+1:]
+		} else {
+			line, rem = rem, ""
+		}
+		prov, model, ok := firstTwoFields(line)
+		if !ok {
 			continue
 		}
-		prov, model := f[0], f[1]
 		if strings.HasSuffix(prov, ":") || strings.Trim(prov, "-─═") == "" {
 			continue
 		}
@@ -601,7 +706,10 @@ func parsePiModelList(raw string) []string {
 			continue
 		}
 		id := prov + "/" + model
-		if _, dup := seen[id]; dup {
+		if seen == nil {
+			seen = make(map[string]struct{}, 16)
+			list = make([]string, 0, 16)
+		} else if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id], list = struct{}{}, append(list, id)

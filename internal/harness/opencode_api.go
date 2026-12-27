@@ -366,11 +366,54 @@ func (c *ttlCache[T]) invalidate() {
 	c.fetched = time.Time{}
 	c.mu.Unlock()
 }
+func firstField(s string) string {
+	i := 0
+	for i < len(s) {
+		b := s[i]
+		if b >= 0x80 {
+			if f := strings.Fields(s[i:]); len(f) > 0 {
+				return f[0]
+			}
+			return ""
+		}
+		if b != ' ' && b != '\t' && b != '\n' && b != '\v' && b != '\f' && b != '\r' {
+			break
+		}
+		i++
+	}
+	if i >= len(s) {
+		return ""
+	}
+	start := i
+	for i < len(s) {
+		b := s[i]
+		if b >= 0x80 {
+			if f := strings.Fields(s[start:]); len(f) > 0 {
+				return f[0]
+			}
+			return ""
+		}
+		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+			break
+		}
+		i++
+	}
+	return s[start:i]
+}
+
 func parseSlashModelLines(raw string) []string {
 	var parsed []string
-	for _, line := range strings.Split(raw, "\n") {
-		f := strings.Fields(line)
-		zzIf(len(f) > 0 && strings.Contains(f[0], "/") && !strings.Contains(f[0], "://"), func() { parsed = append(parsed, f[0]) })
+	for rem := raw; rem != ""; {
+		var line string
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line, rem = rem[:nl], rem[nl+1:]
+		} else {
+			line, rem = rem, ""
+		}
+		tok := firstField(line)
+		if tok != "" && strings.Contains(tok, "/") && !strings.Contains(tok, "://") {
+			parsed = append(parsed, tok)
+		}
 	}
 	return parsed
 }

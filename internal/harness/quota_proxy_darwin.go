@@ -73,7 +73,13 @@ func parseScutilProxy(raw string) map[string]string {
 		exceptions                           []string
 		inExceptions                         bool
 	)
-	for _, line := range strings.Split(raw, "\n") {
+	for rem := raw; rem != ""; {
+		var line string
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line, rem = rem[:nl], rem[nl+1:]
+		} else {
+			line, rem = rem, ""
+		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue

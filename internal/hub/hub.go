@@ -995,16 +995,34 @@ func materializeMissedSSE(epoch string, entries []eventRingEntry) []SSEFrame {
 		return nil
 	}
 	missed := make([]SSEFrame, 0, len(entries))
+	var bp *[]byte
 	for _, entry := range entries {
 		wire := entry.wire
 		if wire == nil {
-			encoded, err := EncodeSSEFrameWithEpoch(epoch, entry.evt)
-			if err != nil {
-				continue
+			if entry.evt.Seq > 0 {
+				if bp == nil {
+					bp = sseSuffixBufPool.Get().(*[]byte)
+				}
+				if suffix, ok := appendEventSuffixFast((*bp)[:0], entry.evt); ok {
+					*bp = suffix
+					wire = buildSSEFrameFromSuffix(epoch, entry.evt.Seq, entry.evt.Type, suffix)
+				}
 			}
-			wire = encoded
+			if wire == nil {
+				encoded, err := EncodeSSEFrameWithEpoch(epoch, entry.evt)
+				if err != nil {
+					continue
+				}
+				wire = encoded
+			}
 		}
 		missed = append(missed, SSEFrame{Seq: entry.evt.Seq, Wire: wire})
+	}
+	if bp != nil {
+		if cap(*bp) <= 64*1024 {
+			*bp = (*bp)[:0]
+			sseSuffixBufPool.Put(bp)
+		}
 	}
 	return missed
 }
@@ -1077,20 +1095,44 @@ func (h *Hub) cacheMissedSSEWires(entries []eventRingEntry, missed []SSEFrame) {
 	h.subsMu.Lock()
 	if h.eventRingCount > 0 && len(h.eventRing) > 0 {
 		ringLen := len(h.eventRing)
+		cursor := 0
+		hasCursor := false
 		for i := range missed {
+			if i < len(entries) && entries[i].wire != nil {
+				continue
+			}
 			seq := missed[i].Seq
 			wire := missed[i].Wire
 			if len(wire) == 0 {
 				continue
 			}
-			pos := sort.Search(h.eventRingCount, func(j int) bool {
-				return h.eventRing[(h.eventRingHead+j)%ringLen].evt.Seq >= seq
-			})
+			var pos int
+			if hasCursor && cursor < h.eventRingCount {
+				curSeq := h.eventRing[(h.eventRingHead+cursor)%ringLen].evt.Seq
+				if curSeq == seq {
+					pos = cursor
+				} else if curSeq < seq {
+					pos = cursor + 1
+					for pos < h.eventRingCount && h.eventRing[(h.eventRingHead+pos)%ringLen].evt.Seq < seq {
+						pos++
+					}
+				} else {
+					pos = sort.Search(h.eventRingCount, func(j int) bool {
+						return h.eventRing[(h.eventRingHead+j)%ringLen].evt.Seq >= seq
+					})
+				}
+			} else {
+				pos = sort.Search(h.eventRingCount, func(j int) bool {
+					return h.eventRing[(h.eventRingHead+j)%ringLen].evt.Seq >= seq
+				})
+			}
 			if pos < h.eventRingCount {
 				idx := (h.eventRingHead + pos) % ringLen
 				if h.eventRing[idx].evt.Seq == seq && h.eventRing[idx].wire == nil {
 					h.eventRing[idx].wire = wire
 				}
+				cursor = pos + 1
+				hasCursor = true
 			}
 		}
 	}
