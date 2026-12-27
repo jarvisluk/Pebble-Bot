@@ -424,10 +424,17 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId, timelineItems]);
 
   const mappedLiveInsertIdx = useMemo(() => {
-    for (let i = 0; i < renderEntries.length; i += 1) {
-      if (renderEntries[i].origIdx >= liveInsertIdx) return i;
+    let lo = 0;
+    let hi = renderEntries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (renderEntries[mid].origIdx < liveInsertIdx) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
     }
-    return renderEntries.length;
+    return lo;
   }, [renderEntries, liveInsertIdx]);
 
   type WebOverlayPayload =

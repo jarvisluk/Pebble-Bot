@@ -195,7 +195,22 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
     (id: string) => {
       const remaining = (botsRef?.current || []).filter((b) => b.id !== id); const removedTaskIds = new Set((tasksMapRef?.current[id] || []).map((task) => task.id)); setBots((prev) => prev.filter((b) => b.id !== id)); if (panelDetailRef.current?.id === id && panelOpenRef.current) { setPanelOpen(false); } if (activeBotIdRef.current === id) { const nextActive = remaining[0]?.id || null; setActiveBotId(nextActive); try { if (nextActive) localStorage.setItem('bothub.active', nextActive); else localStorage.removeItem('bothub.active'); } catch {} if (nextActive) void loadMessages(nextActive, true); } clearPersistTimer(id); hydratedBotsRef.current.delete(id); syncedBotsRef.current.delete(id); syncedTasksBotsRef.current.delete(id); syncedRipplesBotsRef.current.delete(id); etagMapRef.current.delete(id); chatOutboxStore.clearBot(id, cacheScopeRef.current || undefined); if (cacheScopeRef.current) { void chatHistoryCache.deleteBot(cacheScopeRef.current, id); } setMsgsMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; });
       setLastMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setUnreadMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setToolMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); liveTurnStore.update((prev) => clearLiveTurn(prev, id)); setTasksMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setRipplesMap((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; }); setBotStages?.((prev) => { if (!(id in prev)) return prev; const copy = { ...prev }; delete copy[id]; return copy; });
-      if (removedTaskIds.size > 0) { setTaskChunksMap?.((prev) => { let changed = false; const copy = { ...prev }; for (const tid of removedTaskIds) { if (tid in copy) { delete copy[tid]; changed = true; } } return changed ? copy : prev; }); setTaskToolMap?.((prev) => { let changed = false; const copy = { ...prev }; for (const tid of removedTaskIds) { if (tid in copy) { delete copy[tid]; changed = true; } } return changed ? copy : prev; }); setTaskEventSeqMap?.((prev) => { let changed = false; const copy = { ...prev }; for (const tid of removedTaskIds) { if (tid in copy) { delete copy[tid]; changed = true; } } return changed ? copy : prev; }); setTaskLiveEventsMap?.((prev) => { let changed = false; const copy = { ...prev }; for (const tid of removedTaskIds) { if (tid in copy) { delete copy[tid]; changed = true; } } return changed ? copy : prev; }); }
+      if (removedTaskIds.size > 0) {
+        const omitTaskIds = <T,>(prev: Record<string, T>): Record<string, T> => {
+          let copy: Record<string, T> | null = null;
+          for (const tid of removedTaskIds) {
+            if (tid in prev) {
+              if (!copy) copy = { ...prev };
+              delete copy[tid];
+            }
+          }
+          return copy ?? prev;
+        };
+        setTaskChunksMap?.(omitTaskIds);
+        setTaskToolMap?.(omitTaskIds);
+        setTaskEventSeqMap?.(omitTaskIds);
+        setTaskLiveEventsMap?.(omitTaskIds);
+      }
     },
     [clearPersistTimer, loadMessages]
   );
@@ -220,16 +235,15 @@ if (sentEtag && hydratedBotsRef.current.has(id)) {
         etagMapRef.current.delete(bid);
       }
       setMsgsMap((prev) => {
-        let changed = false;
-        const next = { ...prev };
+        let next: Record<string, ChatMessage[]> | null = null;
         for (const bid of toEvict) {
-          if (bid in next) {
+          if (bid in prev) {
+            if (!next) next = { ...prev };
             delete next[bid];
-            changed = true;
           }
         }
-        if (changed && msgsMapRef) msgsMapRef.current = next;
-        return changed ? next : prev;
+        if (next && msgsMapRef) msgsMapRef.current = next;
+        return next ?? prev;
       });
     },
     [botsRef, clearPersistTimer, msgsMapRef, setMsgsMap]

@@ -111,19 +111,14 @@ export function findMatchingLocalPlaceholderIndex(
     return -1;
   }
   if (incoming.role !== 'user') return -1;
+  let firstFailedIdx = -1;
   for (let i = 0; i < list.length; i += 1) {
     const item = list[i];
-    if (isSyntheticLocalMessage(item) && item.sendStatus !== 'failed' && isLegacyFallbackMatch(item, incoming)) {
-      return i;
-    }
+    if (!isSyntheticLocalMessage(item) || !isLegacyFallbackMatch(item, incoming)) continue;
+    if (item.sendStatus !== 'failed') return i;
+    if (firstFailedIdx < 0) firstFailedIdx = i;
   }
-  for (let i = 0; i < list.length; i += 1) {
-    const item = list[i];
-    if (isSyntheticLocalMessage(item) && item.sendStatus === 'failed' && isLegacyFallbackMatch(item, incoming)) {
-      return i;
-    }
-  }
-  return -1;
+  return firstFailedIdx;
 }
 
 export function findFallbackMatchedLocalIndices(
