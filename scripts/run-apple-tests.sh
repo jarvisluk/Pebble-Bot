@@ -53,6 +53,26 @@ enum L {
 }
 EOF
 
+cat > "$TMP_DIR/stub_fast_epoch.swift" << 'EOF'
+import Foundation
+func fastEpochMs(_ iso: String?) -> Int64? {
+    guard let iso, !iso.isEmpty, let d = parseISO(iso) else { return nil }
+    return Int64(d.timeIntervalSince1970 * 1000.0)
+}
+EOF
+
+cat > "$TMP_DIR/stub_json_codec.swift" << 'EOF'
+import Foundation
+enum SharedJSONCodec {
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        try JSONDecoder().decode(type, from: data)
+    }
+    static func encode<T: Encodable>(_ value: T) throws -> Data {
+        try JSONEncoder().encode(value)
+    }
+}
+EOF
+
 cat > "$TMP_DIR/stub_chat_cache.swift" << 'EOF'
 import Foundation
 enum ConnState { case idle, connecting, connected, unauthorized, error }
@@ -146,9 +166,9 @@ fi
 CONTRACT_TESTS=(
   "AttachmentPickerTests|apps/apple/Tests/AttachmentPickerTests.swift apps/apple/Pebble/AttachmentPickerLogic.swift"
   "BotListLayoutTests|apps/apple/Tests/BotListLayoutTests.swift apps/apple/Pebble/BotListLayout.swift apps/apple/Pebble/Models.swift @LAN"
-  "ChatHistoryCacheTests|apps/apple/Tests/ChatHistoryCacheTests.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Models.swift @LAN @ISO @CHAT_CACHE"
-  "ChatRoundtripInteractionTests|apps/apple/Tests/ChatRoundtripInteractionTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
-  "ChatRoundtripStressBenchTests|apps/apple/Tests/ChatRoundtripStressBenchTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift apps/apple/Pebble/Markdown.swift apps/apple/Pebble/Markdown/MarkdownParser.swift apps/apple/Pebble/Markdown/MarkdownInline.swift apps/apple/Pebble/Markdown/MarkdownMath.swift apps/apple/Pebble/Markdown/WorkspaceLinkResolver.swift apps/apple/Pebble/PlatformMarkdownSelection.swift @BUBBLE_ROW_LAYOUT"
+  "ChatHistoryCacheTests|apps/apple/Tests/ChatHistoryCacheTests.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift apps/apple/Pebble/Models.swift @LAN @ISO @CHAT_CACHE @HUB_ERROR"
+  "ChatRoundtripInteractionTests|apps/apple/Tests/ChatRoundtripInteractionTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift @FAST_EPOCH @HUB_ERROR"
+  "ChatRoundtripStressBenchTests|apps/apple/Tests/ChatRoundtripStressBenchTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/SSEEventDecoder.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift apps/apple/Pebble/Markdown.swift apps/apple/Pebble/Markdown/MarkdownParser.swift apps/apple/Pebble/Markdown/MarkdownInline.swift apps/apple/Pebble/Markdown/MarkdownMath.swift apps/apple/Pebble/Markdown/WorkspaceLinkResolver.swift apps/apple/Pebble/PlatformMarkdownSelection.swift @FAST_EPOCH @HUB_ERROR @BUBBLE_ROW_LAYOUT"
   "ChatSearchTests|apps/apple/Tests/ChatSearchTests.swift apps/apple/Pebble/Chat/ChatSearchLogic.swift"
   "ClientUpdatePolicyTests|apps/apple/Tests/ClientUpdatePolicyTests.swift apps/apple/Pebble/Store/ClientUpdatePolicy.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "DeepLinkRouteTests|apps/apple/Tests/DeepLinkRouteTests.swift apps/apple/Pebble/DeepLinkRoute.swift"
@@ -156,7 +176,7 @@ CONTRACT_TESTS=(
   "DesktopStreamTelemetryTests|apps/apple/Tests/DesktopStreamTelemetryTests.swift apps/apple/Pebble/H264StreamView.swift apps/apple/Pebble/DesktopControlClient.swift apps/apple/Pebble/DesktopControlCore.swift apps/apple/Pebble/DesktopV2Protocol.swift apps/apple/Pebble/DesktopV2WireCore.swift apps/apple/Pebble/DesktopAdaptiveInput.swift apps/apple/Pebble/DesktopStreamPrewarm.swift apps/apple/Pebble/DesktopTelemetryDetail.swift apps/apple/Pebble/DesktopQoSController.swift"
   "DesktopV2ConformanceTests|apps/apple/Tests/DesktopV2ConformanceTests.swift apps/apple/Pebble/DesktopV2Protocol.swift apps/apple/Pebble/DesktopV2WireCore.swift"
   "DesktopWindowSizingTests|apps/apple/Tests/DesktopWindowSizingTests.swift @WINDOW_SIZING"
-  "I18nRuntimeTests|apps/apple/Tests/I18nRuntimeTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift @LAN"
+  "I18nRuntimeTests|apps/apple/Tests/I18nRuntimeTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/Store/StoreHelpers.swift apps/apple/Pebble/Store/ChatHistoryCache.swift apps/apple/Pebble/Store/MessageOutboxStore.swift @LAN @FAST_EPOCH @JSON_CODEC @HUB_ERROR"
   "IOSComplianceContractTests|apps/apple/Tests/IOSComplianceContractTests.swift apps/apple/Pebble/Theme.swift apps/apple/Pebble/PebbleCore.swift"
   "KeyboardAvoidanceTests|apps/apple/Tests/KeyboardAvoidanceTests.swift apps/apple/Pebble/KeyboardAvoidance.swift"
   "LiveActivityV2Tests|apps/apple/Tests/LiveActivityV2Tests.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Shared/PebbleActivityAttributes.swift apps/apple/Pebble/Models.swift @LAN @ISO"
@@ -199,6 +219,8 @@ stub_map = {
     "@ISO": os.path.join(tmp_dir, "stub_iso.swift"),
     "@L": os.path.join(tmp_dir, "stub_L.swift"),
     "@CHAT_CACHE": os.path.join(tmp_dir, "stub_chat_cache.swift"),
+    "@FAST_EPOCH": os.path.join(tmp_dir, "stub_fast_epoch.swift"),
+    "@JSON_CODEC": os.path.join(tmp_dir, "stub_json_codec.swift"),
     "@HUB_ERROR": os.path.join(tmp_dir, "extracted_hub_error.swift"),
     "@WINDOW_SIZING": os.path.join(tmp_dir, "extracted_desktop_window_sizing.swift"),
     "@VISIBILITY_POLICY": os.path.join(tmp_dir, "extracted_visibility_policy.swift"),
