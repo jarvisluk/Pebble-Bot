@@ -1128,15 +1128,20 @@ func isInternalWorkspaceNoisePath(relPath string) bool {
 	if p == "" {
 		return true
 	}
-	base := strings.ToLower(p[strings.LastIndex(p, "/")+1:])
-	if base == ".ds_store" || strings.HasSuffix(base, ".pyc") {
+	base := p[strings.LastIndexByte(p, '/')+1:]
+	if strings.EqualFold(base, ".ds_store") || (len(base) >= 4 && strings.EqualFold(base[len(base)-4:], ".pyc")) {
 		return true
 	}
-	for _, seg := range strings.Split(p, "/") {
+	for rem := p; rem != ""; {
+		seg, next, found := strings.Cut(rem, "/")
 		switch seg {
 		case ".agents", ".pebble", "memory", "state", "__pycache__":
 			return true
 		}
+		if !found {
+			break
+		}
+		rem = next
 	}
 	return false
 }

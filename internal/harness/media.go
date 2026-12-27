@@ -32,8 +32,13 @@ type MediaCapabilities struct {
 	MaxNativeDocumentBytes int64             `json:"maxNativeDocumentBytes,omitempty"`
 }
 
+func baseMIMEType(mimeType string) string {
+	base, _, _ := strings.Cut(mimeType, ";")
+	return strings.TrimSpace(base)
+}
+
 func (c MediaCapabilities) SupportsNativeDocument(mimeType string) bool {
-	base := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	base := baseMIMEType(mimeType)
 	for _, allowed := range c.NativeDocumentMIMEs {
 		if strings.EqualFold(strings.TrimSpace(allowed), base) {
 			return true
@@ -185,7 +190,7 @@ func readNativeDocumentAttachments(atts []Attachment, caps MediaCapabilities) []
 		if err != nil || len(raw) == 0 || int64(len(raw)) > maxBytes {
 			continue
 		}
-		baseMIME := strings.ToLower(strings.TrimSpace(strings.Split(att.MimeType, ";")[0]))
+		baseMIME := strings.ToLower(baseMIMEType(att.MimeType))
 		out = append(out, documentAttachment{Name: att.Name, MimeType: baseMIME, DataB64: base64.StdEncoding.EncodeToString(raw)})
 	}
 	return out
@@ -235,7 +240,7 @@ func PrepareImageBytesForModel(path, mimeType string, maxDim int, maxBytes int64
 	return derived, derivedMIME, nil
 }
 func normalizeImageMIME(mimeType string, raw []byte) string {
-	base := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	base := strings.ToLower(baseMIMEType(mimeType))
 	switch base {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return base

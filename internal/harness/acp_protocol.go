@@ -923,23 +923,47 @@ func handleACPFSReadTextFileWithPerm(workspace string, readOnlyPaths []string, p
 	if err != nil {
 		return nil, -32000, err.Error()
 	}
-	content := string(data)
+	var content string
 	if params.Line > 0 || params.Limit > 0 {
-		lines, start := strings.Split(content, "\n"), 0
-		if params.Line > 1 {
-			start = params.Line - 1
-		}
-		if start >= len(lines) {
-			content = ""
-		} else {
-			end := len(lines)
-			if params.Limit > 0 && start+params.Limit < end {
-				end = start + params.Limit
-			}
-			content = strings.Join(lines[start:end], "\n")
-		}
+		content = sliceACPLineWindow(data, params.Line, params.Limit)
+	} else {
+		content = string(data)
 	}
 	return map[string]any{"content": content}, 0, ""
+}
+
+func sliceACPLineWindow(data []byte, line, limit int) string {
+	startLine := 0
+	if line > 1 {
+		startLine = line - 1
+	}
+	if startLine == 0 && limit <= 0 {
+		return string(data)
+	}
+	pos, curLine := 0, 0
+	for curLine < startLine {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		if nl < 0 {
+			return ""
+		}
+		pos += nl + 1
+		curLine++
+	}
+	startByte := pos
+	if limit <= 0 {
+		return string(data[startByte:])
+	}
+	endByte := len(data)
+	for linesTaken := 0; linesTaken < limit; linesTaken++ {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		if nl < 0 {
+			endByte = len(data)
+			break
+		}
+		endByte = pos + nl
+		pos += nl + 1
+	}
+	return string(data[startByte:endByte])
 }
 func handleACPFSWriteTextFile(workspace string, hasTurn bool, permMode string, raw json.RawMessage) (map[string]any, int, string) {
 	return handleACPFSWriteTextFileWithPerm(workspace, hasTurn, permMode, raw, nil)

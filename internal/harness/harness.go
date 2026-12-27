@@ -773,7 +773,14 @@ func codexProviderFromEnv(envMaps ...map[string]string) string {
 func parseCodexConfigProvider(content string) string {
 	var section, modelProvider string
 	var baseURLs = make(map[string]string)
-	for _, rawLine := range strings.Split(strings.TrimPrefix(content, "\ufeff"), "\n") {
+	rem := strings.TrimPrefix(content, "\ufeff")
+	for rem != "" {
+		rawLine, next, found := strings.Cut(rem, "\n")
+		if found {
+			rem = next
+		} else {
+			rem = ""
+		}
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -877,7 +884,13 @@ func parseFrontmatter(content string) (name, desc string) {
 		return "", ""
 	}
 	block := rest[:end]
-	for _, line := range strings.Split(block, "\n") {
+	for block != "" {
+		line, next, found := strings.Cut(block, "\n")
+		if found {
+			block = next
+		} else {
+			block = ""
+		}
 		line = strings.TrimSpace(line)
 		if k, v, ok := strings.Cut(line, ":"); ok {
 			key, val := strings.TrimSpace(k), strings.TrimSpace(v)
@@ -977,7 +990,13 @@ func scanSharedSkills(workspace string, includeGlobal ...bool) []SlashCommand {
 }
 func parseTOMLTopFields(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
-	for _, line := range strings.Split(s, "\n") {
+	for s != "" {
+		line, next, found := strings.Cut(s, "\n")
+		if found {
+			s = next
+		} else {
+			s = ""
+		}
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

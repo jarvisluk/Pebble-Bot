@@ -67,13 +67,23 @@ func readNewestFileTail(dir, pattern string, maxLines, maxBytes int) string {
 	if len(raw) > maxReadWindow {
 		raw = raw[len(raw)-maxReadWindow:]
 	}
-	lines, kept := strings.Split(string(raw), "\n"), make([]string, 0, maxLines)
-	for i := len(lines) - 1; i >= 0 && len(kept) < maxLines; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
+	kept := make([]string, 0, maxLines)
+	rem := raw
+	for len(rem) > 0 && len(kept) < maxLines {
+		nl := bytes.LastIndexByte(rem, '\n')
+		var line []byte
+		if nl < 0 {
+			line = rem
+			rem = nil
+		} else {
+			line = rem[nl+1:]
+			rem = rem[:nl]
+		}
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
 			continue
 		}
-		kept = append(kept, line)
+		kept = append(kept, string(line))
 	}
 	if len(kept) == 0 {
 		return ""

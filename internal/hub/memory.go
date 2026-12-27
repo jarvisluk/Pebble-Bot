@@ -140,8 +140,21 @@ func ownerProjectFromMemoryPath(rawPath string) string {
 	cleaned := filepath.ToSlash(filepath.Clean(p))
 	cleaned = strings.TrimPrefix(cleaned, "./")
 	cleaned = strings.TrimPrefix(cleaned, "workspaces/")
-	if parts := strings.Split(cleaned, "/"); len(parts) >= 4 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" {
-		return strings.TrimSpace(parts[2])
+	s0, rest, ok := strings.Cut(cleaned, "/")
+	if !ok || s0 != "_shared" {
+		return ""
+	}
+	s1, rest, ok := strings.Cut(rest, "/")
+	if !ok || s1 != "projects" {
+		return ""
+	}
+	s2, rest, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	s3, _, _ := strings.Cut(rest, "/")
+	if s3 == "memory" {
+		return strings.TrimSpace(s2)
 	}
 	return ""
 }
@@ -172,11 +185,11 @@ func ownerBotFromMemoryPath(rawPath string) string {
 	cleaned := filepath.ToSlash(filepath.Clean(p))
 	cleaned = strings.TrimPrefix(cleaned, "./")
 	cleaned = strings.TrimPrefix(cleaned, "workspaces/")
-	parts := strings.Split(cleaned, "/")
-	if len(parts) < 2 {
+	head, _, ok := strings.Cut(cleaned, "/")
+	if !ok {
 		return ""
 	}
-	head := strings.TrimSpace(parts[0])
+	head = strings.TrimSpace(head)
 	switch head {
 	case "", "_shared", "memory", "items", "daily", "dreams", "MEMORY.md", ".", "..":
 		return ""

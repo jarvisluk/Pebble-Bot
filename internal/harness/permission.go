@@ -583,14 +583,17 @@ func UnpackCallToolApproval(toolName string, input map[string]any) (scopeKey, su
 	identity := cmp.Or(strField("identityId", "identity_id", "identityLabel", "identity_label"), "default")
 	remoteTool := target
 	if strings.HasPrefix(target, "ext__") {
-		parts := strings.Split(strings.TrimPrefix(target, "ext__"), "__")
-		if len(parts) >= 2 {
+		rest := target[len("ext__"):]
+		if first := strings.Index(rest, "__"); first >= 0 {
+			last := strings.LastIndex(rest, "__")
 			if server == "" {
-				server = parts[0]
+				server = rest[:first]
 			}
-			remoteTool = parts[len(parts)-1]
-			if len(parts) >= 3 && identity == "default" {
-				identity = parts[len(parts)-2]
+			remoteTool = rest[last+2:]
+			if last > first && identity == "default" {
+				middle := rest[:last]
+				prev := strings.LastIndex(middle, "__")
+				identity = middle[prev+2:]
 			}
 		}
 	}
