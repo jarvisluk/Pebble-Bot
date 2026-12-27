@@ -38,8 +38,77 @@ var (
 	markdownLinkTargetRe = regexp.MustCompile(`\]\(([^)]+)\)`)
 	htmlAttrURLRe        = regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*["']?\s*([^"'\s>]+)`)
 	dataURISchemeRe      = regexp.MustCompile(`(?i)^data:(?:[a-z0-9.+-]+/[a-z0-9.+-]+|,|;)`)
-	roleHeaderLineRe     = regexp.MustCompile(`(?i)^\s*(?:system|developer|assistant|user|\[interactive card|\[system\])\s*[:\]]`)
 )
+
+func isASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+func hasFoldPrefix(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// isRoleHeaderLine matches (?i)^\s*(?:system|developer|assistant|user|\[interactive card|\[system\])\s*[:\]]
+// without invoking the regexp engine.
+func isRoleHeaderLine(line string) bool {
+	i := 0
+	for i < len(line) && isASCIISpace(line[i]) {
+		i++
+	}
+	if i >= len(line) {
+		return false
+	}
+	rest := line[i:]
+	first := rest[0]
+	if first >= 'A' && first <= 'Z' {
+		first += 'a' - 'A'
+	}
+	var prefixLen int
+	switch first {
+	case 's':
+		if hasFoldPrefix(rest, "system") {
+			prefixLen = len("system")
+		}
+	case 'd':
+		if hasFoldPrefix(rest, "developer") {
+			prefixLen = len("developer")
+		}
+	case 'a':
+		if hasFoldPrefix(rest, "assistant") {
+			prefixLen = len("assistant")
+		}
+	case 'u':
+		if hasFoldPrefix(rest, "user") {
+			prefixLen = len("user")
+		}
+	case '[':
+		if hasFoldPrefix(rest, "[interactive card") {
+			prefixLen = len("[interactive card")
+		} else if hasFoldPrefix(rest, "[system]") {
+			prefixLen = len("[system]")
+		}
+	}
+	if prefixLen == 0 {
+		return false
+	}
+	j := prefixLen
+	for j < len(rest) && isASCIISpace(rest[j]) {
+		j++
+	}
+	return j < len(rest) && (rest[j] == ':' || rest[j] == ']')
+}
 
 func stripControlAndSpaceLower(s string) string {
 	var b strings.Builder
@@ -185,7 +254,7 @@ func sanitizeCardPromptBlock(s string) string {
 		for {
 			line, after, hasNL := strings.Cut(rest, "\n")
 			rest = after
-			if roleHeaderLineRe.MatchString(line) {
+			if isRoleHeaderLine(line) {
 				hasRoleLine = true
 				break
 			}
@@ -219,7 +288,7 @@ func sanitizeCardPromptBlock(s string) string {
 		} else {
 			line = raw
 		}
-		if roleHeaderLineRe.MatchString(line) {
+		if isRoleHeaderLine(line) {
 			b.WriteString("[quoted] ")
 			b.WriteString(strings.TrimSpace(line))
 		} else {

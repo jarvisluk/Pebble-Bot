@@ -209,7 +209,42 @@ func buildSSEFrameFromSuffix(epoch string, seq uint64, evtType string, bodySuffi
 	buf = append(buf, '\n', '\n')
 	return buf
 }
+func buildSSEFrameWithIDFromSuffix(id, evtType string, bodySuffix []byte) []byte {
+	n := len("event: ") + len(evtType) + len("\ndata: {") + len(bodySuffix) + len("\n\n")
+	if id != "" {
+		n += len("id: ") + len(id) + 1
+	}
+	buf := make([]byte, 0, n)
+	if id != "" {
+		buf = append(buf, "id: "...)
+		buf = append(buf, id...)
+		buf = append(buf, '\n')
+	}
+	buf = append(buf, "event: "...)
+	buf = append(buf, evtType...)
+	buf = append(buf, "\ndata: {"...)
+	buf = append(buf, bodySuffix...)
+	buf = append(buf, '\n', '\n')
+	return buf
+}
 func EncodeSSEFrameWithEpoch(epoch string, evt Event) ([]byte, error) {
+	bp := sseSuffixBufPool.Get().(*[]byte)
+	if suffix, ok := appendEventSuffixFast((*bp)[:0], evt); ok {
+		*bp = suffix
+		var wire []byte
+		if evt.Seq > 0 {
+			wire = buildSSEFrameFromSuffix(epoch, evt.Seq, evt.Type, suffix)
+		} else {
+			wire = buildSSEFrameWithIDFromSuffix("", evt.Type, suffix)
+		}
+		if cap(*bp) <= 64*1024 {
+			*bp = (*bp)[:0]
+			sseSuffixBufPool.Put(bp)
+		}
+		return wire, nil
+	}
+	*bp = (*bp)[:0]
+	sseSuffixBufPool.Put(bp)
 	id := ""
 	if evt.Seq > 0 {
 		id = FormatSSEEventID(epoch, evt.Seq)
@@ -218,12 +253,43 @@ func EncodeSSEFrameWithEpoch(epoch string, evt Event) ([]byte, error) {
 }
 func EncodeSSEFrame(evt Event) ([]byte, error) { return EncodeSSEFrameWithEpoch("", evt) }
 func EncodeResyncRequiredFrame(epoch string, latestSeq uint64, reason string) ([]byte, error) {
-	id := ""
+	var idBuf [160]byte
+	var id string
 	if epoch != "" {
-		id = FormatSSEEventID(epoch, latestSeq)
+		b := append(idBuf[:0], epoch...)
+		b = append(b, ':')
+		b = strconv.AppendUint(b, latestSeq, 10)
+		id = string(b)
 	} else if latestSeq > 0 {
 		id = strconv.FormatUint(latestSeq, 10)
 	}
+	bp := sseSuffixBufPool.Get().(*[]byte)
+	suffix, ok := appendEventSuffixFast((*bp)[:0], Event{Type: SSEEventResyncRequired, Payload: ResyncRequiredPayload{Epoch: epoch, LatestSeq: latestSeq, Reason: reason}})
+	if ok {
+		*bp = suffix
+		n := len("event: ") + len(SSEEventResyncRequired) + len("\ndata: {") + len(suffix) + len("\n\n")
+		if id != "" {
+			n += len("id: ") + len(id) + 1
+		}
+		wire := make([]byte, 0, n)
+		if id != "" {
+			wire = append(wire, "id: "...)
+			wire = append(wire, id...)
+			wire = append(wire, '\n')
+		}
+		wire = append(wire, "event: "...)
+		wire = append(wire, SSEEventResyncRequired...)
+		wire = append(wire, "\ndata: {"...)
+		wire = append(wire, suffix...)
+		wire = append(wire, '\n', '\n')
+		if cap(*bp) <= 64*1024 {
+			*bp = (*bp)[:0]
+			sseSuffixBufPool.Put(bp)
+		}
+		return wire, nil
+	}
+	*bp = (*bp)[:0]
+	sseSuffixBufPool.Put(bp)
 	return encodeSSEFrameWithID(id, Event{Type: SSEEventResyncRequired, Payload: ResyncRequiredPayload{Epoch: epoch, LatestSeq: latestSeq, Reason: reason}})
 }
 
@@ -1097,11 +1163,26 @@ func (h *Hub) cacheMissedSSEWires(entries []eventRingEntry, missed []SSEFrame) {
 		ringLen := len(h.eventRing)
 		cursor := 0
 		hasCursor := false
+		aligned := len(missed) == len(entries)
+		entryIdx := 0
 		for i := range missed {
-			if i < len(entries) && entries[i].wire != nil {
-				continue
-			}
 			seq := missed[i].Seq
+			if aligned {
+				if entries[i].wire != nil {
+					continue
+				}
+			} else {
+				for entryIdx < len(entries) && entries[entryIdx].evt.Seq < seq {
+					entryIdx++
+				}
+				if entryIdx < len(entries) && entries[entryIdx].evt.Seq == seq {
+					hasWire := entries[entryIdx].wire != nil
+					entryIdx++
+					if hasWire {
+						continue
+					}
+				}
+			}
 			wire := missed[i].Wire
 			if len(wire) == 0 {
 				continue
