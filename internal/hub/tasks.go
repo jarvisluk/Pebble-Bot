@@ -4746,7 +4746,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			return
 		}
 		surfacedDirect := false
-		if h.isBotLaneBusy(task.BotID) && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
+		if task.Status == state.TaskStatusCompleted && h.isBotLaneBusy(task.BotID) && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
 			surfacedDirect = h.appendTaskDirectReceipt(task, label)
 		}
 		var summary string

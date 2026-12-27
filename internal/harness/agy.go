@@ -64,16 +64,7 @@ type agyEvent struct {
 
 func NewAgyHarness() *AgyHarness { return NewAgyHarnessWithStateDir("") }
 func NewAgyHarnessWithStateDir(stateDir string) *AgyHarness {
-	return &AgyHarness{binary: resolveAgyBin(), stateDir: strings.TrimSpace(stateDir), acpSupported: make(map[string]bool)}
-}
-func resolveAgyBin() string {
-	if v := strings.TrimSpace(os.Getenv("AGY_BIN")); v != "" {
-		return v
-	}
-	if p, ok := findBinary("agy"); ok {
-		return p
-	}
-	return "agy"
+	return &AgyHarness{binary: envOr("AGY_BIN", "agy"), stateDir: strings.TrimSpace(stateDir), acpSupported: make(map[string]bool)}
 }
 func (h *AgyHarness) effectiveBinary() string {
 	if bin, ok := h.resolveBinary(); ok {
@@ -82,7 +73,7 @@ func (h *AgyHarness) effectiveBinary() string {
 	if strings.TrimSpace(h.binary) != "" {
 		return h.binary
 	}
-	return resolveAgyBin()
+	return envOr("AGY_BIN", "agy")
 }
 func (h *AgyHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("AGY_BIN", "agy", h.binary)

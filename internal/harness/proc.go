@@ -119,7 +119,27 @@ func startLineProcWithSecrets(cmd *exec.Cmd, secrets []string) (*lineProc, error
 func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) {
 	return startLineProcWithLimitAndSecrets(cmd, maxLineBytes, nil)
 }
+func validateCmdDir(dir string) error {
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		return nil
+	}
+	info, err := os.Stat(d)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("working directory %q does not exist", d)
+		}
+		return fmt.Errorf("working directory %q is not accessible: %w", d, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("working directory %q is not a directory", d)
+	}
+	return nil
+}
 func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets []string) (*lineProc, error) {
+	if err := validateCmdDir(cmd.Dir); err != nil {
+		return nil, fmt.Errorf("start %s: %w", cmd.Path, err)
+	}
 	if maxLineBytes <= 0 {
 		maxLineBytes = maxLineProcBytes
 	}
@@ -922,6 +942,9 @@ func startCmdRetryBusy(build func() *exec.Cmd) (*exec.Cmd, error) {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		cmd := build()
+		if err = validateCmdDir(cmd.Dir); err != nil {
+			return nil, err
+		}
 		if err = cmd.Start(); err == nil {
 			return cmd, nil
 		}

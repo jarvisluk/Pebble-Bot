@@ -81,6 +81,21 @@ done
 		t.Fatalf("expected legacy .agents/rules/bot-hub.md removed, got err=%v", err)
 	}
 }
+func TestAgyHarnessResolvesBinaryOnDemand(t *testing.T) {
+	t.Setenv("AGY_BIN", "")
+	h := NewAgyHarnessWithStateDir(t.TempDir())
+	if h.binary != "agy" {
+		t.Fatalf("expected NewAgyHarnessWithStateDir to store uncached binary name %q when AGY_BIN is unset, got %q", "agy", h.binary)
+	}
+	binDir := t.TempDir()
+	fakeAgy := filepath.Join(binDir, "agy-new")
+	tbMust(t, os.WriteFile(fakeAgy, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("AGY_BIN", fakeAgy)
+	if got := h.effectiveBinary(); got != fakeAgy {
+		t.Fatalf("expected effectiveBinary() to pick up updated AGY_BIN %q on demand, got %q", fakeAgy, got)
+	}
+}
+
 func TestAgyModelsStripsSpinner(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)

@@ -230,3 +230,38 @@ func TestStartLineProcEnforcesMaxLineBytesCap(t *testing.T) {
 	}
 	tbLazyF(t, !strings.Contains(lp.stderr.String(), "stdout line exceeded"), "expected stderr to record oversized line termination, got %q", func() []any { return []any{lp.stderr.String()} })
 }
+
+func TestStartLineProcAndRetryRejectMissingOrFileWorkdir(t *testing.T) {
+	t.Parallel()
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist-dir")
+	cmd := exec.Command("/bin/sh", "-c", "echo hi")
+	cmd.Dir = missingDir
+	_, err := startLineProc(cmd)
+	if err == nil {
+		t.Fatalf("expected error for missing working directory %q", missingDir)
+	}
+	if !strings.Contains(err.Error(), "working directory") || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("expected clear working directory does not exist error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "fork/exec") {
+		t.Fatalf("must not misreport missing working directory as fork/exec binary error, got: %v", err)
+	}
+
+	notADir := filepath.Join(t.TempDir(), "plain-file")
+	tbMust(t, os.WriteFile(notADir, []byte("x"), 0o644))
+	cmd2 := exec.Command("/bin/sh", "-c", "echo hi")
+	cmd2.Dir = notADir
+	_, err = startLineProc(cmd2)
+	if err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatalf("expected not-a-directory error for %q, got: %v", notADir, err)
+	}
+
+	_, err = startCmdRetryBusy(func() *exec.Cmd {
+		c := exec.Command("/bin/sh", "-c", "echo hi")
+		c.Dir = missingDir
+		return c
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), "fork/exec") {
+		t.Fatalf("startCmdRetryBusy expected clear missing working directory error, got: %v", err)
+	}
+}

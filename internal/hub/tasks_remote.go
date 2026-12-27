@@ -450,8 +450,10 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	}
 	streamer := h.newTaskLiveStreamer(task, brainNodeID)
 	defer streamer.Close()
+	remoteBot := bot
+	remoteBot.Workspace = ""
 	turnReq := execplane.TurnRequest{
-		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: bot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv,
+		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: remoteBot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv,
 		OnText: func(chunk string) {
 			bridge.markStartedOnNode()
 			if chunk != "" {

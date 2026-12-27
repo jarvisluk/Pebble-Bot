@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -678,15 +679,28 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		}
 	}()
-	botCfg, effWorkdir := start.Bot, strings.TrimSpace(start.Workdir)
-	if allowed := strings.TrimSpace(policy.AllowedWorkdir); allowed != "" {
-		effWorkdir, botCfg.Workspace, start.ConfigWorkspace = allowed, allowed, ""
-	} else if effWorkdir != "" {
-		botCfg.Workspace = effWorkdir
-	} else if strings.TrimSpace(start.WorktreePath) != "" {
-		effWorkdir = strings.TrimSpace(start.WorktreePath)
-		botCfg.Workspace = effWorkdir
+	// Always strip caller-local filesystem paths before applying host-authorized policy.
+	botCfg := start.Bot
+	botCfg.Workspace = ""
+	effWorkdir := strings.TrimSpace(policy.AllowedWorkdir)
+	effWorktreePath := ""
+	if effWorkdir != "" {
+		if strings.TrimSpace(start.WorktreePath) != "" {
+			effWorktreePath = effWorkdir
+		}
+	} else {
+		scratchDir, mkErr := os.MkdirTemp("", "pebble-mesh-turn-*")
+		if mkErr != nil {
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "create isolated mesh turn directory: " + mkErr.Error()})
+			_ = stream.Close()
+			<-readerDone
+			return
+		}
+		_ = os.Chmod(scratchDir, 0o700)
+		defer func() { _ = os.RemoveAll(scratchDir) }()
+		effWorkdir = scratchDir
 	}
+	botCfg.Workspace = effWorkdir
 	effPermMode, promptText := restrictPermissionMode(start.PermissionMode, policy.PermissionCeiling), start.Prompt
 	if summary := strings.TrimSpace(start.ContextSummary); summary != "" {
 		if strings.TrimSpace(promptText) != "" {
@@ -705,6 +719,8 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			matAtts, roPaths, matErr := mat(turnCtx, remotePeer, taskID, turnAttachments)
 			if matErr != nil {
 				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "materialize remote attachments: " + matErr.Error()})
+				_ = stream.Close()
+				<-readerDone
 				return
 			}
 			turnAttachments, readOnlyPaths = matAtts, roPaths
@@ -715,7 +731,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	})
 	defer chunkBatcher.Flush()
 	req := TurnRequest{
-		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: start.ConfigWorkspace, Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: start.WorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
+		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: "", Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: effWorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
 		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: start.MCPHubURL, ExtraEnv: cloneStringMap(start.ExtraEnv), TimeoutSec: start.TimeoutSec, OnText: func(chunk string) { chunkBatcher.Append(chunk) },
 		OnToolUse: func(toolName string) {
 			if toolName == "" {

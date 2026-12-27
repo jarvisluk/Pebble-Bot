@@ -108,3 +108,77 @@ func TestHubMeshUntrustedPeerRejectedAcrossAllStreams(t *testing.T) {
 		t.Fatalf("expected revoked peer SSH to fail closed, got %v", err)
 	}
 }
+
+func TestHubMeshAgentTurnWorkdirAuthorization(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	wsAllowed := filepath.Join(tmp, "ws-allowed")
+	wsOutside := filepath.Join(tmp, "ws-outside")
+	tbMust(t, os.MkdirAll(wsAllowed, 0o755))
+	tbMust(t, os.MkdirAll(wsOutside, 0o755))
+	realAllowed, err := filepath.EvalSymlinks(wsAllowed)
+	tbMust(t, err)
+
+	store, err := state.NewStore(filepath.Join(tmp, "state", "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+
+	enabled := true
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "shared"),
+		StateFile:   filepath.Join(tmp, "state", "sessions.json"),
+		Mesh:        &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"},
+		Node: &config.NodeConfig{
+			ID:           "host-auth",
+			Name:         "Host Auth",
+			PriorityTier: protocol.PeerPriorityStandard,
+			Permissions:  []string{node.PermExec, node.PermFiles, node.PermAgent},
+			Workspaces:   []config.NodeWorkspaceConfig{{ID: "proj-a", Name: "Project A", Path: wsAllowed}},
+		},
+	}
+	h := New(cfg, store, nil, harness.NewRegistry())
+	defer h.Close()
+
+	peerID, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	h.RegisterDeviceMeshPeer("peer-trusted", peerID.PeerID)
+
+	// 1. Empty workspaceId/workdir/worktreePath must fall back to remote default authorized workspace (never empty or caller Bot.Workspace).
+	pol, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		Bot: config.BotConfig{ID: "ops", Workspace: "/Users/caller/nonexistent/workspace"},
+	})
+	tbFailIf(t, err != nil, "expected default workspace fallback to succeed, got err=%v", err)
+	tbFailIf(t, pol.AllowedWorkdir != realAllowed, "expected AllowedWorkdir=%q, got %q", realAllowed, pol.AllowedWorkdir)
+
+	// 2. Managed worktree under stateDir/worktrees is allowed even when workspaceId/workdir are empty.
+	managedWT := filepath.Join(h.stateDir(), "worktrees", "tsk_wt_1")
+	tbMust(t, os.MkdirAll(managedWT, 0o755))
+	realWT, err := filepath.EvalSymlinks(managedWT)
+	tbMust(t, err)
+	polWT, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		WorktreePath: managedWT,
+	})
+	tbFailIf(t, err != nil, "expected managed worktree path to succeed, got err=%v", err)
+	tbFailIf(t, polWT.AllowedWorkdir != realWT, "expected AllowedWorkdir=%q, got %q", realWT, polWT.AllowedWorkdir)
+
+	// 3. Unmanaged worktree path outside stateDir must be rejected.
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{WorktreePath: wsOutside}); err == nil {
+		t.Fatalf("expected unmanaged worktreePath %q to be rejected", wsOutside)
+	}
+
+	// 4. Unauthorized workdir must be rejected.
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsOutside}); err == nil {
+		t.Fatalf("expected unauthorized workdir %q to be rejected", wsOutside)
+	}
+
+	// 5. When no authorized workspaces are configured, empty request must fail closed (never return empty AllowedWorkdir).
+	h.lanesMu.Lock()
+	h.cfg.Node.Workspaces = nil
+	h.lanesMu.Unlock()
+	if polEmpty, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		Bot: config.BotConfig{ID: "ops", Workspace: "/Users/caller/nonexistent/workspace"},
+	}); err == nil {
+		t.Fatalf("expected fail-closed error when no authorized workspaces configured, got policy=%+v", polEmpty)
+	}
+}

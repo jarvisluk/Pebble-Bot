@@ -6,6 +6,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -266,4 +267,52 @@ func TestMeshTurnServerApprovalAndQuestionPauseTurnTimeout(t *testing.T) {
 	})
 	tbFailIf(t, err != nil, "mesh RunTurn failed: %v", err)
 	tbFailIf(t, res == nil || res.Text != "allow_once:prod", "expected allow_once:prod, got %+v", res)
+}
+
+func TestMeshTurnServerStripsCallerWorkspaceAndConfigWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Case 1: policy.AllowedWorkdir empty -> server strips caller paths and uses a local scratch dir, then cleans it up.
+	clientNode, serverNode := newTestMeshPair(t)
+	var seenWS, seenCfgWS string
+	var wsExistedDuringRun bool
+	reg := harness.NewRegistry()
+	reg.Register(&stubHarness{
+		kind: "claude",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			seenWS = opts.Bot.Workspace
+			seenCfgWS = opts.ConfigWorkspace
+			if info, err := os.Stat(opts.Bot.Workspace); err == nil && info.IsDir() {
+				wsExistedDuringRun = true
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	})
+	localExec := NewLocalExecutor(LocalExecutorConfig{PeerID: "local", Harnesses: reg})
+	srv := NewMeshTurnServer(localExec, func(_ mesh.PeerID, _ *MeshTurnStartReq) (MeshTurnAuthPolicy, error) {
+		return MeshTurnAuthPolicy{}, nil
+	})
+	srv.AttachToNode(serverNode)
+	t.Cleanup(srv.Close)
+
+	remoteExec := NewMeshRemoteExecutor("peer-b", serverNode.PeerID(), clientNode, nil)
+	res, err := remoteExec.RunTurn(ctx, TurnRequest{
+		TaskID:          "task-strip-caller-paths",
+		Bot:             config.BotConfig{ID: "bot-1", Harness: "claude", Workspace: "/Users/caller/private/ws"},
+		ConfigWorkspace: "/Users/caller/private/cfg",
+		Workdir:         "/Users/caller/private/wd",
+		WorktreePath:    "/Users/caller/private/wt",
+		Prompt:          "hello",
+	})
+	tbFailIf(t, err != nil || res == nil || res.Text != "ok", "RunTurn failed: res=%+v err=%v", res, err)
+	tbFailIf(t, seenWS == "" || strings.Contains(seenWS, "/Users/caller/"), "expected caller workspace stripped and replaced with local scratch dir, got %q", seenWS)
+	tbFailIf(t, !wsExistedDuringRun, "expected local scratch dir %q to exist during turn", seenWS)
+	tbFailIf(t, seenCfgWS != "", "expected ConfigWorkspace stripped, got %q", seenCfgWS)
+	// Wait deterministically for handleStream (and its deferred scratch cleanup) to finish.
+	srv.Close()
+	if _, statErr := os.Stat(seenWS); !os.IsNotExist(statErr) {
+		t.Fatalf("expected temporary mesh turn scratch dir %q to be cleaned up, statErr=%v", seenWS, statErr)
+	}
 }

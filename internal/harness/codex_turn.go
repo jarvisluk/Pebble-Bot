@@ -772,6 +772,9 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	stdinText := AppendAttachmentContextWithCaps(turnPrompt, opts.Attachments, caps)
 	stderr := &tailWriter{}
+	if err := validateCmdDir(bot.Workspace); err != nil {
+		return nil, fmt.Errorf("start codex: %w", err)
+	}
 	spawnStart := time.Now()
 	var (
 		cmd    *exec.Cmd
