@@ -689,4 +689,335 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertEqual(tracker.count, 2, "CollabEntryRow expanded prose click must collapse once")
         XCTAssertFalse(tracker.expanded)
     }
+
+    func testEquatableTimelineRowAndComposerDockInvalidateOnDarkModeAndColorChange() {
+        let userMsg = ChatMessage(
+            id: "theme-switch-user-1",
+            botId: "flint",
+            sessionId: "ses-theme",
+            turn: 1,
+            role: "user",
+            from: nil,
+            to: nil,
+            text: "Hello dark mode bubble",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-27T09:30:00Z",
+            tools: nil,
+            durationMs: nil,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+        let cachedRow = CachedTimelineRow(entry: .message(userMsg), stampVisible: false, stampText: "", switchedSide: false)
+        let actions = ChatRowActions()
+        let uiMode = ResolvedUIMode(mode: "standard", showDeveloperSettings: false, chatDetail: "standard", chatFlags: [:], chatCustom: false, categories: [:], isOverridden: false, legacyAutoDetected: false)
+        let lightPal = Palette.light.bot("flint", 4, custom: "#5b8bb5")
+        let darkPal = Palette.dark.bot("flint", 4, custom: "#5b8bb5")
+        let altDarkPal = Palette.dark.bot("flint", 4, custom: "#9a7bc0")
+
+        let lightRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: lightPal.soft,
+            accentColor: lightPal.accent,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            inferredRead: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            actions: actions
+        )
+        let lightRowCopy = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: lightPal.soft,
+            accentColor: lightPal.accent,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            inferredRead: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            actions: actions
+        )
+        let darkRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: true,
+            soft: darkPal.soft,
+            accentColor: darkPal.accent,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            inferredRead: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            actions: actions
+        )
+        let altSoftRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: true,
+            soft: altDarkPal.soft,
+            accentColor: altDarkPal.accent,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            inferredRead: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            actions: actions
+        )
+        XCTAssertEqual(lightRow, lightRowCopy, "Identical timeline rows must remain equal")
+        XCTAssertNotEqual(lightRow, darkRow, "Switching light -> dark must invalidate EquatableTimelineRow so user bubble soft fill updates")
+        XCTAssertNotEqual(darkRow, altSoftRow, "Changing soft/accent color must invalidate EquatableTimelineRow")
+
+        var errText = ""
+        var replyTo: MessageReplyTo? = nil
+        let errBinding = Binding(get: { errText }, set: { errText = $0 })
+        let replyBinding = Binding(get: { replyTo }, set: { replyTo = $0 })
+        let lightDock = ChatComposerDockView(
+            botId: "flint",
+            name: "Flint",
+            isBusy: false,
+            inDesktopSidebar: false,
+            isDark: false,
+            pal: lightPal,
+            commands: [],
+            pendingDrop: nil,
+            sendErr: errBinding,
+            replyTo: replyBinding,
+            actions: actions
+        )
+        let lightDockCopy = ChatComposerDockView(
+            botId: "flint",
+            name: "Flint",
+            isBusy: false,
+            inDesktopSidebar: false,
+            isDark: false,
+            pal: lightPal,
+            commands: [],
+            pendingDrop: nil,
+            sendErr: errBinding,
+            replyTo: replyBinding,
+            actions: actions
+        )
+        let darkDock = ChatComposerDockView(
+            botId: "flint",
+            name: "Flint",
+            isBusy: false,
+            inDesktopSidebar: false,
+            isDark: true,
+            pal: darkPal,
+            commands: [],
+            pendingDrop: nil,
+            sendErr: errBinding,
+            replyTo: replyBinding,
+            actions: actions
+        )
+        let altColorDock = ChatComposerDockView(
+            botId: "flint",
+            name: "Flint",
+            isBusy: false,
+            inDesktopSidebar: false,
+            isDark: true,
+            pal: altDarkPal,
+            commands: [],
+            pendingDrop: nil,
+            sendErr: errBinding,
+            replyTo: replyBinding,
+            actions: actions
+        )
+        XCTAssertEqual(lightDock, lightDockCopy, "Identical composer docks must remain equal")
+        XCTAssertNotEqual(lightDock, darkDock, "Switching light -> dark must invalidate ChatComposerDockView")
+        XCTAssertNotEqual(darkDock, altColorDock, "Changing bot palette must invalidate ChatComposerDockView")
+
+        let optA = ModelOptionRowView(
+            identityKey: "row:claude:sonnet",
+            title: "Sonnet",
+            subtitle: nil,
+            isSelected: true,
+            insideDisclosure: false,
+            showTopSeparator: false,
+            corners: .single,
+            accent: darkPal.accent,
+            textColor: Palette.dark.text,
+            muteColor: Palette.dark.mute,
+            cardFill: Palette.dark.formCard,
+            separatorColor: Palette.dark.s2,
+            isDark: true,
+            accessibilitySize: false,
+            actionSignature: "claude|sonnet",
+            onTap: {}
+        )
+        let optB = ModelOptionRowView(
+            identityKey: "row:claude:sonnet",
+            title: "Sonnet",
+            subtitle: nil,
+            isSelected: true,
+            insideDisclosure: false,
+            showTopSeparator: false,
+            corners: .single,
+            accent: altDarkPal.accent,
+            textColor: Palette.dark.text,
+            muteColor: Palette.dark.mute,
+            cardFill: Palette.dark.formCard,
+            separatorColor: Palette.dark.s2,
+            isDark: true,
+            accessibilitySize: false,
+            actionSignature: "claude|sonnet",
+            onTap: {}
+        )
+        XCTAssertNotEqual(optA, optB, "Changing bot accent color must invalidate ModelOptionRowView")
+    }
+
+    @Observable
+    final class ThemeToggleModel {
+        var isDark = false
+    }
+
+    func testEquatableTimelineRowRerendersUserBubbleDarkFillAfterThemeSwitch() {
+        struct LiveThemeSwitchHarness: View {
+            var model: ThemeToggleModel
+            let row: CachedTimelineRow
+            let uiMode: ResolvedUIMode
+            let actions: ChatRowActions
+            var body: some View {
+                let palette = Palette.resolved(dark: model.isDark)
+                let pal = palette.bot("flint", 4, custom: "#5b8bb5")
+                VStack(alignment: .leading, spacing: 0) {
+                    EquatableTimelineRow(
+                        row: row,
+                        isDark: palette.dark,
+                        soft: pal.soft,
+                        accentColor: pal.accent,
+                        botId: "flint",
+                        botName: "Flint",
+                        botColor: "#5b8bb5",
+                        parentColorHex: "#5b8bb5",
+                        inSidebar: false,
+                        hasLaterTurn: false,
+                        isBotBusy: false,
+                        inferredRead: true,
+                        isExpanded: false,
+                        suppressedFooterTaskId: nil,
+                        isFlashing: false,
+                        flashVisible: false,
+                        lang: "en",
+                        uiMode: uiMode,
+                        showCtxStats: false,
+                        actions: actions
+                    )
+                    .equatable()
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 420, height: 140, alignment: .topLeading)
+                .background(palette.page)
+                .environment(\.palette, palette)
+                .environment(\.colorScheme, model.isDark ? .dark : .light)
+            }
+        }
+
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "light", initialLangPref: "en")
+        let router = Router(persistSelectedBot: false)
+        let model = ThemeToggleModel()
+        let userMsg = ChatMessage(
+            id: "live-theme-user-1",
+            botId: "flint",
+            sessionId: "ses-live-theme",
+            turn: 1,
+            role: "user",
+            from: nil,
+            to: nil,
+            text: "Test user bubble dark mode fill update",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-27T09:31:00Z",
+            tools: nil,
+            durationMs: nil,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+        let row = CachedTimelineRow(entry: .message(userMsg), stampVisible: false, stampText: "", switchedSide: false)
+        let uiMode = ResolvedUIMode(mode: "standard", showDeveloperSettings: false, chatDetail: "standard", chatFlags: [:], chatCustom: false, categories: [:], isOverridden: false, legacyAutoDetected: false)
+        let actions = ChatRowActions()
+
+        let (window, host) = makeHostedWindow(width: 420, height: 140) {
+            LiveThemeSwitchHarness(model: model, row: row, uiMode: uiMode, actions: actions)
+                .environment(hub)
+                .environment(router)
+        }
+        defer { window.orderOut(nil) }
+
+        func sampleBubbleFillLuminance() -> Double {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            let bounds = host.bounds
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: bounds) else {
+                XCTFail("Failed to allocate bitmap rep for theme switch test")
+                return -1
+            }
+            host.cacheDisplay(in: bounds, to: rep)
+            // Sample near the trailing edge of the user bubble padding (top-right inside 16pt outer padding)
+            let sx = Int((bounds.width - 24) * Double(rep.pixelsWide) / Double(bounds.width))
+            let sy = Int(26.0 * Double(rep.pixelsHigh) / Double(bounds.height))
+            guard let color = rep.colorAt(x: max(0, min(rep.pixelsWide - 1, sx)), y: max(0, min(rep.pixelsHigh - 1, sy)))?.usingColorSpace(.sRGB) else {
+                XCTFail("Failed to sample bubble pixel color")
+                return -1
+            }
+            return 0.2126 * Double(color.redComponent) + 0.7152 * Double(color.greenComponent) + 0.0722 * Double(color.blueComponent)
+        }
+
+        let lightLum = sampleBubbleFillLuminance()
+        XCTAssertGreaterThan(lightLum, 0.70, "Light mode user bubble background should be bright pastel (got lum=\(lightLum))")
+
+        model.isDark = true
+        let darkLum = sampleBubbleFillLuminance()
+        XCTAssertLessThan(darkLum, 0.35, "Dark mode user bubble background must switch to dark tint immediately (got lum=\(darkLum))")
+    }
 }

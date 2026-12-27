@@ -543,6 +543,18 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleNoGlobalRepeatForever("apps/apple/Pebble/BotAvatar.swift", ".animation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: pulse)\n"); len(got) != 0 {
 		t.Fatalf("expected scoped .animation(...repeatForever..., value:) allowed, got %v", got)
 	}
+	staleEquatable := "struct StaleRow: View, Equatable {\n  let soft: Color\n  let id: String\n  static func == (lhs: Self, rhs: Self) -> Bool {\n    lhs.id == rhs.id\n  }\n  var body: some View { EmptyView() }\n}\n"
+	if got := checkAppleEquatableViewsCompareThemeColors("apps/apple/Pebble/ChatView.swift", staleEquatable); len(got) != 1 {
+		t.Fatalf("expected Equatable View omitting Color property in == to fail, got %v", got)
+	}
+	stalePaletteTuple := "struct StaleDock: View, Equatable {\n  let pal: (accent: Color, text: Color, soft: Color)\n  let id: String\n  static func == (lhs: Self, rhs: Self) -> Bool {\n    lhs.id == rhs.id\n  }\n  var body: some View { EmptyView() }\n}\n"
+	if got := checkAppleEquatableViewsCompareThemeColors("apps/apple/Pebble/ChatView.swift", stalePaletteTuple); len(got) != 1 {
+		t.Fatalf("expected Equatable View omitting palette tuple in == to fail, got %v", got)
+	}
+	freshEquatable := "struct FreshRow: View, Equatable {\n  let isDark: Bool\n  let soft: Color\n  let id: String\n  static func == (lhs: Self, rhs: Self) -> Bool {\n    lhs.id == rhs.id && lhs.isDark == rhs.isDark && lhs.soft == rhs.soft\n  }\n  var body: some View { EmptyView() }\n}\n"
+	if got := checkAppleEquatableViewsCompareThemeColors("apps/apple/Pebble/ChatView.swift", freshEquatable); len(got) != 0 {
+		t.Fatalf("expected Equatable View comparing Color/isDark in == to pass, got %v", got)
+	}
 }
 
 func TestMacOSBuildNeverAutoBundlesCachedLegacyBotHostAndHoverOmitsButtonsSet(t *testing.T) {
@@ -598,5 +610,92 @@ func TestAppleNoZeroContentAspectRatioGuard(t *testing.T) {
 	}
 	if len(violations) > 0 {
 		t.Fatalf("Apple NSWindow contentAspectRatio=.zero violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+var (
+	reAppleEquatableViewStruct = regexp.MustCompile(`\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*:\s*[^{]*\b(?:View\s*,\s*Equatable|Equatable\s*,\s*View)\b`)
+	reAppleStoredColorProp     = regexp.MustCompile(`^\s*(?:private\s+|internal\s+|fileprivate\s+|public\s+)?(?:let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^={]+)$`)
+	reAppleStaticEqFunc        = regexp.MustCompile(`\bstatic\s+func\s+==\s*\(`)
+)
+
+func checkAppleEquatableViewsCompareThemeColors(rel, src string) []string {
+	if !strings.Contains(src, "Equatable") || !strings.Contains(src, "static func ==") {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		m := reAppleEquatableViewStruct.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		structName := m[1]
+		end := braceBlockEnd(lines, i)
+		eqStart := -1
+		eqEnd := -1
+		for j := i + 1; j <= end; j++ {
+			if reAppleStaticEqFunc.MatchString(lines[j]) {
+				eqStart = j
+				eqEnd = braceBlockEnd(lines, j)
+				break
+			}
+		}
+		if eqStart == -1 {
+			continue
+		}
+		eqBody := strings.Join(lines[eqStart:eqEnd+1], "\n")
+		hasIsDarkInEq := strings.Contains(eqBody, ".isDark") || strings.Contains(eqBody, ".dark")
+		// Scan top-level stored properties inside the struct (skip method/body blocks).
+		depth := 0
+		for j := i; j <= end; j++ {
+			l := lines[j]
+			if j > i && depth == 1 {
+				pm := reAppleStoredColorProp.FindStringSubmatch(l)
+				if pm != nil {
+					propName := pm[1]
+					propType := pm[2]
+					if strings.Contains(propType, "Color") {
+						comparedDirectly := strings.Contains(eqBody, "."+propName)
+						isDerivedNeutralPaletteProp := hasIsDarkInEq && (propName == "textColor" || propName == "muteColor" || propName == "cardFill" || propName == "separatorColor")
+						if !comparedDirectly && !isDerivedNeutralPaletteProp {
+							violations = append(violations, fmt.Sprintf("%s:%d: Equatable View %s stores Color property %q (%s) but omits it from static func == (causes stale light/dark colors on theme switch)", rel, j+1, structName, propName, strings.TrimSpace(propType)))
+						}
+					}
+				}
+			}
+			for k := 0; k < len(l); k++ {
+				if l[k] == '{' {
+					depth++
+				} else if l[k] == '}' {
+					depth--
+				}
+			}
+		}
+	}
+	return violations
+}
+
+func TestAppleEquatableViewsCompareThemeColors(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	files := walkSourceFiles(t, root, "apps/apple/Pebble", ".swift")
+	if len(files) == 0 {
+		t.Fatal("expected Apple Swift files under apps/apple/Pebble")
+	}
+	var violations []string
+	for _, abs := range files {
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := readFileCached(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		violations = append(violations, checkAppleEquatableViewsCompareThemeColors(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("found Apple Equatable Views omitting Color/palette properties in ==:\n%s", strings.Join(violations, "\n"))
 	}
 }
