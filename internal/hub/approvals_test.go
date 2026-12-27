@@ -513,14 +513,11 @@ func TestRequestCrossBotApprovalPausesSubTaskTurnTimeout(t *testing.T) {
 	run := &activeTaskRun{botID: "ops"}
 	run.setActivePauseGroup(group)
 	h.tasksMu.Lock()
-	if h.taskRuns == nil {
-		h.taskRuns = make(map[string]*activeTaskRun)
-	}
-	h.taskRuns[taskID] = run
+	h.taskStateLocked(taskID).run = run
 	h.tasksMu.Unlock()
 	defer func() {
 		h.tasksMu.Lock()
-		delete(h.taskRuns, taskID)
+		h.clearTaskRunLocked(taskID, run)
 		h.tasksMu.Unlock()
 	}()
 	errCh := make(chan error, 1)

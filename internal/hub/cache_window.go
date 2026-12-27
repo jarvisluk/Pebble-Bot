@@ -526,8 +526,8 @@ func (h *Hub) hasActiveBotSubtasks(botID string) bool {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	for _, run := range h.taskRuns {
-		if run != nil && run.botID == botID {
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && st.run.botID == botID {
 			return true
 		}
 	}

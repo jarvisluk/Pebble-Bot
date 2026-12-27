@@ -57,7 +57,7 @@ func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID strin
 		return "", "", ""
 	}
 	h.tasksMu.Lock()
-	run := h.taskRuns[taskID]
+	run := h.activeTaskRunLocked(taskID)
 	h.tasksMu.Unlock()
 	if run != nil {
 		return run.alias, run.title, run.rippleID

@@ -216,7 +216,7 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 		tbMust(t, err)
 		<-turnEntered
 		h.tasksMu.Lock()
-		run := h.taskRuns[tk.ID]
+		run := h.activeTaskRunLocked(tk.ID)
 		h.tasksMu.Unlock()
 		tbFailNowIf(t, run == nil, "expected active task run")
 		nextSeq, err := store.BumpBotTaskDispatchSeq(tk.ID)
@@ -278,7 +278,7 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 		tbMust(t, err)
 		<-turnEntered
 		h.tasksMu.Lock()
-		run := h.taskRuns[tk.ID]
+		run := h.activeTaskRunLocked(tk.ID)
 		h.tasksMu.Unlock()
 		if nextSeq, err := store.BumpBotTaskDispatchSeq(tk.ID); err != nil || nextSeq != 2 {
 			t.Fatalf("BumpBotTaskDispatchSeq: seq=%d err=%v", nextSeq, err)
@@ -365,7 +365,8 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 		tbFailNowIf(t, updated, "expected finalizeTaskFailed to return false when fenced out")
 		tbFailNowIf(t, onFinishedCalled.Load(), "fenced finalizeTaskFailed must not invoke OnFinished")
 		h.tasksMu.Lock()
-		_, bridgeExists := h.remoteTasks[tk.ID]
+		st := h.getTaskStateLocked(tk.ID)
+		bridgeExists := st != nil && st.remoteBridge != nil
 		h.tasksMu.Unlock()
 		tbFailNowIf(t, !bridgeExists, "fenced finalizeTaskFailed must not delete newer turn's remote bridge")
 	})

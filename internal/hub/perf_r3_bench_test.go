@@ -108,7 +108,8 @@ func BenchmarkR3_HubStatusMultiBot(b *testing.B) {
 	// Seed 20 active task runs across bots.
 	h.tasksMu.Lock()
 	for i := 0; i < 20; i++ {
-		h.taskRuns[fmt.Sprintf("tsk_%d", i)] = &activeTaskRun{taskID: fmt.Sprintf("tsk_%d", i), botID: fmt.Sprintf("bot-%02d", i%16)}
+		tid := fmt.Sprintf("tsk_%d", i)
+		h.taskStateLocked(tid).run = &activeTaskRun{taskID: tid, botID: fmt.Sprintf("bot-%02d", i%16)}
 	}
 	h.tasksMu.Unlock()
 

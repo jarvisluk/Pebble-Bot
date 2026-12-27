@@ -1771,7 +1771,8 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 	var wasPaused bool
 	for {
 		h.tasksMu.Lock()
-		if op := h.taskOps[member.ID]; op != "" {
+		if st := h.getTaskStateLocked(member.ID); st != nil && st.op != "" {
+			op := st.op
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("cannot switch model while %s is in progress", op)
 		}
@@ -1792,7 +1793,7 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("member @%s workspace was already removed", member.Alias)
 		}
-		if run, active := h.taskRuns[member.ID]; active {
+		if run := h.activeTaskRunLocked(member.ID); run != nil {
 			waitDone := run.done
 			h.tasksMu.Unlock()
 			timer := time.NewTimer(5 * time.Second)

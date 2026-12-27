@@ -496,16 +496,14 @@ func TestRippleSwitchHarnessClearsStaleModelAndRemoteUpdateTask(t *testing.T) {
 	remoteTask := state.BotTask{ID: "tsk_remote_upd", BotID: "ops", Kind: state.TaskKindWorker, Status: state.TaskStatusWaiting, DeviceID: "remote-node-1", Harness: "claude", Model: "sonnet"}
 	tbMust(t, tbDrop1(store.CreateBotTask(remoteTask)))
 	h.tasksMu.Lock()
-	if h.remoteTasks == nil {
-		h.remoteTasks = make(map[string]*remoteTaskBridge)
-	}
-	h.remoteTasks[remoteTask.ID] = &remoteTaskBridge{taskID: remoteTask.ID}
+	h.taskStateLocked(remoteTask.ID).remoteBridge = &remoteTaskBridge{taskID: remoteTask.ID}
 	h.tasksMu.Unlock()
 	remoteOnlyHarness, remoteNewModel := "remote-only-harness", "remote-v2"
 	updated := tbVal(h.UpdateTask(ctx, remoteTask.ID, TaskUpdate{Harness: &remoteOnlyHarness, Model: &remoteNewModel}))(t, "UpdateTask on remote task failed (should skip local registry check): %v")
 	tbFailIf(t, updated.Harness != remoteOnlyHarness || updated.Model != remoteNewModel, "unexpected updated remote task: %+v", updated)
 	h.tasksMu.Lock()
-	_, stillCached := h.remoteTasks[remoteTask.ID]
+	st := h.getTaskStateLocked(remoteTask.ID)
+	stillCached := st != nil && st.remoteBridge != nil
 	h.tasksMu.Unlock()
 	tbFailNowIf(t, stillCached, "expected cached remoteTaskBridge to be evicted on harness/model update")
 }

@@ -515,12 +515,12 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 	}
 	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), req: req}
 	h.tasksMu.Lock()
-	if _, exists := h.taskRuns[task.ID]; exists {
+	if h.activeTaskRunLocked(task.ID) != nil {
 		h.tasksMu.Unlock()
 		zzIf(revokeRestored != nil, func() { revokeRestored() })
 		return
 	}
-	h.taskRuns[task.ID] = run
+	h.taskStateLocked(task.ID).run = run
 	h.tasksMu.Unlock()
 	h.taskWg.Add(1)
 	go func() {

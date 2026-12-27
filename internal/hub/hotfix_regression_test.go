@@ -139,12 +139,13 @@ func TestCaptureCheckpointAndRemoteStatusDoNotResurrectCancelledTask(t *testing.
 	afterOrphan, _, _ := store.GetBotTask(task.ID)
 	tbFailIf(t, afterOrphan.Status != state.TaskStatusCancelled, "settleOrphanedRemoteTask overwrote cancelled task to %q", afterOrphan.Status)
 	activeTask := tbVal(store.CreateBotTask(state.BotTask{BotID: "alpha", Kind: state.TaskKindWorker, Status: state.TaskStatusRunning, DeviceID: "remote-1"}))(t)
+	activeRun := &activeTaskRun{}
 	h.tasksMu.Lock()
-	h.taskRuns[activeTask.ID] = &activeTaskRun{}
+	h.taskStateLocked(activeTask.ID).run = activeRun
 	h.tasksMu.Unlock()
 	h.settleOrphanedRemoteTask(activeTask.ID, "remote device offline")
 	h.tasksMu.Lock()
-	delete(h.taskRuns, activeTask.ID)
+	h.clearTaskRunLocked(activeTask.ID, activeRun)
 	h.tasksMu.Unlock()
 	gotActive, _, _ := store.GetBotTask(activeTask.ID)
 	tbFailIf(t, gotActive.Status != state.TaskStatusRunning, "settleOrphanedRemoteTask clobbered active running task to %q", gotActive.Status)

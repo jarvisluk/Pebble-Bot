@@ -79,8 +79,11 @@ func (h *Hub) DrainActivity() DrainActivity {
 	h.lanesMu.RUnlock()
 	h.tasksMu.Lock()
 	nonRoutineTasks, routineTasks := 0, 0
-	for _, r := range h.taskRuns {
-		if r != nil && r.kind == state.TaskKindRoutine {
+	for _, st := range h.tasks {
+		if st == nil || st.run == nil {
+			continue
+		}
+		if st.run.kind == state.TaskKindRoutine {
 			routineTasks++
 		} else {
 			nonRoutineTasks++
@@ -227,8 +230,8 @@ func (h *Hub) isBotActiveForDrain(botID string) bool {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	for _, run := range h.taskRuns {
-		if run != nil && run.botID == botID {
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && st.run.botID == botID {
 			return true
 		}
 	}
