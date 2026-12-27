@@ -255,6 +255,8 @@ type PeerObservation struct {
 	Harnesses           []string        `json:"harnesses,omitempty"`
 	InstalledBins       []string        `json:"installedBins,omitempty"`
 	Workspaces          []PeerWorkspace `json:"workspaces,omitempty"`
+	Permissions         []string        `json:"permissions,omitempty"`
+	PermsKnown          bool            `json:"permsKnown,omitempty"`
 	LastSeenAt          time.Time       `json:"lastSeenAt"`
 }
 type PeerWorkspace struct {

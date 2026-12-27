@@ -4,19 +4,15 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
-	"time"
 )
 
 type ProjectContextRequest struct {
@@ -32,21 +28,13 @@ func (h *Hub) callNodeProjectContext(ctx context.Context, nodeID string, args no
 	if h == nil {
 		return nil, fmt.Errorf("node %q is offline: %w", nodeID, ErrNodeOffline)
 	}
-	rpcRes, err := h.callRemoteProjectRPC(ctx, nodeID, "project_context", args, 10*time.Second)
+	execNode, err := h.projectNodeExecutor(nodeID)
 	if err != nil {
 		return nil, err
 	}
-	if rpcRes == nil || !rpcRes.OK {
-		return nil, parseNodeRPCError(rpcRes, "remote project_context failed")
-	}
-	var pctx project.ProjectContext
-	if err := json.Unmarshal([]byte(rpcRes.Output), &pctx); err != nil {
-		return nil, fmt.Errorf("decode remote project_context response: %w", err)
-	}
-	pctx.Source = cmp.Or(pctx.Source, project.ContextSourceNode)
-	pctx.NodeID = cmp.Or(pctx.NodeID, nodeID)
-	return &pctx, nil
+	return execNode.Context(ctx, args)
 }
+
 func (h *Hub) collectLocalDirContext(ctx context.Context, dir, projectID, workspaceID string, maxChars int) (*project.ProjectContext, error) {
 	pctx, err := project.CollectProjectContext(ctx, dir, project.ContextOptions{ProjectID: projectID, NodeID: h.localProjectNodeID(), WorkspaceID: workspaceID, MaxChars: maxChars})
 	if err != nil {
@@ -55,6 +43,7 @@ func (h *Hub) collectLocalDirContext(ctx context.Context, dir, projectID, worksp
 	pctx.Source = project.ContextSourceLocal
 	return pctx, nil
 }
+
 func (h *Hub) collectMirrorProjectContext(ctx context.Context, proj project.ProjectConfig, preferredNodeID, ref string, maxChars int) (*project.ProjectContext, error) {
 	if h == nil || h.mirrors == nil {
 		return nil, fmt.Errorf("mirror unavailable for project %q", proj.ID)
@@ -66,6 +55,37 @@ func (h *Hub) collectMirrorProjectContext(ctx context.Context, proj project.Proj
 	pctx.Source = project.ContextSourceMirror
 	return pctx, nil
 }
+
+func (h *Hub) validateProjectContextTarget(ctx context.Context, expectedProjectID, nodeID, wsID, targetPath string) error {
+	checkMatched := func(matchedProjID, targetKind, targetVal string) error {
+		if matchedProjID == "" {
+			return nil
+		}
+		if err := h.authorizeProjectAccess(ctx, matchedProjID, ProjectOpContext); err != nil {
+			return err
+		}
+		if expectedProjectID != "" && matchedProjID != expectedProjectID {
+			return fmt.Errorf("%s %q belongs to project %q, not %q", targetKind, targetVal, matchedProjID, expectedProjectID)
+		}
+		return nil
+	}
+	if wsID != "" {
+		if proj, _, ok := h.resolveProjectForMount(nodeID, wsID, ""); ok {
+			if err := checkMatched(proj.ID, "workspace", wsID); err != nil {
+				return err
+			}
+		}
+	}
+	if targetPath != "" {
+		if proj, _, ok := h.resolveProjectForMount(nodeID, "", targetPath); ok {
+			if err := checkMatched(proj.ID, "path", targetPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) (*project.ProjectContext, error) {
 	if h == nil {
 		return nil, errors.New("hub unavailable")
@@ -73,6 +93,9 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	pid, nodeID, wsID, rawPath, ref, maxChars := strings.TrimSpace(req.ProjectID), strings.TrimSpace(req.NodeID), strings.TrimSpace(req.WorkspaceID), strings.TrimSpace(req.Path), strings.TrimSpace(req.Ref), req.MaxChars
 	if pid != "" {
+		if err := h.authorizeProjectAccess(ctx, pid, ProjectOpContext); err != nil {
+			return nil, err
+		}
 		proj, ok := h.findProjectConfig(pid)
 		if !ok {
 			return nil, fmt.Errorf("project %q not found: %w", pid, ErrProjectNotFound)
@@ -103,6 +126,13 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 		}
 		if nodeID != "" {
 			if h.isLocalNodeTarget(nodeID) {
+				checkPath := ""
+				if rawPath != "" && !hasDotDotPathSegment(rawPath) {
+					checkPath = expandHomePath(rawPath)
+				}
+				if err := h.validateProjectContextTarget(ctx, proj.ID, "", wsID, checkPath); err != nil {
+					return nil, err
+				}
 				if ws := findLocalMount(); ws != nil {
 					pctx, err := h.collectLocalDirContext(ctx, ws.Path, proj.ID, ws.ID, maxChars)
 					if err != nil {
@@ -114,6 +144,9 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 				if rawPath != "" {
 					dir, err := h.resolveAdHocLocalContextPath(ctx, rawPath)
 					if err != nil {
+						return nil, err
+					}
+					if err := h.validateProjectContextTarget(ctx, proj.ID, "", wsID, dir); err != nil {
 						return nil, err
 					}
 					pctx, err := h.collectLocalDirContext(ctx, dir, proj.ID, wsID, maxChars)
@@ -129,8 +162,17 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 				}
 				return nil, fmt.Errorf("project %q is not mounted on local host", proj.ID)
 			}
+			if err := h.validateProjectContextTarget(ctx, proj.ID, nodeID, wsID, rawPath); err != nil {
+				return nil, err
+			}
 			pctx, rpcErr := h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: wsID, Path: rawPath, MaxChars: maxChars})
 			if rpcErr == nil {
+				if pctx != nil && strings.TrimSpace(pctx.ProjectID) != "" && strings.TrimSpace(pctx.ProjectID) != proj.ID {
+					if err := h.authorizeProjectAccess(ctx, pctx.ProjectID, ProjectOpContext); err != nil {
+						return nil, err
+					}
+					return nil, fmt.Errorf("remote context belongs to project %q, not %q", pctx.ProjectID, proj.ID)
+				}
 				h.appendProjectDivergenceNotice(ctx, proj, pctx)
 				return pctx, nil
 			}
@@ -141,6 +183,16 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 				}
 			}
 			return nil, rpcErr
+		}
+		if wsID != "" {
+			for _, m := range h.listAllProjectMounts("") {
+				if m.WorkspaceID == wsID && m.ProjectID != proj.ID {
+					if err := h.authorizeProjectAccess(ctx, m.ProjectID, ProjectOpContext); err != nil {
+						return nil, err
+					}
+					return nil, fmt.Errorf("workspace %q belongs to project %q, not %q", wsID, m.ProjectID, proj.ID)
+				}
+			}
 		}
 		if ws := findLocalMount(); ws != nil {
 			if pctx, lerr := h.collectLocalDirContext(ctx, ws.Path, proj.ID, ws.ID, maxChars); lerr == nil {
@@ -153,42 +205,19 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 		}
 		var cands []remoteCand
 		seenRemote := make(map[string]bool)
-		if h.nodes != nil {
-			for _, n := range h.nodes.List() {
-				if !n.Connected || n.Reconnecting || !slices.Contains(n.Permissions, node.PermFiles) {
-					continue
-				}
-				for _, ws := range n.Workspaces {
-					if strings.TrimSpace(ws.ProjectID) != proj.ID {
-						continue
-					}
-					if wsID != "" && ws.ID != wsID {
-						continue
-					}
-					cands = append(cands, remoteCand{nodeID: n.ID, wsID: ws.ID})
-					seenRemote[strings.ToLower(strings.TrimSpace(n.ID))] = true
-					break
-				}
-			}
-		}
-		for _, peer := range h.snapshotMeshPeerWorkspaces() {
-			if seenRemote[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
+		for _, m := range h.listProjectMounts(proj.ID) {
+			if m.IsLocal || !m.Online || !m.Permits(node.PermFiles) {
 				continue
 			}
-			if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+			if wsID != "" && m.WorkspaceID != wsID {
 				continue
 			}
-			for _, ws := range peer.Workspaces {
-				if strings.TrimSpace(ws.ProjectID) != proj.ID {
-					continue
-				}
-				if wsID != "" && ws.ID != wsID {
-					continue
-				}
-				cands = append(cands, remoteCand{nodeID: peer.PeerID, wsID: ws.ID})
-				seenRemote[strings.ToLower(strings.TrimSpace(peer.PeerID))] = true
-				break
+			key := strings.ToLower(strings.TrimSpace(m.NodeID))
+			if seenRemote[key] {
+				continue
 			}
+			seenRemote[key] = true
+			cands = append(cands, remoteCand{nodeID: m.NodeID, wsID: m.WorkspaceID})
 		}
 		sort.Slice(cands, func(i, j int) bool { return cands[i].nodeID < cands[j].nodeID })
 		for _, c := range cands {
@@ -205,6 +234,9 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 	}
 	if wsID == "" && rawPath == "" {
 		return nil, errors.New("projectId, workspaceId, or path is required")
+	}
+	if err := h.authorizeProjectAccess(ctx, "", ProjectOpContext); err != nil {
+		return nil, err
 	}
 	if h.isLocalNodeTarget(nodeID) {
 		var resolvedDir, matchedWSID, matchedProjID string
@@ -226,10 +258,33 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			}
 			resolvedDir = dir
 		}
+		if matchedProjID == "" && resolvedDir != "" {
+			if proj, _, ok := h.resolveProjectForMount("", matchedWSID, resolvedDir); ok {
+				matchedProjID = proj.ID
+			}
+		}
+		if matchedProjID != "" {
+			if err := h.authorizeProjectAccess(ctx, matchedProjID, ProjectOpContext); err != nil {
+				return nil, err
+			}
+		}
 		return h.collectLocalDirContext(ctx, resolvedDir, matchedProjID, matchedWSID, maxChars)
 	}
-	return h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{WorkspaceID: wsID, Path: rawPath, MaxChars: maxChars})
+	if err := h.validateProjectContextTarget(ctx, "", nodeID, wsID, rawPath); err != nil {
+		return nil, err
+	}
+	pctx, err := h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{WorkspaceID: wsID, Path: rawPath, MaxChars: maxChars})
+	if err != nil {
+		return nil, err
+	}
+	if pctx != nil && strings.TrimSpace(pctx.ProjectID) != "" {
+		if err := h.authorizeProjectAccess(ctx, pctx.ProjectID, ProjectOpContext); err != nil {
+			return nil, err
+		}
+	}
+	return pctx, nil
 }
+
 func (h *Hub) resolveAdHocLocalContextPath(ctx context.Context, rawPath string) (string, error) {
 	if hasDotDotPathSegment(rawPath) {
 		return "", fmt.Errorf("path %q contains invalid path traversal segment", rawPath)
@@ -250,6 +305,7 @@ func (h *Hub) resolveAdHocLocalContextPath(ctx context.Context, rawPath string) 
 	}
 	return clean, nil
 }
+
 func (h *Hub) resolveProjectAutoDevice(projectID, preferredNodeID string) (string, error) {
 	pid := strings.TrimSpace(projectID)
 	if pref := strings.TrimSpace(preferredNodeID); pref != "" {
@@ -261,41 +317,21 @@ func (h *Hub) resolveProjectAutoDevice(projectID, preferredNodeID string) (strin
 	if pid == "" {
 		return "", nil
 	}
-	for _, ws := range h.snapshotLocalWorkspaces() {
-		if strings.TrimSpace(ws.ProjectID) == pid {
-			return "local", nil
-		}
-	}
 	var onlineNodes []string
 	seenNodes := make(map[string]bool)
-	if h.nodes != nil {
-		for _, n := range h.nodes.List() {
-			if !n.Connected || n.Reconnecting || !slices.Contains(n.Permissions, node.PermAgent) {
-				continue
-			}
-			for _, ws := range n.Workspaces {
-				if strings.TrimSpace(ws.ProjectID) == pid {
-					onlineNodes = append(onlineNodes, n.ID)
-					seenNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
-					break
-				}
-			}
+	for _, m := range h.listProjectMounts(pid) {
+		if m.IsLocal {
+			return "local", nil
 		}
-	}
-	for _, peer := range h.snapshotMeshPeerWorkspaces() {
-		if seenNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
+		if !m.Online || !m.Permits(node.PermAgent) {
 			continue
 		}
-		if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+		key := strings.ToLower(strings.TrimSpace(m.NodeID))
+		if seenNodes[key] {
 			continue
 		}
-		for _, ws := range peer.Workspaces {
-			if strings.TrimSpace(ws.ProjectID) == pid {
-				onlineNodes = append(onlineNodes, peer.PeerID)
-				seenNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] = true
-				break
-			}
-		}
+		seenNodes[key] = true
+		onlineNodes = append(onlineNodes, m.NodeID)
 	}
 	sort.Strings(onlineNodes)
 	if len(onlineNodes) == 1 {

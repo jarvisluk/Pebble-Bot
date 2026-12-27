@@ -1280,6 +1280,50 @@ func run(o opts) string {
 	if ref, err := fileReferencesSymbolInFuncBody("internal/harness/acp.go", liveFieldRef, "SystemPromptAppend"); err != nil || !ref {
 		t.Fatalf("expected fileReferencesSymbolInFuncBody to detect live selector reference, got ref=%v err=%v", ref, err)
 	}
+	// 7. No three-track project mount enumeration outside project_node_executor.go.
+	badThreeTrack := `package hub
+func (h *Hub) badMounts() {
+	_ = h.snapshotLocalWorkspaces()
+	_ = h.nodes.List()
+	_ = h.snapshotMeshPeerWorkspaces()
+}
+`
+	if got := checkNoProjectThreeTrackEnumerationOutsideExecutor("internal/hub/project_crud.go", badThreeTrack); len(got) != 1 {
+		t.Fatalf("expected 1 violation for three-track enumeration outside project_node_executor.go, got %v", got)
+	}
+	badRemoteDualTrack := `package hub
+func (h *Hub) badRemoteMounts() {
+	_ = h.nodes.List()
+	_ = h.snapshotMeshPeerWorkspaces()
+}
+`
+	if got := checkNoProjectThreeTrackEnumerationOutsideExecutor("internal/hub/project_context.go", badRemoteDualTrack); len(got) != 1 {
+		t.Fatalf("expected 1 violation for WS+Mesh mount enumeration outside project_node_executor.go, got %v", got)
+	}
+	goodInExecutor := `package hub
+func (h *Hub) listAllProjectMounts() {
+	_ = h.snapshotLocalWorkspaces()
+	_ = h.nodes.List()
+	_ = h.snapshotMeshPeerWorkspaces()
+}
+`
+	if got := checkNoProjectThreeTrackEnumerationOutsideExecutor("internal/hub/project_node_executor.go", goodInExecutor); len(got) != 0 {
+		t.Fatalf("expected 0 violations inside project_node_executor.go, got %v", got)
+	}
+	goodDelegated := `package hub
+func (h *Hub) buildProjectMounts() {
+	_ = h.listProjectMounts("demo")
+}
+// archcheck:allow
+func (h *Hub) explicitAllow() {
+	_ = h.snapshotLocalWorkspaces()
+	_ = h.nodes.List()
+	_ = h.snapshotMeshPeerWorkspaces()
+}
+`
+	if got := checkNoProjectThreeTrackEnumerationOutsideExecutor("internal/hub/project_crud.go", goodDelegated); len(got) != 0 {
+		t.Fatalf("expected 0 violations when delegating to listProjectMounts or archcheck:allow, got %v", got)
+	}
 }
 
 func TestClassifyTransportClassDelegatesToPebbleKit(t *testing.T) {
@@ -1341,5 +1385,85 @@ func TestRuntimeTestEnvIsolationGuard(t *testing.T) {
 		if !strings.Contains(src, "func TestMain(") || !strings.Contains(src, "testenv.ScrubHostEnv()") {
 			t.Fatalf("%s must call testenv.ScrubHostEnv() inside TestMain", rel)
 		}
+	}
+}
+
+func checkNoProjectThreeTrackEnumerationOutsideExecutor(rel, src string) []string {
+	norm := filepath.ToSlash(rel)
+	if norm == "internal/hub/project_node_executor.go" {
+		return nil
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: failed to parse Go source: %v", rel, err)}
+	}
+	rawLines := strings.Split(src, "\n")
+	var violations []string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || funcHasArchCheckAllow(fset, rawLines, fn) {
+			continue
+		}
+		var hasLocalWS, hasNodesList, hasMeshWSSnapshot, hasMeshWSField bool
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+					switch sel.Sel.Name {
+					case "snapshotLocalWorkspaces":
+						hasLocalWS = true
+					case "snapshotMeshPeerWorkspaces":
+						hasMeshWSSnapshot = true
+					case "List":
+						if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "nodes" {
+							hasNodesList = true
+						}
+					}
+				}
+			case *ast.SelectorExpr:
+				if x.Sel.Name == "meshPeerWorkspaces" {
+					hasMeshWSField = true
+				}
+			}
+			return true
+		})
+		if (hasMeshWSSnapshot && (hasLocalWS || hasNodesList)) || (hasLocalWS && hasNodesList && hasMeshWSField) {
+			line := fset.Position(fn.Pos()).Line
+			violations = append(violations, fmt.Sprintf("%s:%d (%s): parallel Local/WS/Mesh workspace enumeration is forbidden outside internal/hub/project_node_executor.go; use listProjectMounts / listAllProjectMounts (or annotate with archcheck:allow)", norm, line, fn.Name.Name))
+		}
+	}
+	return violations
+}
+
+func TestNoProjectThreeTrackEnumerationOutsideExecutor(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	execPath := filepath.Join(root, "internal", "hub", "project_node_executor.go")
+	execRaw, err := os.ReadFile(execPath)
+	if err != nil {
+		t.Fatalf("missing internal/hub/project_node_executor.go: %v", err)
+	}
+	execSrc := string(execRaw)
+	if !strings.Contains(execSrc, "type ProjectNodeExecutor interface") || !strings.Contains(execSrc, "func (h *Hub) listProjectMounts(") {
+		t.Fatalf("internal/hub/project_node_executor.go must define ProjectNodeExecutor and listProjectMounts")
+	}
+	if _, err := os.Stat(filepath.Join(root, "internal", "hub", "projects.go")); err == nil {
+		t.Fatalf("legacy monolithic internal/hub/projects.go must stay split into project_node_executor.go / project_crud.go / project_mirror_sync.go / project_handoff.go")
+	}
+	var violations []string
+	for _, abs := range walkGoFiles(t, root, "internal/hub") {
+		rel, rerr := filepath.Rel(root, abs)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		raw, rerr := os.ReadFile(abs)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		violations = append(violations, checkNoProjectThreeTrackEnumerationOutsideExecutor(rel, string(raw))...)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("three-track project mount enumeration guard failed:\n- %s", strings.Join(violations, "\n- "))
 	}
 }

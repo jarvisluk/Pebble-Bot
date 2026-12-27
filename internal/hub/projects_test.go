@@ -135,13 +135,24 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	var gotEnvProjectID, gotWorkdirContent string
+	var (
+		gotMu             sync.Mutex
+		gotEnvProjectID   string
+		gotWorkdirContent string
+	)
 	fakeH := &taskTestHarness{
 		kind: "projfake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			gotEnvProjectID = opts.ExtraEnv["PEBBLE_PROJECT_ID"]
+			envPID := opts.ExtraEnv["PEBBLE_PROJECT_ID"]
 			b, err := os.ReadFile(filepath.Join(opts.Bot.Workspace, "feature.txt"))
-			zzSet(err == nil, &gotWorkdirContent, strings.TrimSpace(string(b)))
+			gotMu.Lock()
+			if envPID != "" || gotEnvProjectID == "" {
+				gotEnvProjectID = envPID
+			}
+			if err == nil {
+				gotWorkdirContent = strings.TrimSpace(string(b))
+			}
+			gotMu.Unlock()
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "task-out.txt"), []byte("created by task\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -181,8 +192,11 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		cur, err := h.GetTask(task.ID)
 		return err == nil && cur.Status == state.TaskStatusCompleted
 	}, "task completion")
-	tbFailIf(t, gotEnvProjectID != "sync-proj", "expected PEBBLE_PROJECT_ID=sync-proj, got %q", gotEnvProjectID)
-	tbFailIf(t, gotWorkdirContent != "from-macbook", "expected worktree seeded from macbook feature branch, got %q", gotWorkdirContent)
+	gotMu.Lock()
+	envProjectID, workdirContent := gotEnvProjectID, gotWorkdirContent
+	gotMu.Unlock()
+	tbFailIf(t, envProjectID != "sync-proj", "expected PEBBLE_PROJECT_ID=sync-proj, got %q", envProjectID)
+	tbFailIf(t, workdirContent != "from-macbook", "expected worktree seeded from macbook feature branch, got %q", workdirContent)
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		st, err := h.GetProjectStatus(context.Background(), "sync-proj")
 		if err != nil {
@@ -244,11 +258,16 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.CheckoutProject(context.Background(), "trav-proj", ProjectCheckoutRequest{NodeID: "local", TargetDir: tmp + "/x/../y"})) == nil, "expected CheckoutProject to reject '..' traversal segment")
 	remoteRepo := filepath.Join(tmp, "remote-proj")
 	initHubTestRepo(t, remoteRepo, "r.txt", "remote\n")
-	var gotProjectID string
+	var (
+		gotProjMu    sync.Mutex
+		gotProjectID string
+	)
 	remoteH := &taskTestHarness{
 		kind: "remotefake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			gotProjMu.Lock()
 			gotProjectID = opts.ExtraEnv["PEBBLE_PROJECT_ID"]
+			gotProjMu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rs1", Text: "remote-done"}, nil
 		},
 	}
@@ -268,7 +287,10 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 		cur, err := h.GetTask(task.ID)
 		return err == nil && cur.Status == state.TaskStatusCompleted
 	}, "remote task completion")
-	tbFailIf(t, gotProjectID != "trav-proj", "expected remote task PEBBLE_PROJECT_ID=%q, got %q", "trav-proj", gotProjectID)
+	gotProjMu.Lock()
+	remoteProjectID := gotProjectID
+	gotProjMu.Unlock()
+	tbFailIf(t, remoteProjectID != "trav-proj", "expected remote task PEBBLE_PROJECT_ID=%q, got %q", "trav-proj", remoteProjectID)
 }
 func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	t.Parallel()

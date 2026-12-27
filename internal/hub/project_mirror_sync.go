@@ -1,0 +1,1172 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/node"
+	"bot-hub/internal/project"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+	"weak"
+
+	"github.com/jarvisluk/pebble-kit/procutil"
+)
+
+const defaultHubProjectPollInterval, defaultHubProjectDebounce, defaultHubProjectStandbyInterval = 2 * time.Second, 3 * time.Second, 60 * time.Second
+
+type peerMirrorPushReq struct {
+	refNS        string
+	sourceNodeID string
+}
+
+func (h *Hub) Mirrors() *project.MirrorManager {
+	if h == nil {
+		return nil
+	}
+	return h.mirrors
+}
+
+func (h *Hub) SetStandbyMirrorSyncFunc(fn func(ctx context.Context)) {
+	if h == nil {
+		return
+	}
+	h.projectsMu.Lock()
+	h.standbyMirrorSyncFn = fn
+	h.projectsMu.Unlock()
+}
+
+func (h *Hub) SetPeerMirrorPushFunc(fn func(ctx context.Context, projectID, refNamespace, sourceNodeID string)) {
+	if h == nil {
+		return
+	}
+	h.projectsMu.Lock()
+	h.peerMirrorPushFn = fn
+	h.projectsMu.Unlock()
+}
+
+func (h *Hub) EnsureKnownProjectMirror(ctx context.Context, projectID string) error {
+	if h == nil || h.mirrors == nil {
+		return nil
+	}
+	if _, ok := h.findProjectConfig(projectID); !ok {
+		return nil
+	}
+	_, err := h.mirrors.EnsureMirror(ctx, projectID)
+	if err == nil {
+		h.invalidateMirrorDigest(projectID)
+	}
+	return err
+}
+
+func (h *Hub) SetProjectSyncIntervals(poll, debounce, standby time.Duration) {
+	if h == nil {
+		return
+	}
+	h.projectsMu.Lock()
+	h.projectPollInterval, h.projectDebounce, h.projectStandbyInterval = poll, debounce, standby
+	h.projectsMu.Unlock()
+	h.wakeProjectSyncLoop()
+}
+
+func (h *Hub) wakeProjectSyncLoop() {
+	if h == nil || h.projectSyncWake == nil {
+		return
+	}
+	select {
+	case h.projectSyncWake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *Hub) OnMirrorPush(projectID, sourceNodeID string, updatedRefs []project.RefUpdate) {
+	if h == nil || h.isClosed() {
+		return
+	}
+	h.invalidateMirrorDigest(projectID)
+	refNames := make([]string, 0, len(updatedRefs))
+	for _, u := range updatedRefs {
+		if u.Ref != "" {
+			refNames = append(refNames, u.Ref)
+		}
+	}
+	proj, ok := h.findProjectConfig(projectID)
+	if !ok {
+		proj = project.ProjectConfig{ID: projectID, Relay: project.RelayConfig{Mode: project.RelayModeHubMirror, RefNamespace: project.DefaultRefNamespace}}
+	}
+	if sourceNodeID != "" {
+		h.recordMountSync(projectID, sourceNodeID, "", "", false, nil)
+	}
+	h.notifyAfterPush(proj, sourceNodeID, refNames)
+}
+
+func (h *Hub) handleProjectSyncPushed(nodeID string, payload node.ProjectSyncPushedPayload) {
+	if h == nil || h.isClosed() {
+		return
+	}
+	pid := strings.TrimSpace(payload.ProjectID)
+	if pid == "" {
+		return
+	}
+	proj, ok := h.findProjectConfig(pid)
+	if !ok {
+		return
+	}
+	if payload.RootCommit != "" && proj.RootCommit == "" {
+		_ = h.updateProjectMetadataFromProbe(pid, &project.RepoProbe{IsGit: true, RootCommit: payload.RootCommit})
+	}
+	h.recordMountSync(pid, nodeID, "", "", false, nil)
+	h.notifyAfterPush(proj, nodeID, payload.PushedRefs)
+}
+
+func (h *Hub) notifyAfterPush(proj project.ProjectConfig, sourceNodeID string, updatedRefs []string) {
+	h.invalidateMirrorDigest(proj.ID)
+	h.broadcastProjectPolicyToNodes(context.Background(), proj, "node", sourceNodeID, updatedRefs)
+	localID := h.localProjectNodeID()
+	if sourceNodeID != localID {
+		h.queueLocalProjectFetch(proj.ID)
+	} else if sourceNodeID != "" && proj.Relay.EffectiveMode() == project.RelayModeHubMirror {
+		h.schedulePeerMirrorPush(proj.ID, proj.Relay.EffectiveRefNamespace(), sourceNodeID)
+	}
+	h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "node", "nodeId": sourceNodeID, "updatedRefs": updatedRefs, "updatedAt": time.Now().UTC().Format(time.RFC3339)}})
+	h.checkProjectDivergenceAsync(proj)
+}
+
+func (h *Hub) schedulePeerMirrorPush(projectID, refNS, sourceNodeID string) {
+	if h == nil || h.isClosed() || strings.TrimSpace(projectID) == "" || strings.TrimSpace(sourceNodeID) == "" {
+		return
+	}
+	h.projectsMu.Lock()
+	fn := h.peerMirrorPushFn
+	if fn == nil {
+		h.projectsMu.Unlock()
+		return
+	}
+	if h.projectPeerPushInFlight == nil {
+		h.projectPeerPushInFlight = make(map[string]bool)
+	}
+	if h.projectPeerPushPending == nil {
+		h.projectPeerPushPending = make(map[string]peerMirrorPushReq)
+	}
+	if h.projectPeerPushInFlight[projectID] {
+		h.projectPeerPushPending[projectID] = peerMirrorPushReq{refNS: refNS, sourceNodeID: sourceNodeID}
+		h.projectsMu.Unlock()
+		return
+	}
+	h.projectPeerPushInFlight[projectID] = true
+	h.projectsMu.Unlock()
+	if !h.GoBackground(func() {
+		curRefNS, curSourceNodeID := refNS, sourceNodeID
+		for {
+			baseCtx := h.bgCtx
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			pctx, cancel := context.WithTimeout(baseCtx, 45*time.Second)
+			fn(pctx, projectID, curRefNS, curSourceNodeID)
+			cancel()
+			h.projectsMu.Lock()
+			next, hasPending := h.projectPeerPushPending[projectID]
+			if !hasPending || h.isClosed() {
+				delete(h.projectPeerPushInFlight, projectID)
+				delete(h.projectPeerPushPending, projectID)
+				h.projectsMu.Unlock()
+				return
+			}
+			delete(h.projectPeerPushPending, projectID)
+			curRefNS, curSourceNodeID = next.refNS, next.sourceNodeID
+			h.projectsMu.Unlock()
+		}
+	}) {
+		h.projectsMu.Lock()
+		delete(h.projectPeerPushInFlight, projectID)
+		delete(h.projectPeerPushPending, projectID)
+		h.projectsMu.Unlock()
+	}
+}
+
+func (h *Hub) buildNotifyPayload(proj project.ProjectConfig, source, sourceNodeID string, updatedRefs []string) node.ProjectSyncNotifyPayload {
+	sw, swUntracked := proj.Sync.ShadowWIP, proj.Sync.IsShadowWIPUntracked()
+	return node.ProjectSyncNotifyPayload{ProjectID: proj.ID, SourceNodeID: sourceNodeID, Source: source, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, CredEnvVar: proj.Relay.CredEnvVar, AutoPush: cloneBoolPtrHub(proj.Sync.AutoPush), AutoFetch: cloneBoolPtrHub(proj.Sync.AutoFetch), IntervalSec: proj.Sync.EffectiveIntervalSec(), ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, AutoFastForward: proj.Sync.EffectiveAutoFastForward(), ExpectedRoot: proj.RootCommit, UpdatedRefs: append([]string(nil), updatedRefs...), Timestamp: time.Now().Unix()}
+}
+
+func (h *Hub) broadcastProjectPolicyToNodes(ctx context.Context, proj project.ProjectConfig, source, excludeNodeID string, updatedRefs []string) {
+	if h.nodes == nil {
+		return
+	}
+	payload := h.buildNotifyPayload(proj, source, excludeNodeID, updatedRefs)
+	h.nodes.BroadcastProjectSyncNotify(ctx, payload, excludeNodeID)
+}
+
+func (h *Hub) onNodeReconnectedProjects(nodeID string, info node.NodeInfo) {
+	if h == nil || h.nodes == nil || h.isClosed() {
+		return
+	}
+	boundProjects := make(map[string]bool)
+	for _, ws := range info.Workspaces {
+		if pid := strings.TrimSpace(ws.ProjectID); pid != "" && ws.IsSyncEnabled() {
+			boundProjects[pid] = true
+		}
+	}
+	if len(boundProjects) == 0 {
+		return
+	}
+	for _, proj := range h.snapshotProjectConfigs() {
+		if !boundProjects[proj.ID] {
+			continue
+		}
+		payload := h.buildNotifyPayload(proj, "reconnect", "", nil)
+		_ = h.nodes.SendProjectSyncNotify(context.Background(), nodeID, payload)
+	}
+}
+
+func (h *Hub) queueLocalProjectFetch(projectID string) {
+	localID, workspaces, queued := h.localProjectNodeID(), h.snapshotLocalWorkspaces(), false
+	h.projectsMu.Lock()
+	if h.projectMounts == nil {
+		h.projectMounts = make(map[string]*projectMountRuntime)
+	}
+	for _, ws := range workspaces {
+		if strings.TrimSpace(ws.ProjectID) != projectID || !ws.IsSyncEnabled() {
+			continue
+		}
+		key := h.mountRuntimeKey(projectID, localID, ws.Path)
+		st, ok := h.projectMounts[key]
+		if !ok {
+			st = &projectMountRuntime{}
+			h.projectMounts[key] = st
+		}
+		st.fetchQueued, queued = true, true
+	}
+	h.projectsMu.Unlock()
+	if queued {
+		h.wakeProjectSyncLoop()
+	}
+}
+
+func (h *Hub) startProjectSyncLoops() { h.GoBackground(func() { h.runProjectSyncLoop(h.bgCtx) }) }
+
+func (h *Hub) runProjectSyncLoop(ctx context.Context) {
+	for {
+		h.projectsMu.Lock()
+		poll := h.projectPollInterval
+		h.projectsMu.Unlock()
+		if poll <= 0 {
+			poll = defaultHubProjectPollInterval
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			h.projectSyncTick(ctx)
+		case <-h.projectSyncWake:
+			timer.Stop()
+			h.projectSyncTick(ctx)
+		}
+	}
+}
+
+func (h *Hub) projectSyncTick(ctx context.Context) {
+	if ctx.Err() != nil || h.isClosed() {
+		return
+	}
+	projects := h.snapshotProjectConfigs()
+	if len(projects) == 0 {
+		return
+	}
+	projByID := make(map[string]project.ProjectConfig, len(projects))
+	for _, p := range projects {
+		projByID[p.ID] = p
+	}
+	h.projectsMu.Lock()
+	debounce, standbyInterval, standbyFn, lastStandby := h.projectDebounce, h.projectStandbyInterval, h.standbyMirrorSyncFn, h.projectStandbyLastSync
+	h.projectsMu.Unlock()
+	if debounce <= 0 {
+		debounce = defaultHubProjectDebounce
+	}
+	if standbyInterval <= 0 {
+		standbyInterval = defaultHubProjectStandbyInterval
+	}
+	now, localNodeID := time.Now(), h.localProjectNodeID()
+	for _, ws := range h.snapshotLocalWorkspaces() {
+		if ctx.Err() != nil {
+			return
+		}
+		if !ws.IsSyncEnabled() || strings.TrimSpace(ws.Path) == "" {
+			continue
+		}
+		proj, ok := projByID[strings.TrimSpace(ws.ProjectID)]
+		if !ok {
+			continue
+		}
+		remoteURL, credEnv, err := h.localRelayURLForProject(ctx, proj)
+		if err != nil {
+			continue
+		}
+		refNS, autoFF := proj.Relay.EffectiveRefNamespace(), strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
+		if autoFF == "" {
+			autoFF = proj.Sync.EffectiveAutoFastForward()
+		}
+		shadowWIP := proj.Sync.ShadowWIP
+		if ws.ShadowWIP != nil {
+			shadowWIP = *ws.ShadowWIP
+		}
+		reconcileInterval, key := time.Duration(proj.Sync.EffectiveIntervalSec())*time.Second, h.mountRuntimeKey(proj.ID, localNodeID, ws.Path)
+		h.projectsMu.Lock()
+		if h.projectMounts == nil {
+			h.projectMounts = make(map[string]*projectMountRuntime)
+		}
+		st, exists := h.projectMounts[key]
+		if !exists {
+			st = &projectMountRuntime{lastReconcile: now}
+			h.projectMounts[key] = st
+		}
+		needFetch, lastDigest, pendingDigest, pendingSince, dueReconcile := st.fetchQueued, st.lastDigest, st.pendingDigest, st.pendingSince, !st.lastReconcile.IsZero() && now.Sub(st.lastReconcile) >= reconcileInterval
+		h.projectsMu.Unlock()
+		if (needFetch || dueReconcile) && proj.Sync.IsAutoFetch() {
+			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
+				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
+				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, AutoFastForward: autoFF})
+				fcancel()
+				if ferr != nil {
+					h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, ferr)
+					h.projectsMu.Lock()
+					st.fetchQueued = false
+					if dueReconcile {
+						st.lastReconcile = now
+					}
+					h.projectsMu.Unlock()
+				} else if fres == nil || !fres.Deferred {
+					h.projectsMu.Lock()
+					st.fetchQueued = false
+					st.lastError = ""
+					if dueReconcile {
+						st.lastReconcile = now
+					}
+					h.projectsMu.Unlock()
+				}
+			}
+		} else if dueReconcile {
+			h.projectsMu.Lock()
+			st.lastReconcile = now
+			h.projectsMu.Unlock()
+		}
+		if !proj.Sync.IsAutoPush() {
+			continue
+		}
+		dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
+		digest, derr := project.ComputeRefsDigest(dctx, ws.Path)
+		dcancel()
+		if derr != nil {
+			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, derr)
+			continue
+		}
+		if digest == "" {
+			continue
+		}
+		shouldPush := false
+		if digest != lastDigest {
+			if pendingDigest != digest {
+				h.projectsMu.Lock()
+				st.pendingDigest, st.pendingSince = digest, now
+				h.projectsMu.Unlock()
+			} else if now.Sub(pendingSince) >= debounce {
+				shouldPush = true
+			}
+		} else if dueReconcile && shadowWIP {
+			shouldPush = true
+		}
+		if !shouldPush {
+			continue
+		}
+		if busy, _ := project.IsRepoBusy(ws.Path); busy {
+			continue
+		}
+		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && proj.Sync.IsShadowWIPUntracked(), ExpectedRoot: proj.RootCommit})
+		pcancel()
+		if perr != nil {
+			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, perr)
+			continue
+		}
+		if pres == nil || pres.Deferred {
+			continue
+		}
+		h.projectsMu.Lock()
+		if pres.RefsDigest != "" {
+			st.lastDigest = pres.RefsDigest
+		}
+		st.pendingDigest, st.lastReconcile = "", now
+		h.projectsMu.Unlock()
+		h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, nil)
+		if pres.Pushed {
+			h.notifyAfterPush(proj, localNodeID, pres.PushedRefs)
+		}
+	}
+	if h.mirrors != nil {
+		for _, proj := range projects {
+			if ctx.Err() != nil {
+				return
+			}
+			if proj.Relay.EffectiveMode() != project.RelayModeHubMirror || !proj.Upstream.ShouldMirrorFetch() {
+				continue
+			}
+			if config.ContainsEnvRef(proj.Upstream.URL) {
+				continue
+			}
+			interval := time.Duration(proj.Upstream.EffectiveIntervalSec()) * time.Second
+			fp := projectUpstreamFingerprint(proj.Upstream)
+			h.projectsMu.Lock()
+			if h.projectUpstreamState == nil {
+				h.projectUpstreamState = make(map[string]*projectUpstreamSyncState)
+			}
+			ust, seen := h.projectUpstreamState[proj.ID]
+			if !seen {
+				h.projectUpstreamState[proj.ID] = &projectUpstreamSyncState{lastFetch: now, fingerprint: fp}
+				h.projectsMu.Unlock()
+				continue
+			}
+			if ust.fingerprint != fp {
+				ust.fingerprint, ust.consecFailures, ust.nextRetryAt, ust.lastErr, ust.lastLogAt, ust.suppressedLogs = fp, 0, time.Time{}, "", time.Time{}, 0
+			}
+			var due bool
+			if ust.consecFailures > 0 {
+				due = !now.Before(ust.nextRetryAt)
+			} else {
+				due = now.Sub(ust.lastFetch) >= interval
+			}
+			if due {
+				ust.lastFetch = now
+			}
+			h.projectsMu.Unlock()
+			if !due {
+				continue
+			}
+			uctx, ucancel := context.WithTimeout(ctx, 60*time.Second)
+			upRes, upErr := h.mirrors.FetchUpstream(uctx, proj.ID, proj.Upstream.URL, proj.Upstream.CredEnvVar)
+			ucancel()
+			if upErr != nil {
+				h.recordProjectUpstreamFailure(proj.ID, fp, interval, now, upErr)
+				continue
+			}
+			if recoveredFrom := h.recordProjectUpstreamSuccess(proj.ID, proj.Upstream, now); recoveredFrom > 0 {
+				log.Printf("[projects] periodic upstream fetch recovered for %q after %d failure(s)", proj.ID, recoveredFrom)
+			}
+			if upRes != nil && upRes.Changed {
+				h.invalidateMirrorDigest(proj.ID)
+				if upRes.RootCommit != "" || upRes.DefaultBranch != "" {
+					_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{IsGit: true, RootCommit: upRes.RootCommit, DefaultBranch: upRes.DefaultBranch})
+				}
+				h.broadcastProjectPolicyToNodes(ctx, proj, "upstream", "", nil)
+				h.queueLocalProjectFetch(proj.ID)
+				h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "upstream", "updatedAt": upRes.UpdatedAt}})
+				h.checkProjectDivergenceAsync(proj)
+			}
+		}
+	}
+	if standbyFn != nil {
+		due := false
+		if lastStandby.IsZero() {
+			h.projectsMu.Lock()
+			h.projectStandbyLastSync = now
+			h.projectsMu.Unlock()
+		} else if now.Sub(lastStandby) >= standbyInterval {
+			h.projectsMu.Lock()
+			h.projectStandbyLastSync = now
+			h.projectsMu.Unlock()
+			due = true
+		}
+		if due {
+			sctx, scancel := context.WithTimeout(ctx, 60*time.Second)
+			standbyFn(sctx)
+			scancel()
+		}
+	}
+}
+
+var peerMirrorDigestClient = &http.Client{}
+
+const (
+	defaultMirrorDigestCacheTTL    = 2 * time.Minute
+	maxMirrorDigestParallelWorkers = 8
+	maxPeerDigestETagCacheEntries  = 64
+)
+
+type cachedMirrorDigest struct {
+	refNamespace string
+	digest       string
+	ok           bool
+	computedAt   time.Time
+}
+
+type mirrorDigestTarget struct {
+	id string
+	ns string
+}
+
+type mirrorDigestFlight struct {
+	done   chan struct{}
+	result map[string]string
+}
+
+type mirrorDigestCache struct {
+	owner weak.Pointer[Hub]
+
+	mu                  sync.RWMutex
+	ttl                 time.Duration
+	gen                 uint64
+	snapshot            map[string]string
+	snapshotTargetsHash uint64
+	snapshotAt          time.Time
+	snapshotValid       bool
+	perProject          map[string]cachedMirrorDigest
+	projectGen          map[string]uint64
+
+	sfMu     sync.Mutex
+	sfFlight *mirrorDigestFlight
+}
+
+var hubMirrorDigestCaches sync.Map // map[uintptr]*mirrorDigestCache
+
+func (h *Hub) mirrorDigestCache() *mirrorDigestCache {
+	if h == nil {
+		return nil
+	}
+	key := uintptr(unsafe.Pointer(h))
+	if v, ok := hubMirrorDigestCaches.Load(key); ok {
+		if c := v.(*mirrorDigestCache); c.owner.Value() == h {
+			return c
+		}
+	}
+	c := &mirrorDigestCache{
+		owner:      weak.Make(h),
+		ttl:        defaultMirrorDigestCacheTTL,
+		perProject: make(map[string]cachedMirrorDigest),
+		projectGen: make(map[string]uint64),
+	}
+	for {
+		actual, loaded := hubMirrorDigestCaches.LoadOrStore(key, c)
+		if !loaded {
+			runtime.AddCleanup(h, func(k uintptr) {
+				if v, ok := hubMirrorDigestCaches.Load(k); ok {
+					if existing := v.(*mirrorDigestCache); existing.owner.Value() == nil {
+						hubMirrorDigestCaches.CompareAndDelete(k, existing)
+					}
+				}
+			}, key)
+			return c
+		}
+		if existing := actual.(*mirrorDigestCache); existing.owner.Value() == h {
+			return existing
+		}
+		hubMirrorDigestCaches.CompareAndDelete(key, actual)
+	}
+}
+
+// InvalidateMirrorDigest invalidates cached mirror digest entries for projectID
+// (or all projects when projectID is empty) so the next read recomputes fresh refs.
+func (h *Hub) InvalidateMirrorDigest(projectID string) {
+	h.invalidateMirrorDigest(projectID)
+}
+
+func (h *Hub) invalidateMirrorDigest(projectID string) {
+	c := h.mirrorDigestCache()
+	if c == nil {
+		return
+	}
+	pid := strings.TrimSpace(projectID)
+	c.mu.Lock()
+	c.gen++
+	c.snapshotValid = false
+	c.snapshot = nil
+	if pid == "" {
+		clear(c.perProject)
+		for k := range c.projectGen {
+			c.projectGen[k]++
+		}
+	} else {
+		c.projectGen[pid]++
+		delete(c.perProject, pid)
+	}
+	c.mu.Unlock()
+}
+
+func (h *Hub) setMirrorDigestCacheTTLForTest(ttl time.Duration) {
+	if c := h.mirrorDigestCache(); c != nil {
+		c.mu.Lock()
+		c.ttl = ttl
+		c.mu.Unlock()
+	}
+}
+
+func hashMirrorDigestTarget(hw *uint64, id, ns string) {
+	const prime64 = 1099511628211
+	v := *hw
+	for i := 0; i < len(id); i++ {
+		v ^= uint64(id[i])
+		v *= prime64
+	}
+	v ^= 0
+	v *= prime64
+	for i := 0; i < len(ns); i++ {
+		v ^= uint64(ns[i])
+		v *= prime64
+	}
+	v ^= 0xff
+	v *= prime64
+	*hw = v
+}
+
+func (h *Hub) mirrorDigestTargetsHash() (uint64, bool) {
+	if h == nil || h.cfg == nil {
+		return 0, false
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	const offset64 = 14695981039346656037
+	var hash uint64 = offset64
+	hasAny := false
+	for i := range h.cfg.Projects {
+		p := &h.cfg.Projects[i]
+		if p.Relay.EffectiveMode() != project.RelayModeHubMirror {
+			continue
+		}
+		hasAny = true
+		hashMirrorDigestTarget(&hash, p.ID, p.Relay.EffectiveRefNamespace())
+	}
+	return hash, hasAny
+}
+
+func (h *Hub) snapshotMirrorDigestTargets() ([]mirrorDigestTarget, uint64) {
+	if h == nil || h.cfg == nil {
+		return nil, 0
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	const offset64 = 14695981039346656037
+	var hash uint64 = offset64
+	targets := make([]mirrorDigestTarget, 0, len(h.cfg.Projects))
+	for i := range h.cfg.Projects {
+		p := &h.cfg.Projects[i]
+		if p.Relay.EffectiveMode() != project.RelayModeHubMirror {
+			continue
+		}
+		ns := p.Relay.EffectiveRefNamespace()
+		targets = append(targets, mirrorDigestTarget{id: p.ID, ns: ns})
+		hashMirrorDigestTarget(&hash, p.ID, ns)
+	}
+	return targets, hash
+}
+
+func cloneMirrorDigestMap(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func (h *Hub) mirrorRefsDigestCached(projectID, refNamespace string) (string, bool) {
+	if h == nil || h.mirrors == nil {
+		return "", false
+	}
+	c := h.mirrorDigestCache()
+	if c == nil {
+		return h.mirrors.MirrorRefsDigest(projectID, refNamespace)
+	}
+	now := time.Now()
+	c.mu.RLock()
+	ttl := c.ttl
+	if entry, ok := c.perProject[projectID]; ok && entry.refNamespace == refNamespace && now.Sub(entry.computedAt) < ttl {
+		c.mu.RUnlock()
+		return entry.digest, entry.ok
+	}
+	startProjGen := c.projectGen[projectID]
+	c.mu.RUnlock()
+
+	digest, ok := h.mirrors.MirrorRefsDigest(projectID, refNamespace)
+	computedAt := time.Now()
+
+	c.mu.Lock()
+	if c.projectGen[projectID] == startProjGen {
+		c.perProject[projectID] = cachedMirrorDigest{
+			refNamespace: refNamespace,
+			digest:       digest,
+			ok:           ok,
+			computedAt:   computedAt,
+		}
+	}
+	c.mu.Unlock()
+	return digest, ok
+}
+
+func (h *Hub) ProjectMirrorDigests() map[string]string {
+	if h == nil || h.mirrors == nil {
+		return make(map[string]string)
+	}
+	targetsHash, hasAny := h.mirrorDigestTargetsHash()
+	if !hasAny {
+		return make(map[string]string)
+	}
+	c := h.mirrorDigestCache()
+	now := time.Now()
+	c.mu.RLock()
+	if c.snapshotValid && c.snapshotTargetsHash == targetsHash && now.Sub(c.snapshotAt) < c.ttl {
+		out := cloneMirrorDigestMap(c.snapshot)
+		c.mu.RUnlock()
+		return out
+	}
+	c.mu.RUnlock()
+
+	c.sfMu.Lock()
+	if flight := c.sfFlight; flight != nil {
+		c.sfMu.Unlock()
+		<-flight.done
+		return cloneMirrorDigestMap(flight.result)
+	}
+	flight := &mirrorDigestFlight{done: make(chan struct{})}
+	c.sfFlight = flight
+	c.sfMu.Unlock()
+
+	result := h.computeProjectMirrorDigestsLockedFlight(c)
+
+	c.sfMu.Lock()
+	flight.result = result
+	c.sfFlight = nil
+	close(flight.done)
+	c.sfMu.Unlock()
+	return cloneMirrorDigestMap(result)
+}
+
+func (h *Hub) computeProjectMirrorDigestsLockedFlight(c *mirrorDigestCache) map[string]string {
+	targets, targetsHash := h.snapshotMirrorDigestTargets()
+	if len(targets) == 0 {
+		return make(map[string]string)
+	}
+	now := time.Now()
+	c.mu.RLock()
+	ttl := c.ttl
+	if c.snapshotValid && c.snapshotTargetsHash == targetsHash && now.Sub(c.snapshotAt) < ttl {
+		out := cloneMirrorDigestMap(c.snapshot)
+		c.mu.RUnlock()
+		return out
+	}
+	startGen := c.gen
+	type missingItem struct {
+		idx          int
+		id           string
+		ns           string
+		startProjGen uint64
+		digest       string
+		ok           bool
+	}
+	resolved := make([]cachedMirrorDigest, len(targets))
+	var missing []missingItem
+	for i, t := range targets {
+		if entry, ok := c.perProject[t.id]; ok && entry.refNamespace == t.ns && now.Sub(entry.computedAt) < ttl {
+			resolved[i] = entry
+		} else {
+			missing = append(missing, missingItem{
+				idx:          i,
+				id:           t.id,
+				ns:           t.ns,
+				startProjGen: c.projectGen[t.id],
+			})
+		}
+	}
+	c.mu.RUnlock()
+
+	if len(missing) == 1 {
+		missing[0].digest, missing[0].ok = h.mirrors.MirrorRefsDigest(missing[0].id, missing[0].ns)
+	} else if len(missing) > 1 {
+		workers := maxMirrorDigestParallelWorkers
+		if len(missing) < workers {
+			workers = len(missing)
+		}
+		if cpu := runtime.NumCPU(); cpu > 0 && cpu < workers {
+			workers = cpu
+		}
+		jobs := make(chan int, len(missing))
+		for i := range missing {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					missing[i].digest, missing[i].ok = h.mirrors.MirrorRefsDigest(missing[i].id, missing[i].ns)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	computedAt := time.Now()
+	out := make(map[string]string, len(targets))
+	c.mu.Lock()
+	for _, m := range missing {
+		entry := cachedMirrorDigest{
+			refNamespace: m.ns,
+			digest:       m.digest,
+			ok:           m.ok,
+			computedAt:   computedAt,
+		}
+		resolved[m.idx] = entry
+		if c.projectGen[m.id] == m.startProjGen {
+			c.perProject[m.id] = entry
+		}
+	}
+	for i, t := range targets {
+		if resolved[i].ok {
+			out[t.id] = resolved[i].digest
+		}
+	}
+	if c.gen == startGen {
+		c.snapshot = out
+		c.snapshotTargetsHash = targetsHash
+		c.snapshotAt = computedAt
+		c.snapshotValid = true
+	}
+	c.mu.Unlock()
+	return out
+}
+
+type peerDigestETagEntry struct {
+	etag    string
+	digests map[string]string
+}
+
+var (
+	peerDigestETagMu    sync.RWMutex
+	peerDigestETagCache = make(map[string]peerDigestETagEntry)
+)
+
+func peerDigestETagKey(baseURL, token string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(baseURL))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(token))
+	return fmt.Sprintf("%s#%x", baseURL, h.Sum64())
+}
+
+func fetchPeerMirrorDigests(ctx context.Context, cli *http.Client, baseURL, token string) (map[string]string, bool, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/api/projects/mirrors/digests", nil)
+	if err != nil {
+		return nil, false, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	cacheKey := peerDigestETagKey(baseURL, token)
+	peerDigestETagMu.RLock()
+	cached, hasCached := peerDigestETagCache[cacheKey]
+	peerDigestETagMu.RUnlock()
+	if hasCached && cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
+	if cli == nil {
+		cli = peerMirrorDigestClient
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotModified && hasCached && cached.digests != nil {
+		return cloneMirrorDigestMap(cached.digests), true, nil
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return nil, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("peer mirror digests returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Digests map[string]string `json:"digests"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Digests == nil {
+		return nil, false, nil
+	}
+	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+		peerDigestETagMu.Lock()
+		if len(peerDigestETagCache) >= maxPeerDigestETagCacheEntries {
+			clear(peerDigestETagCache)
+		}
+		peerDigestETagCache[cacheKey] = peerDigestETagEntry{
+			etag:    etag,
+			digests: cloneMirrorDigestMap(payload.Digests),
+		}
+		peerDigestETagMu.Unlock()
+	}
+	return payload.Digests, true, nil
+}
+
+func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerToken string) (int, error) {
+	return h.SyncProjectMirrorsFromPeerWithDigests(ctx, peerBaseURL, peerToken, nil, false)
+}
+
+func (h *Hub) ProjectMirrorsNeedSync(ctx context.Context, cli *http.Client, peerBaseURL, peerToken string) (map[string]string, bool, bool) {
+	if h == nil || h.mirrors == nil {
+		return nil, false, false
+	}
+	projects := h.snapshotProjectConfigs()
+	if len(projects) == 0 {
+		return nil, true, false
+	}
+	peerDigests, hasPeerDigests, digestErr := fetchPeerMirrorDigests(ctx, cli, strings.TrimRight(strings.TrimSpace(peerBaseURL), "/"), strings.TrimSpace(peerToken))
+	if digestErr != nil {
+		return nil, false, false
+	}
+	if !hasPeerDigests {
+		for _, proj := range projects {
+			if proj.Relay.EffectiveMode() == project.RelayModeHubMirror {
+				return nil, false, true
+			}
+		}
+		return nil, false, false
+	}
+	for _, proj := range projects {
+		if proj.Relay.EffectiveMode() != project.RelayModeHubMirror {
+			continue
+		}
+		peerDigest, existsOnPeer := peerDigests[proj.ID]
+		if localDigest, hasLocal := h.mirrorRefsDigestCached(proj.ID, proj.Relay.EffectiveRefNamespace()); (!existsOnPeer && (!hasLocal || localDigest == "")) || (existsOnPeer && hasLocal && localDigest == peerDigest) {
+			continue
+		}
+		return peerDigests, true, true
+	}
+	return peerDigests, true, false
+}
+
+func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBaseURL, peerToken string, preloadedDigests map[string]string, hasPreloadedDigests bool) (int, error) {
+	if h == nil || h.mirrors == nil {
+		return 0, errors.New("mirror manager unavailable")
+	}
+	base := strings.TrimRight(strings.TrimSpace(peerBaseURL), "/")
+	if base == "" {
+		return 0, errors.New("peer base URL is required")
+	}
+	if err := project.ValidateRemoteURL(base); err != nil {
+		return 0, err
+	}
+	if parsedBase, perr := url.Parse(base); perr != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return 0, &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: "peerBaseURL must be an http:// or https:// URL without credentials, query, or fragment"}
+	}
+	projects := h.snapshotProjectConfigs()
+	if len(projects) == 0 {
+		return 0, nil
+	}
+	var extraEnv []string
+	tok := strings.TrimSpace(peerToken)
+	if strings.ContainsAny(tok, "\r\n\x00") {
+		return 0, errors.New("peer token contains invalid control characters")
+	}
+	if tok != "" {
+		extraEnv = append(extraEnv, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
+	}
+	peerDigests, hasPeerDigests := preloadedDigests, hasPreloadedDigests
+	if !hasPeerDigests {
+		var digestErr error
+		peerDigests, hasPeerDigests, digestErr = fetchPeerMirrorDigests(ctx, nil, base, tok)
+		if digestErr != nil {
+			return 0, fmt.Errorf("fetch peer mirror digests: %w", digestErr)
+		}
+	}
+	targets := make([]project.ProjectConfig, 0, len(projects))
+	for _, proj := range projects {
+		if proj.Relay.EffectiveMode() != project.RelayModeHubMirror {
+			continue
+		}
+		if hasPeerDigests {
+			peerDigest, existsOnPeer := peerDigests[proj.ID]
+			localDigest, hasLocal := h.mirrorRefsDigestCached(proj.ID, proj.Relay.EffectiveRefNamespace())
+			if !existsOnPeer && (!hasLocal || localDigest == "") {
+				continue
+			}
+			if existsOnPeer && hasLocal && localDigest == peerDigest {
+				continue
+			}
+		}
+		targets = append(targets, proj)
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+	workers := 4
+	if len(targets) < workers {
+		workers = len(targets)
+	}
+	baseEnv := filterMirrorGitEnv(os.Environ())
+	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
+	baseEnv = append(baseEnv, extraEnv...)
+	var synced atomic.Int64
+	var errMu sync.Mutex
+	var firstErr error
+	var jobs = make(chan project.ProjectConfig, len(targets))
+	var wg sync.WaitGroup
+	for _, proj := range targets {
+		jobs <- proj
+	}
+	close(jobs)
+	recordErr := func(err error) {
+		if err == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for proj := range jobs {
+				if ctx.Err() != nil {
+					recordErr(ctx.Err())
+					return
+				}
+				mirrorPath, err := h.mirrors.EnsureMirror(ctx, proj.ID)
+				if err != nil {
+					recordErr(err)
+					continue
+				}
+				ns := proj.Relay.EffectiveRefNamespace()
+				beforeDigest, _ := h.mirrorRefsDigestCached(proj.ID, ns)
+				peerGitURL := base + "/api/git/" + proj.ID + ".git"
+				args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "fetch", "--prune", "--no-tags", peerGitURL, fmt.Sprintf("+%s/*:%s/*", ns, ns), fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix)}
+				skipNotFound, fetchErr := func() (bool, error) {
+					unlock := h.mirrors.LockProject(proj.ID)
+					defer unlock()
+					cmd := exec.CommandContext(ctx, "git", args...)
+					procutil.HideWindowNoConsole(cmd)
+					cmd.Env = baseEnv
+					var stderr bytes.Buffer
+					cmd.Stderr = &stderr
+					if err := cmd.Run(); err != nil {
+						msg := strings.TrimSpace(stderr.String())
+						if tok != "" && len(tok) >= 4 {
+							msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+						}
+						if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
+							return true, nil
+						}
+						return false, fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg)
+					}
+					h.mirrors.InvalidateInspectCache(proj.ID)
+					return false, nil
+				}()
+				if skipNotFound {
+					continue
+				}
+				if fetchErr != nil {
+					recordErr(fetchErr)
+					continue
+				}
+				synced.Add(1)
+				h.invalidateMirrorDigest(proj.ID)
+				if afterDigest, ok := h.mirrorRefsDigestCached(proj.ID, ns); !ok || afterDigest != beforeDigest {
+					h.broadcastProjectPolicyToNodes(ctx, proj, "peer_mirror", "", nil)
+					h.queueLocalProjectFetch(proj.ID)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return int(synced.Load()), firstErr
+}
+
+func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToken, projectID, refNamespace, sourceNodeID string) error {
+	if h == nil || h.mirrors == nil {
+		return errors.New("mirror manager unavailable")
+	}
+	if err := project.ValidateProjectID(projectID); err != nil {
+		return err
+	}
+	if err := project.ValidateNodeID(sourceNodeID); err != nil {
+		return err
+	}
+	ns, err := project.NormalizeRefNamespace(refNamespace)
+	if err != nil {
+		return err
+	}
+	base := strings.TrimRight(strings.TrimSpace(peerBaseURL), "/")
+	if base == "" {
+		return errors.New("peer base URL is required")
+	}
+	if err := project.ValidateRemoteURL(base); err != nil {
+		return err
+	}
+	if parsedBase, perr := url.Parse(base); perr != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: "peerBaseURL must be an http:// or https:// URL without credentials, query, or fragment"}
+	}
+	tok := strings.TrimSpace(peerToken)
+	if strings.ContainsAny(tok, "\r\n\x00") {
+		return errors.New("peer token contains invalid control characters")
+	}
+	if !h.mirrors.MirrorExists(projectID) {
+		return nil
+	}
+	mirrorPath, err := h.mirrors.MirrorPath(projectID)
+	if err != nil {
+		return err
+	}
+	baseEnv := filterMirrorGitEnv(os.Environ())
+	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
+	if tok != "" {
+		baseEnv = append(baseEnv, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
+	}
+	peerGitURL := base + "/api/git/" + projectID + ".git"
+	refspec := fmt.Sprintf("+%s/%s/*:%s/%s/*", ns, sourceNodeID, ns, sourceNodeID)
+	args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "push", "--prune", "--no-tags", peerGitURL, refspec}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	procutil.HideWindowNoConsole(cmd)
+	cmd.Env = baseEnv
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if tok != "" && len(tok) >= 4 {
+			msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("push mirror %q to peer: %s", projectID, msg)
+	}
+	return nil
+}
+
+func filterMirrorGitEnv(base []string) []string {
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		switch {
+		case k == "GIT_DIR", k == "GIT_WORK_TREE", k == "GIT_INDEX_FILE", k == "GIT_OBJECT_DIRECTORY", k == "GIT_ALTERNATE_OBJECT_DIRECTORIES", k == "GIT_TERMINAL_PROMPT", k == "GIT_CONFIG_COUNT", k == "GIT_CONFIG_PARAMETERS", k == "GIT_EXTERNAL_DIFF", k == "GIT_CURL_VERBOSE", k == "GIT_TRACE_CURL", k == "GIT_TRACE_CURL_NO_DATA", strings.HasPrefix(k, "GIT_CONFIG_KEY_"), strings.HasPrefix(k, "GIT_CONFIG_VALUE_"):
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}

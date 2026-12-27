@@ -253,7 +253,7 @@ func (h *Hub) cachedRemoteMCPCatalog(ctx context.Context, nodeID string, summary
 		if summaryOnly {
 			rawArgs, _ = json.Marshal(mcpCatalogRequest{SummaryOnly: true})
 		}
-		res, err := h.callRemoteProjectRPC(fctx, nodeID, ActionMCPCatalog, rawArgs, defaultMCPCatalogTimeout)
+		res, err := h.callRemoteNodeRPC(fctx, nodeID, "", ActionMCPCatalog, rawArgs, defaultMCPCatalogTimeout)
 		if err != nil || res == nil || !res.OK || strings.TrimSpace(res.Output) == "" {
 			return nil
 		}
@@ -629,7 +629,7 @@ func (h *Hub) CallFederatedMCP(ctx context.Context, req mcp.RemoteMCPCallRequest
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
-	res, err := h.callRemoteProjectRPC(callCtx, target, ActionMCPCall, req, defaultMCPCallTimeout)
+	res, err := h.callRemoteNodeRPC(callCtx, target, "", ActionMCPCall, req, defaultMCPCallTimeout)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && !req.Idempotent {
 			return "", true, context.DeadlineExceeded
