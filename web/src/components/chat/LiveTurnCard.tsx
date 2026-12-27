@@ -235,7 +235,7 @@ const LiveProseStableHtml: React.FC<{ html: string }> = React.memo(({ html }) =>
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
   ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
     const displayedText = useStreamDrip(text, isActive);
-    const hasFencedCode = displayedText.includes('```') || text.includes('```');
+    const hasFencedCode = displayedText.includes('```') || (text !== displayedText && text.includes('```'));
     const hlVer = useSyncExternalStore(
       hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE,
       hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION,
@@ -402,7 +402,6 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
       liveTurn.turnId,
       liveTurn.segments,
       liveTurn.steps,
-      liveTurn.plan,
       liveTurn.startedAt,
     ]
   );
@@ -529,8 +528,8 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     return items;
   }, [expanded, timeline.length, liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
 
-  const hasRawText = Boolean(liveTurn.text && liveTurn.text.trim());
-  const showRawTextHtml = expanded && drawerHistory.length === 0 && hasRawText;
+  const hasRawText = expanded && drawerHistory.length === 0 && Boolean(liveTurn.text && liveTurn.text.trim());
+  const showRawTextHtml = hasRawText;
   const rawTextHtml = useMemo(
     () =>
       showRawTextHtml

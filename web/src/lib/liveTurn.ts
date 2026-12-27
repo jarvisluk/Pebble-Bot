@@ -420,34 +420,37 @@ function mergeInterimFields(
 
 function stepsFromStatus(live: LiveTurnFromStatus, fallbackTs: number): LiveTurnToolStep[] {
   if (Array.isArray(live.steps)) {
-    return trimSteps(
-      live.steps
-        .filter((s) => s && (!s.kind || s.kind === 'tool') && str(s.tool))
-        .map((s, i) => {
-          const order = posNum(s.order);
-          const step: LiveTurnToolStep = {
-            seq: num(s.seq, i + 1),
-            kind: 'tool' as const,
-            tool: str(s.tool),
-            createdAt: toEpochMs(s.createdAt, fallbackTs),
-          };
-          if (order !== undefined) step.order = order;
-          return step;
-        })
-    );
+    const out: LiveTurnToolStep[] = [];
+    for (let i = 0; i < live.steps.length; i += 1) {
+      const s = live.steps[i];
+      if (!s || (s.kind && s.kind !== 'tool')) continue;
+      const tool = str(s.tool);
+      if (!tool) continue;
+      const order = posNum(s.order);
+      const step: LiveTurnToolStep = {
+        seq: num(s.seq, out.length + 1),
+        kind: 'tool' as const,
+        tool,
+        createdAt: toEpochMs(s.createdAt, fallbackTs),
+      };
+      if (order !== undefined) step.order = order;
+      out.push(step);
+    }
+    return trimSteps(out);
   }
   if (Array.isArray(live.tools)) {
-    return trimSteps(
-      live.tools
-        .map((tool) => str(tool))
-        .filter(Boolean)
-        .map((tool, i) => ({
-          seq: i + 1,
-          kind: 'tool' as const,
-          tool,
-          createdAt: fallbackTs,
-        }))
-    );
+    const out: LiveTurnToolStep[] = [];
+    for (let i = 0; i < live.tools.length; i += 1) {
+      const tool = str(live.tools[i]);
+      if (!tool) continue;
+      out.push({
+        seq: out.length + 1,
+        kind: 'tool' as const,
+        tool,
+        createdAt: fallbackTs,
+      });
+    }
+    return trimSteps(out);
   }
   return [];
 }

@@ -23,7 +23,6 @@ import { prefersReducedMotion } from '../../lib/reducedMotion';
 import { botColor, parseIsoMs } from '../../lib/theme';
 import {
   computeReadUserMessageIds,
-  effectiveUserQueuedCount,
   filterUserQueuedItems,
   findLiveTurnInsertIndex,
   groupTimelineOverlays,
@@ -409,7 +408,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     [tasks, stageTaskIds]
   );
   const userQueuedItems = useMemo(() => filterUserQueuedItems(queuedItems), [queuedItems]);
-  const effectiveQueuedCount = effectiveUserQueuedCount(queuedItems, queuedCount || activeBot?.queued || 0);
+  const effectiveQueuedCount =
+    queuedItems.length === 0
+      ? Math.max(0, Math.floor((queuedCount || activeBot?.queued || 0) || 0))
+      : userQueuedItems.length;
   const hasInlineLive = Boolean(liveMeta && !activeBot?.compacting);
   const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
   const liveSessionId = liveMeta?.sessionId;

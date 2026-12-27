@@ -2,6 +2,16 @@ import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from '
 import { resolveUserSendStatusView } from '../../lib/chatOutbox';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => import('../ActionCard').then((m) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => import('./ChatErrorCard').then((m) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => import('../stage/StageJumpCard').then((m) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => import('./SubBotCard').then((m) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
 const EMPTY_MEDIA: MessageMedia[] = [];
+const EMPTY_TOOLS: string[] = [];
+function hasNonWhitespace(s?: string): boolean {
+  if (!s) return false;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c > 32 && c < 160) return true;
+    if (c >= 160) return /\S/.test(s);
+  }
+  return false;
+}
 const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const NOOP_HL_SUBSCRIBE = () => () => {}; const ZERO_HL_VERSION = () => 0; interface CollabRowProps { peerId: string; peerName: string; peerColor?: string; peerAvatar?: string; midsAttr: string; itemCount: number; createdAt: string; showStamp: boolean; freshClass: string; lang: ResolvedLang; onOpenCollab?: (peerId: string) => void; }
 const CollabRowInner: React.FC<CollabRowProps> = ({ peerId, peerName, peerColor, peerAvatar, midsAttr, itemCount, createdAt, showStamp, freshClass, lang, onOpenCollab }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const stampLabel = useMemo(() => (showStamp ? formatStamp(createdAt, lang) : ''), [showStamp, createdAt, lang]); return (<>{stampLabel ? <div className="stamp">{stampLabel}</div> : null}<div className={`msg bot collab-row${freshClass}`} data-mids={midsAttr}><button type="button" className="collab-chip" style={peerColor ? ({ '--bot-accent': peerColor } as React.CSSProperties) : undefined} onClick={() => peerId && onOpenCollab?.(peerId)}><BotAvatar id={peerId} bots={EMPTY_BOTS} avatar={peerAvatar} color={peerColor} /><span className="collab-chip-txt">{t('collabWith', { peer: peerName })} · {t('collabCount', { count: itemCount })}</span><svg className="collab-chip-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6" /></svg></button></div></>);
@@ -133,8 +143,17 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const { toolCount, durText, baseFoot, ctxFoot, costFoot } = metaFoot;
   if (m.role === 'user') {
     const via = m.from && !['web', 'user', 'cli'].includes(m.from) ? (<div className="label">{t('fromLabel', { from: m.from })}</div>) : null;
-    const userFiles = m.media && m.media.length > 0 ? m.media.filter((x) => !isImageMedia(x)) : EMPTY_MEDIA;
-    const hasText = Boolean(m.text && m.text.trim());
+    let userFiles: MessageMedia[] = EMPTY_MEDIA;
+    if (m.media && m.media.length > 0) {
+      for (let i = 0; i < m.media.length; i += 1) {
+        const item = m.media[i];
+        if (!isImageMedia(item)) {
+          if (userFiles === EMPTY_MEDIA) userFiles = [];
+          userFiles.push(item);
+        }
+      }
+    }
+    const hasText = hasNonWhitespace(m.text);
     const showBubble = hasText || userFiles.length > 0 || Boolean(m.replyTo);
     const sendView = resolveUserSendStatusView(m);
     const isSending = sendView.kind === 'sending';
@@ -204,7 +223,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   }
   if (m.role === 'assistant') {
     const rt = m.from && m.from.startsWith('routine:') ? (<div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>) : null; const taskStage = m.stage && m.stage.kind === 'task' && m.stage.taskId && !hasStageTask ? m.stage : null; const taskStageStatus = taskStage?.subtitle || 'completed'; const taskStageStatusKey = `taskStatus_${taskStageStatus}`; const taskStageStatusLabel = translate(lang, taskStageStatusKey) === taskStageStatusKey ? taskStageStatus : t(taskStageStatusKey);
-    let assistantImages: MessageMedia[] = EMPTY_MEDIA; let assistantFiles: MessageMedia[] = EMPTY_MEDIA; if (m.media && m.media.length > 0) { for (let i = 0; i < m.media.length; i += 1) { const item = m.media[i]; if (isImageMedia(item)) { if (assistantImages === EMPTY_MEDIA) assistantImages = []; assistantImages.push(item); } else { if (assistantFiles === EMPTY_MEDIA) assistantFiles = []; assistantFiles.push(item); } } } const hasText = Boolean(m.text && m.text.trim()); const hasBubbleContent = Boolean(m.replyTo) || hasText || assistantFiles.length > 0 || Boolean(taskStage);
+    let assistantImages: MessageMedia[] = EMPTY_MEDIA; let assistantFiles: MessageMedia[] = EMPTY_MEDIA; if (m.media && m.media.length > 0) { for (let i = 0; i < m.media.length; i += 1) { const item = m.media[i]; if (isImageMedia(item)) { if (assistantImages === EMPTY_MEDIA) assistantImages = []; assistantImages.push(item); } else { if (assistantFiles === EMPTY_MEDIA) assistantFiles = []; assistantFiles.push(item); } } } const hasText = hasNonWhitespace(m.text); const hasBubbleContent = Boolean(m.replyTo) || hasText || assistantFiles.length > 0 || Boolean(taskStage);
     const collapsible = hasText && shouldCollapseBubbleText(m.text);
     const collapsed = collapsible && !effectiveBubbleExpanded;
     return (
@@ -227,7 +246,18 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   }
   if (m.role === 'agent_reply') {
     if (!showTools) return null;
-    const tools = m.tools?.filter(Boolean) || []; const semanticSummary = formatToolSummary(tools, t); const summaryDur = (m.durationMs || 0) >= 1000 ? durText : ''; const summaryMeta = [!semanticSummary && toolCount > 0 ? t('msgToolCalls', { count: toolCount }) : '', summaryDur] .filter(Boolean) .join(' · ');
+    let tools: string[] = EMPTY_TOOLS;
+    if (m.tools && m.tools.length > 0) {
+      let hasFalsy = false;
+      for (let i = 0; i < m.tools.length; i += 1) {
+        if (!m.tools[i]) {
+          hasFalsy = true;
+          break;
+        }
+      }
+      tools = hasFalsy ? m.tools.filter(Boolean) : m.tools;
+    }
+    const semanticSummary = formatToolSummary(tools, t); const summaryDur = (m.durationMs || 0) >= 1000 ? durText : ''; const summaryMeta = [!semanticSummary && toolCount > 0 ? t('msgToolCalls', { count: toolCount }) : '', summaryDur] .filter(Boolean) .join(' · ');
     return (
       <>
         {stampEl}

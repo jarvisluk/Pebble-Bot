@@ -30,6 +30,7 @@ function normalizeToolBaseName(raw: string): string { let s = raw.trim().toLower
 const TOOL_CACHE_MAX = 512;
 const classifyToolCache = new Map<string, ToolCategory>();
 const normalizeLabelCache = new Map<string, string>();
+const formatChipLabelCache = new Map<string, string>();
 const EMPTY_TOOL_COUNTS: ToolCategoryCounts = Object.freeze({ read: 0, edit: 0, run: 0, search: 0, other: 0, total: 0 });
 const toolCountsCache = new WeakMap<readonly string[], { len: number; counts: ToolCategoryCounts }>();
 export function classifyToolName(raw: string): ToolCategory {
@@ -128,8 +129,14 @@ function extractPrimaryCommand(cmd: string): string {
   return cmd;
 }
 export function formatToolChipLabel(raw: string): string {
+  const cached = formatChipLabelCache.get(raw);
+  if (cached !== undefined) return cached;
   const normalized = normalizeToolLabel(raw);
-  if (!normalized) return '';
+  if (!normalized) {
+    if (formatChipLabelCache.size >= TOOL_CACHE_MAX) formatChipLabelCache.clear();
+    formatChipLabelCache.set(raw, '');
+    return '';
+  }
   let body = normalized;
   let suffix = '';
   const mulIdx = normalized.lastIndexOf('\u00d7');
@@ -150,22 +157,27 @@ export function formatToolChipLabel(raw: string): string {
       treatedAsFile = true;
     }
   }
+  let result: string;
   if (!treatedAsFile && RE_SHELL_META.test(body)) {
-    return `${extractPrimaryCommand(body)}${suffix}`;
-  }
-  if (body.includes('/') || body.includes('\\')) {
-    const parts = body.replace(/\\/g, '/').split('/').filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
-    if (parts.length > 0) {
-      const file = parts[parts.length - 1];
-      if (parts.length >= 2) {
-        const parentFile = `${parts[parts.length - 2]}/${file}`;
-        body = parentFile.length <= MAX_TOOL_CHIP_PATH_CHARS ? parentFile : file;
-      } else {
-        body = file;
+    result = `${extractPrimaryCommand(body)}${suffix}`;
+  } else {
+    if (body.includes('/') || body.includes('\\')) {
+      const parts = body.replace(/\\/g, '/').split('/').filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+      if (parts.length > 0) {
+        const file = parts[parts.length - 1];
+        if (parts.length >= 2) {
+          const parentFile = `${parts[parts.length - 2]}/${file}`;
+          body = parentFile.length <= MAX_TOOL_CHIP_PATH_CHARS ? parentFile : file;
+        } else {
+          body = file;
+        }
       }
     }
+    result = `${body}${suffix}`;
   }
-  return `${body}${suffix}`;
+  if (formatChipLabelCache.size >= TOOL_CACHE_MAX) formatChipLabelCache.clear();
+  formatChipLabelCache.set(raw, result);
+  return result;
 }
 const EMPTY_TOOL_CHIPS: string[] = [];
 export function aggregateToolChips(steps: Array<{ tool: string; }>): string[] {

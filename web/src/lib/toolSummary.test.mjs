@@ -27,3 +27,16 @@ test('formatToolChipLabel keeps readable command head for piped and redirected s
     "ssh macbook 'echo a | b'"
   );
 });
+test('formatToolChipLabel cache returns identical values across repeated calls and empty/eviction cases', () => {
+  assert.equal(formatToolChipLabel(''), '');
+  assert.equal(formatToolChipLabel('   '), '');
+  const sample = 'File /Users/junrong/codespace/bot-hub/web/src/components/chat/MessageRow.tsx \u00d75';
+  assert.equal(formatToolChipLabel(sample), 'chat/MessageRow.tsx \u00d75');
+  assert.equal(formatToolChipLabel(sample), 'chat/MessageRow.tsx \u00d75');
+  for (let i = 0; i < 600; i += 1) {
+    const k = `File /tmp/dir_${i}/file_${i}.ts`;
+    assert.equal(formatToolChipLabel(k), `dir_${i}/file_${i}.ts`);
+  }
+  assert.equal(formatToolChipLabel(sample), 'chat/MessageRow.tsx \u00d75');
+});
+
