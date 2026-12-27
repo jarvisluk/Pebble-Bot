@@ -62,7 +62,10 @@ struct SettingsContextStatsSection: View {
                     refreshStats()
                 } label: {
                     HubLoadingLabel(loading: refreshing) {
-                        Text(hub.t("refresh")).hubTouchTarget()
+                        Text(hub.t("refresh"))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .hubTouchTarget()
                     }
                 }
                 .buttonStyle(.borderless)

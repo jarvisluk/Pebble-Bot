@@ -359,6 +359,7 @@ struct SettingsQuotaTab: View {
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var error: String
 
     @State private var byNode: [String: HarnessQuotasResp] = [:]
@@ -460,42 +461,16 @@ struct SettingsQuotaTab: View {
                 Text(hub.t("quotaIntro"))
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let updated = updatedText {
-                            Text(hub.t("quotaUpdatedAt", ["time": updated]))
-                                .font(AppFont.font(.caption, design: .monospaced))
-                                .foregroundStyle(p.mute)
-                        }
-                        Text(hub.t("quotaChartToggleHint"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        quotaOverviewMeta(updatedText: updatedText)
+                        quotaOverviewActions
                     }
-                    Spacer(minLength: 4)
-                    HStack(spacing: 6) {
-                        Button {
-                            let next = !hideAccounts
-                            if next {
-                                maskSalt = UInt64.random(in: 1...UInt64.max)
-                            }
-                            hideAccounts = next
-                        } label: {
-                            Image(systemName: hideAccounts ? "eye" : "eye.slash")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
-                        .accessibilityLabel(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
-                        .help(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
-                        Button {
-                            Task { await loadAll(fresh: true) }
-                        } label: {
-                            HubLoadingLabel(loading: refreshing) {
-                                Label(hub.t(refreshing ? "quotaRefreshing" : "quotaRefresh"), systemImage: "arrow.clockwise")
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
-                        .disabled(loading || refreshing)
+                } else {
+                    HStack(alignment: .center, spacing: 10) {
+                        quotaOverviewMeta(updatedText: updatedText)
+                        quotaOverviewActions
                     }
                 }
             }
@@ -543,9 +518,13 @@ struct SettingsQuotaTab: View {
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
                         .multilineTextAlignment(.center)
-                    Button(hub.t("quotaOpenModels")) {
+                    Button {
                         router.modelsSubTab = .engines
                         router.selectSettingsTab(.models)
+                    } label: {
+                        Text(hub.t("quotaOpenModels"))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
@@ -634,6 +613,64 @@ struct SettingsQuotaTab: View {
     }
 
     @ViewBuilder
+    private func quotaOverviewMeta(updatedText: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let updated = updatedText {
+                Text(hub.t("quotaUpdatedAt", ["time": updated]))
+                    .font(AppFont.font(.caption, design: .monospaced))
+                    .foregroundStyle(p.mute)
+                    .lineLimit(1)
+            }
+            Text(hub.t("quotaChartToggleHint"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var quotaOverviewActions: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Button {
+                let next = !hideAccounts
+                if next {
+                    maskSalt = UInt64.random(in: 1...UInt64.max)
+                }
+                hideAccounts = next
+            } label: {
+                ZStack {
+                    Text(" ")
+                        .hidden()
+                        .accessibilityHidden(true)
+                    Image(systemName: hideAccounts ? "eye" : "eye.slash")
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
+            .help(hub.t(hideAccounts ? "quotaShowAccounts" : "quotaHideAccounts"))
+
+            Button {
+                Task { await loadAll(fresh: true) }
+            } label: {
+                HubLoadingLabel(loading: refreshing) {
+                    Label(hub.t("quotaRefresh"), systemImage: "arrow.clockwise")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(hub.t(refreshing ? "quotaRefreshing" : "quotaRefresh"))
+            .disabled(loading || refreshing)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
+    }
+
+    @ViewBuilder
     private func semanticStatus(_ text: String, color: Color) -> some View {
         HStack(spacing: 5) {
             Circle()
@@ -644,6 +681,7 @@ struct SettingsQuotaTab: View {
                 .foregroundStyle(color)
                 .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder
@@ -672,16 +710,20 @@ struct SettingsQuotaTab: View {
                     Text(q.label.isEmpty ? q.harnessId : q.label)
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
+                        .lineLimit(1)
                     if let plan = q.plan, !plan.isEmpty {
                         Text(plan.uppercased())
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
                         accountText(acct, middleTruncate: true)
                     }
                     Spacer(minLength: 4)
                     semanticStatus(hub.t("quotaStatusReady"), color: p.sageInk)
+                        .layoutPriority(1)
                 }
 
                 ForEach(Array((q.groups ?? []).enumerated()), id: \.element.stableId) { gIdx, group in
@@ -739,11 +781,13 @@ struct SettingsQuotaTab: View {
                         Text(q.label.isEmpty ? q.harnessId : q.label)
                             .font(AppFont.font(.body, weight: .medium))
                             .foregroundStyle(p.text)
+                            .lineLimit(1)
                         if let acct = q.account?.trimmingCharacters(in: .whitespacesAndNewlines), !acct.isEmpty {
                             accountText(acct)
                         }
                         Spacer(minLength: 4)
                         semanticStatus(st.label, color: st.color)
+                            .layoutPriority(1)
                     }
                     if q.status == "error", let msg = q.error, !msg.isEmpty {
                         Text(msg)
@@ -788,10 +832,14 @@ struct SettingsQuotaTab: View {
                     Text(b.label)
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     Text(disabled ? hub.t("quotaDisabled") : hub.t("quotaRemaining", ["pct": rem]))
                         .font(AppFont.font(.secondary, weight: .semibold, design: .monospaced))
                         .foregroundStyle(tintColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                         .pebbleNumericTransition()
                     if analytics != nil {
                         Image(systemName: "chevron.right")

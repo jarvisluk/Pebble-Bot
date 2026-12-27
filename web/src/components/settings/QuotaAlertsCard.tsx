@@ -112,14 +112,14 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
 
   return (
     <div className="set-group">
-      <div className="set-card">
+      <div className="set-card set-card-rows">
         {/* Core 1: Master toggle */}
         <div className="set-row">
-          <div className="set-row-l">
-            <div className="set-row-title">{t('quotaAlertEnabled')}</div>
-            <div className="set-row-desc">{t('quotaAlertEnabledHint')}</div>
+          <div className="set-row-main">
+            <div className="set-row-lbl">{t('quotaAlertEnabled')}</div>
+            <div className="set-row-sub">{t('quotaAlertEnabledHint')}</div>
           </div>
-          <div className="set-row-r">
+          <div className="set-row-ctrl">
             <label className="switch">
               <input
                 type="checkbox"
@@ -134,10 +134,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
 
         {/* Core 2: Low quota warning / critical thresholds */}
         <div className="set-row">
-          <div className="set-row-l">
-            <div className="set-row-title">{t('quotaAlertWarnPct')}</div>
+          <div className="set-row-main">
+            <div className="set-row-lbl">{t('quotaAlertWarnPct')}</div>
           </div>
-          <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="set-row-ctrl" style={{ flexWrap: 'wrap' }}>
             <input
               type="number"
               className="inp"
@@ -149,7 +149,7 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
               onChange={(e) => setCfg((prev) => ({ ...prev, warnPercent: Number(e.target.value) || 20 }))}
               onBlur={() => void persist(cfg)}
             />
-            <span className="set-row-desc">{t('quotaAlertCriticalPct')}</span>
+            <span className="set-row-sub">{t('quotaAlertCriticalPct')}</span>
             <input
               type="number"
               className="inp"
@@ -166,10 +166,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
 
         {/* Core 3: Reset notification toggle */}
         <div className="set-row">
-          <div className="set-row-l">
-            <div className="set-row-title">{t('quotaAlertResetNotify')}</div>
+          <div className="set-row-main">
+            <div className="set-row-lbl">{t('quotaAlertResetNotify')}</div>
           </div>
-          <div className="set-row-r">
+          <div className="set-row-ctrl">
             <label className="switch">
               <input
                 type="checkbox"
@@ -184,10 +184,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
 
         {/* Advanced (collapsed by default) */}
         <div className="set-row">
-          <div className="set-row-l">
-            <div className="set-row-title">{t('quotaAlertAdvanced')}</div>
+          <div className="set-row-main">
+            <div className="set-row-lbl">{t('quotaAlertAdvanced')}</div>
           </div>
-          <div className="set-row-r">
+          <div className="set-row-ctrl">
             <button type="button" className="btn" onClick={() => setAdvancedOpen((v) => !v)}>
               {advancedOpen ? t('hide') : t('show')}
             </button>
@@ -210,10 +210,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
         {advancedOpen && (
           <>
             <div className="set-row">
-              <div className="set-row-l">
-                <div className="set-row-title">{t('quotaAlertBurnFastRate')}</div>
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('quotaAlertBurnFastRate')}</div>
               </div>
-              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="set-row-ctrl" style={{ flexWrap: 'wrap' }}>
                 <input
                   type="number"
                   className="inp"
@@ -225,7 +225,7 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
                   onChange={(e) => setCfg((prev) => ({ ...prev, burnFastPercentPerHour: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
                   onBlur={() => void persist(cfg)}
                 />
-                <span className="set-row-desc">{t('quotaAlertDailyCap')}</span>
+                <span className="set-row-sub">{t('quotaAlertDailyCap')}</span>
                 <input
                   type="number"
                   className="inp"
@@ -241,10 +241,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
             </div>
 
             <div className="set-row">
-              <div className="set-row-l">
-                <div className="set-row-title">{t('quotaAlertResetSoon')}</div>
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('quotaAlertResetSoon')}</div>
               </div>
-              <div className="set-row-r">
+              <div className="set-row-ctrl">
                 <select
                   className="inp"
                   aria-label={t('quotaAlertResetSoon')}
@@ -261,10 +261,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
 
             {cfg.resetSoonMinutes > 0 && (
               <div className="set-row">
-                <div className="set-row-l">
-                  <div className="set-row-title">{t('quotaAlertResetSoonOnlyLow')}</div>
+                <div className="set-row-main">
+                  <div className="set-row-lbl">{t('quotaAlertResetSoonOnlyLow')}</div>
                 </div>
-                <div className="set-row-r">
+                <div className="set-row-ctrl">
                   <label className="switch">
                     <input
                       type="checkbox"
@@ -279,10 +279,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
             )}
 
             <div className="set-row">
-              <div className="set-row-l">
-                <div className="set-row-title">{t('quotaAlertQuietHours')}</div>
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('quotaAlertQuietHours')}</div>
               </div>
-              <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="set-row-ctrl">
                 <label className="switch">
                   <input
                     type="checkbox"
@@ -298,10 +298,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
             {cfg.quietHoursEnabled && (
               <>
                 <div className="set-row">
-                  <div className="set-row-l">
-                    <div className="set-row-title">{t('quotaAlertQuietStart')} / {t('quotaAlertQuietEnd')}</div>
+                  <div className="set-row-main">
+                    <div className="set-row-lbl">{t('quotaAlertQuietStart')} / {t('quotaAlertQuietEnd')}</div>
                   </div>
-                  <div className="set-row-r" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <div className="set-row-ctrl" style={{ flexWrap: 'wrap' }}>
                     <input
                       type="time"
                       className="inp"
@@ -321,10 +321,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
                   </div>
                 </div>
                 <div className="set-row">
-                  <div className="set-row-l">
-                    <div className="set-row-title">{t('quotaAlertCriticalBypassDnd')}</div>
+                  <div className="set-row-main">
+                    <div className="set-row-lbl">{t('quotaAlertCriticalBypassDnd')}</div>
                   </div>
-                  <div className="set-row-r">
+                  <div className="set-row-ctrl">
                     <label className="switch">
                       <input
                         type="checkbox"
@@ -340,14 +340,14 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
             )}
 
             {aliasTargets.length > 0 && (
-              <div className="set-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-                <div className="set-row-l">
-                  <div className="set-row-title">{t('quotaAlertAccountAliases')}</div>
-                  <div className="set-row-desc">{t('quotaAlertAccountAliasesHint')}</div>
+              <div className="set-row-block">
+                <div className="set-row-main">
+                  <div className="set-row-lbl">{t('quotaAlertAccountAliases')}</div>
+                  <div className="set-row-sub">{t('quotaAlertAccountAliasesHint')}</div>
                 </div>
                 {aliasTargets.map((target) => (
                   <div key={target.key} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <span className="set-row-desc" style={{ minWidth: 120 }}>{target.label}</span>
+                    <span className="set-row-sub" style={{ minWidth: 120 }}>{target.label}</span>
                     <input
                       type="text"
                       className="inp"
@@ -364,10 +364,10 @@ export const QuotaAlertsCard: React.FC<QuotaAlertsCardProps> = ({ lang, aliasTar
             )}
 
             <div className="set-row">
-              <div className="set-row-l">
-                <div className="set-row-title">{t('quotaAlertTestPush')}</div>
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('quotaAlertTestPush')}</div>
               </div>
-              <div className="set-row-r">
+              <div className="set-row-ctrl">
                 <button type="button" className="btn" disabled={testing} onClick={() => void sendTest()}>
                   {t('quotaAlertTestPush')}
                 </button>
