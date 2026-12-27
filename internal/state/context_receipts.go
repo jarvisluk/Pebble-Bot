@@ -71,11 +71,11 @@ func (s *Store) InsertContextReceipt(r ContextReceipt) error {
 	if _, err := tx.Exec(`
 		DELETE FROM context_receipts
 		WHERE owner_kind = ? AND owner_id = ?
-		  AND id NOT IN (
+		  AND id <= (
 		    SELECT id FROM context_receipts
 		    WHERE owner_kind = ? AND owner_id = ?
 		    ORDER BY id DESC
-		    LIMIT ?
+		    LIMIT 1 OFFSET ?
 		  )
 	`, r.OwnerKind, r.OwnerID, r.OwnerKind, r.OwnerID, contextReceiptMaxPerOwner); err != nil {
 		return err
@@ -292,12 +292,19 @@ func (s *Store) ClaimWakeupForDelivery(id string, leaseDuration time.Duration, t
 	if affected == 0 {
 		return DeferredWakeup{}, false, 0, nil
 	}
-	w, err := scanDeferredWakeupRow(tx.QueryRow(`SELECT `+deferredWakeupSelectCols+` FROM deferred_wakeups WHERE id = ?`, id))
-	if err != nil {
+	var w DeferredWakeup
+	var waitJSON string
+	var passSummary, attemptCount int
+	if err := tx.QueryRow(`SELECT `+deferredWakeupSelectCols+`, attempt_count FROM deferred_wakeups WHERE id = ?`, id).Scan(
+		&w.ID, &w.TargetKind, &w.TargetID, &waitJSON, &w.WaitMode,
+		&w.FireAt, &w.TimeoutAt, &w.Prompt, &passSummary, &w.Status, &w.TriggerReason,
+		&w.Hop, &w.CreatedByBotID, &w.CreatedByTaskID, &w.CreatedAt, &w.UpdatedAt,
+		&attemptCount,
+	); err != nil {
 		return DeferredWakeup{}, false, 0, err
 	}
-	var attemptCount int
-	_ = tx.QueryRow(`SELECT attempt_count FROM deferred_wakeups WHERE id = ?`, id).Scan(&attemptCount)
+	w.WaitTargets = decodeWakeupWaitTargetsJSON(waitJSON)
+	w.PassSummary = passSummary != 0
 	if err := tx.Commit(); err != nil {
 		return DeferredWakeup{}, false, 0, err
 	}
