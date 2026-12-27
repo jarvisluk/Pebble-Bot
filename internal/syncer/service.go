@@ -809,7 +809,8 @@ func (s *Syncer) fetchPeerManifest(ctx context.Context, cli *http.Client, base, 
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return Manifest{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	raw, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, maxJSONResponseBytes)
+	raw, pb, tooLarge, err := readBoundedBodyPooled(resp.Body, resp.ContentLength, maxJSONResponseBytes)
+	defer putSyncerBodyBuf(pb)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -879,7 +880,8 @@ func (s *Syncer) fetchPeerPortableWithETag(ctx context.Context, cli *http.Client
 		}
 		return cached.bundle, etag, true, nil
 	}
-	raw, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, maxJSONResponseBytes)
+	raw, pb, tooLarge, err := readBoundedBodyPooled(resp.Body, resp.ContentLength, maxJSONResponseBytes)
+	defer putSyncerBodyBuf(pb)
 	if err != nil {
 		return config.PortableBundle{}, "", false, err
 	}
@@ -1177,19 +1179,24 @@ func (s *Syncer) pullFilesAgainstManifest(ctx context.Context, cli *http.Client,
 			jobCh <- idx
 		}
 		close(jobCh)
+		dlCtx, cancelDL := context.WithCancel(ctx)
+		defer cancelDL()
 		var dlWG sync.WaitGroup
 		for w := 0; w < workers; w++ {
 			dlWG.Add(1)
 			go func() {
 				defer dlWG.Done()
 				for idx := range jobCh {
-					if ctx.Err() != nil {
-						fetched[idx].err = ctx.Err()
+					if dlCtx.Err() != nil {
+						fetched[idx].err = dlCtx.Err()
 						continue
 					}
-					data, fErr := fetchPeerFile(ctx, cli, base, tok, fetched[idx].entry.Path)
+					data, fErr := fetchPeerFile(dlCtx, cli, base, tok, fetched[idx].entry.Path)
 					fetched[idx].data = data
 					fetched[idx].err = fErr
+					if fErr != nil {
+						cancelDL()
+					}
 				}
 			}()
 		}
@@ -1495,14 +1502,16 @@ func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client,
 	}
 	close(jobCh)
 	allowGzip := s.peerSupportsGzip(base)
+	pushCtx, cancelPush := context.WithCancel(ctx)
+	defer cancelPush()
 	var pushWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		pushWG.Add(1)
 		go func() {
 			defer pushWG.Done()
 			for i := range jobCh {
-				if ctx.Err() != nil {
-					results[i].err = ctx.Err()
+				if pushCtx.Err() != nil {
+					results[i].err = pushCtx.Err()
 					continue
 				}
 				lf := toPush[i]
@@ -1513,13 +1522,14 @@ func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client,
 						continue
 					}
 				}
-				conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, allowGzip)
+				conflict, err := pushPeerFileWithGzip(pushCtx, cli, base, tok, hostID, lf, data, allowGzip)
 				if err != nil {
 					if errors.Is(err, ErrPeerFileSkippedOversized) {
 						s.recordPeerFileOversizedSkip(base, lf.Path, lf.SHA256, lf.Deleted, time.Now())
 						continue
 					}
 					results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
+					cancelPush()
 					continue
 				}
 				results[i].pushed = true
@@ -2196,21 +2206,46 @@ func newDefaultSyncHTTPClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
+func putSyncerBodyBuf(pb *bytes.Buffer) {
+	if pb != nil && pb.Cap() <= 256<<10 {
+		pb.Reset()
+		syncerBodyBufPool.Put(pb)
+	}
+}
+
 func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
+	data, pb, tooLarge, err := readBoundedBodyPooled(r, contentLength, maxBytes)
+	if pb != nil {
+		var out []byte
+		if !tooLarge {
+			out = make([]byte, len(data))
+			copy(out, data)
+		}
+		putSyncerBodyBuf(pb)
+		return out, tooLarge, err
+	}
+	return data, tooLarge, err
+}
+
+// readBoundedBodyPooled reads r up to maxBytes, returning a borrowed pooled
+// buffer (pb) when available so callers that immediately unmarshal JSON can
+// avoid a full-body allocation and copy. Callers must invoke putSyncerBodyBuf(pb)
+// once they are done reading data.
+func readBoundedBodyPooled(r io.Reader, contentLength, maxBytes int64) ([]byte, *bytes.Buffer, bool, error) {
 	if contentLength > maxBytes {
-		return nil, true, nil
+		return nil, nil, true, nil
 	}
 	if contentLength == 0 {
 		var extra [1]byte
 		en, rerr := r.Read(extra[:])
 		if en == 0 {
 			if rerr == nil || errors.Is(rerr, io.EOF) {
-				return []byte{}, false, nil
+				return []byte{}, nil, false, nil
 			}
-			return nil, false, rerr
+			return nil, nil, false, rerr
 		}
 		if maxBytes <= 0 {
-			return nil, true, nil
+			return nil, nil, true, nil
 		}
 		pb := syncerBodyBufPool.Get().(*bytes.Buffer)
 		pb.Reset()
@@ -2224,39 +2259,33 @@ func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, 
 			_, readErr = pb.ReadFrom(io.LimitReader(r, maxBytes+1-int64(en)))
 		}
 		tooLarge := int64(pb.Len()) > maxBytes
-		var out []byte
-		if !tooLarge {
-			out = make([]byte, pb.Len())
-			copy(out, pb.Bytes())
+		if tooLarge {
+			return nil, pb, true, readErr
 		}
-		if pb.Cap() <= 256<<10 {
-			pb.Reset()
-			syncerBodyBufPool.Put(pb)
-		}
-		return out, tooLarge, readErr
+		return pb.Bytes(), pb, false, readErr
 	}
 	if contentLength > 0 {
 		buf := make([]byte, contentLength)
 		n, err := io.ReadFull(r, buf)
 		if err != nil {
-			return buf[:n], false, err
+			return buf[:n], nil, false, err
 		}
 		var extra [1]byte
 		en, perr := r.Read(extra[:])
 		if en == 0 {
 			if perr == nil || errors.Is(perr, io.EOF) {
-				return buf, false, nil
+				return buf, nil, false, nil
 			}
-			return buf, false, perr
+			return buf, nil, false, perr
 		}
 		if contentLength == maxBytes {
-			return nil, true, nil
+			return nil, nil, true, nil
 		}
 		if perr != nil {
 			if errors.Is(perr, io.EOF) {
-				return append(buf, extra[:en]...), false, nil
+				return append(buf, extra[:en]...), nil, false, nil
 			}
-			return append(buf, extra[:en]...), false, perr
+			return append(buf, extra[:en]...), nil, false, perr
 		}
 		pb := syncerBodyBufPool.Get().(*bytes.Buffer)
 		pb.Reset()
@@ -2264,31 +2293,19 @@ func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, 
 		pb.Write(extra[:en])
 		_, readErr := pb.ReadFrom(io.LimitReader(r, maxBytes+1-contentLength-int64(en)))
 		tooLarge := int64(pb.Len()) > maxBytes
-		var out []byte
-		if !tooLarge {
-			out = make([]byte, pb.Len())
-			copy(out, pb.Bytes())
+		if tooLarge {
+			return nil, pb, true, readErr
 		}
-		if pb.Cap() <= 256<<10 {
-			pb.Reset()
-			syncerBodyBufPool.Put(pb)
-		}
-		return out, tooLarge, readErr
+		return pb.Bytes(), pb, false, readErr
 	}
-	buf := syncerBodyBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	_, err := buf.ReadFrom(io.LimitReader(r, maxBytes+1))
-	tooLarge := int64(buf.Len()) > maxBytes
-	var out []byte
-	if !tooLarge {
-		out = make([]byte, buf.Len())
-		copy(out, buf.Bytes())
+	pb := syncerBodyBufPool.Get().(*bytes.Buffer)
+	pb.Reset()
+	_, err := pb.ReadFrom(io.LimitReader(r, maxBytes+1))
+	tooLarge := int64(pb.Len()) > maxBytes
+	if tooLarge {
+		return nil, pb, true, err
 	}
-	if buf.Cap() <= 256<<10 {
-		buf.Reset()
-		syncerBodyBufPool.Put(buf)
-	}
-	return out, tooLarge, err
+	return pb.Bytes(), pb, false, err
 }
 
 func (s *Syncer) peerSupportsGzip(base string) bool {
@@ -2479,7 +2496,8 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 	if onResp != nil {
 		onResp(resp)
 	}
-	raw, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, maxJSONResponseBytes)
+	raw, pb, tooLarge, err := readBoundedBodyPooled(resp.Body, resp.ContentLength, maxJSONResponseBytes)
+	defer putSyncerBodyBuf(pb)
 	if err != nil {
 		return err
 	}
@@ -2565,7 +2583,11 @@ func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, ho
 		return "", err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	pb := syncerBodyBufPool.Get().(*bytes.Buffer)
+	pb.Reset()
+	_, _ = pb.ReadFrom(io.LimitReader(resp.Body, 1<<16))
+	raw := pb.Bytes()
+	defer putSyncerBodyBuf(pb)
 	if resp.StatusCode >= 400 {
 		bodyStr := strings.TrimSpace(string(raw))
 		if resp.StatusCode == http.StatusRequestEntityTooLarge ||

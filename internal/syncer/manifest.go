@@ -227,7 +227,7 @@ func appendJSONStringSyncer(dst []byte, s string) []byte {
 }
 
 // GzipJSONBytes returns the cached gzip-compressed JSON encoding when
-// compression is worthwhile (body >= 1 KiB and smaller than raw).
+// compression is worthwhile (body >= syncerGzipMinBodyBytes and smaller than raw).
 // Callers must treat the returned slice as immutable.
 func (ms *ManifestSnapshot) GzipJSONBytes() ([]byte, bool) {
 	if ms == nil || ms.Manifest == nil {
@@ -235,7 +235,7 @@ func (ms *ManifestSnapshot) GzipJSONBytes() ([]byte, bool) {
 	}
 	ms.gzOnce.Do(func() {
 		raw, err := ms.JSONBytes()
-		if err != nil || len(raw) < 1024 {
+		if err != nil || len(raw) < syncerGzipMinBodyBytes {
 			return
 		}
 		if gz, ok := maybeGzipBytes(raw); ok {
