@@ -48,8 +48,9 @@ var (
 	repoRootOnce  sync.Once
 	repoRootVal   string
 	repoRootErr   error
-	fileCache     sync.Map
-	strippedCache sync.Map
+	fileCache           sync.Map
+	strippedCache       sync.Map
+	strippedJoinedCache sync.Map
 )
 
 type cachedFile struct {
@@ -93,6 +94,15 @@ func stripCommentsCached(path string, raw []byte, ext string) []string {
 	}
 	out := stripCommentsLineByLine(string(raw), ext)
 	strippedCache.Store(path, out)
+	return out
+}
+
+func stripCommentsJoinedCached(path string, raw []byte, ext string) string {
+	if v, ok := strippedJoinedCache.Load(path); ok {
+		return v.(string)
+	}
+	out := strings.Join(stripCommentsCached(path, raw, ext), "\n")
+	strippedJoinedCache.Store(path, out)
 	return out
 }
 func hasCJK(s string) bool {
@@ -533,7 +543,7 @@ func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool
 		if !bytes.Contains(raw, []byte("t(")) {
 			return nil
 		}
-		stripped := strings.Join(stripCommentsCached(path, raw, ext), "\n")
+		stripped := stripCommentsJoinedCached(path, raw, ext)
 		seen := map[string]bool{}
 		for _, k := range extractStaticI18nKeys(stripped, callRe) {
 			if !dict[k] && !seen[k] {
@@ -552,32 +562,49 @@ func TestReferencedI18nKeysExist(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
-	enKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
+	enKtRawBytes, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
 	if err != nil {
 		t.Fatalf("read StringsEn.kt: %v", err)
 	}
 	enKtBlock, _ := extractBlock(string(enKtRawBytes), `internal val enStrings: Map<String, String> = mapOf(`, "\n)")
 	enKt := extractRegexKeys(regexp.MustCompile(`"([^"]+)"\s+to\s+"`), enKtBlock)
-	enTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/en.ts"))
+	enTsRawBytes, err := readFileCached(filepath.Join(root, "web/src/lib/i18n/en.ts"))
 	if err != nil {
 		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
 	}
 	enTsBlock, _ := extractBlock(string(enTsRawBytes), "export const en: Record<string, string> = {", "\n};")
 	enTs := extractRegexKeys(regexp.MustCompile(`(?m)^\s+([A-Za-z0-9_]+):`), enTsBlock)
+	results := make([][]string, 3)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		results[0] = scanMissingI18nRefs(t, root, "apps/apple/Pebble", map[string]bool{".swift": true}, nil, reSwiftTCall, enApple)
+	}()
+	go func() {
+		defer wg.Done()
+		results[1] = scanMissingI18nRefs(
+			t, root, "apps/android/app/src/main/java",
+			map[string]bool{".kt": true},
+			func(rel string) bool { return strings.Contains(rel, "/i18n/") },
+			reKotlinTCall, enKt,
+		)
+	}()
+	go func() {
+		defer wg.Done()
+		results[2] = scanMissingI18nRefs(
+			t, root, "web/src",
+			map[string]bool{".ts": true, ".tsx": true},
+			func(rel string) bool { return strings.Contains(rel, "/i18n/") || strings.Contains(rel, ".test.") },
+			reWebTCall, enTs,
+		)
+	}()
+	wg.Wait()
 	var violations []string
-	violations = append(violations, scanMissingI18nRefs(t, root, "apps/apple/Pebble", map[string]bool{".swift": true}, nil, reSwiftTCall, enApple)...)
-	violations = append(violations, scanMissingI18nRefs(
-		t, root, "apps/android/app/src/main/java",
-		map[string]bool{".kt": true},
-		func(rel string) bool { return strings.Contains(rel, "/i18n/") },
-		reKotlinTCall, enKt,
-	)...)
-	if violations = append(violations, scanMissingI18nRefs(
-		t, root, "web/src",
-		map[string]bool{".ts": true, ".tsx": true},
-		func(rel string) bool { return strings.Contains(rel, "/i18n/") || strings.Contains(rel, ".test.") },
-		reWebTCall, enTs,
-	)...); len(violations) > 0 {
+	for _, r := range results {
+		violations = append(violations, r...)
+	}
+	if len(violations) > 0 {
 		t.Fatalf("found references to undefined i18n keys:\n%s", strings.Join(violations, "\n"))
 	}
 	if got := extractStaticI18nKeys(`hub.t("missingKey"); store.t(if (x) "a" else "b"); t('webKey', { n: 1 })`, reWebTCall); len(got) != 1 || got[0] != "webKey" {
@@ -852,6 +879,9 @@ func TestCanonicalPlaceholderParity(t *testing.T) {
 	phRE := regexp.MustCompile(`\{\{?[A-Za-z0-9_]+\}?\}|%[0-9]*\$?[@dfs]`)
 	pluralRE := regexp.MustCompile(`\{([A-Za-z0-9_]+)\|([^{}]+)\}`)
 	extract := func(s string) string {
+		if strings.IndexByte(s, '{') < 0 && strings.IndexByte(s, '%') < 0 {
+			return ""
+		}
 		m := phRE.FindAllString(s, -1)
 		sort.Strings(m)
 		return strings.Join(m, ",")
@@ -897,14 +927,16 @@ func TestCanonicalPlaceholderParity(t *testing.T) {
 				if eph, lph := extract(ev), extract(lv); eph != lph {
 					t.Errorf("placeholder mismatch in %s %s.%s: en=[%s] %s=[%s]", rel, scope, k, eph, spec.Canonical, lph)
 				}
-				for _, pm := range pluralRE.FindAllStringSubmatch(lv, -1) {
-					forms := strings.Split(pm[2], "|")
-					if spec.Canonical == "ru" {
-						if len(forms) != 4 {
-							t.Errorf("Russian plural in %s %s.%s must have 4 forms (one|few|many|other), got %d: %q", rel, scope, k, len(forms), pm[0])
+				if strings.IndexByte(lv, '{') >= 0 {
+					for _, pm := range pluralRE.FindAllStringSubmatch(lv, -1) {
+						forms := strings.Split(pm[2], "|")
+						if spec.Canonical == "ru" {
+							if len(forms) != 4 {
+								t.Errorf("Russian plural in %s %s.%s must have 4 forms (one|few|many|other), got %d: %q", rel, scope, k, len(forms), pm[0])
+							}
+						} else if len(forms) != 2 && len(forms) != 4 {
+							t.Errorf("invalid plural form count (%d) in %s %s.%s: %q", len(forms), rel, scope, k, pm[0])
 						}
-					} else if len(forms) != 2 && len(forms) != 4 {
-						t.Errorf("invalid plural form count (%d) in %s %s.%s: %q", len(forms), rel, scope, k, pm[0])
 					}
 				}
 			}

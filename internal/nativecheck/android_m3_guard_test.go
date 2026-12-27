@@ -43,12 +43,14 @@ func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
 	clean := strings.Join(lines, "\n")
 	var violations []string
 	for i, line := range lines {
-		if reAndroidLocalMinSize.MatchString(line) {
+		if strings.Contains(line, "LocalMinimumInteractiveComponentSize") && reAndroidLocalMinSize.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: forbidden LocalMinimumInteractiveComponentSize override: %s", rel, i+1, strings.TrimSpace(line)))
 		}
-		if m := reAndroidScaleShrink.FindStringSubmatch(line); len(m) == 2 && strings.Contains(line, "Modifier") {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 1.0 {
-				violations = append(violations, fmt.Sprintf("%s:%d: shrunken Modifier.scale(%.2f) below 1.0: %s", rel, i+1, v, strings.TrimSpace(line)))
+		if strings.Contains(line, ".scale") && strings.Contains(line, "Modifier") {
+			if m := reAndroidScaleShrink.FindStringSubmatch(line); len(m) == 2 {
+				if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 1.0 {
+					violations = append(violations, fmt.Sprintf("%s:%d: shrunken Modifier.scale(%.2f) below 1.0: %s", rel, i+1, v, strings.TrimSpace(line)))
+				}
 			}
 		}
 	}
@@ -290,13 +292,13 @@ func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
-		if reAndroidDeprecatedClip.MatchString(line) {
+		if strings.Contains(line, "LocalClipboardManager") && reAndroidDeprecatedClip.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: deprecated LocalClipboardManager (use copyToClipboard(context, ...)): %s", rel, i+1, strings.TrimSpace(line)))
 		}
-		if reAndroidDeprecatedDiv.MatchString(line) {
+		if strings.Contains(line, "Divider") && reAndroidDeprecatedDiv.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: deprecated M2 Divider(...) (use HorizontalDivider or CardDivider): %s", rel, i+1, strings.TrimSpace(line)))
 		}
-		if reAndroidScaffoldCall.MatchString(line) {
+		if strings.Contains(line, "Scaffold") && reAndroidScaffoldCall.MatchString(line) {
 			bodyStart := -1
 			for k := i; k < len(lines) && k <= i+30; k++ {
 				if strings.Contains(lines[k], "innerPadding ->") {
@@ -312,7 +314,7 @@ func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
 				}
 			}
 		}
-		if reAndroidModalSheet.MatchString(line) {
+		if strings.Contains(line, "ModalBottomSheet") && reAndroidModalSheet.MatchString(line) {
 			contentStart := -1
 			contentCol := 0
 			for k := i; k < len(lines) && k <= i+12; k++ {

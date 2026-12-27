@@ -301,15 +301,21 @@ func checkAppleHardcodedFontSizes(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
-		for _, re := range []*regexp.Regexp{reSwiftFontSize, reSwiftKitFontSize} {
-			m := re.FindStringSubmatch(line)
-			if len(m) < 2 {
-				continue
+		if strings.Contains(line, "size") {
+			if m := reSwiftFontSize.FindStringSubmatch(line); len(m) >= 2 {
+				if sizeVal, err := strconv.ParseFloat(m[1], 64); err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
+					continue
+				}
+				violations = append(violations, fmt.Sprintf("%s:%d: fixed Apple font size %s (use AppFont.font(...) for Dynamic Type support): %s", rel, i+1, m[1], strings.TrimSpace(line)))
 			}
-			if sizeVal, err := strconv.ParseFloat(m[1], 64); err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
-				continue
+		}
+		if strings.Contains(line, "ofSize") {
+			if m := reSwiftKitFontSize.FindStringSubmatch(line); len(m) >= 2 {
+				if sizeVal, err := strconv.ParseFloat(m[1], 64); err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
+					continue
+				}
+				violations = append(violations, fmt.Sprintf("%s:%d: fixed Apple font size %s (use AppFont.font(...) for Dynamic Type support): %s", rel, i+1, m[1], strings.TrimSpace(line)))
 			}
-			violations = append(violations, fmt.Sprintf("%s:%d: fixed Apple font size %s (use AppFont.font(...) for Dynamic Type support): %s", rel, i+1, m[1], strings.TrimSpace(line)))
 		}
 	}
 	return violations
@@ -339,6 +345,9 @@ func checkAndroidHardcodedFontSizes(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
+		if !strings.Contains(line, "fontSize") && !strings.Contains(line, "TextUnit") {
+			continue
+		}
 		if reAndroidFontSize.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: hardcoded Android font size (use PebbleFont constants): %s", rel, i+1, strings.TrimSpace(line)))
 		}

@@ -195,9 +195,17 @@ func checkAppleNoHandDrawnCapsulePlainButtonsGlobal(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" {
 		return nil
 	}
+	if (!strings.Contains(src, "Button") && !strings.Contains(src, "Menu")) ||
+		!strings.Contains(src, ".plain") ||
+		(!strings.Contains(src, "Capsule") && !strings.Contains(src, "RoundedRectangle")) {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
+		if !strings.Contains(line, "Button") && !strings.Contains(line, "Menu") {
+			continue
+		}
 		if !reInteractiveStarter.MatchString(strings.TrimSpace(line)) {
 			continue
 		}
@@ -217,13 +225,13 @@ func checkAppleNoHandDrawnCapsulePlainButtonsGlobal(rel, src string) []string {
 	return violations
 }
 func checkApplePopoversAdaptToCompact(rel, src string) []string {
-	if rel == "apps/apple/Pebble/Platform.swift" {
+	if rel == "apps/apple/Pebble/Platform.swift" || !strings.Contains(src, ".popover") {
 		return nil
 	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
-		if !rePopoverCall.MatchString(line) {
+		if !strings.Contains(line, ".popover") || !rePopoverCall.MatchString(line) {
 			continue
 		}
 		end := braceBlockEnd(lines, i)
@@ -352,11 +360,17 @@ func checkAppleIconButtonsHaveA11yAndHelp(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" || strings.HasPrefix(rel, "apps/apple/Pebble/Markdown/") {
 		return nil
 	}
+	if !strings.Contains(src, "Button") && !strings.Contains(src, "Menu") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	iosOnly := linesInIOSOnlyBranch(lines)
 	var violations []string
 	for i, line := range lines {
 		if iosOnly[i] {
+			continue
+		}
+		if !strings.Contains(line, "Button") && !strings.Contains(line, "Menu") {
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
