@@ -25,7 +25,8 @@ interface QueuedTrayProps {
 }
 
 const MAX_COLLAPSED = 3;
-export const QUEUE_REVEAL_DELAY_MS = 180;
+export const QUEUE_REVEAL_DELAY_MS = 0;
+const SUMMARY_REVEAL_DELAY_MS = 180;
 const EMPTY_WAKEUPS: DeferredWakeup[] = [];
 
 function formatWakeupCountdown(iso: string, nowMs: number): string | null {
@@ -157,48 +158,27 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   const userItems = useMemo(() => filterUserQueuedItems(items), [items]);
   const effectiveQueuedCount = items.length === 0 ? Math.max(0, Math.floor(queuedCount || 0)) : userItems.length;
 
+  // Reveal all user queued items immediately (0ms) so there is never a 180ms black hole
+  // between outbox handoff and QueuedTray appearance.
   useEffect(() => {
-    const activeIds = new Set(userItems.map((item) => item.id));
     const timers = revealTimersRef.current;
-    for (const [id, timerId] of Array.from(timers.entries())) {
-      if (!activeIds.has(id) || queueHeld) {
-        window.clearTimeout(timerId);
-        timers.delete(id);
-      }
+    for (const timerId of timers.values()) {
+      window.clearTimeout(timerId);
     }
-    const nextRevealed = new Set<number>();
-    let changed = false;
-    for (const id of revealedIdsRef.current) {
-      if (activeIds.has(id)) {
-        nextRevealed.add(id);
-      } else {
-        changed = true;
-      }
-    }
-    if (queueHeld) {
+    timers.clear();
+    const activeIds = new Set(userItems.map((item) => item.id));
+    let changed = activeIds.size !== revealedIdsRef.current.size;
+    if (!changed) {
       for (const id of activeIds) {
-        if (!nextRevealed.has(id)) {
-          nextRevealed.add(id);
+        if (!revealedIdsRef.current.has(id)) {
           changed = true;
+          break;
         }
       }
     }
     if (changed) {
-      revealedIdsRef.current = nextRevealed;
-      setRevealedIds(nextRevealed);
-    }
-    if (queueHeld) return;
-    for (const item of userItems) {
-      if (revealedIdsRef.current.has(item.id) || timers.has(item.id)) continue;
-      const timerId = window.setTimeout(() => {
-        timers.delete(item.id);
-        if (revealedIdsRef.current.has(item.id)) return;
-        const updated = new Set(revealedIdsRef.current);
-        updated.add(item.id);
-        revealedIdsRef.current = updated;
-        setRevealedIds(updated);
-      }, QUEUE_REVEAL_DELAY_MS);
-      timers.set(item.id, timerId);
+      revealedIdsRef.current = activeIds;
+      setRevealedIds(activeIds);
     }
   }, [userItems, queueHeld]);
 
@@ -218,11 +198,11 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
     }
     const timerId = window.setTimeout(() => {
       setSummaryRevealed(true);
-    }, QUEUE_REVEAL_DELAY_MS);
+    }, SUMMARY_REVEAL_DELAY_MS);
     return () => window.clearTimeout(timerId);
   }, [queueHeld, userItems.length, effectiveQueuedCount]);
 
-  const shownItems = queueHeld ? userItems : userItems.filter((item) => revealedIds.has(item.id));
+  const shownItems = userItems;
   const showSummaryOnly = userItems.length === 0 && (queueHeld || (effectiveQueuedCount > 0 && summaryRevealed));
   const count = shownItems.length > 0 ? shownItems.length : effectiveQueuedCount;
 

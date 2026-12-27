@@ -18,4 +18,26 @@ internal class SseCursorTracker {
         }
         if (rawId.isEmpty()) return false; val parsed = parseCursor(rawId) ?: return false; val (epoch, seq) = parsed; if (seq <= 0L) return false; val epochChanged = epoch.isNotEmpty() && lastEpoch.isNotEmpty() && epoch != lastEpoch; val regressed = lastSeq > 0L && seq < lastSeq; val skipped = lastSeq > 0L && seq > lastSeq + 1; val needsResync = epochChanged || regressed || skipped; lastEventId = rawId; if (epoch.isNotEmpty()) { lastEpoch = epoch }; lastSeq = seq; return needsResync
     }
+    fun seedFromBootstrap(eventCursor: String?, eventSeq: Long?) {
+        val trimmed = eventCursor?.trim().orEmpty()
+        if (trimmed.isNotEmpty()) {
+            val parsed = parseCursor(trimmed)
+            if (parsed != null) {
+                val (epoch, seq) = parsed
+                val hasEpochZero = epoch.isNotEmpty() && seq == 0L && lastEventId.isEmpty() && lastSeq == 0L
+                val hasPositive = seq > 0L && (lastSeq == 0L || (epoch.isNotEmpty() && lastEpoch != epoch) || seq > lastSeq)
+                val epochSwitchedAtZero = epoch.isNotEmpty() && seq == 0L && lastEpoch.isNotEmpty() && lastEpoch != epoch
+                if (hasPositive || hasEpochZero || epochSwitchedAtZero) {
+                    lastEventId = trimmed
+                    if (epoch.isNotEmpty()) lastEpoch = epoch
+                    lastSeq = seq
+                }
+                return
+            }
+        }
+        if (eventSeq != null && eventSeq > 0L && (lastSeq == 0L || eventSeq > lastSeq)) {
+            lastEventId = if (lastEpoch.isEmpty()) eventSeq.toString() else "$lastEpoch:$eventSeq"
+            lastSeq = eventSeq
+        }
+    }
 }

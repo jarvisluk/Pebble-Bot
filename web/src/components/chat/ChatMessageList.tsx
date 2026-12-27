@@ -92,6 +92,7 @@ interface ChatMessageListProps {
   messages: ChatMessage[];
   messagesLoading?: boolean;
   showSyncIndicator?: boolean;
+  serverSupportsLiveTurnAnchor?: boolean;
   tasks?: BotTask[];
   ripples?: Ripple[];
   taskToolMap?: Record<string, string>;
@@ -221,6 +222,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   messages,
   messagesLoading = false,
   showSyncIndicator = false,
+  serverSupportsLiveTurnAnchor = false,
   tasks = EMPTY_TASKS,
   ripples = EMPTY_RIPPLES,
   taskToolMap = EMPTY_TASK_TOOL_MAP,
@@ -364,7 +366,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       ) {
         continue;
       }
-      const key = entry.kind === 'collab' ? entry.id : entry.msg.id;
+      const key =
+        entry.kind === 'collab'
+          ? entry.id
+          : entry.msg.role === 'user' && entry.msg.clientMsgId
+            ? entry.msg.clientMsgId
+            : entry.msg.id;
       const vrole: 'me' | 'bot' | 'sys' =
         entry.kind === 'collab'
           ? 'bot'
@@ -420,10 +427,18 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const liveAfterMessageId = liveMeta?.afterMessageId;
   const liveInsertIdx = useMemo(() => {
     if (hasInlineLive) {
-      return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId);
+      return findLiveTurnInsertIndex(
+        timelineItems,
+        liveSessionId,
+        liveTurnNum,
+        effectiveQueuedCount,
+        liveStartedAt,
+        liveAfterMessageId,
+        { deterministicAnchor: serverSupportsLiveTurnAnchor },
+      );
     }
     return timelineItems.length;
-  }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId, timelineItems]);
+  }, [hasInlineLive, liveSessionId, liveTurnNum, effectiveQueuedCount, liveStartedAt, liveAfterMessageId, serverSupportsLiveTurnAnchor, timelineItems]);
 
   const mappedLiveInsertIdx = useMemo(() => {
     let lo = 0;

@@ -29,6 +29,61 @@ extension HubStore {
         inFlightOutboxIds.removeAll()
     }
 
+    func projectedMessages(for botId: String) -> [ChatMessage] {
+        let durable = msgs[botId] ?? []
+        let outbox = botOutbox[botId] ?? []
+        guard !outbox.isEmpty else { return durable }
+        return MessageOutboxLogic.projectBotMessages(
+            durable: durable,
+            queuedItems: bot(for: botId)?.queuedItems ?? [],
+            outbox: outbox,
+            serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho
+        )
+    }
+
+    func acceptedPendingIds(for botId: String) -> (serverMsgIds: Set<String>, clientMsgIds: Set<String>) {
+        var serverIds = Set<String>()
+        var clientIds = Set<String>()
+        for entry in botOutbox[botId] ?? [] where entry.status.isAccepted {
+            clientIds.insert(entry.clientMsgId)
+            if let sid = entry.serverMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+                serverIds.insert(sid)
+            }
+        }
+        return (serverIds, clientIds)
+    }
+
+    func retireBotOutboxByQueueId(botId: String, itemId: Int64, clientMsgId: String? = nil) {
+        guard !botId.isEmpty else { return }
+        var toRemove = Set<String>()
+        if let cid = clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            toRemove.insert(cid)
+        }
+        if itemId > 0, let list = botOutbox[botId] {
+            for entry in list where entry.queueItemId == itemId {
+                toRemove.insert(entry.clientMsgId)
+            }
+        }
+        guard !toRemove.isEmpty else { return }
+        cleanupConfirmedOutboxEntries(clientMsgIds: toRemove, scope: currentOutboxScope, targetKind: "bot", targetId: botId)
+        messageUpdateSeq += 1
+    }
+
+    func retireTaskOutboxByQueueId(taskId: String, itemId: Int64, clientMsgId: String? = nil) {
+        guard !taskId.isEmpty else { return }
+        var toRemove = Set<String>()
+        if let cid = clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            toRemove.insert(cid)
+        }
+        if itemId > 0, let list = taskOutbox[taskId] {
+            for entry in list where entry.queueItemId == itemId {
+                toRemove.insert(entry.clientMsgId)
+            }
+        }
+        guard !toRemove.isEmpty else { return }
+        cleanupConfirmedOutboxEntries(clientMsgIds: toRemove, scope: currentOutboxScope, targetKind: "task", targetId: taskId)
+    }
+
     private func loadMergedOutboxEntries(targetKind: String, targetId: String, inMemory: [OutboxEntry]) -> [OutboxEntry] {
         guard !targetId.isEmpty else { return inMemory }
         let persisted: [OutboxEntry] = canPersistOutbox
@@ -44,7 +99,7 @@ extension HubStore {
         }
         for entry in inMemory {
             if byId[entry.clientMsgId] == nil { order.append(entry.clientMsgId) }
-            if inFlightOutboxIds.contains(entry.clientMsgId) || byId[entry.clientMsgId] == nil || entry.status == .sending {
+            if inFlightOutboxIds.contains(entry.clientMsgId) || byId[entry.clientMsgId] == nil || entry.status == .sending || entry.status.isAccepted {
                 byId[entry.clientMsgId] = entry
             }
         }
@@ -54,15 +109,11 @@ extension HubStore {
     func hydrateBotOutbox(_ botId: String) {
         guard !botId.isEmpty else { return }
         let cur = msgs[botId] ?? []
-        let reconciled = reconcileBotOutbox(botId: botId, messages: cur, queuedItems: bot(for: botId)?.queuedItems)
-        if msgs[botId] != reconciled {
-            msgs[botId] = reconciled
-            if let lastLocal = reconciled.last(where: { $0.isLocalOutboxPlaceholder }) {
-                markMessageUpdated(lastLocal.id)
-            } else {
-                messageUpdateSeq += 1
-            }
+        let cleaned = reconcileBotOutbox(botId: botId, messages: cur, queuedItems: nil)
+        if msgs[botId] != cleaned {
+            msgs[botId] = cleaned
         }
+        messageUpdateSeq += 1
     }
 
     @discardableResult
@@ -71,16 +122,15 @@ extension HubStore {
         messages: [ChatMessage],
         queuedItems: [QueuedItem]? = nil
     ) -> [ChatMessage] {
+        _ = queuedItems
         guard !botId.isEmpty else { return messages }
+        let durableOnly = messages.filter { !$0.isLocalOutboxPlaceholder }
         let entries = loadMergedOutboxEntries(targetKind: "bot", targetId: botId, inMemory: botOutbox[botId] ?? [])
-        let queuedCids = Set((queuedItems ?? []).compactMap { item -> String? in
-            let cid = (item.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return cid.isEmpty ? nil : cid
-        })
         let result = MessageOutboxLogic.reconcileBotMessages(
-            messages: messages,
+            messages: durableOnly,
             outbox: entries,
-            queuedClientMsgIds: queuedCids
+            queuedClientMsgIds: [],
+            serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho
         )
         if !result.reconciledClientMsgIds.isEmpty {
             cleanupConfirmedOutboxEntries(
@@ -91,30 +141,22 @@ extension HubStore {
             )
         }
         if result.remainingOutbox.isEmpty {
-            if botOutbox[botId] != nil { botOutbox.removeValue(forKey: botId) }
+            if botOutbox[botId] != nil {
+                botOutbox.removeValue(forKey: botId)
+                messageUpdateSeq += 1
+            }
         } else if botOutbox[botId] != result.remainingOutbox {
             botOutbox[botId] = result.remainingOutbox
+            messageUpdateSeq += 1
         }
-        return result.messages
+        return durableOnly
     }
 
     func reconcileBotOutboxFromQueuedItems(botId: String, queuedItems: [QueuedItem]?) {
-        guard !botId.isEmpty, let queuedItems, !queuedItems.isEmpty else { return }
-        let queuedCids = Set(queuedItems.compactMap { item -> String? in
-            let cid = (item.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return cid.isEmpty ? nil : cid
-        })
-        guard !queuedCids.isEmpty else { return }
-        let curEntries = botOutbox[botId] ?? []
-        let hasMatchInOutbox = curEntries.contains { queuedCids.contains($0.clientMsgId) }
-        let curMsgs = msgs[botId] ?? []
-        let hasMatchInMsgs = curMsgs.contains { m in
-            m.isLocalOutboxPlaceholder && queuedCids.contains(m.clientMsgId ?? "")
-        }
-        guard hasMatchInOutbox || hasMatchInMsgs else { return }
-        let nextMsgs = reconcileBotOutbox(botId: botId, messages: curMsgs, queuedItems: queuedItems)
-        if msgs[botId] != nextMsgs {
-            msgs[botId] = nextMsgs
+        // Durable-only retirement: queued items NEVER delete in-memory outbox entries.
+        // Bump messageUpdateSeq so pure view projection updates QueuedTray <-> stream handoff.
+        guard !botId.isEmpty else { return }
+        if !(botOutbox[botId] ?? []).isEmpty || !(queuedItems ?? []).isEmpty {
             messageUpdateSeq += 1
         }
     }
@@ -129,52 +171,18 @@ extension HubStore {
         if !rawCid.isEmpty {
             cleanedCids.insert(rawCid)
         }
-
-        let list = msgs[botId] ?? []
-        if let idx = MessageOutboxLogic.findMatchingLocalPlaceholderIndex(in: list, forIncoming: msg) {
-            if let matchedCid = MessageOutboxLogic.normalizedClientMsgId(of: list[idx]), !matchedCid.isEmpty {
-                cleanedCids.insert(matchedCid)
-            }
-            var next: [ChatMessage] = []
-            next.reserveCapacity(list.count)
-            for (i, item) in list.enumerated() {
-                if i == idx {
-                    next.append(msg)
-                } else if item.isLocalOutboxPlaceholder,
-                          let itemCid = MessageOutboxLogic.normalizedClientMsgId(of: item),
-                          cleanedCids.contains(itemCid) {
-                    continue
-                } else {
-                    next.append(item)
+        if let entries = botOutbox[botId], !entries.isEmpty {
+            if !msg.id.isEmpty {
+                for entry in entries where entry.serverMsgId == msg.id {
+                    cleanedCids.insert(entry.clientMsgId)
                 }
             }
-            if !cleanedCids.isEmpty {
-                cleanupConfirmedOutboxEntries(
-                    clientMsgIds: cleanedCids,
-                    scope: currentOutboxScope,
-                    targetKind: "bot",
-                    targetId: botId
-                )
-            }
-            msgs[botId] = next
-            if !msg.id.isEmpty {
-                liveMessageIds[botId, default: []].insert(msg.id)
-                markMessageUpdated(msg.id)
-            } else {
-                messageUpdateSeq += 1
-            }
-            messageEtags.removeValue(forKey: botId)
-            scheduleBotCachePersist(botId)
-            return true
-        }
-
-        // Even when the local placeholder is not currently in `msgs[botId]`, clean up any matching outbox entry
-        // (exact clientMsgId or legacy fallback) so it cannot reappear on subsequent hydration.
-        if rawCid.isEmpty, msg.role == "user", let entries = botOutbox[botId], !entries.isEmpty {
-            if let sendingMatch = entries.first(where: { $0.status != .failed && MessageOutboxLogic.isLegacyFallbackMatch(local: $0.toChatMessage(), remote: msg) }) {
-                cleanedCids.insert(sendingMatch.clientMsgId)
-            } else if let failedMatch = entries.first(where: { $0.status == .failed && MessageOutboxLogic.isLegacyFallbackMatch(local: $0.toChatMessage(), remote: msg) }) {
-                cleanedCids.insert(failedMatch.clientMsgId)
+            if rawCid.isEmpty && !serverSupportsClientMsgIDEcho && msg.role == "user" {
+                if let sendingMatch = entries.first(where: { $0.status != .failed && MessageOutboxLogic.isLegacyFallbackMatch(local: $0.toChatMessage(), remote: msg) }) {
+                    cleanedCids.insert(sendingMatch.clientMsgId)
+                } else if let failedMatch = entries.first(where: { $0.status == .failed && MessageOutboxLogic.isLegacyFallbackMatch(local: $0.toChatMessage(), remote: msg) }) {
+                    cleanedCids.insert(failedMatch.clientMsgId)
+                }
             }
         }
         if !cleanedCids.isEmpty {
@@ -184,6 +192,7 @@ extension HubStore {
                 targetKind: "bot",
                 targetId: botId
             )
+            messageUpdateSeq += 1
         }
         return false
     }
@@ -343,26 +352,15 @@ extension HubStore {
     }
 
     private func upsertLocalBotBubble(_ entry: OutboxEntry) {
-        let bubble = entry.toChatMessage()
-        var list = msgs[entry.botId] ?? []
-        if let idx = list.firstIndex(where: { $0.id == bubble.id || ($0.isLocalOutboxPlaceholder && $0.clientMsgId == entry.clientMsgId) }) {
-            list[idx] = bubble
-        } else {
-            insertMessageOrdered(&list, bubble)
-        }
-        msgs[entry.botId] = list
-        markMessageUpdated(bubble.id)
+        // Pure projection: msgs[botId] stores durable messages only; notify timeline cache to re-project.
+        _ = entry
+        messageUpdateSeq += 1
     }
 
     private func removeLocalBotBubble(botId: String, clientMsgId: String) {
-        let localId = OutboxEntry.localMessageId(for: clientMsgId)
-        guard var list = msgs[botId] else { return }
-        let beforeCount = list.count
-        list.removeAll { $0.id == localId || ($0.isLocalOutboxPlaceholder && $0.clientMsgId == clientMsgId) }
-        if list.count != beforeCount {
-            msgs[botId] = list
-            messageUpdateSeq += 1
-        }
+        _ = botId
+        _ = clientMsgId
+        messageUpdateSeq += 1
     }
 
     func sendBotMessageWithOutbox(
@@ -510,83 +508,98 @@ extension HubStore {
 
         switch result {
         case let .succeeded(finalEntry, resp):
-            cleanupConfirmedOutboxEntries(
-                clientMsgIds: [cid],
-                scope: scopeAtStart,
-                targetKind: "bot",
-                targetId: botId
-            )
-            guard currentOutboxScope == scopeAtStart else { return }
-            let appliedMode = (resp.appliedMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let isQueued = appliedMode == "queued" || appliedMode == "queued_front" || (resp.queueItemId ?? 0) > 0
-            let isInstantCommand = resp.accepted != true && (resp.messageId ?? "").isEmpty && !isQueued
-            if isQueued || isInstantCommand {
-                removeLocalBotBubble(botId: botId, clientMsgId: cid)
+            guard currentOutboxScope == scopeAtStart else {
+                if canPersistOutbox && !scopeAtStart.isEmpty {
+                    _ = messageOutbox.removeEntries(clientMsgIds: [cid], scope: scopeAtStart, targetKind: "bot", targetId: botId)
+                }
                 return
             }
-            let serverMsgId = (resp.messageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cls = MessageOutboxLogic.classifySendResponse(
+                accepted: resp.accepted,
+                appliedMode: resp.appliedMode,
+                queueItemId: resp.queueItemId,
+                messageId: resp.messageId
+            )
+            if cls.isInstantCommand {
+                cleanupConfirmedOutboxEntries(clientMsgIds: [cid], scope: scopeAtStart, targetKind: "bot", targetId: botId)
+                messageUpdateSeq += 1
+                return
+            }
+
+            // Durable-only retirement check: if durable message already arrived via SSE, retire immediately.
             let localSnapshot = finalEntry.toChatMessage()
             let curList = msgs[botId] ?? []
             let alreadyHasServerMessage = curList.contains { m in
                 !m.isLocalOutboxPlaceholder && !isSyntheticLocalMessage(m) && (
-                    (!serverMsgId.isEmpty && m.id == serverMsgId) ||
+                    (!cls.serverMsgId.isEmpty && m.id == cls.serverMsgId) ||
                     (m.clientMsgId == cid) ||
-                    MessageOutboxLogic.isLegacyFallbackMatch(local: localSnapshot, remote: m)
+                    (!serverSupportsClientMsgIDEcho && MessageOutboxLogic.isLegacyFallbackMatch(local: localSnapshot, remote: m))
                 )
             }
             if alreadyHasServerMessage {
-                removeLocalBotBubble(botId: botId, clientMsgId: cid)
+                cleanupConfirmedOutboxEntries(clientMsgIds: [cid], scope: scopeAtStart, targetKind: "bot", targetId: botId)
+                messageUpdateSeq += 1
                 return
             }
-            if !serverMsgId.isEmpty {
-                let localId = OutboxEntry.localMessageId(for: cid)
-                var next = curList
-                var upgraded = false
-                for i in next.indices {
-                    if next[i].id == localId || (next[i].isLocalOutboxPlaceholder && MessageOutboxLogic.normalizedClientMsgId(of: next[i]) == cid) {
-                        var copy = next[i]
-                        copy.id = serverMsgId
-                        if !finalEntry.media.isEmpty { copy.media = finalEntry.media }
-                        copy.sendStatus = nil
-                        copy.sendError = nil
-                        next[i] = copy
-                        upgraded = true
-                    }
+
+            // Remove retryable disk record (accepted items are kept in memory only until durable arrival).
+            if canPersistOutbox && !scopeAtStart.isEmpty {
+                _ = messageOutbox.removeEntries(clientMsgIds: [cid], scope: scopeAtStart, targetKind: "bot", targetId: botId)
+            }
+
+            if cls.isQueued {
+                var acceptedEntry = finalEntry
+                acceptedEntry.status = .acceptedQueued
+                acceptedEntry.queueItemId = cls.queueItemId > 0 ? cls.queueItemId : acceptedEntry.queueItemId
+                acceptedEntry.error = nil
+                var list = botOutbox[botId] ?? []
+                if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {
+                    list[idx] = acceptedEntry
+                } else {
+                    list.append(acceptedEntry)
                 }
-                if upgraded {
-                    msgs[botId] = next
-                    messageUpdateSeq += 1
-                    messageEtags.removeValue(forKey: botId)
-                    scheduleBotCachePersist(botId)
-                }
-                if resp.deduplicated == true {
-                    scheduleMessageLoadWithRetry(botId, force: true)
-                }
+                botOutbox[botId] = list
+                messageUpdateSeq += 1
                 return
             }
+
+            var pendingEntry = finalEntry
+            pendingEntry.status = .acceptedDurablePending
+            pendingEntry.serverMsgId = cls.serverMsgId.isEmpty ? pendingEntry.serverMsgId : cls.serverMsgId
+            pendingEntry.error = nil
+            var list = botOutbox[botId] ?? []
+            if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {
+                list[idx] = pendingEntry
+            } else {
+                list.append(pendingEntry)
+            }
+            botOutbox[botId] = list
+            messageUpdateSeq += 1
+
             if resp.deduplicated == true {
                 scheduleMessageLoadWithRetry(botId, force: true)
             }
-            // Safety reconcile in case SSE message event was missed while reconnecting or backend omitted messageId.
+            // Safety reconcile in case SSE message event was missed while reconnecting.
             outboxReconcileTasks[cid]?.cancel()
             outboxReconcileTasks[cid] = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(1500))
                 guard !Task.isCancelled, let self, self.currentOutboxScope == scopeAtStart else { return }
                 self.outboxReconcileTasks.removeValue(forKey: cid)
-                let stillLocal = (self.msgs[botId] ?? []).contains { m in
-                    m.isLocalOutboxPlaceholder && (m.clientMsgId == cid || m.id == finalEntry.id)
-                }
-                if stillLocal && self.isConnected {
+                let stillPending = (self.botOutbox[botId] ?? []).contains { $0.clientMsgId == cid }
+                if stillPending && self.isConnected {
                     self.scheduleMessageLoadWithRetry(botId, force: true)
                 }
             }
 
         case let .failed(finalEntry, error):
-            let stillTrackedInCurrentScope = currentOutboxScope != scopeAtStart
-                || (botOutbox[botId]?.contains(where: { $0.clientMsgId == cid }) ?? false)
-            guard stillTrackedInCurrentScope else {
-                messageOutbox.cleanupAttachments(for: finalEntry)
-                return
+            let existingEntry = currentOutboxScope == scopeAtStart
+                ? botOutbox[botId]?.first(where: { $0.clientMsgId == cid })
+                : nil
+            if currentOutboxScope == scopeAtStart {
+                guard let existingEntry, !existingEntry.status.isAccepted else {
+                    if existingEntry == nil { messageOutbox.cleanupAttachments(for: finalEntry) }
+                    return
+                }
             }
             var failedEntry = finalEntry
             failedEntry.status = .failed
@@ -622,17 +635,15 @@ extension HubStore {
         events: [BotTaskEvent]? = nil,
         queuedItems: [QueuedItem]? = nil
     ) {
+        _ = queuedItems
         guard !taskId.isEmpty else { return }
         let entries = candidateEntries ?? (taskOutbox[taskId] ?? [])
         if entries.isEmpty { return }
-        let queuedCids = Set((queuedItems ?? []).compactMap { item -> String? in
-            let cid = (item.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return cid.isEmpty ? nil : cid
-        })
         let result = MessageOutboxLogic.reconcileTaskOutbox(
             outbox: entries,
             events: events ?? [],
-            queuedClientMsgIds: queuedCids
+            queuedClientMsgIds: [],
+            serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho
         )
         if !result.reconciledClientMsgIds.isEmpty {
             cleanupConfirmedOutboxEntries(
@@ -781,27 +792,52 @@ extension HubStore {
                     targetKind: "task",
                     targetId: taskId
                 )
-            } else {
-                messageOutbox.cleanupAttachments(for: finalEntry)
             }
             guard currentOutboxScope == scopeAtStart else { return }
-            let applied = (updatedTask.appliedMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if applied == "queued" || applied == "queued_front" || (updatedTask.queueItemId ?? 0) > 0 {
-                cleanupConfirmedOutboxEntries(clientMsgIds: [cid], scope: scopeAtStart, targetKind: "task", targetId: taskId)
+            let cls = MessageOutboxLogic.classifySendResponse(
+                accepted: true,
+                appliedMode: updatedTask.appliedMode,
+                queueItemId: updatedTask.queueItemId,
+                messageId: nil
+            )
+            if cls.isQueued {
+                var acceptedEntry = finalEntry
+                acceptedEntry.status = .acceptedQueued
+                acceptedEntry.queueItemId = cls.queueItemId > 0 ? cls.queueItemId : acceptedEntry.queueItemId
+                acceptedEntry.error = nil
+                var list = taskOutbox[taskId] ?? []
+                if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {
+                    list[idx] = acceptedEntry
+                } else {
+                    list.append(acceptedEntry)
+                }
+                taskOutbox[taskId] = list
                 onAccepted?(updatedTask)
                 return
             }
+            var pendingEntry = finalEntry
+            pendingEntry.status = .acceptedDurablePending
+            pendingEntry.error = nil
+            var list = taskOutbox[taskId] ?? []
+            if let idx = list.firstIndex(where: { $0.clientMsgId == cid }) {
+                list[idx] = pendingEntry
+            } else {
+                list.append(pendingEntry)
+            }
+            taskOutbox[taskId] = list
             onAccepted?(updatedTask)
             let lastSeq = taskFetchedMaxSeq[taskId] ?? 0
             _ = try? await fetchTaskEvents(taskId, afterSeq: lastSeq, excludeChunks: true)
-            cleanupConfirmedOutboxEntries(clientMsgIds: [cid], scope: scopeAtStart, targetKind: "task", targetId: taskId)
 
         case let .failed(finalEntry, error):
-            let stillTracked = currentOutboxScope != scopeAtStart
-                || (taskOutbox[taskId]?.contains(where: { $0.clientMsgId == cid }) ?? false)
-            guard stillTracked else {
-                messageOutbox.cleanupAttachments(for: finalEntry)
-                return
+            let existingEntry = currentOutboxScope == scopeAtStart
+                ? taskOutbox[taskId]?.first(where: { $0.clientMsgId == cid })
+                : nil
+            if currentOutboxScope == scopeAtStart {
+                guard let existingEntry, !existingEntry.status.isAccepted else {
+                    if existingEntry == nil { messageOutbox.cleanupAttachments(for: finalEntry) }
+                    return
+                }
             }
             var failedEntry = finalEntry
             failedEntry.status = .failed

@@ -115,6 +115,12 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Serializable enum class MessageSendStatus {
     @SerialName("sending") SENDING,
     @SerialName("failed") FAILED,
+    @SerialName("accepted_queued") ACCEPTED_QUEUED,
+    @SerialName("accepted_durable_pending") ACCEPTED_DURABLE_PENDING,
+    ;
+
+    val isAccepted: Boolean
+        get() = this == ACCEPTED_QUEUED || this == ACCEPTED_DURABLE_PENDING
 }
 @Immutable @Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val generationDurationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null, val clientMsgId: String? = null, val sendStatus: MessageSendStatus? = null, val sendError: String? = null) { val body: String get() = text ?: "" }
 @Immutable @Serializable data class MemoryItem(val id: String, val path: String? = null, val scope: String? = null, val botId: String? = null, val kind: String? = null, val title: String? = null, val text: String? = null, val snippet: String? = null, val why: String? = null, val tags: List<String>? = null, val status: String? = null, val pin: Boolean? = null, val confidence: Double? = null, val validFrom: String? = null, val validUntil: String? = null, val supersededBy: String? = null, val sourceSession: String? = null, val sourceAuthor: String? = null, val origin: String? = null, val score: Double? = null, val createdAt: String? = null, val updatedAt: String? = null)
@@ -500,6 +506,8 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
     val activeMessagesNotModified: Boolean? = null,
     val activeMessagesDelta: Boolean? = null,
     val canUpgradeDeviceToken: Boolean? = null,
+    val eventSeq: Long? = null,
+    val eventCursor: String? = null,
 )
 @Serializable data class UpgradeDeviceTokenResp(
     val ok: Boolean = false,

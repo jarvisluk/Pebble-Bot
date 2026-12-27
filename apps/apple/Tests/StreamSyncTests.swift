@@ -11,6 +11,26 @@ enum StreamSyncTests {
             expect(cursor.observe(event: "bot_status", eventId: "ep2:4", payloadSeq: 4), "epoch change triggers resync even with +1 seq"); expectEqual(cursor.lastEpoch, "ep2", "updates lastEpoch on epoch change"); expect(!cursor.observe(event: "resync_required", eventId: "ep3:120", payloadSeq: nil, payloadEpoch: "ep3", payloadLatestSeq: 120), "resync_required itself returns false"); expectEqual(cursor.lastEventId, "ep3:120", "resync_required updates lastEventId"); expectEqual(cursor.lastEpoch, "ep3", "resync_required updates lastEpoch"); expectEqual(cursor.lastSeq, UInt64(120), "resync_required updates lastSeq"); expect(!cursor.observe(event: "bot_status", eventId: "ep3:121", payloadSeq: 121), "next event after resync_required does not false-trigger")
         }
         do { var cursor = SSECursorTracker(); expect(!cursor.observe(event: "resync_required", eventId: "", payloadSeq: nil, payloadEpoch: "ep4", payloadLatestSeq: 0), "resync_required with payload fallback at seq 0"); expectEqual(cursor.lastEventId, "ep4:0", "payload fallback cursor at seq 0"); expect(!cursor.observe(event: "message", eventId: "ep4:1", payloadSeq: 1), "first event after seq 0 resync does not trigger") }
+        do {
+            var cursor = SSECursorTracker()
+            cursor.seedFromBootstrap(eventCursor: "ep9:42", eventSeq: 42)
+            expectEqual(cursor.lastEventId, "ep9:42", "bootstrap cursor seeds initial lastEventId")
+            expectEqual(cursor.lastEpoch, "ep9", "bootstrap cursor seeds epoch")
+            expectEqual(cursor.lastSeq, UInt64(42), "bootstrap cursor seeds seq")
+            expect(!cursor.observe(event: "message", eventId: "ep9:43", payloadSeq: 43), "first SSE event after bootstrap cursor does not trigger resync")
+        }
+        do {
+            var cursor = SSECursorTracker()
+            cursor.seedFromBootstrap(eventCursor: "ep0:0", eventSeq: 0)
+            expectEqual(cursor.lastEventId, "ep0:0", "cold-start bootstrap accepts <epoch>:0 cursor")
+            expectEqual(cursor.lastEpoch, "ep0", "cold-start bootstrap stores epoch at seq 0")
+            expectEqual(cursor.lastSeq, UInt64(0), "cold-start bootstrap keeps seq 0")
+            expect(!cursor.observe(event: "message", eventId: "ep0:1", payloadSeq: 1), "first SSE event after <epoch>:0 does not trigger resync")
+            cursor.seedFromBootstrap(eventCursor: "ep0:0", eventSeq: 0)
+            expectEqual(cursor.lastEventId, "ep0:1", "stale <epoch>:0 bootstrap does not regress active cursor")
+            cursor.seedFromBootstrap(eventCursor: "epNew:0", eventSeq: 0)
+            expectEqual(cursor.lastEventId, "epNew:0", "new epoch at seq 0 updates cursor baseline")
+        }
         expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 0), 250_000_000, "retry attempt 0 backoff 250ms")
         expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 1), 750_000_000, "retry attempt 1 backoff 750ms")
         expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 2), 2_000_000_000, "retry attempt 2 backoff 2s")

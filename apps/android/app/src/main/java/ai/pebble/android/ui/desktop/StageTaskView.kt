@@ -124,7 +124,10 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     if (landMsg.isNotEmpty()) { item(key = "land_msg", contentType = "status_banner") { StatusTextBanner(text = landMsg, error = false) } }
                     items(
                         count = streamItems.size,
-                        key = { idx -> streamItems[idx].id },
+                        key = { idx ->
+                            val it = streamItems[idx]
+                            if (it is SubBotStreamItem.UserMsg && !it.clientMsgId.isNullOrBlank()) it.clientMsgId else it.id
+                        },
                         contentType = { idx ->
                             when (streamItems[idx]) {
                                 is SubBotStreamItem.UserMsg -> "user"
@@ -598,8 +601,13 @@ private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<B
     }
     if (!omitTrailingSteps) { flushSteps() }
     if (!hasAssistantMsg) { val out = task.output?.trim().orEmpty(); if (out.isNotEmpty()) { items.add(SubBotStreamItem.AssistantMsg("out_${task.id}", out, emptyList(), task.finishedAt ?: task.startedAt)) } }
-    for (entry in outboxEntries) {
-        if (entry.clientMsgId in remoteClientIds) continue
+    val visibleOutbox = ai.pebble.android.data.projectTaskOutboxEntries(
+        events = events,
+        queuedItems = task.queuedItems.orEmpty(),
+        outboxEntries = outboxEntries,
+        serverSupportsClientMsgIDEcho = store.serverSupportsClientMsgIDEcho,
+    )
+    for (entry in visibleOutbox) {
         items.add(
             SubBotStreamItem.UserMsg(
                 id = entry.localMessageId,
@@ -607,9 +615,10 @@ private fun buildSubBotStream(store: PebbleStore, task: BotTask?, events: List<B
                 media = entry.attachments.map { it.toMessageMedia() },
                 createdAt = entry.createdAt,
                 delegated = false,
+                steered = entry.mode == "steer",
                 clientMsgId = entry.clientMsgId,
                 sendStatus = entry.status,
-                sendError = entry.error,
+                sendError = if (entry.status.isAccepted) null else entry.error,
             ),
         )
     }

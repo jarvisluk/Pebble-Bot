@@ -838,6 +838,22 @@ func (g *sseDeadlineGuard) setWriteDeadline(t time.Time) bool {
 	g.lastDeadlineUnixNano.Store(tNano)
 	return true
 }
+func (g *sseDeadlineGuard) clearWriteDeadline() {
+	if g == nil || g.unsupported.Load() || g.aborted.Load() {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.aborted.Load() || g.unsupported.Load() {
+		return
+	}
+	if g.rc != nil {
+		if err := g.rc.SetWriteDeadline(time.Time{}); errors.Is(err, http.ErrNotSupported) {
+			g.unsupported.Store(true)
+		}
+	}
+	g.lastDeadlineUnixNano.Store(0)
+}
 func (g *sseDeadlineGuard) abort() {
 	if g == nil {
 		return
@@ -854,6 +870,15 @@ func (g *sseDeadlineGuard) abort() {
 		}
 	}
 }
+func (g *sseDeadlineGuard) markDone() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.aborted.Store(true)
+	g.rc = nil
+	g.mu.Unlock()
+}
 func (s *HTTPServer) registerSSE(rc *http.ResponseController) (<-chan struct{}, *sseDeadlineGuard, func()) {
 	g := &sseDeadlineGuard{rc: rc}
 	s.sseResetMu.Lock()
@@ -865,7 +890,7 @@ func (s *HTTPServer) registerSSE(rc *http.ResponseController) (<-chan struct{}, 
 			ch = closed
 		}
 		s.sseResetMu.Unlock()
-		g.abort()
+		g.markDone()
 		return ch, g, func() {}
 	}
 	if s.sseReset == nil {
@@ -883,6 +908,7 @@ func (s *HTTPServer) registerSSE(rc *http.ResponseController) (<-chan struct{}, 
 		s.sseResetMu.Lock()
 		delete(s.sseConns, id)
 		s.sseResetMu.Unlock()
+		g.markDone()
 	}
 }
 func (s *HTTPServer) closeAllSSE(permanent bool) {
@@ -1558,7 +1584,9 @@ func (s *HTTPServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-const sseWriteTimeout, sseMaxFlushBatch = 10 * time.Second, 16
+const sseMaxFlushBatch = 16
+
+var sseWriteTimeout = 10 * time.Second
 
 var sseReadyFrame, ssePingFrame = []byte("event: ready\ndata: {}\n\n"), []byte(": ping\n\n")
 
@@ -1567,6 +1595,16 @@ func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) 
 		return context.Canceled
 	}
 	_, err := w.Write(data)
+	return err
+}
+func flushSSE(rc *http.ResponseController, guard *sseDeadlineGuard) error {
+	if guard != nil && !guard.setWriteDeadline(time.Now().Add(sseWriteTimeout)) {
+		return context.Canceled
+	}
+	err := rc.Flush()
+	if guard != nil {
+		guard.clearWriteDeadline()
+	}
 	return err
 }
 type sseReadyFrameCacheEntry struct {
@@ -1642,7 +1680,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	sendSlowConsumerResync := func() {
 		if wire := s.hub.ResyncFrameNow(hub.ResyncReasonSlowConsumer); len(wire) > 0 {
 			if writeSSEBytes(w, guard, wire) == nil {
-				_ = rc.Flush()
+				_ = flushSSE(rc, guard)
 			}
 		}
 	}
@@ -1682,7 +1720,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := rc.Flush(); err != nil {
+	if err := flushSSE(rc, guard); err != nil {
 		return
 	}
 	keepalive := time.NewTicker(25 * time.Second)
@@ -1711,7 +1749,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if err := writeSSEBytes(w, guard, ssePingFrame); err != nil {
 				return
 			}
-			if err := rc.Flush(); err != nil {
+			if err := flushSSE(rc, guard); err != nil {
 				return
 			}
 		case frame, ok := <-ch:
@@ -1775,7 +1813,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				if err := writeSSEBytes(w, guard, out); err != nil {
 					return
 				}
-				if err := rc.Flush(); err != nil {
+				if err := flushSSE(rc, guard); err != nil {
 					return
 				}
 				zzSet(cap(batchBuf) > 256<<10, &batchBuf, nil)

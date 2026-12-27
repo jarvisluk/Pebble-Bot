@@ -142,7 +142,15 @@ internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessa
     }
     list.add(msg)
 }
-internal fun mergeFetchedMessages(fetched: List<ChatMessage>, current: List<ChatMessage>, preFetchIds: Set<String>, updatedIds: Set<String> = emptySet()): MergedMessagesResult {
+internal fun mergeFetchedMessages(
+    fetched: List<ChatMessage>,
+    current: List<ChatMessage>,
+    preFetchIds: Set<String>,
+    updatedIds: Set<String> = emptySet(),
+    protectedIds: Set<String> = emptySet(),
+    protectedClientMsgIds: Set<String> = emptySet(),
+    serverSupportsClientMsgIDEcho: Boolean = false,
+): MergedMessagesResult {
     if (current.isEmpty()) return MergedMessagesResult(fetched, hasConcurrentDurableChange = false)
     val fetchedIds = HashSet<String>(fetched.size)
     val fetchedClientIds = HashSet<String>()
@@ -164,21 +172,26 @@ internal fun mergeFetchedMessages(fetched: List<ChatMessage>, current: List<Chat
             result.add(m)
         }
     }
-    val fallbackMatchedCurrent = findFallbackMatchedLocalIndices(
-        candidates = current,
-        serverMessages = result,
-        preExistingServerIds = preFetchIds,
-    )
+    val fallbackMatchedCurrent = if (serverSupportsClientMsgIDEcho) {
+        emptySet()
+    } else {
+        findFallbackMatchedLocalIndices(
+            candidates = current,
+            serverMessages = result,
+            preExistingServerIds = preFetchIds,
+        )
+    }
     for (i in current.indices) {
         val m = current[i]
         if (m.id.isEmpty() || m.id in fetchedIds) continue
         val isSynthetic = isSyntheticLocalMessage(m)
+        val cid = normalizedLocalClientMsgId(m)
         if (isSynthetic) {
-            val cid = normalizedLocalClientMsgId(m)
             if (cid != null && cid in fetchedClientIds) continue
             if (i in fallbackMatchedCurrent) continue
         }
-        if (m.id !in preFetchIds || isSynthetic) {
+        val isProtected = m.id in protectedIds || (cid != null && cid in protectedClientMsgIds)
+        if (m.id !in preFetchIds || isSynthetic || isProtected) {
             insertMessageOrdered(result, m)
             if (!isSynthetic) { hasConcurrentDurableChange = true }
         }
@@ -223,6 +236,9 @@ internal fun resolveBootstrapActiveMessagesMerge(
     current: List<ChatMessage>,
     preFetchIds: Set<String>,
     updatedIds: Set<String> = emptySet(),
+    protectedIds: Set<String> = emptySet(),
+    protectedClientMsgIds: Set<String> = emptySet(),
+    serverSupportsClientMsgIDEcho: Boolean = false,
     combineDelta: (List<ChatMessage>, List<ChatMessage>) -> List<ChatMessage>,
 ): BootstrapActiveMessagesMergeResult {
     val base = if (isDelta) combineDelta(current, fetched) else fetched
@@ -231,6 +247,9 @@ internal fun resolveBootstrapActiveMessagesMerge(
         current = current,
         preFetchIds = preFetchIds,
         updatedIds = updatedIds,
+        protectedIds = protectedIds,
+        protectedClientMsgIds = protectedClientMsgIds,
+        serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho,
     )
     var hasConcurrent = mergedRes.hasConcurrentDurableChange
     if (isDelta && !hasConcurrent && current.isNotEmpty()) {

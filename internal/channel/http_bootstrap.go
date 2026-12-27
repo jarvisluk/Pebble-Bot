@@ -335,9 +335,12 @@ type bootstrapResponse struct {
 	ActiveMessagesNotModified bool                       `json:"activeMessagesNotModified,omitempty"`
 	ActiveMessagesDelta       bool                       `json:"activeMessagesDelta,omitempty"`
 	ActiveMessages            *[]state.ChatMessage       `json:"activeMessages,omitempty"`
+	EventSeq                  uint64                     `json:"eventSeq,omitempty"`
+	EventCursor               string                     `json:"eventCursor,omitempty"`
 }
 
 func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse, error) {
+	_, eventSeq, eventCursor := s.hub.CurrentSSECursor()
 	rawQ := ""
 	if r != nil && r.URL != nil {
 		rawQ = r.URL.RawQuery
@@ -571,6 +574,8 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 		ActiveMessagesNotModified: activeMessagesNotMod,
 		ActiveMessagesDelta:       activeMessagesDelta,
 		ActiveMessages:            activeMessages,
+		EventSeq:                  eventSeq,
+		EventCursor:               eventCursor,
 	}
 	if p.Kind == principalAdmin || (p.Kind == principalDevice && !p.isRestrictedDeviceToken()) {
 		if entryLinks := s.cachedMeshEntryLinks(); len(entryLinks) > 0 {

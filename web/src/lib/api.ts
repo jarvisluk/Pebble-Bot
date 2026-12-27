@@ -431,6 +431,8 @@ export interface BootstrapResp {
   activeMessagesEtag?: string;
   activeMessagesNotModified?: boolean;
   activeMessagesDelta?: boolean;
+  eventSeq?: number;
+  eventCursor?: string;
 }
 export async function fetchBootstrap(opts: { activeBot?: string; messagesLimit?: number; activeBotEtag?: string; activeBotAfterId?: string; } = {}): Promise<BootstrapResp> {
   const qs = new URLSearchParams();

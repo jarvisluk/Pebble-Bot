@@ -309,10 +309,10 @@ type Hub struct {
 	remoteLiveBots                                               map[string]*remoteLiveBotEntry
 	remoteLiveBotCount                                           atomic.Int32
 	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry
-	remoteLiveSecrets                                            map[string]*remoteLiveSecretsEntry
-	remoteLiveQuestions                                          map[string]*remoteLiveQuestionsEntry
-	remoteLiveApprovals                                          map[string]*remoteLiveApprovalsEntry
-	remoteLiveTakeovers                                          map[string]*remoteLiveTakeoversEntry
+	remoteLiveSecrets                                            remotePendingStore[PendingSecretRequest]
+	remoteLiveQuestions                                          remotePendingStore[PendingQuestion]
+	remoteLiveApprovals                                          remotePendingStore[PendingApproval]
+	remoteLiveTakeovers                                          remotePendingStore[desktop.TakeoverRequest]
 	subsMu                                                       sync.Mutex
 	subs                                                         map[uint64]chan Event
 	subList                                                      []chan Event
@@ -1007,6 +1007,20 @@ func materializeMissedSSE(epoch string, entries []eventRingEntry) []SSEFrame {
 		missed = append(missed, SSEFrame{Seq: entry.evt.Seq, Wire: wire})
 	}
 	return missed
+}
+func (h *Hub) CurrentSSECursor() (epoch string, seq uint64, cursor string) {
+	if h == nil {
+		return "", 0, ""
+	}
+	h.subsMu.Lock()
+	epoch, seq = h.hubEpoch, h.eventSeq
+	h.subsMu.Unlock()
+	if epoch != "" {
+		cursor = FormatSSEEventID(epoch, seq)
+	} else if seq > 0 {
+		cursor = strconv.FormatUint(seq, 10)
+	}
+	return epoch, seq, cursor
 }
 func (h *Hub) ResyncFrameNow(reason string) []byte {
 	if h == nil {

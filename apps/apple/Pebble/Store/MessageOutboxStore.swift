@@ -24,6 +24,8 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
     var status: MessageSendStatus
     var error: String?
     var createdAt: String
+    var queueItemId: Int64? = nil
+    var serverMsgId: String? = nil
 
     var id: String { Self.localMessageId(for: clientMsgId) }
 
@@ -32,8 +34,14 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 
     func toChatMessage() -> ChatMessage {
-        ChatMessage(
-            id: id,
+        let resolvedId: String = {
+            if status.isAccepted, let sid = serverMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+                return sid
+            }
+            return id
+        }()
+        return ChatMessage(
+            id: resolvedId,
             botId: botId,
             sessionId: nil,
             turn: nil,
@@ -56,7 +64,7 @@ struct OutboxEntry: Codable, Identifiable, Equatable, Hashable, Sendable {
             steered: mode == "steer" ? true : nil,
             clientMsgId: clientMsgId,
             sendStatus: status,
-            sendError: error
+            sendError: status.isAccepted ? nil : error
         )
     }
 }
@@ -75,12 +83,38 @@ enum OutboxSendAttemptResult<Response> {
     case failed(entry: OutboxEntry, error: Error)
 }
 
+struct SendResponseClassification: Equatable, Sendable {
+    let isQueued: Bool
+    let isInstantCommand: Bool
+    let queueItemId: Int64
+    let serverMsgId: String
+}
+
 enum MessageOutboxLogic {
     static let maxEntriesPerTarget = 50
     static let pendingMediaPrefix = "pending_"
     static let legacyFallbackBackwardSkewSendingMs: Int64 = 15_000
     static let legacyFallbackBackwardSkewFailedMs: Int64 = 2_000
     static let legacyFallbackForwardWindowMs: Int64 = 120_000
+
+    static func classifySendResponse(
+        accepted: Bool?,
+        appliedMode: String?,
+        queueItemId: Int64?,
+        messageId: String?
+    ) -> SendResponseClassification {
+        let mode = (appliedMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let qid = (queueItemId ?? 0) > 0 ? (queueItemId ?? 0) : 0
+        let sid = (messageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isQueued = mode == "queued" || mode == "queued_front" || qid > 0
+        let isInstantCommand = accepted != true && !isQueued && sid.isEmpty
+        return SendResponseClassification(
+            isQueued: isQueued,
+            isInstantCommand: isInstantCommand,
+            queueItemId: qid,
+            serverMsgId: sid
+        )
+    }
 
     static func isPendingMediaId(_ mediaId: String) -> Bool {
         let trimmed = mediaId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,7 +214,8 @@ enum MessageOutboxLogic {
 
     static func findMatchingLocalPlaceholderIndex(
         in messages: [ChatMessage],
-        forIncoming remote: ChatMessage
+        forIncoming remote: ChatMessage,
+        serverSupportsClientMsgIDEcho: Bool = false
     ) -> Int? {
         guard !remote.isLocalOutboxPlaceholder, !isSyntheticLocalMessage(remote) else { return nil }
         let rawCid = (remote.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -190,7 +225,11 @@ enum MessageOutboxLogic {
                 m.id == localId || (m.isLocalOutboxPlaceholder && normalizedClientMsgId(of: m) == rawCid)
             }
         }
-        guard remote.role == "user" else { return nil }
+        if !remote.id.isEmpty,
+           let byServerId = messages.firstIndex(where: { $0.isLocalOutboxPlaceholder && $0.id == remote.id }) {
+            return byServerId
+        }
+        guard !serverSupportsClientMsgIDEcho, remote.role == "user" else { return nil }
         // Prefer actively sending local placeholder over a previously failed one.
         if let sendingIdx = messages.firstIndex(where: { m in
             m.isLocalOutboxPlaceholder && m.sendStatus != .failed && isLegacyFallbackMatch(local: m, remote: remote)
@@ -277,11 +316,14 @@ enum MessageOutboxLogic {
     static func reconcileBotMessages(
         messages: [ChatMessage],
         outbox: [OutboxEntry],
-        queuedClientMsgIds: Set<String> = []
+        queuedClientMsgIds: Set<String> = [],
+        serverSupportsClientMsgIDEcho: Bool = false
     ) -> (messages: [ChatMessage], remainingOutbox: [OutboxEntry], reconciledClientMsgIds: Set<String>) {
         var confirmedClientMsgIds = queuedClientMsgIds
+        var durableMsgIds = Set<String>()
         var durableUserMessages: [ChatMessage] = []
         for m in messages where !m.isLocalOutboxPlaceholder && !isSyntheticLocalMessage(m) {
+            if !m.id.isEmpty { durableMsgIds.insert(m.id) }
             if let cid = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
                 confirmedClientMsgIds.insert(cid)
             } else if m.role == "user" {
@@ -289,20 +331,21 @@ enum MessageOutboxLogic {
             }
         }
 
-        // First match outbox entries against durable server messages (exact clientMsgId, then legacy fallback).
+        // First match outbox entries against durable server messages (exact clientMsgId / serverMsgId, then legacy fallback).
         var reconciled = Set<String>()
         var remainingOutbox: [OutboxEntry] = []
         remainingOutbox.reserveCapacity(outbox.count)
         var unmatchedOutboxCandidates: [(outboxIdx: Int, msg: ChatMessage)] = []
         for (idx, entry) in outbox.enumerated() {
-            if confirmedClientMsgIds.contains(entry.clientMsgId) {
+            let matchedByServerId = !(entry.serverMsgId ?? "").isEmpty && durableMsgIds.contains(entry.serverMsgId!)
+            if confirmedClientMsgIds.contains(entry.clientMsgId) || matchedByServerId {
                 reconciled.insert(entry.clientMsgId)
             } else {
                 unmatchedOutboxCandidates.append((idx, entry.toChatMessage()))
             }
         }
         var fallbackMatchedOutboxIdx = Set<Int>()
-        if !durableUserMessages.isEmpty && !unmatchedOutboxCandidates.isEmpty {
+        if !serverSupportsClientMsgIDEcho && !durableUserMessages.isEmpty && !unmatchedOutboxCandidates.isEmpty {
             let matchedLocalPos = findFallbackMatchedLocalIndices(
                 candidates: unmatchedOutboxCandidates.map(\.msg),
                 againstServerMessages: durableUserMessages
@@ -314,12 +357,12 @@ enum MessageOutboxLogic {
             }
         }
         for (idx, entry) in outbox.enumerated() {
-            if !confirmedClientMsgIds.contains(entry.clientMsgId) && !fallbackMatchedOutboxIdx.contains(idx) {
+            if !reconciled.contains(entry.clientMsgId) && !fallbackMatchedOutboxIdx.contains(idx) {
                 remainingOutbox.append(entry)
             }
         }
 
-        let fallbackMatchedInMessages = durableUserMessages.isEmpty
+        let fallbackMatchedInMessages = (serverSupportsClientMsgIDEcho || durableUserMessages.isEmpty)
             ? Set<Int>()
             : findFallbackMatchedLocalIndices(
                 candidates: messages,
@@ -350,8 +393,8 @@ enum MessageOutboxLogic {
                     }
                     continue
                 }
-                // Drop orphaned failed placeholders that are no longer tracked in outbox.
-                if m.sendStatus == .failed {
+                // Drop orphaned placeholders that are no longer tracked in outbox.
+                if m.sendStatus != nil {
                     continue
                 }
             }
@@ -365,10 +408,88 @@ enum MessageOutboxLogic {
         return (result, remainingOutbox, reconciled)
     }
 
+    /// Pure view projection of `(durableMessages, serverQueuedItems, outboxEntries)`.
+    /// - Durable messages already carrying an entry's `clientMsgId`/`serverMsgId` hide the outbox entry.
+    /// - Visible user `serverQueuedItems` rendered by `QueuedTray` hide the matching outbox entry while queued;
+    ///   as soon as the item dequeues before durable arrives, it seamlessly falls back into the message stream.
+    static func projectBotMessages(
+        durable: [ChatMessage],
+        queuedItems: [QueuedItem],
+        outbox: [OutboxEntry],
+        serverSupportsClientMsgIDEcho: Bool = false
+    ) -> [ChatMessage] {
+        guard !outbox.isEmpty else { return durable }
+        let durableResult = reconcileBotMessages(
+            messages: durable,
+            outbox: outbox,
+            queuedClientMsgIds: [],
+            serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho
+        )
+        let activeOutbox = durableResult.remainingOutbox
+        guard !activeOutbox.isEmpty else { return durable }
+
+        var trayClientMsgIds = Set<String>()
+        var trayQueueItemIds = Set<Int64>()
+        for q in queuedItems where q.isUserItem {
+            if let cid = q.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+                trayClientMsgIds.insert(cid)
+            }
+            if q.id > 0 { trayQueueItemIds.insert(q.id) }
+        }
+
+        var visibleOutbox: [OutboxEntry] = []
+        visibleOutbox.reserveCapacity(activeOutbox.count)
+        for entry in activeOutbox {
+            if trayClientMsgIds.contains(entry.clientMsgId) { continue }
+            if let qid = entry.queueItemId, qid > 0, trayQueueItemIds.contains(qid) { continue }
+            visibleOutbox.append(entry)
+        }
+        guard !visibleOutbox.isEmpty else { return durable }
+
+        var projected = durable
+        projected.reserveCapacity(durable.count + visibleOutbox.count)
+        for entry in visibleOutbox {
+            insertMessageOrdered(&projected, entry.toChatMessage())
+        }
+        return projected
+    }
+
+    static func projectTaskOutboxEntries(
+        events: [BotTaskEvent],
+        queuedItems: [QueuedItem],
+        outbox: [OutboxEntry],
+        serverSupportsClientMsgIDEcho: Bool = false
+    ) -> [OutboxEntry] {
+        guard !outbox.isEmpty else { return [] }
+        let durableCheck = reconcileTaskOutbox(
+            outbox: outbox,
+            events: events,
+            queuedClientMsgIds: [],
+            serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho
+        )
+        let activeOutbox = durableCheck.remainingOutbox
+        guard !activeOutbox.isEmpty else { return [] }
+
+        var trayClientMsgIds = Set<String>()
+        var trayQueueItemIds = Set<Int64>()
+        for q in queuedItems where q.isUserItem {
+            if let cid = q.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+                trayClientMsgIds.insert(cid)
+            }
+            if q.id > 0 { trayQueueItemIds.insert(q.id) }
+        }
+        return activeOutbox.filter { entry in
+            if trayClientMsgIds.contains(entry.clientMsgId) { return false }
+            if let qid = entry.queueItemId, qid > 0, trayQueueItemIds.contains(qid) { return false }
+            return true
+        }
+    }
+
     static func reconcileTaskOutbox(
         outbox: [OutboxEntry],
         events: [BotTaskEvent],
-        queuedClientMsgIds: Set<String> = []
+        queuedClientMsgIds: Set<String> = [],
+        serverSupportsClientMsgIDEcho: Bool = false
     ) -> (remainingOutbox: [OutboxEntry], reconciledClientMsgIds: Set<String>) {
         guard !outbox.isEmpty else { return ([], []) }
         var confirmed = queuedClientMsgIds
@@ -376,7 +497,7 @@ enum MessageOutboxLogic {
         for ev in events {
             if let cid = extractTaskEventClientMsgId(ev) {
                 confirmed.insert(cid)
-            } else if ev.eventType == "message", case let .object(dict) = ev.payload {
+            } else if !serverSupportsClientMsgIDEcho && ev.eventType == "message", case let .object(dict) = ev.payload {
                 let role = (dict["role"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if role == "user" {
                     let txt = (dict["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -396,6 +517,10 @@ enum MessageOutboxLogic {
         for entry in outbox {
             if confirmed.contains(entry.clientMsgId) {
                 reconciled.insert(entry.clientMsgId)
+                continue
+            }
+            guard !serverSupportsClientMsgIDEcho else {
+                remaining.append(entry)
                 continue
             }
             let entryText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -624,13 +749,16 @@ final class MessageOutboxStore: @unchecked Sendable {
         guard !scope.isEmpty, !targetKind.isEmpty, !targetId.isEmpty else { return }
         let dir = scopeDir(for: scope)
         let url = fileURL(scope: scope, targetKind: targetKind, targetId: targetId)
-        if entries.isEmpty {
+        // Only persist sending/failed entries to disk so cold restart never turns already-accepted
+        // (accepted_queued / accepted_durable_pending) items into bogus failed retry bubbles.
+        let retryable = entries.filter { !$0.status.isAccepted }
+        if retryable.isEmpty {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        let capped = entries.count > MessageOutboxLogic.maxEntriesPerTarget
-            ? Array(entries.suffix(MessageOutboxLogic.maxEntriesPerTarget))
-            : entries
+        let capped = retryable.count > MessageOutboxLogic.maxEntriesPerTarget
+            ? Array(retryable.suffix(MessageOutboxLogic.maxEntriesPerTarget))
+            : retryable
         let payload = PersistedOutboxFile(
             version: 1,
             scope: scope,

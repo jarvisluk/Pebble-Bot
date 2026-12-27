@@ -13,14 +13,18 @@ import { areMessagesEquivalent, mergeCachedWithInMemory, prepareMessagesForCache
 import {
   ChatOutboxStore,
   buildOutboxAttachments,
+  classifySendResponse,
   extractConfirmedClientMsgIds,
   extractConfirmedTaskClientMsgIds,
   getMessageContextMenuActions,
+  isAcceptedOutboxStatus,
   isPendingOutboxMediaId,
   localOutboxMessageId,
   mergeOutboxIntoMessages,
   outboxAttachmentsToMedia,
   outboxItemToChatMessage,
+  projectChatMessages,
+  projectTaskOutboxItems,
   resolveUserSendStatusView,
 } from './chatOutbox.ts';
 import { computeReadUserMessageIds } from './chatTimeline.ts';
@@ -713,9 +717,13 @@ test('legacy backend without clientMsgId deduplicates SSE-before-HTTP, HTTP-befo
   );
   assert.equal(legacyTaskConfirmed.has('tc_legacy_1'), true);
 
-  // 7. Regression guard: useHubActions catch handler must not resurrect outbox items already confirmed by SSE
+  // 7. Regression guard: useHubActions catch handler must not resurrect outbox items already confirmed or accepted
   const actionsSrc = readFileSync(new URL('../hooks/useHubActions.ts', import.meta.url), 'utf8');
-  assert.ok(actionsSrc.includes('!chatOutboxStore.getBotItem(botId, clientMsgId)'), 'useHubActions catch must check outbox before resurrecting failed bubble');
+  assert.ok(
+    actionsSrc.includes('chatOutboxStore.getBotItem(botId, clientMsgId)') &&
+      actionsSrc.includes('isAcceptedOutboxStatus'),
+    'useHubActions catch must check outbox and accepted monotonic state before resurrecting failed bubble'
+  );
 });
 
 test('pending-upload images send optimistically with in-flight handoff, retry on failure, and expose sending visual contracts', async () => {
@@ -855,4 +863,174 @@ test('pending-upload images send optimistically with in-flight handoff, retry on
   assert.ok(rowSrc.includes('msg-sending-spin'), 'MessageRow must render inline sending spinner');
   const taskRowSrc = readFileSync(new URL('../components/stage/StageTaskStreamRow.tsx', import.meta.url), 'utf8');
   assert.ok(taskRowSrc.includes('msg-sending-spin'), 'StageTaskStreamRow must render inline sending spinner');
+});
+
+test('monotonic outbox state machine & pure view projection guarantee zero-bubble disappearance across queued/dequeued/durable', () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store = new ChatOutboxStore({ scope: 'hub:monotonic', storage, blobStore });
+
+  // 1. Unified classifySendResponse predicate
+  assert.deepEqual(classifySendResponse({ accepted: true, appliedMode: 'queued', queueItemId: 42 }), {
+    isQueued: true,
+    isInstantCommand: false,
+    queueItemId: 42,
+    serverMsgId: '',
+  });
+  assert.deepEqual(classifySendResponse({ accepted: true, appliedMode: 'queued_front', queueItemId: 43 }), {
+    isQueued: true,
+    isInstantCommand: false,
+    queueItemId: 43,
+    serverMsgId: '',
+  });
+  assert.deepEqual(classifySendResponse({ accepted: true, queueItemId: 7 }), {
+    isQueued: true,
+    isInstantCommand: false,
+    queueItemId: 7,
+    serverMsgId: '',
+  });
+  assert.deepEqual(classifySendResponse({ accepted: false }), {
+    isQueued: false,
+    isInstantCommand: true,
+    queueItemId: 0,
+    serverMsgId: '',
+  });
+  assert.deepEqual(classifySendResponse({ accepted: true, appliedMode: 'started', messageId: 'm_srv_1' }), {
+    isQueued: false,
+    isInstantCommand: false,
+    queueItemId: 0,
+    serverMsgId: 'm_srv_1',
+  });
+
+  // 2. Queued flow: sending -> accepted_queued(42) -> QueuedTray -> dequeued gap -> durable retired
+  store.upsertBotItem({
+    clientMsgId: 'cid-q1',
+    id: localOutboxMessageId('cid-q1'),
+    botId: 'bot-1',
+    text: 'follow up while busy',
+    createdAt: '2026-12-27T11:00:00.000Z',
+    sendStatus: 'sending',
+  });
+
+  // Before HTTP 202: visible in message list
+  let projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].sendStatus, 'sending');
+
+  // HTTP 202 queued(queueItemId=42), bot_status NOT arrived yet -> STILL visible in message list!
+  store.markBotItemAcceptedQueued('bot-1', 'cid-q1', 42);
+  assert.equal(isAcceptedOutboxStatus(store.getBotItem('bot-1', 'cid-q1')?.sendStatus), true);
+  projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].sendStatus, 'accepted_queued');
+  assert.equal(resolveUserSendStatusView(projected[0]).kind, 'sent');
+
+  // bot_status arrives with queuedItems containing id=42 -> QueuedTray renders it, message list hides duplicate
+  const serverQueue = [{ id: 42, clientMsgId: 'cid-q1', text: 'follow up while busy', mode: 'queue', kind: 'user' }];
+  projected = projectChatMessages([], serverQueue, store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 0);
+  // Outbox item MUST still exist in memory!
+  assert.ok(store.getBotItem('bot-1', 'cid-q1'));
+
+  // Item is dequeued from bot_status BEFORE durable message arrives -> seamlessly falls back into message list!
+  projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].clientMsgId, 'cid-q1');
+
+  // Monotonic guard: late error cannot regress accepted_queued back to failed
+  const regressed = store.updateBotItem('bot-1', 'cid-q1', { sendStatus: 'failed', sendError: 'stale timeout' });
+  assert.equal(regressed?.sendStatus, 'accepted_queued');
+
+  // Cold reload must NOT persist accepted_queued as failed retry item
+  const reloaded = new ChatOutboxStore({ scope: 'hub:monotonic', storage, blobStore });
+  assert.equal(reloaded.getBotItems('bot-1').length, 0);
+
+  // Durable message arrives -> retires outbox entry and only durable message is projected
+  const durableMsg = {
+    id: 'm_q1_durable',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'follow up while busy',
+    clientMsgId: 'cid-q1',
+    createdAt: '2026-12-27T11:00:05.000Z',
+  };
+  store.reconcileBotDurableMessages('bot-1', [durableMsg], { serverSupportsClientMsgIDEcho: true });
+  assert.equal(store.getBotItems('bot-1').length, 0);
+  projected = projectChatMessages([durableMsg], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].id, 'm_q1_durable');
+
+  // 3. Direct/steered flow: sending -> accepted_durable_pending(m_srv_2) -> retired by serverMsgId even without clientMsgId echo
+  store.upsertBotItem({
+    clientMsgId: 'cid-d2',
+    id: localOutboxMessageId('cid-d2'),
+    botId: 'bot-1',
+    text: 'direct msg',
+    createdAt: '2026-12-27T11:01:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markBotItemAcceptedDurablePending('bot-1', 'cid-d2', 'm_srv_2');
+  const pendingIds = store.getAcceptedPendingIds('bot-1');
+  assert.equal(pendingIds.serverMsgIds.has('m_srv_2'), true);
+  assert.equal(pendingIds.clientMsgIds.has('cid-d2'), true);
+  projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].id, 'm_srv_2');
+
+  const durableById = {
+    id: 'm_srv_2',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'direct msg',
+    createdAt: '2026-12-27T11:01:01.000Z',
+  };
+  store.reconcileBotDurableMessages('bot-1', [durableById], { serverSupportsClientMsgIDEcho: true });
+  assert.equal(store.getBotItems('bot-1').length, 0);
+
+  // 4. User cancels queued item -> removeBotItemByQueueId retires accepted_queued entry
+  store.upsertBotItem({
+    clientMsgId: 'cid-cancel',
+    id: localOutboxMessageId('cid-cancel'),
+    botId: 'bot-1',
+    text: 'cancel me',
+    createdAt: '2026-12-27T11:02:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markBotItemAcceptedQueued('bot-1', 'cid-cancel', 99);
+  assert.equal(store.removeBotItemByQueueId('bot-1', 99), true);
+  assert.equal(store.getBotItems('bot-1').length, 0);
+
+  // 5. Sub-bot Task Outbox: queued -> tray -> dequeued fallback -> durable event retirement
+  store.upsertTaskItem({
+    clientMsgId: 'tc-1',
+    id: localOutboxMessageId('tc-1'),
+    taskId: 'task-1',
+    botId: 'bot-1',
+    text: 'subbot follow-up',
+    createdAt: '2026-12-27T11:03:00.000Z',
+    sendStatus: 'sending',
+  });
+  store.markTaskItemAcceptedQueued('task-1', 'tc-1', 77);
+  // While in task queuedItems, hidden from stream list
+  assert.equal(
+    projectTaskOutboxItems([], [{ id: 77, clientMsgId: 'tc-1', text: 'subbot follow-up', mode: 'queue', kind: 'user' }], store.getTaskItems('task-1')).length,
+    0,
+  );
+  // Once dequeued before durable event arrives, immediately falls back into stream list!
+  assert.equal(projectTaskOutboxItems([], [], store.getTaskItems('task-1')).length, 1);
+  // Durable task message event arrives -> retires
+  const durableEv = {
+    seq: 12,
+    taskId: 'task-1',
+    botId: 'bot-1',
+    eventType: 'message',
+    payload: { role: 'user', text: 'subbot follow-up', clientMsgId: 'tc-1' },
+    createdAt: '2026-12-27T11:03:05.000Z',
+  };
+  store.reconcileTaskDurableEvents('task-1', [durableEv], { serverSupportsClientMsgIDEcho: true });
+  assert.equal(store.getTaskItems('task-1').length, 0);
+
+  // QueuedTray 0ms reveal contract check
+  const traySrc = readFileSync(new URL('../components/chat/QueuedTray.tsx', import.meta.url), 'utf8');
+  assert.ok(traySrc.includes('const QUEUE_REVEAL_DELAY_MS = 0;'), 'QueuedTray must use 0ms reveal delay for user queued items');
 });

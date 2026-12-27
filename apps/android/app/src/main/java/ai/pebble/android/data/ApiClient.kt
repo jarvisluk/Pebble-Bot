@@ -1060,10 +1060,9 @@ private class TurnChunkAcc(
                 interimText.append(curInterim)
             }
             interimText.isNotEmpty() && interimKind == "prose" && curChunk.isNotEmpty() -> {
-                val room = MAX_LIVE_TEXT_CHARS - interimText.length
-                if (room > 0) {
-                    if (curChunk.length <= room) interimText.append(curChunk)
-                    else interimText.append(curChunk, 0, room)
+                interimText.append(curChunk)
+                if (interimText.length > MAX_LIVE_TEXT_CHARS) {
+                    interimText.delete(0, interimText.length - MAX_LIVE_TEXT_CHARS)
                 }
             }
         }
@@ -1222,6 +1221,16 @@ internal fun coalesceSseEventBatch(batch: List<Pair<String, JsonObject>>): List<
 class EventStream {
     private val lock = Any(); private var job: Job? = null; private var activeCall: Call? = null; private var storedBase: String = ""; private var storedCursor = SseCursorTracker(); @Volatile private var streamGen: Long = 0L
     private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) { if (storedBase != base) { storedBase = base; storedCursor = SseCursorTracker() }; storedCursor }
+    fun seedBootstrapCursor(base: String, eventCursor: String?, eventSeq: Long?) {
+        if (eventCursor.isNullOrBlank() && (eventSeq == null || eventSeq <= 0L)) return
+        synchronized(lock) {
+            if (storedBase != base) {
+                storedBase = base
+                storedCursor = SseCursorTracker()
+            }
+            storedCursor.seedFromBootstrap(eventCursor, eventSeq)
+        }
+    }
     @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {

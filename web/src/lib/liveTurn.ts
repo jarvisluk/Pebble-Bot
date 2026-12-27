@@ -148,7 +148,7 @@ export interface TurnPlanPayload {
 
 export type LiveTurnMap = Record<string, LiveTurnState>;
 
-const MAX_LIVE_TEXT_CHARS = 65536;
+export const MAX_LIVE_TEXT_CHARS = 65536;
 const MAX_LIVE_STEPS = 200;
 const MAX_LIVE_SEGMENTS = 40;
 
@@ -647,7 +647,11 @@ export function mergeLiveTurnFromStatus(
     const incomingSteps = Array.isArray(live.steps) || Array.isArray(live.tools) ? stepsFromStatus(live, startedAt) : [];
     const steps = mergeStepsMonotonic(existing.steps, incomingSteps);
     const incomingText = typeof live.text === 'string' ? trimText(live.text) : '';
-    const text = incomingText.length > existing.text.length ? incomingText : existing.text;
+    const text =
+      incomingText.length > existing.text.length ||
+      (incomingText.length >= MAX_LIVE_TEXT_CHARS && incomingText !== existing.text)
+        ? incomingText
+        : existing.text;
     const incomingToolCount = num(live.toolCount, 0);
     const toolCount = Math.max(existing.toolCount, incomingToolCount, steps.length);
     const prevLastSeq = existing.steps.length > 0 ? existing.steps[existing.steps.length - 1].seq : -1;

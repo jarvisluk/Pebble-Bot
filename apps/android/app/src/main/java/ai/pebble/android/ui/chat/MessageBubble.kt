@@ -356,7 +356,9 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             }
                         }
                     }
-                    null -> {
+                    null,
+                    ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED,
+                    ai.pebble.android.data.MessageSendStatus.ACCEPTED_DURABLE_PENDING -> {
                         val isRead = inferredRead || !msg.botReadAt.isNullOrBlank()
                         val readLabelKey = when {
                             isRead -> "queueSteerRead"

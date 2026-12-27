@@ -1,4 +1,4 @@
-import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
+import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed' || m.sendStatus === 'accepted_queued' || m.sendStatus === 'accepted_durable_pending') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
 export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage { const merged: ChatMessage = { ...existing, ...incoming }; if (!incoming.text && existing.text) { merged.text = existing.text; } if (!incoming.botReadAt && existing.botReadAt) { merged.botReadAt = existing.botReadAt; } if (!isSyntheticLocalMessage(incoming)) { delete merged.sendStatus; delete merged.sendError; delete merged.localRetryPayload; } return merged; }
 export const LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS = 15_000;
 export const LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS = 2_000;
@@ -101,6 +101,7 @@ export function isLegacyFallbackMatch(local: ChatMessage, remote: ChatMessage): 
 export function findMatchingLocalPlaceholderIndex(
   list: ChatMessage[],
   incoming: ChatMessage,
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
 ): number {
   if (!incoming || isSyntheticLocalMessage(incoming)) return -1;
   const cmsgId = typeof incoming.clientMsgId === 'string' ? incoming.clientMsgId.trim() : '';
@@ -110,6 +111,7 @@ export function findMatchingLocalPlaceholderIndex(
     }
     return -1;
   }
+  if (opts?.serverSupportsClientMsgIDEcho) return -1;
   if (incoming.role !== 'user') return -1;
   let firstFailedIdx = -1;
   for (let i = 0; i < list.length; i += 1) {
@@ -124,9 +126,10 @@ export function findMatchingLocalPlaceholderIndex(
 export function findFallbackMatchedLocalIndices(
   candidates: ChatMessage[],
   serverMessages: ChatMessage[],
-  opts: { preExistingServerIds?: ReadonlySet<string>; sameListServerOrder?: boolean } = {},
+  opts: { preExistingServerIds?: ReadonlySet<string>; sameListServerOrder?: boolean; serverSupportsClientMsgIDEcho?: boolean } = {},
 ): Set<number> {
   const matched = new Set<number>();
+  if (opts.serverSupportsClientMsgIDEcho) return matched;
   if (candidates.length === 0 || serverMessages.length === 0) return matched;
   const usedServer = new Set<number>();
   const { preExistingServerIds, sameListServerOrder } = opts;
@@ -187,6 +190,7 @@ export function removeLocalPlaceholderByClientMsgId(list: ChatMessage[], clientM
 export function upsertIncomingMessage(
   list: ChatMessage[],
   incoming: ChatMessage,
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
 ): { list: ChatMessage[]; replacedPlaceholder: boolean; matchedClientMsgId?: string; changed: boolean } {
   const cmsgId = incoming.clientMsgId?.trim() || '';
   let existingIdIdx = -1;
@@ -196,7 +200,7 @@ export function upsertIncomingMessage(
       break;
     }
   }
-  const placeholderIdx = findMatchingLocalPlaceholderIndex(list, incoming);
+  const placeholderIdx = findMatchingLocalPlaceholderIndex(list, incoming, opts);
   const matchedClientMsgId =
     placeholderIdx >= 0 ? normalizedLocalClientMsgId(list[placeholderIdx]) || cmsgId : cmsgId;
   if (existingIdIdx >= 0) {
@@ -292,12 +296,21 @@ function findTimestampInsertIndex(out: ChatMessage[], mTs: number, isMonotonic: 
   return len;
 }
 export function mergeFetchedMessages(
-  fetched: ChatMessage[], current: ChatMessage[], preFetchIds: ReadonlySet<string>, updatedIds?: ReadonlySet<string>
+  fetched: ChatMessage[],
+  current: ChatMessage[],
+  preFetchIds: ReadonlySet<string>,
+  updatedIds?: ReadonlySet<string>,
+  opts?: {
+    serverSupportsClientMsgIDEcho?: boolean;
+    protectedIds?: ReadonlySet<string>;
+    protectedClientMsgIds?: ReadonlySet<string>;
+  },
 ): ChatMessage[] {
   if (current.length === 0) return fetched;
-  // Fast path: when no in-flight updates occurred and every current message aligns with
+  const hasProtected = Boolean((opts?.protectedIds && opts.protectedIds.size > 0) || (opts?.protectedClientMsgIds && opts.protectedClientMsgIds.size > 0));
+  // Fast path: when no in-flight updates or protected pending messages occurred and every current message aligns with
   // a prefix (or matching suffix) of fetched by id, nothing needs to be preserved or replaced.
-  if ((!updatedIds || updatedIds.size === 0) && current.length <= fetched.length) {
+  if (!hasProtected && (!updatedIds || updatedIds.size === 0) && current.length <= fetched.length) {
     let prefixAligned = true;
     for (let i = 0; i < current.length; i += 1) {
       const cid = current[i].id;
@@ -347,18 +360,23 @@ export function mergeFetchedMessages(
     : fetched;
   const fallbackMatchedCurrent = findFallbackMatchedLocalIndices(current, mergedFetched, {
     preExistingServerIds: preFetchIds,
+    serverSupportsClientMsgIDEcho: opts?.serverSupportsClientMsgIDEcho,
   });
   const preserved: ChatMessage[] = [];
   for (let i = 0; i < current.length; i += 1) {
     const m = current[i];
     if (!m.id || fetchedIds.has(m.id)) continue;
     const isSynthetic = isSyntheticLocalMessage(m);
+    const cid = normalizedLocalClientMsgId(m);
     if (isSynthetic) {
-      const cid = normalizedLocalClientMsgId(m);
       if (cid && fetchedClientMsgIds.has(cid)) continue;
       if (fallbackMatchedCurrent.has(i)) continue;
     }
-    if (!preFetchIds.has(m.id) || isSynthetic) {
+    const isProtected =
+      m.sendStatus === 'accepted_durable_pending' ||
+      Boolean(opts?.protectedIds?.has(m.id)) ||
+      Boolean(cid && opts?.protectedClientMsgIds?.has(cid));
+    if (!preFetchIds.has(m.id) || isSynthetic || isProtected) {
       preserved.push(m);
     }
   }

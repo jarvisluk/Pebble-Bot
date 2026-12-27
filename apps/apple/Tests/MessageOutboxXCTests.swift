@@ -655,4 +655,42 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(sentMediaIds, [["srv_a", "srv_b"]])
         XCTAssertEqual(finalEntry.media.map(\.url), ["/api/media/srv_a", "/api/media/srv_b"])
     }
+
+    @MainActor
+    func testQueuedRevealControllerRevealsImmediatelyAtZeroDelay() {
+        let controller = QueuedRevealController()
+        controller.sync(itemIds: [101, 102], queuedCount: 2, queueHeld: false)
+        XCTAssertTrue(controller.revealedIds.contains(101))
+        XCTAssertTrue(controller.revealedIds.contains(102))
+    }
+
+    func testPureProjectionNeverDropsAcceptedQueuedAcrossDequeueGap() {
+        let entry = OutboxEntry(
+            clientMsgId: "cid_xc_1",
+            scope: "s1",
+            targetKind: "bot",
+            targetId: "b1",
+            botId: "b1",
+            text: "never vanish",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-27T12:00:00Z",
+            queueItemId: 55,
+            serverMsgId: nil
+        )
+        let beforeTray = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [], outbox: [entry], serverSupportsClientMsgIDEcho: true)
+        XCTAssertEqual(beforeTray.count, 1)
+
+        let qItem = QueuedItem(id: 55, text: "never vanish", preview: nil, kind: "user", editable: true, mode: "queue", priority: 0, source: nil, fromBotId: nil, createdAt: "2026-12-27T12:00:00Z", mediaCount: nil, replyTo: nil, clientMsgId: "cid_xc_1")
+        let inTray = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [qItem], outbox: [entry], serverSupportsClientMsgIDEcho: true)
+        XCTAssertEqual(inTray.count, 0)
+
+        let dequeuedGap = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [], outbox: [entry], serverSupportsClientMsgIDEcho: true)
+        XCTAssertEqual(dequeuedGap.count, 1)
+    }
 }

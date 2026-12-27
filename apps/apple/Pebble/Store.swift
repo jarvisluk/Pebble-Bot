@@ -206,6 +206,7 @@ final class HubStore {
     @ObservationIgnored var pendingTurnChunks: [String: PendingTurnChunkBatch] = [:]
     @ObservationIgnored var turnChunkFlushTask: Task<Void, Never>? = nil
     @ObservationIgnored var lastTurnChunkFlushAt: TimeInterval = 0
+    @ObservationIgnored var liveTurnHandoffTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var pendingTaskChunks: [String: String] = [:]
     @ObservationIgnored var taskChunkFlushTask: Task<Void, Never>? = nil
     @ObservationIgnored var lastTaskChunkFlushAt: TimeInterval = 0
@@ -215,8 +216,16 @@ final class HubStore {
     @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []
     private func syncNotificationBotCache() { guard !ephemeralPrefs else { return }; let profiles = bots.enumerated().map { idx, bot in PebbleNotificationBotProfile(id: bot.id, name: bot.displayName, avatar: normalizePebbleAvatar(bot.avatar), color: botColorHex(bot.id, idx, custom: bot.color), index: idx) }; guard profiles != lastCachedNotificationProfiles else { return }; lastCachedNotificationProfiles = profiles; PebbleNotificationBotCache.save(profiles) }
     #endif
-    private static let explicitOptInCaps: Set<String> = ["desktop.v2", "desktop.v2_hevc", "desktop.v2_remote_video"]
+    private static let explicitOptInCaps: Set<String> = [
+        "desktop.v2",
+        "desktop.v2_hevc",
+        "desktop.v2_remote_video",
+        "chat.client_msg_id_echo",
+        "chat.live_turn_anchor",
+    ]
     func supports(_ cap: String) -> Bool { if unsupportedCaps.contains(cap) { return false }; if let info = serverInfo { return info.capabilities?.contains(cap) ?? false }; if Self.explicitOptInCaps.contains(cap) { return false }; return true }
+    var serverSupportsClientMsgIDEcho: Bool { supports("chat.client_msg_id_echo") }
+    var serverSupportsLiveTurnAnchor: Bool { supports("chat.live_turn_anchor") }
     func markUnsupported(_ cap: String) { unsupportedCaps.insert(cap) }
     private var clientUpdateEvaluation: ClientUpdateEvaluation {
         ClientUpdatePolicy.evaluate(

@@ -182,13 +182,15 @@ class PebbleStore(context: Context) {
     internal var clientApkUpdateJob: Job? = null
     var dismissedClientApkVersion by mutableStateOf(prefs.getString("pebble.dismissedClientApkUpdate", "").orEmpty())
         internal set
-    val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); val taskOutbox = KeyedStateMap<List<OutboxTaskEntry>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val failedRipplePosts = KeyedStateMap<List<FailedRipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); val wakeups = KeyedStateMap<List<DeferredWakeup>>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
+    val routines = mutableStateMapOf<String, List<RoutineItem>>(); val tasks = KeyedStateMap<List<BotTask>>(); val taskEvents = KeyedStateMap<List<BotTaskEvent>>(); val botOutbox = KeyedStateMap<List<OutboxBotEntry>>(); val taskOutbox = KeyedStateMap<List<OutboxTaskEntry>>(); internal val taskFetchedSeq = mutableMapOf<String, Long>(); val taskTools = KeyedStateMap<String>(); val taskToolSeq = KeyedStateMap<Int>(); val taskStreamText = KeyedStateMap<String>(); val ripples = KeyedStateMap<List<Ripple>>(); val ripplePosts = KeyedStateMap<List<RipplePost>>(); val failedRipplePosts = KeyedStateMap<List<FailedRipplePost>>(); val rippleEventSeq = KeyedStateMap<Int>(); val wakeups = KeyedStateMap<List<DeferredWakeup>>(); var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
         internal set
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)
         internal set
     var pendingIntranetPick by mutableStateOf<PendingIntranetDevicePick?>(null)
         internal set
     internal var pendingPinnedSync: List<String>? = null; internal var pinnedSyncJob: Job? = null; internal var pinnedSyncRunToken = 0L; fun supports(cap: String): Boolean = Companion.supportsCapability(cap, serverInfo = serverInfo, unsupportedCaps = unsupportedCaps)
+    val serverSupportsClientMsgIDEcho: Boolean get() = supports("chat.client_msg_id_echo")
+    val serverSupportsLiveTurnAnchor: Boolean get() = supports("chat.live_turn_anchor")
     fun markUnsupported(cap: String) { if (cap !in unsupportedCaps) { unsupportedCaps = unsupportedCaps + cap } }
     val isClientOutdated: Boolean
         get() = (serverInfo?.protocolVersion ?: 0) > CLIENT_PROTOCOL
@@ -286,11 +288,11 @@ class PebbleStore(context: Context) {
             val candidate = latest.version.trim().ifEmpty { tag.drop(1).trim() }
             return if (candidate.isNotEmpty() && isSemVerNewer(candidate, current)) candidate else ""
         }
-        fun supportsCapability(cap: String, serverInfo: ServerInfo?, unsupportedCaps: Set<String> = emptySet()): Boolean { if (cap in unsupportedCaps) return false; if (serverInfo != null) { return serverInfo.capabilities?.contains(cap) == true }; if (cap == "desktop.v2" || cap.startsWith("desktop.v2_")) { return false }; return true }
+        fun supportsCapability(cap: String, serverInfo: ServerInfo?, unsupportedCaps: Set<String> = emptySet()): Boolean { if (cap in unsupportedCaps) return false; if (serverInfo != null) { return serverInfo.capabilities?.contains(cap) == true }; if (cap == "desktop.v2" || cap.startsWith("desktop.v2_") || cap == "chat.client_msg_id_echo" || cap == "chat.live_turn_anchor") { return false }; return true }
         fun isLocalDesktopTarget(target: String, selfHostId: String? = null, targets: List<DesktopTarget> = emptyList()): Boolean { val trimmed = target.trim(); if (trimmed.isEmpty() || trimmed == "local" || trimmed.startsWith("virtual:") || trimmed.startsWith("local:virtual:")) { return true }; val matched = targets.firstOrNull { it.id == trimmed }; if (matched?.local != null) { return matched.local }; val hostId = selfHostId?.trim().orEmpty(); if (hostId.isNotEmpty()) { val canonicalHost = "host:$hostId"; if (trimmed == canonicalHost || trimmed.startsWith("$canonicalHost:virtual:")) { return true } }; return false }
     }
     var onOpenExternalUrl: ((String) -> Unit)? = null; internal var activeChat: String? = null; internal val activeChatOwners = LinkedHashMap<Any, String>(); internal var connSeq = 0; internal var inForeground = false; internal val botSteps = mutableMapOf<String, Int>(); internal val activeBusyBots = mutableSetOf<String>(); internal val cloneActivity = CloneActivityTracker(); internal val botNotifThrottle = ActivityNotificationThrottle(); internal val botNotifFlushJobs = mutableMapOf<String, Job>(); internal val pendingNotifCloneTaskIds = mutableMapOf<String, String>(); internal val activeTakeoverIds = mutableSetOf<String>(); internal val activeApprovalIds = mutableSetOf<String>(); internal val pendingNotificationInterrupts = LinkedHashSet<String>(); internal var initialConnectJob: Job? = null; internal val modelLoadJobs = mutableMapOf<String, Deferred<List<String>>>(); internal val messageLoadSeq = mutableMapOf<String, Int>(); internal val taskLoadSeq = mutableMapOf<String, Int>(); internal val rippleLoadSeq = mutableMapOf<String, Int>(); internal val commandsCache = mutableMapOf<String, Pair<Long, List<SlashCommandItem>>>(); internal val commandLoadJobs = mutableMapOf<String, Deferred<List<SlashCommandItem>>>(); internal val taskLoadJobs = mutableMapOf<String, Deferred<List<BotTask>>>(); internal val tasksFetchedAtMs = mutableMapOf<String, Long>(); internal val rippleLoadJobs = mutableMapOf<String, Deferred<List<Ripple>>>(); internal val ripplesFetchedAtMs = mutableMapOf<String, Long>(); internal var activeCacheScope: String? = null; internal val hydratedMessageBots = mutableSetOf<String>(); internal val syncedMessageBots = mutableSetOf<String>()
-    internal val messageEtags = mutableMapOf<String, String>(); internal var bootstrapEtag = ""; internal var projectsEtag = ""; internal var messageUpdateSeq = 0; internal val messageUpdatedVer = mutableMapOf<String, Int>(); internal var sseGen = 0; internal var resyncInFlight = false; internal var resyncPending = false; internal var resumeInFlight = false; internal var resumePending = false; internal var lastSilentFailoverAtMs = 0L; internal val messageRetryJobs = mutableMapOf<String, Job>(); internal var lastSyncMergedRefreshMs = 0L; internal var syncMergedRefreshJob: Job? = null; internal var lastSettingsRefreshMs = 0L; internal var settingsRefreshJob: Job? = null; internal var lastClusterStatusRefreshMs = 0L; internal var clusterStatusRefreshJob: Job? = null; internal val persistCacheJobs = mutableMapOf<String, Job>(); internal var persistBotSnapshotJob: Job? = null; private var lastNetworkTransport: String = ""; private var networkSwitchJob: Job? = null
+    internal val messageEtags = mutableMapOf<String, String>(); internal var bootstrapEtag = ""; internal var projectsEtag = ""; internal var messageUpdateSeq = 0; internal val messageUpdatedVer = mutableMapOf<String, Int>(); internal var sseGen = 0; internal var resyncInFlight = false; internal var resyncPending = false; internal var resumeInFlight = false; internal var resumePending = false; internal var lastSilentFailoverAtMs = 0L; internal val messageRetryJobs = mutableMapOf<String, Job>(); internal val liveTurnHandoffJobs = mutableMapOf<String, Job>(); internal var lastSyncMergedRefreshMs = 0L; internal var syncMergedRefreshJob: Job? = null; internal var lastSettingsRefreshMs = 0L; internal var settingsRefreshJob: Job? = null; internal var lastClusterStatusRefreshMs = 0L; internal var clusterStatusRefreshJob: Job? = null; internal val persistCacheJobs = mutableMapOf<String, Job>(); internal var persistBotSnapshotJob: Job? = null; private var lastNetworkTransport: String = ""; private var networkSwitchJob: Job? = null
     init {
         L.lang = resolvedLang
         loadOutboxOnStartup()
@@ -643,6 +645,7 @@ class PebbleStore(context: Context) {
         if (!isEphemeralSession && !scopeKey.isNullOrEmpty()) { scope.launch { chatCache.deleteBot(scopeKey, id) }; scheduleBotSnapshotPersist() }
         botNotifFlushJobs.remove(id)?.cancel(); pendingNotifCloneTaskIds.remove(id); botNotifThrottle.clear(id)
         botSteps.remove(id); activeBusyBots.remove(id); cloneActivity.removeBot(id)
+        liveTurnHandoffJobs.remove(id)?.cancel()
         liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
         expandedReplyKeys.remove("live_$id")
         tasks.remove(id)?.forEach { t -> taskEvents.remove(t.id); taskOutbox.remove(t.id); taskFetchedSeq.remove(t.id); taskTools.remove(t.id); taskToolSeq.remove(t.id); taskStreamText.remove(t.id); expandedReplyKeys.remove("task_live_${t.id}") }
@@ -673,7 +676,7 @@ class PebbleStore(context: Context) {
                 val existingIdx = list.indexOfLast { it.id == msg.id }
                 if (existingIdx >= 0) {
                     val merged = mergeMessageUpdate(list[existingIdx], msg)
-                    val dupIdx = findMatchingLocalPlaceholderIndex(list, merged)
+                    val dupIdx = findMatchingLocalPlaceholderIndex(list, merged, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
                     val hasDistinctDup = dupIdx >= 0 && dupIdx != existingIdx
                     val dupCid = if (hasDistinctDup) normalizedLocalClientMsgId(list[dupIdx]) else null
                     val changed = (merged != list[existingIdx]) || hasDistinctDup
@@ -708,7 +711,7 @@ class PebbleStore(context: Context) {
             null
         }
         val inMs = parseIsoInstant(msg.createdAt)?.toEpochMilli()
-        val reconcileRes = reconcileIncomingMessageWithLocal(list, msg)
+        val reconcileRes = reconcileIncomingMessageWithLocal(list, msg, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
         val didReplaceLocal = reconcileRes.replaced
         val next: List<ChatMessage> = if (didReplaceLocal) {
             reconcileRes.messages

@@ -142,23 +142,19 @@ private fun mergeInterimFields(
         if (normKind.isNotEmpty()) nextKind = normKind
         nextText = when {
             normText.isNotEmpty() -> normText
-            nextKind == "prose" && deltaChunk.isNotEmpty() -> deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS)
+            nextKind == "prose" && deltaChunk.isNotEmpty() -> deltaChunk.trimStart().takeLast(MAX_LIVE_TEXT_CHARS)
             else -> ""
         }
         nextOrder = if (inInterimOrder > 0L) inInterimOrder else 0L
     } else if (inSegSeq == existing.segmentSeq && inSegSeq > 0L) {
         if (normKind.isNotEmpty() && nextKind.isNullOrEmpty()) nextKind = normKind
         val curText = existing.interimText.orEmpty()
-        if (normText.length >= curText.length && normText != curText) {
+        if ((normText.length >= curText.length || normText.length >= MAX_LIVE_TEXT_CHARS) && normText != curText) {
             nextText = normText
         } else if (normKind == "thought" && normText.isNotEmpty() && normText != curText) {
             nextText = normText
         } else if (nextKind == "prose" && normText.isEmpty() && deltaChunk.isNotEmpty()) {
-            nextText = when {
-                curText.length >= MAX_LIVE_TEXT_CHARS -> curText
-                curText.length + deltaChunk.length <= MAX_LIVE_TEXT_CHARS -> curText + deltaChunk
-                else -> curText + deltaChunk.substring(0, MAX_LIVE_TEXT_CHARS - curText.length)
-            }
+            nextText = appendCappedTail(curText, deltaChunk, MAX_LIVE_TEXT_CHARS)
         }
         if (inInterimOrder > 0L) {
             nextOrder = maxOf(nextOrder, inInterimOrder)
@@ -166,7 +162,7 @@ private fun mergeInterimFields(
     } else if (existing.segmentSeq == 0L && (normText.isNotEmpty() || deltaChunk.isNotEmpty())) {
         nextSeq = if (inSegSeq > 0L) inSegSeq else 1L
         nextKind = normKind.ifEmpty { "prose" }
-        nextText = normText.ifEmpty { deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS) }
+        nextText = normText.ifEmpty { deltaChunk.trimStart().takeLast(MAX_LIVE_TEXT_CHARS) }
         if (inInterimOrder > 0L) {
             nextOrder = inInterimOrder
         }
@@ -289,7 +285,7 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
     val mergedSteps = mergeLiveSteps(existingSteps, incomingSteps)
     val existingText = existing.text.orEmpty()
     val incomingText = normalized.text.orEmpty()
-    val mergedText = if (incomingText.length > existingText.length) incomingText else existingText
+    val mergedText = if (incomingText.length > existingText.length || (incomingText.length >= MAX_LIVE_TEXT_CHARS && incomingText != existingText)) incomingText else existingText
     val mergedToolCount = maxOf(existing.toolCount, normalized.toolCount, mergedSteps.size)
     val incomingIsNewer = incomingSteps.size > existingSteps.size || normalized.toolCount > existing.toolCount
     val mergedLastTool = if (incomingIsNewer) {

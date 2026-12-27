@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { advanceEventSeqCursor, appendBoundedTaskChunk, extractBoundedChunkDelta, extractPersistedTurnChunks, isSyntheticLocalMessage, mergeFetchedMessages, mergeMessageUpdate, mergeTaskEventsBySeq, nextSseReconnectDelayMs, parseSseEventSeq, reconcileLiveTailWithPersisted } from './hubSync.ts'; function msg(id, text = id) { return { id, botId: 'bot1', role: 'assistant', text, createdAt: '2026-01-01T00:00:00Z' }; } test('mergeFetchedMessages preserves concurrently arrived SSE messages without resurrecting pre-fetch trimmed/reset messages', () => { const fetched = [msg('m2'), msg('m3')]; const current = [msg('m1'), msg('m2'), msg('m3'), msg('m4')]; const preFetchIds = new Set(['m1', 'm2']); const merged = mergeFetchedMessages(fetched, current, preFetchIds); assert.deepEqual(merged.map((m) => m.id), ['m2', 'm3', 'm4']); const noConcurrent = mergeFetchedMessages(fetched, [msg('m1'), msg('m2')], preFetchIds); assert.equal(noConcurrent, fetched); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { advanceEventSeqCursor, appendBoundedTaskChunk, extractBoundedChunkDelta, extractPersistedTurnChunks, isSyntheticLocalMessage, mergeFetchedMessages, mergeMessageUpdate, mergeTaskEventsBySeq, nextSseReconnectDelayMs, parseSseEventSeq, reconcileLiveTailWithPersisted, upsertIncomingMessage } from './hubSync.ts'; import { MAX_LIVE_TEXT_CHARS, mergeLiveTurnFromStatus } from './liveTurn.ts'; function msg(id, text = id) { return { id, botId: 'bot1', role: 'assistant', text, createdAt: '2026-01-01T00:00:00Z' }; } test('mergeFetchedMessages preserves concurrently arrived SSE messages without resurrecting pre-fetch trimmed/reset messages', () => { const fetched = [msg('m2'), msg('m3')]; const current = [msg('m1'), msg('m2'), msg('m3'), msg('m4')]; const preFetchIds = new Set(['m1', 'm2']); const merged = mergeFetchedMessages(fetched, current, preFetchIds); assert.deepEqual(merged.map((m) => m.id), ['m2', 'm3', 'm4']); const noConcurrent = mergeFetchedMessages(fetched, [msg('m1'), msg('m2')], preFetchIds); assert.equal(noConcurrent, fetched); });
 test('mergeFetchedMessages preserves synthetic local command/error replies even when in preFetchIds', () => {
   const cmd = { id: 'command_1700000000_1', botId: 'bot1', role: 'system', from: 'command', text: 'Session reset.', createdAt: '2026-01-01T00:00:01Z' }; const err = { id: 'error_1700000000_2', botId: 'bot1', role: 'system', from: 'error', text: 'Network error', createdAt: '2026-01-01T00:00:02Z' }; const localPrefixed = { id: 'local-ephemeral-1', botId: 'bot1', role: 'system', text: 'Mode switched', createdAt: '2026-01-01T00:00:03Z' }; assert.equal(isSyntheticLocalMessage(cmd), true); assert.equal(isSyntheticLocalMessage(err), true); assert.equal(isSyntheticLocalMessage(localPrefixed), true); assert.equal(isSyntheticLocalMessage(msg('m1')), false); const fetched = [msg('m2')]; const current = [msg('m1'), msg('m2'), cmd, err, localPrefixed]; const preFetchIds = new Set(['m1', 'm2', cmd.id, err.id, localPrefixed.id]); const merged = mergeFetchedMessages(fetched, current, preFetchIds); assert.deepEqual(merged.map((m) => m.id), ['m2', cmd.id, err.id, localPrefixed.id]); const newerServer = { ...msg('m3', 'later'), createdAt: '2026-01-01T00:05:00Z' }; const mergedChrono = mergeFetchedMessages([msg('m2'), newerServer], [msg('m2'), cmd, newerServer], new Set(['m2', cmd.id])); assert.deepEqual(mergedChrono.map((m) => m.id), ['m2', cmd.id, 'm3']); const rot = { id: 'rot1', botId: 'bot1', sessionId: 's2', turn: 0, role: 'context_rotation', text: 'Rotated', createdAt: '2026-01-01T00:06:00Z' }; const s2Msg = { ...msg('m_s2', 'hello'), sessionId: 's2', turn: 1, createdAt: '2026-01-01T00:05:30Z' }; const mergedRot = mergeFetchedMessages([msg('m2'), s2Msg], [msg('m2'), s2Msg, rot], new Set(['m2'])); assert.deepEqual(mergedRot.map((m) => m.id), ['m2', 'm_s2', 'rot1']);
 });
@@ -16,4 +16,82 @@ test('mergeFetchedMessages inserts concurrently arrived durable SSE messages chr
   const preFetchIds = new Set(['m1']);
   const merged = mergeFetchedMessages(fetched, current, preFetchIds);
   assert.deepEqual(merged.map((m) => m.id), ['m1', 'm2_stage', 'm3']);
+});
+
+test('mergeFetchedMessages protects accepted_durable_pending IDs and respects serverSupportsClientMsgIDEcho exact matching', () => {
+  const m1 = { ...msg('m1', 'old'), role: 'user', createdAt: '2026-12-27T10:00:00.000Z' };
+  const acceptedDurable = { ...msg('m_srv_pending', 'just sent'), role: 'user', clientMsgId: 'cid-p1', createdAt: '2026-12-27T10:00:05.000Z' };
+  // Stale fetched snapshot does not contain m_srv_pending yet, even though it was in preFetchIds.
+  const merged = mergeFetchedMessages(
+    [m1],
+    [m1, acceptedDurable],
+    new Set(['m1', 'm_srv_pending']),
+    undefined,
+    {
+      serverSupportsClientMsgIDEcho: true,
+      protectedIds: new Set(['m_srv_pending']),
+      protectedClientMsgIds: new Set(['cid-p1']),
+    },
+  );
+  assert.deepEqual(merged.map((m) => m.id), ['m1', 'm_srv_pending']);
+
+  // With serverSupportsClientMsgIDEcho=true, fuzzy text+time fallback is disabled in upsertIncomingMessage.
+  const localSending = {
+    id: 'local_cid_strict',
+    botId: 'bot1',
+    role: 'user',
+    text: 'same text',
+    clientMsgId: 'cid_strict',
+    sendStatus: 'sending',
+    createdAt: '2026-12-27T10:00:10.000Z',
+  };
+  const incomingNoEcho = {
+    id: 'm_other_user',
+    botId: 'bot1',
+    role: 'user',
+    text: 'same text',
+    createdAt: '2026-12-27T10:00:11.000Z',
+  };
+  const strictRes = upsertIncomingMessage([localSending], incomingNoEcho, { serverSupportsClientMsgIDEcho: true });
+  assert.equal(strictRes.replacedPlaceholder, false);
+  assert.equal(strictRes.list.length, 2);
+
+  // With exact clientMsgId echo, it replaces in-place.
+  const exactRes = upsertIncomingMessage([localSending], { ...incomingNoEcho, clientMsgId: 'cid_strict' }, { serverSupportsClientMsgIDEcho: true });
+  assert.equal(exactRes.replacedPlaceholder, true);
+  assert.equal(exactRes.list.length, 1);
+  assert.equal(exactRes.list[0].id, 'm_other_user');
+});
+
+test('mergeLiveTurnFromStatus accepts >64KB sliding tail updates without freezing', () => {
+  const firstTail = 'A'.repeat(MAX_LIVE_TEXT_CHARS);
+  const nextTail = 'A'.repeat(MAX_LIVE_TEXT_CHARS - 8) + 'TAIL_END';
+  const existing = {
+    turnId: 't-long',
+    sessionId: 's1',
+    turn: 1,
+    text: firstTail,
+    steps: [],
+    toolCount: 0,
+    startedAt: 1000,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: firstTail,
+    interimOrder: 1,
+    segments: [],
+  };
+  const mergedMap = mergeLiveTurnFromStatus({ bot1: existing }, 'bot1', {
+    turnId: 't-long',
+    sessionId: 's1',
+    turn: 1,
+    text: nextTail,
+    segmentSeq: 1,
+    interimKind: 'prose',
+    interimText: nextTail,
+    interimOrder: 1,
+  });
+  const merged = mergedMap.bot1;
+  assert.ok(merged);
+  assert.equal(merged.text.endsWith('TAIL_END'), true);
+  assert.equal(merged.interimText.endsWith('TAIL_END'), true);
 });

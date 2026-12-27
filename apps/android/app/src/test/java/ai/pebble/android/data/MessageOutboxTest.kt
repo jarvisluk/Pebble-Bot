@@ -585,4 +585,131 @@ class MessageOutboxTest {
         assertTrue(taskKt.contains("alpha = if (isSending) 0.78f else 1f"))
         assertTrue(taskKt.contains("CircularProgressIndicator(modifier = Modifier.size(11.dp)"))
     }
+
+    @Test
+    fun monotonicOutboxPureProjectionAndZeroBubbleDisappearance() {
+        // 1. Unified classifySendResponse predicate
+        val q1 = classifySendResponse(accepted = true, appliedMode = "queued", queueItemId = 42L, messageId = null)
+        assertTrue(q1.isQueued && !q1.isInstantCommand && q1.queueItemId == 42L)
+        val q2 = classifySendResponse(accepted = true, appliedMode = "queued_front", queueItemId = 0L, messageId = null)
+        assertTrue(q2.isQueued && !q2.isInstantCommand)
+        val q3 = classifySendResponse(accepted = true, appliedMode = null, queueItemId = 7L, messageId = null)
+        assertTrue(q3.isQueued && q3.queueItemId == 7L)
+        val cmd = classifySendResponse(accepted = false, appliedMode = null, queueItemId = null, messageId = null)
+        assertTrue(!cmd.isQueued && cmd.isInstantCommand)
+        val direct = classifySendResponse(accepted = true, appliedMode = "started", queueItemId = null, messageId = "m_srv_1")
+        assertTrue(!direct.isQueued && !direct.isInstantCommand && direct.serverMsgId == "m_srv_1")
+
+        // 2. Pure projection: accepted_queued -> QueuedTray -> dequeued gap -> durable retired
+        val entry = OutboxBotEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            clientMsgId = "cid_q1",
+            text = "follow up",
+            mode = "queue",
+            createdAt = "2026-12-27T11:00:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 42L,
+        )
+        // Before bot_status arrives -> visible in message list
+        val beforeStatus = projectBotMessages(durable = emptyList(), queuedItems = emptyList(), outboxEntries = listOf(entry), serverSupportsClientMsgIDEcho = true)
+        assertEquals(1, beforeStatus.size)
+        assertEquals(MessageSendStatus.ACCEPTED_QUEUED, beforeStatus[0].sendStatus)
+
+        // While QueuedTray owns it -> hidden from message list
+        val trayItem = QueuedItem(id = 42L, text = "follow up", mode = "queue", kind = "user", clientMsgId = "cid_q1")
+        val whileInTray = projectBotMessages(durable = emptyList(), queuedItems = listOf(trayItem), outboxEntries = listOf(entry), serverSupportsClientMsgIDEcho = true)
+        assertEquals(0, whileInTray.size)
+
+        // Dequeued before durable arrives -> seamlessly falls back into message list!
+        val dequeuedGap = projectBotMessages(durable = emptyList(), queuedItems = emptyList(), outboxEntries = listOf(entry), serverSupportsClientMsgIDEcho = true)
+        assertEquals(1, dequeuedGap.size)
+        assertEquals("cid_q1", dequeuedGap[0].clientMsgId)
+
+        // Durable arrives -> retired, only durable shown
+        val durable = ChatMessage(id = "m_dur_42", botId = "alpha", role = "user", text = "follow up", createdAt = "2026-12-27T11:00:05Z", clientMsgId = "cid_q1")
+        val afterDurable = projectBotMessages(durable = listOf(durable), queuedItems = emptyList(), outboxEntries = listOf(entry), serverSupportsClientMsgIDEcho = true)
+        assertEquals(1, afterDurable.size)
+        assertEquals("m_dur_42", afterDurable[0].id)
+
+        // 3. Disk persistence excludes accepted entries so cold start never turns them into FAILED
+        val tmpDir = Files.createTempDirectory("pebble-outbox-mono").toFile()
+        try {
+            val store = MessageOutboxStore(File(tmpDir, "outbox.json"), File(tmpDir, "att"))
+            store.saveSnapshot(listOf(entry), emptyList())
+            val reloaded = store.loadAndDowngradeStaleSending("failed")
+            assertTrue(reloaded.bots.isEmpty())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 4. mergeFetchedMessages protects ACCEPTED_DURABLE_PENDING IDs & enforces exact matching when chat.client_msg_id_echo is on
+        val m1 = ChatMessage(id = "m1", botId = "alpha", role = "user", text = "old", createdAt = "2026-12-27T10:00:00Z")
+        val pendingSrv = ChatMessage(id = "m_srv_pending", botId = "alpha", role = "user", text = "just sent", createdAt = "2026-12-27T10:00:05Z", clientMsgId = "cid_p1")
+        val merged = mergeFetchedMessages(
+            fetched = listOf(m1),
+            current = listOf(m1, pendingSrv),
+            preFetchIds = setOf("m1", "m_srv_pending"),
+            protectedIds = setOf("m_srv_pending"),
+            protectedClientMsgIds = setOf("cid_p1"),
+            serverSupportsClientMsgIDEcho = true,
+        )
+        assertEquals(listOf("m1", "m_srv_pending"), merged.messages.map { it.id })
+
+        // 5. Sub-bot task outbox pure projection
+        val taskEntry = OutboxTaskEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            taskId = "tsk_1",
+            clientMsgId = "tc_1",
+            text = "subbot follow-up",
+            mode = "queue",
+            createdAt = "2026-12-27T11:02:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 88L,
+        )
+        val taskTray = QueuedItem(id = 88L, text = "subbot follow-up", mode = "queue", kind = "user", clientMsgId = "tc_1")
+        assertEquals(0, projectTaskOutboxEntries(emptyList(), listOf(taskTray), listOf(taskEntry), serverSupportsClientMsgIDEcho = true).size)
+        assertEquals(1, projectTaskOutboxEntries(emptyList(), emptyList(), listOf(taskEntry), serverSupportsClientMsgIDEcho = true).size)
+
+        // 6. >64KB sliding tail in mergeLiveTurnStatus & reduceTurnChunkEvent never freezes
+        val full = "A".repeat(MAX_LIVE_TEXT_CHARS)
+        val existingLive = LiveTurn(turnId = "t_long", sessionId = "s1", turn = 1, text = full, segmentSeq = 1L, interimKind = "prose", interimText = full, interimOrder = 1L)
+        val nextTail = "A".repeat(MAX_LIVE_TEXT_CHARS - 8) + "TAIL_END"
+        val mergedStatus = mergeLiveTurnStatus(existingLive, existingLive.copy(text = nextTail, interimText = nextTail))
+        assertNotNull(mergedStatus)
+        assertTrue(mergedStatus!!.text!!.endsWith("TAIL_END"))
+        assertTrue(mergedStatus.interimText!!.endsWith("TAIL_END"))
+        val chunked = reduceTurnChunkEvent(
+            existingLive,
+            JsonObject(
+                mapOf(
+                    "turnId" to JsonPrimitive("t_long"),
+                    "sessionId" to JsonPrimitive("s1"),
+                    "turn" to JsonPrimitive(1),
+                    "chunk" to JsonPrimitive("CHUNK_OK"),
+                    "segmentSeq" to JsonPrimitive(1L),
+                    "interimKind" to JsonPrimitive("prose"),
+                ),
+            ),
+        )
+        assertNotNull(chunked)
+        assertTrue(chunked!!.text!!.endsWith("CHUNK_OK"))
+        assertTrue(chunked.interimText!!.endsWith("CHUNK_OK"))
+
+        // 7. QueuedTray 0ms reveal & deterministic anchor tests
+        assertEquals(0L, ai.pebble.android.ui.chat.QUEUE_REVEAL_DELAY_MS)
+        val u1 = ChatMessage(id = "u1", botId = "alpha", sessionId = "s1", turn = 5, role = "user", text = "first", createdAt = "2026-12-27T10:00:00Z")
+        val a1 = ChatMessage(id = "a1", botId = "alpha", sessionId = "s1", turn = 5, role = "assistant", text = "mid", createdAt = "2026-12-27T10:00:02Z")
+        val u2 = ChatMessage(id = "u2", botId = "alpha", sessionId = "s1", turn = 5, role = "user", text = "second", createdAt = "2026-12-27T10:00:05Z")
+        val entries = listOf(
+            ai.pebble.android.ui.chat.TimelineEntry.Message(u1),
+            ai.pebble.android.ui.chat.TimelineEntry.Message(a1),
+            ai.pebble.android.ui.chat.TimelineEntry.Message(u2),
+        )
+        val startMs = parseIsoInstant("2026-12-27T10:00:00.500Z")!!.toEpochMilli()
+        assertEquals(2, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 0, startMs, "a1", deterministicAnchor = true))
+        assertEquals(3, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 1, startMs, "m_evicted", deterministicAnchor = true))
+        assertEquals(3, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 0, startMs, null, deterministicAnchor = true))
+    }
 }

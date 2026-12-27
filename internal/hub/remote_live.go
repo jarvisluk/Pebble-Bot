@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -97,9 +98,12 @@ func appendCappedBytes(buf []byte, chunk string, maxBytes int) []byte {
 		return buf
 	}
 	if len(chunk) >= maxBytes {
-		return append(buf[:0], chunk[len(chunk)-maxBytes:]...)
+		return append(buf[:0], truncateTailUTF8(chunk, maxBytes)...)
 	}
 	if overflow := len(buf) + len(chunk) - maxBytes; overflow > 0 {
+		for overflow < len(buf) && !utf8.RuneStart(buf[overflow]) {
+			overflow++
+		}
 		copy(buf, buf[overflow:])
 		buf = buf[:len(buf)-overflow]
 	}
@@ -139,7 +143,7 @@ func (e *remoteLiveBotEntry) appendLiveText(chunk string) {
 		return
 	}
 	if len(chunk) >= liveTextMaxBytes {
-		e.textBuf = append(e.textBuf[:0], chunk[len(chunk)-liveTextMaxBytes:]...)
+		e.textBuf = append(e.textBuf[:0], truncateTailUTF8(chunk, liveTextMaxBytes)...)
 		e.textDirty = true
 		return
 	}
@@ -154,15 +158,15 @@ func (e *remoteLiveBotEntry) appendInterimText(chunk string) {
 	if chunk == "" || e.state.LiveTurn == nil {
 		return
 	}
-	if len(chunk) >= liveInterimMaxBytes {
-		e.interimBuf = append(e.interimBuf[:0], chunk[len(chunk)-liveInterimMaxBytes:]...)
+	if len(chunk) >= liveProseMaxBytes {
+		e.interimBuf = append(e.interimBuf[:0], truncateTailUTF8(chunk, liveProseMaxBytes)...)
 		e.interimDirty = true
 		return
 	}
 	if !e.interimDirty && e.state.LiveTurn.InterimText != "" {
 		e.interimBuf = append(e.interimBuf[:0], e.state.LiveTurn.InterimText...)
 	}
-	e.interimBuf = appendCappedBytes(e.interimBuf, chunk, liveInterimMaxBytes)
+	e.interimBuf = appendCappedBytes(e.interimBuf, chunk, liveProseMaxBytes)
 	e.interimDirty = true
 }
 
@@ -183,7 +187,7 @@ func (e *remoteLiveTaskEntry) appendLiveText(chunk string) {
 		return
 	}
 	if len(chunk) >= liveTextMaxBytes {
-		e.liveTextBuf = append(e.liveTextBuf[:0], chunk[len(chunk)-liveTextMaxBytes:]...)
+		e.liveTextBuf = append(e.liveTextBuf[:0], truncateTailUTF8(chunk, liveTextMaxBytes)...)
 		e.liveTextDirty = true
 		return
 	}
@@ -194,25 +198,263 @@ func (e *remoteLiveTaskEntry) appendLiveText(chunk string) {
 	e.liveTextDirty = true
 }
 
-type remoteLiveSecretsEntry struct {
-	items     []PendingSecretRequest
+type remotePendingEntry[T any] struct {
+	items     []T
 	expiresAt time.Time
 }
 
-type remoteLiveQuestionsEntry struct {
-	items     []PendingQuestion
-	expiresAt time.Time
+type remotePendingSpec[T any] struct {
+	normalize  func(origin string, item T) (T, bool)
+	itemEqual  func(a, b T) bool
+	matchKey   func(item T, key string) bool
+	itemOrigin func(item T) string
+	itemID     func(item T) string
+	itemBotID  func(item T) string
+	createdAt  func(item T) string
+	removeAll  bool
 }
 
-type remoteLiveApprovalsEntry struct {
-	items     []PendingApproval
-	expiresAt time.Time
+// remotePendingStore consolidates cross-node ephemeral pending collections
+// (secrets, questions, approvals, takeovers) with origin-scoped TTL expiry,
+// deduplicated merge, key lookup, and removal. Caller holds Hub.remoteLiveMu.
+type remotePendingStore[T any] struct {
+	byOrigin map[string]*remotePendingEntry[T]
 }
 
-type remoteLiveTakeoversEntry struct {
-	items     []desktop.TakeoverRequest
-	expiresAt time.Time
+func (s *remotePendingStore[T]) lenLocked() int {
+	return len(s.byOrigin)
 }
+
+func (s *remotePendingStore[T]) applyLocked(origin string, items []T, now time.Time, ttl time.Duration, spec remotePendingSpec[T]) bool {
+	clean := make([]T, 0, len(items))
+	for _, it := range items {
+		if norm, ok := spec.normalize(origin, it); ok {
+			clean = append(clean, norm)
+		}
+	}
+	if len(clean) == 0 {
+		if _, existed := s.byOrigin[origin]; existed {
+			delete(s.byOrigin, origin)
+			return true
+		}
+		return false
+	}
+	if s.byOrigin == nil {
+		s.byOrigin = make(map[string]*remotePendingEntry[T])
+	}
+	prev := s.byOrigin[origin]
+	changed := prev == nil || !pendingListsEquivalent(prev.items, clean, spec.itemEqual)
+	s.byOrigin[origin] = &remotePendingEntry[T]{
+		items:     clean,
+		expiresAt: now.Add(ttl),
+	}
+	return changed
+}
+
+func pendingListsEquivalent[T any](a, b []T, eq func(a, b T) bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !eq(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *remotePendingStore[T]) lookupOriginLocked(key string, now time.Time, spec remotePendingSpec[T]) (string, bool) {
+	for origin, entry := range s.byOrigin {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if spec.matchKey(it, key) {
+				if spec.itemOrigin != nil {
+					if oh := strings.TrimSpace(spec.itemOrigin(it)); oh != "" {
+						return oh, true
+					}
+				}
+				return origin, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (s *remotePendingStore[T]) removeLocked(key string, spec remotePendingSpec[T]) bool {
+	removed := false
+	for origin, entry := range s.byOrigin {
+		if entry == nil {
+			continue
+		}
+		if !spec.removeAll {
+			idx := -1
+			for i, it := range entry.items {
+				if spec.matchKey(it, key) {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				continue
+			}
+			removed = true
+			if len(entry.items) == 1 {
+				delete(s.byOrigin, origin)
+			} else {
+				next := make([]T, 0, len(entry.items)-1)
+				next = append(next, entry.items[:idx]...)
+				next = append(next, entry.items[idx+1:]...)
+				entry.items = next
+			}
+			return true
+		}
+		next := make([]T, 0, len(entry.items))
+		originRemoved := false
+		for _, it := range entry.items {
+			if spec.matchKey(it, key) {
+				originRemoved = true
+				removed = true
+				continue
+			}
+			next = append(next, it)
+		}
+		if originRemoved {
+			if len(next) == 0 {
+				delete(s.byOrigin, origin)
+			} else {
+				entry.items = next
+			}
+		}
+	}
+	return removed
+}
+
+func (s *remotePendingStore[T]) reapExpiredLocked(now time.Time) (int, bool) {
+	reaped := 0
+	for origin, entry := range s.byOrigin {
+		if entry == nil || now.After(entry.expiresAt) {
+			delete(s.byOrigin, origin)
+			reaped++
+		}
+	}
+	return reaped, reaped > 0
+}
+
+func (s *remotePendingStore[T]) mergeLocked(localItems []T, botID string, now time.Time, spec remotePendingSpec[T]) ([]T, bool) {
+	if len(s.byOrigin) == 0 {
+		if localItems == nil {
+			return []T{}, false
+		}
+		return localItems, false
+	}
+	seen := make(map[string]bool, len(localItems))
+	merged := make([]T, 0, len(localItems))
+	for _, it := range localItems {
+		if id := spec.itemID(it); id != "" {
+			seen[id] = true
+		}
+		merged = append(merged, it)
+	}
+	added := false
+	for _, entry := range s.byOrigin {
+		if entry == nil || now.After(entry.expiresAt) {
+			continue
+		}
+		for _, it := range entry.items {
+			if botID != "" && spec.itemBotID != nil && spec.itemBotID(it) != botID {
+				continue
+			}
+			id := spec.itemID(it)
+			if id != "" && seen[id] {
+				continue
+			}
+			if id != "" {
+				seen[id] = true
+			}
+			merged = append(merged, it)
+			added = true
+		}
+	}
+	return merged, added
+}
+
+func sortPendingMerged[T any](merged []T, spec remotePendingSpec[T]) {
+	if len(merged) <= 1 {
+		return
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		ci, cj := spec.createdAt(merged[i]), spec.createdAt(merged[j])
+		if ci != cj {
+			return ci < cj
+		}
+		return spec.itemID(merged[i]) < spec.itemID(merged[j])
+	})
+}
+
+var (
+	secretPendingSpec = remotePendingSpec[PendingSecretRequest]{
+		normalize: func(origin string, it PendingSecretRequest) (PendingSecretRequest, bool) {
+			if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
+				return it, false
+			}
+			if strings.TrimSpace(it.OriginHost) == "" {
+				it.OriginHost = origin
+			}
+			return it, true
+		},
+		itemEqual: func(a, b PendingSecretRequest) bool {
+			return a.ID == b.ID && a.BotID == b.BotID && a.Label == b.Label &&
+				a.ExpiresAt == b.ExpiresAt && a.OriginHost == b.OriginHost &&
+				len(a.ProviderMatches) == len(b.ProviderMatches)
+		},
+		matchKey:   func(it PendingSecretRequest, key string) bool { return it.ID == key },
+		itemOrigin: func(it PendingSecretRequest) string { return it.OriginHost },
+		itemID:     func(it PendingSecretRequest) string { return it.ID },
+		itemBotID:  func(it PendingSecretRequest) string { return it.BotID },
+		createdAt:  func(it PendingSecretRequest) string { return it.CreatedAt },
+	}
+	questionPendingSpec = remotePendingSpec[PendingQuestion]{
+		normalize: func(_ string, it PendingQuestion) (PendingQuestion, bool) {
+			return it, strings.TrimSpace(it.ID) != "" && strings.TrimSpace(it.BotID) != ""
+		},
+		itemEqual: func(a, b PendingQuestion) bool {
+			return a.ID == b.ID && a.BotID == b.BotID && a.TaskID == b.TaskID &&
+				a.Title == b.Title && len(a.Fields) == len(b.Fields)
+		},
+		matchKey:  func(it PendingQuestion, key string) bool { return it.ID == key },
+		itemID:    func(it PendingQuestion) string { return it.ID },
+		itemBotID: func(it PendingQuestion) string { return it.BotID },
+		createdAt: func(it PendingQuestion) string { return it.CreatedAt },
+	}
+	approvalPendingSpec = remotePendingSpec[PendingApproval]{
+		normalize: func(_ string, it PendingApproval) (PendingApproval, bool) {
+			return it, strings.TrimSpace(it.ID) != "" && strings.TrimSpace(it.BotID) != ""
+		},
+		itemEqual: func(a, b PendingApproval) bool {
+			return a.ID == b.ID && a.BotID == b.BotID && a.TaskID == b.TaskID &&
+				a.ToolName == b.ToolName && a.Title == b.Title && len(a.Options) == len(b.Options)
+		},
+		matchKey:  func(it PendingApproval, key string) bool { return it.ID == key },
+		itemID:    func(it PendingApproval) string { return it.ID },
+		itemBotID: func(it PendingApproval) string { return it.BotID },
+		createdAt: func(it PendingApproval) string { return it.CreatedAt },
+	}
+	takeoverPendingSpec = remotePendingSpec[desktop.TakeoverRequest]{
+		normalize: func(_ string, it desktop.TakeoverRequest) (desktop.TakeoverRequest, bool) {
+			return it, strings.TrimSpace(it.ID) != "" || strings.TrimSpace(it.BotID) != ""
+		},
+		itemEqual: func(a, b desktop.TakeoverRequest) bool {
+			return a.ID == b.ID && a.BotID == b.BotID && a.Target == b.Target &&
+				a.Reason == b.Reason && a.TaskID == b.TaskID
+		},
+		matchKey:  func(it desktop.TakeoverRequest, key string) bool { return it.ID == key || (it.BotID != "" && it.BotID == key) },
+		itemID:    func(it desktop.TakeoverRequest) string { return it.ID },
+		createdAt: func(it desktop.TakeoverRequest) string { return it.CreatedAt },
+		removeAll: true,
+	}
+)
 
 func IsCrossNodeLiveEvent(eventType string) bool {
 	switch eventType {
@@ -220,6 +462,7 @@ func IsCrossNodeLiveEvent(eventType string) bool {
 		"tool_use",
 		"turn_chunk",
 		"turn_plan",
+		"live_usage",
 		"turn_steered",
 		"task_created",
 		"task_updated",
@@ -424,6 +667,7 @@ func remoteLiveStatesEquivalent(a, b RemoteBotLiveState) bool {
 		la.ToolCount != lb.ToolCount ||
 		la.LastTool != lb.LastTool ||
 		la.SegmentSeq != lb.SegmentSeq ||
+		la.InterimOrder != lb.InterimOrder ||
 		la.InterimKind != lb.InterimKind ||
 		la.InterimText != lb.InterimText ||
 		la.ContextTokens != lb.ContextTokens ||
@@ -495,7 +739,7 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 			if next.LiveTurn == nil && next.Busy && !next.Compacting {
 				next.LiveTurn = cur.state.LiveTurn.clone()
 			} else if next.LiveTurn != nil && cur.state.LiveTurn.TurnID != "" && cur.state.LiveTurn.TurnID == next.LiveTurn.TurnID {
-				mergeLiveTurnMonotonic(next.LiveTurn, cur.state.LiveTurn)
+				next.LiveTurn.MergeMonotonicFrom(cur.state.LiveTurn)
 			}
 		} else if cur != nil {
 			cur.materializeText()
@@ -521,77 +765,6 @@ func (h *Hub) applyRemoteLiveBotState(incoming RemoteBotLiveState, quietIfUnchan
 			h.BroadcastLocalSSE("bot_status", botID, st)
 		}
 	}
-}
-
-func mergeLiveTurnMonotonic(dst, prev *LiveTurnStatus) {
-	if dst == nil || prev == nil {
-		return
-	}
-	if len(dst.Steps) < len(prev.Steps) {
-		dst.Steps = append([]LiveTurnStep(nil), prev.Steps...)
-	}
-	if dst.ToolCount < prev.ToolCount {
-		dst.ToolCount = prev.ToolCount
-		if len(prev.Tools) > len(dst.Tools) {
-			dst.Tools = append([]string(nil), prev.Tools...)
-		}
-		if dst.LastTool == "" {
-			dst.LastTool = prev.LastTool
-		}
-	}
-	if len(dst.Text) < len(prev.Text) {
-		dst.Text = prev.Text
-	}
-	if len(dst.Segments) < len(prev.Segments) {
-		dst.Segments = mergeLiveSegments(prev.Segments, dst.Segments)
-	}
-	if dst.SegmentSeq < prev.SegmentSeq {
-		dst.SegmentSeq = prev.SegmentSeq
-		dst.InterimKind = prev.InterimKind
-		dst.InterimText = prev.InterimText
-	}
-	if dst.Plan == nil && prev.Plan != nil {
-		p := *prev.Plan
-		dst.Plan = &p
-	}
-	if dst.ContextTokens == 0 && prev.ContextTokens > 0 {
-		dst.ContextTokens = prev.ContextTokens
-	}
-	if dst.ContextWindowTokens == 0 && prev.ContextWindowTokens > 0 {
-		dst.ContextWindowTokens = prev.ContextWindowTokens
-	}
-	if dst.AfterMessageID == "" && prev.AfterMessageID != "" {
-		dst.AfterMessageID = prev.AfterMessageID
-	}
-}
-
-func mergeLiveSegments(existing, incoming []LiveTurnSegment) []LiveTurnSegment {
-	if len(incoming) == 0 {
-		return existing
-	}
-	if len(existing) == 0 {
-		cp := append([]LiveTurnSegment(nil), incoming...)
-		if len(cp) > liveSegmentsMax {
-			cp = cp[len(cp)-liveSegmentsMax:]
-		}
-		return cp
-	}
-	bySeq := make(map[int64]LiveTurnSegment, len(existing)+len(incoming))
-	for _, s := range existing {
-		bySeq[s.Seq] = s
-	}
-	for _, s := range incoming {
-		bySeq[s.Seq] = s
-	}
-	merged := make([]LiveTurnSegment, 0, len(bySeq))
-	for _, s := range bySeq {
-		merged = append(merged, s)
-	}
-	sort.Slice(merged, func(i, j int) bool { return merged[i].Seq < merged[j].Seq })
-	if len(merged) > liveSegmentsMax {
-		merged = merged[len(merged)-liveSegmentsMax:]
-	}
-	return merged
 }
 
 func (h *Hub) ReconcileRemoteLiveHost(originHost string, activeBots []RemoteBotLiveState, activeTasks []state.BotTask) {
@@ -673,38 +846,14 @@ func (h *Hub) ReapExpiredRemoteLiveStates() int {
 			reaped++
 		}
 	}
-	secretsChanged := false
-	for origin, entry := range h.remoteLiveSecrets {
-		if entry == nil || now.After(entry.expiresAt) {
-			delete(h.remoteLiveSecrets, origin)
-			secretsChanged = true
-			reaped++
-		}
-	}
-	questionsChanged := false
-	for origin, entry := range h.remoteLiveQuestions {
-		if entry == nil || now.After(entry.expiresAt) {
-			delete(h.remoteLiveQuestions, origin)
-			questionsChanged = true
-			reaped++
-		}
-	}
-	approvalsChanged := false
-	for origin, entry := range h.remoteLiveApprovals {
-		if entry == nil || now.After(entry.expiresAt) {
-			delete(h.remoteLiveApprovals, origin)
-			approvalsChanged = true
-			reaped++
-		}
-	}
-	takeoversChanged := false
-	for origin, entry := range h.remoteLiveTakeovers {
-		if entry == nil || now.After(entry.expiresAt) {
-			delete(h.remoteLiveTakeovers, origin)
-			takeoversChanged = true
-			reaped++
-		}
-	}
+	n, secretsChanged := h.remoteLiveSecrets.reapExpiredLocked(now)
+	reaped += n
+	n, questionsChanged := h.remoteLiveQuestions.reapExpiredLocked(now)
+	reaped += n
+	n, approvalsChanged := h.remoteLiveApprovals.reapExpiredLocked(now)
+	reaped += n
+	n, takeoversChanged := h.remoteLiveTakeovers.reapExpiredLocked(now)
+	reaped += n
 	h.remoteLiveMu.Unlock()
 
 	for _, botID := range expiredBots {
@@ -735,7 +884,11 @@ func (h *Hub) HasRemoteLiveStates() bool {
 		return false
 	}
 	h.remoteLiveMu.RLock()
-	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) + len(h.remoteLiveSecrets) + len(h.remoteLiveQuestions) + len(h.remoteLiveApprovals) + len(h.remoteLiveTakeovers)
+	n := len(h.remoteLiveBots) + len(h.remoteLiveTasks) +
+		h.remoteLiveSecrets.lenLocked() +
+		h.remoteLiveQuestions.lenLocked() +
+		h.remoteLiveApprovals.lenLocked() +
+		h.remoteLiveTakeovers.lenLocked()
 	h.remoteLiveMu.RUnlock()
 	return n > 0
 }
@@ -777,6 +930,9 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 
 	case "turn_plan":
 		h.applyRemoteTurnPlan(origin, botID, rawPayload)
+
+	case "live_usage":
+		h.applyRemoteLiveUsage(origin, botID, rawPayload)
 
 	case "turn_steered":
 		bid := strings.TrimSpace(botID)
@@ -845,16 +1001,16 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 		h.BroadcastLocalSSE(eventType, bid, rawPayload)
 
 	case "secret_requests":
-		h.applyRemoteSecretRequests(origin, rawPayload)
+		applyRemotePendingPayload(h, origin, rawPayload, "secret_requests", h.ApplyRemoteSecrets)
 
 	case "questions":
-		h.applyRemoteQuestions(origin, rawPayload)
+		applyRemotePendingPayload(h, origin, rawPayload, "", h.ApplyRemoteQuestions)
 
 	case "approvals":
-		h.applyRemoteApprovals(origin, rawPayload)
+		applyRemotePendingPayload(h, origin, rawPayload, "", h.ApplyRemoteApprovals)
 
 	case "takeover":
-		h.applyRemoteTakeovers(origin, rawPayload)
+		applyRemotePendingPayload(h, origin, rawPayload, "", h.ApplyRemoteTakeovers)
 
 	case "wakeup_stopped":
 		var p struct {
@@ -870,24 +1026,20 @@ func (h *Hub) ApplyRemoteLiveEvent(originHost, eventType, botID string, rawPaylo
 	}
 }
 
-func pendingSecretListsEquivalent(a, b []PendingSecretRequest) bool {
-	if len(a) != len(b) {
-		return false
+func applyRemotePendingPayload[T any](h *Hub, origin string, rawPayload json.RawMessage, logKind string, applyFn func(string, []T)) {
+	var p struct {
+		Items []T `json:"items"`
 	}
-	for i := range a {
-		if a[i].ID != b[i].ID ||
-			a[i].BotID != b[i].BotID ||
-			a[i].Label != b[i].Label ||
-			a[i].ExpiresAt != b[i].ExpiresAt ||
-			a[i].OriginHost != b[i].OriginHost ||
-			len(a[i].ProviderMatches) != len(b[i].ProviderMatches) {
-			return false
+	if err := json.Unmarshal(rawPayload, &p); err != nil {
+		if logKind != "" {
+			log.Printf("[remote-live] invalid %s payload from origin=%s: %v", logKind, origin, err)
 		}
+		return
 	}
-	return true
+	applyFn(origin, p.Items)
 }
 
-func (h *Hub) ApplyRemoteSecrets(originHost string, items []PendingSecretRequest) {
+func applyRemotePending[T any](h *Hub, store *remotePendingStore[T], spec remotePendingSpec[T], originHost string, items []T, broadcast func()) {
 	if h == nil {
 		return
 	}
@@ -895,170 +1047,78 @@ func (h *Hub) ApplyRemoteSecrets(originHost string, items []PendingSecretRequest
 	if origin == "" || strings.EqualFold(origin, h.HostID()) {
 		return
 	}
-	clean := make([]PendingSecretRequest, 0, len(items))
-	for _, it := range items {
-		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
-			continue
-		}
-		if strings.TrimSpace(it.OriginHost) == "" {
-			it.OriginHost = origin
-		}
-		clean = append(clean, it)
-	}
 	now := h.now()
-	changed := false
 	h.remoteLiveMu.Lock()
-	if len(clean) == 0 {
-		if _, existed := h.remoteLiveSecrets[origin]; existed {
-			delete(h.remoteLiveSecrets, origin)
-			changed = true
-		}
-	} else {
-		if h.remoteLiveSecrets == nil {
-			h.remoteLiveSecrets = make(map[string]*remoteLiveSecretsEntry)
-		}
-		prev := h.remoteLiveSecrets[origin]
-		changed = prev == nil || !pendingSecretListsEquivalent(prev.items, clean)
-		h.remoteLiveSecrets[origin] = &remoteLiveSecretsEntry{
-			items:     clean,
-			expiresAt: now.Add(remoteSecretLiveTTL),
-		}
-	}
+	changed := store.applyLocked(origin, items, now, remoteSecretLiveTTL, spec)
 	h.remoteLiveMu.Unlock()
 	if changed {
-		h.broadcastMergedSecretsLocal()
+		broadcast()
 	}
 }
 
-func (h *Hub) applyRemoteSecretRequests(origin string, rawPayload json.RawMessage) {
-	var p struct {
-		Items []PendingSecretRequest `json:"items"`
-	}
-	if err := json.Unmarshal(rawPayload, &p); err != nil {
-		log.Printf("[remote-live] invalid secret_requests payload from origin=%s: %v", origin, err)
-		return
-	}
-	h.ApplyRemoteSecrets(origin, p.Items)
-}
-
-func (h *Hub) LookupRemoteSecretOrigin(secretID string) (string, bool) {
+func lookupRemotePendingOrigin[T any](h *Hub, store *remotePendingStore[T], spec remotePendingSpec[T], key string) (string, bool) {
 	if h == nil {
 		return "", false
 	}
-	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
+	key = strings.TrimSpace(key)
+	if key == "" {
 		return "", false
 	}
 	now := h.now()
 	h.remoteLiveMu.RLock()
-	defer h.remoteLiveMu.RUnlock()
-	for origin, entry := range h.remoteLiveSecrets {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if it.ID == secretID {
-				if oh := strings.TrimSpace(it.OriginHost); oh != "" {
-					return oh, true
-				}
-				return origin, true
-			}
-		}
-	}
-	return "", false
+	origin, ok := store.lookupOriginLocked(key, now, spec)
+	h.remoteLiveMu.RUnlock()
+	return origin, ok
 }
 
-func (h *Hub) RemoveRemoteSecret(secretID string) bool {
+func removeRemotePending[T any](h *Hub, store *remotePendingStore[T], spec remotePendingSpec[T], key string, broadcast func()) bool {
 	if h == nil {
 		return false
 	}
-	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
+	key = strings.TrimSpace(key)
+	if key == "" {
 		return false
 	}
-	removed := false
 	h.remoteLiveMu.Lock()
-	for origin, entry := range h.remoteLiveSecrets {
-		if entry == nil {
-			continue
-		}
-		idx := -1
-		for i, it := range entry.items {
-			if it.ID == secretID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			continue
-		}
-		removed = true
-		if len(entry.items) == 1 {
-			delete(h.remoteLiveSecrets, origin)
-		} else {
-			next := make([]PendingSecretRequest, 0, len(entry.items)-1)
-			next = append(next, entry.items[:idx]...)
-			next = append(next, entry.items[idx+1:]...)
-			entry.items = next
-		}
-		break
-	}
+	removed := store.removeLocked(key, spec)
 	h.remoteLiveMu.Unlock()
 	if removed {
-		h.broadcastMergedSecretsLocal()
+		broadcast()
 	}
 	return removed
 }
 
-func (h *Hub) mergeRemoteSecrets(localItems []PendingSecretRequest, botID string) []PendingSecretRequest {
+func mergeRemotePending[T any](h *Hub, store *remotePendingStore[T], spec remotePendingSpec[T], localItems []T, botID string) []T {
 	if h == nil {
 		if localItems == nil {
-			return []PendingSecretRequest{}
+			return []T{}
 		}
 		return localItems
 	}
 	now := h.now()
 	h.remoteLiveMu.RLock()
-	if len(h.remoteLiveSecrets) == 0 {
-		h.remoteLiveMu.RUnlock()
-		if localItems == nil {
-			return []PendingSecretRequest{}
-		}
-		return localItems
-	}
-	seen := make(map[string]bool, len(localItems))
-	merged := make([]PendingSecretRequest, 0, len(localItems))
-	for _, it := range localItems {
-		seen[it.ID] = true
-		merged = append(merged, it)
-	}
-	added := false
-	for _, entry := range h.remoteLiveSecrets {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if botID != "" && it.BotID != botID {
-				continue
-			}
-			if seen[it.ID] {
-				continue
-			}
-			seen[it.ID] = true
-			merged = append(merged, it)
-			added = true
-		}
-	}
+	merged, added := store.mergeLocked(localItems, botID, now, spec)
 	h.remoteLiveMu.RUnlock()
-	if added && len(merged) > 1 {
-		sort.Slice(merged, func(i, j int) bool {
-			if merged[i].CreatedAt != merged[j].CreatedAt {
-				return merged[i].CreatedAt < merged[j].CreatedAt
-			}
-			return merged[i].ID < merged[j].ID
-		})
+	if added {
+		sortPendingMerged(merged, spec)
 	}
 	return merged
+}
+
+func (h *Hub) ApplyRemoteSecrets(originHost string, items []PendingSecretRequest) {
+	applyRemotePending(h, &h.remoteLiveSecrets, secretPendingSpec, originHost, items, h.broadcastMergedSecretsLocal)
+}
+
+func (h *Hub) LookupRemoteSecretOrigin(secretID string) (string, bool) {
+	return lookupRemotePendingOrigin(h, &h.remoteLiveSecrets, secretPendingSpec, secretID)
+}
+
+func (h *Hub) RemoveRemoteSecret(secretID string) bool {
+	return removeRemotePending(h, &h.remoteLiveSecrets, secretPendingSpec, secretID, h.broadcastMergedSecretsLocal)
+}
+
+func (h *Hub) mergeRemoteSecrets(localItems []PendingSecretRequest, botID string) []PendingSecretRequest {
+	return mergeRemotePending(h, &h.remoteLiveSecrets, secretPendingSpec, localItems, botID)
 }
 
 func (h *Hub) broadcastMergedSecretsLocal() {
@@ -1072,187 +1132,20 @@ func (h *Hub) broadcastMergedSecretsLocal() {
 	h.BroadcastLocalSSE("secret_requests", "", map[string]any{"items": merged})
 }
 
-func pendingQuestionListsEquivalent(a, b []PendingQuestion) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].ID != b[i].ID ||
-			a[i].BotID != b[i].BotID ||
-			a[i].TaskID != b[i].TaskID ||
-			a[i].Title != b[i].Title ||
-			len(a[i].Fields) != len(b[i].Fields) {
-			return false
-		}
-	}
-	return true
-}
-
 func (h *Hub) ApplyRemoteQuestions(originHost string, items []PendingQuestion) {
-	if h == nil {
-		return
-	}
-	origin := strings.TrimSpace(originHost)
-	if origin == "" || strings.EqualFold(origin, h.HostID()) {
-		return
-	}
-	clean := make([]PendingQuestion, 0, len(items))
-	for _, it := range items {
-		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
-			continue
-		}
-		clean = append(clean, it)
-	}
-	now := h.now()
-	changed := false
-	h.remoteLiveMu.Lock()
-	if len(clean) == 0 {
-		if _, existed := h.remoteLiveQuestions[origin]; existed {
-			delete(h.remoteLiveQuestions, origin)
-			changed = true
-		}
-	} else {
-		if h.remoteLiveQuestions == nil {
-			h.remoteLiveQuestions = make(map[string]*remoteLiveQuestionsEntry)
-		}
-		prev := h.remoteLiveQuestions[origin]
-		changed = prev == nil || !pendingQuestionListsEquivalent(prev.items, clean)
-		h.remoteLiveQuestions[origin] = &remoteLiveQuestionsEntry{
-			items:     clean,
-			expiresAt: now.Add(remoteSecretLiveTTL),
-		}
-	}
-	h.remoteLiveMu.Unlock()
-	if changed {
-		h.broadcastMergedQuestionsLocal()
-	}
-}
-
-func (h *Hub) applyRemoteQuestions(origin string, rawPayload json.RawMessage) {
-	var p struct {
-		Items []PendingQuestion `json:"items"`
-	}
-	if err := json.Unmarshal(rawPayload, &p); err != nil {
-		return
-	}
-	h.ApplyRemoteQuestions(origin, p.Items)
+	applyRemotePending(h, &h.remoteLiveQuestions, questionPendingSpec, originHost, items, h.broadcastMergedQuestionsLocal)
 }
 
 func (h *Hub) LookupRemoteQuestionOrigin(questionID string) (string, bool) {
-	if h == nil {
-		return "", false
-	}
-	questionID = strings.TrimSpace(questionID)
-	if questionID == "" {
-		return "", false
-	}
-	now := h.now()
-	h.remoteLiveMu.RLock()
-	defer h.remoteLiveMu.RUnlock()
-	for origin, entry := range h.remoteLiveQuestions {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if it.ID == questionID {
-				return origin, true
-			}
-		}
-	}
-	return "", false
+	return lookupRemotePendingOrigin(h, &h.remoteLiveQuestions, questionPendingSpec, questionID)
 }
 
 func (h *Hub) RemoveRemoteQuestion(questionID string) bool {
-	if h == nil {
-		return false
-	}
-	questionID = strings.TrimSpace(questionID)
-	if questionID == "" {
-		return false
-	}
-	removed := false
-	h.remoteLiveMu.Lock()
-	for origin, entry := range h.remoteLiveQuestions {
-		if entry == nil {
-			continue
-		}
-		idx := -1
-		for i, it := range entry.items {
-			if it.ID == questionID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			continue
-		}
-		removed = true
-		if len(entry.items) == 1 {
-			delete(h.remoteLiveQuestions, origin)
-		} else {
-			next := make([]PendingQuestion, 0, len(entry.items)-1)
-			next = append(next, entry.items[:idx]...)
-			next = append(next, entry.items[idx+1:]...)
-			entry.items = next
-		}
-		break
-	}
-	h.remoteLiveMu.Unlock()
-	if removed {
-		h.broadcastMergedQuestionsLocal()
-	}
-	return removed
+	return removeRemotePending(h, &h.remoteLiveQuestions, questionPendingSpec, questionID, h.broadcastMergedQuestionsLocal)
 }
 
 func (h *Hub) mergeRemoteQuestions(localItems []PendingQuestion, botID string) []PendingQuestion {
-	if h == nil {
-		if localItems == nil {
-			return []PendingQuestion{}
-		}
-		return localItems
-	}
-	now := h.now()
-	h.remoteLiveMu.RLock()
-	if len(h.remoteLiveQuestions) == 0 {
-		h.remoteLiveMu.RUnlock()
-		if localItems == nil {
-			return []PendingQuestion{}
-		}
-		return localItems
-	}
-	seen := make(map[string]bool, len(localItems))
-	merged := make([]PendingQuestion, 0, len(localItems))
-	for _, it := range localItems {
-		seen[it.ID] = true
-		merged = append(merged, it)
-	}
-	added := false
-	for _, entry := range h.remoteLiveQuestions {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if botID != "" && it.BotID != botID {
-				continue
-			}
-			if seen[it.ID] {
-				continue
-			}
-			seen[it.ID] = true
-			merged = append(merged, it)
-			added = true
-		}
-	}
-	h.remoteLiveMu.RUnlock()
-	if added && len(merged) > 1 {
-		sort.Slice(merged, func(i, j int) bool {
-			if merged[i].CreatedAt != merged[j].CreatedAt {
-				return merged[i].CreatedAt < merged[j].CreatedAt
-			}
-			return merged[i].ID < merged[j].ID
-		})
-	}
-	return merged
+	return mergeRemotePending(h, &h.remoteLiveQuestions, questionPendingSpec, localItems, botID)
 }
 
 func (h *Hub) broadcastMergedQuestionsLocal() {
@@ -1266,188 +1159,20 @@ func (h *Hub) broadcastMergedQuestionsLocal() {
 	h.BroadcastLocalSSE("questions", "", map[string]any{"items": merged})
 }
 
-func pendingApprovalListsEquivalent(a, b []PendingApproval) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].ID != b[i].ID ||
-			a[i].BotID != b[i].BotID ||
-			a[i].TaskID != b[i].TaskID ||
-			a[i].ToolName != b[i].ToolName ||
-			a[i].Title != b[i].Title ||
-			len(a[i].Options) != len(b[i].Options) {
-			return false
-		}
-	}
-	return true
-}
-
 func (h *Hub) ApplyRemoteApprovals(originHost string, items []PendingApproval) {
-	if h == nil {
-		return
-	}
-	origin := strings.TrimSpace(originHost)
-	if origin == "" || strings.EqualFold(origin, h.HostID()) {
-		return
-	}
-	clean := make([]PendingApproval, 0, len(items))
-	for _, it := range items {
-		if strings.TrimSpace(it.ID) == "" || strings.TrimSpace(it.BotID) == "" {
-			continue
-		}
-		clean = append(clean, it)
-	}
-	now := h.now()
-	changed := false
-	h.remoteLiveMu.Lock()
-	if len(clean) == 0 {
-		if _, existed := h.remoteLiveApprovals[origin]; existed {
-			delete(h.remoteLiveApprovals, origin)
-			changed = true
-		}
-	} else {
-		if h.remoteLiveApprovals == nil {
-			h.remoteLiveApprovals = make(map[string]*remoteLiveApprovalsEntry)
-		}
-		prev := h.remoteLiveApprovals[origin]
-		changed = prev == nil || !pendingApprovalListsEquivalent(prev.items, clean)
-		h.remoteLiveApprovals[origin] = &remoteLiveApprovalsEntry{
-			items:     clean,
-			expiresAt: now.Add(remoteSecretLiveTTL),
-		}
-	}
-	h.remoteLiveMu.Unlock()
-	if changed {
-		h.broadcastMergedApprovalsLocal()
-	}
-}
-
-func (h *Hub) applyRemoteApprovals(origin string, rawPayload json.RawMessage) {
-	var p struct {
-		Items []PendingApproval `json:"items"`
-	}
-	if err := json.Unmarshal(rawPayload, &p); err != nil {
-		return
-	}
-	h.ApplyRemoteApprovals(origin, p.Items)
+	applyRemotePending(h, &h.remoteLiveApprovals, approvalPendingSpec, originHost, items, h.broadcastMergedApprovalsLocal)
 }
 
 func (h *Hub) LookupRemoteApprovalOrigin(approvalID string) (string, bool) {
-	if h == nil {
-		return "", false
-	}
-	approvalID = strings.TrimSpace(approvalID)
-	if approvalID == "" {
-		return "", false
-	}
-	now := h.now()
-	h.remoteLiveMu.RLock()
-	defer h.remoteLiveMu.RUnlock()
-	for origin, entry := range h.remoteLiveApprovals {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if it.ID == approvalID {
-				return origin, true
-			}
-		}
-	}
-	return "", false
+	return lookupRemotePendingOrigin(h, &h.remoteLiveApprovals, approvalPendingSpec, approvalID)
 }
 
 func (h *Hub) RemoveRemoteApproval(approvalID string) bool {
-	if h == nil {
-		return false
-	}
-	approvalID = strings.TrimSpace(approvalID)
-	if approvalID == "" {
-		return false
-	}
-	removed := false
-	h.remoteLiveMu.Lock()
-	for origin, entry := range h.remoteLiveApprovals {
-		if entry == nil {
-			continue
-		}
-		idx := -1
-		for i, it := range entry.items {
-			if it.ID == approvalID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			continue
-		}
-		removed = true
-		if len(entry.items) == 1 {
-			delete(h.remoteLiveApprovals, origin)
-		} else {
-			next := make([]PendingApproval, 0, len(entry.items)-1)
-			next = append(next, entry.items[:idx]...)
-			next = append(next, entry.items[idx+1:]...)
-			entry.items = next
-		}
-		break
-	}
-	h.remoteLiveMu.Unlock()
-	if removed {
-		h.broadcastMergedApprovalsLocal()
-	}
-	return removed
+	return removeRemotePending(h, &h.remoteLiveApprovals, approvalPendingSpec, approvalID, h.broadcastMergedApprovalsLocal)
 }
 
 func (h *Hub) mergeRemoteApprovals(localItems []PendingApproval, botID string) []PendingApproval {
-	if h == nil {
-		if localItems == nil {
-			return []PendingApproval{}
-		}
-		return localItems
-	}
-	now := h.now()
-	h.remoteLiveMu.RLock()
-	if len(h.remoteLiveApprovals) == 0 {
-		h.remoteLiveMu.RUnlock()
-		if localItems == nil {
-			return []PendingApproval{}
-		}
-		return localItems
-	}
-	seen := make(map[string]bool, len(localItems))
-	merged := make([]PendingApproval, 0, len(localItems))
-	for _, it := range localItems {
-		seen[it.ID] = true
-		merged = append(merged, it)
-	}
-	added := false
-	for _, entry := range h.remoteLiveApprovals {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if botID != "" && it.BotID != botID {
-				continue
-			}
-			if seen[it.ID] {
-				continue
-			}
-			seen[it.ID] = true
-			merged = append(merged, it)
-			added = true
-		}
-	}
-	h.remoteLiveMu.RUnlock()
-	if added && len(merged) > 1 {
-		sort.Slice(merged, func(i, j int) bool {
-			if merged[i].CreatedAt != merged[j].CreatedAt {
-				return merged[i].CreatedAt < merged[j].CreatedAt
-			}
-			return merged[i].ID < merged[j].ID
-		})
-	}
-	return merged
+	return mergeRemotePending(h, &h.remoteLiveApprovals, approvalPendingSpec, localItems, botID)
 }
 
 func (h *Hub) broadcastMergedApprovalsLocal() {
@@ -1493,185 +1218,20 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 	h.notifyDrainState()
 }
 
-func pendingTakeoverListsEquivalent(a, b []desktop.TakeoverRequest) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].ID != b[i].ID ||
-			a[i].BotID != b[i].BotID ||
-			a[i].Target != b[i].Target ||
-			a[i].Reason != b[i].Reason ||
-			a[i].TaskID != b[i].TaskID {
-			return false
-		}
-	}
-	return true
-}
-
 func (h *Hub) ApplyRemoteTakeovers(originHost string, items []desktop.TakeoverRequest) {
-	if h == nil {
-		return
-	}
-	origin := strings.TrimSpace(originHost)
-	if origin == "" || strings.EqualFold(origin, h.HostID()) {
-		return
-	}
-	clean := make([]desktop.TakeoverRequest, 0, len(items))
-	for _, it := range items {
-		if strings.TrimSpace(it.ID) == "" && strings.TrimSpace(it.BotID) == "" {
-			continue
-		}
-		clean = append(clean, it)
-	}
-	now := h.now()
-	changed := false
-	h.remoteLiveMu.Lock()
-	if len(clean) == 0 {
-		if _, existed := h.remoteLiveTakeovers[origin]; existed {
-			delete(h.remoteLiveTakeovers, origin)
-			changed = true
-		}
-	} else {
-		if h.remoteLiveTakeovers == nil {
-			h.remoteLiveTakeovers = make(map[string]*remoteLiveTakeoversEntry)
-		}
-		prev := h.remoteLiveTakeovers[origin]
-		changed = prev == nil || !pendingTakeoverListsEquivalent(prev.items, clean)
-		h.remoteLiveTakeovers[origin] = &remoteLiveTakeoversEntry{
-			items:     clean,
-			expiresAt: now.Add(remoteSecretLiveTTL),
-		}
-	}
-	h.remoteLiveMu.Unlock()
-	if changed {
-		h.broadcastMergedTakeoversLocal()
-	}
-}
-
-func (h *Hub) applyRemoteTakeovers(origin string, rawPayload json.RawMessage) {
-	var p struct {
-		Items []desktop.TakeoverRequest `json:"items"`
-	}
-	if err := json.Unmarshal(rawPayload, &p); err != nil {
-		return
-	}
-	h.ApplyRemoteTakeovers(origin, p.Items)
+	applyRemotePending(h, &h.remoteLiveTakeovers, takeoverPendingSpec, originHost, items, h.broadcastMergedTakeoversLocal)
 }
 
 func (h *Hub) LookupRemoteTakeoverOrigin(key string) (string, bool) {
-	if h == nil {
-		return "", false
-	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return "", false
-	}
-	now := h.now()
-	h.remoteLiveMu.RLock()
-	defer h.remoteLiveMu.RUnlock()
-	for origin, entry := range h.remoteLiveTakeovers {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if it.ID == key || (it.BotID != "" && it.BotID == key) {
-				return origin, true
-			}
-		}
-	}
-	return "", false
+	return lookupRemotePendingOrigin(h, &h.remoteLiveTakeovers, takeoverPendingSpec, key)
 }
 
 func (h *Hub) RemoveRemoteTakeover(key string) bool {
-	if h == nil {
-		return false
-	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return false
-	}
-	removed := false
-	h.remoteLiveMu.Lock()
-	for origin, entry := range h.remoteLiveTakeovers {
-		if entry == nil {
-			continue
-		}
-		next := make([]desktop.TakeoverRequest, 0, len(entry.items))
-		originRemoved := false
-		for _, it := range entry.items {
-			if it.ID == key || (it.BotID != "" && it.BotID == key) {
-				originRemoved = true
-				removed = true
-				continue
-			}
-			next = append(next, it)
-		}
-		if originRemoved {
-			if len(next) == 0 {
-				delete(h.remoteLiveTakeovers, origin)
-			} else {
-				entry.items = next
-			}
-		}
-	}
-	h.remoteLiveMu.Unlock()
-	if removed {
-		h.broadcastMergedTakeoversLocal()
-	}
-	return removed
+	return removeRemotePending(h, &h.remoteLiveTakeovers, takeoverPendingSpec, key, h.broadcastMergedTakeoversLocal)
 }
 
 func (h *Hub) mergeRemoteTakeovers(localItems []desktop.TakeoverRequest) []desktop.TakeoverRequest {
-	if h == nil {
-		if localItems == nil {
-			return []desktop.TakeoverRequest{}
-		}
-		return localItems
-	}
-	now := h.now()
-	h.remoteLiveMu.RLock()
-	if len(h.remoteLiveTakeovers) == 0 {
-		h.remoteLiveMu.RUnlock()
-		if localItems == nil {
-			return []desktop.TakeoverRequest{}
-		}
-		return localItems
-	}
-	seen := make(map[string]bool, len(localItems))
-	merged := make([]desktop.TakeoverRequest, 0, len(localItems))
-	for _, it := range localItems {
-		if it.ID != "" {
-			seen[it.ID] = true
-		}
-		merged = append(merged, it)
-	}
-	added := false
-	for _, entry := range h.remoteLiveTakeovers {
-		if entry == nil || now.After(entry.expiresAt) {
-			continue
-		}
-		for _, it := range entry.items {
-			if it.ID != "" && seen[it.ID] {
-				continue
-			}
-			if it.ID != "" {
-				seen[it.ID] = true
-			}
-			merged = append(merged, it)
-			added = true
-		}
-	}
-	h.remoteLiveMu.RUnlock()
-	if added && len(merged) > 1 {
-		sort.Slice(merged, func(i, j int) bool {
-			if merged[i].CreatedAt != merged[j].CreatedAt {
-				return merged[i].CreatedAt < merged[j].CreatedAt
-			}
-			return merged[i].ID < merged[j].ID
-		})
-	}
-	return merged
+	return mergeRemotePending(h, &h.remoteLiveTakeovers, takeoverPendingSpec, localItems, "")
 }
 
 func (h *Hub) broadcastMergedTakeoversLocal() {
@@ -1750,24 +1310,7 @@ func (h *Hub) ensureRemoteLiveTurnLocked(botID, origin, turnID, sessionID string
 }
 
 func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessage) {
-	var p struct {
-		BotID          string            `json:"botId"`
-		Tool           string            `json:"tool"`
-		TurnID         string            `json:"turnId"`
-		SessionID      string            `json:"sessionId"`
-		Turn           int               `json:"turn"`
-		Seq            int64             `json:"seq"`
-		CreatedAt      int64             `json:"createdAt"`
-		StartedAt      int64             `json:"startedAt"`
-		AfterMessageID string            `json:"afterMessageId"`
-		Tools          []string          `json:"tools"`
-		ToolCount      int               `json:"toolCount"`
-		SegmentSeq     int64             `json:"segmentSeq"`
-		InterimKind    string            `json:"interimKind"`
-		InterimText    string            `json:"interimText"`
-		Segments       []LiveTurnSegment `json:"segments"`
-		Plan           *LiveTurnPlan     `json:"plan"`
-	}
+	var p LiveToolUseDelta
 	if err := json.Unmarshal(rawPayload, &p); err != nil {
 		return
 	}
@@ -1785,53 +1328,8 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
-	lt := entry.state.LiveTurn
-	if p.Tool != "" {
-		lt.LastTool = p.Tool
-		stepSeq := p.Seq
-		if stepSeq <= 0 {
-			stepSeq = int64(len(lt.Steps) + 1)
-		}
-		createdAt := p.CreatedAt
-		if createdAt <= 0 {
-			createdAt = now.UnixMilli()
-		}
-		dup := len(lt.Steps) > 0 && lt.Steps[len(lt.Steps)-1].Seq == stepSeq && lt.Steps[len(lt.Steps)-1].Tool == p.Tool
-		if !dup {
-			lt.Steps = append(lt.Steps, LiveTurnStep{Seq: stepSeq, Kind: "tool", Tool: p.Tool, CreatedAt: createdAt})
-			if len(lt.Steps) > liveStepsMax {
-				lt.Steps = lt.Steps[len(lt.Steps)-liveStepsMax:]
-			}
-		}
-	}
-	if len(p.Tools) > 0 {
-		lt.Tools = append([]string(nil), p.Tools...)
-	}
-	if p.ToolCount > lt.ToolCount {
-		lt.ToolCount = p.ToolCount
-	}
-	if p.SegmentSeq > lt.SegmentSeq {
-		lt.SegmentSeq = p.SegmentSeq
-		if p.InterimKind != "" {
-			lt.InterimKind = p.InterimKind
-		}
-		if p.InterimText != "" {
-			lt.InterimText = p.InterimText
-			entry.clearInterimBuffer()
-		}
-	} else if p.SegmentSeq == lt.SegmentSeq && p.InterimText != "" {
-		if p.InterimKind != "" {
-			lt.InterimKind = p.InterimKind
-		}
-		lt.InterimText = p.InterimText
+	if entry.state.LiveTurn.ApplyToolUseDelta(p, now.UnixMilli()) {
 		entry.clearInterimBuffer()
-	}
-	if len(p.Segments) > 0 {
-		lt.Segments = mergeLiveSegments(lt.Segments, p.Segments)
-	}
-	if p.Plan != nil && p.Plan.Total > 0 {
-		planCopy := *p.Plan
-		lt.Plan = &planCopy
 	}
 	h.remoteLiveMu.Unlock()
 
@@ -1844,19 +1342,7 @@ func (h *Hub) applyRemoteToolUse(origin, botID string, rawPayload json.RawMessag
 }
 
 func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMessage) {
-	var p struct {
-		BotID          string            `json:"botId"`
-		TurnID         string            `json:"turnId"`
-		SessionID      string            `json:"sessionId"`
-		Turn           int               `json:"turn"`
-		Chunk          string            `json:"chunk"`
-		StartedAt      int64             `json:"startedAt"`
-		AfterMessageID string            `json:"afterMessageId"`
-		SegmentSeq     int64             `json:"segmentSeq"`
-		InterimKind    string            `json:"interimKind"`
-		InterimText    string            `json:"interimText"`
-		Segments       []LiveTurnSegment `json:"segments"`
-	}
+	var p LiveTurnChunkDelta
 	if err := json.Unmarshal(rawPayload, &p); err != nil {
 		return
 	}
@@ -1874,50 +1360,7 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
-	lt := entry.state.LiveTurn
-	if p.Chunk != "" {
-		entry.appendLiveText(p.Chunk)
-	}
-	if p.SegmentSeq > lt.SegmentSeq {
-		lt.SegmentSeq = p.SegmentSeq
-		if p.InterimKind != "" {
-			lt.InterimKind = p.InterimKind
-		}
-		if p.InterimText != "" {
-			lt.InterimText = p.InterimText
-			entry.clearInterimBuffer()
-		} else if lt.InterimKind == "prose" && p.Chunk != "" {
-			lt.InterimText = strings.TrimLeft(p.Chunk, " \t\r\n")
-			entry.clearInterimBuffer()
-		}
-	} else if p.SegmentSeq == lt.SegmentSeq && p.SegmentSeq > 0 {
-		if p.InterimKind != "" && lt.InterimKind == "" {
-			lt.InterimKind = p.InterimKind
-		}
-		if p.InterimText != "" {
-			lt.InterimText = p.InterimText
-			entry.clearInterimBuffer()
-		} else if lt.InterimKind == "prose" && p.Chunk != "" {
-			entry.appendInterimText(p.Chunk)
-		}
-	} else if lt.SegmentSeq == 0 && (p.InterimText != "" || p.Chunk != "") {
-		lt.SegmentSeq = 1
-		if p.InterimKind != "" {
-			lt.InterimKind = p.InterimKind
-		} else {
-			lt.InterimKind = "prose"
-		}
-		if p.InterimText != "" {
-			lt.InterimText = p.InterimText
-			entry.clearInterimBuffer()
-		} else {
-			lt.InterimText = strings.TrimLeft(p.Chunk, " \t\r\n")
-			entry.clearInterimBuffer()
-		}
-	}
-	if len(p.Segments) > 0 {
-		lt.Segments = mergeLiveSegments(lt.Segments, p.Segments)
-	}
+	entry.state.LiveTurn.applyTurnChunkDeltaWithHooks(p, entry.appendLiveText, entry.appendInterimText, entry.clearInterimBuffer)
 	h.remoteLiveMu.Unlock()
 
 	if newlyBusy {
@@ -1929,15 +1372,7 @@ func (h *Hub) applyRemoteTurnChunk(origin, botID string, rawPayload json.RawMess
 }
 
 func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessage) {
-	var p struct {
-		BotID     string        `json:"botId"`
-		TurnID    string        `json:"turnId"`
-		SessionID string        `json:"sessionId"`
-		Turn           int           `json:"turn"`
-		StartedAt      int64         `json:"startedAt"`
-		AfterMessageID string        `json:"afterMessageId"`
-		Plan           *LiveTurnPlan `json:"plan"`
-	}
+	var p LiveTurnPlanDelta
 	if err := json.Unmarshal(rawPayload, &p); err != nil || p.Plan == nil || p.Plan.Total <= 0 {
 		return
 	}
@@ -1955,8 +1390,7 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 	now := h.now()
 	h.remoteLiveMu.Lock()
 	entry, newlyBusy := h.ensureRemoteLiveTurnLocked(bid, origin, p.TurnID, p.SessionID, p.Turn, p.StartedAt, p.AfterMessageID, now)
-	planCopy := *p.Plan
-	entry.state.LiveTurn.Plan = &planCopy
+	entry.state.LiveTurn.ApplyTurnPlanDelta(p)
 	h.remoteLiveMu.Unlock()
 
 	if newlyBusy {
@@ -1965,6 +1399,42 @@ func (h *Hub) applyRemoteTurnPlan(origin, botID string, rawPayload json.RawMessa
 		}
 	}
 	h.BroadcastLocalSSE("turn_plan", bid, rawPayload)
+}
+
+func (h *Hub) applyRemoteLiveUsage(origin, botID string, rawPayload json.RawMessage) {
+	var p liveUsagePayload
+	if err := json.Unmarshal(rawPayload, &p); err != nil || p.ContextTokens <= 0 {
+		return
+	}
+	bid := strings.TrimSpace(p.BotID)
+	if bid == "" {
+		bid = strings.TrimSpace(botID)
+	}
+	if bid == "" || h.isLocalBotActive(bid) {
+		return
+	}
+	if _, ok := h.GetBot(bid); !ok {
+		return
+	}
+	now := h.now()
+	h.remoteLiveMu.Lock()
+	if entry := h.remoteLiveBots[bid]; entry != nil && strings.EqualFold(entry.state.OriginHost, origin) {
+		entry.expiresAt = now.Add(remoteBotLiveTTL)
+		if entry.state.LiveTurn != nil && (p.TurnID == "" || entry.state.LiveTurn.TurnID == "" || entry.state.LiveTurn.TurnID == p.TurnID) {
+			entry.state.LiveTurn.ContextTokens = p.ContextTokens
+			if p.ContextWindowTokens > 0 {
+				entry.state.LiveTurn.ContextWindowTokens = p.ContextWindowTokens
+			}
+		}
+		if entry.state.Session != nil && (p.SessionID == "" || entry.state.Session.ID == p.SessionID) {
+			entry.state.Session.LastContextTokens = p.ContextTokens
+			if p.ContextWindowTokens > 0 {
+				entry.state.Session.LastContextWindowTokens = p.ContextWindowTokens
+			}
+		}
+	}
+	h.remoteLiveMu.Unlock()
+	h.BroadcastLocalSSE("live_usage", bid, rawPayload)
 }
 
 func (h *Hub) lookupRemoteLiveTask(taskID string) (state.BotTask, bool) {

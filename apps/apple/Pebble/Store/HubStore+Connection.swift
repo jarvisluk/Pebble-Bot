@@ -844,6 +844,7 @@ extension HubStore {
                 if messageSyncSeq[activeBot] == nil { messageSyncSeq[activeBot] = 1 }
                 return true
             } else if let activeMsgs = boot.activeMessages {
+                let pendingIds = acceptedPendingIds(for: activeBot)
                 let mergeResult = resolveBootstrapActiveMessagesMerge(
                     fetched: activeMsgs,
                     isDelta: boot.activeMessagesDelta == true,
@@ -851,11 +852,14 @@ extension HubStore {
                     current: cur,
                     preFetchIds: preFetchIds,
                     updatedIds: updatedIds,
+                    protectedIds: pendingIds.serverMsgIds,
+                    protectedClientMsgIds: pendingIds.clientMsgIds,
+                    serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho,
                     combineDelta: { existing, delta in
                         self.combineDeltaMessages(existing: existing, delta: delta, limit: 200)
                     }
                 )
-                let merged = reconcileBotOutbox(botId: activeBot, messages: mergeResult.messages, queuedItems: bot(for: activeBot)?.queuedItems)
+                let merged = reconcileBotOutbox(botId: activeBot, messages: mergeResult.messages, queuedItems: nil)
                 let effectiveEtag = mergeResult.effectiveEtag
                 if !effectiveEtag.isEmpty { messageEtags[activeBot] = effectiveEtag } else { messageEtags.removeValue(forKey: activeBot) }
                 messageGapBots.remove(activeBot)
@@ -931,6 +935,10 @@ extension HubStore {
         sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
         if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
         routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); usingStandby = isStandby; connState = .connected; connError = ""
+        // Seed SSE cursor from bootstrap snapshot so cold-start SSE seamlessly resumes without gap.
+        if let boot {
+            stream.seedBootstrapCursor(base: url, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
+        }
         // Start live SSE and apply active chat messages immediately before diagnostics, push registration, or disk snapshot persist.
         startStream(url, tok)
         if let boot {
@@ -1192,6 +1200,9 @@ extension HubStore {
             routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache()
             if !ephemeralPrefs, let nextScope, !nextScope.isEmpty { let env = ProcessInfo.processInfo.environment; if (env["PEBBLE_DATA_DIR"] ?? "").isEmpty && (env["BOT_HUB_DATA_DIR"] ?? "").isEmpty { UserDefaults.standard.set(nextScope, forKey: "pebble.mac.lastCacheScope") } }
             managedStatusText = ""; connState = .connected; connError = ""
+            if let boot {
+                stream.seedBootstrapCursor(base: cleanURL, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
+            }
             startStream(cleanURL, token)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)

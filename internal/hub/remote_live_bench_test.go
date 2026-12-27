@@ -13,7 +13,7 @@ func TestRemoteLiveCappedAppendParity(t *testing.T) {
 	var botEntry remoteLiveBotEntry
 	botEntry.state.LiveTurn = &LiveTurnStatus{}
 
-	// Run enough iterations to wrap liveTextMaxBytes and liveInterimMaxBytes multiple times.
+	// Run enough iterations to wrap liveTextMaxBytes and liveProseMaxBytes multiple times.
 	total := (liveTextMaxBytes / len(chunk)) + 50
 	for i := 0; i < total; i++ {
 		c := chunk
@@ -42,7 +42,7 @@ func TestRemoteLiveCappedAppendParity(t *testing.T) {
 	if snap.LiveTurn.Text != gotStr {
 		t.Fatalf("bot LiveTurn.Text mismatch: len got=%d want=%d", len(snap.LiveTurn.Text), len(gotStr))
 	}
-	wantInterim := gotStr[len(gotStr)-liveInterimMaxBytes:]
+	wantInterim := gotStr[len(gotStr)-liveProseMaxBytes:]
 	if snap.LiveTurn.InterimText != wantInterim {
 		t.Fatalf("bot LiveTurn.InterimText mismatch: len got=%d want=%d", len(snap.LiveTurn.InterimText), len(wantInterim))
 	}

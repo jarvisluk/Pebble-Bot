@@ -688,6 +688,16 @@ final class EventStream {
     func isStale(threshold: TimeInterval = 35, now: Date = Date()) -> Bool { guard let age = secondsSinceLastActivity(now: now) else { return true }; return age >= threshold }
     private func initialCursor(for base: String) -> SSECursorTracker { cursorLock.lock(); defer { cursorLock.unlock() }; if storedBase != base { storedBase = base; storedCursor = SSECursorTracker() }; return storedCursor }
     private func persistCursor(_ cursor: SSECursorTracker, for base: String) { cursorLock.lock(); if storedBase == base { storedCursor = cursor }; cursorLock.unlock() }
+    func seedBootstrapCursor(base: String, eventCursor: String?, eventSeq: UInt64?) {
+        guard !(eventCursor ?? "").isEmpty || (eventSeq ?? 0) > 0 else { return }
+        cursorLock.lock()
+        if storedBase != base {
+            storedBase = base
+            storedCursor = SSECursorTracker()
+        }
+        storedCursor.seedFromBootstrap(eventCursor: eventCursor, eventSeq: eventSeq)
+        cursorLock.unlock()
+    }
     func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor (HubError?) -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop(); let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in

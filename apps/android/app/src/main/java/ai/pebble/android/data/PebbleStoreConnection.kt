@@ -945,6 +945,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
                 if (messageSyncSeq[activeBot] == null) messageSyncSeq[activeBot] = 1
                 activeHandled = true
             } else if (boot.activeMessages != null) {
+                val (protServerIds, protClientIds) = acceptedPendingIds(activeBot)
                 val mergeRes = resolveBootstrapActiveMessagesMerge(
                     fetched = boot.activeMessages,
                     isDelta = boot.activeMessagesDelta == true,
@@ -952,6 +953,9 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
                     current = cur,
                     preFetchIds = preFetchIds,
                     updatedIds = updatedIds,
+                    protectedIds = protServerIds,
+                    protectedClientMsgIds = protClientIds,
+                    serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho,
                     combineDelta = { existing, delta -> combineDeltaMessages(existing, delta, limit = 200) },
                 )
                 val effectiveEtag = mergeRes.effectiveEtag
@@ -1047,11 +1051,13 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
             if (switchingScope) { pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false) } else { settings?.let { reconcilePinnedBotsFromSettings(it) } }
             if (!sameScope) { cancelAllPersistJobs(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); messageEtags.clear() } else { msgs.keys.toList().filter { it !in validIds }.forEach { msgs.remove(it) }; messageSyncSeq.keys.toList().filter { it !in validIds }.forEach { messageSyncSeq.remove(it) }; loadingMessageBots = loadingMessageBots.filterTo(HashSet()) { it in validIds }; last.keys.toList().filter { it !in validIds }.forEach { last.remove(it) }; hydratedMessageBots.retainAll(validIds); liveMessageIds.keys.retainAll(validIds); messageEtags.keys.retainAll(validIds) }
             sseGen += 1; syncedMessageBots.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); activeCacheScope = nextScope; unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); wakeups.clear(); cloneActivity.clear()
-            list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy); resolveBotOutboxFromQueuedItems(it.id, it.queuedItems) }
+            list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
             projectOutboxForActiveScope()
             syncLiveTurnsFromBots(list); resetModelsCache()
         }
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
+        // Seed SSE cursor from bootstrap snapshot so cold-start SSE seamlessly resumes without gap.
+        boot?.let { stream.seedBootstrapCursor(url, it.eventCursor, it.eventSeq) }
         // Start live SSE and apply active chat messages immediately before diagnostics, notifications, or disk snapshot persist.
         val previewsIncluded = data.botPreviewsIncluded == true
         startStream(url, tok)

@@ -129,6 +129,25 @@ struct SSECursorTracker {
         lastSeq = payloadSeq
         return needsResync
     }
+
+    mutating func seedFromBootstrap(eventCursor: String?, eventSeq: UInt64?) {
+        let trimmed = Self.trimCursorSlice(eventCursor ?? "")
+        if !trimmed.isEmpty, let parsed = Self.parseCursorSlice(trimmed) {
+            let hasEpochZero = !parsed.epoch.isEmpty && parsed.seq == 0 && lastEventId.isEmpty && lastSeq == 0
+            let hasPositive = parsed.seq > 0 && (lastSeq == 0 || (!parsed.epoch.isEmpty && lastEpoch != parsed.epoch) || parsed.seq > lastSeq)
+            let epochSwitchedAtZero = !parsed.epoch.isEmpty && parsed.seq == 0 && !lastEpoch.isEmpty && lastEpoch != parsed.epoch
+            if hasPositive || hasEpochZero || epochSwitchedAtZero {
+                lastEventId = String(trimmed)
+                if !parsed.epoch.isEmpty { lastEpoch = String(parsed.epoch) }
+                lastSeq = parsed.seq
+            }
+            return
+        }
+        if let seq = eventSeq, seq > 0, (lastSeq == 0 || seq > lastSeq) {
+            lastEventId = lastEpoch.isEmpty ? "\(seq)" : "\(lastEpoch):\(seq)"
+            lastSeq = seq
+        }
+    }
 }
 enum MessageLoadRetryPolicy {
     static let maxRetries = 3
