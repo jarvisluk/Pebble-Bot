@@ -892,7 +892,7 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 	if !s.sessionsNoLegacyTS.Load() {
 		var legacyMarker int
 		hasLegacyRows = s.reader().QueryRow(
-			`SELECT 1 FROM sessions WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30) LIMIT 1`,
+			`SELECT 1 FROM sessions INDEXED BY idx_sessions_legacy_ts WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30) LIMIT 1`,
 		).Scan(&legacyMarker) == nil
 		if !hasLegacyRows {
 			s.sessionsNoLegacyTS.Store(true)

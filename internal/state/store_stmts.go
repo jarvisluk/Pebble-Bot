@@ -572,6 +572,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		    last_seq = 0,
 		    updated_at = ?
 		WHERE run_id = ?
+		RETURNING recovery_count
 	`, isRead: false},
 	lazyStmtGetInFlightRunRecoveryCount: {query: `SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, isRead: false},
 	lazyStmtCreateRipple:                {query: `INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, isRead: false},

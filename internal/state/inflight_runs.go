@@ -183,11 +183,12 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
+	var count int
 	var err error
 	if st := s.getLazyStmt(lazyStmtIncrementInFlightRunRecovery); st != nil {
-		_, err = st.Exec(now, runID)
+		err = st.QueryRow(now, runID).Scan(&count)
 	} else {
-		_, err = s.db.Exec(
+		err = s.db.QueryRow(
 			`
 		UPDATE inflight_runs
 		SET recovery_count = recovery_count + 1,
@@ -195,18 +196,10 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 		    last_seq = 0,
 		    updated_at = ?
 		WHERE run_id = ?
+		RETURNING recovery_count
 	`,
 			now, runID,
-		)
-	}
-	if err != nil {
-		return 0, err
-	}
-	var count int
-	if st := s.getLazyStmt(lazyStmtGetInFlightRunRecoveryCount); st != nil {
-		err = st.QueryRow(runID).Scan(&count)
-	} else {
-		err = s.db.QueryRow(`SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, runID).Scan(&count)
+		).Scan(&count)
 	}
 	if err != nil {
 		return 0, err
