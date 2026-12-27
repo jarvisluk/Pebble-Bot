@@ -132,8 +132,9 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 		return ok
 	}
 
-	// Non-terminal states: Waiting and PausedQuota must retain entry.
-	for _, st := range []string{state.TaskStatusWaiting, state.TaskStatusPausedQuota} {
+	// Completed, Waiting, and PausedQuota must retain frozen prompt so follow-up
+	// turns resuming the same runtimeSessionID preserve byte-identical prefixes.
+	for _, st := range []string{state.TaskStatusCompleted, state.TaskStatusWaiting, state.TaskStatusPausedQuota} {
 		task := createTaskWithStatus(st)
 		seedFrozen(task.ID)
 		run := &activeTaskRun{done: make(chan struct{})}
@@ -146,11 +147,11 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 			delete(h.taskRuns, task.ID)
 		}
 		h.tasksMu.Unlock()
-		terminal := false
+		cancelled := false
 		if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
-			terminal = state.IsTaskTerminalStatus(cur.Status)
+			cancelled = cur.Status == state.TaskStatusCancelled
 		}
-		if terminal {
+		if cancelled {
 			h.tasksMu.Lock()
 			if _, active := h.taskRuns[task.ID]; !active {
 				h.deleteTaskFrozenSysPromptLocked(task.ID)
@@ -158,7 +159,7 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 			h.tasksMu.Unlock()
 		}
 		if !hasFrozen(task.ID) {
-			t.Fatalf("expected frozen prompt to be retained for non-terminal status %s", st)
+			t.Fatalf("expected frozen prompt to be retained for status %s", st)
 		}
 	}
 
