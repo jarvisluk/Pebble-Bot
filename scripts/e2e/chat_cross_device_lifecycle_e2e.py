@@ -411,12 +411,12 @@ class FaultProxy:
                     break
                 while self.is_frozen() and not self._stop.is_set():
                     time.sleep(0.05)
-                dst.sendall(data)
                 with self._lock:
                     if is_up:
                         self.bytes_up += len(data)
                     else:
                         self.bytes_down += len(data)
+                dst.sendall(data)
         except OSError:
             pass
         finally:

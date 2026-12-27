@@ -63,7 +63,7 @@ func TestHTTPProjectMirrorDigestsETagAndInvalidation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repos[1], "etag-delta.txt"), []byte("updated\n"), 0o644); err != nil {
 		t.Fatalf("write delta: %v", err)
 	}
-	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "chore: etag delta"}} {
+	for _, args := range [][]string{{"add", "."}, {"-c", "user.name=Stress", "-c", "user.email=stress@example.com", "commit", "-m", "chore: etag delta"}} {
 		full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", repos[1]}, args...)
 		cmd := exec.Command("git", full...)
 		if out, cerr := cmd.CombinedOutput(); cerr != nil {
