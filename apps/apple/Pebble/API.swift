@@ -48,6 +48,23 @@ func isRetryableUploadError(_ error: Error) -> Bool {
     if ns.domain == NSPOSIXErrorDomain { return true }
     return false
 }
+func isRetryableTunnelError(_ error: Error) -> Bool {
+    if isCancellationError(error) { return false }
+    if let e = error as? HubError {
+        if e.unauthorized { return false }
+        if e.code == "tunnel_timeout" || e.code == "tunnel_bad_gateway" { return true }
+        return e.status == 502 || e.status == 504
+    }
+    if let u = error as? URLError {
+        switch u.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+            return true
+        default:
+            return false
+        }
+    }
+    return false
+}
 func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if e.code == "upload_timeout" || e.code == "tunnel_timeout" { return L.t("netTimeout") }; if e.code == "upload_interrupted" || e.code == "tunnel_bad_gateway" { return L.t("netUnreachable") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
 func projectErrText(_ error: Error, fallback: String? = nil) -> String { let resolvedFallback = fallback ?? L.t("projectErrGeneric"); if let e = error as? HubError { let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines); if !code.isEmpty { let key = "projectErr_\(code)"; if L.hasKey(key) { return L.t(key) } }; return e.message.isEmpty ? resolvedFallback : e.message }; return errText(error, resolvedFallback) }
 private let urlQueryAllowedChars: CharacterSet = {

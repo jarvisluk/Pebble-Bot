@@ -162,7 +162,50 @@ async function refreshLoopbackSessionCookie(): Promise<boolean> {
 }
 
 export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'error'> { try { let res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); if (res.status === 401 && isLoopbackWindowOrigin()) { if (await refreshLoopbackSessionCookie()) { res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); } } if (res.status === 401) { unauthorizedHandler?.(); return 'unauthorized'; } return res.ok ? 'ok' : 'error'; } catch { return 'error'; } }
+let silentReconnectDepth = 0;
+let silentReconnectWaiters: Array<() => void> = [];
+let silentReconnectHandler: (() => Promise<void>) | null = null;
+
+export function setSilentReconnectHandler(fn: (() => Promise<void>) | null): void {
+  silentReconnectHandler = fn;
+}
+
+export function beginSilentReconnectGate(): void {
+  silentReconnectDepth += 1;
+}
+
+export function endSilentReconnectGate(): void {
+  if (silentReconnectDepth > 0) silentReconnectDepth -= 1;
+  if (silentReconnectDepth === 0 && silentReconnectWaiters.length > 0) {
+    const waiters = silentReconnectWaiters;
+    silentReconnectWaiters = [];
+    for (const wake of waiters) wake();
+  }
+}
+
+export async function waitForSilentReconnectIfNeeded(timeoutMs = 7_000): Promise<void> {
+  if (silentReconnectDepth <= 0) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      silentReconnectWaiters = silentReconnectWaiters.filter((w) => w !== done);
+      done();
+    }, Math.max(0, timeoutMs));
+    silentReconnectWaiters.push(done);
+  });
+}
+
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; } = {}): Promise<T> {
+  const cleanPath = path.split('?')[0];
+  if (cleanPath !== '/api/healthz' && cleanPath !== '/api/login') {
+    await waitForSilentReconnectIfNeeded();
+  }
   const method = opts.method || 'GET';
   const headers = (opts.body !== undefined ? DEFAULT_JSON_HEADERS : DEFAULT_GET_HEADERS) as Record<string, string>;
   const reqInit: RequestInit = { method: opts.method, headers, signal: opts.signal, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined };
@@ -266,6 +309,7 @@ const UPLOAD_DEFAULT_MAX_ATTEMPTS = 4;
 const UPLOAD_RETRY_BASE_DELAY_MS = 800;
 const UPLOAD_RETRY_MAX_DELAY_MS = 5_000;
 const RETRYABLE_UPLOAD_CODES = new Set(['upload_interrupted', 'upload_timeout', 'tunnel_bad_gateway', 'tunnel_timeout']);
+const RETRYABLE_TUNNEL_CODES = new Set(['tunnel_bad_gateway', 'tunnel_timeout']);
 export interface UploadAttachmentOptions { signal?: AbortSignal; onProgress?: (pct: number) => void; chunkThresholdBytes?: number; skipDedup?: boolean; timeoutMs?: number; maxAttempts?: number; retryBaseDelayMs?: number; forceChunked?: boolean; }
 export type UploadAttachmentResult = { media: MessageMedia; workspacePath?: string; deduplicated?: boolean; };
 export function mediaThumbUrl(rawUrl: string, size = 480): string { if (!rawUrl || !rawUrl.startsWith('/api/media/')) return rawUrl; const sep = rawUrl.includes('?') ? '&' : '?'; return `${rawUrl}${sep}thumb=${size}`; }
@@ -276,6 +320,14 @@ export function isRetryableUploadError(err: unknown): boolean {
     if (err.status === 0 || err.status === 408 || err.status === 429) return true;
     if (err.status >= 500 && err.status < 600) return true;
     return false;
+  }
+  return err instanceof Error;
+}
+export function isRetryableTunnelError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  if (err instanceof APIError) {
+    if (err.code && RETRYABLE_TUNNEL_CODES.has(err.code)) return true;
+    return err.status === 502 || err.status === 504;
   }
   return err instanceof Error;
 }
@@ -594,35 +646,58 @@ export interface SendBotMessageResponse {
   queueItemId?: number;
   deduplicated?: boolean;
 }
+function generateClientMsgId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `cmsg_${crypto.randomUUID().toLowerCase()}`;
+  }
+  return `cmsg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
 export async function sendBotMessage(
   botId: string,
   req: SendBotMessageRequest,
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+  opts: { timeoutMs?: number; signal?: AbortSignal; retryDelayMs?: number } = {},
 ): Promise<SendBotMessageResponse> {
+  const effectiveClientMsgId = req.clientMsgId?.trim() || generateClientMsgId();
   const body: Record<string, unknown> = {
     message: req.message,
     source: req.source ?? 'web',
     async: req.async ?? true,
+    clientMsgId: effectiveClientMsgId,
   };
   if (req.mediaIds && req.mediaIds.length > 0) body.mediaIds = req.mediaIds;
   if (req.mode) body.mode = req.mode;
   if (req.replyTo && req.replyTo.messageId) body.replyTo = req.replyTo;
-  if (req.clientMsgId) body.clientMsgId = req.clientMsgId;
   const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
-  const attempt = createAttemptSignal(opts.signal, timeoutMs);
+  const postOnce = async (): Promise<SendBotMessageResponse> => {
+    const attempt = createAttemptSignal(opts.signal, timeoutMs);
+    try {
+      return await api<SendBotMessageResponse>(`/api/bots/${encodeURIComponent(botId)}/message`, {
+        method: 'POST',
+        body,
+        signal: attempt.signal,
+      });
+    } catch (err) {
+      if (attempt.timedOut()) {
+        throw new APIError('Request timed out', 408, 'send_timeout');
+      }
+      throw err;
+    } finally {
+      attempt.cleanup();
+    }
+  };
   try {
-    return await api<SendBotMessageResponse>(`/api/bots/${encodeURIComponent(botId)}/message`, {
-      method: 'POST',
-      body,
-      signal: attempt.signal,
-    });
+    return await postOnce();
   } catch (err) {
-    if (attempt.timedOut()) {
-      throw new APIError('Request timed out', 408, 'send_timeout');
+    if (!opts.signal?.aborted && isRetryableTunnelError(err)) {
+      if (silentReconnectHandler) {
+        await silentReconnectHandler().catch(() => {});
+      } else {
+        await sleepWithSignal(opts.retryDelayMs ?? 500, opts.signal);
+      }
+      await waitForSilentReconnectIfNeeded();
+      return await postOnce();
     }
     throw err;
-  } finally {
-    attempt.cleanup();
   }
 }
 export async function sendToTask(

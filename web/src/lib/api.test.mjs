@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, checkAuthStatus, createBot, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, beginSilentReconnectGate, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -335,4 +335,53 @@ test('transcribeVoiceAudio sends multipart FormData and polishVoiceTranscript po
   assert.equal(pol.text, 'Hello, custom ASR.');
   assert.equal(calls[1].path, '/api/voice/polish');
   assert.equal(calls[1].init.method, 'POST');
+});
+
+test('isRetryableTunnelError classifies 504 tunnel_timeout and 502 tunnel_bad_gateway', () => {
+  assert.equal(isRetryableTunnelError(new APIError('timeout', 504, 'tunnel_timeout')), true);
+  assert.equal(isRetryableTunnelError(new APIError('bad gateway', 502, 'tunnel_bad_gateway')), true);
+  assert.equal(isRetryableTunnelError(new APIError('bad gateway', 502)), true);
+  assert.equal(isRetryableTunnelError(new APIError('bad request', 400)), false);
+  assert.equal(isRetryableTunnelError(new APIError('unauthorized', 401)), false);
+  assert.equal(isRetryableTunnelError(new APIError('internal', 500)), false);
+  assert.equal(isRetryableTunnelError(new DOMException('aborted', 'AbortError')), false);
+});
+
+test('sendBotMessage retries idempotently with same clientMsgId on 504 tunnel_timeout', async (t) => {
+  const sentBodies = [];
+  let reconnectCalls = 0;
+  setSilentReconnectHandler(async () => { reconnectCalls += 1; });
+  mockFetch(t, async (_path, init) => {
+    sentBodies.push(JSON.parse(init.body));
+    if (sentBodies.length === 1) {
+      return jsonResponse({ error: 'tunnel timeout', code: 'tunnel_timeout' }, 504);
+    }
+    return jsonResponse({ async: true, accepted: true, messageId: 'm_1' }, 200);
+  });
+  const res = await sendBotMessage('slate', { message: 'hello' }, { retryDelayMs: 0 });
+  assert.equal(res.accepted, true);
+  assert.equal(reconnectCalls, 1);
+  assert.equal(sentBodies.length, 2);
+  assert.ok(sentBodies[0].clientMsgId);
+  assert.equal(sentBodies[0].clientMsgId, sentBodies[1].clientMsgId);
+});
+
+test('api waits on silent reconnect gate before issuing non-probe requests', async (t) => {
+  let fetchCalled = false;
+  mockFetch(t, async () => {
+    fetchCalled = true;
+    return jsonResponse({ ok: true }, 200);
+  });
+  beginSilentReconnectGate();
+  try {
+    const pending = api('/api/models?harness=agy');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fetchCalled, false);
+    endSilentReconnectGate();
+    const res = await pending;
+    assert.equal(fetchCalled, true);
+    assert.equal(res.ok, true);
+  } finally {
+    endSilentReconnectGate();
+  }
 });

@@ -1366,5 +1366,17 @@ extension HubStore {
         connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); resetInMemoryOutbox(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; bootstrapEtag = ""; projectsEtag = ""; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
         syncAppBadge(force: true); cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; meshStatus = nil; clusterStatus = nil; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; managedStatusText = ""; connState = .idle; connError = ""
     }
-    func reconnect(silent: Bool = false) async { if managedMode { if !baseURL.isEmpty { await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote) } else { connState = .connecting; connError = ""; await onManagedRetry?() }; return }; if let s = activeServer { await connectProfile(s, silent: silent) } }
+    func reconnect(silent: Bool = false) async {
+        if silent { beginSilentReconnectGate() }
+        defer { if silent { endSilentReconnectGate() } }
+        if managedMode {
+            if !baseURL.isEmpty {
+                await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote)
+            } else {
+                connState = .connecting; connError = ""; await onManagedRetry?()
+            }
+            return
+        }
+        if let s = activeServer { await connectProfile(s, silent: silent) }
+    }
 }

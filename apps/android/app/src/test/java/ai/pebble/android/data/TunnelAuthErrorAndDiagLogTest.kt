@@ -132,4 +132,17 @@ class TunnelAuthErrorAndDiagLogTest {
         assertFalse(isSiblingPeerUnauthorizedError(siblingErr, "https://hub.example.com"))
         assertFalse(isSiblingPeerUnauthorizedError(HubException("tailcat dial udp 4433: context deadline exceeded"), primary))
     }
+
+    @Test
+    fun retryableTunnelErrorMatchesTunnelTimeoutAndBadGatewayOnly() {
+        assertTrue(isRetryableTunnelError(HubException("timeout", status = 504, code = "tunnel_timeout")))
+        assertTrue(isRetryableTunnelError(HubException("bad gateway", status = 502, code = "tunnel_bad_gateway")))
+        assertTrue(isRetryableTunnelError(HubException("gateway timeout", status = 504)))
+        assertTrue(isRetryableTunnelError(HubException("bad gateway", status = 502)))
+        assertTrue(isRetryableTunnelError(java.io.IOException("connection reset by peer")))
+        assertFalse(isRetryableTunnelError(HubException("unauthorized", unauthorized = true, status = 401)))
+        assertFalse(isRetryableTunnelError(HubException("bad request", status = 400)))
+        assertFalse(isRetryableTunnelError(HubException("internal error", status = 500)))
+        assertFalse(isRetryableTunnelError(kotlinx.coroutines.CancellationException("cancelled")))
+    }
 }

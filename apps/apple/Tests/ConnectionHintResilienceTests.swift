@@ -133,5 +133,17 @@ enum ConnectionHintResilienceTests {
         expectTrue(androidSrc.contains("primaryPeerId ="), "Android passes primaryPeerId to PebbleTunnel.startRace")
         expectTrue(androidSrc.contains("/api/auth/upgrade-device-token"), "Android supports silent legacy apiToken upgrade to cluster deviceToken")
         expectTrue(storeSrc.contains("guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else"), "Store.performAPI guards empty baseURL")
+        expectTrue(storeSrc.contains("waitForSilentReconnectIfNeeded"), "Apple Store.performAPI gates requests during silent reconnect")
+        expectTrue(iosSrc.contains("beginSilentReconnectGate()"), "Apple reconnect(silent: true) engages silent reconnect gate")
+        expectTrue(androidSrc.contains("beginSilentReconnectGate()"), "Android reconnectImpl(silent = true) engages silent reconnect gate")
+        if let appleBotsSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/Store/HubStore+Bots.swift", encoding: .utf8) {
+            expectTrue(appleBotsSrc.contains("isRetryableTunnelError("), "Apple sendMessage retries on 504/502 tunnel errors")
+            expectTrue(appleBotsSrc.contains("effectiveClientMsgId"), "Apple sendMessage preserves clientMsgId across tunnel retries")
+        }
+        if let pushSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/PushManager.swift", encoding: .utf8),
+           let guardSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/MacSingleInstanceGuard.swift", encoding: .utf8) {
+            expectTrue(pushSrc.contains("SIGTERM") && pushSrc.contains("markCleanExit()"), "macOS installs SIGTERM clean-exit handler")
+            expectTrue(guardSrc.contains("markCleanExit()"), "macOS single-instance guard marks clean exit before Darwin.exit(0)")
+        }
     }
 }

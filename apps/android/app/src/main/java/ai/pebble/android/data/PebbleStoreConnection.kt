@@ -1523,4 +1523,16 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         connSeq += 1; sseGen += 1; cancelAllPersistJobs(); activeCacheScope = null; hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); bootstrapEtag = ""; projectsEtag = ""; commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); stream.stop(); PebbleTunnel.stop(); baseURL = ""; authToken = ""; bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); tasks.clear(); taskEvents.clear(); taskOutbox.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); failedRipplePosts.clear(); wakeups.clear(); cloneActivity.clear(); takeovers = emptyList(); questions = emptyList(); secrets = emptyList(); approvals = emptyList(); activeTakeoverIds.clear(); activeApprovalIds.clear(); serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false; pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false); connState = ConnState.IDLE; connError = ""; syncBackgroundService()
     }
 }
-internal suspend fun PebbleStore.reconnectImpl(silent: Boolean = false) { activeServer?.let { connectProfile(it, silent = silent) } }
+internal suspend fun PebbleStore.reconnectImpl(silent: Boolean = false) {
+    val profile = activeServer ?: return
+    if (silent) {
+        beginSilentReconnectGate()
+        try {
+            connectProfile(profile, silent = true)
+        } finally {
+            endSilentReconnectGate()
+        }
+    } else {
+        connectProfile(profile, silent = false)
+    }
+}

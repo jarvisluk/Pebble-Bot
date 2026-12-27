@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import android.content.Context; import android.net.ConnectivityManager; import android.net.Network; import android.net.NetworkCapabilities; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
+import android.content.Context; import android.net.ConnectivityManager; import android.net.Network; import android.net.NetworkCapabilities; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CompletableDeferred; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
 internal class BotLookupIndex {
     @Volatile private var cachedBots: List<BotStatus> = emptyList()
     @Volatile private var cachedIndex: Map<String, Int> = emptyMap()
@@ -380,6 +380,40 @@ class PebbleStore(context: Context) {
         get() = ephemeralServer != null
     val activeServer: ServerProfile?
         get() = resolveActiveServer(ephemeralServer, servers, activeServerId)
+    private val silentReconnectGateLock = Any()
+    private var silentReconnectDepth: Int = 0
+    private var silentReconnectDeferred: CompletableDeferred<Unit>? = null
+
+    internal fun beginSilentReconnectGate() {
+        synchronized(silentReconnectGateLock) {
+            silentReconnectDepth += 1
+            if (silentReconnectDeferred == null || silentReconnectDeferred?.isCompleted == true) {
+                silentReconnectDeferred = CompletableDeferred()
+            }
+        }
+    }
+
+    internal fun endSilentReconnectGate() {
+        val toComplete: CompletableDeferred<Unit>? = synchronized(silentReconnectGateLock) {
+            if (silentReconnectDepth > 0) silentReconnectDepth -= 1
+            if (silentReconnectDepth == 0) {
+                val d = silentReconnectDeferred
+                silentReconnectDeferred = null
+                d
+            } else {
+                null
+            }
+        }
+        toComplete?.complete(Unit)
+    }
+
+    internal suspend fun waitForSilentReconnectIfNeeded(timeoutMs: Long = 7_000L) {
+        val deferred = synchronized(silentReconnectGateLock) {
+            if (silentReconnectDepth > 0) silentReconnectDeferred else null
+        } ?: return
+        withTimeoutOrNull(timeoutMs) { deferred.await() }
+    }
+
     private var cachedApi: ApiClient? = null
     private var cachedApiUrl: String = ""
     private var cachedApiToken: String = ""
@@ -389,7 +423,12 @@ class PebbleStore(context: Context) {
             val tok = authToken
             val existing = cachedApi
             if (existing != null && cachedApiUrl == url && cachedApiToken == tok) return existing
-            return ApiClient(url, tok).also {
+            return ApiClient(
+                base = url,
+                token = tok,
+                beforeRequest = { waitForSilentReconnectIfNeeded() },
+                endpointProvider = { baseURL to authToken },
+            ).also {
                 cachedApi = it
                 cachedApiUrl = url
                 cachedApiToken = tok

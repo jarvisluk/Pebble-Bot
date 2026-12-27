@@ -18,6 +18,15 @@ fun isRetryableUploadError(error: Throwable): Boolean {
     }
     return error is IOException
 }
+fun isRetryableTunnelError(error: Throwable): Boolean {
+    if (error is CancellationException) return false
+    if (error is HubException) {
+        if (error.unauthorized) return false
+        if (error.code == "tunnel_timeout" || error.code == "tunnel_bad_gateway") return true
+        return error.status == 502 || error.status == 504
+    }
+    return error is IOException
+}
 fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
 private val HEX_LOWER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
@@ -350,7 +359,12 @@ internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): Stri
     return base.replace('/', '_').replace('\\', '_')
 }
 internal data class ResolvedRequestTarget(val url: String, val attachAuth: Boolean)
-class ApiClient(val base: String, val token: String) {
+class ApiClient(
+    val base: String,
+    val token: String,
+    private val beforeRequest: (suspend () -> Unit)? = null,
+    private val endpointProvider: (() -> Pair<String, String>)? = null,
+) {
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
@@ -361,8 +375,15 @@ class ApiClient(val base: String, val token: String) {
     }
     private val trimmedBase: String = base.trim().trimEnd('/')
     private val baseHttp: HttpUrl? = if (trimmedBase.isEmpty()) null else trimmedBase.toHttpUrlOrNull()
+    private fun currentEndpoint(): Triple<String, HttpUrl?, String> {
+        val provided = endpointProvider?.invoke() ?: return Triple(trimmedBase, baseHttp, token)
+        val liveBase = provided.first.trim().trimEnd('/')
+        if (liveBase.isEmpty()) return Triple(trimmedBase, baseHttp, token)
+        return Triple(liveBase, liveBase.toHttpUrlOrNull(), provided.second)
+    }
     internal fun resolveRequestTarget(path: String, requireSameOrigin: Boolean = false): ResolvedRequestTarget {
-        val baseUrl = baseHttp ?: throw HubException(L.t("enterValidAddr"))
+        val (curBase, curBaseHttp, _) = currentEndpoint()
+        val baseUrl = curBaseHttp ?: throw HubException(L.t("enterValidAddr"))
         val trimmedPath = path.trim()
         if (trimmedPath.isEmpty()) throw HubException(L.t("enterValidAddr"))
         if (trimmedPath.startsWith("http://", ignoreCase = true) || trimmedPath.startsWith("https://", ignoreCase = true)) {
@@ -373,14 +394,15 @@ class ApiClient(val base: String, val token: String) {
         }
         if (trimmedPath.startsWith("//") || trimmedPath.contains("://")) { throw HubException(L.t("enterValidAddr")) }
         val rel = if (trimmedPath.startsWith("/")) trimmedPath else "/$trimmedPath"
-        val full = "$trimmedBase$rel"
+        val full = "$curBase$rel"
         val targetHttp = full.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr"))
         val sameOrigin = isSameOrigin(baseUrl, targetHttp)
         if (!sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }
         return ResolvedRequestTarget(url = full, attachAuth = true)
     }
     internal fun buildRequest(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), requireSameOrigin: Boolean = false): Request {
-        val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); headers.forEach { (k, v) -> builder.header(k, v) }; if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
+        val (_, _, curToken) = currentEndpoint()
+        val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); headers.forEach { (k, v) -> builder.header(k, v) }; if (curToken.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $curToken") }
         val reqBody = if (body != null) { val jsonText = mapToJsonObject(body).toString(); jsonText.toRequestBody(JSON_MEDIA_TYPE) } else if (method == "POST" || method == "PUT" || method == "PATCH") { EMPTY_JSON_BODY } else { null }
         when (method) {
             "GET" -> builder.get()
@@ -417,6 +439,9 @@ class ApiClient(val base: String, val token: String) {
     }
     suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
+            if (!lanProbeTimeout && !fastTimeout) {
+                beforeRequest?.invoke()
+            }
             val request = buildRequest(path, method = method, body = body, headers = headers, requireSameOrigin = requireSameOrigin)
             val httpClient = when {
                 lanProbeTimeout -> SharedHttp.lanProbeClient

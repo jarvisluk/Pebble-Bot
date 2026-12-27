@@ -93,6 +93,42 @@ final class HubStore {
     @ObservationIgnored var toastClearTask: Task<Void, Never>? = nil
     @ObservationIgnored var onManagedSwitchMode: (() async -> Void)? = nil
     @ObservationIgnored var onManagedRetry: (() async -> Void)? = nil
+    @ObservationIgnored private var silentReconnectDepth: Int = 0
+    @ObservationIgnored private var silentReconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    func beginSilentReconnectGate() {
+        silentReconnectDepth += 1
+    }
+    func endSilentReconnectGate() {
+        silentReconnectDepth = max(0, silentReconnectDepth - 1)
+        guard silentReconnectDepth == 0 else { return }
+        let waiters = silentReconnectWaiters
+        silentReconnectWaiters.removeAll()
+        for (_, cont) in waiters { cont.resume() }
+    }
+    func waitForSilentReconnectIfNeeded(timeout: TimeInterval = 7.0) async {
+        guard silentReconnectDepth > 0 else { return }
+        let id = UUID()
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, timeout) * 1_000_000_000))
+            guard let self, let cont = self.silentReconnectWaiters.removeValue(forKey: id) else { return }
+            cont.resume()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                if silentReconnectDepth == 0 {
+                    cont.resume()
+                } else {
+                    silentReconnectWaiters[id] = cont
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let cont = self.silentReconnectWaiters.removeValue(forKey: id) else { return }
+                cont.resume()
+            }
+        }
+        timeoutTask.cancel()
+    }
     @ObservationIgnored var activeChat: String? {
         didSet {
             if let oldValue, oldValue != activeChat {
@@ -310,6 +346,7 @@ final class HubStore {
         return s
     }
     func performAPI<T>(_ op: (APIClient) async throws -> T) async throws -> T {
+        await waitForSilentReconnectIfNeeded()
         let usedClient = api
         guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CancellationError()

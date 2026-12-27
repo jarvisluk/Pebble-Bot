@@ -124,13 +124,35 @@ internal suspend fun PebbleStore.uploadAttachmentImpl(botId: String, bytes: Byte
 }
 internal suspend fun PebbleStore.deleteStagedAttachmentImpl(botId: String, attachmentId: String) = api.deleteStagedAttachment(botId, attachmentId)
 internal suspend fun PebbleStore.sendMessageRawImpl(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null, clientMsgId: String? = null): TextResp {
+    waitForSilentReconnectIfNeeded()
     if (!isConnected || baseURL.isEmpty()) { throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed")) }
-    val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true)
+    val effectiveClientMsgId = clientMsgId?.trim()?.takeIf { it.isNotEmpty() } ?: "cmsg_${java.util.UUID.randomUUID().toString().lowercase()}"
+    val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true, "clientMsgId" to effectiveClientMsgId)
     if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds
     if (!mode.isNullOrBlank()) body["mode"] = mode
-    if (!clientMsgId.isNullOrBlank()) body["clientMsgId"] = clientMsgId
     if (replyTo != null && replyTo.messageId.isNotBlank()) { body["replyTo"] = replyTo.toBodyMap() }
-    return api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/message", method = "POST", body = body, sendTimeout = true)
+    val path = "/api/bots/${encodeURIComponent(botId)}/message"
+    return try {
+        api.call<TextResp>(path, method = "POST", body = body, sendTimeout = true)
+    } catch (e: Throwable) {
+        if (isRetryableTunnelError(e)) {
+            ClientDiagnosticsLogger.log(
+                "warn",
+                "chat",
+                "sendMessage retryable tunnel error, reconnecting silently",
+                fields = mapOf(
+                    "botId" to botId,
+                    "clientMsgId" to effectiveClientMsgId,
+                    "error" to (e.message ?: e::class.java.simpleName),
+                ),
+            )
+            reconnect(silent = true)
+            if (isConnected && baseURL.isNotEmpty()) {
+                return api.call<TextResp>(path, method = "POST", body = body, sendTimeout = true)
+            }
+        }
+        throw e
+    }
 }
 internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null, clientMsgId: String? = null): String? {
     val d = sendMessageRawImpl(botId = botId, text = text, mediaIds = mediaIds, mode = mode, replyTo = replyTo, clientMsgId = clientMsgId)
