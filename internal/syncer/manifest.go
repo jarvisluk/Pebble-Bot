@@ -2012,11 +2012,16 @@ func rejectSymlinkComponentsStat(root, cleanRel string, verifiedDirs map[string]
 	if absRoot == sepStr {
 		absTarget = sepStr + relOS
 	}
+	relOffset := len(absRoot) + 1
+	if absRoot == sepStr {
+		relOffset = 1
+	}
 	// Walk every path component strictly below absRoot via os.Lstat, rejecting
 	// any empty/dot/dotdot segment or symlink. Because no component below absRoot
 	// can traverse upward or follow a symlink, absTarget is guaranteed to remain
 	// inside absRoot without expensive full-path EvalSymlinks walks.
-	cur := absRoot
+	// Slicing absTarget avoids per-segment string allocations.
+	pos := 0
 	rest := cleanRel
 	for {
 		slash := strings.IndexByte(rest, '/')
@@ -2030,12 +2035,9 @@ func rejectSymlinkComponentsStat(root, cleanRel string, verifiedDirs map[string]
 		if seg == "" || seg == "." || seg == ".." {
 			return "", nil, nil, fmt.Errorf("%w: invalid relative path %q", errForbiddenPath, cleanRel)
 		}
-		if cur == sepStr {
-			cur = sepStr + seg
-		} else {
-			cur = cur + sepStr + seg
-		}
+		cur := absTarget[:relOffset+pos+len(seg)]
 		if !isLast && verifiedDirs != nil && verifiedDirs[cur] {
+			pos += slash + 1
 			rest = rest[slash+1:]
 			continue
 		}
@@ -2075,6 +2077,7 @@ func rejectSymlinkComponentsStat(root, cleanRel string, verifiedDirs map[string]
 		if verifiedDirs != nil && fi.IsDir() {
 			verifiedDirs[cur] = true
 		}
+		pos += slash + 1
 		rest = rest[slash+1:]
 	}
 }

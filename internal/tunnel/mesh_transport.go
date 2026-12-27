@@ -174,6 +174,7 @@ type meshListener struct {
 func (l *meshListener) handleInboundStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	nc, ok := stream.(net.Conn)
 	if !ok {
+		_ = stream.Close()
 		return
 	}
 	wrapped := &meshAcceptedConn{Conn: nc, peer: peer, doneCh: make(chan struct{})}

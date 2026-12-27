@@ -5,7 +5,6 @@ import (
 	"bot-hub/internal/project"
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -232,6 +231,36 @@ func projectSyncEqual(a, b project.SyncPolicy) bool {
 func projectsPortableEqual(a, b project.ProjectConfig) bool {
 	return strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) && strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description) && strings.TrimSpace(a.DefaultBranch) == strings.TrimSpace(b.DefaultBranch) && strings.EqualFold(strings.TrimSpace(a.RootCommit), strings.TrimSpace(b.RootCommit)) && strings.TrimSpace(a.CanonicalOrigin) == strings.TrimSpace(b.CanonicalOrigin) && projectSyncEqual(a.Sync, b.Sync)
 }
+func lowerTrimASCII(s string) string {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+func formatIDCollisionSuggestion(id string) string {
+	buf := make([]byte, 0, len(id)+108)
+	buf = append(buf, "Project ID "...)
+	buf = strconv.AppendQuote(buf, id)
+	buf = append(buf, " refers to different git repositories on local and remote hosts; rename one before merging."...)
+	return string(buf)
+}
+
+func formatSameRepoSuggestion(localID, remoteID, rootCommit string) string {
+	buf := make([]byte, 0, len(localID)+len(remoteID)+len(rootCommit)+72)
+	buf = append(buf, "Unify local project "...)
+	buf = strconv.AppendQuote(buf, localID)
+	buf = append(buf, " with remote project "...)
+	buf = strconv.AppendQuote(buf, remoteID)
+	buf = append(buf, " (same rootCommit "...)
+	buf = append(buf, rootCommit...)
+	buf = append(buf, ")."...)
+	return string(buf)
+}
+
 func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.PortableBundle, localHostID string) JoinMergePlan {
 	localBotCap, localProjCap := 0, 0
 	if localCfg != nil {
@@ -304,7 +333,7 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 				continue
 			}
 			localProjects[id], usedProjectIDs[id] = p, true
-			if rc := strings.ToLower(strings.TrimSpace(p.RootCommit)); rc != "" {
+			if rc := lowerTrimASCII(p.RootCommit); rc != "" {
 				localByRoot[rc] = append(localByRoot[rc], p)
 			}
 		}
@@ -329,11 +358,11 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 	sort.Strings(sharedIDs)
 	for _, id := range sharedIDs {
 		lp, rp := localProjects[id], remoteProjects[id]
-		lRoot, rRoot := strings.ToLower(strings.TrimSpace(lp.RootCommit)), strings.ToLower(strings.TrimSpace(rp.RootCommit))
+		lRoot, rRoot := lowerTrimASCII(lp.RootCommit), lowerTrimASCII(rp.RootCommit)
 		handledLocal[id], handledRemote[id] = true, true
 		if lRoot != "" && rRoot != "" && lRoot != rRoot {
 			suggested := SuggestRenamedID(id, localHostID, usedProjectIDs)
-			usedProjectIDs[suggested], plan.Projects = true, append(plan.Projects, ProjectMergeItem{ProjectID: id, LocalProjectID: lp.ID, RemoteProjectID: rp.ID, Classification: ProjectPlanIDCollisionDiffRepo, LocalName: lp.Name, RemoteName: rp.Name, LocalRootCommit: lp.RootCommit, RemoteRootCommit: rp.RootCommit, Suggestion: fmt.Sprintf("Project ID %q refers to different git repositories on local and remote hosts; rename one before merging.", id), SuggestedRenameID: suggested, DefaultStrategy: ProjectStrategyKeepLocal, StrategyOptions: []string{ProjectStrategyKeepLocal, ProjectStrategyRenameLocal, ProjectStrategyRenameRemote, ProjectStrategySkip}})
+			usedProjectIDs[suggested], plan.Projects = true, append(plan.Projects, ProjectMergeItem{ProjectID: id, LocalProjectID: lp.ID, RemoteProjectID: rp.ID, Classification: ProjectPlanIDCollisionDiffRepo, LocalName: lp.Name, RemoteName: rp.Name, LocalRootCommit: lp.RootCommit, RemoteRootCommit: rp.RootCommit, Suggestion: formatIDCollisionSuggestion(id), SuggestedRenameID: suggested, DefaultStrategy: ProjectStrategyKeepLocal, StrategyOptions: []string{ProjectStrategyKeepLocal, ProjectStrategyRenameLocal, ProjectStrategyRenameRemote, ProjectStrategySkip}})
 			plan.Summary.ProjectsIDCollisionDiffRepo++
 			continue
 		}
@@ -360,7 +389,7 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 	localByRootCursor := make(map[string]int, len(localByRoot))
 	for _, rid := range remainingRemoteIDs {
 		rp := remoteProjects[rid]
-		rRoot, matchedLocal := strings.ToLower(strings.TrimSpace(rp.RootCommit)), ""
+		rRoot, matchedLocal := lowerTrimASCII(rp.RootCommit), ""
 		if rRoot != "" {
 			cands := localByRoot[rRoot]
 			idx := localByRootCursor[rRoot]
@@ -375,7 +404,7 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 		}
 		if matchedLocal != "" {
 			lp := localProjects[matchedLocal]
-			handledLocal[matchedLocal], handledRemote[rid], plan.Projects = true, true, append(plan.Projects, ProjectMergeItem{ProjectID: rp.ID, LocalProjectID: lp.ID, RemoteProjectID: rp.ID, Classification: ProjectPlanSameRepoDiffID, LocalName: lp.Name, RemoteName: rp.Name, LocalRootCommit: lp.RootCommit, RemoteRootCommit: rp.RootCommit, Suggestion: fmt.Sprintf("Unify local project %q with remote project %q (same rootCommit %s).", lp.ID, rp.ID, rp.RootCommit), DefaultStrategy: ProjectStrategyUnifyRemote, StrategyOptions: []string{ProjectStrategyUnifyRemote, ProjectStrategyUnifyLocal, ProjectStrategySkip}})
+			handledLocal[matchedLocal], handledRemote[rid], plan.Projects = true, true, append(plan.Projects, ProjectMergeItem{ProjectID: rp.ID, LocalProjectID: lp.ID, RemoteProjectID: rp.ID, Classification: ProjectPlanSameRepoDiffID, LocalName: lp.Name, RemoteName: rp.Name, LocalRootCommit: lp.RootCommit, RemoteRootCommit: rp.RootCommit, Suggestion: formatSameRepoSuggestion(lp.ID, rp.ID, rp.RootCommit), DefaultStrategy: ProjectStrategyUnifyRemote, StrategyOptions: []string{ProjectStrategyUnifyRemote, ProjectStrategyUnifyLocal, ProjectStrategySkip}})
 			plan.Summary.ProjectsSameRepoDiffID++
 			continue
 		}

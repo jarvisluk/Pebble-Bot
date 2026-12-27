@@ -74,3 +74,21 @@ func TestMeshTransportListenDialAndServeForward(t *testing.T) {
 		t.Logf("revoked peer rejected with: %v", err)
 	}
 }
+
+type nonConnRWC struct {
+	closed bool
+}
+
+func (n *nonConnRWC) Read([]byte) (int, error)  { return 0, io.EOF }
+func (n *nonConnRWC) Write(p []byte) (int, error) { return len(p), nil }
+func (n *nonConnRWC) Close() error              { n.closed = true; return nil }
+
+func TestMeshListenerClosesNonConnStream(t *testing.T) {
+	ln := &meshListener{
+		acceptCh: make(chan *meshAcceptedConn, 1),
+		closedCh: make(chan struct{}),
+	}
+	rwc := &nonConnRWC{}
+	ln.handleInboundStream(context.Background(), mesh.PeerID{}, rwc)
+	tbFailIf(t, !rwc.closed, "expected non-net.Conn inbound stream to be closed")
+}

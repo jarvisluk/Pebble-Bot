@@ -1494,6 +1494,7 @@ func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client,
 		jobCh <- i
 	}
 	close(jobCh)
+	allowGzip := s.peerSupportsGzip(base)
 	var pushWG sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		pushWG.Add(1)
@@ -1512,7 +1513,7 @@ func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client,
 						continue
 					}
 				}
-				conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, s.peerSupportsGzip(base))
+				conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, allowGzip)
 				if err != nil {
 					if errors.Is(err, ErrPeerFileSkippedOversized) {
 						s.recordPeerFileOversizedSkip(base, lf.Path, lf.SHA256, lf.Deleted, time.Now())
