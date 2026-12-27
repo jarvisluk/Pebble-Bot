@@ -22,12 +22,12 @@ import { useLiveTurn, useLiveTurnMeta, type LiveTurnMeta } from '../../lib/liveT
 import { prefersReducedMotion } from '../../lib/reducedMotion';
 import { botColor, parseIsoMs } from '../../lib/theme';
 import {
-  computeReadUserMessageIds,
+  computeDisplayableAgentReplyFlags,
+  computeReadUserMessageIdsFromEntries,
   filterUserQueuedItems,
   findLiveTurnInsertIndex,
   groupTimelineOverlays,
   liveTurnHasOutput,
-  shouldDisplayAgentReplyEntry,
   type TimelineOverlayItem,
 } from '../../lib/chatTimeline';
 import {
@@ -352,13 +352,24 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   }, [activeBot?.id, scrollRef]);
 
   const renderEntries = useMemo<RenderEntry[]>(() => {
+    const len = timelineItems.length;
+    if (len === 0) return [];
+    let hasAgentReply = false;
+    for (let i = 0; i < len; i += 1) {
+      const entry = timelineItems[i];
+      if (entry.kind === 'msg' && entry.msg.role === 'agent_reply') {
+        hasAgentReply = true;
+        break;
+      }
+    }
+    const agentReplyFlags = hasAgentReply ? computeDisplayableAgentReplyFlags(timelineItems) : null;
     const out: RenderEntry[] = [];
-    for (let i = 0; i < timelineItems.length; i += 1) {
+    for (let i = 0; i < len; i += 1) {
       const entry = timelineItems[i];
       if (
         entry.kind === 'msg' &&
         (entry.msg.role === 'internal' ||
-          (entry.msg.role === 'agent_reply' && !shouldDisplayAgentReplyEntry(timelineItems, i)) ||
+          (entry.msg.role === 'agent_reply' && agentReplyFlags?.[i] !== 1) ||
           (entry.msg.role === 'context_rotation' &&
             !showContextStats &&
             entry.msg.rotation?.reason !== 'auto_compact' &&
@@ -969,14 +980,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
     return null;
   }, [botBusy, timelineItems]);
-  const msgsOnly = useMemo(() => {
-    const out: ChatMessage[] = [];
-    for (let i = 0; i < timelineItems.length; i += 1) {
-      const entry = timelineItems[i];
-      if (entry.kind === 'msg') out.push(entry.msg);
-    }
-    return out;
-  }, [timelineItems]);
   const liveHasOutputForRead = !activeBot?.compacting && Boolean(liveMeta?.hasOutput);
   const liveSessionForRead = liveHasOutputForRead ? (liveMeta?.sessionId || '').trim() : '';
   const liveTurnNumForRead = liveHasOutputForRead ? (liveMeta?.turn ?? 0) : 0;
@@ -984,8 +987,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const liveReadArg = liveHasOutputForRead
       ? { sessionId: liveSessionForRead, turn: liveTurnNumForRead, toolCount: 1 }
       : null;
-    return computeReadUserMessageIds(msgsOnly, liveReadArg);
-  }, [msgsOnly, liveHasOutputForRead, liveSessionForRead, liveTurnNumForRead]);
+    return computeReadUserMessageIdsFromEntries(timelineItems, liveReadArg);
+  }, [timelineItems, liveHasOutputForRead, liveSessionForRead, liveTurnNumForRead]);
 
   const overlayPlan = useMemo(() => {
     const minIdx = virtualWindow.startIndex;

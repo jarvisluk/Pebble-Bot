@@ -235,7 +235,10 @@ const LiveProseStableHtml: React.FC<{ html: string }> = React.memo(({ html }) =>
 const LiveProseItem: React.FC<LiveProseItemProps> = React.memo(
   ({ seq, text, isActive, lang, shimmerLabel, htmlCache }) => {
     const displayedText = useStreamDrip(text, isActive);
-    const hasFencedCode = displayedText.includes('```') || (text !== displayedText && text.includes('```'));
+    const hasFencedCode =
+      displayedText.includes('```') ||
+      displayedText.includes('~~~') ||
+      (text !== displayedText && (text.includes('```') || text.includes('~~~')));
     const hlVer = useSyncExternalStore(
       hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE,
       hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION,

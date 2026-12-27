@@ -249,6 +249,52 @@ export function shouldDisplayAgentReplyEntry(
   }
   return true;
 }
+/**
+ * Computes in a single O(N) backward pass whether each `agent_reply` entry in
+ * `entries` should be displayed, matching `shouldDisplayAgentReplyEntry(entries, i)`
+ * without quadratic forward rescanning.
+ */
+export function computeDisplayableAgentReplyFlags(
+  entries: Array<{ kind: string; msg?: ChatMessage }>
+): Uint8Array {
+  const len = entries.length;
+  const flags = new Uint8Array(len);
+  let nextRelevant: ChatMessage | null = null;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    const e = entries[i];
+    if (!e || e.kind !== 'msg' || !e.msg) continue;
+    const m = e.msg;
+    const role = m.role;
+    if (role === 'agent_reply') {
+      const hasTools = Boolean(m.tools && m.tools.length > 0);
+      const hasText = Boolean(m.text && hasNonWhitespace(m.text));
+      if (!hasTools && !hasText) {
+        flags[i] = 0;
+        continue;
+      }
+      if (!nextRelevant) {
+        flags[i] = 1;
+      } else if (nextRelevant.role === 'user') {
+        flags[i] = 1;
+      } else if (nextRelevant.role === 'assistant') {
+        const mTurn = m.turn ?? 0;
+        const mSession = m.sessionId ?? '';
+        const nextTurn = nextRelevant.turn ?? 0;
+        const nextSession = nextRelevant.sessionId ?? '';
+        const sameSession = !mSession || !nextSession || mSession === nextSession;
+        const sameTurn = mTurn <= 0 || nextTurn <= 0 || mTurn === nextTurn;
+        flags[i] = sameSession && sameTurn ? 0 : 1;
+      } else {
+        flags[i] = 1;
+      }
+      continue;
+    }
+    if (role === 'user' || role === 'assistant' || role === 'system' || role === 'context_rotation') {
+      nextRelevant = m;
+    }
+  }
+  return flags;
+}
 export function findLiveTurnInsertIndex(
   entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[]; }>,
   sessionId?: string,
@@ -608,6 +654,51 @@ export function computeReadUserMessageIds(
   let seenReplyAnySession = false;
   for (let i = len - 1; i >= 0; i -= 1) {
     const m = messages[i];
+    if (m.role === 'assistant' || m.role === 'agent_reply') {
+      const sid = (m.sessionId || '').trim();
+      if (sid) seenReplySessions.add(sid);
+      else seenReplyAnySession = true;
+      continue;
+    }
+    if (m.role !== 'user' || !m.id) continue;
+    if (m.sendStatus === 'sending' || m.sendStatus === 'failed') continue;
+    if (m.botReadAt && m.botReadAt.trim().length > 0) {
+      readIds.add(m.id);
+      continue;
+    }
+    const sid = (m.sessionId || '').trim();
+    const hasLaterReply = seenReplyAnySession || (sid ? seenReplySessions.has(sid) : seenReplySessions.size > 0);
+    if (hasLaterReply) {
+      readIds.add(m.id);
+      continue;
+    }
+    if (!m.steered && liveHasOutput) {
+      const sessionMatches = !liveSession || !sid || liveSession === sid;
+      const mTurn = m.turn ?? 0;
+      const turnMatches = liveTurnNum <= 0 || mTurn <= 0 || mTurn === liveTurnNum;
+      if (sessionMatches && turnMatches) {
+        readIds.add(m.id);
+      }
+    }
+  }
+  return readIds;
+}
+export function computeReadUserMessageIdsFromEntries(
+  entries: Array<{ kind: string; msg?: ChatMessage }>,
+  liveTurn?: { sessionId?: string; turn?: number; text?: string; interimText?: string; toolCount?: number; tools?: string[]; steps?: unknown[]; segments?: unknown[]; } | null
+): Set<string> {
+  const readIds = new Set<string>();
+  const len = entries.length;
+  if (len === 0) return readIds;
+  const liveHasOutput = liveTurnHasOutput(liveTurn);
+  const liveSession = (liveTurn?.sessionId || '').trim();
+  const liveTurnNum = liveTurn?.turn ?? 0;
+  const seenReplySessions = new Set<string>();
+  let seenReplyAnySession = false;
+  for (let i = len - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (!entry || entry.kind !== 'msg' || !entry.msg) continue;
+    const m = entry.msg;
     if (m.role === 'assistant' || m.role === 'agent_reply') {
       const sid = (m.sessionId || '').trim();
       if (sid) seenReplySessions.add(sid);

@@ -225,7 +225,7 @@ function calcIndentLevel(leading: string): number {
     spaces += leading.charCodeAt(i) === 9 ? 2 : 1;
   }
   return Math.min(4, spaces >> 1);
-} interface ListItem { ordered: boolean; marker: string; task: boolean; checked: boolean; indent: number; text: string; } function parseListLine(line: string): ListItem | null { const m = LIST_LINE_RE.exec(line); if (!m) return null; const indent = calcIndentLevel(m[1] || ''); const ordered = Boolean(m[3]); const marker = ordered ? `${m[3]}.` : '•'; let text = m[4] || ''; let task = false; let checked = false; const tm = text.charCodeAt(0) === 91 ? TASK_LINE_RE.exec(text) : null; if (tm) { task = true; checked = tm[1].toLowerCase() === 'x'; text = tm[2]; } return { ordered, marker, task, checked, indent, text }; } function isClosingFence(trimmed: string, fenceChar: string, fenceLen: number): boolean { if (trimmed.length < fenceLen) return false; for (let k = 0; k < trimmed.length; k++) { if (trimmed[k] !== fenceChar) return false; } return true; }
+} interface ListItem { ordered: boolean; marker: string; task: boolean; checked: boolean; indent: number; text: string; } function parseListLine(line: string): ListItem | null { const m = LIST_LINE_RE.exec(line); if (!m) return null; const indent = calcIndentLevel(m[1] || ''); const ordered = Boolean(m[3]); const marker = ordered ? `${m[3]}.` : '•'; let text = m[4] || ''; let task = false; let checked = false; const tm = text.charCodeAt(0) === 91 ? TASK_LINE_RE.exec(text) : null; if (tm) { task = true; checked = tm[1].toLowerCase() === 'x'; text = tm[2]; } return { ordered, marker, task, checked, indent, text }; }
 function isClosingFenceLine(line: string, fenceCode: number, fenceLen: number): boolean {
   let start = 0;
   let end = line.length;
@@ -485,7 +485,7 @@ function renderStreamingMarkdownPartsInternal(
       const completeEnd = scan.scanOffset - 1;
       const isAtEnd = scan.scanOffset === normalized.length;
       const partial = isAtEnd ? '' : normalized.slice(scan.scanOffset);
-      const partialClosesFence = !isAtEnd && isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen);
+      const partialClosesFence = !isAtEnd && isClosingFenceLine(partial, scan.fenceChar.charCodeAt(0), scan.fenceLen);
       const partialNeedsMultiline = !isAtEnd && !partialClosesFence && (openFenceHasMultiline || hasMultilineHighlightRisk(partial, scan.openFenceLang));
       if (openFenceEscapedEnd === scan.openFenceBodyStart) {
         const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
@@ -536,7 +536,7 @@ function renderStreamingMarkdownPartsInternal(
       let codeHtml = '';
       if (scan.scanOffset < normalized.length) {
         const partial = normalized.slice(scan.openFenceBodyStart);
-        if (!isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen)) {
+        if (!isClosingFenceLine(partial, scan.fenceChar.charCodeAt(0), scan.fenceLen)) {
           codeHtml = highlightCodeForMarkdown(partial, scan.openFenceLang);
         }
       }
