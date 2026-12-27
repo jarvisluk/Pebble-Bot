@@ -118,6 +118,7 @@ struct ModelOptionRowView: View, Equatable {
         lhs.insideDisclosure == rhs.insideDisclosure &&
         lhs.showTopSeparator == rhs.showTopSeparator &&
         lhs.corners == rhs.corners &&
+        lhs.accent == rhs.accent &&
         lhs.isDark == rhs.isDark &&
         lhs.accessibilitySize == rhs.accessibilitySize &&
         lhs.actionSignature == rhs.actionSignature

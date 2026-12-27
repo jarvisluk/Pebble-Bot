@@ -263,7 +263,8 @@ private struct MacPlainAttrCacheKey: Hashable {
     }
     let baseFont = monospaced ? AppFont.platformMonospacedFont(fontRole) : AppFont.platformFont(fontRole)
     let attr = NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: macPlainTextParaStyle])
-    let rk = MacSelectableRenderKey(id: "plain|\(dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(text.hashValue)", textLength: attr.length)
+    let colorKey = isDefaultColor ? "default" : fg.description
+    let rk = MacSelectableRenderKey(id: "plain|\(dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(colorKey)|\(text.hashValue)", textLength: attr.length)
     return (attr, rk)
 }
 @MainActor internal func macMarkdownAttrCacheCountForTesting() -> Int { macMarkdownAttrCache.count }
@@ -290,7 +291,8 @@ private struct MacPlainAttrCacheKey: Hashable {
         return (built, rk)
     }
     let built = buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
-    let rk = MacSelectableRenderKey(id: "\(palette.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
+    let colorKey = fgTag == 1 ? "default" : fg.description
+    let rk = MacSelectableRenderKey(id: "\(palette.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(colorKey)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
     return (built, rk)
 }
 @MainActor internal func cachedMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {

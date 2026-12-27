@@ -322,6 +322,7 @@ struct ChatView: View {
             name: name,
             isBusy: bot?.isBusy ?? false,
             inDesktopSidebar: inDesktopSidebar,
+            isDark: p.dark,
             pal: pal,
             commands: commands,
             pendingDrop: pendingDrop,
@@ -641,6 +642,7 @@ struct ChatView: View {
         }
         return EquatableTimelineRow(
             row: row,
+            isDark: p.dark,
             soft: pal.soft,
             accentColor: pal.accent,
             botId: botId,
@@ -927,7 +929,7 @@ struct ChatView: View {
     }
 }
 @MainActor
-private final class ChatRowActions {
+internal final class ChatRowActions {
     var onPreviewMedia: ((MessageMedia) -> Void)?
     var onReply: ((ChatMessage, String?) -> Void)?
     var onSelectText: ((ChatMessage) -> Void)?
@@ -938,12 +940,13 @@ private final class ChatRowActions {
     var onWillSend: (() -> Void)?
 }
 
-private struct ChatComposerDockView: View, Equatable {
+internal struct ChatComposerDockView: View, Equatable {
     @Environment(Router.self) private var router
     let botId: String
     let name: String
     let isBusy: Bool
     let inDesktopSidebar: Bool
+    let isDark: Bool
     let pal: (accent: Color, text: Color, soft: Color)
     let commands: [SlashCommandItem]
     let pendingDrop: (seq: Int, urls: [URL])?
@@ -956,6 +959,10 @@ private struct ChatComposerDockView: View, Equatable {
             && lhs.name == rhs.name
             && lhs.isBusy == rhs.isBusy
             && lhs.inDesktopSidebar == rhs.inDesktopSidebar
+            && lhs.isDark == rhs.isDark
+            && lhs.pal.accent == rhs.pal.accent
+            && lhs.pal.text == rhs.pal.text
+            && lhs.pal.soft == rhs.pal.soft
             && lhs.commands == rhs.commands
             && lhs.pendingDrop?.seq == rhs.pendingDrop?.seq
             && lhs.sendErr == rhs.sendErr
@@ -991,9 +998,10 @@ private struct ChatComposerDockView: View, Equatable {
     }
 }
 
-private struct EquatableTimelineRow: View, Equatable {
+internal struct EquatableTimelineRow: View, Equatable {
     @Environment(\.palette) private var p
     let row: CachedTimelineRow
+    let isDark: Bool
     let soft: Color
     let accentColor: Color
     let botId: String
@@ -1015,6 +1023,9 @@ private struct EquatableTimelineRow: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row
+            && lhs.isDark == rhs.isDark
+            && lhs.soft == rhs.soft
+            && lhs.accentColor == rhs.accentColor
             && lhs.botId == rhs.botId
             && lhs.botName == rhs.botName
             && lhs.botColor == rhs.botColor
