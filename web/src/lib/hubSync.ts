@@ -1,5 +1,19 @@
 import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed' || m.sendStatus === 'accepted_queued' || m.sendStatus === 'accepted_durable_pending') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
-export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage { const merged: ChatMessage = { ...existing, ...incoming }; if (!incoming.text && existing.text) { merged.text = existing.text; } if (!incoming.botReadAt && existing.botReadAt) { merged.botReadAt = existing.botReadAt; } if (!isSyntheticLocalMessage(incoming)) { delete merged.sendStatus; delete merged.sendError; delete merged.localRetryPayload; } return merged; }
+export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+  const merged: ChatMessage = { ...existing, ...incoming };
+  if (!incoming.text && existing.text) {
+    merged.text = existing.text;
+  }
+  if (!incoming.botReadAt && existing.botReadAt) {
+    merged.botReadAt = existing.botReadAt;
+  }
+  if (!isSyntheticLocalMessage(incoming)) {
+    if ('sendStatus' in merged) delete merged.sendStatus;
+    if ('sendError' in merged) delete merged.sendError;
+    if ('localRetryPayload' in merged) delete merged.localRetryPayload;
+  }
+  return merged;
+}
 export const LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS = 15_000;
 export const LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS = 2_000;
 export const LEGACY_FALLBACK_FORWARD_WINDOW_MS = 120_000;
@@ -252,10 +266,12 @@ export function upsertIncomingMessage(
 ): { list: ChatMessage[]; replacedPlaceholder: boolean; matchedClientMsgId?: string; changed: boolean } {
   const cmsgId = incoming.clientMsgId?.trim() || '';
   let existingIdIdx = -1;
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    if (incoming.id && list[i].id === incoming.id) {
-      existingIdIdx = i;
-      break;
+  if (incoming.id) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].id === incoming.id) {
+        existingIdIdx = i;
+        break;
+      }
     }
   }
   const placeholderIdx = findMatchingLocalPlaceholderIndex(list, incoming, opts);
@@ -263,6 +279,33 @@ export function upsertIncomingMessage(
     placeholderIdx >= 0 ? normalizedLocalClientMsgId(list[placeholderIdx]) || cmsgId : cmsgId;
   if (existingIdIdx >= 0) {
     const existing = list[existingIdIdx];
+    const hasDistinctPlaceholder = placeholderIdx >= 0 && placeholderIdx !== existingIdIdx;
+    if (!hasDistinctPlaceholder) {
+      const nextText = !incoming.text && existing.text ? existing.text : incoming.text;
+      const nextBotReadAt = !incoming.botReadAt && existing.botReadAt ? existing.botReadAt : incoming.botReadAt;
+      const incomingIsSynthetic = isSyntheticLocalMessage(incoming);
+      const nextSendStatus = incomingIsSynthetic
+        ? ('sendStatus' in incoming ? incoming.sendStatus : existing.sendStatus)
+        : undefined;
+      const nextSendError = incomingIsSynthetic
+        ? ('sendError' in incoming ? incoming.sendError : existing.sendError)
+        : undefined;
+      const nextSessionId = 'sessionId' in incoming ? incoming.sessionId : existing.sessionId;
+      const nextTurn = 'turn' in incoming ? incoming.turn : existing.turn;
+      const nextMedia = 'media' in incoming ? incoming.media : existing.media;
+      if (
+        existing.id === incoming.id &&
+        existing.text === nextText &&
+        existing.sessionId === nextSessionId &&
+        existing.turn === nextTurn &&
+        existing.botReadAt === nextBotReadAt &&
+        existing.sendStatus === nextSendStatus &&
+        existing.sendError === nextSendError &&
+        existing.media === nextMedia
+      ) {
+        return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
+      }
+    }
     const merged = mergeMessageUpdate(existing, incoming);
     const sameRef =
       existing.id === merged.id &&
@@ -273,7 +316,6 @@ export function upsertIncomingMessage(
       existing.sendStatus === merged.sendStatus &&
       existing.sendError === merged.sendError &&
       existing.media === merged.media;
-    const hasDistinctPlaceholder = placeholderIdx >= 0 && placeholderIdx !== existingIdIdx;
     if (sameRef && !hasDistinctPlaceholder) {
       return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
     }

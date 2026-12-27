@@ -173,12 +173,21 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         if (!st.compacting && activeLt && liveTurnHasOutput(activeLt)) {
           // Cross-node atomic end-of-turn handoff: if durable assistant/agent_reply for this turn
           // has not yet arrived, hold liveTurn briefly so the bubble never flashes blank.
-          const msgsList = cur.msgsMapRef?.current[st.id] || [];
-          const hasDurableReply = msgsList.some((m) =>
-            (m.role === 'assistant' || m.role === 'agent_reply') &&
-            (!activeLt.turn || !m.turn || m.turn === activeLt.turn) &&
-            (!activeLt.sessionId || !m.sessionId || m.sessionId === activeLt.sessionId)
-          );
+          const msgsList = cur.msgsMapRef?.current[st.id];
+          let hasDurableReply = false;
+          if (msgsList) {
+            for (let i = msgsList.length - 1; i >= 0; i -= 1) {
+              const m = msgsList[i];
+              if (
+                (m.role === 'assistant' || m.role === 'agent_reply') &&
+                (!activeLt.turn || !m.turn || m.turn === activeLt.turn) &&
+                (!activeLt.sessionId || !m.sessionId || m.sessionId === activeLt.sessionId)
+              ) {
+                hasDurableReply = true;
+                break;
+              }
+            }
+          }
           if (!hasDurableReply) {
             const heldTurnId = activeLt.turnId;
             cancelLiveTurnHandoff(st.id);

@@ -186,8 +186,10 @@ function trimSteps(steps: LiveTurnToolStep[]): LiveTurnToolStep[] {
   return steps.length > MAX_LIVE_STEPS ? steps.slice(-MAX_LIVE_STEPS) : steps;
 }
 
+const EMPTY_SEGMENTS: LiveTurnSegment[] = [];
+
 function parseSegments(raw: LiveTurnFromStatus['segments'], fallbackTs: number): LiveTurnSegment[] {
-  if (!Array.isArray(raw)) return [];
+  if (!Array.isArray(raw) || raw.length === 0) return EMPTY_SEGMENTS;
   const out: LiveTurnSegment[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const item = raw[i];
@@ -401,10 +403,11 @@ function mergeInterimFields(
     interimOrder = inOrder;
   }
 
-  const incomingSegments = parseSegments(incoming.segments, fallbackTs);
-  const segments = mergeSegmentsMonotonic(existing.segments, incomingSegments);
-  const incomingPlan = parsePlan(incoming.plan);
-  const plan = incomingPlan ?? existing.plan;
+  const segments =
+    Array.isArray(incoming.segments) && incoming.segments.length > 0
+      ? mergeSegmentsMonotonic(existing.segments, parseSegments(incoming.segments, fallbackTs))
+      : existing.segments;
+  const plan = incoming.plan ? (parsePlan(incoming.plan) ?? existing.plan) : existing.plan;
 
   const out: {
     segmentSeq: number;
@@ -862,6 +865,34 @@ function applyTurnChunkState(
     const text = chunk ? trimText(existing.text + chunk) : existing.text;
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
     const afterMessageId = str(p.afterMessageId) || existing.afterMessageId;
+    if (!hasInterim && chunk && !Array.isArray(p.segments)) {
+      const nextInterimKind = existing.interimKind || 'prose';
+      const nextSegmentSeq = existing.segmentSeq > 0 ? existing.segmentSeq : 1;
+      const nextInterimText = nextInterimKind === 'prose' ? text.trim() : existing.interimText;
+      if (
+        text === existing.text &&
+        existing.turnId === turnId &&
+        startedAt === existing.startedAt &&
+        afterMessageId === existing.afterMessageId &&
+        nextSegmentSeq === existing.segmentSeq &&
+        nextInterimKind === existing.interimKind &&
+        nextInterimText === existing.interimText
+      ) {
+        return existing;
+      }
+      return {
+        ...existing,
+        turnId,
+        sessionId: p.sessionId ?? existing.sessionId,
+        turn: p.turn ?? existing.turn,
+        startedAt,
+        afterMessageId,
+        text,
+        segmentSeq: nextSegmentSeq,
+        interimKind: nextInterimKind,
+        interimText: nextInterimText,
+      };
+    }
     const fallbackInterim = !hasInterim && chunk ? { interimText: text.trim(), interimKind: 'prose' } : p;
     const interim = mergeInterimFields(existing, fallbackInterim, startedAt, chunk);
     if (

@@ -1066,3 +1066,139 @@ export function parseCsvRows(text: string, delimiter = ','): string[][] {
   }
   return rows;
 }
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+function decodeEntityAt(s: string, ampIdx: number): { ch: string; nextIdx: number } | null {
+  const semi = s.indexOf(';', ampIdx + 1);
+  if (semi === -1 || semi - ampIdx > 10) return null;
+  const body = s.slice(ampIdx + 1, semi);
+  if (body.length === 0) return null;
+  if (body.charCodeAt(0) === 35) {
+    const isHex = body.charCodeAt(1) === 120 || body.charCodeAt(1) === 88;
+    const code = Number.parseInt(body.slice(isHex ? 2 : 1), isHex ? 16 : 10);
+    if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
+      return { ch: String.fromCodePoint(code), nextIdx: semi + 1 };
+    }
+    return null;
+  }
+  const named = NAMED_HTML_ENTITIES[body];
+  if (named !== undefined) {
+    return { ch: named, nextIdx: semi + 1 };
+  }
+  return null;
+}
+
+/**
+ * Highlights case-insensitive query matches inside already-escaped HTML text nodes
+ * without matching inside HTML tags or splitting HTML entities (e.g. `&lt;`, `&amp;`).
+ */
+export function highlightMatchesInHtml(html: string, query: string, activeLineMatch: boolean): string {
+  if (!query || !html) return html;
+  const lowerQ = query.toLowerCase();
+  const qLen = lowerQ.length;
+  let out = '';
+  let i = 0;
+  const n = html.length;
+  let firstInLine = activeLineMatch;
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    const textEnd = lt === -1 ? n : lt;
+    if (textEnd > i) {
+      const chunk = html.slice(i, textEnd);
+      if (chunk.indexOf('&') === -1) {
+        const lowerChunk = chunk.toLowerCase();
+        if (lowerChunk.length === chunk.length) {
+          let pos = 0;
+          let idx = lowerChunk.indexOf(lowerQ, pos);
+          while (idx !== -1) {
+            out += chunk.slice(pos, idx);
+            const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
+            out += `<mark class="${cls}">${chunk.slice(idx, idx + qLen)}</mark>`;
+            firstInLine = false;
+            pos = idx + qLen;
+            idx = lowerChunk.indexOf(lowerQ, pos);
+          }
+          out += chunk.slice(pos);
+        } else {
+          // Safe fallback when lowercasing changes string length (e.g. U+0130).
+          let pos = 0;
+          while (pos < chunk.length) {
+            let k = 0;
+            while (pos + k < chunk.length && k < qLen && chunk[pos + k].toLowerCase() === lowerQ[k]) {
+              k += 1;
+            }
+            if (k === qLen) {
+              const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
+              out += `<mark class="${cls}">${chunk.slice(pos, pos + qLen)}</mark>`;
+              firstInLine = false;
+              pos += qLen;
+            } else {
+              out += chunk[pos];
+              pos += 1;
+            }
+          }
+        }
+      } else {
+        // Entity-aware scan: decode entities to match actual characters while preserving entity markup.
+        // Push one UTF-16 code unit per slot so decodedLower indices always align with rawStarts/rawEnds,
+        // even for entities/characters that expand under toLowerCase() (e.g. U+0130) or surrogate pairs.
+        const decodedChars: string[] = [];
+        const rawStarts: number[] = [];
+        const rawEnds: number[] = [];
+        const pushLower = (lower: string, rStart: number, rEnd: number): void => {
+          for (let c = 0; c < lower.length; c += 1) {
+            decodedChars.push(lower[c]);
+            rawStarts.push(rStart);
+            rawEnds.push(rEnd);
+          }
+        };
+        let p = 0;
+        const cLen = chunk.length;
+        while (p < cLen) {
+          if (chunk.charCodeAt(p) === 38) {
+            const dec = decodeEntityAt(chunk, p);
+            if (dec) {
+              pushLower(dec.ch.toLowerCase(), p, dec.nextIdx);
+              p = dec.nextIdx;
+              continue;
+            }
+          }
+          pushLower(chunk[p].toLowerCase(), p, p + 1);
+          p += 1;
+        }
+        const decodedLower = decodedChars.join('');
+        let dPos = 0;
+        let rawPos = 0;
+        let idx = decodedLower.indexOf(lowerQ, dPos);
+        while (idx !== -1 && idx + qLen <= rawEnds.length) {
+          const matchStart = rawStarts[idx];
+          const matchEnd = rawEnds[idx + qLen - 1];
+          out += chunk.slice(rawPos, matchStart);
+          const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
+          out += `<mark class="${cls}">${chunk.slice(matchStart, matchEnd)}</mark>`;
+          firstInLine = false;
+          rawPos = matchEnd;
+          dPos = idx + qLen;
+          idx = decodedLower.indexOf(lowerQ, dPos);
+        }
+        out += chunk.slice(rawPos);
+      }
+    }
+    if (lt === -1) break;
+    const gt = html.indexOf('>', lt);
+    if (gt === -1) {
+      out += html.slice(lt);
+      break;
+    }
+    out += html.slice(lt, gt + 1);
+    i = gt + 1;
+  }
+  return out;
+}

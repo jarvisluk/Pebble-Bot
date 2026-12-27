@@ -4,6 +4,7 @@ import { translate } from '../lib/i18n';
 import { renderMarkdownHtml } from '../lib/markdown';
 import {
   highlightLinesHtml,
+  highlightMatchesInHtml,
   inferLanguageFromPath,
   normalizeHighlightLang,
   parseCsvRows,
@@ -90,45 +91,6 @@ function tryFormatJson(raw: string): string {
   } catch {
     return raw;
   }
-}
-
-function highlightMatchesInHtml(html: string, query: string, activeLineMatch: boolean): string {
-  if (!query) return html;
-  const lowerQ = query.toLowerCase();
-  const qLen = lowerQ.length;
-  // Walk text nodes outside HTML tags and escape-aware wrap matches with <mark>
-  let out = '';
-  let i = 0;
-  const n = html.length;
-  let firstInLine = activeLineMatch;
-  while (i < n) {
-    const lt = html.indexOf('<', i);
-    const textEnd = lt === -1 ? n : lt;
-    if (textEnd > i) {
-      const chunk = html.slice(i, textEnd);
-      const lowerChunk = chunk.toLowerCase();
-      let pos = 0;
-      let idx = lowerChunk.indexOf(lowerQ, pos);
-      while (idx !== -1) {
-        out += chunk.slice(pos, idx);
-        const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
-        out += `<mark class="${cls}">${chunk.slice(idx, idx + qLen)}</mark>`;
-        firstInLine = false;
-        pos = idx + qLen;
-        idx = lowerChunk.indexOf(lowerQ, pos);
-      }
-      out += chunk.slice(pos);
-    }
-    if (lt === -1) break;
-    const gt = html.indexOf('>', lt);
-    if (gt === -1) {
-      out += html.slice(lt);
-      break;
-    }
-    out += html.slice(lt, gt + 1);
-    i = gt + 1;
-  }
-  return out;
 }
 
 export interface FilePreviewContentProps {
@@ -858,7 +820,7 @@ export const FilePreviewContent: React.FC<FilePreviewContentProps> = React.memo(
             const codeTopPad = isCodeVirtualized ? codeStart * CODE_ROW_HEIGHT : 0;
             const codeBottomPad = isCodeVirtualized ? (totalLines - codeEnd) * CODE_ROW_HEIGHT : 0;
             const isDiff = effectiveKind === 'diff';
-            const q = findOpen ? debouncedFindQuery.trim() : '';
+            const q = findOpen ? debouncedFindQuery.trim().toLowerCase() : '';
             const rows: React.ReactNode[] = [];
             for (let idx = codeStart; idx < codeEnd; idx += 1) {
               const rawLine = sourceLines[idx];
