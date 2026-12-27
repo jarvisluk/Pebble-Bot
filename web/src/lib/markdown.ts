@@ -66,17 +66,18 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
   if (plainStart === 0) return escHtml(expr); if (plainStart < n) out += escHtml(expr.slice(plainStart)); return out;
 }
 function findClosingDelimiter(src: string, from: number, delim: string, checkWordBoundary: boolean): number {
-  const firstCh = delim[0];
-  const maxIdx = src.length - delim.length;
+  const firstCode = delim.charCodeAt(0);
+  const delimLen = delim.length;
+  const maxIdx = src.length - delimLen;
   let noCloseTickMask = 0;
   let noCloseTickSet: Set<number> | null = null;
   let i = from;
   while (i <= maxIdx) {
-    const ch = src[i];
-    if (ch === '\\' && i + 1 < src.length) { i += 2; continue; }
-    if (ch === '`') {
+    const code = src.charCodeAt(i);
+    if (code === 92 && i + 1 < src.length) { i += 2; continue; }
+    if (code === 96) {
       let ticks = 0;
-      while (i + ticks < src.length && src[i + ticks] === '`') ticks++;
+      while (i + ticks < src.length && src.charCodeAt(i + ticks) === 96) ticks++;
       const knownUnclosed = ticks <= 30 ? (noCloseTickMask & (1 << (ticks - 1))) !== 0 : Boolean(noCloseTickSet?.has(ticks));
       if (!knownUnclosed) {
         const marker = ticks === 1 ? '`' : '`'.repeat(ticks);
@@ -88,9 +89,9 @@ function findClosingDelimiter(src: string, from: number, delim: string, checkWor
       i += ticks;
       continue;
     }
-    if (ch === firstCh && (delim.length === 1 || src.startsWith(delim, i))) {
+    if (code === firstCode && (delimLen === 1 || src.startsWith(delim, i))) {
       if (i > 0 && !isSpaceCode(src.charCodeAt(i - 1))) {
-        if (!checkWordBoundary || !isWordChar(src[i + delim.length])) {
+        if (!checkWordBoundary || !isWordChar(src[i + delimLen])) {
           return i;
         }
       }
@@ -225,13 +226,24 @@ function calcIndentLevel(leading: string): number {
   }
   return Math.min(4, spaces >> 1);
 } interface ListItem { ordered: boolean; marker: string; task: boolean; checked: boolean; indent: number; text: string; } function parseListLine(line: string): ListItem | null { const m = LIST_LINE_RE.exec(line); if (!m) return null; const indent = calcIndentLevel(m[1] || ''); const ordered = Boolean(m[3]); const marker = ordered ? `${m[3]}.` : '•'; let text = m[4] || ''; let task = false; let checked = false; const tm = text.charCodeAt(0) === 91 ? TASK_LINE_RE.exec(text) : null; if (tm) { task = true; checked = tm[1].toLowerCase() === 'x'; text = tm[2]; } return { ordered, marker, task, checked, indent, text }; } function isClosingFence(trimmed: string, fenceChar: string, fenceLen: number): boolean { if (trimmed.length < fenceLen) return false; for (let k = 0; k < trimmed.length; k++) { if (trimmed[k] !== fenceChar) return false; } return true; }
+function isClosingFenceLine(line: string, fenceCode: number, fenceLen: number): boolean {
+  let start = 0;
+  let end = line.length;
+  while (start < end && isSpaceCode(line.charCodeAt(start))) start += 1;
+  while (end > start && isSpaceCode(line.charCodeAt(end - 1))) end -= 1;
+  if (end - start < fenceLen) return false;
+  for (let k = start; k < end; k += 1) {
+    if (line.charCodeAt(k) !== fenceCode) return false;
+  }
+  return true;
+}
 function renderBlocks(lines: string[], copyLabel: string, labels: Required<MarkdownLabels>): string[] {
   const { details: detailsLabel, image: imageLabel, run: runLabel } = labels; const out: string[] = []; let para: string[] = []; let list: ListItem[] = []; let noDetailsClose = false; const flushPara = () => { const pLen = para.length; if (pLen === 0) return; if (pLen === 1) { out.push(`<p>${inlineMd(para[0], 0, imageLabel)}</p>`); para.length = 0; return; } let inner = inlineMd(para[0], 0, imageLabel); for (let pIdx = 1; pIdx < pLen; pIdx += 1) { inner += `<br>${inlineMd(para[pIdx], 0, imageLabel)}`; } out.push(`<p>${inner}</p>`); para.length = 0; }; const flushList = () => { if (!list.length) return; let rows = ''; for (let idx = 0; idx < list.length; idx += 1) { const item = list[idx]; let cls = 'md-li'; if (item.indent > 0) cls += ` md-indent-${item.indent}`; if (item.task) cls += item.checked ? ' md-task is-checked' : ' md-task'; const markerHtml = item.task ? `<span class="md-check${item.checked ? ' is-checked' : ''}" aria-hidden="true">${item.checked ? '✓' : ''}</span>` : `<span class="md-li-mark">${escHtml(item.marker)}</span>`; rows += `<div class="${cls}">${markerHtml}<div class="md-li-body">${inlineMd(item.text, 0, imageLabel)}</div></div>`; } out.push(`<div class="md-list">${rows}</div>`); list = []; }; let i = 0;
   while (i < lines.length) {
     const line = lines[i]; const trimmed = line.trim();
     if (!trimmed) { flushPara(); flushList(); i++; continue; }
     const c0 = trimmed.charCodeAt(0);
-    if (c0 === 96 || c0 === 126) { const fenceMatch = BLOCK_FENCE_RE.exec(trimmed); if (fenceMatch) { flushPara(); flushList(); const fenceChar = fenceMatch[1][0]; const fenceLen = fenceMatch[1].length; const lang = fenceMatch[2].trim(); const codeLines: string[] = []; i++; while (i < lines.length) { const closeTrim = lines[i].trim(); if (isClosingFence(closeTrim, fenceChar, fenceLen)) { i++; break; } codeLines.push(lines[i]); i++; } const showRun = Boolean(runLabel) && isRunnableShellLang(lang); const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`; out.push(`<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${highlightCodeForMarkdown(codeLines.join('\n'), lang)}</code></pre></div>`); continue; } }
+    if (c0 === 96 || c0 === 126) { const fenceMatch = BLOCK_FENCE_RE.exec(trimmed); if (fenceMatch) { flushPara(); flushList(); const fenceCode = fenceMatch[1].charCodeAt(0); const fenceLen = fenceMatch[1].length; const lang = fenceMatch[2].trim(); const codeLines: string[] = []; i++; while (i < lines.length) { if (isClosingFenceLine(lines[i], fenceCode, fenceLen)) { i++; break; } codeLines.push(lines[i]); i++; } const showRun = Boolean(runLabel) && isRunnableShellLang(lang); const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`; out.push(`<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${highlightCodeForMarkdown(codeLines.join('\n'), lang)}</code></pre></div>`); continue; } }
     if (c0 === 36 && trimmed.charCodeAt(1) === 36) { flushPara(); flushList(); if (trimmed.length > 4 && trimmed.endsWith('$$')) { out.push(`<div class="md-math">${renderMathHtml(trimmed.slice(2, -2).trim(), true)}</div>`); i++; continue; } const mathLines: string[] = []; const firstRest = trimmed.slice(2).trim(); if (firstRest) mathLines.push(firstRest); i++; while (i < lines.length) { const curTrim = lines[i].trim(); if (curTrim.endsWith('$$')) { const tail = curTrim.slice(0, -2).trim(); if (tail) mathLines.push(tail); i++; break; } mathLines.push(lines[i]); i++; } out.push(`<div class="md-math">${renderMathHtml(mathLines.join('\n').trim(), true)}</div>`); continue; }
     if (c0 === 60 && !noDetailsClose) {
       const detailsOpenMatch = BLOCK_DETAILS_OPEN_RE.exec(trimmed);

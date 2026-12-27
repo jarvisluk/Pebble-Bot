@@ -128,42 +128,100 @@ export function findFallbackMatchedLocalIndices(
 ): Set<number> {
   const matched = new Set<number>();
   if (candidates.length === 0 || serverMessages.length === 0) return matched;
-  const usedServer = new Set<number>();
-  const { preExistingServerIds, sameListServerOrder } = opts;
+  let pendingCandidates: number[] | null = null;
+  let failedCandidates: number[] | null = null;
+  for (let cIdx = 0; cIdx < candidates.length; cIdx += 1) {
+    const local = candidates[cIdx];
+    if (!isSyntheticLocalMessage(local) || local.role !== 'user') continue;
+    if (local.sendStatus === 'failed') {
+      if (!failedCandidates) failedCandidates = [];
+      failedCandidates.push(cIdx);
+    } else {
+      if (!pendingCandidates) pendingCandidates = [];
+      pendingCandidates.push(cIdx);
+    }
+  }
+  if (!pendingCandidates && !failedCandidates) return matched;
 
-  for (const matchFailed of [false, true]) {
-    for (let cIdx = 0; cIdx < candidates.length; cIdx += 1) {
-      if (matched.has(cIdx)) continue;
+  interface IndexedServerUser {
+    sIdx: number;
+    remote: ChatMessage;
+    botId: string;
+    replyId: string;
+    ms: number;
+    used: boolean;
+  }
+  const serverByText = new Map<string, IndexedServerUser[]>();
+  for (let sIdx = 0; sIdx < serverMessages.length; sIdx += 1) {
+    const remote = serverMessages[sIdx];
+    if (!remote || isSyntheticLocalMessage(remote) || remote.role !== 'user') continue;
+    const remoteCid = typeof remote.clientMsgId === 'string' ? remote.clientMsgId.trim() : '';
+    if (remoteCid) continue;
+    const text = (remote.text || '').trim();
+    const entry: IndexedServerUser = {
+      sIdx,
+      remote,
+      botId: (remote.botId || '').trim(),
+      replyId: (remote.replyTo?.messageId || '').trim(),
+      ms: parseIsoMs(remote.createdAt),
+      used: false,
+    };
+    const bucket = serverByText.get(text);
+    if (bucket) bucket.push(entry);
+    else serverByText.set(text, [entry]);
+  }
+  if (serverByText.size === 0) return matched;
+
+  const { preExistingServerIds, sameListServerOrder } = opts;
+  const matchGroup = (group: number[] | null, isFailed: boolean): void => {
+    if (!group) return;
+    for (let g = 0; g < group.length; g += 1) {
+      const cIdx = group[g];
       const local = candidates[cIdx];
-      if (!isSyntheticLocalMessage(local) || local.role !== 'user') continue;
-      if ((local.sendStatus === 'failed') !== matchFailed) continue;
+      const bucket = serverByText.get((local.text || '').trim());
+      if (!bucket) continue;
+      const localBot = (local.botId || '').trim();
+      const localReply = (local.replyTo?.messageId || '').trim();
       const localMs = parseIsoMs(local.createdAt);
-      let chosenServerIdx = -1;
+      const localMsFinite = Number.isFinite(localMs);
+      const minDelta = isFailed
+        ? -LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS
+        : -LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS;
+      let chosen: IndexedServerUser | null = null;
       let bestAbsDelta = Infinity;
-      for (let sIdx = 0; sIdx < serverMessages.length; sIdx += 1) {
-        if (usedServer.has(sIdx)) continue;
-        const remote = serverMessages[sIdx];
-        if (!isLegacyFallbackMatch(local, remote)) continue;
-        if (matchFailed) {
-          if (remote.id && preExistingServerIds?.has(remote.id)) continue;
-          if (sameListServerOrder && sIdx < cIdx) {
-            const rMs = parseIsoMs(remote.createdAt);
-            if (Number.isFinite(localMs) && Number.isFinite(rMs) && rMs < localMs) continue;
+      for (let b = 0; b < bucket.length; b += 1) {
+        const cand = bucket[b];
+        if (cand.used) continue;
+        if (localBot && cand.botId && localBot !== cand.botId) continue;
+        if (localReply !== cand.replyId) continue;
+        if (isFailed) {
+          if (cand.remote.id && preExistingServerIds?.has(cand.remote.id)) continue;
+          if (sameListServerOrder && cand.sIdx < cIdx) {
+            if (localMsFinite && Number.isFinite(cand.ms) && cand.ms < localMs) continue;
           }
         }
-        const rMs = parseIsoMs(remote.createdAt);
-        const absDelta = Number.isFinite(localMs) && Number.isFinite(rMs) ? Math.abs(rMs - localMs) : Number.MAX_SAFE_INTEGER;
+        const remoteMsFinite = Number.isFinite(cand.ms);
+        if (localMsFinite && remoteMsFinite) {
+          const delta = cand.ms - localMs;
+          if (delta > LEGACY_FALLBACK_FORWARD_WINDOW_MS || delta < minDelta) continue;
+        } else if (isFailed) {
+          continue;
+        }
+        if (!mediaMatchesForFallback(local.media, cand.remote.media)) continue;
+        const absDelta = localMsFinite && remoteMsFinite ? Math.abs(cand.ms - localMs) : Number.MAX_SAFE_INTEGER;
         if (absDelta < bestAbsDelta) {
           bestAbsDelta = absDelta;
-          chosenServerIdx = sIdx;
+          chosen = cand;
         }
       }
-      if (chosenServerIdx >= 0) {
-        usedServer.add(chosenServerIdx);
+      if (chosen) {
+        chosen.used = true;
         matched.add(cIdx);
       }
     }
-  }
+  };
+  matchGroup(pendingCandidates, false);
+  matchGroup(failedCandidates, true);
   return matched;
 }
 

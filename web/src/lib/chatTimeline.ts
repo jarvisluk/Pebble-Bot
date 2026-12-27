@@ -427,7 +427,9 @@ export function groupTimelineOverlays<T>(
 ): TimelineOverlayPlan<T> {
   const byRenderIndex = new Map<number, Array<TimelineOverlayItem<T>>>();
   const trailing: Array<TimelineOverlayItem<T>> = [];
+  if (overlays.length === 0) return { byRenderIndex, trailing };
   const totalRender = renderEntries.length;
+  const totalTimeline = timelineEntries.length;
   const clampedMin = Math.max(0, Math.min(minVisibleRenderIdx, totalRender));
 
   const mapOrigToRender = (origSlot: number): number => {
@@ -441,8 +443,74 @@ export function groupTimelineOverlays<T>(
     return lo;
   };
 
-  for (const item of overlays) {
-    const origSlot = findTimelineOverlayInsertIndex(timelineEntries, item.createdAt);
+  let resolveOrigSlot: (overlayMs: number) => number;
+  if (overlays.length === 1 || totalTimeline === 0) {
+    resolveOrigSlot = (overlayMs: number) => {
+      if (totalTimeline === 0 || !Number.isFinite(overlayMs)) return totalTimeline;
+      let sawAnyDate = false;
+      for (let idx = totalTimeline - 1; idx >= 0; idx -= 1) {
+        const entry = timelineEntries[idx];
+        const ts =
+          entry.msg?.createdAt ??
+          (entry.items && entry.items.length > 0 ? entry.items[entry.items.length - 1].createdAt : undefined) ??
+          entry.createdAt;
+        const entryMs = ts ? parseIsoMs(ts) : NaN;
+        if (!Number.isFinite(entryMs)) continue;
+        sawAnyDate = true;
+        if (entryMs <= overlayMs) return idx + 1;
+      }
+      return sawAnyDate ? 0 : totalTimeline;
+    };
+  } else {
+    const finiteMs: number[] = [];
+    const finiteIdx: number[] = [];
+    let prevMs = -Infinity;
+    let monotonic = true;
+    for (let idx = 0; idx < totalTimeline; idx += 1) {
+      const entry = timelineEntries[idx];
+      const ts =
+        entry.msg?.createdAt ??
+        (entry.items && entry.items.length > 0 ? entry.items[entry.items.length - 1].createdAt : undefined) ??
+        entry.createdAt;
+      const entryMs = ts ? parseIsoMs(ts) : NaN;
+      if (!Number.isFinite(entryMs)) continue;
+      if (monotonic && entryMs < prevMs) monotonic = false;
+      prevMs = entryMs;
+      finiteMs.push(entryMs);
+      finiteIdx.push(idx);
+    }
+    const finiteLen = finiteMs.length;
+    if (finiteLen === 0) {
+      resolveOrigSlot = () => totalTimeline;
+    } else if (monotonic) {
+      resolveOrigSlot = (overlayMs: number) => {
+        if (!Number.isFinite(overlayMs)) return totalTimeline;
+        let lo = 0;
+        let hi = finiteLen;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (finiteMs[mid] <= overlayMs) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo > 0 ? finiteIdx[lo - 1] + 1 : 0;
+      };
+    } else {
+      resolveOrigSlot = (overlayMs: number) => {
+        if (!Number.isFinite(overlayMs)) return totalTimeline;
+        for (let k = finiteLen - 1; k >= 0; k -= 1) {
+          if (finiteMs[k] <= overlayMs) return finiteIdx[k] + 1;
+        }
+        return 0;
+      };
+    }
+  }
+
+  const byRenderMs = new Map<number, Array<{ item: TimelineOverlayItem<T>; ms: number }>>();
+  const trailingMs: Array<{ item: TimelineOverlayItem<T>; ms: number }> = [];
+  for (let i = 0; i < overlays.length; i += 1) {
+    const item = overlays[i];
+    const ms = item.createdAt ? parseIsoMs(item.createdAt) : NaN;
+    const origSlot = resolveOrigSlot(ms);
     let renderSlot = mapOrigToRender(origSlot);
     if (renderSlot < clampedMin) {
       if (item.isBlockingPrompt) {
@@ -452,26 +520,32 @@ export function groupTimelineOverlays<T>(
       }
     }
     if (renderSlot >= totalRender) {
-      trailing.push(item);
+      trailingMs.push({ item, ms });
     } else {
-      const bucket = byRenderIndex.get(renderSlot);
-      if (bucket) bucket.push(item);
-      else byRenderIndex.set(renderSlot, [item]);
+      const bucket = byRenderMs.get(renderSlot);
+      if (bucket) bucket.push({ item, ms });
+      else byRenderMs.set(renderSlot, [{ item, ms }]);
     }
   }
 
-  const cmp = (a: TimelineOverlayItem<T>, b: TimelineOverlayItem<T>): number => {
-    const am = a.createdAt ? parseIsoMs(a.createdAt) : NaN;
-    const bm = b.createdAt ? parseIsoMs(b.createdAt) : NaN;
-    if (Number.isFinite(am) && Number.isFinite(bm)) {
-      if (am !== bm) return am - bm;
-    } else if (Number.isFinite(am) !== Number.isFinite(bm)) {
-      return Number.isFinite(am) ? -1 : 1;
+  const cmp = (a: { item: TimelineOverlayItem<T>; ms: number }, b: { item: TimelineOverlayItem<T>; ms: number }): number => {
+    const aFin = Number.isFinite(a.ms);
+    const bFin = Number.isFinite(b.ms);
+    if (aFin && bFin) {
+      if (a.ms !== b.ms) return a.ms - b.ms;
+    } else if (aFin !== bFin) {
+      return aFin ? -1 : 1;
     }
-    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    return a.item.key < b.item.key ? -1 : a.item.key > b.item.key ? 1 : 0;
   };
-  for (const bucket of byRenderIndex.values()) bucket.sort(cmp);
-  trailing.sort(cmp);
+  for (const [slot, bucket] of byRenderMs.entries()) {
+    if (bucket.length > 1) bucket.sort(cmp);
+    const items = new Array<TimelineOverlayItem<T>>(bucket.length);
+    for (let i = 0; i < bucket.length; i += 1) items[i] = bucket[i].item;
+    byRenderIndex.set(slot, items);
+  }
+  if (trailingMs.length > 1) trailingMs.sort(cmp);
+  for (let i = 0; i < trailingMs.length; i += 1) trailing.push(trailingMs[i].item);
   return { byRenderIndex, trailing };
 }
 export function findSubBotLiveInsertIndex(items: Array<{ kind: string; }>): number {
