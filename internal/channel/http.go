@@ -55,6 +55,7 @@ type HTTPServer struct {
 	authIdx                                             atomic.Pointer[authTokenIndex]
 	hasDynamicTokens                                    atomic.Bool
 	dynamicTokens                                       sync.Map // [32]byte -> deviceTokenEntry
+	dynamicRevokedTokens                                sync.Map // [32]byte -> struct{}
 	dynamicTrustedPeers                                 sync.Map // mesh.PeerID -> struct{}
 	peerMeshTrustSnap                                   atomic.Pointer[map[mesh.PeerID]struct{}]
 	manifestTrustSnap                                   atomic.Pointer[httpManifestTrustSnapshot]
@@ -1371,12 +1372,22 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 				if reason == "" {
 					reason = code
 				}
-				writeJSON(w, status, map[string]any{
-					"error":   reason,
-					"code":    code,
-					"reason":  reason,
-					"message": reason,
-				})
+				peerID := cmp.Or(strings.TrimSpace(denial.peerID), s.selfPeerID())
+				w.Header().Set(HeaderPebbleErrorCode, code)
+				if peerID != "" {
+					w.Header().Set(HeaderPebblePeerID, peerID)
+				}
+				payload := map[string]any{
+					"error":     reason,
+					"code":      code,
+					"retryable": denial.retryable,
+					"reason":    reason,
+					"message":   reason,
+				}
+				if peerID != "" {
+					payload["peerId"] = peerID
+				}
+				writeJSON(w, status, payload)
 				return
 			}
 			r = r.WithContext(withAuthPrincipal(r.Context(), principal))

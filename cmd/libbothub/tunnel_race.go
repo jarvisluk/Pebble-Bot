@@ -165,22 +165,45 @@ func hasPrivateLANAddr(addrs []string) bool {
 }
 
 type raceMeshPeer struct {
-	peerID      mesh.PeerID
-	directAddrs []string
-	tailcatAddr string
-	relay       string
-	fullLink    string
-	underlayURL string
-	token       string
-	isPrimary   bool
+	peerID       mesh.PeerID
+	directAddrs  []string
+	tailcatAddr  string
+	relay        string
+	fullLink     string
+	underlayURL  string
+	token        string
+	targetPeerID string
+	isPrimary    bool
 }
 
 type raceOtherTarget struct {
-	kind      string
-	link      string
-	tsTarget  string
-	token     string
-	isPrimary bool
+	kind         string
+	link         string
+	tsTarget     string
+	token        string
+	targetPeerID string
+	isPrimary    bool
+}
+
+const (
+	errCodeAuthRevoked       = "auth_revoked"
+	errCodePeerTokenMismatch = "peer_token_mismatch"
+	errCodeTunnelTransient   = "tunnel_transient"
+)
+
+type raceProbeError struct {
+	Code       string
+	PeerID     string
+	Retryable  bool
+	HTTPStatus int
+	Message    string
+}
+
+func (e *raceProbeError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
 }
 
 type raceDialOutcome struct {
@@ -188,6 +211,7 @@ type raceDialOutcome struct {
 	closeClient    func() error
 	token          string
 	matchedLink    string
+	targetPeerID   string
 	isTailscale    bool
 	usesSharedMesh bool
 	isPrimary      bool
@@ -394,6 +418,23 @@ func prepareRaceTargets(spec tunnelRaceSpec, defaultToken string) ([]*raceMeshPe
 		}
 		outMesh = append(outMesh, mp)
 	}
+	resolvedPrimaryPeerID := strings.TrimSpace(spec.PrimaryPeerID)
+	if resolvedPrimaryPeerID == "" {
+		for _, mp := range outMesh {
+			if mp.isPrimary {
+				resolvedPrimaryPeerID = mp.peerID.String()
+				break
+			}
+		}
+	}
+	if resolvedPrimaryPeerID != "" {
+		for _, mp := range outMesh {
+			mp.targetPeerID = resolvedPrimaryPeerID
+		}
+		for i := range others {
+			others[i].targetPeerID = resolvedPrimaryPeerID
+		}
+	}
 	return outMesh, others
 }
 
@@ -568,6 +609,23 @@ func sanitizeRaceProbeError(err error, probeTimeout time.Duration) error {
 	if errors.Is(err, context.Canceled) {
 		return err
 	}
+	var pe *raceProbeError
+	if errors.As(err, &pe) {
+		msg := strings.TrimSpace(pe.Message)
+		if msg == "" {
+			msg = "connection failed"
+		}
+		if !strings.HasPrefix(msg, "host health probe failed:") {
+			msg = fmt.Sprintf("host health probe failed: %s", msg)
+		}
+		return &raceProbeError{
+			Code:       pe.Code,
+			PeerID:     pe.PeerID,
+			Retryable:  pe.Retryable,
+			HTTPStatus: pe.HTTPStatus,
+			Message:    msg,
+		}
+	}
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) ||
 		(errors.As(err, &netErr) && netErr.Timeout()) ||
@@ -636,9 +694,25 @@ func isRaceProbeUnauthorizedError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var pe *raceProbeError
+	if errors.As(err, &pe) {
+		return pe.HTTPStatus == http.StatusUnauthorized || pe.HTTPStatus == http.StatusForbidden
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "race health probe unauthorized status 401") ||
 		strings.Contains(msg, "race health probe unauthorized status 403")
+}
+
+func raceOutcomePeerID(matchedLink string) string {
+	clean, _ := tunnel.ExtractTokenFromLink(matchedLink)
+	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
+	if tunnel.IsMeshURL(clean) {
+		trimmed, _ := extractMeshDirectTimeout(clean)
+		if parsed, err := tunnel.ParseMeshLinkFull(trimmed); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+			return parsed.Peer.String()
+		}
+	}
+	return ""
 }
 
 func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath string, attemptTimeout time.Duration) error {
@@ -659,20 +733,74 @@ func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath st
 	if tok := strings.TrimSpace(out.token); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
+	if targetPeer := strings.TrimSpace(out.targetPeerID); targetPeer != "" {
+		req.Header.Set("X-Pebble-Target-Peer", targetPeer)
+	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		if hostLabel := raceOutcomeHostLabel(out.matchedLink); hostLabel != "" {
-			return fmt.Errorf("race health probe unauthorized status %d from %s", resp.StatusCode, hostLabel)
+		var parsed struct {
+			Code      string `json:"code"`
+			PeerID    string `json:"peerId"`
+			Retryable *bool  `json:"retryable"`
 		}
-		return fmt.Errorf("race health probe unauthorized status %d", resp.StatusCode)
+		_ = json.Unmarshal(body, &parsed)
+		code := strings.TrimSpace(resp.Header.Get("X-Pebble-Error-Code"))
+		if code == "" {
+			code = strings.TrimSpace(parsed.Code)
+		}
+		peerID := strings.TrimSpace(resp.Header.Get("X-Pebble-Peer-Id"))
+		if peerID == "" {
+			peerID = strings.TrimSpace(parsed.PeerID)
+		}
+		if peerID == "" {
+			peerID = raceOutcomePeerID(out.matchedLink)
+		}
+		if code == "" || code == "unauthorized" || code == "invalid_token" || code == "missing_token" {
+			if out.targetPeerID != "" && peerID != "" && !strings.EqualFold(out.targetPeerID, peerID) && !strings.HasPrefix(strings.ToLower(peerID), strings.ToLower(out.targetPeerID)) {
+				code = errCodePeerTokenMismatch
+			} else {
+				code = errCodeAuthRevoked
+			}
+		} else if code == "peer_unauthorized" {
+			code = errCodePeerTokenMismatch
+		}
+		retryable := code == errCodePeerTokenMismatch || code == errCodeTunnelTransient
+		if parsed.Retryable != nil && code != errCodeAuthRevoked {
+			retryable = *parsed.Retryable
+		}
+		msg := fmt.Sprintf("race health probe unauthorized status %d", resp.StatusCode)
+		if hostLabel := raceOutcomeHostLabel(out.matchedLink); hostLabel != "" {
+			msg = fmt.Sprintf("race health probe unauthorized status %d from %s", resp.StatusCode, hostLabel)
+		}
+		return &raceProbeError{
+			Code:       code,
+			PeerID:     peerID,
+			Retryable:  retryable,
+			HTTPStatus: resp.StatusCode,
+			Message:    msg,
+		}
 	}
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("race health probe status %d", resp.StatusCode)
+		code := strings.TrimSpace(resp.Header.Get("X-Pebble-Error-Code"))
+		if code == "" {
+			code = errCodeTunnelTransient
+		}
+		peerID := strings.TrimSpace(resp.Header.Get("X-Pebble-Peer-Id"))
+		if peerID == "" {
+			peerID = raceOutcomePeerID(out.matchedLink)
+		}
+		return &raceProbeError{
+			Code:       code,
+			PeerID:     peerID,
+			Retryable:  true,
+			HTTPStatus: resp.StatusCode,
+			Message:    fmt.Sprintf("race health probe status %d", resp.StatusCode),
+		}
 	}
 	return nil
 }
@@ -846,6 +974,7 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 					closeClient:    sharedTr.Close,
 					token:          peer.token,
 					matchedLink:    peer.fullLink,
+					targetPeerID:   peer.targetPeerID,
 					usesSharedMesh: true,
 					isPrimary:      peer.isPrimary,
 					source:         source,
@@ -980,6 +1109,7 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 							closeClient:    sharedTr.Close,
 							token:          match.mp.token,
 							matchedLink:    recoveredLink,
+							targetPeerID:   match.mp.targetPeerID,
 							usesSharedMesh: true,
 							isPrimary:      match.mp.isPrimary,
 							source:         "mdns",
@@ -1045,12 +1175,13 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 						return
 					}
 					cand := raceDialOutcome{
-						dial:        dial,
-						closeClient: closeFn,
-						token:       peer.token,
-						matchedLink: peer.fullLink,
-						isPrimary:   peer.isPrimary,
-						source:      underlaySource,
+						dial:         dial,
+						closeClient:  closeFn,
+						token:        peer.token,
+						matchedLink:  peer.fullLink,
+						targetPeerID: peer.targetPeerID,
+						isPrimary:    peer.isPrimary,
+						source:       underlaySource,
 					}
 					if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {
@@ -1077,13 +1208,14 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 						}
 						tsTarget := target.tsTarget
 						cand := raceDialOutcome{
-							dial:        func(dctx context.Context) (net.Conn, error) { return dialTailscale(dctx, tsTarget) },
-							closeClient: func() error { return nil },
-							token:       target.token,
-							matchedLink: target.link,
-							isTailscale: true,
-							isPrimary:   target.isPrimary,
-							source:      "tailscale",
+							dial:         func(dctx context.Context) (net.Conn, error) { return dialTailscale(dctx, tsTarget) },
+							closeClient:  func() error { return nil },
+							token:        target.token,
+							matchedLink:  target.link,
+							targetPeerID: target.targetPeerID,
+							isTailscale:  true,
+							isPrimary:    target.isPrimary,
+							source:       "tailscale",
 						}
 						if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 							resCh <- raceDialOutcome{source: "tailscale", isPrimary: target.isPrimary, err: err}
@@ -1102,12 +1234,13 @@ func dialTunnelRaceWithGrace(ctx context.Context, meshPeers []*raceMeshPeer, oth
 						return
 					}
 					cand := raceDialOutcome{
-						dial:        dial,
-						closeClient: closeFn,
-						token:       target.token,
-						matchedLink: target.link,
-						isPrimary:   target.isPrimary,
-						source:      target.kind,
+						dial:         dial,
+						closeClient:  closeFn,
+						token:        target.token,
+						matchedLink:  target.link,
+						targetPeerID: target.targetPeerID,
+						isPrimary:    target.isPrimary,
+						source:       target.kind,
 					}
 					if rtt, err := probeRaceOutcomeWithRTT(raceCtx, cand, probePath, probeTimeout); err != nil {
 						if closeFn != nil {

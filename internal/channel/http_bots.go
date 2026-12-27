@@ -467,6 +467,11 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message or mediaIds is required"})
 		return
 	}
+	if strings.TrimSpace(req.ClientMsgID) == "" {
+		if idemKey := strings.TrimSpace(r.Header.Get(HeaderIdempotencyKey)); idemKey != "" {
+			req.ClientMsgID = idemKey
+		}
+	}
 	clientMsgID, err := hub.NormalizeClientMsgID(req.ClientMsgID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

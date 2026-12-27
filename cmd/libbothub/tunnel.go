@@ -26,6 +26,32 @@ type tunnelResp struct {
 	Token       string `json:"token,omitempty"`
 	MatchedLink string `json:"matchedLink,omitempty"`
 	Error       string `json:"error,omitempty"`
+	ErrorCode   string `json:"errorCode,omitempty"`
+	PeerID      string `json:"peerId,omitempty"`
+	Retryable   bool   `json:"retryable,omitempty"`
+	HTTPStatus  int    `json:"httpStatus,omitempty"`
+}
+
+func tunnelRespFromError(err error) tunnelResp {
+	if err == nil {
+		return tunnelResp{}
+	}
+	var pe *raceProbeError
+	if errors.As(err, &pe) {
+		return tunnelResp{
+			Error:      err.Error(),
+			ErrorCode:  pe.Code,
+			PeerID:     pe.PeerID,
+			Retryable:  pe.Retryable,
+			HTTPStatus: pe.HTTPStatus,
+		}
+	}
+	retryable := !errors.Is(err, context.Canceled)
+	return tunnelResp{
+		Error:     err.Error(),
+		ErrorCode: errCodeTunnelTransient,
+		Retryable: retryable,
+	}
 }
 
 var (
@@ -189,8 +215,9 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 			}
 			log.Printf("[libbothub] proxy error %s %s status=%d code=%s: %v", r.Method, r.URL.Path, status, code, proxyErr)
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Pebble-Error-Code", errCodeTunnelTransient)
 			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": msg, "code": code, "retryable": true})
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp == nil || resp.Request == nil || resp.StatusCode != http.StatusOK || resp.Request.Method != http.MethodPost {
@@ -250,7 +277,10 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 		tok := activeToken
 		tokenMu.RUnlock()
 		if !hasCallerAuth(r, tok) {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Pebble-Error-Code", errCodePeerTokenMismatch)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized","code":"peer_token_mismatch","retryable":true}`))
 			return
 		}
 		rp.ServeHTTP(w, r)
@@ -260,12 +290,12 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 func startTunnelJSON(rawLink, explicitToken string) string {
 	if spec, isRace, perr := parseTunnelRaceSpec(rawLink); isRace {
 		if perr != nil {
-			b, _ := json.Marshal(tunnelResp{Error: perr.Error()})
+			b, _ := json.Marshal(tunnelRespFromError(perr))
 			return string(b)
 		}
 		localURL, tok, matched, err := startTunnelRaceInternal(spec, explicitToken)
 		if err != nil {
-			b, _ := json.Marshal(tunnelResp{Error: err.Error()})
+			b, _ := json.Marshal(tunnelRespFromError(err))
 			return string(b)
 		}
 		b, _ := json.Marshal(tunnelResp{URL: localURL, Token: tok, MatchedLink: matched})
@@ -273,7 +303,7 @@ func startTunnelJSON(rawLink, explicitToken string) string {
 	}
 	url, tok, err := startTunnelInternal(rawLink, explicitToken)
 	if err != nil {
-		b, _ := json.Marshal(tunnelResp{Error: err.Error()})
+		b, _ := json.Marshal(tunnelRespFromError(err))
 		return string(b)
 	}
 	b, _ := json.Marshal(tunnelResp{URL: url, Token: tok})

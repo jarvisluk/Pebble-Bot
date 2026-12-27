@@ -1105,7 +1105,7 @@ func isValidWireCloseCode(code websocket.StatusCode) bool {
 	}
 }
 
-const ErrCodePeerUnauthorized = "peer_unauthorized"
+const ErrCodePeerUnauthorized = ErrCodePeerTokenMismatch
 
 func isUpstreamAuthStatus(status int) bool {
 	return status == http.StatusUnauthorized || status == http.StatusProxyAuthRequired
@@ -1126,9 +1126,11 @@ func writePeerUnauthorizedJSON(w http.ResponseWriter, detail string) {
 	if detail = strings.TrimSpace(detail); detail != "" {
 		msg = fmt.Sprintf("remote peer authentication failed: %s", detail)
 	}
+	w.Header().Set(HeaderPebbleErrorCode, ErrCodePeerTokenMismatch)
 	writeJSON(w, http.StatusBadGateway, map[string]any{
-		"error": msg,
-		"code":  ErrCodePeerUnauthorized,
+		"error":     msg,
+		"code":      ErrCodePeerTokenMismatch,
+		"retryable": true,
 	})
 }
 

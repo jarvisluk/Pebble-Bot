@@ -488,12 +488,15 @@ func TestTunnelProxyErrorHandlerReturnsStructuredJSON(t *testing.T) {
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d body=%s, want %d", rec.Code, rec.Body.String(), tc.wantStatus)
 			}
-			var body map[string]string
+			var body map[string]any
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("invalid json response: %v raw=%s", err, rec.Body.String())
 			}
-			if body["code"] != tc.wantCode || body["error"] == "" {
-				t.Fatalf("unexpected error payload: %+v want code=%s", body, tc.wantCode)
+			if body["code"] != tc.wantCode || body["error"] == "" || body["retryable"] != true {
+				t.Fatalf("unexpected error payload: %+v want code=%s retryable=true", body, tc.wantCode)
+			}
+			if got := rec.Header().Get("X-Pebble-Error-Code"); got != errCodeTunnelTransient {
+				t.Fatalf("X-Pebble-Error-Code = %q, want %q", got, errCodeTunnelTransient)
 			}
 		})
 	}
