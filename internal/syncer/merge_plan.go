@@ -233,8 +233,24 @@ func projectsPortableEqual(a, b project.ProjectConfig) bool {
 	return strings.TrimSpace(a.Name) == strings.TrimSpace(b.Name) && strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description) && strings.TrimSpace(a.DefaultBranch) == strings.TrimSpace(b.DefaultBranch) && strings.EqualFold(strings.TrimSpace(a.RootCommit), strings.TrimSpace(b.RootCommit)) && strings.TrimSpace(a.CanonicalOrigin) == strings.TrimSpace(b.CanonicalOrigin) && projectSyncEqual(a.Sync, b.Sync)
 }
 func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.PortableBundle, localHostID string) JoinMergePlan {
-	plan, localBots, usedBotIDs := JoinMergePlan{LocalHostID: strings.TrimSpace(localHostID), RemoteHostID: strings.TrimSpace(remoteBundle.SourceHost), GeneratedAt: time.Now().UTC().Format(time.RFC3339), Bots: []BotMergeItem{}, Projects: []ProjectMergeItem{}}, make(map[string]config.BotConfig), make(map[string]bool)
-	remoteBots := make(map[string]config.PortableBotConfig)
+	localBotCap, localProjCap := 0, 0
+	if localCfg != nil {
+		localBotCap = len(localCfg.Bots)
+		localProjCap = len(localCfg.Projects)
+	}
+	remoteBotCap := len(remoteBundle.Bots)
+	remoteProjCap := len(remoteBundle.Projects)
+
+	plan := JoinMergePlan{
+		LocalHostID:  strings.TrimSpace(localHostID),
+		RemoteHostID: strings.TrimSpace(remoteBundle.SourceHost),
+		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
+		Bots:         make([]BotMergeItem, 0, localBotCap+remoteBotCap),
+		Projects:     make([]ProjectMergeItem, 0, localProjCap+remoteProjCap),
+	}
+	localBots := make(map[string]config.BotConfig, localBotCap)
+	usedBotIDs := make(map[string]bool, localBotCap+remoteBotCap)
+	remoteBots := make(map[string]config.PortableBotConfig, remoteBotCap)
 	for _, pb := range remoteBundle.Bots {
 		id := strings.TrimSpace(pb.ID)
 		if id == "" || pb.Deleted {
@@ -278,7 +294,9 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 			}
 		}
 	}
-	localProjects, localByRoot, usedProjectIDs := make(map[string]project.ProjectConfig), make(map[string][]project.ProjectConfig), make(map[string]bool)
+	localProjects := make(map[string]project.ProjectConfig, localProjCap)
+	localByRoot := make(map[string][]project.ProjectConfig, localProjCap)
+	usedProjectIDs := make(map[string]bool, localProjCap+remoteProjCap)
 	if localCfg != nil {
 		for _, p := range localCfg.Projects {
 			id := strings.TrimSpace(p.ID)
@@ -291,7 +309,7 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 			}
 		}
 	}
-	remoteProjects := make(map[string]project.ProjectConfig)
+	remoteProjects := make(map[string]project.ProjectConfig, remoteProjCap)
 	for _, p := range remoteBundle.Projects {
 		id := strings.TrimSpace(p.ID)
 		if id == "" {
@@ -299,7 +317,10 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 		}
 		remoteProjects[id], usedProjectIDs[id] = p, true
 	}
-	handledLocal, handledRemote, sharedIDs := make(map[string]bool), make(map[string]bool), make([]string, 0)
+	handledLocal := make(map[string]bool, localProjCap)
+	handledRemote := make(map[string]bool, remoteProjCap)
+	minSharedCap := min(len(localProjects), len(remoteProjects))
+	sharedIDs := make([]string, 0, minSharedCap)
 	for id := range localProjects {
 		if _, ok := remoteProjects[id]; ok {
 			sharedIDs = append(sharedIDs, id)
@@ -324,9 +345,11 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 			plan.Summary.ProjectsUpdateFromRemote++
 		}
 	}
-	remainingRemoteIDs := make([]string, 0, len(remoteProjects))
+	remainingRemoteIDs := make([]string, 0, len(remoteProjects)-len(sharedIDs))
 	for id := range remoteProjects {
-		zzIf(!handledRemote[id], func() { remainingRemoteIDs = append(remainingRemoteIDs, id) })
+		if !handledRemote[id] {
+			remainingRemoteIDs = append(remainingRemoteIDs, id)
+		}
 	}
 	slices.Sort(remainingRemoteIDs)
 	for _, cands := range localByRoot {
@@ -359,9 +382,11 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 		handledRemote[rid], plan.Projects = true, append(plan.Projects, ProjectMergeItem{ProjectID: rp.ID, RemoteProjectID: rp.ID, Classification: ProjectPlanAddFromRemote, RemoteName: rp.Name, RemoteRootCommit: rp.RootCommit})
 		plan.Summary.ProjectsAddFromRemote++
 	}
-	remainingLocalIDs := make([]string, 0, len(localProjects))
+	remainingLocalIDs := make([]string, 0, len(localProjects)-len(handledLocal))
 	for id := range localProjects {
-		zzIf(!handledLocal[id], func() { remainingLocalIDs = append(remainingLocalIDs, id) })
+		if !handledLocal[id] {
+			remainingLocalIDs = append(remainingLocalIDs, id)
+		}
 	}
 	slices.Sort(remainingLocalIDs)
 	for _, lid := range remainingLocalIDs {

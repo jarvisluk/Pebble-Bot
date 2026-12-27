@@ -2411,20 +2411,28 @@ func fetchPeerFile(ctx context.Context, cli *http.Client, base, token, relPath s
 	return data, nil
 }
 func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, hostID string, entry FileEntry, data []byte, allowGzip bool) (string, error) {
-	q := url.Values{}
-	q.Set("path", entry.Path)
-	q.Set("host", hostID)
-	q.Set("mtime", strconv.FormatInt(entry.ModTimeUnix, 10))
+	var ub strings.Builder
+	ub.Grow(len(base) + 64 + len(entry.Path) + len(hostID) + len(entry.SHA256) + len(entry.VC)*24)
+	ub.WriteString(base)
+	ub.WriteString("/api/sync/file?host=")
+	ub.WriteString(url.QueryEscape(hostID))
+	ub.WriteString("&mtime=")
+	var numBuf [24]byte
+	ub.Write(strconv.AppendInt(numBuf[:0], entry.ModTimeUnix, 10))
+	ub.WriteString("&path=")
+	ub.WriteString(url.QueryEscape(entry.Path))
 	if entry.Deleted {
-		q.Set("deleted", "1")
+		ub.WriteString("&deleted=1")
 	}
 	if entry.SHA256 != "" {
-		q.Set("sha256", entry.SHA256)
+		ub.WriteString("&sha256=")
+		ub.WriteString(url.QueryEscape(entry.SHA256))
 	}
 	if len(entry.VC) > 0 {
-		q.Set("vc", entry.VC.MarshalJSONString())
+		ub.WriteString("&vc=")
+		ub.WriteString(url.QueryEscape(entry.VC.MarshalJSONString()))
 	}
-	u := base + "/api/sync/file?" + q.Encode()
+	u := ub.String()
 	payload := data
 	var gzipped bool
 	if allowGzip && !entry.Deleted && !isSyncerPrecompressedPath(entry.Path) {

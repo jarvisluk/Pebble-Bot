@@ -218,15 +218,26 @@ func isWebDAVAllowedRel(rel string) bool {
 	}
 	return ShouldSyncPath("workspaces/" + rel)
 }
+func appendXMLEscapedString(buf *bytes.Buffer, s string) error {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x80 || c == '<' || c == '>' || c == '&' || c == '"' || c == '\'' {
+			return xml.EscapeText(buf, []byte(s))
+		}
+	}
+	buf.WriteString(s)
+	return nil
+}
+
 func appendWebDAVResponseXML(buf *bytes.Buffer, href string, info os.FileInfo) error {
 	buf.WriteString("  <D:response>\n    <D:href>")
-	if err := xml.EscapeText(buf, []byte(href)); err != nil {
+	if err := appendXMLEscapedString(buf, href); err != nil {
 		return err
 	}
 	buf.WriteString("</D:href>\n    <D:propstat>\n      <D:prop>\n")
 	if name := info.Name(); name != "" {
 		buf.WriteString("        <D:displayname>")
-		if err := xml.EscapeText(buf, []byte(name)); err != nil {
+		if err := appendXMLEscapedString(buf, name); err != nil {
 			return err
 		}
 		buf.WriteString("</D:displayname>\n")
