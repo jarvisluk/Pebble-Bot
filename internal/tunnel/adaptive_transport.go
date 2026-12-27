@@ -521,23 +521,9 @@ func (t *AdaptiveTransport) SetForeground(fg bool) {
 // roaming or interface change (e.g., Wi-Fi <-> cellular) and immediately
 // probes the last known direct link when in foreground.
 func (t *AdaptiveTransport) OnNetworkChanged() {
-	var peers []mesh.PeerID
-	addPeer := func(link string) {
-		p, ok := t.meshPeerFromLink(link)
-		if !ok {
-			return
-		}
-		for _, existing := range peers {
-			if existing == p {
-				return
-			}
-		}
-		peers = append(peers, p)
-	}
 	t.mu.Lock()
-	addPeer(t.lastFailLink)
-	addPeer(t.directLink)
-	addPeer(t.lastDirectRawHeader)
+	failLink := t.lastFailLink
+	directLink := t.directLink
 	lastRaw := t.lastDirectRawHeader
 	isClosed := t.closed
 	isUpgraded := t.directUpgraded.Load()
@@ -553,8 +539,26 @@ func (t *AdaptiveTransport) OnNetworkChanged() {
 	if t.meshNodeFn != nil {
 		if mn := t.meshNodeFn(); mn != nil {
 			mn.OnNetworkChanged(pathmgr.NetworkFingerprint{})
-			for _, peer := range peers {
-				mn.ClearDirectPathDegradation(peer)
+			var peers [3]mesh.PeerID
+			peerCount := 0
+			addPeer := func(link string) {
+				p, ok := t.meshPeerFromLink(link)
+				if !ok {
+					return
+				}
+				for i := 0; i < peerCount; i++ {
+					if peers[i] == p {
+						return
+					}
+				}
+				peers[peerCount] = p
+				peerCount++
+			}
+			addPeer(failLink)
+			addPeer(directLink)
+			addPeer(lastRaw)
+			for i := 0; i < peerCount; i++ {
+				mn.ClearDirectPathDegradation(peers[i])
 			}
 		}
 	}
@@ -994,7 +998,7 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			if r2, e2 := retryTr.RoundTrip(req); e2 == nil {
 				t.observeResponse(r2)
 				return r2, nil
-			} else if useH2C {
+			} else if retryTr == t.h2Tr {
 				t.h2cState.Store(h2cStateDisabled)
 				if r3, e3 := t.h1Tr.RoundTrip(req); e3 == nil {
 					t.observeResponse(r3)

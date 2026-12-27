@@ -2068,11 +2068,22 @@ const (
 
 var (
 	errJSONResponseTooLarge = errors.New("json response exceeds max size")
-	defaultSyncHTTPClient   = &http.Client{Timeout: 30 * time.Second}
+	defaultSyncHTTPClient   = newDefaultSyncHTTPClient()
 	syncerBodyBufPool       = sync.Pool{
 		New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
 	}
 )
+
+func newDefaultSyncHTTPClient() *http.Client {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := base.Clone()
+		tr.MaxIdleConns = 64
+		tr.MaxIdleConnsPerHost = 16
+		tr.IdleConnTimeout = 90 * time.Second
+		return &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
 
 func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
 	if contentLength > maxBytes {
@@ -2264,28 +2275,40 @@ func maybeGzipBytes(raw []byte) ([]byte, bool) {
 	if len(raw) < syncerGzipMinBodyBytes {
 		return raw, false
 	}
-	var buf bytes.Buffer
-	buf.Grow(len(raw) / 2)
+	buf := syncerBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
 	gz, _ := syncerGzipWriterPool.Get().(*gzip.Writer)
 	if gz == nil {
 		var err error
-		gz, err = gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		gz, err = gzip.NewWriterLevel(buf, gzip.BestSpeed)
 		if err != nil {
+			if buf.Cap() <= 256<<10 {
+				buf.Reset()
+				syncerBodyBufPool.Put(buf)
+			}
 			return raw, false
 		}
 	} else {
-		gz.Reset(&buf)
+		gz.Reset(buf)
 	}
 	_, wErr := gz.Write(raw)
 	cErr := gz.Close()
 	syncerGzipWriterPool.Put(gz)
-	if wErr != nil || cErr != nil {
+	var out []byte
+	var ok bool
+	if wErr == nil && cErr == nil && buf.Len() > 0 && buf.Len() < len(raw) {
+		out = make([]byte, buf.Len())
+		copy(out, buf.Bytes())
+		ok = true
+	}
+	if buf.Cap() <= 256<<10 {
+		buf.Reset()
+		syncerBodyBufPool.Put(buf)
+	}
+	if !ok {
 		return raw, false
 	}
-	if buf.Len() == 0 || buf.Len() >= len(raw) {
-		return raw, false
-	}
-	return buf.Bytes(), true
+	return out, true
 }
 func isSyncerPrecompressedPath(relPath string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
