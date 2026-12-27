@@ -148,10 +148,38 @@ type activeTaskRun struct {
 	divergenceInjected            bool
 }
 
+const maxTaskFrozenSysPrompts = 1024
+
 type frozenTaskSysPrompt struct {
-	harness          string
-	runtimeSessionID string
-	sysPromptAppend  string
+	harness                  string
+	runtimeSessionID         string
+	sysPromptAppend          string
+	subagentContractIncluded bool
+}
+
+func (h *Hub) deleteTaskFrozenSysPromptLocked(taskID string) {
+	if h.taskFrozenSysPrompts == nil || taskID == "" {
+		return
+	}
+	delete(h.taskFrozenSysPrompts, taskID)
+}
+
+func (h *Hub) pruneTaskFrozenSysPromptsLocked(keepTaskID string) {
+	if len(h.taskFrozenSysPrompts) < maxTaskFrozenSysPrompts {
+		return
+	}
+	for id := range h.taskFrozenSysPrompts {
+		if len(h.taskFrozenSysPrompts) < maxTaskFrozenSysPrompts {
+			break
+		}
+		if id == keepTaskID {
+			continue
+		}
+		if _, active := h.taskRuns[id]; active {
+			continue
+		}
+		delete(h.taskFrozenSysPrompts, id)
+	}
 }
 
 type taskSecretHandle struct {
@@ -1041,6 +1069,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			_ = h.store.UpdateBotTask(task)
 			failedIsolation = true
 		}
+		if _, active := h.taskRuns[task.ID]; !active {
+			h.deleteTaskFrozenSysPromptLocked(task.ID)
+		}
 		h.tasksMu.Unlock()
 		if failedIsolation {
 			h.LogDiag("error", "task", fmt.Sprintf("Task isolation failed: %v", err), map[string]string{
@@ -1063,6 +1094,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if wasCancelled := run.isCancelled() || (gErr == nil && hasCur && cur.Status == state.TaskStatusCancelled); wasCancelled {
 		if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
 			delete(h.taskRuns, task.ID)
+		}
+		if _, active := h.taskRuns[task.ID]; !active {
+			h.deleteTaskFrozenSysPromptLocked(task.ID)
 		}
 		h.tasksMu.Unlock()
 		h.cleanupTaskIsolation(ctx, task)
@@ -2038,6 +2072,8 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 		managedDelivery = activeRun.req.ManagedDelivery
 		hop = activeRun.hop
 		activeRun.mu.Unlock()
+	} else {
+		h.deleteTaskFrozenSysPromptLocked(taskID)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	task.Status = state.TaskStatusCancelled
@@ -2693,18 +2729,23 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			delete(h.taskOutboundSent, task.ID)
 		}
 		h.tasksMu.Unlock()
-		if sess := run.takeEphemeralBrowserSession(); sess != "" {
-			terminal := false
-			if h.store != nil {
-				if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
-					terminal = state.IsTaskTerminalStatus(cur.Status)
-				}
-			} else {
-				terminal = true
+		terminal := false
+		if h.store != nil {
+			if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
+				terminal = state.IsTaskTerminalStatus(cur.Status)
 			}
-			if terminal {
-				go h.closeBrowserSession(sess)
+		} else {
+			terminal = true
+		}
+		if terminal {
+			h.tasksMu.Lock()
+			if _, active := h.taskRuns[task.ID]; !active {
+				h.deleteTaskFrozenSysPromptLocked(task.ID)
 			}
+			h.tasksMu.Unlock()
+		}
+		if sess := run.takeEphemeralBrowserSession(); sess != "" && terminal {
+			go h.closeBrowserSession(sess)
 		}
 		close(run.done)
 		h.notifyTaskWaiters(task.ID)
@@ -3309,6 +3350,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
 			delete(h.taskRuns, task.ID)
 		}
+		if _, active := h.taskRuns[task.ID]; !active {
+			h.deleteTaskFrozenSysPromptLocked(task.ID)
+		}
 	}
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
@@ -3673,6 +3717,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					h.taskFrozenSysPrompts[task.ID] = frozen
 				}
 				sysPromptAppend = frozen.sysPromptAppend
+				subagentContractIncluded = frozen.subagentContractIncluded
 				reusedFrozen = true
 				reusedFrozenSysPrompt = true
 			}
@@ -3722,10 +3767,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				if h.taskFrozenSysPrompts == nil {
 					h.taskFrozenSysPrompts = make(map[string]frozenTaskSysPrompt)
 				}
+				if _, exists := h.taskFrozenSysPrompts[task.ID]; !exists && len(h.taskFrozenSysPrompts) >= maxTaskFrozenSysPrompts {
+					h.pruneTaskFrozenSysPromptsLocked(task.ID)
+				}
 				h.taskFrozenSysPrompts[task.ID] = frozenTaskSysPrompt{
-					harness:          bot.Harness,
-					runtimeSessionID: curRuntimeSessID,
-					sysPromptAppend:  sysPromptAppend,
+					harness:                  bot.Harness,
+					runtimeSessionID:         curRuntimeSessID,
+					sysPromptAppend:          sysPromptAppend,
+					subagentContractIncluded: subagentContractIncluded,
 				}
 				h.tasksMu.Unlock()
 			}
