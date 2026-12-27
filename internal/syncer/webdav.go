@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"encoding/xml"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -74,12 +73,12 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				http.Error(w, "cannot overwrite root", http.StatusBadRequest)
 				return
 			}
-			data, err := io.ReadAll(io.LimitReader(r.Body, MaxSyncFileSize+1))
+			data, tooLarge, err := readBoundedBody(r.Body, r.ContentLength, MaxSyncFileSize)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if len(data) > MaxSyncFileSize {
+			if tooLarge {
 				http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 				return
 			}

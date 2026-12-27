@@ -790,11 +790,11 @@ func (s *Syncer) fetchPeerManifest(ctx context.Context, cli *http.Client, base, 
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return Manifest{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
+	raw, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, maxJSONResponseBytes)
 	if err != nil {
 		return Manifest{}, err
 	}
-	if len(raw) > maxJSONResponseBytes {
+	if tooLarge {
 		return Manifest{}, fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
 	}
 	var m Manifest
@@ -855,11 +855,11 @@ func (s *Syncer) fetchPeerPortableWithETag(ctx context.Context, cli *http.Client
 		}
 		return cached.bundle, etag, true, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
+	raw, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, maxJSONResponseBytes)
 	if err != nil {
 		return config.PortableBundle{}, "", false, err
 	}
-	if len(raw) > maxJSONResponseBytes {
+	if tooLarge {
 		return config.PortableBundle{}, "", false, fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
 	}
 	if resp.StatusCode >= 400 {
@@ -2043,7 +2043,7 @@ func (s *Syncer) resolvePeer(client *http.Client, peerBaseURL, peerToken string)
 	}
 	cli := client
 	if cli == nil {
-		cli = &http.Client{Timeout: 30 * time.Second}
+		cli = defaultSyncHTTPClient
 	}
 	return base, tok, cli
 }
@@ -2066,7 +2066,47 @@ const (
 	syncerGzipMinBodyBytes = 2048
 )
 
-var errJSONResponseTooLarge = errors.New("json response exceeds max size")
+var (
+	errJSONResponseTooLarge = errors.New("json response exceeds max size")
+	defaultSyncHTTPClient   = &http.Client{Timeout: 30 * time.Second}
+	syncerBodyBufPool       = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+	}
+)
+
+func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
+	if contentLength == 0 {
+		return []byte{}, false, nil
+	}
+	if contentLength > maxBytes {
+		return nil, true, nil
+	}
+	if contentLength > 0 {
+		buf := make([]byte, contentLength)
+		n, err := io.ReadFull(r, buf)
+		if err == nil {
+			return buf, false, nil
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return buf[:n], false, nil
+		}
+		return buf[:n], false, err
+	}
+	buf := syncerBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, err := buf.ReadFrom(io.LimitReader(r, maxBytes+1))
+	tooLarge := int64(buf.Len()) > maxBytes
+	var out []byte
+	if !tooLarge {
+		out = make([]byte, buf.Len())
+		copy(out, buf.Bytes())
+	}
+	if buf.Cap() <= 256<<10 {
+		buf.Reset()
+		syncerBodyBufPool.Put(buf)
+	}
+	return out, tooLarge, err
+}
 
 func (s *Syncer) peerSupportsGzip(base string) bool {
 	if s == nil || base == "" {
@@ -2244,11 +2284,11 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 	if onResp != nil {
 		onResp(resp)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
+	raw, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, maxJSONResponseBytes)
 	if err != nil {
 		return err
 	}
-	if len(raw) > maxJSONResponseBytes {
+	if tooLarge {
 		return fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
 	}
 	if resp.StatusCode >= 400 {
@@ -2277,11 +2317,11 @@ func fetchPeerFile(ctx context.Context, cli *http.Client, base, token, relPath s
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxSyncFileSize+1))
+	data, tooLarge, err := readBoundedBody(resp.Body, resp.ContentLength, MaxSyncFileSize)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > MaxSyncFileSize {
+	if tooLarge {
 		return nil, fmt.Errorf("file %q exceeds max sync size (%d bytes)", relPath, MaxSyncFileSize)
 	}
 	return data, nil
