@@ -705,6 +705,13 @@ func (m *BootstrapManager) EnsureReady(ctx context.Context, req BootstrapRequest
 	if wd == "" {
 		return BootstrapResult{BotID: req.BotID}, errors.New("workspace directory is required for runtime bootstrap")
 	}
+	info, statErr := os.Stat(wd)
+	if statErr != nil {
+		return BootstrapResult{BotID: req.BotID}, fmt.Errorf("workspace directory %q is not accessible: %w", wd, statErr)
+	}
+	if !info.IsDir() {
+		return BootstrapResult{BotID: req.BotID}, fmt.Errorf("workspace directory %q is not a directory", wd)
+	}
 	lockKey := strings.TrimSpace(req.BotID) + "|" + wd
 	mu := m.lockFor(lockKey)
 	mu.Lock()

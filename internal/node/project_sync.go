@@ -215,6 +215,14 @@ func (a *Agent) projectRelayURLAndAuth(projectID, relayMode, relayURL, credEnvVa
 	}
 	return base + "/api/git/" + projectID + ".git", a.currentToken(), "", nil
 }
+func isPathWithinNodeWorkspaces(candidate string, workspaces []NodeWorkspace) bool {
+	for i := range workspaces {
+		if strings.TrimSpace(workspaces[i].Path) != "" && pathWithinAuthorizedRoot(workspaces[i].Path, candidate) {
+			return true
+		}
+	}
+	return false
+}
 func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (string, *NodeWorkspace, error) {
 	workspaces, wsID, pid, p := a.snapshotWorkspaces(), strings.TrimSpace(workspaceID), strings.TrimSpace(projectID), strings.TrimSpace(rawPath)
 	if wsID != "" {
@@ -264,6 +272,9 @@ func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (strin
 				return matchedWS.Path, matchedWS, nil
 			}
 			return clean, matchedWS, nil
+		}
+		if len(workspaces) > 0 && !isPathWithinNodeWorkspaces(clean, workspaces) {
+			return "", nil, fmt.Errorf("path %q is outside authorized workspaces", rawPath)
 		}
 		return clean, nil, nil
 	}
@@ -405,6 +416,9 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 		return projectErrorResult(&project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo})
 	}
 	workspaces, repoCanon := a.snapshotWorkspaces(), canonicalNodePath(probe.RepoRoot)
+	if len(workspaces) > 0 && !isPathWithinNodeWorkspaces(probe.RepoRoot, workspaces) {
+		return projectErrorResult(fmt.Errorf("repository root %q is outside authorized workspaces", probe.RepoRoot))
+	}
 	if existingWS != nil && strings.TrimSpace(args.WorkspaceID) == "" && canonicalNodePath(existingWS.Path) != repoCanon {
 		existingWS = nil
 	}
@@ -638,6 +652,10 @@ func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Res
 	expandedTarget := expandHome(targetDir, a.homeDir)
 	if !filepath.IsAbs(expandedTarget) {
 		return projectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q must be an absolute path", targetDir)})
+	}
+	expandedTarget = filepath.Clean(expandedTarget)
+	if workspaces := a.snapshotWorkspaces(); len(workspaces) > 0 && !isPathWithinNodeWorkspaces(expandedTarget, workspaces) {
+		return projectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q is outside authorized workspaces", targetDir)})
 	}
 	relayURL, bearerToken, relayCredEnv, err := a.projectRelayURLAndAuth(projectID, args.RelayMode, args.RelayURL, args.RelayCredEnv)
 	if err != nil {

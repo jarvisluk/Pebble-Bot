@@ -54,7 +54,7 @@ func TestHandleAgentStartInjectsSupplementalProjectContext(t *testing.T) {
 	tbMust(t, os.WriteFile(filepath.Join(repoDir, "AGENTS.md"), []byte("# Repo Rules\nUse go test ./... before merge.\n"), 0o644))
 	claudeFake, reg := &kindCaptureHarness{kind: "claude"}, harness.NewRegistry()
 	reg.Register(claudeFake)
-	agent := NewAgent(AgentOptions{NodeID: "node-mac", BaseURL: "http://127.0.0.1:3789", Permissions: []string{PermAgent, PermFiles}, HarnessRegistry: reg})
+	agent := NewAgent(AgentOptions{NodeID: "node-mac", BaseURL: "http://127.0.0.1:3789", Permissions: []string{PermAgent, PermFiles}, Workspaces: []NodeWorkspace{{ID: "ws-repo", Name: "repo", Path: repoDir}}, HarnessRegistry: reg})
 	defer agent.Close()
 	agent.handleAgentStart(AgentStartRequest{TaskID: "task-ctx-1", BotID: "bot-1", Harness: "claude", Prompt: "fix tests", Workdir: repoDir, SystemPromptAppend: "# Pebble Sub-bot Worker Guide"})
 	agent.handleAgentStart(AgentStartRequest{TaskID: "task-ctx-cu", BotID: "bot-1", Harness: "claude", Prompt: "click button", Workdir: repoDir, ExtraEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}})

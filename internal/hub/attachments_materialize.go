@@ -97,11 +97,15 @@ func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment)
 		if src := strings.TrimSpace(cp.Path); src != "" {
 			if _, serr := os.Stat(src); serr == nil {
 				safeName := sanitizeUploadFilename(cp.Name)
-				dstName := cp.ID + "-" + safeName
-				zzIf(cp.ID == "", func() { dstName = safeName })
+				dstName := safeName
+				if strings.TrimSpace(cp.ID) != "" {
+					dstName = sanitizeScopeSegment(cp.ID) + "-" + safeName
+				}
 				dstPath := filepath.Join(scopeDir, dstName)
-				if err := linkOrCopyReadOnly(src, dstPath); err == nil {
-					cp.Path, cp.WorkspacePath, hasMaterialized = dstPath, "", true
+				if isPathWithinDir(scopeDir, dstPath) && evalCleanPath(dstPath) != evalCleanPath(scopeDir) {
+					if err := linkOrCopyReadOnly(src, dstPath); err == nil {
+						cp.Path, cp.WorkspacePath, hasMaterialized = dstPath, "", true
+					}
 				}
 			}
 		}
@@ -259,9 +263,15 @@ func (h *Hub) MaterializeRemoteMeshAttachments(ctx context.Context, remotePeer m
 		cp := a
 		cp.WorkspacePath = ""
 		safeName := sanitizeUploadFilename(cp.Name)
-		dstName := cp.ID + "-" + safeName
-		zzIf(cp.ID == "", func() { dstName = safeName })
-		if dstPath := filepath.Join(scopeDir, dstName); cp.BlobHash != "" {
+		dstName := safeName
+		if strings.TrimSpace(cp.ID) != "" {
+			dstName = sanitizeScopeSegment(cp.ID) + "-" + safeName
+		}
+		dstPath := filepath.Join(scopeDir, dstName)
+		if !isPathWithinDir(scopeDir, dstPath) || evalCleanPath(dstPath) == evalCleanPath(scopeDir) {
+			return nil, nil, fmt.Errorf("attachment path %q escapes scope directory", dstName)
+		}
+		if cp.BlobHash != "" {
 			peerStr := strings.TrimSpace(cp.OriginPeerID)
 			zzIf(peerStr == "" && !remotePeer.IsZero(), func() { peerStr = remotePeer.String() })
 			matPath, err := h.materializeBlobToPath(ctx, peerStr, cp.BlobHash, dstPath)

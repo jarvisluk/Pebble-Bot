@@ -992,6 +992,15 @@ type localProjectNodeExecutor struct {
 func (e localProjectNodeExecutor) NodeID() string { return e.hub.localProjectNodeID() }
 func (e localProjectNodeExecutor) IsLocal() bool  { return true }
 
+func isPathWithinConfiguredWorkspaces(candidate string, workspaces []config.NodeWorkspaceConfig) bool {
+	for i := range workspaces {
+		if strings.TrimSpace(workspaces[i].Path) != "" && isPathWithinDir(workspaces[i].Path, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e localProjectNodeExecutor) resolveLocalDir(projectID, workspaceID, rawPath string) (string, *config.NodeWorkspaceConfig, error) {
 	workspaces := e.hub.snapshotLocalWorkspaces()
 	wsID, pid, p := strings.TrimSpace(workspaceID), strings.TrimSpace(projectID), strings.TrimSpace(rawPath)
@@ -1049,6 +1058,9 @@ func (e localProjectNodeExecutor) resolveLocalDir(projectID, workspaceID, rawPat
 				return matchedWS.Path, matchedWS, nil
 			}
 			return clean, matchedWS, nil
+		}
+		if e.strictRemotePaths && len(workspaces) > 0 && !isPathWithinConfiguredWorkspaces(clean, workspaces) {
+			return "", nil, fmt.Errorf("path %q is outside authorized workspaces", rawPath)
 		}
 		return clean, nil, nil
 	}
@@ -1127,6 +1139,9 @@ func (e localProjectNodeExecutor) Attach(ctx context.Context, args node.ProjectA
 		}
 	}
 	workspaces := e.hub.snapshotLocalWorkspaces()
+	if e.strictRemotePaths && len(workspaces) > 0 && !isPathWithinConfiguredWorkspaces(probe.RepoRoot, workspaces) {
+		return nil, fmt.Errorf("repository root %q is outside authorized workspaces", probe.RepoRoot)
+	}
 	repoCanon := evalCleanPath(probe.RepoRoot)
 	if existingWS != nil && strings.TrimSpace(args.WorkspaceID) == "" && evalCleanPath(existingWS.Path) != repoCanon {
 		existingWS = nil
@@ -1342,6 +1357,11 @@ func (e localProjectNodeExecutor) Checkout(ctx context.Context, args node.Projec
 		}
 	}
 	expanded = filepath.Clean(expanded)
+	if e.strictRemotePaths {
+		if workspaces := e.hub.snapshotLocalWorkspaces(); len(workspaces) > 0 && !isPathWithinConfiguredWorkspaces(expanded, workspaces) {
+			return nil, &project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q is outside authorized workspaces", targetDir)}
+		}
+	}
 	localNodeID := e.hub.localProjectNodeID()
 	refNS := cmp.Or(strings.TrimSpace(args.RefNamespace), project.DefaultRefNamespace)
 	projCfg, ok := e.hub.findProjectConfig(projectID)

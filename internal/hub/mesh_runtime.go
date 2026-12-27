@@ -1551,6 +1551,9 @@ func (h *Hub) authorizeMeshSSH(peer mesh.PeerID, req mesh.SSHAuthReq) (mesh.SSHP
 	return mesh.SSHPolicy{AllowedRoot: allowedRoot, WorkDir: workDir, AllowExec: allowExec, AllowShell: allowExec, AllowSFTP: allowSFTP}, nil
 }
 func (h *Hub) authorizeMeshGitPack(peer mesh.PeerID, req eventlog.GitPackAuthReq) (eventlog.GitPackPolicy, error) {
+	if strings.TrimSpace(req.Workspace) == "" {
+		return eventlog.GitPackPolicy{}, errors.New("workspace is required for git pack transfer")
+	}
 	allowedRoot, _, perms, explicitPerms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
 	if err != nil {
 		return eventlog.GitPackPolicy{}, err
@@ -1560,7 +1563,63 @@ func (h *Hub) authorizeMeshGitPack(peer mesh.PeerID, req eventlog.GitPackAuthReq
 	}
 	return eventlog.GitPackPolicy{AllowedRoot: allowedRoot, RepoDir: allowedRoot}, nil
 }
-func (h *Hub) authorizeManagedWorktreeDir(raw string) (string, error) {
+func managedTaskDirEntry(stateDir, realPath string) (string, bool) {
+	cClean := evalCleanPath(realPath)
+	if cClean == "" {
+		return "", false
+	}
+	for _, sub := range []string{"worktrees", "task-dirs"} {
+		root := evalCleanPath(filepath.Join(stateDir, sub))
+		if root == "" || cClean == root {
+			continue
+		}
+		if !isPathWithinDir(root, cClean) {
+			continue
+		}
+		rel, err := filepath.Rel(root, cClean)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		seg, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if seg != "" {
+			return seg, true
+		}
+	}
+	return "", false
+}
+func gitWorktreeMainRepoRoot(wtDir string) string {
+	raw, err := os.ReadFile(filepath.Join(wtDir, ".git"))
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+		return ""
+	}
+	gitDir := strings.TrimSpace(line[len("gitdir:"):])
+	if gitDir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(wtDir, gitDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	if commonRaw, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		commonDir := strings.TrimSpace(string(commonRaw))
+		if commonDir != "" {
+			if !filepath.IsAbs(commonDir) {
+				commonDir = filepath.Join(gitDir, commonDir)
+			}
+			commonDir = evalCleanPath(commonDir)
+			if filepath.Base(commonDir) == ".git" {
+				return filepath.Dir(commonDir)
+			}
+			return commonDir
+		}
+	}
+	return ""
+}
+func (h *Hub) authorizeManagedWorktreeDir(raw, taskID, allowedWorkspaceRoot string) (string, error) {
 	wt := strings.TrimSpace(raw)
 	if wt == "" {
 		return "", errors.New("worktree path is empty")
@@ -1573,10 +1632,32 @@ func (h *Hub) authorizeManagedWorktreeDir(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("worktree directory %q is not accessible: %w", wt, err)
 	}
-	if !isWithinManagedTaskDir(sd, realWT) {
+	entrySeg, ok := managedTaskDirEntry(sd, realWT)
+	if !ok {
 		return "", fmt.Errorf("worktree path %q is outside managed worktree directory", wt)
 	}
-	return realWT, nil
+	tid := strings.TrimSpace(taskID)
+	wsRoot := strings.TrimSpace(allowedWorkspaceRoot)
+	if tid != "" {
+		expectedSeg := sanitizeTaskPathSegment(tid)
+		if entrySeg != expectedSeg {
+			return "", fmt.Errorf("worktree path %q does not belong to task %q", wt, tid)
+		}
+		if wsRoot != "" {
+			if mainRoot := gitWorktreeMainRepoRoot(realWT); mainRoot != "" && !isPathWithinDir(wsRoot, mainRoot) && !isPathWithinDir(mainRoot, wsRoot) {
+				return "", fmt.Errorf("worktree path %q does not belong to authorized workspace", wt)
+			}
+		}
+		return realWT, nil
+	}
+	if wsRoot != "" {
+		mainRoot := gitWorktreeMainRepoRoot(realWT)
+		if mainRoot == "" || (!isPathWithinDir(wsRoot, mainRoot) && !isPathWithinDir(mainRoot, wsRoot)) {
+			return "", fmt.Errorf("worktree path %q does not belong to authorized workspace", wt)
+		}
+		return realWT, nil
+	}
+	return "", errors.New("taskId or authorized workspace is required to mount managed worktree")
 }
 func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnStartReq) (execplane.MeshTurnAuthPolicy, error) {
 	if h == nil || peer.IsZero() {
@@ -1601,8 +1682,9 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 		maxPerm = strings.TrimSpace(h.cfg.Node.MaxPermissionMode)
 	}
 	h.lanesMu.RUnlock()
-	var wsID, wd, wtPath string
+	var taskID, wsID, wd, wtPath string
 	if req != nil {
+		taskID = strings.TrimSpace(req.TaskID)
 		wsID = strings.TrimSpace(req.WorkspaceID)
 		wd = strings.TrimSpace(req.Workdir)
 		wtPath = strings.TrimSpace(req.WorktreePath)
@@ -1616,42 +1698,47 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 		}
 		allowedWorkdir = workDir
 		if wd != "" {
-			if _, subDir, _, _, subErr := h.authorizeMeshWorkspace(peer, wd); subErr == nil && isPathWithinDir(allowedRoot, subDir) {
-				allowedWorkdir = subDir
+			cand := expandMeshWorkspacePath(wd)
+			if !filepath.IsAbs(cand) {
+				cand = filepath.Join(allowedRoot, cand)
 			}
+			realSub, subErr := resolveExistingDir(cand)
+			if subErr != nil {
+				return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("workdir %q is not accessible: %w", wd, subErr)
+			}
+			if !isPathWithinDir(allowedRoot, realSub) {
+				return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("workdir %q escapes authorized workspace %q", wd, wsID)
+			}
+			allowedWorkdir = realSub
 		}
 		if wtPath != "" {
-			realWT, err := h.authorizeManagedWorktreeDir(wtPath)
+			realWT, err := h.authorizeManagedWorktreeDir(wtPath, taskID, allowedRoot)
 			if err != nil {
 				return execplane.MeshTurnAuthPolicy{}, err
 			}
 			allowedWorkdir = realWT
 		}
 	case wd != "":
-		_, workDir, _, _, err := h.authorizeMeshWorkspace(peer, wd)
+		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspace(peer, wd)
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}
 		allowedWorkdir = workDir
 		if wtPath != "" {
-			realWT, err := h.authorizeManagedWorktreeDir(wtPath)
+			realWT, err := h.authorizeManagedWorktreeDir(wtPath, taskID, allowedRoot)
 			if err != nil {
 				return execplane.MeshTurnAuthPolicy{}, err
 			}
 			allowedWorkdir = realWT
 		}
 	case wtPath != "":
-		realWT, err := h.authorizeManagedWorktreeDir(wtPath)
+		realWT, err := h.authorizeManagedWorktreeDir(wtPath, taskID, "")
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}
 		allowedWorkdir = realWT
 	default:
-		_, workDir, _, _, err := h.authorizeMeshWorkspace(peer, "")
-		if err != nil {
-			return execplane.MeshTurnAuthPolicy{}, err
-		}
-		allowedWorkdir = workDir
+		return execplane.MeshTurnAuthPolicy{UseScratchDir: true, PermissionCeiling: maxPerm}, nil
 	}
 	if strings.TrimSpace(allowedWorkdir) == "" {
 		return execplane.MeshTurnAuthPolicy{}, errors.New("no authorized working directory available")

@@ -3,11 +3,15 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"github.com/coder/websocket"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -667,4 +671,71 @@ func TestDesktopSyncWaitTimeoutPreservesWaitingTakeover(t *testing.T) {
 	tbFailNowIf(t, !h.Desktop().ResolveTakeover(h.Desktop().ListTakeovers()[0].ID, "QR scanned"), "ResolveTakeover failed")
 	done, wErr := h.WaitTask(context.Background(), res.TaskID)
 	tbFailIf(t, wErr != nil || done.Status != state.TaskStatusCompleted || done.Output != "login completed", "expected resumed task completion, got done=%+v err=%v", done, wErr)
+}
+
+func TestRunDesktopTaskSkipsLocalCUWorkdirWhenBrainIsRemote(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var remoteSeenWS atomic.Value
+	remoteReg := harness.NewRegistry()
+	remoteReg.Register(&taskTestHarness{
+		kind: "opencode",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			remoteSeenWS.Store(opts.Bot.Workspace)
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "remote desktop done"}, nil
+		},
+	})
+	localHarness := &desktopWorkerFakeHarness{kind: "opencode"}
+	hubA, _ := newTaskTestHub(t, localHarness, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness = "opencode"
+		cfg.DesktopModel = "anthropic/claude-haiku-4-5"
+		cfg.Node = &config.NodeConfig{ID: "local-hub", Name: "Local Hub"}
+	})
+	hubA.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+	hubA.closeRemoteBrowserSessionFn = func(string, string) {}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/nodes/ws", func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		hubA.Nodes().ServeWS(r.Context(), c)
+	})
+	wsSrv := httptest.NewServer(mux)
+	defer wsSrv.Close()
+
+	// Remote node has PermAgent+PermDesktop and NO configured workspaces (fail-closed):
+	// if desktop.go passed caller-local /tmp/pebble-cu-*, remote resolveTaskWorkdir would reject it.
+	remoteAgent := node.NewAgent(node.AgentOptions{
+		NodeID:          "remote-desk",
+		Name:            "Remote Desk",
+		BaseURL:         wsSrv.URL,
+		Permissions:     []string{node.PermAgent, node.PermExec, node.PermDesktop},
+		HarnessRegistry: remoteReg,
+		Enabled:         true,
+	})
+	defer remoteAgent.Close()
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := hubA.Nodes().Get("remote-desk")
+		return ok && info.Connected
+	}, "remote-desk WS node connected")
+
+	res, err := hubA.RunDesktopTaskResult(ctx, DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "remote-desk",
+		Mode:   DesktopTaskModeBrowser,
+		Goal:   "check remote browser",
+	})
+	tbFailIf(t, err != nil || res == nil || res.Status != state.TaskStatusCompleted, "RunDesktopTaskResult remote failed: res=%+v err=%v", res, err)
+	tk, err := hubA.GetTask(res.TaskID)
+	tbFailIf(t, err != nil || tk == nil, "GetTask failed: %v", err)
+	tbFailIf(t, strings.Contains(tk.Workdir, "pebble-cu-"), "expected remote-brain desktop task not to receive caller-local pebble-cu-* workdir, got %q", tk.Workdir)
+	dec, ok := hubA.GetTaskPlacement(res.TaskID)
+	tbFailIf(t, !ok || dec.Mode != execplane.ModeRemoteSamePeer || dec.BrainIsLocal, "expected ModeRemoteSamePeer with BrainIsLocal=false, got ok=%v dec=%+v", ok, dec)
+	gotWS, _ := remoteSeenWS.Load().(string)
+	tbFailIf(t, gotWS == "" || strings.Contains(gotWS, "pebble-cu-"), "expected remote brain to use its own isolated scratch dir, got %q", gotWS)
 }

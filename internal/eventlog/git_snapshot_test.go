@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -155,5 +156,18 @@ func TestRestoreGitPackBlocksPostCheckoutHook(t *testing.T) {
 	tbMustf(t, tbDrop1(RestoreGitPackToWorktree(ctx, cloneRepo, bytes.NewReader(incPack.Bytes()), wtTarget)), "RestoreGitPackToWorktree: %v")
 	if _, err := os.Stat(markerWT); !os.IsNotExist(err) {
 		t.Fatal("post-checkout hook executed during RestoreGitPackToWorktree")
+	}
+}
+
+func TestGitSnapshotValidatesDirBeforeExec(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing-repo")
+	if _, err := CreateGitSnapshot(context.Background(), missing, "msg"); err == nil || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatalf("expected CreateGitSnapshot on missing dir to fail validation, got %v", err)
+	}
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	tbMust(t, os.WriteFile(filePath, []byte("x"), 0o600))
+	if _, err := CreateGitSnapshot(context.Background(), filePath, "msg"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("expected CreateGitSnapshot on file path to fail validation, got %v", err)
 	}
 }

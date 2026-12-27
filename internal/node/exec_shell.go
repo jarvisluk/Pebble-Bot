@@ -59,6 +59,13 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 		c = exec.CommandContext(ctx, shell, "-lc", args.Command)
 	}
 	if resolvedCwd != "" {
+		info, statErr := os.Stat(resolvedCwd)
+		if statErr != nil {
+			return Result{OK: false, Error: fmt.Sprintf("working directory %q is not accessible: %v", resolvedCwd, statErr)}
+		}
+		if !info.IsDir() {
+			return Result{OK: false, Error: fmt.Sprintf("working directory %q is not a directory", resolvedCwd)}
+		}
 		c.Dir = resolvedCwd
 	}
 	extraEnvMap := make(map[string]string)
@@ -328,9 +335,6 @@ func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 		return "", errors.New("path is required")
 	}
 	workspaces := a.snapshotWorkspaces()
-	if len(workspaces) == 0 {
-		return p, nil
-	}
 	cleaned := filepath.Clean(p)
 	if !filepath.IsAbs(cleaned) {
 		abs, err := filepath.Abs(cleaned)
@@ -346,6 +350,9 @@ func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 	}
 	if scratchRoot := nodeScratchRootDir(); scratchRoot != "" && pathWithinAuthorizedRoot(scratchRoot, cleaned) {
 		return cleaned, nil
+	}
+	if len(workspaces) == 0 {
+		return "", fmt.Errorf("path %q is rejected: no authorized workspaces configured", rawPath)
 	}
 	return "", fmt.Errorf("path %q is outside authorized workspaces", rawPath)
 }

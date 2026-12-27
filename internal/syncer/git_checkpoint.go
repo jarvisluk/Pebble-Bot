@@ -303,8 +303,11 @@ func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 			}
 			continue
 		}
-		cmd := exec.CommandContext(ctx, "git", "rebase", "--continue")
-		cmd.Dir = root
+		validRoot, dirErr := validateCheckpointGitDir(root)
+		if dirErr != nil {
+			return resolvedAny, dirErr
+		}
+		cmd := exec.CommandContext(ctx, "git", "-C", validRoot, "rebase", "--continue")
 		cmd.Env = append(os.Environ(), "GIT_EDITOR=true")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -369,9 +372,27 @@ func safeJoinAllowConfig(root, rel string) (string, error) {
 	}
 	return rejectSymlinkComponents(root, clean)
 }
+func validateCheckpointGitDir(dir string) (string, error) {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return "", errors.New("git directory is empty")
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", fmt.Errorf("git directory %q is not accessible: %w", clean, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("git directory %q is not a directory", clean)
+	}
+	return clean, nil
+}
 func runGitBytes(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
+	validDir, err := validateCheckpointGitDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	fullArgs := append([]string{"-C", validDir}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -380,8 +401,12 @@ func runGitBytes(ctx context.Context, dir string, args ...string) ([]byte, error
 	return stdout.Bytes(), nil
 }
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
+	validDir, err := validateCheckpointGitDir(dir)
+	if err != nil {
+		return "", err
+	}
+	fullArgs := append([]string{"-C", validDir}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

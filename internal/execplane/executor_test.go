@@ -5,6 +5,8 @@ import (
 	"bot-hub/internal/harness"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -174,4 +176,18 @@ func TestRemoteNodeExecutorTurnFencingFollowUpAndRegistry(t *testing.T) {
 		t.Fatalf("expected cancel on timeout, got count=%d id=%q", hangBridge.cancelCalls, hangBridge.lastCancelID)
 	}
 	hangBridge.mu.Unlock()
+}
+
+func TestLocalExecutorRunShellValidatesCwd(t *testing.T) {
+	t.Parallel()
+	local := NewLocalExecutor(LocalExecutorConfig{PeerID: "local"})
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	if res, err := local.RunShell(context.Background(), ShellRequest{Command: "echo hi", Cwd: missingDir}); err == nil || res.OK || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatalf("expected RunShell to reject missing cwd, got res=%+v err=%v", res, err)
+	}
+	filePath := filepath.Join(t.TempDir(), "regular.txt")
+	tbMust(t, os.WriteFile(filePath, []byte("x"), 0o600))
+	if res, err := local.RunShell(context.Background(), ShellRequest{Command: "echo hi", Cwd: filePath}); err == nil || res.OK || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("expected RunShell to reject regular file cwd, got res=%+v err=%v", res, err)
+	}
 }

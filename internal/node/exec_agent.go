@@ -188,6 +188,13 @@ func (a *Agent) probeLocalHarnesses(ctx context.Context) []NodeHarnessInfo {
 		all := reg.All()
 		list = make([]NodeHarnessInfo, 0, len(all))
 		for _, h := range all {
+			if bd, ok := h.(harness.BinaryDetector); ok && bd.IsCustom() {
+				if installed, _ := bd.DetectBinary(); !installed {
+					continue
+				}
+				list = append(list, NodeHarnessInfo{Kind: h.Kind(), Label: h.Label(), Installed: true, AuthStatus: "ready", PermissionCapabilities: harness.CapabilitiesOf(h)})
+				continue
+			}
 			if !owns {
 				list = append(list, NodeHarnessInfo{Kind: h.Kind(), Label: h.Label(), Installed: true, AuthStatus: "ready", PermissionCapabilities: harness.CapabilitiesOf(h)})
 				continue
@@ -608,15 +615,19 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 		if !filepath.IsAbs(cand) {
 			return "", "", fmt.Errorf("workdir %q must be an absolute path when workspaceId is omitted", workdir)
 		}
-		if cand = filepath.Clean(cand); len(workspaces) > 0 {
-			for _, ws := range workspaces {
-				if isWithinRoot(ws.Path, cand) {
-					return cand, "", nil
-				}
+		cand = filepath.Clean(cand)
+		for _, ws := range workspaces {
+			if strings.TrimSpace(ws.Path) != "" && isWithinRoot(ws.Path, cand) {
+				return cand, "", nil
 			}
-			return "", "", fmt.Errorf("workdir %q is outside authorized workspaces", workdir)
 		}
-		return cand, "", nil
+		if scratchRoot := nodeScratchRootDir(); scratchRoot != "" && isWithinRoot(scratchRoot, cand) {
+			return cand, "", nil
+		}
+		if len(workspaces) == 0 {
+			return "", "", fmt.Errorf("workdir %q is rejected: no authorized workspaces configured", workdir)
+		}
+		return "", "", fmt.Errorf("workdir %q is outside authorized workspaces", workdir)
 	}
 	parent, err := nodeScratchParentDir("tasks")
 	if err != nil {

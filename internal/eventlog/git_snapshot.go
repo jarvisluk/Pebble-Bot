@@ -62,9 +62,33 @@ func sanitizeGitEnv(extra ...string) []string {
 	out = append(out, "GIT_TERMINAL_PROMPT=0")
 	return append(out, extra...)
 }
+func validateGitDir(dir string) (string, error) {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return "", errors.New("git directory is empty")
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		return "", fmt.Errorf("git directory %q is not accessible: %w", clean, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("git directory %q is not a directory", clean)
+	}
+	return clean, nil
+}
+func safeGitDirArgs(dir string, args ...string) []string {
+	full := make([]string, 0, len(args)+10)
+	full = append(full, "-C", dir)
+	full = append(full, safeGitArgs(args...)...)
+	return full
+}
 func runGit(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", safeGitArgs(args...)...)
-	if cmd.Dir = dir; env != nil {
+	validDir, err := validateGitDir(dir)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "git", safeGitDirArgs(validDir, args...)...)
+	if env != nil {
 		cmd.Env = env
 	} else {
 		cmd.Env = sanitizeGitEnv()
@@ -208,12 +232,16 @@ func ExportGitPack(ctx context.Context, repoDir, commitSHA, baseCommit string, w
 	if err := writeFramedCBOR(w, hdr); err != nil {
 		return fmt.Errorf("write pack header: %w", err)
 	}
-	env, revList := sanitizeGitEnv(), exec.CommandContext(ctx, "git", safeGitArgs("rev-list", "--objects", revRange)...)
-	revList.Dir, revList.Env = topLevel, env
+	validTop, err := validateGitDir(topLevel)
+	if err != nil {
+		return err
+	}
+	env, revList := sanitizeGitEnv(), exec.CommandContext(ctx, "git", safeGitDirArgs(validTop, "rev-list", "--objects", revRange)...)
+	revList.Env = env
 	var revStderr bytes.Buffer
 	revList.Stderr = &revStderr
-	packObj := exec.CommandContext(ctx, "git", safeGitArgs("pack-objects", "--stdout", "--quiet")...)
-	packObj.Dir, packObj.Env, packObj.Stdout = topLevel, env, w
+	packObj := exec.CommandContext(ctx, "git", safeGitDirArgs(validTop, "pack-objects", "--stdout", "--quiet")...)
+	packObj.Env, packObj.Stdout = env, w
 	var packStderr bytes.Buffer
 	packObj.Stderr = &packStderr
 	pipeR, pipeW := io.Pipe()

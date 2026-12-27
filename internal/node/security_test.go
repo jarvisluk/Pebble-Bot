@@ -35,9 +35,10 @@ func TestRemoteAgentExecPassesNoPoolAndPreservesScopedToken(t *testing.T) {
 	t.Parallel()
 	capH, reg := &captureRemoteHarness{}, harness.NewRegistry()
 	reg.Register(capH)
-	agent := NewAgent(AgentOptions{NodeID: "node-1", BaseURL: "http://127.0.0.1:9999", Token: "node-device-token", Permissions: []string{PermAgent}, Enabled: false, HarnessRegistry: reg})
+	wsDir := t.TempDir()
+	agent := NewAgent(AgentOptions{NodeID: "node-1", BaseURL: "http://127.0.0.1:9999", Token: "node-device-token", Permissions: []string{PermAgent}, Workspaces: []NodeWorkspace{{ID: "ws", Name: "ws", Path: wsDir}}, Enabled: false, HarnessRegistry: reg})
 	defer agent.Close()
-	agent.handleAgentStart(AgentStartRequest{TaskID: "task-1", BotID: "bot-a", Harness: "fake", Prompt: "hello", Workdir: t.TempDir(), MCPHubURL: "http://127.0.0.1:9999", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_ephemeral_task_tok", "PEBBLE_MCP_ROLE": "computer_use"}})
+	agent.handleAgentStart(AgentStartRequest{TaskID: "task-1", BotID: "bot-a", Harness: "fake", Prompt: "hello", Workdir: wsDir, MCPHubURL: "http://127.0.0.1:9999", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_ephemeral_task_tok", "PEBBLE_MCP_ROLE": "computer_use"}})
 	capH.mu.Lock()
 	opts := capH.lastOpts
 	capH.mu.Unlock()
@@ -60,9 +61,10 @@ func TestRemoteAgentExtraEnvAllowlistAndRippleForwarding(t *testing.T) {
 	}
 	capH, reg := &captureRemoteHarness{}, harness.NewRegistry()
 	reg.Register(capH)
-	agent := NewAgent(AgentOptions{NodeID: "node-rpl", BaseURL: "http://127.0.0.1:9999", Token: "node-device-token", Permissions: []string{PermAgent}, Enabled: false, HarnessRegistry: reg})
+	wsDir := t.TempDir()
+	agent := NewAgent(AgentOptions{NodeID: "node-rpl", BaseURL: "http://127.0.0.1:9999", Token: "node-device-token", Permissions: []string{PermAgent}, Workspaces: []NodeWorkspace{{ID: "ws", Name: "ws", Path: wsDir}}, Enabled: false, HarnessRegistry: reg})
 	defer agent.Close()
-	agent.handleAgentStart(AgentStartRequest{TaskID: "tsk_rpl_1", BotID: "bot-a", Harness: "fake", Prompt: "execute ripple slice", Workdir: t.TempDir(), MCPHubURL: "http://127.0.0.1:9999", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_rpl_tok", "PEBBLE_TASK_KIND": "worker", "PEBBLE_DEVICE_ID": "node-rpl", "PEBBLE_RIPPLE_ID": "rpl_123", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": "worker", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}})
+	agent.handleAgentStart(AgentStartRequest{TaskID: "tsk_rpl_1", BotID: "bot-a", Harness: "fake", Prompt: "execute ripple slice", Workdir: wsDir, MCPHubURL: "http://127.0.0.1:9999", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_rpl_tok", "PEBBLE_TASK_KIND": "worker", "PEBBLE_DEVICE_ID": "node-rpl", "PEBBLE_RIPPLE_ID": "rpl_123", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": "worker", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}})
 	capH.mu.Lock()
 	opts := capH.lastOpts
 	capH.mu.Unlock()
@@ -260,12 +262,70 @@ func TestNodeExecAndFileWorkspaceJailing(t *testing.T) {
 		res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": badCwd}))
 		tbFailIf(t, res.OK || !strings.Contains(res.Error, "outside authorized workspaces"), "execShell(cwd=%q) expected workspace jail rejection, got %+v", badCwd, res)
 	}
-	unrestricted := NewAgent(AgentOptions{NodeID: "legacy-node", Permissions: []string{PermFiles, PermExec}, Enabled: false})
-	defer unrestricted.Close()
-	if res := unrestricted.fileRead(mustMarshalJSON(map[string]any{"path": outsideSecret})); !res.OK || res.Output != "top-secret" {
-		t.Fatalf("unrestricted node fileRead failed: %+v", res)
+	unconfigured := NewAgent(AgentOptions{NodeID: "unconfigured-node", Permissions: []string{PermFiles, PermExec}, Enabled: false})
+	defer unconfigured.Close()
+	if res := unconfigured.fileRead(mustMarshalJSON(map[string]any{"path": outsideSecret})); res.OK || !strings.Contains(res.Error, "no authorized workspaces configured") {
+		t.Fatalf("unconfigured node fileRead expected fail-closed rejection, got %+v", res)
 	}
-	if res := unrestricted.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": outsideDir})); !res.OK || res.ExitCode != 0 {
-		t.Fatalf("unrestricted node execShell failed: %+v", res)
+	if res := unconfigured.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": outsideDir})); res.OK || !strings.Contains(res.Error, "no authorized workspaces configured") {
+		t.Fatalf("unconfigured node execShell expected fail-closed rejection, got %+v", res)
 	}
+	if res := unconfigured.fileRead(mustMarshalJSON(map[string]any{"path": scratchFile})); !res.OK || res.Output != "scratch" {
+		t.Fatalf("unconfigured node fileRead in scratch dir failed: %+v", res)
+	}
+	// execShell must reject missing directory and regular file as cwd.
+	if res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": filepath.Join(wsDir, "does-not-exist")})); res.OK || !strings.Contains(res.Error, "not accessible") {
+		t.Fatalf("execShell on nonexistent cwd expected error, got %+v", res)
+	}
+	if res := jailed.execShell(context.Background(), mustMarshalJSON(map[string]any{"command": "pwd", "cwd": insideFile})); res.OK || !strings.Contains(res.Error, "not a directory") {
+		t.Fatalf("execShell on file cwd expected error, got %+v", res)
+	}
+}
+
+type fakeCustomDetectHarness struct {
+	kind      string
+	installed bool
+}
+
+func (f *fakeCustomDetectHarness) Kind() string                             { return f.kind }
+func (f *fakeCustomDetectHarness) Label() string                            { return f.kind }
+func (f *fakeCustomDetectHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (f *fakeCustomDetectHarness) Close()                                   {}
+func (f *fakeCustomDetectHarness) RunTurn(context.Context, harness.RunOptions) (*harness.TurnResult, error) {
+	return &harness.TurnResult{}, nil
+}
+func (f *fakeCustomDetectHarness) IsCustom() bool { return true }
+func (f *fakeCustomDetectHarness) DetectBinary() (bool, string) {
+	if f.installed {
+		return true, "/usr/local/bin/" + f.kind
+	}
+	return false, ""
+}
+
+func TestResolveTaskWorkdirFailClosedAndProbeCustomACP(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	agent := NewAgent(AgentOptions{NodeID: "no-ws-agent", Permissions: []string{PermAgent}, Enabled: false})
+	defer agent.Close()
+	if _, _, err := agent.resolveTaskWorkdir("", outside, "tsk-1"); err == nil || !strings.Contains(err.Error(), "no authorized workspaces configured") {
+		t.Fatalf("expected resolveTaskWorkdir to fail closed when no workspaces configured, got %v", err)
+	}
+	// Empty workdir still creates an isolated scratch dir.
+	dir, scratch, err := agent.resolveTaskWorkdir("", "", "tsk-scratch")
+	tbMust(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(scratch) })
+	tbFailIf(t, dir == "" || scratch == "" || dir != scratch, "expected isolated scratch dir, got dir=%q scratch=%q", dir, scratch)
+	// Explicit path inside scratch root is allowed.
+	if got, _, err := agent.resolveTaskWorkdir("", scratch, "tsk-scratch-2"); err != nil || got != scratch {
+		t.Fatalf("expected scratch path to be allowed, got (%q, %v)", got, err)
+	}
+
+	// probeLocalHarnesses detects Custom ACP harnesses via BinaryDetector.
+	reg := harness.NewRegistry()
+	reg.Register(&fakeCustomDetectHarness{kind: "custom-installed", installed: true})
+	reg.Register(&fakeCustomDetectHarness{kind: "custom-missing", installed: false})
+	probeAgent := NewAgent(AgentOptions{NodeID: "probe-custom", Permissions: []string{PermAgent}, HarnessRegistry: reg, Enabled: false})
+	defer probeAgent.Close()
+	probed := probeAgent.probeLocalHarnesses(context.Background())
+	tbFailIf(t, len(probed) != 1 || probed[0].Kind != "custom-installed" || !probed[0].Installed || probed[0].AuthStatus != "ready", "unexpected custom ACP probe result: %+v", probed)
 }

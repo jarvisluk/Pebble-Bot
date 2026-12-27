@@ -125,3 +125,26 @@ func TestResolveAutoSetupCommand(t *testing.T) {
 		t.Fatalf("expected npm ci, got %q", got)
 	}
 }
+
+func TestBootstrapManagerEnsureReadyValidatesWorkdir(t *testing.T) {
+	mgr := NewBootstrapManager(t.TempDir())
+	missingDir := filepath.Join(t.TempDir(), "missing-workdir")
+	if _, err := mgr.EnsureReady(context.Background(), BootstrapRequest{
+		BotID:        "b1",
+		Workdir:      missingDir,
+		SetupCommand: "echo hi",
+	}); err == nil || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatalf("expected EnsureReady to reject missing workdir, got %v", err)
+	}
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.EnsureReady(context.Background(), BootstrapRequest{
+		BotID:        "b1",
+		Workdir:      filePath,
+		SetupCommand: "echo hi",
+	}); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("expected EnsureReady to reject file workdir, got %v", err)
+	}
+}

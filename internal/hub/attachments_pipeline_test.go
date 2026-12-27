@@ -285,3 +285,50 @@ func TestSaveInboundAttachmentStreamClassifiesInterruptAndTimeout(t *testing.T) 
 		t.Fatalf("expected ErrUploadTimeout, got %v", err)
 	}
 }
+
+func TestMaterializeRemoteMeshAttachmentsSanitizesIDAndBlocksTraversal(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(dir, "state", "hub.db"))
+	tbMust(t, err)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(&fakeCmdHarness{})
+	enabled := true
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		StateFile:   filepath.Join(dir, "state", "hub.db"),
+		Mesh:        &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"},
+		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "fake", Workspace: ws}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	evLog := h.EventLog()
+	tbFailNowIf(t, evLog == nil, "expected eventlog to be initialized")
+	ref, err := evLog.PutBlob(context.Background(), "text/plain", bytes.NewReader([]byte("safe-content")))
+	tbMust(t, err)
+
+	atts, roPaths, err := h.MaterializeRemoteMeshAttachments(context.Background(), h.MeshNode().PeerID(), "tsk_1", []harness.Attachment{
+		{
+			ID:            "../../escape/evil",
+			Name:          "../../report.txt",
+			MimeType:      "text/plain",
+			BlobHash:      ref.Hex(),
+			Path:          "/Users/attacker/local.txt",
+			WorkspacePath: "../escape",
+		},
+	})
+	tbMust(t, err)
+	if len(atts) != 1 || len(roPaths) != 1 {
+		t.Fatalf("expected 1 materialized attachment and 1 roPath, got atts=%+v roPaths=%+v", atts, roPaths)
+	}
+	scopeDir := roPaths[0]
+	tbFailIf(t, !isPathWithinDir(scopeDir, atts[0].Path), "materialized path %q escaped scopeDir %q", atts[0].Path, scopeDir)
+	tbFailIf(t, atts[0].WorkspacePath != "", "expected WorkspacePath cleared, got %q", atts[0].WorkspacePath)
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(scopeDir), "report.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("traversal wrote outside scopeDir: statErr=%v", statErr)
+	}
+}

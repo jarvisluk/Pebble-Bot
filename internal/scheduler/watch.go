@@ -283,7 +283,16 @@ func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToke
 	defer cancel()
 	cmd := newWatchShellCmd(probeCtx, command)
 	if ws := strings.TrimSpace(bot.Workspace); ws != "" {
-		_ = os.MkdirAll(ws, 0o755)
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			return watchProbeResult{ExitCode: 1, StartErr: fmt.Sprintf("prepare watch workspace %q: %v", ws, err)}, nil
+		}
+		if info, statErr := os.Stat(ws); statErr != nil || !info.IsDir() {
+			msg := fmt.Sprintf("watch workspace %q is not a directory", ws)
+			if statErr != nil {
+				msg = fmt.Sprintf("watch workspace %q is not accessible: %v", ws, statErr)
+			}
+			return watchProbeResult{ExitCode: 1, StartErr: msg}, nil
+		}
 		cmd.Dir = ws
 	}
 	cmd.Env = buildWatchEnv(bot, hubURL, masterToken, scopedToken, vaultEnv...)

@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -417,6 +419,7 @@ func decodeFastMeshTurnFrame(buf []byte, f *meshTurnFrame) bool {
 
 type MeshTurnAuthPolicy struct {
 	AllowedWorkdir, PermissionCeiling string
+	UseScratchDir                     bool
 }
 type MeshTurnAuthorizer func(peer mesh.PeerID, start *MeshTurnStartReq) (MeshTurnAuthPolicy, error)
 type MeshAttachmentMaterializer func(ctx context.Context, peer mesh.PeerID, taskID string, atts []harness.Attachment) ([]harness.Attachment, []string, error)
@@ -679,16 +682,11 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		}
 	}()
-	// Always strip caller-local filesystem paths before applying host-authorized policy.
-	botCfg := start.Bot
-	botCfg.Workspace = ""
+	// Always strip caller-local filesystem paths and untrusted BotConfig fields
+	// before applying host-authorized policy.
 	effWorkdir := strings.TrimSpace(policy.AllowedWorkdir)
 	effWorktreePath := ""
-	if effWorkdir != "" {
-		if strings.TrimSpace(start.WorktreePath) != "" {
-			effWorktreePath = effWorkdir
-		}
-	} else {
+	if policy.UseScratchDir || effWorkdir == "" {
 		scratchDir, mkErr := os.MkdirTemp("", "pebble-mesh-turn-*")
 		if mkErr != nil {
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "create isolated mesh turn directory: " + mkErr.Error()})
@@ -699,9 +697,23 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		_ = os.Chmod(scratchDir, 0o700)
 		defer func() { _ = os.RemoveAll(scratchDir) }()
 		effWorkdir = scratchDir
+	} else if strings.TrimSpace(start.WorktreePath) != "" {
+		effWorktreePath = effWorkdir
 	}
-	botCfg.Workspace = effWorkdir
-	effPermMode, promptText := restrictPermissionMode(start.PermissionMode, policy.PermissionCeiling), start.Prompt
+	effPermMode := restrictPermissionMode(cmp.Or(strings.TrimSpace(start.PermissionMode), strings.TrimSpace(start.Bot.PermissionMode)), policy.PermissionCeiling)
+	botCfg := config.BotConfig{
+		ID:               cmp.Or(strings.TrimSpace(start.Bot.ID), "remote-task"),
+		Name:             strings.TrimSpace(start.Bot.Name),
+		Workspace:        effWorkdir,
+		Harness:          strings.TrimSpace(start.Bot.Harness),
+		Model:            strings.TrimSpace(start.Bot.Model),
+		ModelOptions:     config.CloneModelOptions(start.Bot.ModelOptions),
+		Agent:            strings.TrimSpace(start.Bot.Agent),
+		PermissionMode:   effPermMode,
+		WorkspaceSandbox: start.WorkspaceSandbox || start.Bot.WorkspaceSandbox,
+		TimeoutSec:       cmp.Or(start.TimeoutSec, start.Bot.TimeoutSec),
+	}
+	promptText := start.Prompt
 	if summary := strings.TrimSpace(start.ContextSummary); summary != "" {
 		if strings.TrimSpace(promptText) != "" {
 			promptText = summary + "\n\n" + promptText
@@ -724,15 +736,22 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				return
 			}
 			turnAttachments, readOnlyPaths = matAtts, roPaths
+		} else {
+			for i := range turnAttachments {
+				turnAttachments[i].Path = ""
+				turnAttachments[i].WorkspacePath = ""
+			}
 		}
 	}
 	chunkBatcher := newMeshChunkBatcher(func(chunk string) {
 		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameChunk, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: chunk})
 	})
 	defer chunkBatcher.Flush()
+	filteredExtraEnv := filterMeshAgentExtraEnv(start.ExtraEnv)
+	mcpHubURL := sanitizeRemoteMCPHubURL(start.MCPHubURL)
 	req := TurnRequest{
 		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: "", Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: effWorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
-		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: start.MCPHubURL, ExtraEnv: cloneStringMap(start.ExtraEnv), TimeoutSec: start.TimeoutSec, OnText: func(chunk string) { chunkBatcher.Append(chunk) },
+		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: mcpHubURL, ExtraEnv: filteredExtraEnv, TimeoutSec: start.TimeoutSec, OnText: func(chunk string) { chunkBatcher.Append(chunk) },
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
@@ -1169,4 +1188,58 @@ func cloneStringMap(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+func isAllowedMeshAgentExtraEnvKey(k string) bool {
+	switch k {
+	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID", "PEBBLE_TASK_KIND", "PEBBLE_DEVICE_ID", "PEBBLE_API_TOKEN", "PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET", "PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE", "PEBBLE_PROJECT_ID", "PEBBLE_PLACEMENT_MODE", "PEBBLE_BRAIN_PEER_ID", "PEBBLE_HANDS_PEER_ID", "PEBBLE_TARGET_DEVICE_ID", "PEBBLE_TARGET_WORKSPACE_ID", "PEBBLE_TARGET_WORKDIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY":
+		return true
+	}
+	return strings.HasPrefix(k, "AGENT_BROWSER_") && k != "AGENT_BROWSER_EXECUTABLE_PATH" && k != "AGENT_BROWSER_PROFILE"
+}
+
+func filterMeshAgentExtraEnv(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		if k == "" || v == "" {
+			continue
+		}
+		if isAllowedMeshAgentExtraEnvKey(k) {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isLoopbackURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func sanitizeRemoteMCPHubURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || isLoopbackURL(trimmed) {
+		return ""
+	}
+	return trimmed
 }

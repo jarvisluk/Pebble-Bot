@@ -594,6 +594,7 @@ func TestNodeRPCProjectAttachMultiRootAndMismatch(t *testing.T) {
 		NodeID:      "node-multi",
 		BaseURL:     "http://127.0.0.1:1",
 		Permissions: []string{PermFiles},
+		Workspaces:  []NodeWorkspace{{ID: "root", Name: "root", Path: tmp}},
 		Enabled:     false,
 	})
 	defer agent.Close()
@@ -616,7 +617,14 @@ func TestNodeRPCProjectAttachMultiRootAndMismatch(t *testing.T) {
 	tbFailIf(t, resp.Probe.RootCommit != newerRoot || !resp.Probe.MatchesRootCommit(origRoot), "expected probe first-parent=%s matching origRoot=%s, got %+v", newerRoot, origRoot, resp.Probe)
 
 	wsList := agent.snapshotWorkspaces()
-	tbFailIf(t, len(wsList) != 1 || wsList[0].RootCommit != origRoot, "expected persisted workspace RootCommit=%s, got %+v", origRoot, wsList)
+	foundMulti := false
+	for _, ws := range wsList {
+		if ws.ProjectID == "multi-proj" && ws.RootCommit == origRoot {
+			foundMulti = true
+			break
+		}
+	}
+	tbFailIf(t, !foundMulti, "expected persisted workspace with RootCommit=%s, got %+v", origRoot, wsList)
 	if meta := agent.relayMetaFor("multi-proj"); meta.ExpectedRoot != origRoot {
 		t.Fatalf("expected relay meta ExpectedRoot=%s, got %q", origRoot, meta.ExpectedRoot)
 	}
@@ -638,4 +646,54 @@ func TestNodeRPCProjectAttachMultiRootAndMismatch(t *testing.T) {
 	}
 	tbMust(t, json.Unmarshal([]byte(badRes.Output), &errPayload))
 	tbFailIf(t, errPayload.Code != project.ErrCodeRootCommitMismatch, "expected error code %q, got %+v", project.ErrCodeRootCommitMismatch, errPayload)
+}
+
+func TestNodeProjectRPCRejectsOutsideWorkspacesAndPreventsEscalation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "allowed")
+	outsideRoot := filepath.Join(tmp, "outside")
+	insideRepo := filepath.Join(allowedRoot, "repo-in")
+	outsideRepo := filepath.Join(outsideRoot, "repo-out")
+	initTestRepo(t, insideRepo, "in.txt", "in\n")
+	initTestRepo(t, outsideRepo, "out.txt", "out\n")
+	symEscape := filepath.Join(allowedRoot, "sym-escape")
+	tbMust(t, os.Symlink(outsideRepo, symEscape))
+
+	extRelay := filepath.Join(tmp, "relay.git")
+	tbMust(t, os.MkdirAll(extRelay, 0o755))
+	runTestGit(t, extRelay, "init", "--bare", "-b", "main")
+
+	agent := NewAgent(AgentOptions{
+		NodeID:      "jailed-proj-node",
+		BaseURL:     "http://127.0.0.1:1",
+		Permissions: []string{PermFiles},
+		Workspaces:  []NodeWorkspace{{ID: "ws-root", Name: "Allowed Root", Path: allowedRoot}},
+		Enabled:     false,
+	})
+	defer agent.Close()
+
+	// 1. project_probe outside workspaces or via symlink escape must be rejected.
+	for _, badPath := range []string{outsideRepo, symEscape} {
+		raw, _ := json.Marshal(ProjectProbeArgs{Path: badPath})
+		res := agent.execute(context.Background(), Command{Action: "project_probe", Args: raw})
+		tbFailIf(t, res.OK || !strings.Contains(res.Error, "outside authorized workspaces"), "project_probe(%q) expected outside rejection, got %+v", badPath, res)
+	}
+
+	// 2. project_attach outside workspaces must fail and must NOT add to NodeWorkspaces.
+	attachBad, _ := json.Marshal(ProjectAttachArgs{ProjectID: "p-out", Path: outsideRepo, RelayMode: project.RelayModeExternal, RelayURL: extRelay})
+	resAttach := agent.execute(context.Background(), Command{Action: "project_attach", Args: attachBad})
+	tbFailIf(t, resAttach.OK || !strings.Contains(resAttach.Error, "outside authorized workspaces"), "project_attach(outside) expected rejection, got %+v", resAttach)
+	tbFailIf(t, len(agent.snapshotWorkspaces()) != 1, "outside project_attach escalated workspaces: %+v", agent.snapshotWorkspaces())
+
+	// 3. project_checkout to targetDir outside workspaces must fail and must NOT escalate workspaces.
+	coBad, _ := json.Marshal(ProjectCheckoutArgs{ProjectID: "p-co", TargetDir: filepath.Join(outsideRoot, "co-out"), RelayMode: project.RelayModeExternal, RelayURL: extRelay})
+	resCO := agent.execute(context.Background(), Command{Action: "project_checkout", Args: coBad})
+	tbFailIf(t, resCO.OK || !strings.Contains(resCO.Error, "outside authorized workspaces"), "project_checkout(outside) expected rejection, got %+v", resCO)
+	tbFailIf(t, len(agent.snapshotWorkspaces()) != 1, "outside project_checkout escalated workspaces: %+v", agent.snapshotWorkspaces())
+
+	// 4. project_probe inside allowedRoot succeeds.
+	probeOK, _ := json.Marshal(ProjectProbeArgs{Path: insideRepo})
+	resOK := agent.execute(context.Background(), Command{Action: "project_probe", Args: probeOK})
+	tbFailIf(t, !resOK.OK, "project_probe(inside) failed: %+v", resOK)
 }

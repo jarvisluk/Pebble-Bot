@@ -59,7 +59,8 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	agent := NewAgent(AgentOptions{NodeID: "macbook", Name: "MacBook Pro", BaseURL: srv.URL, Permissions: []string{PermFiles, PermExec}, Enabled: true})
+	dir := t.TempDir()
+	agent := NewAgent(AgentOptions{NodeID: "macbook", Name: "MacBook Pro", BaseURL: srv.URL, Permissions: []string{PermFiles, PermExec}, Workspaces: []NodeWorkspace{{ID: "ws-main", Name: "Main", Path: dir}}, Enabled: true})
 	defer agent.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -79,7 +80,6 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 	res, resolvedID, err := reg.Call(context.Background(), "", "exec", map[string]string{"command": "echo hello-node"}, 10*time.Second)
 	tbFailIf(t, err != nil, "exec failed: %v", err)
 	tbFailIf(t, resolvedID != "macbook" || !res.OK || !strings.Contains(res.Output, "hello-node"), "unexpected exec result: resolved=%q res=%+v", resolvedID, res)
-	dir := t.TempDir()
 	fp := filepath.Join(dir, "sub", "note.txt")
 	res, _, err = reg.Call(context.Background(), "", "file_write", map[string]any{"path": fp, "content": "alpha"}, 10*time.Second)
 	tbFailIf(t, err != nil || !res.OK, "file_write failed: err=%v res=%+v", err, res)

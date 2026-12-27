@@ -116,8 +116,6 @@ func TestHubMeshAgentTurnWorkdirAuthorization(t *testing.T) {
 	wsOutside := filepath.Join(tmp, "ws-outside")
 	tbMust(t, os.MkdirAll(wsAllowed, 0o755))
 	tbMust(t, os.MkdirAll(wsOutside, 0o755))
-	realAllowed, err := filepath.EvalSymlinks(wsAllowed)
-	tbMust(t, err)
 
 	store, err := state.NewStore(filepath.Join(tmp, "state", "sessions.json"))
 	tbMust(t, err)
@@ -144,26 +142,63 @@ func TestHubMeshAgentTurnWorkdirAuthorization(t *testing.T) {
 	tbMust(t, err)
 	h.RegisterDeviceMeshPeer("peer-trusted", peerID.PeerID)
 
-	// 1. Empty workspaceId/workdir/worktreePath must fall back to remote default authorized workspace (never empty or caller Bot.Workspace).
+	// 1. Empty workspaceId/workdir/worktreePath must explicitly use an isolated scratch dir (never fall back to workspaces[0] or caller Bot.Workspace).
 	pol, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
 		Bot: config.BotConfig{ID: "ops", Workspace: "/Users/caller/nonexistent/workspace"},
 	})
-	tbFailIf(t, err != nil, "expected default workspace fallback to succeed, got err=%v", err)
-	tbFailIf(t, pol.AllowedWorkdir != realAllowed, "expected AllowedWorkdir=%q, got %q", realAllowed, pol.AllowedWorkdir)
+	tbFailIf(t, err != nil, "expected empty-param turn to succeed with scratch dir, got err=%v", err)
+	tbFailIf(t, !pol.UseScratchDir || pol.AllowedWorkdir != "", "expected UseScratchDir=true and AllowedWorkdir=\"\", got %+v", pol)
 
-	// 2. Managed worktree under stateDir/worktrees is allowed even when workspaceId/workdir are empty.
+	// 2. Managed worktree under stateDir/worktrees is allowed when TaskID matches the worktree entry.
 	managedWT := filepath.Join(h.stateDir(), "worktrees", "tsk_wt_1")
 	tbMust(t, os.MkdirAll(managedWT, 0o755))
 	realWT, err := filepath.EvalSymlinks(managedWT)
 	tbMust(t, err)
 	polWT, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		TaskID:       "tsk_wt_1",
 		WorktreePath: managedWT,
 	})
-	tbFailIf(t, err != nil, "expected managed worktree path to succeed, got err=%v", err)
+	tbFailIf(t, err != nil, "expected managed worktree path with matching TaskID to succeed, got err=%v", err)
 	tbFailIf(t, polWT.AllowedWorkdir != realWT, "expected AllowedWorkdir=%q, got %q", realWT, polWT.AllowedWorkdir)
 
+	// 2b. Cross-task worktree mount (wrong TaskID or missing TaskID without workspace ownership) must be rejected.
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		TaskID:       "tsk_other",
+		WorktreePath: managedWT,
+	}); err == nil {
+		t.Fatalf("expected cross-task worktree mount to be rejected")
+	}
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		WorktreePath: managedWT,
+	}); err == nil {
+		t.Fatalf("expected unowned worktree mount without TaskID/workspace to be rejected")
+	}
+
+	// 2c. WorkspaceID + relative workdir must join with allowedRoot and enforce containment.
+	subDir := filepath.Join(wsAllowed, "sub", "pkg")
+	tbMust(t, os.MkdirAll(subDir, 0o755))
+	realSub, err := filepath.EvalSymlinks(subDir)
+	tbMust(t, err)
+	polSub, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		WorkspaceID: "proj-a",
+		Workdir:     filepath.Join("sub", "pkg"),
+	})
+	tbFailIf(t, err != nil, "expected relative workdir under workspaceId to succeed, got err=%v", err)
+	tbFailIf(t, polSub.AllowedWorkdir != realSub, "expected AllowedWorkdir=%q, got %q", realSub, polSub.AllowedWorkdir)
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+		WorkspaceID: "proj-a",
+		Workdir:     "../ws-outside",
+	}); err == nil {
+		t.Fatalf("expected escaping relative workdir under workspaceId to be rejected")
+	}
+
+	// 2d. authorizeMeshGitPack must reject empty Workspace.
+	if _, err := h.authorizeMeshGitPack(peerID.PeerID, eventlog.GitPackAuthReq{Workspace: ""}); err == nil {
+		t.Fatalf("expected authorizeMeshGitPack to reject empty workspace")
+	}
+
 	// 3. Unmanaged worktree path outside stateDir must be rejected.
-	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{WorktreePath: wsOutside}); err == nil {
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{TaskID: "tsk_wt_1", WorktreePath: wsOutside}); err == nil {
 		t.Fatalf("expected unmanaged worktreePath %q to be rejected", wsOutside)
 	}
 
@@ -172,13 +207,15 @@ func TestHubMeshAgentTurnWorkdirAuthorization(t *testing.T) {
 		t.Fatalf("expected unauthorized workdir %q to be rejected", wsOutside)
 	}
 
-	// 5. When no authorized workspaces are configured, empty request must fail closed (never return empty AllowedWorkdir).
+	// 5. When no authorized workspaces are configured, empty request still uses isolated scratch dir (never leaks host paths), while explicit workdir fails closed.
 	h.lanesMu.Lock()
 	h.cfg.Node.Workspaces = nil
 	h.lanesMu.Unlock()
-	if polEmpty, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
+	polEmpty, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{
 		Bot: config.BotConfig{ID: "ops", Workspace: "/Users/caller/nonexistent/workspace"},
-	}); err == nil {
-		t.Fatalf("expected fail-closed error when no authorized workspaces configured, got policy=%+v", polEmpty)
+	})
+	tbFailIf(t, err != nil || !polEmpty.UseScratchDir || polEmpty.AllowedWorkdir != "", "expected empty request without workspaces to use scratch dir, got policy=%+v err=%v", polEmpty, err)
+	if _, err := h.authorizeMeshAgentTurn(peerID.PeerID, &execplane.MeshTurnStartReq{Workdir: wsAllowed}); err == nil {
+		t.Fatalf("expected explicit workdir without configured workspaces to fail closed")
 	}
 }

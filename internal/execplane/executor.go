@@ -157,6 +157,15 @@ func (e *LocalExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellR
 		cmd = exec.CommandContext(runCtx, "/bin/sh", "-c", cmdText)
 	}
 	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+		info, statErr := os.Stat(cwd)
+		if statErr != nil {
+			err := fmt.Errorf("working directory %q is not accessible: %w", cwd, statErr)
+			return &ShellResult{OK: false, ExitCode: 1, Error: err.Error()}, err
+		}
+		if !info.IsDir() {
+			err := fmt.Errorf("working directory %q is not a directory", cwd)
+			return &ShellResult{OK: false, ExitCode: 1, Error: err.Error()}, err
+		}
 		cmd.Dir = cwd
 	}
 	if len(req.Env) > 0 {

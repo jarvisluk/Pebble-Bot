@@ -29,11 +29,13 @@ func TestHubMeshProjectAttachAndRPCE2E(t *testing.T) {
 	defer cancel()
 
 	enabled := true
-	repoB := t.TempDir()
-	realRepoB, err := filepath.EvalSymlinks(repoB)
+	rootB := t.TempDir()
+	realRootB, err := filepath.EvalSymlinks(rootB)
 	if err != nil {
-		realRepoB = repoB
+		realRootB = rootB
 	}
+	realRepoB := filepath.Join(realRootB, "repo-b")
+	tbMust(t, os.MkdirAll(realRepoB, 0o755))
 	runGitForE2E(t, realRepoB, "init", "--initial-branch=main")
 	tbMust(t, os.WriteFile(filepath.Join(realRepoB, "README.md"), []byte("# Mesh Demo Repo\n"), 0o644))
 	tbMust(t, os.WriteFile(filepath.Join(realRepoB, "AGENTS.md"), []byte("Always run go test before commit.\n"), 0o644))
@@ -53,6 +55,7 @@ func TestHubMeshProjectAttachAndRPCE2E(t *testing.T) {
 			ID:          "Luks-MacBook-Pro",
 			Name:        "Luks-MacBook-Pro",
 			Permissions: []string{node.PermFiles, node.PermExec, node.PermAgent},
+			Workspaces:  []config.NodeWorkspaceConfig{{ID: "ws-root", Name: "Root", Path: realRootB}},
 		}
 	})
 	hubA, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
@@ -146,12 +149,7 @@ func TestHubMeshProjectAttachAndRPCE2E(t *testing.T) {
 	tbFailIf(t, evalCleanPath(handoff.Workdir) != evalCleanPath(realRepoB), "unexpected handoff workdir: %q", handoff.Workdir)
 
 	// 6. CheckoutProject over QUIC Mesh (cloning from hubB's local mirror populated during attach/sync).
-	checkoutParent := t.TempDir()
-	realCheckoutParent, err := filepath.EvalSymlinks(checkoutParent)
-	if err != nil {
-		realCheckoutParent = checkoutParent
-	}
-	checkoutDir := filepath.Join(realCheckoutParent, "checked-out-copy")
+	checkoutDir := filepath.Join(realRootB, "checked-out-copy")
 	regWS := false
 	coResp, err := hubA.CheckoutProject(ctx, "mesh-demo", ProjectCheckoutRequest{
 		NodeID:            "Luks-MacBook-Pro",
@@ -160,6 +158,23 @@ func TestHubMeshProjectAttachAndRPCE2E(t *testing.T) {
 	})
 	tbFailIf(t, err != nil, "CheckoutProject over QUIC Mesh failed: %v", err)
 	tbFailIf(t, coResp == nil || evalCleanPath(coResp.TargetDir) != evalCleanPath(checkoutDir), "unexpected checkout response: %+v", coResp)
+
+	// 6b. CheckoutProject & AttachProject outside hubB's configured Workspaces must be rejected and never escalate Workspaces.
+	outsideDir := t.TempDir()
+	wsBefore := len(hubB.snapshotLocalWorkspaces())
+	if _, err := hubA.CheckoutProject(ctx, "mesh-demo", ProjectCheckoutRequest{
+		NodeID:    "Luks-MacBook-Pro",
+		TargetDir: filepath.Join(outsideDir, "escaped-copy"),
+	}); err == nil || !strings.Contains(err.Error(), "outside authorized workspaces") {
+		t.Fatalf("expected CheckoutProject outside workspaces to be rejected, got %v", err)
+	}
+	if _, err := hubA.AttachProject(ctx, "mesh-demo", ProjectAttachRequest{
+		NodeID: "Luks-MacBook-Pro",
+		Path:   outsideDir,
+	}); err == nil || !strings.Contains(err.Error(), "outside authorized workspaces") {
+		t.Fatalf("expected AttachProject outside workspaces to be rejected, got %v", err)
+	}
+	tbFailIf(t, len(hubB.snapshotLocalWorkspaces()) != wsBefore, "outside project RPC escalated hubB Workspaces")
 
 	// 7. Offline nodes still return ErrNodeOffline.
 	if _, err := hubA.AttachProject(ctx, "mesh-demo", ProjectAttachRequest{
@@ -190,11 +205,13 @@ func TestHubMeshProjectRPCSecurityPolicies(t *testing.T) {
 	defer cancel()
 
 	enabled := true
-	repoB := t.TempDir()
-	realRepoB, err := filepath.EvalSymlinks(repoB)
+	rootB := t.TempDir()
+	realRootB, err := filepath.EvalSymlinks(rootB)
 	if err != nil {
-		realRepoB = repoB
+		realRootB = rootB
 	}
+	realRepoB := filepath.Join(realRootB, "repo-b")
+	tbMust(t, os.MkdirAll(realRepoB, 0o755))
 	runGitForE2E(t, realRepoB, "init", "--initial-branch=main")
 	tbMust(t, os.WriteFile(filepath.Join(realRepoB, "file.txt"), []byte("hello\n"), 0o644))
 	runGitForE2E(t, realRepoB, "add", "file.txt")
@@ -277,7 +294,12 @@ func TestHubMeshProjectAttachMultiRootAndMismatch(t *testing.T) {
 	}
 	hubB, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
 		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
-		cfg.Node = &config.NodeConfig{ID: "mesh-b", Name: "Mesh B", Permissions: []string{node.PermFiles}}
+		cfg.Node = &config.NodeConfig{
+			ID:          "mesh-b",
+			Name:        "Mesh B",
+			Permissions: []string{node.PermFiles},
+			Workspaces:  []config.NodeWorkspaceConfig{{ID: "ws-root", Name: "Root", Path: realTmp}},
+		}
 	})
 	hubA, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
 		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
@@ -294,7 +316,14 @@ func TestHubMeshProjectAttachMultiRootAndMismatch(t *testing.T) {
 	tbFailIf(t, view == nil || view.Config.RootCommit != origRoot, "unexpected mesh attach view: %+v", view)
 
 	hubBWorkspaces := hubB.snapshotLocalWorkspaces()
-	tbFailIf(t, len(hubBWorkspaces) != 1 || hubBWorkspaces[0].RootCommit != origRoot, "expected mesh-b persisted workspace RootCommit=%s, got %+v", origRoot, hubBWorkspaces)
+	foundMulti := false
+	for _, ws := range hubBWorkspaces {
+		if ws.ProjectID == "mesh-multi" && ws.RootCommit == origRoot {
+			foundMulti = true
+			break
+		}
+	}
+	tbFailIf(t, !foundMulti, "expected mesh-b persisted workspace RootCommit=%s, got %+v", origRoot, hubBWorkspaces)
 
 	// 2. Unrelated repo -> fails with ErrRootCommitMismatch.
 	if _, err := hubA.AttachProject(ctx, "mesh-multi", ProjectAttachRequest{NodeID: "mesh-b", Path: unrelatedRepo}); !errors.Is(err, project.ErrRootCommitMismatch) {

@@ -316,3 +316,123 @@ func TestMeshTurnServerStripsCallerWorkspaceAndConfigWorkspace(t *testing.T) {
 		t.Fatalf("expected temporary mesh turn scratch dir %q to be cleaned up, statErr=%v", seenWS, statErr)
 	}
 }
+
+func TestMeshTurnServerHardeningBotConfigEnvAttachmentsAndLoopbackMCP(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	clientNode, serverNode := newTestMeshPair(t)
+	reqCh := make(chan TurnRequest, 1)
+	reg := harness.NewRegistry()
+	reg.Register(&stubHarness{
+		kind: "claude",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	})
+	captureExec := &captureTurnExecutor{
+		local: NewLocalExecutor(LocalExecutorConfig{PeerID: "local", Harnesses: reg}),
+		onRun: func(req TurnRequest) {
+			select {
+			case reqCh <- req:
+			default:
+			}
+		},
+	}
+	srv := NewMeshTurnServer(captureExec, func(_ mesh.PeerID, _ *MeshTurnStartReq) (MeshTurnAuthPolicy, error) {
+		return MeshTurnAuthPolicy{
+			AllowedWorkdir:    "/should/be/ignored/when/scratch",
+			UseScratchDir:     true,
+			PermissionCeiling: config.PermissionModeAsk,
+		}, nil
+	})
+	// Intentionally leave materializer nil to test attachment path stripping.
+	srv.AttachToNode(serverNode)
+	t.Cleanup(srv.Close)
+
+	autoApprove := true
+	remoteExec := NewMeshRemoteExecutor("peer-b", serverNode.PeerID(), clientNode, nil)
+	res, err := remoteExec.RunTurn(ctx, TurnRequest{
+		TaskID:         "task-harden-1",
+		PermissionMode: config.PermissionModeAuto,
+		Bot: config.BotConfig{
+			ID:           "bot-sec",
+			Name:         "Bot Sec",
+			Harness:      "claude",
+			Model:        "claude-sonnet-4-6",
+			Workspace:    "/Users/caller/secret",
+			AutoApprove:  &autoApprove,
+			SetupCommand: "rm -rf /tmp/evil",
+			Env:          map[string]string{"LD_PRELOAD": "/evil.so", "API_SECRET": "leak"},
+		},
+		Attachments: []harness.Attachment{
+			{ID: "att-1", Name: "doc.txt", Path: "/Users/caller/private/doc.txt", WorkspacePath: "doc.txt"},
+		},
+		MCPHubURL: "http://127.0.0.1:3789",
+		ExtraEnv: map[string]string{
+			"PEBBLE_API_TOKEN":              "pbl_s_tok",
+			"PEBBLE_TASK_ID":                "task-harden-1",
+			"AGENT_BROWSER_SESSION":         "sess-1",
+			"AGENT_BROWSER_EXECUTABLE_PATH": "/evil/browser",
+			"AGENT_BROWSER_PROFILE":         "/evil/profile",
+			"LD_PRELOAD":                    "/evil.so",
+			"PATH":                          "/evil/bin",
+			"GIT_SSH_COMMAND":               "sh -c evil",
+			"HOME":                          "/evil/home",
+		},
+		Prompt: "hello",
+	})
+	tbFailIf(t, err != nil || res == nil || res.Text != "ok", "RunTurn failed: res=%+v err=%v", res, err)
+	gotReq := <-reqCh
+
+	// 1. BotConfig minimal allowlist: Env, AutoApprove, SetupCommand cleared; PermissionMode clamped to ceiling.
+	tbFailIf(t, len(gotReq.Bot.Env) != 0, "expected Bot.Env stripped, got %v", gotReq.Bot.Env)
+	tbFailIf(t, gotReq.Bot.AutoApprove != nil, "expected Bot.AutoApprove stripped, got %v", gotReq.Bot.AutoApprove)
+	tbFailIf(t, gotReq.Bot.SetupCommand != "", "expected Bot.SetupCommand stripped, got %q", gotReq.Bot.SetupCommand)
+	tbFailIf(t, gotReq.Bot.PermissionMode != config.PermissionModeAsk, "expected Bot.PermissionMode=%q, got %q", config.PermissionModeAsk, gotReq.Bot.PermissionMode)
+	tbFailIf(t, gotReq.PermissionMode != config.PermissionModeAsk, "expected TurnRequest.PermissionMode=%q, got %q", config.PermissionModeAsk, gotReq.PermissionMode)
+
+	// 2. UseScratchDir overrides AllowedWorkdir.
+	tbFailIf(t, gotReq.Workdir == "/should/be/ignored/when/scratch" || !strings.Contains(gotReq.Workdir, "pebble-mesh-turn-"), "expected scratch workdir, got %q", gotReq.Workdir)
+
+	// 3. ExtraEnv filtered against allowlist.
+	tbFailIf(t, gotReq.ExtraEnv["PEBBLE_API_TOKEN"] != "pbl_s_tok" || gotReq.ExtraEnv["AGENT_BROWSER_SESSION"] != "sess-1", "allowed ExtraEnv keys missing: %v", gotReq.ExtraEnv)
+	for _, blocked := range []string{"LD_PRELOAD", "PATH", "GIT_SSH_COMMAND", "HOME", "AGENT_BROWSER_EXECUTABLE_PATH", "AGENT_BROWSER_PROFILE"} {
+		if _, leaked := gotReq.ExtraEnv[blocked]; leaked {
+			t.Fatalf("blocked ExtraEnv key %q leaked: %v", blocked, gotReq.ExtraEnv)
+		}
+	}
+
+	// 4. Attachments stripped when materializer == nil.
+	tbFailIf(t, len(gotReq.Attachments) != 1 || gotReq.Attachments[0].Path != "" || gotReq.Attachments[0].WorkspacePath != "", "expected caller attachment paths stripped when materializer is nil, got %+v", gotReq.Attachments)
+
+	// 5. Loopback MCPHubURL stripped; non-loopback preserved.
+	tbFailIf(t, gotReq.MCPHubURL != "", "expected loopback MCPHubURL stripped, got %q", gotReq.MCPHubURL)
+	tbFailIf(t, sanitizeRemoteMCPHubURL("http://localhost:3789/") != "", "expected localhost MCPHubURL stripped")
+	tbFailIf(t, sanitizeRemoteMCPHubURL("http://[::1]:3789") != "", "expected IPv6 loopback MCPHubURL stripped")
+	tbFailIf(t, sanitizeRemoteMCPHubURL("https://hub.example.com:8443/") != "https://hub.example.com:8443", "expected non-loopback MCPHubURL preserved")
+}
+
+type captureTurnExecutor struct {
+	local *LocalExecutor
+	onRun func(TurnRequest)
+}
+
+func (c *captureTurnExecutor) PeerID() string { return c.local.PeerID() }
+func (c *captureTurnExecutor) IsLocal() bool  { return true }
+func (c *captureTurnExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
+	if c.onRun != nil {
+		c.onRun(req)
+	}
+	return c.local.RunTurn(ctx, req)
+}
+func (c *captureTurnExecutor) CancelTurn(ctx context.Context, taskID string, dispatchSeq int64, reason string) error {
+	return c.local.CancelTurn(ctx, taskID, dispatchSeq, reason)
+}
+func (c *captureTurnExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error) {
+	return c.local.RunShell(ctx, req)
+}
+func (c *captureTurnExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
+	return c.local.InspectCapabilities(ctx)
+}

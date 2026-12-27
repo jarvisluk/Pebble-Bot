@@ -88,7 +88,7 @@ func TestHubMeshAgentTurnE2E(t *testing.T) {
 	tbFailIf(t, err != nil, "WaitTask failed: %v", err)
 	tbFailIf(t, doneTask.Status != state.TaskStatusCompleted || doneTask.Output != "mesh-chunk-1 mesh-chunk-2", "unexpected task completion: status=%s output=%q err=%q", doneTask.Status, doneTask.Output, doneTask.Error)
 	gotWS, _ := seenRemoteWS.Load().(string)
-	tbFailIf(t, gotWS != realWSB, "expected remote mesh task to run in remote default authorized workspace %q, got %q", realWSB, gotWS)
+	tbFailIf(t, gotWS == "" || gotWS == realWSB || !strings.Contains(filepath.Base(gotWS), "pebble-mesh-turn-"), "expected empty-param remote mesh task to run in isolated scratch dir (not default workspace %q), got %q", realWSB, gotWS)
 	tbFailIf(t, !seenNoPool.Load() || !seenSkipWrites.Load(), "expected remote mesh task isolation flags NoPool=%v SkipWorkspaceWrites=%v", seenNoPool.Load(), seenSkipWrites.Load())
 	tbLazyF(t, len(hubA.Nodes().List()) != 0, "expected 0 legacy WS nodes after pure-QUIC task, got %d", func() []any { return []any{len(hubA.Nodes().List())} })
 	hangTask, err := hubA.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "mesh cancel", Prompt: "hang forever", DeviceID: "hub-b", Harness: "claude"})

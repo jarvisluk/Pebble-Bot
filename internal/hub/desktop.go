@@ -953,8 +953,33 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			}
 		}
 	}
-	if cuWorkdir, err = os.MkdirTemp("", "pebble-cu-*"); err != nil {
-		return nil, fmt.Errorf("create computer-use workdir: %w", err)
+	brainIsLocal := isLocalTarget
+	if !brainIsLocal {
+		effectiveHarness := strings.TrimSpace(deskHarness)
+		if effectiveHarness == "" {
+			if bot, ok := h.GetBot(botID); ok {
+				effectiveHarness = strings.TrimSpace(bot.Harness)
+			}
+		}
+		placementTarget := h.resolvePlacementTargetDevice(state.TaskKindDesktop, target)
+		if decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{
+			RequestedHarness: effectiveHarness,
+			RequestedModel:   deskModel,
+			ExplicitDeviceID: placementTarget,
+			TaskKind:         execplane.TaskKindDesktop,
+		}); placeErr == nil {
+			brainIsLocal = decision.BrainIsLocal
+		} else {
+			var pe *execplane.PlacementError
+			if errors.As(placeErr, &pe) && pe.Code == execplane.ErrCodeTargetPeerNotFound {
+				brainIsLocal = true
+			}
+		}
+	}
+	if brainIsLocal {
+		if cuWorkdir, err = os.MkdirTemp("", "pebble-cu-*"); err != nil {
+			return nil, fmt.Errorf("create computer-use workdir: %w", err)
+		}
 	}
 	sharedRules := []string{
 		"- For website credentials or 2FA/OTP codes, call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (`delivery='file'` only). If it returns `status='pending'`, stop calling tools and end this turn so your task pauses in `waiting_secret` and resumes automatically once the user submits; when `status='saved'`, read the 0600 temp file directly without printing its contents and run `pebble secret revoke <secretId>` when done.",
