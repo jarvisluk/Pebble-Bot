@@ -471,40 +471,53 @@ function renderStreamingMarkdownPartsInternal(
     }
     if (scan.scanOffset > scan.openFenceBodyStart) {
       const completeEnd = scan.scanOffset - 1;
+      const isAtEnd = scan.scanOffset === normalized.length;
+      const partial = isAtEnd ? '' : normalized.slice(scan.scanOffset);
+      const partialClosesFence = !isAtEnd && isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen);
+      const partialNeedsMultiline = !isAtEnd && !partialClosesFence && (openFenceHasMultiline || hasMultilineHighlightRisk(partial, scan.openFenceLang));
       if (openFenceEscapedEnd === scan.openFenceBodyStart) {
         const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
         if (!openFenceHasMultiline && hasMultilineHighlightRisk(bodyRaw, scan.openFenceLang)) {
           openFenceHasMultiline = true;
         }
-        openFenceEscapedCode = highlightCodeForMarkdown(bodyRaw, scan.openFenceLang);
+        if (openFenceHasMultiline && !partialClosesFence) {
+          // Defer standalone body highlight; the full body+tail highlight below replaces it.
+          openFenceEscapedCode = '';
+        } else {
+          openFenceEscapedCode = highlightCodeForMarkdown(bodyRaw, scan.openFenceLang);
+          openFenceEscapedEnd = completeEnd;
+        }
       } else if (completeEnd > openFenceEscapedEnd) {
         const deltaRaw = normalized.slice(openFenceEscapedEnd, completeEnd);
         if (!openFenceHasMultiline && hasMultilineHighlightRisk(deltaRaw, scan.openFenceLang)) {
           openFenceHasMultiline = true;
         }
         if (openFenceHasMultiline) {
-          openFenceEscapedCode = highlightCodeForMarkdown(normalized.slice(scan.openFenceBodyStart, completeEnd), scan.openFenceLang);
+          if (partialClosesFence) {
+            openFenceEscapedCode = highlightCodeForMarkdown(normalized.slice(scan.openFenceBodyStart, completeEnd), scan.openFenceLang);
+            openFenceEscapedEnd = completeEnd;
+          } else {
+            openFenceEscapedCode = '';
+            openFenceEscapedEnd = scan.openFenceBodyStart;
+          }
         } else {
           const deltaLines = deltaRaw.startsWith('\n') ? deltaRaw.slice(1) : deltaRaw;
           openFenceEscapedCode += (deltaRaw.startsWith('\n') ? '\n' : '') + highlightCodeForMarkdown(deltaLines, scan.openFenceLang);
+          openFenceEscapedEnd = completeEnd;
         }
       }
-      openFenceEscapedEnd = completeEnd;
       let codeHtml: string;
-      if (scan.scanOffset === normalized.length) {
+      if (isAtEnd) {
         codeHtml = openFenceHasMultiline
           ? highlightCodeForMarkdown(`${normalized.slice(scan.openFenceBodyStart, completeEnd)}\n`, scan.openFenceLang)
           : `${openFenceEscapedCode}\n`;
+      } else if (partialClosesFence) {
+        codeHtml = openFenceEscapedCode;
+      } else if (openFenceHasMultiline || partialNeedsMultiline) {
+        const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
+        codeHtml = highlightCodeForMarkdown(`${bodyRaw}\n${partial}`, scan.openFenceLang);
       } else {
-        const partial = normalized.slice(scan.scanOffset);
-        if (isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen)) {
-          codeHtml = openFenceEscapedCode;
-        } else if (openFenceHasMultiline || hasMultilineHighlightRisk(partial, scan.openFenceLang)) {
-          const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
-          codeHtml = highlightCodeForMarkdown(`${bodyRaw}\n${partial}`, scan.openFenceLang);
-        } else {
-          codeHtml = `${openFenceEscapedCode}\n${highlightCodeForMarkdown(partial, scan.openFenceLang)}`;
-        }
+        codeHtml = `${openFenceEscapedCode}\n${highlightCodeForMarkdown(partial, scan.openFenceLang)}`;
       }
       tailHtml = `${openFencePreHtml}${codeHtml}</code></pre></div>`;
     } else {

@@ -431,10 +431,14 @@ export function groupTimelineOverlays<T>(
   const clampedMin = Math.max(0, Math.min(minVisibleRenderIdx, totalRender));
 
   const mapOrigToRender = (origSlot: number): number => {
-    for (let i = 0; i < totalRender; i += 1) {
-      if (renderEntries[i].origIdx >= origSlot) return i;
+    let lo = 0;
+    let hi = totalRender;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (renderEntries[mid].origIdx >= origSlot) hi = mid;
+      else lo = mid + 1;
     }
-    return totalRender;
+    return lo;
   };
 
   for (const item of overlays) {

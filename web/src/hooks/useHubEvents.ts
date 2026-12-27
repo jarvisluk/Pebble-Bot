@@ -166,17 +166,14 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         });
       } else if (p.targetKind === 'task') {
         cur.setTasksMap((prev) => {
-          let changed = false;
-          const next: Record<string, BotTask[]> = {};
+          let next: Record<string, BotTask[]> | null = null;
           for (const [bid, tasks] of Object.entries(prev)) {
             if (tasks.some((tk) => tk.id === p.targetId)) {
-              changed = true;
+              if (!next) next = { ...prev };
               next[bid] = tasks.map((tk) => (tk.id === p.targetId ? { ...tk, pendingWakeups: list } : tk));
-            } else {
-              next[bid] = tasks;
             }
           }
-          return changed ? next : prev;
+          return next ?? prev;
         });
       }
     });
