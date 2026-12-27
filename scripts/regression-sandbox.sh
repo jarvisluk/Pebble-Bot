@@ -131,28 +131,77 @@ start_pebble_isolated() {
 }
 stop_pid_and_wait_port() {
   local pid="$1"; local port="$2"; local sandbox_dir="${3:-}"; local recorded_dir="${4:-}"
+  local signal_pid=0
   if [ -n "$pid" ] && [[ "$pid" =~ ^[0-9]+$ ]]; then
     if [ -n "$sandbox_dir" ]; then
       if is_sandbox_pid "$pid" "$sandbox_dir" "$recorded_dir"; then
-        kill -TERM "$pid" 2>/dev/null || true
-        if ! wait_pid_exit "$pid" 50; then
-          if is_sandbox_pid "$pid" "$sandbox_dir" "$recorded_dir"; then
-            kill -KILL "$pid" 2>/dev/null || true
-            wait_pid_exit "$pid" 20 || true
-          fi
-        fi
+        signal_pid=1
       elif is_pid_alive "$pid"; then
         echo "WARN: refusing to kill pid $pid (command does not match sandbox $sandbox_dir)" >&2
       fi
     elif is_pid_alive "$pid"; then
-      kill -TERM "$pid" 2>/dev/null || true
-      if ! wait_pid_exit "$pid" 50; then
+      signal_pid=1
+    fi
+  fi
+  local check_port=0
+  if [ -n "$port" ] && [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ne 3789 ]; then
+    check_port=1
+  fi
+  if [ "$signal_pid" -eq 0 ] && [ "$check_port" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$signal_pid" -eq 1 ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    local py_rc=0
+    python3 - "$pid" "$port" "$check_port" <<'PY' || py_rc=$?
+import errno, os, socket, sys, time
+pid, port, check_port = int(sys.argv[1]), int(sys.argv[2] or 0), sys.argv[3] == "1"
+def alive(p):
+    try:
+        os.kill(p, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+deadline = time.monotonic() + 5.0
+t0 = time.monotonic()
+while alive(pid) and time.monotonic() < deadline:
+    time.sleep(0.015 if time.monotonic() - t0 < 0.5 else 0.05)
+if alive(pid):
+    sys.exit(2)
+if check_port:
+    p_deadline = time.monotonic() + 5.0
+    while time.monotonic() < p_deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.2)
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                sys.exit(0)
+        time.sleep(0.02)
+    sys.exit(1)
+sys.exit(0)
+PY
+    if [ "$py_rc" -eq 2 ]; then
+      if [ -z "$sandbox_dir" ] || is_sandbox_pid "$pid" "$sandbox_dir" "$recorded_dir"; then
         kill -KILL "$pid" 2>/dev/null || true
         wait_pid_exit "$pid" 20 || true
       fi
+      if [ "$check_port" -eq 1 ]; then
+        python3 - "$port" <<'PY' || true
+import socket, sys, time
+port = int(sys.argv[1])
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.2)
+        if s.connect_ex(("127.0.0.1", port)) != 0:
+            sys.exit(0)
+    time.sleep(0.02)
+sys.exit(1)
+PY
+      fi
     fi
-  fi
-  if [ -n "$port" ] && [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ne 3789 ]; then
+  else
     python3 - "$port" <<'PY' || true
 import socket, sys, time
 port = int(sys.argv[1])
@@ -162,33 +211,52 @@ while time.monotonic() < deadline:
         s.settimeout(0.2)
         if s.connect_ex(("127.0.0.1", port)) != 0:
             sys.exit(0)
-    time.sleep(0.05)
+    time.sleep(0.02)
 sys.exit(1)
 PY
   fi
 }
 wait_healthz() {
-  local pid="$1"; local url="$2"; local log_file="$3"; local label="${4:-pebble sandbox}"; local max_attempts="${5:-150}"; local elapsed_ms=0; local max_ms=$((max_attempts * 100))
-  while [ "$elapsed_ms" -lt "$max_ms" ]; do
-    if ! is_pid_alive "$pid"; then
-      echo "ERROR: ${label} process (pid $pid) exited prematurely" >&2
-      if [ -f "$log_file" ]; then
-        echo "--- $(basename "$log_file") ---" >&2
-        tail -n 40 "$log_file" >&2 || true
-      fi
-      return 1
+  local pid="$1"; local url="$2"; local log_file="$3"; local label="${4:-pebble sandbox}"; local max_attempts="${5:-150}"
+  local rc=0
+  python3 - "$pid" "$url" "$max_attempts" <<'PY' || rc=$?
+import os, sys, time, urllib.request
+pid, url, max_attempts = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+health_url = f"{url}/healthz"
+max_s = max_attempts * 0.1
+t0 = time.monotonic()
+deadline = t0 + max_s
+def alive(p):
+    try:
+        os.kill(p, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+while time.monotonic() < deadline:
+    if not alive(pid):
+        sys.exit(2)
+    try:
+        with urllib.request.urlopen(health_url, timeout=1.0) as resp:
+            if 200 <= resp.status < 300:
+                sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.015 if time.monotonic() - t0 < 0.5 else 0.05)
+sys.exit(3)
+PY
+  if [ "$rc" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$rc" -eq 2 ]; then
+    echo "ERROR: ${label} process (pid $pid) exited prematurely" >&2
+    if [ -f "$log_file" ]; then
+      echo "--- $(basename "$log_file") ---" >&2
+      tail -n 40 "$log_file" >&2 || true
     fi
-    if curl -fsS --max-time 1 "${url}/healthz" >/dev/null 2>&1; then
-      return 0
-    fi
-    if [ "$elapsed_ms" -lt 500 ]; then
-      sleep 0.02
-      elapsed_ms=$((elapsed_ms + 20))
-    else
-      sleep 0.1
-      elapsed_ms=$((elapsed_ms + 100))
-    fi
-  done
+    return 1
+  fi
   echo "ERROR: ${label} timed out waiting for ${url}/healthz (15s)" >&2
   if [ -f "$log_file" ]; then
     echo "--- $(basename "$log_file") ---" >&2

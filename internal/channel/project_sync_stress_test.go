@@ -68,8 +68,6 @@ func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.
 			}
 			for _, args := range [][]string{
 				{"init", "-b", "main"},
-				{"config", "user.name", "Stress"},
-				{"config", "user.email", "stress@example.com"},
 			} {
 				full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, args...)
 				if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
@@ -81,7 +79,7 @@ func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.
 				initErrs[idx] = err
 				return
 			}
-			for _, args := range [][]string{{"add", "."}, {"commit", "-m", "chore: init " + id}} {
+			for _, args := range [][]string{{"add", "."}, {"-c", "user.name=Stress", "-c", "user.email=stress@example.com", "commit", "-m", "chore: init " + id}} {
 				full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, args...)
 				if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
 					initErrs[idx] = fmt.Errorf("git %v: %v\n%s", args, err, out)
@@ -96,17 +94,32 @@ func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.
 			tb.Fatalf("initTempGitRepo(proj-%02d): %v", i, err)
 		}
 	}
+	setupErrs := make([]error, projectCount)
+	var setupWG sync.WaitGroup
 	for i := 0; i < projectCount; i++ {
 		pid := fmt.Sprintf("proj-%02d", i)
 		repoDir := repos[i]
-		if _, err := hubA.AddProject(ctx, hub.ProjectCreateRequest{ID: pid, Name: pid, InitialMount: &hub.ProjectInitialMount{Path: repoDir}}); err != nil {
-			tb.Fatalf("hubA.AddProject(%s): %v", pid, err)
-		}
-		if _, err := hubA.SyncProject(ctx, pid, hub.ProjectSyncRequest{Direction: "push"}); err != nil {
-			tb.Fatalf("hubA.SyncProject(%s): %v", pid, err)
-		}
-		if _, err := hubB.AddProject(ctx, hub.ProjectCreateRequest{ID: pid, Name: pid}); err != nil {
-			tb.Fatalf("hubB.AddProject(%s): %v", pid, err)
+		setupWG.Add(1)
+		go func(idx int, id, dir string) {
+			defer setupWG.Done()
+			if _, err := hubA.AddProject(ctx, hub.ProjectCreateRequest{ID: id, Name: id, InitialMount: &hub.ProjectInitialMount{Path: dir}}); err != nil {
+				setupErrs[idx] = fmt.Errorf("hubA.AddProject(%s): %w", id, err)
+				return
+			}
+			if _, err := hubA.SyncProject(ctx, id, hub.ProjectSyncRequest{Direction: "push"}); err != nil {
+				setupErrs[idx] = fmt.Errorf("hubA.SyncProject(%s): %w", id, err)
+				return
+			}
+			if _, err := hubB.AddProject(ctx, hub.ProjectCreateRequest{ID: id, Name: id}); err != nil {
+				setupErrs[idx] = fmt.Errorf("hubB.AddProject(%s): %w", id, err)
+				return
+			}
+		}(i, pid, repoDir)
+	}
+	setupWG.Wait()
+	for _, err := range setupErrs {
+		if err != nil {
+			tb.Fatalf("%v", err)
 		}
 	}
 	return hubA, hubB, srvA, repos
@@ -124,7 +137,7 @@ func TestProjectPeerMirrorSyncIncrementalAndSkipStress(t *testing.T) {
 	for _, idx := range []int{2, 7} {
 		repo := repos[idx]
 		tbMust(t, os.WriteFile(filepath.Join(repo, "delta.txt"), []byte("updated\n"), 0o644))
-		for _, args := range [][]string{{"add", "."}, {"commit", "-m", "chore: delta"}} {
+		for _, args := range [][]string{{"add", "."}, {"-c", "user.name=Stress", "-c", "user.email=stress@example.com", "commit", "-m", "chore: delta"}} {
 			full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", repo}, args...)
 			cmd := exec.Command("git", full...)
 			if out, cerr := cmd.CombinedOutput(); cerr != nil {
