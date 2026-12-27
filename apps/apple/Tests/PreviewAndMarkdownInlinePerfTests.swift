@@ -88,6 +88,27 @@ struct PreviewAndMarkdownInlinePerfTests {
         expect(htmlText.contains("<notalink>"), "unknown angle tag kept literal")
         expect(htmlText.contains("inline_code_span"), "backtick code preserved")
 
+        // 2b. Edge-case correctness for unmatched parens & multi-backtick exhaustion tracking
+        let unmatchedLinks = String(repeating: "[x](y ", count: 200)
+        let unmatchedLinksOut = String(MarkdownText.buildInlineAttributed(unmatchedLinks, palette: palette, baseColor: palette.text, colorTag: 1, useCache: false).characters)
+        expect(unmatchedLinksOut == unmatchedLinks, "unmatched link parens preserved verbatim")
+
+        let unmatchedImgs = String(repeating: "![x](y ", count: 200)
+        let unmatchedImgsOut = String(MarkdownText.buildInlineAttributed(unmatchedImgs, palette: palette, baseColor: palette.text, colorTag: 1, useCache: false).characters)
+        expect(unmatchedImgsOut == unmatchedImgs, "unmatched image parens preserved verbatim")
+
+        let nextLineLink = MarkdownText.buildInlineAttributed("[x](y\n[docs](https://example.com)", palette: palette, baseColor: palette.text, colorTag: 1, useCache: false)
+        expect(nextLineLink.runs.contains { $0.link?.absoluteString == "https://example.com" }, "link on next line after unmatched paren still links")
+
+        let sameLineAfterClose = MarkdownText.buildInlineAttributed("[a]((b) [docs](https://example.com)", palette: palette, baseColor: palette.text, colorTag: 1, useCache: false)
+        expect(sameLineAfterClose.runs.contains { $0.link?.absoluteString == "https://example.com" }, "link after unmatched '(' with ')' on same line still links")
+
+        let nestedParenLink = MarkdownText.buildInlineAttributed("[wiki](https://en.wikipedia.org/wiki/Foo_(bar))", palette: palette, baseColor: palette.text, colorTag: 1, useCache: false)
+        expect(nestedParenLink.runs.contains { $0.link?.absoluteString == "https://en.wikipedia.org/wiki/Foo_(bar)" }, "nested paren link preserved")
+
+        let unclosedDoubleTick = MarkdownText.buildInlineAttributed("prefix ``unclosed prose", palette: palette, baseColor: palette.text, colorTag: 1, useCache: false)
+        expect(String(unclosedDoubleTick.characters) == "prefix ``unclosed prose", "unclosed multi-backtick preserved verbatim")
+
         // 3. Benchmark: plainPreviewUncached on clean messages (most common chat row preview path)
         let cleanSamples = [
             "Deployment succeeded on mac-mini and predator without any errors or regressions in the pipeline.",

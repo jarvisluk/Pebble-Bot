@@ -489,12 +489,16 @@ extension MarkdownText {
         var plainBuf = ""
         var plainRunStart: String.Index? = nil
         // Bitmask of delimiter kinds already proven to have no closing match in the remainder of `src`:
-        // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _, bit 7: single `
+        // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _
         var exhaustedDelims: UInt8 = 0
+        // Minimum backtick run length already proven to have no closing run of >= that length in the remainder of `src`.
+        var minExhaustedBackticks: Int = Int.max
         // Bitmask of safe HTML inline tags already proven to have no closing match in the remainder of `src`.
         var exhaustedHtmlTags: UInt16 = 0
         // Index up to which no closing ']' exists on the current line (avoids O(N^2) rescan on unclosed '[' runs).
         var noCloseBracketBefore: String.Index? = nil
+        // Index up to which no closing ')' exists on the current line (avoids O(N^2) rescan on unmatched '(' runs).
+        var noCloseParenBefore: String.Index? = nil
         @inline(__always)
         func commitPlainRun(upTo limit: String.Index) {
             if let start = plainRunStart {
@@ -570,7 +574,7 @@ extension MarkdownText {
                 var ticks = 0
                 var tIdx = i
                 while tIdx < end && u[tIdx] == 0x60 { ticks += 1; tIdx = u.index(after: tIdx) }
-                if ticks == 1 && (exhaustedDelims & 128) != 0 {
+                if ticks >= minExhaustedBackticks {
                     if plainRunStart == nil { plainRunStart = i }
                     i = tIdx
                     continue
@@ -589,8 +593,8 @@ extension MarkdownText {
                     result.append(codeAttr)
                     i = u.index(closeIdx, offsetBy: ticks)
                     continue
-                } else if ticks == 1 {
-                    exhaustedDelims |= 128
+                } else if ticks < minExhaustedBackticks {
+                    minExhaustedBackticks = ticks
                 }
             }
             if b == 0x3C /* < */ {
@@ -697,34 +701,39 @@ extension MarkdownText {
                         if let closeB = scan.found {
                             let afterCloseB = u.index(after: closeB)
                             if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */,
-                               let closeP = findMatchingParenUTF8(src, u, openIdx: afterCloseB) {
-                                var altStart = afterBracket
-                                var altEnd = closeB
-                                while altStart < altEnd && isWhitespaceAt(src, u, altStart) { altStart = u[altStart] < 0x80 ? u.index(after: altStart) : src.index(after: altStart) }
-                                while altEnd > altStart && isWhitespaceBefore(src, u, altEnd) {
-                                    let prev = u.index(before: altEnd)
-                                    altEnd = u[prev] < 0x80 ? prev : src.index(before: altEnd)
+                               noCloseParenBefore == nil || afterCloseB >= noCloseParenBefore! {
+                                let parenScan = findMatchingParenWithCloseTrackUTF8(src, u, openIdx: afterCloseB)
+                                if let closeP = parenScan.found {
+                                    var altStart = afterBracket
+                                    var altEnd = closeB
+                                    while altStart < altEnd && isWhitespaceAt(src, u, altStart) { altStart = u[altStart] < 0x80 ? u.index(after: altStart) : src.index(after: altStart) }
+                                    while altEnd > altStart && isWhitespaceBefore(src, u, altEnd) {
+                                        let prev = u.index(before: altEnd)
+                                        altEnd = u[prev] < 0x80 ? prev : src.index(before: altEnd)
+                                    }
+                                    let alt = altStart < altEnd ? String(src[altStart..<altEnd]) : ""
+                                    var urlStart = u.index(after: afterCloseB)
+                                    while urlStart < closeP && isWhitespaceAt(src, u, urlStart) { urlStart = u[urlStart] < 0x80 ? u.index(after: urlStart) : src.index(after: urlStart) }
+                                    var urlEnd = urlStart
+                                    while urlEnd < closeP && !isWhitespaceAt(src, u, urlEnd) { urlEnd = u[urlEnd] < 0x80 ? u.index(after: urlEnd) : src.index(after: urlEnd) }
+                                    let urlStr = urlStart < urlEnd ? String(src[urlStart..<urlEnd]) : ""
+                                    flushPlain()
+                                    let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
+                                    var imgAttr = AttributedString(label)
+                                    if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external {
+                                        imgAttr.link = url
+                                        imgAttr.foregroundColor = palette.accent
+                                        imgAttr.underlineStyle = .single
+                                    } else {
+                                        imgAttr.foregroundColor = palette.text2
+                                        imgAttr.backgroundColor = palette.s1
+                                    }
+                                    result.append(imgAttr)
+                                    i = u.index(after: closeP)
+                                    continue
+                                } else if let stop = parenScan.noCloseParenBefore {
+                                    noCloseParenBefore = stop
                                 }
-                                let alt = altStart < altEnd ? String(src[altStart..<altEnd]) : ""
-                                var urlStart = u.index(after: afterCloseB)
-                                while urlStart < closeP && isWhitespaceAt(src, u, urlStart) { urlStart = u[urlStart] < 0x80 ? u.index(after: urlStart) : src.index(after: urlStart) }
-                                var urlEnd = urlStart
-                                while urlEnd < closeP && !isWhitespaceAt(src, u, urlEnd) { urlEnd = u[urlEnd] < 0x80 ? u.index(after: urlEnd) : src.index(after: urlEnd) }
-                                let urlStr = urlStart < urlEnd ? String(src[urlStart..<urlEnd]) : ""
-                                flushPlain()
-                                let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
-                                var imgAttr = AttributedString(label)
-                                if let url = URL(string: urlStr), WorkspaceLinkResolver.classifyHref(urlStr, allowMailto: false) == .external {
-                                    imgAttr.link = url
-                                    imgAttr.foregroundColor = palette.accent
-                                    imgAttr.underlineStyle = .single
-                                } else {
-                                    imgAttr.foregroundColor = palette.text2
-                                    imgAttr.backgroundColor = palette.s1
-                                }
-                                result.append(imgAttr)
-                                i = u.index(after: closeP)
-                                continue
                             }
                         } else {
                             noCloseBracketBefore = scan.stoppedAt
@@ -768,21 +777,26 @@ extension MarkdownText {
                     if let closeB = scan.found {
                         let afterCloseB = u.index(after: closeB)
                         if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */,
-                           let closeP = findMatchingParenUTF8(src, u, openIdx: afterCloseB) {
-                            let label = String(src[i1..<closeB])
-                            let rawTarget = String(src[u.index(after: afterCloseB)..<closeP])
-                            let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget)
-                            if let url = resolvedLinkURL(urlStr) {
-                                flushPlain()
-                                var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
-                                for run in linkAttr.runs {
-                                    linkAttr[run.range].link = url
-                                    linkAttr[run.range].foregroundColor = palette.accent
-                                    linkAttr[run.range].underlineStyle = .single
+                           noCloseParenBefore == nil || afterCloseB >= noCloseParenBefore! {
+                            let parenScan = findMatchingParenWithCloseTrackUTF8(src, u, openIdx: afterCloseB)
+                            if let closeP = parenScan.found {
+                                let label = String(src[i1..<closeB])
+                                let rawTarget = String(src[u.index(after: afterCloseB)..<closeP])
+                                let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget)
+                                if let url = resolvedLinkURL(urlStr) {
+                                    flushPlain()
+                                    var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
+                                    for run in linkAttr.runs {
+                                        linkAttr[run.range].link = url
+                                        linkAttr[run.range].foregroundColor = palette.accent
+                                        linkAttr[run.range].underlineStyle = .single
+                                    }
+                                    result.append(linkAttr)
+                                    i = u.index(after: closeP)
+                                    continue
                                 }
-                                result.append(linkAttr)
-                                i = u.index(after: closeP)
-                                continue
+                            } else if let stop = parenScan.noCloseParenBefore {
+                                noCloseParenBefore = stop
                             }
                         }
                     } else {
@@ -1025,12 +1039,13 @@ extension MarkdownText {
         }
         return (nil, end)
     }
-    private static func findMatchingParenUTF8(_ src: String, _ u: String.UTF8View, openIdx: String.Index) -> String.Index? {
+    private static func findMatchingParenWithCloseTrackUTF8(_ src: String, _ u: String.UTF8View, openIdx: String.Index) -> (found: String.Index?, noCloseParenBefore: String.Index?) {
         let startOffset = u.distance(from: u.startIndex, to: openIdx)
-        let fast: Int?? = u.withContiguousStorageIfAvailable { buf -> Int? in
-            guard let base = buf.baseAddress else { return nil }
+        let fast: (found: Int?, noCloseBefore: Int?)? = u.withContiguousStorageIfAvailable { buf -> (found: Int?, noCloseBefore: Int?) in
+            guard let base = buf.baseAddress else { return (nil, nil) }
             let n = buf.count
             var depth = 0
+            var sawClose = false
             var i = startOffset
             while i < n {
                 let b = base[i]
@@ -1046,18 +1061,22 @@ extension MarkdownText {
                         continue
                     }
                 }
-                if b == 0x0A /* \n */ { return nil }
+                if b == 0x0A /* \n */ { return (nil, sawClose ? nil : (i &+ 1)) }
                 if b == 0x28 /* ( */ { depth &+= 1 }
-                else if b == 0x29 /* ) */ { depth &-= 1; if depth == 0 { return i } }
+                else if b == 0x29 /* ) */ { sawClose = true; depth &-= 1; if depth == 0 { return (i, nil) } }
                 i &+= 1
             }
-            return nil
+            return (nil, sawClose ? nil : n)
         }
         if let fast {
-            return fast.map { u.index(u.startIndex, offsetBy: $0) }
+            return (
+                fast.found.map { u.index(u.startIndex, offsetBy: $0) },
+                fast.noCloseBefore.map { u.index(u.startIndex, offsetBy: $0) }
+            )
         }
         let end = u.endIndex
         var depth = 0
+        var sawClose = false
         var i = openIdx
         while i < end {
             let b = u[i]
@@ -1068,18 +1087,19 @@ extension MarkdownText {
                     continue
                 }
             }
-            if b == 0x0A /* \n */ { return nil }
+            if b == 0x0A /* \n */ { return (nil, sawClose ? nil : u.index(after: i)) }
             if b == 0x28 /* ( */ { depth += 1 }
-            else if b == 0x29 /* ) */ { depth -= 1; if depth == 0 { return i } }
+            else if b == 0x29 /* ) */ { sawClose = true; depth -= 1; if depth == 0 { return (i, nil) } }
             i = u.index(after: i)
         }
-        return nil
+        return (nil, sawClose ? nil : end)
     }
     private static func findClosingDelimUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, delimByte: UInt8, count: Int, checkWord: Bool) -> String.Index? {
         let startOffset = u.distance(from: u.startIndex, to: start)
         let fast: Int?? = u.withContiguousStorageIfAvailable { buf -> Int? in
             guard let base = buf.baseAddress else { return nil }
             let n = buf.count
+            var minExhaustedTicks = Int.max
             var i = startOffset
             while i < n {
                 let b = base[i]
@@ -1099,21 +1119,25 @@ extension MarkdownText {
                     var ticks = 0
                     var tIdx = i
                     while tIdx < n && base[tIdx] == 0x60 { ticks &+= 1; tIdx &+= 1 }
-                    var pos = tIdx
-                    var foundClose: Int? = nil
-                    while pos < n {
-                        guard let hit = memchr(base.advanced(by: pos), 0x60, n - pos) else { break }
-                        let idx = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
-                        if ticks == 1 { foundClose = idx; break }
-                        var p = idx &+ 1
-                        var k = 1
-                        while k < ticks && p < n && base[p] == 0x60 { p &+= 1; k &+= 1 }
-                        if k == ticks { foundClose = idx; break }
-                        pos = idx &+ 1
-                    }
-                    if let closeIdx = foundClose {
-                        i = closeIdx &+ ticks
-                        continue
+                    if ticks < minExhaustedTicks {
+                        var pos = tIdx
+                        var foundClose: Int? = nil
+                        while pos < n {
+                            guard let hit = memchr(base.advanced(by: pos), 0x60, n - pos) else { break }
+                            let idx = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                            if ticks == 1 { foundClose = idx; break }
+                            var p = idx &+ 1
+                            var k = 1
+                            while k < ticks && p < n && base[p] == 0x60 { p &+= 1; k &+= 1 }
+                            if k == ticks { foundClose = idx; break }
+                            pos = idx &+ 1
+                        }
+                        if let closeIdx = foundClose {
+                            i = closeIdx &+ ticks
+                            continue
+                        } else {
+                            minExhaustedTicks = ticks
+                        }
                     }
                 }
                 if b == delimByte {
@@ -1153,6 +1177,7 @@ extension MarkdownText {
             return fast.map { u.index(u.startIndex, offsetBy: $0) }
         }
         let end = u.endIndex
+        var minExhaustedTicks = Int.max
         var i = start
         while i < end {
             let b = u[i]
@@ -1167,9 +1192,13 @@ extension MarkdownText {
                 var ticks = 0
                 var tIdx = i
                 while tIdx < end && u[tIdx] == 0x60 { ticks += 1; tIdx = u.index(after: tIdx) }
-                if let closeIdx = findByteRunUTF8(u, from: tIdx, byte: 0x60, count: ticks) {
-                    i = u.index(closeIdx, offsetBy: ticks)
-                    continue
+                if ticks < minExhaustedTicks {
+                    if let closeIdx = findByteRunUTF8(u, from: tIdx, byte: 0x60, count: ticks) {
+                        i = u.index(closeIdx, offsetBy: ticks)
+                        continue
+                    } else {
+                        minExhaustedTicks = ticks
+                    }
                 }
             }
             if b == delimByte {
