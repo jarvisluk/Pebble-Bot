@@ -5,7 +5,7 @@ import androidx.compose.foundation.background; import androidx.compose.foundatio
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Icon; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import kotlinx.coroutines.delay; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.contentOrNull
-@Immutable data class ParsedChatError(val source: String?, val code: String?, val summary: String, val raw: String, val hasDetails: Boolean)
+@Immutable data class ParsedChatError(val source: String?, val code: String?, val summary: String, val raw: String, val hasDetails: Boolean, val routineName: String? = null, val routineKind: String? = null)
 private const val SUMMARY_MAX = 180
 private const val CHAT_ERROR_CACHE_MAX = 128
 private val chatErrorCache = object : LinkedHashMap<String, ParsedChatError>(CHAT_ERROR_CACHE_MAX, 0.75f, true) {
@@ -119,6 +119,100 @@ private fun unescapeJsonFallbackFast(s: String): String {
         i += 1
     }
     return sb.toString().trim()
+}
+private fun scanQuotedRoutineName(s: String, openQuote: Int): Pair<String, Int>? {
+    val n = s.length
+    if (openQuote >= n || s[openQuote] != '"') return null
+    val contentStart = openQuote + 1
+    var i = contentStart
+    var hasEscape = false
+    while (i < n) {
+        val c = s[i]
+        if (c == '\n') return null
+        if (c == '"') {
+            val rawName = if (!hasEscape) {
+                s.substring(contentStart, i)
+            } else {
+                val sb = StringBuilder(i - contentStart)
+                var p = contentStart
+                while (p < i) {
+                    val ch = s[p]
+                    if (ch == '\\' && p + 1 < i) {
+                        val esc = s[p + 1]
+                        if (esc == '"' || esc == '\\') {
+                            sb.append(esc)
+                        } else {
+                            sb.append('\\').append(esc)
+                        }
+                        p += 2
+                        continue
+                    }
+                    sb.append(ch)
+                    p += 1
+                }
+                sb.toString()
+            }
+            val trimmed = rawName.trim()
+            if (trimmed.isEmpty()) return null
+            return trimmed to (i + 1)
+        }
+        if (c == '\\') {
+            hasEscape = true
+            i += 1
+            if (i >= n || s[i] == '\n') return null
+        }
+        i += 1
+    }
+    return null
+}
+private fun matchRoutinePrefix(s: String): Triple<String, String, Int>? {
+    val n = s.length
+    if (n < 18) return null
+    val first = s[0]
+    if (first == 'r' || first == 'R') {
+        if (!s.regionMatches(0, "routine", 0, 7, ignoreCase = true)) return null
+        var i = 7
+        val ws1 = i
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i == ws1) return null
+        val quoted = scanQuotedRoutineName(s, i) ?: return null
+        i = quoted.second
+        val ws2 = i
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i == ws2 || i + 6 > n || !s.regionMatches(i, "failed", 0, 6, ignoreCase = true)) return null
+        i += 6
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i >= n || s[i] != ':') return null
+        i += 1
+        while (i < n && isRegexWs(s[i])) i += 1
+        return Triple("failed", quoted.first, i)
+    } else if (first == 'a' || first == 'A') {
+        if (n < 34 || !s.regionMatches(0, "auto-healed", 0, 11, ignoreCase = true)) return null
+        var i = 11
+        val ws1 = i
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i == ws1 || i + 7 > n || !s.regionMatches(i, "routine", 0, 7, ignoreCase = true)) return null
+        i += 7
+        val ws2 = i
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i == ws2) return null
+        val quoted = scanQuotedRoutineName(s, i) ?: return null
+        i = quoted.second
+        val ws3 = i
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i == ws3 || i + 5 > n || !s.regionMatches(i, "after", 0, 5, ignoreCase = true)) return null
+        i += 5
+        val ws4 = i
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i == ws4 || i + 5 > n || !s.regionMatches(i, "error", 0, 5, ignoreCase = true)) return null
+        i += 5
+        while (i < n && isRegexWs(s[i])) i += 1
+        if (i >= n || s[i] != ':') return null
+        i += 1
+        while (i < n && isRegexWs(s[i])) i += 1
+        return Triple("auto_healed", quoted.first, i)
+    }
+    return null
 }
 private fun matchEnExecPrefix(s: String): Pair<Int, Boolean>? {
     val n = s.length
@@ -400,6 +494,14 @@ internal fun parseChatErrorUncached(input: String): ParsedChatError {
     if (raw.isEmpty()) { return ParsedChatError(source = null, code = null, summary = "", raw = "", hasDetails = false) }
     var rest = raw
     var strippedContext = false
+    var routineName: String? = null
+    var routineKind: String? = null
+    val rtMatch = matchRoutinePrefix(rest)
+    if (rtMatch != null) {
+        routineKind = rtMatch.first
+        routineName = rtMatch.second
+        rest = rest.substring(rtMatch.third).trim()
+    }
     val enExec = matchEnExecPrefix(rest)
     if (enExec != null) {
         if (enExec.second) { strippedContext = true }
@@ -488,11 +590,40 @@ internal fun parseChatErrorUncached(input: String): ParsedChatError {
     if (truncated) { transformed = true }
     val summary = shortened.ifEmpty { raw }
     val hasDetails = transformed || raw.indexOf('\n') >= 0 || strippedContext || hadTrailingSubcode
-    return ParsedChatError(source = source, code = code, summary = summary, raw = raw, hasDetails = hasDetails)
+    return ParsedChatError(source = source, code = code, summary = summary, raw = raw, hasDetails = hasDetails, routineName = routineName, routineKind = routineKind)
+}
+internal fun formatChatErrorTitle(parsed: ParsedChatError, t: (String, Map<String, Any>) -> String): String {
+    val name = parsed.routineName
+    if (!name.isNullOrEmpty()) {
+        if (parsed.routineKind == "failed") return t("chatErrorRoutineFailedTitle", mapOf("name" to name))
+        if (parsed.routineKind == "auto_healed") return t("chatErrorRoutineAutoHealedTitle", mapOf("name" to name))
+    }
+    return t("chatErrorTitle", emptyMap())
+}
+internal fun formatChatErrorPill(parsed: ParsedChatError, t: (String, Map<String, Any>) -> String): String {
+    val name = parsed.routineName
+    if (!name.isNullOrEmpty()) {
+        if (parsed.routineKind == "failed") {
+            return if (parsed.summary.isEmpty()) t("chatErrorRoutineFailedTitle", mapOf("name" to name)) else t("chatErrorRoutineFailed", mapOf("name" to name, "summary" to parsed.summary))
+        }
+        if (parsed.routineKind == "auto_healed") {
+            return if (parsed.summary.isEmpty()) t("chatErrorRoutineAutoHealedTitle", mapOf("name" to name)) else t("chatErrorRoutineAutoHealed", mapOf("name" to name, "summary" to parsed.summary))
+        }
+    }
+    return parsed.summary.ifEmpty { t("chatErrorTitle", emptyMap()) }
+}
+internal fun localizeRoutineReceiptText(text: String, t: (String, Map<String, Any>) -> String): String {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || (trimmed[0] != 'A' && trimmed[0] != 'a')) return text
+    val parsed = parseChatError(trimmed)
+    if (parsed.routineKind == "auto_healed" && !parsed.routineName.isNullOrEmpty()) {
+        return formatChatErrorPill(parsed, t)
+    }
+    return text
 }
 @Composable fun ChatErrorCard(store: PebbleStore, text: String, modifier: Modifier = Modifier, inSidebar: Boolean = false, taskId: String? = null, onOpenTask: (() -> Unit)? = null) { val p = LocalPalette.current; val context = LocalContext.current; val parsed = remember(text) { parseChatError(text) }; var showDetail by remember(text) { mutableStateOf(false) }; var copied by remember(text) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
-    LaunchedEffect(showDetail) { if (!showDetail) copied = false }; val meta = remember(parsed.source, parsed.code) { listOfNotNull(parsed.source, parsed.code).joinToString(" · ") }; val pillText = parsed.summary.ifEmpty { store.t("chatErrorTitle") }
+    LaunchedEffect(showDetail) { if (!showDetail) copied = false }; val meta = remember(parsed.source, parsed.code) { listOfNotNull(parsed.source, parsed.code).joinToString(" · ") }; val translate: (String, Map<String, Any>) -> String = { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }; val titleText = formatChatErrorTitle(parsed, translate); val pillText = formatChatErrorPill(parsed, translate)
     Box(modifier = modifier .fillMaxWidth() .padding(vertical = if (inSidebar) 4.dp else 6.dp), contentAlignment = Alignment.Center) { Unit;
         Surface(
             color = p.card,
@@ -516,7 +647,7 @@ internal fun parseChatErrorUncached(input: String): ParsedChatError {
                     Box(modifier = Modifier .size(32.dp) .clip(CircleShape) .background(p.pink), contentAlignment = Alignment.Center) { Unit;
                         Icon(painter = painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.pinkInk, modifier = Modifier.size(16.dp))
                     }
-                    Column(modifier = Modifier.weight(1f)) { Unit; Text(text = store.t("chatErrorTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (meta.isNotEmpty()) { Text(text = meta, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+                    Column(modifier = Modifier.weight(1f)) { Unit; Text(text = titleText, color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (meta.isNotEmpty()) { Text(text = meta, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
                 }
             },
             text = { Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit; if (parsed.hasDetails) { SelectionContainer { Text(text = parsed.summary, color = p.text, fontSize = PebbleFont.body) } }; Box(modifier = Modifier .fillMaxWidth() .heightIn(max = 280.dp) .clip(RoundedCornerShape(12.dp)) .background(p.s1) .border(0.5.dp, p.s2, RoundedCornerShape(12.dp)) .verticalScroll(rememberScrollState()) .padding(horizontal = 12.dp, vertical = 10.dp)) { Unit; SelectionContainer { Text(text = parsed.raw, color = p.text2, fontFamily = MonoFont, fontSize = PebbleFont.caption) } } } },

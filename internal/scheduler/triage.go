@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -48,6 +49,14 @@ func (s *Scheduler) allowRoutineTriage(key, errSig string, now time.Time) bool {
 	st.dailyCount++
 	s.triageState[key] = st
 	return true
+}
+func formatAutoHealedRoutineReply(routineName, errText string) string {
+	name := strings.TrimSpace(routineName)
+	detail := cmp.Or(strings.TrimSpace(errText), "execution failed")
+	if name == "" {
+		return fmt.Sprintf("Auto-healed routine after error: %s", detail)
+	}
+	return fmt.Sprintf("Auto-healed routine %q after error: %s", name, detail)
 }
 func buildRoutineTriagePrompt(sched config.ScheduleConfig, run state.RoutineRun, mode string) string {
 	var b strings.Builder
@@ -122,7 +131,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 		}
 		if reply == "" {
 			if resolved {
-				reply = fmt.Sprintf("Auto-healed routine %q after error: %s", sched.Name, run.Error)
+				reply = formatAutoHealedRoutineReply(cmp.Or(strings.TrimSpace(sched.Name), strings.TrimSpace(rid)), run.Error)
 			} else {
 				s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
 				return

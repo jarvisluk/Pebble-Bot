@@ -49,3 +49,15 @@ func TestBuildRoutineTriagePromptModes(t *testing.T) {
 		t.Fatalf("expected AUTO_HEAL instructions and resolved marker: %s", healPrompt)
 	}
 }
+func TestFormatAutoHealedRoutineReply(t *testing.T) {
+	t.Parallel()
+	if got := formatAutoHealedRoutineReply("Morning Check", "timed out after 600s"); got != `Auto-healed routine "Morning Check" after error: timed out after 600s` {
+		t.Fatalf("unexpected formatted reply: %q", got)
+	}
+	if got := formatAutoHealedRoutineReply(`Disk "Root" Check`, "  "); got != `Auto-healed routine "Disk \"Root\" Check" after error: execution failed` {
+		t.Fatalf("unexpected escaped/default reply: %q", got)
+	}
+	if got := formatAutoHealedRoutineReply("   ", "connection reset"); got != "Auto-healed routine after error: connection reset" {
+		t.Fatalf("unexpected unnamed reply: %q", got)
+	}
+}

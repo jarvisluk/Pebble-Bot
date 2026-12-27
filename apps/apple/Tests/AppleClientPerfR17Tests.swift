@@ -757,6 +757,24 @@ struct AppleClientPerfR17Tests {
         let parsedUni = parseChatErrorUncached(unicodeEscJson)
         expect(parsedUni.summary.contains("Quota exceeded — retry later"), "ChatErrorCard unicode escape fallback parity")
 
+        let routineFailedRaw = #"Routine "Disk Check" failed: opencode failed for bot "ops": context deadline exceeded (HTTP 504)"#
+        let parsedRtFailed = parseChatErrorUncached(routineFailedRaw)
+        expect(parsedRtFailed.routineKind == "failed", "ChatErrorCard routine failed kind")
+        expect(parsedRtFailed.routineName == "Disk Check", "ChatErrorCard routine failed name")
+        expect(parsedRtFailed.source == "opencode", "ChatErrorCard routine failed harness source")
+        expect(parsedRtFailed.code == "HTTP 504", "ChatErrorCard routine failed HTTP code")
+        expect(parsedRtFailed.summary == "context deadline exceeded", "ChatErrorCard routine failed summary")
+        let routineHealedRaw = #"Auto-healed routine "Disk \"Root\" Check" after error: timed out after 600s"#
+        let parsedRtHealed = parseChatErrorUncached(routineHealedRaw)
+        expect(parsedRtHealed.routineKind == "auto_healed", "ChatErrorCard routine auto-healed kind")
+        expect(parsedRtHealed.routineName == #"Disk "Root" Check"#, "ChatErrorCard routine auto-healed unescaped name")
+        expect(parsedRtHealed.summary == "timed out after 600s", "ChatErrorCard routine auto-healed summary")
+        let localizedReceipt = localizeRoutineReceiptText(routineHealedRaw) { key, vars in
+            "\(key)|\(vars["name"] ?? "")|\(vars["summary"] ?? "")"
+        }
+        expect(localizedReceipt == #"chatErrorRoutineAutoHealed|Disk "Root" Check|timed out after 600s"#, "ChatErrorCard localizeRoutineReceiptText")
+        expect(localizeRoutineReceiptText("All checks passed.") { key, _ in key } == "All checks passed.", "ChatErrorCard localizeRoutineReceiptText passthrough")
+
         var errSink = 0
         let errBefore = benchMs(iterations: 3000) {
             for raw in errorPayloads {

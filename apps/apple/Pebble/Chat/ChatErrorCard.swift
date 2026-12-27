@@ -1,6 +1,6 @@
 import SwiftUI
 struct ParsedChatError: Equatable {
-    var source: String?; var code: String?; var summary: String; var raw: String; var hasDetails: Bool
+    var source: String?; var code: String?; var summary: String; var raw: String; var hasDetails: Bool; var routineName: String? = nil; var routineKind: String? = nil
 }
 private final class ParsedChatErrorBox {
     let value: ParsedChatError
@@ -314,10 +314,99 @@ private enum ChatErrorParser {
     }
 
     private static let enExecBytes: [UInt8] = Array("execution failed".utf8)
+    private static let routineBytes: [UInt8] = Array("routine".utf8)
+    private static let autoHealedBytes: [UInt8] = Array("auto-healed".utf8)
+    private static let afterBytes: [UInt8] = Array("after".utf8)
     private static let exitStatusBytes: [UInt8] = Array("exit status ".utf8)
     private static let processExitedBytes: [UInt8] = Array("process exited with code ".utf8)
     private static let commandFailedBytes: [UInt8] = Array("command failed".utf8)
     private static let errorBytes: [UInt8] = Array("error".utf8)
+
+    private static func scanQuotedRoutineName(_ s: String, from openQuote: String.Index) -> (name: String, afterQuote: String.Index)? {
+        let u = s.utf8
+        let end = u.endIndex
+        guard openQuote < end, u[openQuote] == 0x22 /* " */ else { return nil }
+        let contentStart = u.index(after: openQuote)
+        var q = contentStart
+        var hasEscape = false
+        while q < end {
+            let b = u[q]
+            if b == 0x0A { return nil }
+            if b == 0x22 /* " */ {
+                let rawName: String
+                if !hasEscape {
+                    rawName = String(s[contentStart..<q])
+                } else {
+                    var bytes: [UInt8] = []
+                    bytes.reserveCapacity(u.distance(from: contentStart, to: q))
+                    var p = contentStart
+                    while p < q {
+                        let c = u[p]
+                        if c == 0x5C /* \ */ {
+                            let next = u.index(after: p)
+                            if next < q {
+                                let esc = u[next]
+                                if esc == 0x22 || esc == 0x5C {
+                                    bytes.append(esc)
+                                } else {
+                                    bytes.append(0x5C)
+                                    bytes.append(esc)
+                                }
+                                p = u.index(after: next)
+                                continue
+                            }
+                        }
+                        bytes.append(c)
+                        p = u.index(after: p)
+                    }
+                    rawName = String(decoding: bytes, as: UTF8.self)
+                }
+                let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                return (trimmed, u.index(after: q))
+            }
+            if b == 0x5C /* \ */ {
+                hasEscape = true
+                q = u.index(after: q)
+                guard q < end, u[q] != 0x0A else { return nil }
+            }
+            q = u.index(after: q)
+        }
+        return nil
+    }
+
+    static func stripRoutinePrefix(_ text: String) -> (kind: String, name: String, rest: String)? {
+        let u = text.utf8
+        let end = u.endIndex
+        guard let first = u.first else { return nil }
+        let lowerFirst = asciiLower(first)
+        if lowerFirst == 0x72 /* r */ {
+            guard let afterRoutine = matchASCIIWordCI(u, at: u.startIndex, lowerBytes: routineBytes) else { return nil }
+            let quoteIdx = skipWS(text, from: afterRoutine)
+            guard quoteIdx > afterRoutine, let quoted = scanQuotedRoutineName(text, from: quoteIdx) else { return nil }
+            let afterWs1 = skipWS(text, from: quoted.afterQuote)
+            guard afterWs1 > quoted.afterQuote, let afterFailed = matchASCIIWordCI(u, at: afterWs1, lowerBytes: failedBytes) else { return nil }
+            let colonIdx = skipWS(text, from: afterFailed)
+            guard colonIdx < end, u[colonIdx] == 0x3A /* : */ else { return nil }
+            let restStart = skipWS(text, from: u.index(after: colonIdx))
+            return ("failed", quoted.name, String(text[restStart...]).trimmingCharacters(in: .whitespacesAndNewlines))
+        } else if lowerFirst == 0x61 /* a */ {
+            guard let afterHealed = matchASCIIWordCI(u, at: u.startIndex, lowerBytes: autoHealedBytes) else { return nil }
+            let ws1 = skipWS(text, from: afterHealed)
+            guard ws1 > afterHealed, let afterRoutine = matchASCIIWordCI(u, at: ws1, lowerBytes: routineBytes) else { return nil }
+            let quoteIdx = skipWS(text, from: afterRoutine)
+            guard quoteIdx > afterRoutine, let quoted = scanQuotedRoutineName(text, from: quoteIdx) else { return nil }
+            let ws2 = skipWS(text, from: quoted.afterQuote)
+            guard ws2 > quoted.afterQuote, let afterAfter = matchASCIIWordCI(u, at: ws2, lowerBytes: afterBytes) else { return nil }
+            let ws3 = skipWS(text, from: afterAfter)
+            guard ws3 > afterAfter, let afterError = matchASCIIWordCI(u, at: ws3, lowerBytes: errorBytes) else { return nil }
+            let colonIdx = skipWS(text, from: afterError)
+            guard colonIdx < end, u[colonIdx] == 0x3A /* : */ else { return nil }
+            let restStart = skipWS(text, from: u.index(after: colonIdx))
+            return ("auto_healed", quoted.name, String(text[restStart...]).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
+    }
 
     static func stripEnExecPrefix(_ text: String) -> (rest: String, hasContext: Bool)? {
         guard var idx = hasASCIIPrefixCI(text, enExecBytes) else { return nil }
@@ -797,6 +886,13 @@ func parseChatErrorUncached(_ input: String) -> ParsedChatError {
     if raw.isEmpty { return ParsedChatError(source: nil, code: nil, summary: "", raw: "", hasDetails: false) }
     var rest = raw
     var strippedContext = false
+    var routineName: String? = nil
+    var routineKind: String? = nil
+    if let rt = ChatErrorParser.stripRoutinePrefix(rest) {
+        routineKind = rt.kind
+        routineName = rt.name
+        rest = rt.rest
+    }
     if let en = ChatErrorParser.stripEnExecPrefix(rest) {
         strippedContext = en.hasContext
         rest = en.rest
@@ -857,7 +953,38 @@ func parseChatErrorUncached(_ input: String) -> ParsedChatError {
     if shortened.truncated { transformed = true }
     let summary = shortened.summary.isEmpty ? raw : shortened.summary
     let hasDetails = transformed || raw.utf8.contains(0x0A) || strippedContext || hadTrailingSubcode
-    return ParsedChatError(source: source, code: code, summary: summary, raw: raw, hasDetails: hasDetails)
+    return ParsedChatError(source: source, code: code, summary: summary, raw: raw, hasDetails: hasDetails, routineName: routineName, routineKind: routineKind)
+}
+func formatChatErrorTitle(_ parsed: ParsedChatError, t: (String, [String: String]) -> String) -> String {
+    if let name = parsed.routineName, !name.isEmpty {
+        if parsed.routineKind == "failed" { return t("chatErrorRoutineFailedTitle", ["name": name]) }
+        if parsed.routineKind == "auto_healed" { return t("chatErrorRoutineAutoHealedTitle", ["name": name]) }
+    }
+    return t("chatErrorTitle", [:])
+}
+func formatChatErrorPill(_ parsed: ParsedChatError, t: (String, [String: String]) -> String) -> String {
+    if let name = parsed.routineName, !name.isEmpty {
+        if parsed.routineKind == "failed" {
+            return parsed.summary.isEmpty
+                ? t("chatErrorRoutineFailedTitle", ["name": name])
+                : t("chatErrorRoutineFailed", ["name": name, "summary": parsed.summary])
+        }
+        if parsed.routineKind == "auto_healed" {
+            return parsed.summary.isEmpty
+                ? t("chatErrorRoutineAutoHealedTitle", ["name": name])
+                : t("chatErrorRoutineAutoHealed", ["name": name, "summary": parsed.summary])
+        }
+    }
+    return parsed.summary.isEmpty ? t("chatErrorTitle", [:]) : parsed.summary
+}
+func localizeRoutineReceiptText(_ text: String, t: (String, [String: String]) -> String) -> String {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let first = trimmed.utf8.first, first == 0x41 || first == 0x61 else { return text }
+    let parsed = parseChatError(trimmed)
+    if parsed.routineKind == "auto_healed", let name = parsed.routineName, !name.isEmpty {
+        return formatChatErrorPill(parsed, t: t)
+    }
+    return text
 }
 func parseChatError(_ input: String) -> ParsedChatError {
     let key: NSString? = input.utf8.count <= 8192 ? (input as NSString) : nil
@@ -880,7 +1007,9 @@ struct ChatErrorCard: View {
     var body: some View {
         let info = parsed
         let meta = [info.source, info.code].compactMap { $0 }.joined(separator: " · ")
-        let pillText = info.summary.isEmpty ? hub.t("chatErrorTitle") : info.summary
+        let translate: (String, [String: String]) -> String = { key, vars in vars.isEmpty ? hub.t(key) : hub.t(key, vars) }
+        let titleText = formatChatErrorTitle(info, t: translate)
+        let pillText = formatChatErrorPill(info, t: translate)
         let popoverHeight = resolvedPopoverHeight(info: info, meta: meta)
         Button { showDetail = true } label: {
             HStack(spacing: 6) {
@@ -892,7 +1021,7 @@ struct ChatErrorCard: View {
         }.buttonStyle(PressStyle()).sensoryFeedback(.success, trigger: copyFeedbackSeq).accessibilityLabel(pillText).accessibilityHint(hub.t("chatErrorShowDetails"))
         .popover(isPresented: $showDetail) {
             HubSheetScaffold(
-                title: hub.t("chatErrorTitle"),
+                title: titleText,
                 closeTitle: hub.t("close"),
                 onClose: { showDetail = false },
                 actionTitle: copied ? hub.t("copied") : hub.t("copy"),

@@ -375,6 +375,13 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             val (assistantImages, assistantFiles) = remember(allMedia) { partitionMessageMedia(allMedia) }
             val hasImages = assistantImages.isNotEmpty()
             val isRoutine = msg.from.orEmpty().startsWith("routine:")
+            val displayBody = remember(msg.body, isRoutine, store.langRevision) {
+                if (isRoutine && msg.body.isNotEmpty()) {
+                    localizeRoutineReceiptText(msg.body) { k, vars -> if (vars.isEmpty()) store.t(k) else store.t(k, vars) }
+                } else {
+                    msg.body
+                }
+            }
             val taskStage = msg.stage?.takeIf {
                 it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
                     !it.taskId.isNullOrBlank() &&
@@ -384,7 +391,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
             val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
-            val showBubble = isRoutine || msg.replyTo != null || msg.body.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && metaText.isNotEmpty()) || taskStage != null
+            val showBubble = isRoutine || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && metaText.isNotEmpty()) || taskStage != null
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showBubble) {
             ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
@@ -404,8 +411,8 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                         Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val from = msg.from.orEmpty(); if (from.startsWith("routine:")) { Text(text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))), color = p.accent, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }
                             msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = false, onJump = onJumpToMessage) }
-                            if (msg.body.isNotEmpty()) {
-                                val isCollapsible = remember(msg.body) { shouldCollapseBubbleText(msg.body) }
+                            if (displayBody.isNotEmpty()) {
+                                val isCollapsible = remember(displayBody) { shouldCollapseBubbleText(displayBody) }
                                 val msgCtx = remember(msg.role, msg.originHost) {
                                     MarkdownMessageContext(role = msg.role, originHost = msg.originHost)
                                 }
@@ -413,7 +420,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         LocalMarkdownMessageContext provides msgCtx,
                                     ) {
-                                        MarkdownText(text = msg.body, selectable = !hasActionMenu)
+                                        MarkdownText(text = displayBody, selectable = !hasActionMenu)
                                     }
                                 } else {
                                     var localExpanded by rememberSaveable(msg.id) { mutableStateOf(false) }
@@ -438,7 +445,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalMarkdownMessageContext provides msgCtx,
                                         ) {
-                                            MarkdownText(text = msg.body, selectable = !hasActionMenu)
+                                            MarkdownText(text = displayBody, selectable = !hasActionMenu)
                                         }
                                     }
                                 }

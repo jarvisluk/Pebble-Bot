@@ -204,7 +204,11 @@ func TestBotStatusRoutineErrorCountAndCacheInvalidation(t *testing.T) {
 	tbMust(t, h.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "ops", RoutineID: "job-watch", LastExitCode: 0, LastHash: "okhash"}))
 	assertErrCount(0, "after watch exit 0 recovery")
 	msg := h.AppendRoutineError("ops", "Job Run", "context deadline exceeded")
-	tbFailIf(t, msg.Role != "system" || msg.From != "error" || !strings.Contains(msg.Text, `Routine "Job Run" failed: context deadline exceeded`), "unexpected routine error chat message: %+v", msg)
+	tbFailIf(t, msg.Role != "system" || msg.From != "error" || msg.Text != `Routine "Job Run" failed: context deadline exceeded`, "unexpected routine error chat message: %+v", msg)
+	msgTask := h.AppendRoutineErrorWithTask("ops", `Disk "Root" Check`, "  ", "tsk_rt_1")
+	tbFailIf(t, msgTask.Text != `Routine "Disk \"Root\" Check" failed: execution failed` || msgTask.Stage == nil || msgTask.Stage.TaskID != "tsk_rt_1", "unexpected routine error task message: %+v", msgTask)
+	msgUnnamed := h.AppendRoutineError("ops", "  ", "permission denied")
+	tbFailIf(t, msgUnnamed.Text != "permission denied", "unexpected unnamed routine error: %+v", msgUnnamed)
 }
 func ptrString(s string) *string { return &s }
 

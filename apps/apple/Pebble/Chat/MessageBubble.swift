@@ -342,7 +342,8 @@ struct MessageBubble: View {
             let (assistantImages, assistantFiles) = partitionMessageMedia(msg.media)
             let hasImages = !assistantImages.isEmpty
             let isRoutine = msg.from?.hasPrefix("routine:") ?? false
-            let hasBody = !fastTrimWhitespace(msg.body).isEmpty
+            let displayBody = (isRoutine && !msg.body.isEmpty) ? localizeRoutineReceiptText(msg.body, t: { key, vars in vars.isEmpty ? hub.t(key) : hub.t(key, vars) }) : msg.body
+            let hasBody = !fastTrimWhitespace(displayBody).isEmpty
             let hasTaskFooter: Bool = {
                 guard let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) else { return false }
                 return true
@@ -364,9 +365,9 @@ struct MessageBubble: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
                             if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
-                            if !msg.body.isEmpty {
-                                let canFold = ChatBubbleFold.shouldCollapse(role: msg.role, text: msg.body)
-                                let bodyView = MarkdownText(text: msg.body)
+                            if !displayBody.isEmpty {
+                                let canFold = ChatBubbleFold.shouldCollapse(role: msg.role, text: displayBody)
+                                let bodyView = MarkdownText(text: displayBody)
                                     .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
                                 if canFold {
                                     CollapsibleAssistantBody(isExpanded: isExpanded, onToggle: onToggleExpand) {

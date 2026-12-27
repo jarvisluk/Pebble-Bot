@@ -1,3 +1,31 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { parseChatError } from './chatError.ts'; test('parseChatError summarizes verbose magpie 404 model list errors cleanly', () => { const raw = '执行失败: opencode failed for bot "assistant": Acer: magpie knows no model "antigravity-work/auto"; did you mean trae-cn/doubao-for-auto, auto/glm-5.3-flash, auto/hy4free? Name a model as provider/model (as /v1/models lists it), a routing group\'s id or name, or a bare model id; it has agy-cli/claude-opus-5-5, agy-cli/claude-sonnet-5-5, google/gemini-3.8-flash (HTTP 404, not_found_error)'; const parsed = parseChatError(raw); assert.equal(parsed.source, 'opencode'); assert.equal(parsed.code, 'HTTP 404'); assert.equal(parsed.summary, 'Acer: magpie knows no model "antigravity-work/auto"; did you mean trae-cn/doubao-for-auto, auto/glm-5.3-flash, auto/hy4free?'); assert.equal(parsed.hasDetails, true); assert.equal(parsed.raw, raw); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { formatChatErrorPill, formatChatErrorTitle, localizeRoutineReceiptText, parseChatError } from './chatError.ts'; import { en } from './i18n/en.ts'; import { zhCN } from './i18n/zh-CN.ts';
+const makeT = (dict) => (k, vars) => { let s = dict[k] ?? k; if (vars) { for (const [vk, vv] of Object.entries(vars)) s = s.replaceAll(`{${vk}}`, String(vv)); } return s; }; test('parseChatError summarizes verbose magpie 404 model list errors cleanly', () => { const raw = '执行失败: opencode failed for bot "assistant": Acer: magpie knows no model "antigravity-work/auto"; did you mean trae-cn/doubao-for-auto, auto/glm-5.3-flash, auto/hy4free? Name a model as provider/model (as /v1/models lists it), a routing group\'s id or name, or a bare model id; it has agy-cli/claude-opus-5-5, agy-cli/claude-sonnet-5-5, google/gemini-3.8-flash (HTTP 404, not_found_error)'; const parsed = parseChatError(raw); assert.equal(parsed.source, 'opencode'); assert.equal(parsed.code, 'HTTP 404'); assert.equal(parsed.summary, 'Acer: magpie knows no model "antigravity-work/auto"; did you mean trae-cn/doubao-for-auto, auto/glm-5.3-flash, auto/hy4free?'); assert.equal(parsed.hasDetails, true); assert.equal(parsed.raw, raw); });
 test('parseChatError keeps short plain errors compact without redundant details toggle', () => { const parsed = parseChatError('Execution failed: context deadline exceeded'); assert.equal(parsed.source, undefined); assert.equal(parsed.code, undefined); assert.equal(parsed.summary, 'context deadline exceeded'); assert.equal(parsed.hasDetails, false); }); test('parseChatError extracts harness and HTTP code from short errors', () => { const parsed = parseChatError('Execution failed: claude failed for bot "coder": Invalid API key (HTTP 401)'); assert.equal(parsed.source, 'claude'); assert.equal(parsed.code, 'HTTP 401'); assert.equal(parsed.summary, 'Invalid API key'); assert.equal(parsed.hasDetails, false); }); test('parseChatError extracts readable message from embedded JSON error payloads', () => { const raw = 'Execution failed: codex failed for bot "dev": HTTP 429: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}'; const parsed = parseChatError(raw); assert.equal(parsed.source, 'codex'); assert.equal(parsed.code, 'HTTP 429'); assert.equal(parsed.summary, 'You exceeded your current quota, please check your plan and billing details.'); assert.equal(parsed.hasDetails, true); }); test('parseChatError skips generic exit status first line in multiline stderr', () => { const raw = 'Execution failed: pi failed for bot "assistant": exit status 1\nError: ENOENT: no such file or directory, open \'/tmp/a.txt\'\n    at Object.openSync (node:fs:581:18)'; const parsed = parseChatError(raw); assert.equal(parsed.source, 'pi'); assert.equal(parsed.summary, 'Error: ENOENT: no such file or directory, open \'/tmp/a.txt\''); assert.equal(parsed.hasDetails, true); });
 test('parseChatError marks fatal session prompt-prefixed errors as having details', () => { const raw = 'Execution failed (refactor auth middleware): claude failed for bot "dev": prompt is too long'; const parsed = parseChatError(raw); assert.equal(parsed.source, 'claude'); assert.equal(parsed.summary, 'prompt is too long'); assert.equal(parsed.hasDetails, true); });
+test('parseChatError parses routine failure prefixes and localizes titles and pills', () => {
+  const raw = 'Routine "Disk Check" failed: opencode failed for bot "ops": context deadline exceeded (HTTP 504)';
+  const parsed = parseChatError(raw);
+  assert.equal(parsed.routineKind, 'failed');
+  assert.equal(parsed.routineName, 'Disk Check');
+  assert.equal(parsed.source, 'opencode');
+  assert.equal(parsed.code, 'HTTP 504');
+  assert.equal(parsed.summary, 'context deadline exceeded');
+  assert.equal(parsed.hasDetails, false);
+  const tZh = makeT(zhCN);
+  const tEn = makeT(en);
+  assert.equal(formatChatErrorTitle(parsed, tZh), tZh('chatErrorRoutineFailedTitle', { name: 'Disk Check' }));
+  assert.equal(formatChatErrorPill(parsed, tZh), tZh('chatErrorRoutineFailed', { name: 'Disk Check', summary: 'context deadline exceeded' }));
+  assert.equal(formatChatErrorPill(parsed, tEn), 'Routine "Disk Check" failed: context deadline exceeded');
+});
+test('parseChatError unescapes quoted routine names and parses auto-healed routine receipts', () => {
+  const raw = 'Auto-healed routine "Disk \\"Root\\" Check" after error: timed out after 600s';
+  const parsed = parseChatError(raw);
+  assert.equal(parsed.routineKind, 'auto_healed');
+  assert.equal(parsed.routineName, 'Disk "Root" Check');
+  assert.equal(parsed.summary, 'timed out after 600s');
+  assert.equal(parsed.hasDetails, false);
+  const tZh = makeT(zhCN);
+  assert.equal(formatChatErrorTitle(parsed, tZh), tZh('chatErrorRoutineAutoHealedTitle', { name: 'Disk "Root" Check' }));
+  assert.equal(localizeRoutineReceiptText(raw, tZh), tZh('chatErrorRoutineAutoHealed', { name: 'Disk "Root" Check', summary: 'timed out after 600s' }));
+  assert.equal(localizeRoutineReceiptText('All checks passed.', tZh), 'All checks passed.');
+});
