@@ -2075,22 +2075,83 @@ var (
 )
 
 func readBoundedBody(r io.Reader, contentLength, maxBytes int64) ([]byte, bool, error) {
-	if contentLength == 0 {
-		return []byte{}, false, nil
-	}
 	if contentLength > maxBytes {
 		return nil, true, nil
+	}
+	if contentLength == 0 {
+		var extra [1]byte
+		en, rerr := r.Read(extra[:])
+		if en == 0 {
+			if rerr == nil || errors.Is(rerr, io.EOF) {
+				return []byte{}, false, nil
+			}
+			return nil, false, rerr
+		}
+		if maxBytes <= 0 {
+			return nil, true, nil
+		}
+		pb := syncerBodyBufPool.Get().(*bytes.Buffer)
+		pb.Reset()
+		pb.Write(extra[:en])
+		var readErr error
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				readErr = rerr
+			}
+		} else {
+			_, readErr = pb.ReadFrom(io.LimitReader(r, maxBytes+1-int64(en)))
+		}
+		tooLarge := int64(pb.Len()) > maxBytes
+		var out []byte
+		if !tooLarge {
+			out = make([]byte, pb.Len())
+			copy(out, pb.Bytes())
+		}
+		if pb.Cap() <= 256<<10 {
+			pb.Reset()
+			syncerBodyBufPool.Put(pb)
+		}
+		return out, tooLarge, readErr
 	}
 	if contentLength > 0 {
 		buf := make([]byte, contentLength)
 		n, err := io.ReadFull(r, buf)
-		if err == nil {
-			return buf, false, nil
+		if err != nil {
+			return buf[:n], false, err
 		}
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return buf[:n], false, nil
+		var extra [1]byte
+		en, perr := r.Read(extra[:])
+		if en == 0 {
+			if perr == nil || errors.Is(perr, io.EOF) {
+				return buf, false, nil
+			}
+			return buf, false, perr
 		}
-		return buf[:n], false, err
+		if contentLength == maxBytes {
+			return nil, true, nil
+		}
+		if perr != nil {
+			if errors.Is(perr, io.EOF) {
+				return append(buf, extra[:en]...), false, nil
+			}
+			return append(buf, extra[:en]...), false, perr
+		}
+		pb := syncerBodyBufPool.Get().(*bytes.Buffer)
+		pb.Reset()
+		pb.Write(buf)
+		pb.Write(extra[:en])
+		_, readErr := pb.ReadFrom(io.LimitReader(r, maxBytes+1-contentLength-int64(en)))
+		tooLarge := int64(pb.Len()) > maxBytes
+		var out []byte
+		if !tooLarge {
+			out = make([]byte, pb.Len())
+			copy(out, pb.Bytes())
+		}
+		if pb.Cap() <= 256<<10 {
+			pb.Reset()
+			syncerBodyBufPool.Put(pb)
+		}
+		return out, tooLarge, readErr
 	}
 	buf := syncerBodyBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
