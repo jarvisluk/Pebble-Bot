@@ -699,10 +699,7 @@ func scanCompactionBlockRow(scanner rowScanner) (CompactionBlock, error) {
 	return b, nil
 }
 
-func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error) {
-	if s == nil || s.db == nil {
-		return CompactionBlock{}, errors.New("store is not initialized")
-	}
+func normalizeCompactionBlockForInsert(b CompactionBlock) (CompactionBlock, string, string, string, string, string) {
 	b.ID = strings.TrimSpace(b.ID)
 	if b.ID == "" {
 		b.ID = "cmp_" + randomIDSuffix(4)
@@ -722,13 +719,37 @@ func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error
 	} else {
 		b.CreatedAt = NormalizeTimestampUTC(b.CreatedAt)
 	}
-
 	b.Goal = strings.TrimSpace(b.Goal)
-	keyFilesJSON := encodeCompactionStringSliceJSON(b.KeyFiles)
-	openTasksJSON := encodeCompactionStringSliceJSON(b.OpenTasks)
-	confirmedJSON := encodeCompactionStringSliceJSON(b.ConfirmedDecisions)
-	activeErrorsJSON := encodeCompactionStringSliceJSON(b.ActiveErrors)
-	childIDsJSON := encodeCompactionStringSliceJSON(b.ChildBlockIDs)
+	return b,
+		encodeCompactionStringSliceJSON(b.KeyFiles),
+		encodeCompactionStringSliceJSON(b.OpenTasks),
+		encodeCompactionStringSliceJSON(b.ConfirmedDecisions),
+		encodeCompactionStringSliceJSON(b.ActiveErrors),
+		encodeCompactionStringSliceJSON(b.ChildBlockIDs)
+}
+
+func cleanSupersedeChildIDs(childIDs []string, parentID string) []string {
+	seen := make(map[string]struct{}, len(childIDs))
+	cleaned := make([]string, 0, len(childIDs))
+	for _, raw := range childIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || id == parentID {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+	return cleaned
+}
+
+func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error) {
+	if s == nil || s.db == nil {
+		return CompactionBlock{}, errors.New("store is not initialized")
+	}
+	b, keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDsJSON := normalizeCompactionBlockForInsert(b)
 
 	res, err := s.db.Exec(
 		compactionInsertSQL,
@@ -760,6 +781,79 @@ func (s *Store) CreateCompactionBlock(b CompactionBlock) (CompactionBlock, error
 	}
 
 	return b, nil
+}
+
+// DistillCompactionBlocks atomically inserts parent and marks childIDs as superseded by parent.ID
+// in a single SQLite transaction, updating the in-memory cache under a single write lock only
+// after commit and emitting event-log bridge notifications after releasing the lock.
+func (s *Store) DistillCompactionBlocks(parent CompactionBlock, childIDs []string) (CompactionBlock, error) {
+	if s == nil || s.db == nil {
+		return CompactionBlock{}, errors.New("store is not initialized")
+	}
+	parent, keyFilesJSON, openTasksJSON, confirmedJSON, activeErrorsJSON, childIDsJSON := normalizeCompactionBlockForInsert(parent)
+	cleaned := cleanSupersedeChildIDs(childIDs, parent.ID)
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return CompactionBlock{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		compactionInsertSQL,
+		parent.ID, parent.BotID, parent.SessionID, parent.Tier, parent.Topic, parent.Summary,
+		keyFilesJSON, openTasksJSON, parent.Goal,
+		confirmedJSON, activeErrorsJSON,
+		parent.FromMsgID, parent.ToMsgID,
+		parent.MsgCount, parent.TokenBefore, parent.TokenAfter, childIDsJSON,
+		parent.SupersededBy, parent.CreatedAt,
+	)
+	if err != nil {
+		return CompactionBlock{}, err
+	}
+	var rowID int64
+	if res != nil {
+		rowID, _ = res.LastInsertId()
+	}
+
+	if len(cleaned) > 0 {
+		placeholders := make([]string, len(cleaned))
+		args := make([]any, 0, len(cleaned)+1)
+		args = append(args, parent.ID)
+		for i, id := range cleaned {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		if _, err := tx.Exec(
+			`UPDATE compaction_blocks SET superseded_by = ? WHERE id IN (`+strings.Join(placeholders, ",")+`)`,
+			args...,
+		); err != nil {
+			return CompactionBlock{}, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return CompactionBlock{}, err
+	}
+
+	c := &s.compactionCache
+	c.mu.Lock()
+	if c.hydrated.Load() {
+		c.insertLocked(newCompactionBlockEntry(parent, rowID))
+		if len(cleaned) > 0 {
+			c.supersedeLocked(cleaned, parent.ID)
+		}
+	}
+	c.mu.Unlock()
+
+	if bridge := s.compactionCache.eventBridge.Load(); bridge != nil {
+		_, _ = bridge.RecordCompactionBlock(context.Background(), parent)
+		if len(cleaned) > 0 {
+			_, _ = bridge.RecordCompactionBlockSupersession(context.Background(), cleaned, parent.ID, parent.BotID)
+		}
+	}
+
+	return parent, nil
 }
 
 func (s *Store) attachCompactionEventBridge(b *EventLogBridge) {
@@ -946,19 +1040,7 @@ func (s *Store) SupersedeCompactionBlocks(childIDs []string, parentBlockID strin
 	if parentID == "" {
 		return errors.New("parent block id is required")
 	}
-	seen := make(map[string]struct{}, len(childIDs))
-	cleaned := make([]string, 0, len(childIDs))
-	for _, raw := range childIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" || id == parentID {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		cleaned = append(cleaned, id)
-	}
+	cleaned := cleanSupersedeChildIDs(childIDs, parentID)
 	if len(cleaned) == 0 {
 		return nil
 	}
