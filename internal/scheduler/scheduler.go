@@ -1608,6 +1608,19 @@ func isProbeTimeoutError(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
 }
+func isTransientProbeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isProbeTimeoutError(err) || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "canceled by remote") ||
+		strings.Contains(msg, "error code 1028") ||
+		strings.Contains(msg, "http2: stream closed") ||
+		strings.Contains(msg, "connection reset by peer")
+}
 func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) probeResult {
 	target, err := classifyPeerTarget(peerURL)
 	if err != nil {
@@ -1651,7 +1664,7 @@ func probeHealthzWithMeshStatus(ctx context.Context, peerURL string, tsDial func
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		if !isProbeTimeoutError(err) && checkTransportAlive(ctx, target, tsDial, meshNode) {
+		if !isTransientProbeError(err) && checkTransportAlive(ctx, target, tsDial, meshNode) {
 			return probeResult{status: probeMismatch, detail: fmt.Sprintf("handshake_mismatch: higher-priority peer %q transport alive but health probe failed: %v", target.cleanLink, err)}
 		}
 		return probeResult{status: probeUnreachable}

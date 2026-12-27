@@ -219,6 +219,22 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     @MainActor var onOpenURLs: (([URL]) -> Void)?
     @MainActor var onWillTerminateMain: (() -> Void)?
     @MainActor private var didFinishLaunching = false
+    @MainActor private var sigtermSource: DispatchSourceSignal?
+    @MainActor private func installGracefulSigtermHandler() {
+        guard sigtermSource == nil else { return }
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                self?.sigtermSource?.cancel()
+                self?.sigtermSource = nil
+                ClientDiagnosticsLogger.shared.markCleanExit()
+                NSApp.terminate(nil)
+            }
+        }
+        source.resume()
+        sigtermSource = source
+    }
     func applicationWillFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
             let isReg = RegressionLaunchConfig.fromProcessEnvironment() != nil
@@ -231,6 +247,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
         MainActor.assumeIsolated {
+            installGracefulSigtermHandler()
             ClientDiagnosticsLogger.shared.startSession()
             if let reg = RegressionLaunchConfig.fromProcessEnvironment() {
                 let effectiveTheme = reg.initialRoute?.theme ?? reg.theme ?? normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme"))

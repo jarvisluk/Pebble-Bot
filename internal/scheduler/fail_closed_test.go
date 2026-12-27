@@ -8,6 +8,8 @@ import (
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -349,5 +351,46 @@ func TestHealthProbeTimeoutTreatedAsUnreachableNotHandshakeMismatch(t *testing.T
 	res := probeHealthzWithMeshStatus(ctx, srv.URL, nil, nil)
 	if res.status != probeUnreachable {
 		t.Fatalf("expected timeout on alive listener to return probeUnreachable (not handshake_mismatch), got status=%v detail=%q", res.status, res.detail)
+	}
+}
+
+func TestIsTransientProbeErrorTreatsQUICRemoteStreamCancel1028AsTransient(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "quic_1028", err: errors.New(`Get "http://mesh.local/healthz": stream 1816 canceled by remote with error code 1028`), want: true},
+		{name: "quic_remote_cancel", err: errors.New(`stream 24 canceled by remote with error code 0`), want: true},
+		{name: "http2_stream_closed", err: errors.New(`http2: stream closed`), want: true},
+		{name: "eof", err: io.EOF, want: true},
+		{name: "tls_cert_mismatch", err: errors.New(`x509: certificate signed by unknown authority`), want: false},
+	}
+	for _, tc := range cases {
+		if got := isTransientProbeError(tc.err); got != tc.want {
+			t.Errorf("%s: isTransientProbeError(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestHealthProbeRemoteCloseTreatedAsUnreachableNotHandshakeMismatch(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res := probeHealthzWithMeshStatus(ctx, srv.URL, nil, nil)
+	if res.status != probeUnreachable {
+		t.Fatalf("expected remote close on alive listener to return probeUnreachable (not handshake_mismatch), got status=%v detail=%q", res.status, res.detail)
 	}
 }

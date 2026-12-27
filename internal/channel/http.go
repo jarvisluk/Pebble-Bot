@@ -65,6 +65,8 @@ type HTTPServer struct {
 	updater                                             *update.Manager
 	bundleSem                                           chan struct{}
 	peerAutoUpdateIdleOverride                          time.Duration
+	peerAutoFollowCooldown                              time.Duration
+	lastAutoFollowAt                                    time.Time
 	tailcat                                             tailcatServe
 	tailscale                                           tailscaleServe
 	meshHTTP                                            meshHTTPServe

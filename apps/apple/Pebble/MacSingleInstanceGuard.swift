@@ -254,6 +254,7 @@ final class MacSingleInstanceGuard {
                 currentPID: currentPID,
                 revealWindow: revealWindow
             )
+            ClientDiagnosticsLogger.shared.markCleanExit()
             Darwin.exit(0)
 
         case .acquired(let lock):
@@ -271,6 +272,7 @@ final class MacSingleInstanceGuard {
                         currentPID: currentPID,
                         revealWindow: revealWindow
                     )
+                    ClientDiagnosticsLogger.shared.markCleanExit()
                     Darwin.exit(0)
                 }
             }
@@ -291,6 +293,7 @@ final class MacSingleInstanceGuard {
                         currentPID: currentPID,
                         revealWindow: revealWindow
                     )
+                    ClientDiagnosticsLogger.shared.markCleanExit()
                     Darwin.exit(0)
                 }
             }

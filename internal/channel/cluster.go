@@ -771,6 +771,8 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	}
 	s.maybeAutoFollowPeerUpdate(ctx, filtered, nextObs)
 }
+const defaultPeerAutoFollowCooldown = 5 * time.Minute
+
 func (s *HTTPServer) maybeAutoFollowPeerUpdate(
 	ctx context.Context,
 	peers []config.SyncPeerConfig,
@@ -786,13 +788,23 @@ func (s *HTTPServer) maybeAutoFollowPeerUpdate(
 			return
 		}
 	}
+	cooldown := s.peerAutoFollowCooldown
+	if cooldown <= 0 {
+		cooldown = defaultPeerAutoFollowCooldown
+	}
+	now := time.Now()
+	s.fleetObsMu.Lock()
+	inCooldown := !s.lastAutoFollowAt.IsZero() && now.Sub(s.lastAutoFollowAt) < cooldown
+	s.fleetObsMu.Unlock()
+	if inCooldown {
+		return
+	}
 	selfVer := mgr.CurrentVersion()
 	selfTarget := mgr.InstallTarget()
 	var (
-		bestPeer   config.SyncPeerConfig
-		bestObs    cluster.PeerObservation
-		bestRank   int
-		foundBest  bool
+		bestPeer  config.SyncPeerConfig
+		bestObs   cluster.PeerObservation
+		foundBest bool
 	)
 	for _, p := range peers {
 		obs, ok := obsByID[p.ID]
@@ -809,32 +821,28 @@ func (s *HTTPServer) maybeAutoFollowPeerUpdate(
 		if !update.IsNewer(candV.Normalized, selfVer) {
 			continue
 		}
-		nativeMatch := obs.SelfBundleSupported && canPeerServeNative(obs, runtime.GOOS, runtime.GOARCH, selfTarget.Kind)
-		peerRank := 0
-		if nativeMatch {
-			peerRank = 2
-		} else if obs.ArtifactRelaySupported {
-			peerRank = 1
+		if !obs.SelfBundleSupported || !canPeerServeNative(obs, runtime.GOOS, runtime.GOARCH, selfTarget.Kind) {
+			continue
 		}
 		if mgr.IsPeerVersionSkipped(candV.Normalized) {
-			if peerRank == 0 || mgr.IsPeerVersionPermanentlyFailed(candV.Normalized) {
-				continue
-			}
-			mgr.ClearPeerFailure(candV.Normalized)
+			continue
 		}
 		if !foundBest {
-			bestPeer, bestObs, bestRank, foundBest = p, obs, peerRank, true
+			bestPeer, bestObs, foundBest = p, obs, true
 			continue
 		}
 		bestV, _ := update.ParseVersion(bestObs.Version)
-		if peerRank > bestRank || (peerRank == bestRank && update.Compare(candV, bestV) > 0) {
-			bestPeer, bestObs, bestRank = p, obs, peerRank
+		if update.Compare(candV, bestV) > 0 {
+			bestPeer, bestObs = p, obs
 		}
 	}
 	if !foundBest {
 		return
 	}
-	log.Printf("[update] mesh auto-follow selected peer=%s version=%s rank=%d (self=%s)", bestPeer.ID, bestObs.Version, bestRank, selfVer)
+	s.fleetObsMu.Lock()
+	s.lastAutoFollowAt = now
+	s.fleetObsMu.Unlock()
+	log.Printf("[update] mesh auto-follow selected peer=%s version=%s os=%s/%s kind=%s (self=%s)", bestPeer.ID, bestObs.Version, bestObs.OS, bestObs.Arch, bestObs.InstallKind, selfVer)
 	idleSec := update.DefaultPeerIdleSeconds
 	idleWait := s.peerAutoUpdateIdleOverride
 	if idleWait > 0 {

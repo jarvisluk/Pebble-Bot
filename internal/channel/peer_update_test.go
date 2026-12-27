@@ -300,3 +300,57 @@ func TestReleaseArtifactEndpointAndUpdateOfferPush(t *testing.T) {
 	srv.fleetObsMu.Unlock()
 	tbFailIf(t, !ok || obs.Version != "0.6.0" || !obs.ArtifactRelaySupported, "expected peer-x observation to record 0.6.0 with artifactRelaySupported=true, got %+v (ok=%v)", obs, ok)
 }
+
+func TestMeshAutoFollowFiltersTargetPlatformAndEnforcesCooldown(t *testing.T) {
+	tbIf(runtime.GOOS == "windows", func() { t.Skip("unix-only self-update test") })
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pebble")
+	writeChannelFakePebbleBinary(t, bin, "0.1.0", "old1111")
+	srv, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "tok-self"},
+		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
+	}`)
+	srv.peerAutoUpdateIdleOverride = 20 * time.Millisecond
+	srv.peerAutoFollowCooldown = 10 * time.Minute
+	srv.SetUpdater(update.NewManager(update.Options{StateDir: filepath.Join(dir, "state"), CurrentVersion: "0.1.0", InstallTargetPath: bin}))
+
+	otherOS := "linux"
+	if runtime.GOOS == "linux" {
+		otherOS = "darwin"
+	}
+	peers := []config.SyncPeerConfig{{ID: "peer-other", Label: "Other OS", URL: "http://127.0.0.1:1", Token: "tok"}}
+	srv.maybeAutoFollowPeerUpdate(context.Background(), peers, map[string]cluster.PeerObservation{
+		"peer-other": {
+			HostID:                 "peer-other",
+			Online:                 true,
+			Version:                "0.2.0",
+			OS:                     otherOS,
+			Arch:                   runtime.GOARCH,
+			InstallKind:            update.InstallKindBinary,
+			SelfBundleSupported:    true,
+			ArtifactRelaySupported: true,
+		},
+	})
+	if st := srv.updateManager().Status(); update.IsApplyingState(st.State) {
+		t.Fatalf("expected incompatible OS peer to be filtered out, got state=%q", st.State)
+	}
+
+	// Simulate recent auto-follow within cooldown window: even a matching native peer must be deferred.
+	srv.fleetObsMu.Lock()
+	srv.lastAutoFollowAt = time.Now()
+	srv.fleetObsMu.Unlock()
+	srv.maybeAutoFollowPeerUpdate(context.Background(), []config.SyncPeerConfig{{ID: "peer-native", Label: "Native", URL: "http://127.0.0.1:1", Token: "tok"}}, map[string]cluster.PeerObservation{
+		"peer-native": {
+			HostID:              "peer-native",
+			Online:              true,
+			Version:             "0.2.0",
+			OS:                  runtime.GOOS,
+			Arch:                runtime.GOARCH,
+			InstallKind:         update.InstallKindBinary,
+			SelfBundleSupported: true,
+		},
+	})
+	if st := srv.updateManager().Status(); update.IsApplyingState(st.State) {
+		t.Fatalf("expected cooldown to defer auto-follow update, got state=%q", st.State)
+	}
+}
