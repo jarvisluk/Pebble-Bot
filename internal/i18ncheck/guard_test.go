@@ -54,8 +54,15 @@ var (
 )
 
 type cachedFile struct {
+	once sync.Once
 	data []byte
 	err  error
+}
+
+type cachedStrip struct {
+	once   sync.Once
+	lines  []string
+	joined string
 }
 
 func repoRoot(t *testing.T) string {
@@ -70,13 +77,12 @@ func repoRoot(t *testing.T) string {
 }
 
 func readFileCached(path string) ([]byte, error) {
-	if v, ok := fileCache.Load(path); ok {
-		cf := v.(cachedFile)
-		return cf.data, cf.err
-	}
-	data, err := os.ReadFile(path)
-	fileCache.Store(path, cachedFile{data: data, err: err})
-	return data, err
+	v, _ := fileCache.LoadOrStore(path, &cachedFile{})
+	cf := v.(*cachedFile)
+	cf.once.Do(func() {
+		cf.data, cf.err = os.ReadFile(path)
+	})
+	return cf.data, cf.err
 }
 
 func hasNonASCII(b []byte) bool {
@@ -89,21 +95,21 @@ func hasNonASCII(b []byte) bool {
 }
 
 func stripCommentsCached(path string, raw []byte, ext string) []string {
-	if v, ok := strippedCache.Load(path); ok {
-		return v.([]string)
-	}
-	out := stripCommentsLineByLine(string(raw), ext)
-	strippedCache.Store(path, out)
-	return out
+	v, _ := strippedCache.LoadOrStore(path, &cachedStrip{})
+	cs := v.(*cachedStrip)
+	cs.once.Do(func() {
+		cs.lines = stripCommentsLineByLine(string(raw), ext)
+	})
+	return cs.lines
 }
 
 func stripCommentsJoinedCached(path string, raw []byte, ext string) string {
-	if v, ok := strippedJoinedCache.Load(path); ok {
-		return v.(string)
-	}
-	out := strings.Join(stripCommentsCached(path, raw, ext), "\n")
-	strippedJoinedCache.Store(path, out)
-	return out
+	v, _ := strippedJoinedCache.LoadOrStore(path, &cachedStrip{})
+	cs := v.(*cachedStrip)
+	cs.once.Do(func() {
+		cs.joined = strings.Join(stripCommentsCached(path, raw, ext), "\n")
+	})
+	return cs.joined
 }
 func hasCJK(s string) bool {
 	return checkkit.HasCJK(s)
@@ -251,7 +257,7 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 		}
 	}
 	ktPath := filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt")
-	ktRaw, err := os.ReadFile(ktPath)
+	ktRaw, err := readFileCached(ktPath)
 	if err != nil {
 		t.Fatalf("read StringsEn.kt: %v", err)
 	}
@@ -265,7 +271,7 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 		}
 	}
 	tsPath := filepath.Join(root, "web/src/lib/i18n/en.ts")
-	tsRaw, err := os.ReadFile(tsPath)
+	tsRaw, err := readFileCached(tsPath)
 	if err != nil {
 		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
 	}
@@ -291,7 +297,7 @@ func TestI18nKeyParity(t *testing.T) {
 	tsKeyRe := regexp.MustCompile(`(?m)^\s+([A-Za-z0-9_]+):`)
 
 	readAndroidKeys := func(spec localeClientSpec) map[string]bool {
-		raw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n", spec.AndroidKt))
+		raw, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n", spec.AndroidKt))
 		if err != nil {
 			t.Fatalf("read %s: %v", spec.AndroidKt, err)
 		}
@@ -302,7 +308,7 @@ func TestI18nKeyParity(t *testing.T) {
 		return extractRegexKeys(ktKeyRe, block)
 	}
 	readWebKeys := func(spec localeClientSpec) map[string]bool {
-		raw, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n", spec.WebFile))
+		raw, err := readFileCached(filepath.Join(root, "web/src/lib/i18n", spec.WebFile))
 		if err != nil {
 			t.Fatalf("read web/src/lib/i18n/%s: %v", spec.WebFile, err)
 		}
@@ -339,7 +345,7 @@ func extractBlock(src, startMarker, endMarker string) (string, int) {
 }
 func readJSONKeys(t *testing.T, path string) map[string]bool {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := readFileCached(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -384,14 +390,6 @@ func assertSameKeys(t *testing.T, nameA string, a map[string]bool, nameB string,
 func TestCanonicalI18nSync(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	enScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/en.json"))
-	for _, spec := range allLocaleSpecs[1:] {
-		rel := "i18n/" + spec.Canonical + ".json"
-		locScopes := readCanonicalScopes(t, filepath.Join(root, rel))
-		for _, scope := range []string{"shared", "native", "web_apple", "web_android", "web", "apple", "android"} {
-			assertSameKeys(t, "i18n/en.json:"+scope, enScopes[scope], rel+":"+scope, locScopes[scope])
-		}
-	}
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
 		if pyBin, err = exec.LookPath("python"); err != nil {
@@ -415,14 +413,31 @@ func TestCanonicalI18nSync(t *testing.T) {
 	if len(locales) > 0 {
 		args = append(args, "--locales", strings.Join(locales, ","))
 	}
-	cmd := exec.Command(pyBin, args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("canonical i18n sync check failed (%v):\n%s", err, strings.TrimSpace(string(out)))
+	type pyRes struct {
+		out []byte
+		err error
+	}
+	pyCh := make(chan pyRes, 1)
+	go func() {
+		out, cmdErr := exec.Command(pyBin, args...).CombinedOutput()
+		pyCh <- pyRes{out: out, err: cmdErr}
+	}()
+	enScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/en.json"))
+	for _, spec := range allLocaleSpecs[1:] {
+		rel := "i18n/" + spec.Canonical + ".json"
+		locScopes := readCanonicalScopes(t, filepath.Join(root, rel))
+		for _, scope := range []string{"shared", "native", "web_apple", "web_android", "web", "apple", "android"} {
+			assertSameKeys(t, "i18n/en.json:"+scope, enScopes[scope], rel+":"+scope, locScopes[scope])
+		}
+	}
+	res := <-pyCh
+	if res.err != nil {
+		t.Fatalf("canonical i18n sync check failed (%v):\n%s", res.err, strings.TrimSpace(string(res.out)))
 	}
 }
 func readCanonicalScopes(t *testing.T, path string) map[string]map[string]bool {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := readFileCached(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -625,14 +640,14 @@ func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
 	// 1. Verify every Desktop V2 structured error code has valid snake_case naming,
 	//    exists in all client i18n dictionaries, and is mapped across Web/Apple/Android.
 	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
-	enKtRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
+	enKtRaw, err := readFileCached(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
 	if err != nil {
 		t.Fatalf("read StringsEn.kt: %v", err)
 	}
 	enKtBlock, _ := extractBlock(string(enKtRaw), `internal val enStrings: Map<String, String> = mapOf(`, "\n)")
 	enKt := extractRegexKeys(regexp.MustCompile(`"([^"]+)"\s+to\s+"`), enKtBlock)
 
-	enTsRaw, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/en.ts"))
+	enTsRaw, err := readFileCached(filepath.Join(root, "web/src/lib/i18n/en.ts"))
 	if err != nil {
 		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
 	}
@@ -897,7 +912,7 @@ func TestCanonicalPlaceholderParity(t *testing.T) {
 		Overrides  map[string]map[string]string `json:"overrides"`
 	}
 	loadDoc := func(rel string) (map[string]map[string]string, map[string]map[string]string) {
-		raw, err := os.ReadFile(filepath.Join(root, rel))
+		raw, err := readFileCached(filepath.Join(root, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
@@ -1006,9 +1021,12 @@ func TestLiveActivityStringsParityAndRefs(t *testing.T) {
 		if filepath.Ext(path) != ".swift" {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readFileCached(path)
 		if err != nil {
 			return err
+		}
+		if !bytes.Contains(raw, []byte(`"la.`)) {
+			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
 		for _, m := range laRefRE.FindAllStringSubmatch(string(raw), -1) {
@@ -1190,9 +1208,12 @@ func TestNoDuplicateSectionPickerLabels(t *testing.T) {
 		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
 			return walkErr
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readFileCached(path)
 		if err != nil {
 			return err
+		}
+		if !bytes.Contains(raw, []byte("Section")) || !bytes.Contains(raw, []byte("Picker")) {
+			return nil
 		}
 		src := string(raw)
 		rel, _ := filepath.Rel(root, path)

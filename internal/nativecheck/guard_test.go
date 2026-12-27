@@ -1,6 +1,7 @@
 package nativecheck
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"github.com/jarvisluk/pebble-kit/checkkit"
 	"os"
@@ -22,13 +23,20 @@ var (
 )
 
 type cachedWalk struct {
+	once  sync.Once
 	files []string
 	err   error
 }
 
 type cachedFile struct {
+	once sync.Once
 	data []byte
 	err  error
+}
+
+type cachedStrip struct {
+	once  sync.Once
+	lines []string
 }
 
 func repoRoot(t *testing.T) string {
@@ -43,67 +51,67 @@ func repoRoot(t *testing.T) string {
 }
 
 func readFileCached(path string) ([]byte, error) {
-	if v, ok := fileCache.Load(path); ok {
-		cf := v.(cachedFile)
-		return cf.data, cf.err
-	}
-	data, err := os.ReadFile(path)
-	fileCache.Store(path, cachedFile{data: data, err: err})
-	return data, err
+	v, _ := fileCache.LoadOrStore(path, &cachedFile{})
+	cf := v.(*cachedFile)
+	cf.once.Do(func() {
+		cf.data, cf.err = os.ReadFile(path)
+	})
+	return cf.data, cf.err
 }
 
 func stripCommentsLineByLine(src string) []string {
-	if v, ok := stripCache.Load(src); ok {
-		return v.([]string)
-	}
-	lines := strings.Split(src, "\n")
-	for i, line := range lines {
-		if strings.Contains(line, "nativecheck:allow") {
-			lines[i] = ""
+	key := sha256.Sum256([]byte(src))
+	v, _ := stripCache.LoadOrStore(key, &cachedStrip{})
+	cs := v.(*cachedStrip)
+	cs.once.Do(func() {
+		if strings.Contains(src, "nativecheck:allow") {
+			lines := strings.Split(src, "\n")
+			for i, line := range lines {
+				if strings.Contains(line, "nativecheck:allow") {
+					lines[i] = ""
+				}
+			}
+			src = strings.Join(lines, "\n")
 		}
-	}
-	out := strings.Split(checkkit.StripCommentsLineByLine(strings.Join(lines, "\n")), "\n")
-	stripCache.Store(src, out)
-	return out
+		cs.lines = strings.Split(checkkit.StripCommentsLineByLine(src), "\n")
+	})
+	return cs.lines
 }
 
 func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	t.Helper()
 	key := root + "\x00" + relDir + "\x00" + ext
-	if v, ok := walkCache.Load(key); ok {
-		cw := v.(cachedWalk)
-		if cw.err != nil {
-			t.Fatalf("walk %s: %v", relDir, cw.err)
+	v, _ := walkCache.LoadOrStore(key, &cachedWalk{})
+	cw := v.(*cachedWalk)
+	cw.once.Do(func() {
+		absDir := filepath.Join(root, relDir)
+		if _, err := os.Stat(absDir); os.IsNotExist(err) {
+			return
 		}
-		return cw.files
-	}
-	absDir := filepath.Join(root, relDir)
-	if _, err := os.Stat(absDir); os.IsNotExist(err) {
-		walkCache.Store(key, cachedWalk{})
-		return nil
-	}
-	var files []string
-	err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			if base := d.Name(); base == ".git" || base == "build" || base == ".build" || base == "DerivedData" || base == ".gradle" || strings.HasSuffix(base, "Tests") {
-				return filepath.SkipDir
+		var files []string
+		err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
 			}
+			if d.IsDir() {
+				if base := d.Name(); base == ".git" || base == "build" || base == ".build" || base == "DerivedData" || base == ".gradle" || strings.HasSuffix(base, "Tests") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if filepath.Ext(path) != ext || strings.HasSuffix(path, "Tests.swift") || strings.HasSuffix(path, "Test.kt") {
+				return nil
+			}
+			files = append(files, path)
 			return nil
-		}
-		if filepath.Ext(path) != ext || strings.HasSuffix(path, "Tests.swift") || strings.HasSuffix(path, "Test.kt") {
-			return nil
-		}
-		files = append(files, path)
-		return nil
+		})
+		cw.files = files
+		cw.err = err
 	})
-	walkCache.Store(key, cachedWalk{files: files, err: err})
-	if err != nil {
-		t.Fatalf("walk %s: %v", relDir, err)
+	if cw.err != nil {
+		t.Fatalf("walk %s: %v", relDir, cw.err)
 	}
-	return files
+	return cw.files[:len(cw.files):len(cw.files)]
 }
 
 var applePlatformShellFiles = map[string]bool{"apps/apple/Pebble/API.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/DesktopHostManager.swift": true, "apps/apple/Pebble/DesktopView.swift": true, "apps/apple/Pebble/H264StreamView.swift": true, "apps/apple/Pebble/HubForm.swift": true, "apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/KeyboardAvoidance.swift": true, "apps/apple/Pebble/LiveActivityManager.swift": true, "apps/apple/Pebble/MacMenuBar.swift": true, "apps/apple/Pebble/MacMenuBarRuntime.swift": true, "apps/apple/Pebble/MacSetupView.swift": true, "apps/apple/Pebble/MacSingleInstanceGuard.swift": true, "apps/apple/Pebble/Models.swift": true, "apps/apple/Pebble/PebbleApp.swift": true, "apps/apple/Pebble/PebbleDiagnosticsLogger.swift": true, "apps/apple/Pebble/PermissionsManager.swift": true, "apps/apple/Pebble/DesktopAudioClient.swift": true, "apps/apple/Pebble/PebbleDesktopPermissionsCoordinator.swift": true, "apps/apple/Pebble/PebblePermissionDragGuidePanel.swift": true, "apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PlatformAttachmentPicker.swift": true, "apps/apple/Pebble/PlatformMarkdownSelection.swift": true, "apps/apple/Pebble/PushManager.swift": true, "apps/apple/Pebble/QRScannerView.swift": true, "apps/apple/Pebble/Stage/PebbleConnectProgressView.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true, "apps/apple/Pebble/Store.swift": true, "apps/apple/Pebble/Strings.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/UnboxPermissionsView.swift": true}

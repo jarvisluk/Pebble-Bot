@@ -22,40 +22,80 @@ import (
 	"testing"
 )
 
+var (
+	repoRootOnce  sync.Once
+	repoRootVal   string
+	repoRootErr   error
+	walkGoCache   sync.Map
+	archFileCache sync.Map
+)
+
+type cachedGoWalk struct {
+	once  sync.Once
+	files []string
+	err   error
+}
+
+type cachedArchFile struct {
+	once sync.Once
+	data []byte
+	err  error
+}
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	root, err := checkkit.FindRepoRoot(".")
-	if err != nil {
-		t.Fatal(err)
+	repoRootOnce.Do(func() {
+		repoRootVal, repoRootErr = checkkit.FindRepoRoot(".")
+	})
+	if repoRootErr != nil {
+		t.Fatal(repoRootErr)
 	}
-	return root
+	return repoRootVal
 }
+
+func readArchFileCached(path string) ([]byte, error) {
+	v, _ := archFileCache.LoadOrStore(path, &cachedArchFile{})
+	cf := v.(*cachedArchFile)
+	cf.once.Do(func() {
+		cf.data, cf.err = os.ReadFile(path)
+	})
+	return cf.data, cf.err
+}
+
 func walkGoFiles(t *testing.T, root, relDir string) []string {
 	t.Helper()
-	absDir := filepath.Join(root, relDir)
-	if _, err := os.Stat(absDir); os.IsNotExist(err) {
-		return nil
-	}
-	var files []string
-	if err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	key := root + "\x00" + relDir
+	v, _ := walkGoCache.LoadOrStore(key, &cachedGoWalk{})
+	cw := v.(*cachedGoWalk)
+	cw.once.Do(func() {
+		absDir := filepath.Join(root, relDir)
+		if _, err := os.Stat(absDir); os.IsNotExist(err) {
+			return
 		}
-		if d.IsDir() {
-			if base := d.Name(); base == ".git" || base == "vendor" || base == "testdata" {
-				return filepath.SkipDir
+		var files []string
+		err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
 			}
+			if d.IsDir() {
+				if base := d.Name(); base == ".git" || base == "vendor" || base == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			files = append(files, path)
 			return nil
-		}
-		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		files = append(files, path)
-		return nil
-	}); err != nil {
-		t.Fatalf("walk %s: %v", relDir, err)
+		})
+		cw.files = files
+		cw.err = err
+	})
+	if cw.err != nil {
+		t.Fatalf("walk %s: %v", relDir, cw.err)
 	}
-	return files
+	return cw.files[:len(cw.files):len(cw.files)]
 }
 func hasArchCheckAllow(rawLines []string, startLine, endLine int) bool {
 	if len(rawLines) == 0 {

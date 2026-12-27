@@ -153,7 +153,18 @@ stop_pid_and_wait_port() {
     fi
   fi
   if [ -n "$port" ] && [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ne 3789 ]; then
-    python3 "$SEED_PY" wait-port-free --host 127.0.0.1 --port "$port" --timeout 5.0 || true
+    python3 - "$port" <<'PY' || true
+import socket, sys, time
+port = int(sys.argv[1])
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.2)
+        if s.connect_ex(("127.0.0.1", port)) != 0:
+            sys.exit(0)
+    time.sleep(0.05)
+sys.exit(1)
+PY
   fi
 }
 wait_healthz() {
@@ -256,26 +267,6 @@ cmd_start() {
       exit 1
     fi
   fi
-  if [ -z "$port" ] && [ "$no_token" -eq 0 ] && [ "$token_set" -eq 0 ]; then
-    {
-      IFS= read -r port
-      IFS= read -r token
-    } < <(python3 - "$SCRIPT_DIR" <<'PY'
-import secrets, sys
-sys.path.insert(0, sys.argv[1])
-import regression_seed as rs
-print(rs.pick_free_port("127.0.0.1"))
-print(f"regress_{secrets.token_hex(12)}")
-PY
-    )
-  else
-    if [ -z "$port" ]; then
-      port="$(python3 "$SEED_PY" free-port --host 127.0.0.1)"
-    fi
-    if [ "$no_token" -eq 0 ] && [ "$token_set" -eq 0 ]; then
-      token="$(python3 "$SEED_PY" gen-token --prefix regress_)"
-    fi
-  fi
   if [ -z "$sandbox_dir" ]; then
     sandbox_dir="$(mktemp -d "${TMPDIR:-/tmp}/pebble-regress-XXXXXX")"
     created_dir=1
@@ -287,23 +278,30 @@ PY
     echo "ERROR: refusing to run regression sandbox inside repository directory: $sandbox_dir" >&2
     exit 1
   fi
-  local bootstrap_log="$sandbox_dir/bootstrap.log"; local log_file="$sandbox_dir/sandbox.log"; local pid_file="$sandbox_dir/sandbox.pid"; local meta_file="$sandbox_dir/sandbox.json"; local db_file="$sandbox_dir/state/hub.db"; local url="http://127.0.0.1:${port}"
-  local -a prep_args=(
-    "$SEED_PY" prepare
-    --dir "$sandbox_dir"
-    --port "$port"
-    --preset "$preset"
-    --token "$token"
-  )
-  if [ -n "$fixture_path" ]; then
-    prep_args+=(--fixture "$fixture_path")
-  fi
-  if ! python3 "${prep_args[@]}" >/dev/null; then
+  if ! {
+    IFS= read -r port
+    IFS= read -r token
+  } < <(python3 - "$SCRIPT_DIR" "$sandbox_dir" "$preset" "$port" "$token" "$token_set" "$no_token" "$fixture_path" <<'PY'
+import secrets, sys
+from pathlib import Path
+script_dir, sdir, preset, port_str, token, token_set, no_token, fixture_path = sys.argv[1:]
+sys.path.insert(0, script_dir)
+import regression_seed as rs
+port = int(port_str) if port_str else rs.pick_free_port("127.0.0.1")
+if no_token == "0" and token_set == "0":
+    token = f"regress_{secrets.token_hex(12)}"
+fixture = Path(fixture_path) if fixture_path else None
+rs.prepare_sandbox(Path(sdir), port=port, preset=preset, token=token, fixture=fixture)
+print(port)
+print(token)
+PY
+  ); then
     if [ "$created_dir" -eq 1 ]; then
       rm -rf "$sandbox_dir"
     fi
     exit 1
   fi
+  local bootstrap_log="$sandbox_dir/bootstrap.log"; local log_file="$sandbox_dir/sandbox.log"; local pid_file="$sandbox_dir/sandbox.pid"; local meta_file="$sandbox_dir/sandbox.json"; local db_file="$sandbox_dir/state/hub.db"; local url="http://127.0.0.1:${port}"
   start_pebble_isolated "$sandbox_dir" "$bin_path" "$web_dir" "$bootstrap_log"
   local boot_pid="$LAUNCHED_PID"
   echo "$boot_pid" > "$pid_file"
@@ -353,8 +351,9 @@ PY
     fi
     exit 1
   fi
-  python3 - "$meta_file" "$url" "$port" "$token" "$sandbox_dir" "$db_file" "$pid" "$preset" "$bin_path" "$web_dir" "$fixture_path" "$seed_script" <<'PY'
-import json, os, sys
+  local meta_out=""
+  meta_out="$(python3 - "$meta_file" "$url" "$port" "$token" "$sandbox_dir" "$db_file" "$pid" "$preset" "$bin_path" "$web_dir" "$fixture_path" "$seed_script" "$out_json" <<'PY'
+import json, os, shlex, sys
 (
     meta_path,
     url,
@@ -368,6 +367,7 @@ import json, os, sys
     web_dir,
     fixture_path,
     seed_script,
+    out_json,
 ) = sys.argv[1:]
 payload = {
     "url": url,
@@ -397,7 +397,17 @@ except Exception:
     except OSError:
         pass
     raise
+if out_json == "1":
+    sys.stdout.buffer.write(data)
+else:
+    print(f"export PEBBLE_SANDBOX_URL={shlex.quote(payload['url'])}")
+    print(f"export PEBBLE_SANDBOX_PORT={shlex.quote(str(payload['port']))}")
+    print(f"export PEBBLE_SANDBOX_TOKEN={shlex.quote(payload['token'])}")
+    print(f"export PEBBLE_SANDBOX_DIR={shlex.quote(payload['dir'])}")
+    print(f"export PEBBLE_SANDBOX_DB={shlex.quote(payload['dbPath'])}")
+    print(f"export PEBBLE_SANDBOX_PID={shlex.quote(str(payload['pid']))}")
 PY
+)"
   if [ -n "$seed_script" ]; then
     local seed_rc=0
     (
@@ -427,21 +437,7 @@ PY
       exit "$seed_rc"
     fi
   fi
-  if [ "$out_json" -eq 1 ]; then
-    cat "$meta_file"
-  else
-    python3 - "$meta_file" <<'PY'
-import json, shlex, sys
-from pathlib import Path
-d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-print(f"export PEBBLE_SANDBOX_URL={shlex.quote(d['url'])}")
-print(f"export PEBBLE_SANDBOX_PORT={shlex.quote(str(d['port']))}")
-print(f"export PEBBLE_SANDBOX_TOKEN={shlex.quote(d['token'])}")
-print(f"export PEBBLE_SANDBOX_DIR={shlex.quote(d['dir'])}")
-print(f"export PEBBLE_SANDBOX_DB={shlex.quote(d['dbPath'])}")
-print(f"export PEBBLE_SANDBOX_PID={shlex.quote(str(d['pid']))}")
-PY
-  fi
+  printf '%s\n' "$meta_out"
 }
 remove_sandbox_dir() {
   local dir="$1"; local attempt=0
