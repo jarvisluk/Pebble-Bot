@@ -457,33 +457,6 @@ internal fun findTimelineOverlayInsertIndex(entries: List<TimelineEntry>, overla
     }
     return if (sawAnyDate) 0 else total
 }
-private fun findTimelineOverlayInsertIndexCached(
-    entries: List<TimelineEntry>,
-    overlayMs: Long,
-    entryState: ByteArray,
-    entryMs: LongArray,
-): Int {
-    val total = entries.size
-    if (total == 0) return 0
-    var sawAnyDate = false
-    for (idx in total - 1 downTo 0) {
-        var state = entryState[idx]
-        if (state == 0.toByte()) {
-            val parsed = parseIsoInstant(entries[idx].createdAt)
-            if (parsed != null) {
-                entryMs[idx] = parsed.toEpochMilli()
-                state = 2
-            } else {
-                state = 1
-            }
-            entryState[idx] = state
-        }
-        if (state != 2.toByte()) continue
-        sawAnyDate = true
-        if (entryMs[idx] <= overlayMs) return idx + 1
-    }
-    return if (sawAnyDate) 0 else total
-}
 internal fun groupTimelineOverlays(
     entries: List<TimelineEntry>,
     tasks: List<ai.pebble.android.data.BotTask>,
@@ -501,6 +474,9 @@ internal fun groupTimelineOverlays(
     secrets.forEach { candidates.add(TimelineAnchoredOverlay.Secret(it)) }
     val entryState = ByteArray(total)
     val entryMs = LongArray(total)
+    var minValidMs = Long.MAX_VALUE
+    var scannedAll = false
+    var anyEntryHasDate = false
     val byRow = LinkedHashMap<Int, MutableList<TimelineAnchoredOverlay>>()
     val trailing = ArrayList<TimelineAnchoredOverlay>()
     for (item in candidates) {
@@ -510,7 +486,44 @@ internal fun groupTimelineOverlays(
             val ms = parsed.toEpochMilli()
             item.cachedEpochMs = ms
             item.hasCachedEpochMs = true
-            slot = findTimelineOverlayInsertIndexCached(entries, ms, entryState, entryMs)
+            if (total == 0) {
+                slot = 0
+            } else if (scannedAll && (!anyEntryHasDate || ms < minValidMs)) {
+                slot = if (anyEntryHasDate) 0 else total
+            } else {
+                var sawAnyDate = false
+                var foundSlot = -1
+                var minSeen = Long.MAX_VALUE
+                for (idx in total - 1 downTo 0) {
+                    var state = entryState[idx]
+                    if (state == 0.toByte()) {
+                        val entryParsed = parseIsoInstant(entries[idx].createdAt)
+                        if (entryParsed != null) {
+                            entryMs[idx] = entryParsed.toEpochMilli()
+                            state = 2
+                        } else {
+                            state = 1
+                        }
+                        entryState[idx] = state
+                    }
+                    if (state != 2.toByte()) continue
+                    sawAnyDate = true
+                    val ems = entryMs[idx]
+                    if (ems < minSeen) minSeen = ems
+                    if (ems <= ms) {
+                        foundSlot = idx + 1
+                        break
+                    }
+                }
+                if (foundSlot >= 0) {
+                    slot = foundSlot
+                } else {
+                    scannedAll = true
+                    anyEntryHasDate = sawAnyDate
+                    if (sawAnyDate) minValidMs = minSeen
+                    slot = if (sawAnyDate) 0 else total
+                }
+            }
         } else {
             slot = total
         }

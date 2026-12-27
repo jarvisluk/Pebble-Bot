@@ -337,6 +337,13 @@ private fun TableBlockView(
         }
         cols to combined
     }
+    val cellDividerModifier = remember(p.s2) {
+        Modifier.drawBehind {
+            val stroke = 1.dp.toPx()
+            val x = size.width - stroke / 2f
+            drawLine(p.s2, Offset(x, 0f), Offset(x, size.height), strokeWidth = stroke)
+        }
+    }
     Box(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
@@ -353,15 +360,7 @@ private fun TableBlockView(
                         Box(
                             modifier = Modifier
                                 .background(if (isHeader) p.s1 else Color.Transparent)
-                                .then(
-                                    if (col < colCount - 1) {
-                                        Modifier.drawBehind {
-                                            val stroke = 1.dp.toPx()
-                                            val x = size.width - stroke / 2f
-                                            drawLine(p.s2, Offset(x, 0f), Offset(x, size.height), strokeWidth = stroke)
-                                        }
-                                    } else Modifier
-                                )
+                                .then(if (col < colCount - 1) cellDividerModifier else Modifier)
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             contentAlignment = align.boxAlign(),
                         ) {
@@ -446,7 +445,8 @@ private fun MarkdownImageView(alt: String, url: String) {
     val p = LocalPalette.current
     val uriHandler = LocalUriHandler.current
     val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
-    if (isSafeUrl(url)) {
+    val safeUrl = remember(url) { isSafeUrl(url) }
+    if (safeUrl) {
         SubcomposeAsyncImage(
             model = url,
             contentDescription = alt.ifEmpty { null },

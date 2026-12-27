@@ -22,6 +22,7 @@ import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleMoodFor
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.animation.animateContentSize
+import androidx.compose.runtime.key
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -371,12 +372,14 @@ private fun ToolBurstRow(store: PebbleStore, chips: List<String>, expanded: Bool
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            shownChips.forEach { chip ->
-                ToolChipPill(
-                    chip = chip,
-                    maxWidthDp = if (compact) 220 else 260,
-                    onClick = { inspectingChip = chip },
-                )
+            shownChips.forEachIndexed { idx, chip ->
+                key(idx, chip) {
+                    ToolChipPill(
+                        chip = chip,
+                        maxWidthDp = if (compact) 220 else 260,
+                        onClick = { inspectingChip = chip },
+                    )
+                }
             }
         }
     } else {
@@ -387,13 +390,15 @@ private fun ToolBurstRow(store: PebbleStore, chips: List<String>, expanded: Bool
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            shownChips.forEach { chip ->
-                ToolChipPill(
-                    chip = chip,
-                    maxWidthDp = if (compact) 150 else 180,
-                    onClick = { inspectingChip = chip },
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+            shownChips.forEachIndexed { idx, chip ->
+                key(idx, chip) {
+                    ToolChipPill(
+                        chip = chip,
+                        maxWidthDp = if (compact) 150 else 180,
+                        onClick = { inspectingChip = chip },
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
             if (overflow > 0) {
                 Surface(

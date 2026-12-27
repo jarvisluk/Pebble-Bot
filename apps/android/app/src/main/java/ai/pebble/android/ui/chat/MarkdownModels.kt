@@ -60,10 +60,10 @@ object MarkdownParser {
         val nLen = needle.length
         if (end - start < nLen) return -1
         val c0 = needle[0]
-        var i = end - nLen
+        var i = s.lastIndexOf(c0, end - nLen)
         while (i >= start) {
-            if (s[i] == c0 && s.regionMatches(i, needle, 0, nLen, ignoreCase = true)) return i
-            i -= 1
+            if (s.regionMatches(i, needle, 0, nLen, ignoreCase = true)) return i
+            i = s.lastIndexOf(c0, i - 1)
         }
         return -1
     }
