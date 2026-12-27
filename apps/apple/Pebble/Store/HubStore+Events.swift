@@ -590,10 +590,9 @@ extension HubStore {
                 if !payloadSid.isEmpty && hasCurSid && curId != payloadSid && curSessionId != payloadSid {
                     break
                 }
-                let fallbackSid = payloadSid.isEmpty ? (bots[idx].sessionId ?? "") : payloadSid
                 var sess = curSess ?? SessionRecord(
-                    id: fallbackSid.isEmpty ? nil : fallbackSid,
-                    sessionId: fallbackSid.isEmpty ? nil : fallbackSid
+                    id: payloadSid.isEmpty ? nil : payloadSid,
+                    sessionId: payloadSid.isEmpty ? nil : payloadSid
                 )
                 if ctx > 0 { sess.lastContextTokens = ctx }
                 if win > 0 {
