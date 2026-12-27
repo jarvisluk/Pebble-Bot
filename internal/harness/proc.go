@@ -900,3 +900,35 @@ func (p *procPool[P]) close() {
 	}
 	killAndWaitProcs(toKill)
 }
+func combinedOutputRetryBusy(ctx context.Context, build func() *exec.Cmd) ([]byte, error) {
+	var (
+		out []byte
+		err error
+	)
+	for attempt := 0; attempt < 5; attempt++ {
+		out, err = build().CombinedOutput()
+		if !isTextFileBusy(err) || attempt == 4 {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(time.Duration(10*(1<<attempt)) * time.Millisecond):
+		}
+	}
+	return out, err
+}
+func startCmdRetryBusy(build func() *exec.Cmd) (*exec.Cmd, error) {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		cmd := build()
+		if err = cmd.Start(); err == nil {
+			return cmd, nil
+		}
+		if !isTextFileBusy(err) || attempt == 4 {
+			return nil, err
+		}
+		time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
+	}
+	return nil, err
+}

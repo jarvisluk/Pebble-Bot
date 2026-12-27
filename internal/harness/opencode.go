@@ -717,10 +717,14 @@ func (h *OpenCodeHarness) ensureObserved(ctx context.Context) (*ocServer, poolAc
 		if !ok {
 			bin = h.binary
 		}
-		cmd = exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
-		cmd.Env = h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
-		configureProcessGroup(cmd)
-		if err := cmd.Start(); err != nil {
+		env := h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
+		cmd, err = startCmdRetryBusy(func() *exec.Cmd {
+			c := exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
+			c.Env = env
+			configureProcessGroup(c)
+			return c
+		})
+		if err != nil {
 			return nil, poolAcquireInfo{}, fmt.Errorf("start opencode serve: %w", err)
 		}
 		exited = make(chan struct{})
@@ -1072,16 +1076,20 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	if opts.Ephemeral || opts.isTextOnly() {
 		extra["OPENCODE_DB"] = filepath.Join(tmpDir, "opencode.db")
 	}
-	cmd := exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
-	if opts.Bot.Workspace != "" {
-		cmd.Dir = opts.Bot.Workspace
-	}
-	cmd.Env = h.opencodeEnvFor(extra, isStrictHarnessIsolation(opts))
+	env := h.opencodeEnvFor(extra, isStrictHarnessIsolation(opts))
 	if dirs := runtimeenv.WorkspaceBinDirs(opts.Bot.Workspace); len(dirs) > 0 {
-		cmd.Env = runtimeenv.PrependPathEnv(cmd.Env, dirs)
+		env = runtimeenv.PrependPathEnv(env, dirs)
 	}
-	configureProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
+	cmd, err := startCmdRetryBusy(func() *exec.Cmd {
+		c := exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
+		if opts.Bot.Workspace != "" {
+			c.Dir = opts.Bot.Workspace
+		}
+		c.Env = env
+		configureProcessGroup(c)
+		return c
+	})
+	if err != nil {
 		if removeTmpDir {
 			_ = os.RemoveAll(tmpDir)
 		}

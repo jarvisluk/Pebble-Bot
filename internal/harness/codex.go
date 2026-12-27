@@ -362,10 +362,12 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 	}
 	pctx, cancel := context.WithTimeout(ctx, h.effectiveProbeTimeout())
 	defer cancel()
-	probeCmd := exec.CommandContext(pctx, bin, "app-server", "--help")
-	probeCmd.Env = augmentedEnv(nil)
-	configureContextCommand(probeCmd)
-	out, err := probeCmd.CombinedOutput()
+	out, err := combinedOutputRetryBusy(pctx, func() *exec.Cmd {
+		probeCmd := exec.CommandContext(pctx, bin, "app-server", "--help")
+		probeCmd.Env = augmentedEnv(nil)
+		configureContextCommand(probeCmd)
+		return probeCmd
+	})
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}

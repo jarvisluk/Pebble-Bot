@@ -285,17 +285,11 @@ func (h *ClaudeHarness) supportsAutoCompactFlag(bin string) bool {
 	h.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	var out []byte
-	var err error
-	for attempt := 0; attempt < 5; attempt++ {
+	out, err := combinedOutputRetryBusy(ctx, func() *exec.Cmd {
 		probeCmd := exec.CommandContext(ctx, bin, "--help")
 		procutil.HideWindowNoConsole(probeCmd)
-		out, err = probeCmd.CombinedOutput()
-		if !isTextFileBusy(err) || attempt == 4 {
-			break
-		}
-		time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
-	}
+		return probeCmd
+	})
 	if err != nil {
 		return false
 	}

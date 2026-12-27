@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -763,34 +764,47 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		}
 	}
 	args = append(args, "-")
-	cmd := exec.Command(bin, args...)
-	if bot.Workspace != "" {
-		cmd.Dir = bot.Workspace
-	}
-	env := procEnv(cmd, opts)
-	for _, k := range mcpEnvKeys {
-		env = setEnvVar(env, k, opts.MCPEnv[k])
-	}
-	if iso.dir != "" {
-		env = setEnvVar(env, "CODEX_HOME", iso.dir)
-	}
-	cmd.Env = env
 	turnPrompt := opts.Prompt
 	if opts.Ephemeral || strings.TrimSpace(opts.SessionID) == "" {
 		if inst := resolveCodexInstructions(opts); inst != "" {
 			turnPrompt = prependPlatformInstructions(turnPrompt, inst)
 		}
 	}
-	cmd.Stdin = strings.NewReader(AppendAttachmentContextWithCaps(turnPrompt, opts.Attachments, caps))
-	configureProcessGroup(cmd)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("codex stdout pipe: %w", err)
-	}
+	stdinText := AppendAttachmentContextWithCaps(turnPrompt, opts.Attachments, caps)
 	stderr := &tailWriter{}
-	cmd.Stderr = stderr
 	spawnStart := time.Now()
-	if err := cmd.Start(); err != nil {
+	var (
+		cmd    *exec.Cmd
+		stdout io.ReadCloser
+	)
+	for attempt := 0; ; attempt++ {
+		cmd = exec.Command(bin, args...)
+		if bot.Workspace != "" {
+			cmd.Dir = bot.Workspace
+		}
+		env := procEnv(cmd, opts)
+		for _, k := range mcpEnvKeys {
+			env = setEnvVar(env, k, opts.MCPEnv[k])
+		}
+		if iso.dir != "" {
+			env = setEnvVar(env, "CODEX_HOME", iso.dir)
+		}
+		cmd.Env = env
+		cmd.Stdin = strings.NewReader(stdinText)
+		configureProcessGroup(cmd)
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, fmt.Errorf("codex stdout pipe: %w", err)
+		}
+		cmd.Stderr = stderr
+		if err = cmd.Start(); err == nil {
+			break
+		}
+		_ = stdout.Close()
+		if isTextFileBusy(err) && attempt < 5 {
+			time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
+			continue
+		}
 		return nil, fmt.Errorf("start codex: %w", err)
 	}
 	spawnMs := time.Since(spawnStart).Milliseconds()
