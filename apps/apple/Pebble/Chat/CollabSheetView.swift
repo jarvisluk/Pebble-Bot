@@ -19,9 +19,10 @@ struct CollabPillRow: View {
     }
 }
 struct CollabSheetView: View {
+    private struct CollabLoadTaskKey: Equatable { let botId: String; let peerId: String }
     @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var peerId: String; var initialItems: [ChatMessage] = []; var onExpandedChange: ((Bool) -> Void)? = nil; var onClose: (() -> Void)? = nil; @State private var history: [ChatMessage] = []; @State private var loading = false
     @State private var previewMedia: MessageMedia?
-    @State private var expandedIds: Set<String> = []; private var botIdx: Int { hub.botIndex(for: botId) ?? 0 }; private var peerIdx: Int { hub.botIndex(for: peerId) ?? 0 }; private var botObj: BotStatus? { hub.bots.first { $0.id == botId } }; private var peerObj: BotStatus? { hub.bots.first { $0.id == peerId } }; private var botName: String { botObj?.displayName ?? botId }; private var peerName: String { peerObj?.displayName ?? peerId }; private var surface: Color { p.dark ? p.card : p.page }; private var items: [ChatMessage] { let peerTag = "bot:\(peerId)"; var map: [String: ChatMessage] = [:]; for m in initialItems { map[m.id] = m }; for m in history { map[m.id] = m }; for m in (hub.msgs[botId] ?? []) where (m.role == "bot_out" || m.role == "bot_in") && (m.from == peerTag || m.to == peerTag) { map[m.id] = m }; return map.values.sorted { ($0.createdAt ?? "") < ($1.createdAt ?? "") } }; private func shouldShowStamp(at idx: Int, list: [ChatMessage]) -> String? { guard let cur = list[idx].createdAt, !cur.isEmpty else { return nil }; if idx == 0 { let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }; if let prev = list[idx - 1].createdAt, let d1 = parseISO(prev), let d2 = parseISO(cur), d2.timeIntervalSince(d1) <= 300 { return nil }; let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }
+    @State private var expandedIds: Set<String> = []; private var botIdx: Int { hub.botIndex(for: botId) ?? 0 }; private var peerIdx: Int { hub.botIndex(for: peerId) ?? 0 }; private var botObj: BotStatus? { hub.bot(for: botId) }; private var peerObj: BotStatus? { hub.bot(for: peerId) }; private var botName: String { botObj?.displayName ?? botId }; private var peerName: String { peerObj?.displayName ?? peerId }; private var surface: Color { p.dark ? p.card : p.page }; private var items: [ChatMessage] { let peerTag = "bot:\(peerId)"; var map: [String: ChatMessage] = [:]; for m in initialItems { map[m.id] = m }; for m in history { map[m.id] = m }; for m in (hub.msgs[botId] ?? []) where (m.role == "bot_out" || m.role == "bot_in") && (m.from == peerTag || m.to == peerTag) { map[m.id] = m }; return map.values.sorted { ($0.createdAt ?? "") < ($1.createdAt ?? "") } }; private func shouldShowStamp(at idx: Int, list: [ChatMessage]) -> String? { guard let cur = list[idx].createdAt, !cur.isEmpty else { return nil }; if idx == 0 { let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }; if let prev = list[idx - 1].createdAt, let d1 = parseISO(prev), let d2 = parseISO(cur), d2.timeIntervalSince(d1) <= 300 { return nil }; let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }
     var body: some View {
         let list = items; let botCollab = p.botCollab(botId, botIdx, custom: botObj?.color); let peerCollab = p.botCollab(peerId, peerIdx, custom: peerObj?.color)
         HubSheetScaffold(
@@ -62,7 +63,7 @@ struct CollabSheetView: View {
             }
         }
         .hubSheetFrame(width: 520, height: 560).hubMarkdownFileLinks(botId: botId).sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media).environment(\.palette, p).environment(\.colorScheme, p.dark ? .dark : .light) }
-        .task(id: "\(botId)-\(peerId)") { loading = true; history = (try? await hub.loadCollabMessages(botId, peerId: peerId)) ?? []; loading = false }
+        .task(id: CollabLoadTaskKey(botId: botId, peerId: peerId)) { loading = true; history = (try? await hub.loadCollabMessages(botId, peerId: peerId)) ?? []; loading = false }
     }
 }
 struct CollabEntryRow: View {

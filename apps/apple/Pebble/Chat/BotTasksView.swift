@@ -256,13 +256,15 @@ struct SubBotTimelineCard: View {
             }
         }
         .equatable()
-        .task(id: "\(taskId):\(cardState == nil):\(status)") {
+        .task(id: TaskFetchKey(taskId: taskId, needsCard: cardState == nil, status: status)) {
             guard cardState == nil, !taskId.isEmpty, isSubBotLive(status) else { return }
             _ = try? await hub.fetchTask(taskId)
         }
     }
+    private struct TaskFetchKey: Equatable { let taskId: String; let needsCard: Bool; let status: String }
 }
 struct BotTasksSection: View {
+    private struct TasksReloadKey: Equatable { let botId: String; let isActive: Bool; let isConnected: Bool; let online: Bool }
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var isActive: Bool = true; var onSelectTask: (BotTask) -> Void; @State private var filter: TaskFilterKind = .all; @State private var showAll = false; @State private var loading = false; @State private var err = ""; private var allTasks: [BotTask] { hub.tasks[botId] ?? [] }; private var matchingTasks: [BotTask] { switch filter { case .all: return allTasks; case .worker: return allTasks.filter { $0.kind == "worker" }; case .routine: return allTasks.filter { $0.kind == "routine" }; case .desktop: return allTasks.filter { $0.kind == "desktop" } } }; private var filteredTasks: [BotTask] { showAll ? matchingTasks : Array(matchingTasks.prefix(6)) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -296,7 +298,7 @@ struct BotTasksSection: View {
                 }
             }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }.onChange(of: botId) { _, _ in showAll = false }
-        .task(id: "\(botId)-\(isActive)-\(hub.isConnected)-\(hub.online)") {
+        .task(id: TasksReloadKey(botId: botId, isActive: isActive, isConnected: hub.isConnected, online: hub.online)) {
             guard isActive, hub.online else { return }
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled, isActive, hub.online else { return }; await reload()

@@ -20,6 +20,7 @@ struct ContextFillBarView: View {
     }
 }
 struct ContextFillBadgeView: View {
+    private struct ThermalBadgeTaskKey: Equatable { let lastCacheTouchAt: String; let effectiveTtlSec: Int; let isHot: Bool; let showStats: Bool; let windowVisible: Bool }
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubWindowVisible) private var windowVisible; var session: SessionRecord?; var botId: String? = nil; var sessionContextOverride: SessionContextConfig? = nil; var compactMode: Bool = false; var showThermalDot: Bool = true; @State private var now = Date(); private var fillState: ContextFillState? { computeContextFillState(session: session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId, override: sessionContextOverride)) }; private var showStats: Bool { hub.showContextStatsInChat(for: botId, override: sessionContextOverride) }; private var thermalState: BotContextThermalState? { guard showStats else { return nil }; return computeBotContextThermalState(session: session, fallbackTtlSec: hub.effectiveFallbackTtlSec(for: botId, override: sessionContextOverride), now: now) }; private func colors(for level: ContextFillLevel) -> (fg: Color, bg: Color) { switch level { case .normal: return (p.text2, p.s1); case .warn: return (p.busy, p.busy.opacity(0.16)); case .high: return (p.pinkInk, p.pink) } }
     var body: some View {
         if let fill = fillState {
@@ -36,7 +37,7 @@ struct ContextFillBadgeView: View {
                 if showThermalDot, let thermal { Circle().fill(thermal.isHot ? p.sageInk : p.mute.opacity(0.55)).frame(width: 6, height: 6) }
                 Text(displayText).font(AppFont.font(.caption, weight: .semibold)).monospacedDigit().foregroundStyle(palette.fg).lineLimit(1)
             }.padding(.horizontal, compactMode ? 6 : 7).padding(.vertical, compactMode ? 1 : 2).background(palette.bg, in: Capsule()).fixedSize().help(tooltip).accessibilityLabel(tooltip)
-            .task(id: "\(session?.lastCacheTouchAt ?? "")|\(thermal?.effectiveTtlSec ?? 0)|\(thermal?.isHot ?? false)|\(showStats)|\(windowVisible)") {
+            .task(id: ThermalBadgeTaskKey(lastCacheTouchAt: session?.lastCacheTouchAt ?? "", effectiveTtlSec: thermal?.effectiveTtlSec ?? 0, isHot: thermal?.isHot ?? false, showStats: showStats, windowVisible: windowVisible)) {
                 guard windowVisible, let thermal, thermal.isHot else { return }; let wait = max(1, thermal.remainingSec + 1)
                 try? await Task.sleep(for: .seconds(wait))
                 if !Task.isCancelled { now = Date() }
@@ -45,6 +46,7 @@ struct ContextFillBadgeView: View {
     }
 }
 struct ContextThermalStatusRow: View {
+    private struct ThermalRowTaskKey: Equatable { let lastCacheTouchAt: String; let effectiveTtlSec: Int; let isHot: Bool; let windowVisible: Bool }
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubWindowVisible) private var windowVisible; var session: SessionRecord?; var botId: String? = nil; var sessionContextOverride: SessionContextConfig? = nil; @State private var now = Date(); private var thermalState: BotContextThermalState? { computeBotContextThermalState(session: session, fallbackTtlSec: hub.effectiveFallbackTtlSec(for: botId, override: sessionContextOverride), now: now) }
     var body: some View {
         if let st = thermalState {
@@ -55,7 +57,7 @@ struct ContextThermalStatusRow: View {
                 Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Text(ttlLabel).font(AppFont.font(.caption)).foregroundStyle(p.mute)
             }
-            .task(id: "\(session?.lastCacheTouchAt ?? "")|\(st.effectiveTtlSec)|\(st.isHot)|\(windowVisible)") {
+            .task(id: ThermalRowTaskKey(lastCacheTouchAt: session?.lastCacheTouchAt ?? "", effectiveTtlSec: st.effectiveTtlSec, isHot: st.isHot, windowVisible: windowVisible)) {
                 guard windowVisible, st.isHot else { return }; let wait = max(1, st.remainingSec + 1)
                 try? await Task.sleep(for: .seconds(wait))
                 if !Task.isCancelled { now = Date() }

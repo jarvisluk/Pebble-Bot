@@ -1,5 +1,6 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct ChatComposerView: View {
+    private struct ModelLoadTaskKey: Equatable { let harness: String; let rawModel: String }
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact
     @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
     var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: (accent: Color, text: Color, soft: Color); var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
@@ -460,7 +461,7 @@ struct ChatComposerView: View {
                         }
                     }
                 }.composerModelTriggerButton(onCard: inDesktopSidebar).help(modelHelpText.isEmpty ? hub.t("chatSettings") : modelHelpText).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelDisplay.label).accessibilityIdentifier("chat.composer.modelTrigger")
-                .task(id: "\(effectiveHarness)|\(effectiveRawModel)") {
+                .task(id: ModelLoadTaskKey(harness: effectiveHarness, rawModel: effectiveRawModel)) {
                     guard hub.isConnected,
                           !effectiveHarness.isEmpty,
                           !effectiveRawModel.isEmpty,

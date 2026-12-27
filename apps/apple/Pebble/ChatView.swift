@@ -823,7 +823,7 @@ struct ChatView: View {
         switch ChatSearchLogic.sender(role: hit.role, from: hit.from, to: hit.to) {
         case .you: return hub.t("chatSearchYou")
         case .bot: return name
-        case let .peer(peerId): return hub.bots.first { $0.id == peerId }?.displayName ?? peerId
+        case let .peer(peerId): return hub.bot(for: peerId)?.displayName ?? peerId
         }
     }
     private func runSearch() async {

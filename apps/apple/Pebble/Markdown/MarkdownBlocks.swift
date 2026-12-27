@@ -49,7 +49,8 @@ struct TableBlockView<Cell: View>: View {
                     }
                 }
                 Rectangle().fill(p.s2).frame(height: 0.5)
-                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                ForEach(rows.indices, id: \.self) { rIdx in
+                    let row = rows[rIdx]
                     let rowStable = rIdx < rows.count - 1
                     GridRow {
                         ForEach(0..<colCount, id: \.self) { col in

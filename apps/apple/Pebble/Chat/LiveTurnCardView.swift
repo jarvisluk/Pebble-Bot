@@ -678,11 +678,11 @@ struct LiveTurnCardView: View {
         case let .toolBurst(_, chips, _, _, isActive):
             let chipCap = compact ? 2 : 3
             let overflow = (!expanded && chips.count > chipCap) ? (chips.count - chipCap) : 0
-            let shownChips = overflow > 0 ? Array(chips.prefix(chipCap)) : chips
+            let shownCount = overflow > 0 ? chipCap : chips.count
             if expanded {
                 FlowLayout(spacing: 6) {
-                    ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
-                        LiveToolChipView(chip: chip, maxWidth: 260)
+                    ForEach(0..<shownCount, id: \.self) { idx in
+                        LiveToolChipView(chip: chips[idx], maxWidth: 260)
                     }
                     if isActive {
                         ProgressView()
@@ -693,8 +693,8 @@ struct LiveTurnCardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 HStack(spacing: 6) {
-                    ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
-                        LiveToolChipView(chip: chip, maxWidth: compact ? 150 : 180)
+                    ForEach(0..<shownCount, id: \.self) { idx in
+                        LiveToolChipView(chip: chips[idx], maxWidth: compact ? 150 : 180)
                     }
                     if overflow > 0 {
                         Text("+\(overflow)")

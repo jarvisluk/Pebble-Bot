@@ -527,12 +527,22 @@ struct AgentReplyBubble: View {
                     }.padding(.vertical, 4).hubCompactPillHitTarget()
                 }.buttonStyle(PressStyle()).sensoryFeedback(.selection, trigger: expanded).accessibilityLabel(accessibilityTitle).accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
                 if expanded {
-                    let footer = footerMeta; let toolList = (msg.tools ?? []).map { normalizeToolLabel($0) }.filter { !$0.isEmpty }
+                    let footer = footerMeta
+                    let toolList: [String] = {
+                        guard let rawTools = msg.tools, !rawTools.isEmpty else { return [] }
+                        var out: [String] = []
+                        out.reserveCapacity(rawTools.count)
+                        for raw in rawTools {
+                            let normalized = normalizeToolLabel(raw)
+                            if !normalized.isEmpty { out.append(normalized) }
+                        }
+                        return out
+                    }()
                     VStack(alignment: .leading, spacing: 6) {
                         if !toolList.isEmpty {
                             FlowLayout(spacing: 6) {
-                                ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in
-                                    LiveToolChipView(chip: tool, maxWidth: compact ? 220 : 260)
+                                ForEach(toolList.indices, id: \.self) { idx in
+                                    LiveToolChipView(chip: toolList[idx], maxWidth: compact ? 220 : 260)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -916,6 +926,7 @@ struct MediaPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; var media: MessageMedia
     @State private var image: PlatformImage?
     @State private var loadError = false; @State private var retrySeq = 0
+    private struct MediaLoadKey: Equatable { let url: String; let retrySeq: Int }
     var body: some View {
         HubSheetScaffold(title: media.name ?? "", onClose: { dismiss() }) {
             ZStack {
@@ -930,7 +941,7 @@ struct MediaPreviewSheet: View {
         }
         .hubSheetFrame(width: 720, height: 560)
         .preferredColorScheme(.dark).environment(\.palette, Palette.dark)
-        .task(id: "\(media.url)|\(retrySeq)") {
+        .task(id: MediaLoadKey(url: media.url, retrySeq: retrySeq)) {
             image = nil; loadError = false
             do { let data = try await hub.fetchMediaData(media.url); guard !Task.isCancelled else { return }; if let decoded = await decodePlatformImage(from: data, maxPixelSize: 2048), !Task.isCancelled { image = decoded } else if !Task.isCancelled { loadError = true } } catch { if !Task.isCancelled { loadError = true } }
         }

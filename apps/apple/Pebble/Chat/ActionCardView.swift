@@ -49,7 +49,8 @@ struct ActionCardView: View {
                         VStack(spacing: 0) {
                             Rectangle().fill(p.s2).frame(height: 0.5)
                             VStack(spacing: 4) {
-                                ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
+                                ForEach(fields.indices, id: \.self) { idx in
+                                    let field = fields[idx]
                                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                                         Text(field.label).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                                         Spacer(minLength: 8)

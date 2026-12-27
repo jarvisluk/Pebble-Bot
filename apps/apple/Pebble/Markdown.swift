@@ -56,7 +56,9 @@ struct MarkdownText: View {
         case let .details(summary, isOpen, inner):
             DetailsBlockView(summary: summary, initiallyOpen: isOpen) {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(inner.enumerated()), id: \.offset) { subIdx, sub in AnyView(renderBlock(sub, palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: subIdx == 0, useInlineCache: useInlineCache)) }
+                    ForEach(inner.indices, id: \.self) { subIdx in
+                        AnyView(renderBlock(inner[subIdx], palette: p, dynamicTypeSize: dynamicTypeSize, color: color, isFirst: subIdx == 0, useInlineCache: useInlineCache))
+                    }
                 }
             }
         case let .heading(level, t):
@@ -71,7 +73,8 @@ struct MarkdownText: View {
         case let .table(headers, aligns, rows): TableBlockView(headers: headers, aligns: aligns, rows: rows, inlineBuilder: { cellText, bold, rowIsStable in renderInline(cellText, palette: p, dynamicTypeSize: dynamicTypeSize, baseColor: fg, colorTag: fgTag, useCache: useInlineCache || rowIsStable).font(AppFont.font(.secondary, weight: bold ? .semibold : .regular)).foregroundStyle(fg) })
         case let .list(items):
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(items.enumerated()), id: \.offset) { itemIdx, item in
+                ForEach(items.indices, id: \.self) { itemIdx in
+                    let item = items[itemIdx]
                     let groupBreak = itemIdx > 0 && item.indent < items[itemIdx - 1].indent
                     let itemStable = useInlineCache || itemIdx < items.count - 1
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

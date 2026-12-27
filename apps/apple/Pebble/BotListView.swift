@@ -1,5 +1,6 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct BotListView: View {
+    private struct ConnectingDelayTaskKey: Equatable { let isConnecting: Bool; let isEmpty: Bool }
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true; @State private var query = ""; @AppStorage("bothub_bot_sort_mode") private var sortModeRaw = BotSortMode.recent.rawValue; @State private var layout = BotListLayoutState.load(); @StateObject private var dragCoordinator = BotDragCoordinator()
     @State private var confirm: ConfirmItem?
     @State private var showDelayedConnecting = false
@@ -36,7 +37,7 @@ struct BotListView: View {
             }
         }.confirmAlert($confirm).sensoryFeedback(.selection, trigger: hapticSelectionSeq)
         .onAppear { syncPinnedFromHub(hub.pinnedBotIds, animated: false) }.onChange(of: hub.pinnedBotIds) { _, nextPinned in syncPinnedFromHub(nextPinned, animated: true) }
-        .task(id: "\(hub.connState == .connecting)-\(hub.bots.isEmpty)") {
+        .task(id: ConnectingDelayTaskKey(isConnecting: hub.connState == .connecting, isEmpty: hub.bots.isEmpty)) {
             guard hub.connState == .connecting else { showDelayedConnecting = false; return }
             let delayMs = ConnectionBannerPolicy.delayMilliseconds(hasCachedContent: !hub.bots.isEmpty)
             try? await Task.sleep(for: .milliseconds(delayMs))
