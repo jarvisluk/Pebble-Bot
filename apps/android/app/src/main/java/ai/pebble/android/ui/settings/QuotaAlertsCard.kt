@@ -2,6 +2,7 @@ package ai.pebble.android.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -190,10 +191,14 @@ fun QuotaAlertsCard(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showAdvanced = true }) {
-                    Text(store.t("quotaAlertAdvanced"))
+                    Text(store.t("quotaAlertAdvanced"), maxLines = 1, softWrap = false)
                 }
-                OutlinedButton(enabled = !saving, onClick = { save(cfg) }) {
-                    Text(store.t("save"))
+                OutlinedButton(
+                    enabled = !saving,
+                    onClick = { save(cfg) },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(store.t("save"), maxLines = 1, softWrap = false)
                 }
             }
 
@@ -210,8 +215,11 @@ fun QuotaAlertsCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (onOpenNotifications != null) {
-                    TextButton(onClick = onOpenNotifications) {
-                        Text(store.t("quotaAlertOpenNotifications"), fontSize = PebbleFont.caption)
+                    TextButton(
+                        onClick = onOpenNotifications,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(store.t("quotaAlertOpenNotifications"), fontSize = PebbleFont.caption, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -334,21 +342,29 @@ fun QuotaAlertsCard(
 
                 CardDivider()
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            runCatching { store.sendTestQuotaAlert() }
-                                .onSuccess { statusMessage = store.t("quotaAlertTestSent") }
-                                .onFailure { statusMessage = store.t("quotaAlertTestFailed") }
-                        }
-                    }) {
-                        Text(store.t("quotaAlertTestPush"))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                runCatching { store.sendTestQuotaAlert() }
+                                    .onSuccess { statusMessage = store.t("quotaAlertTestSent") }
+                                    .onFailure { statusMessage = store.t("quotaAlertTestFailed") }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(store.t("quotaAlertTestPush"), maxLines = 1, softWrap = false)
                     }
+                    Spacer(Modifier.width(8.dp))
                     Button(onClick = {
                         save(cfg)
                         showAdvanced = false
                     }) {
-                        Text(store.t("save"))
+                        Text(store.t("save"), maxLines = 1, softWrap = false)
                     }
                 }
                 Spacer(Modifier.height(16.dp))

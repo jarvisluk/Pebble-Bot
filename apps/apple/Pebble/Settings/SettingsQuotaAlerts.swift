@@ -44,6 +44,7 @@ struct SettingsQuotaAlertsSection: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let aliasTargets: [QuotaAlertAliasTarget]
 
     @State private var cfg = QuotaAlertsConfigDTO()
@@ -121,17 +122,23 @@ struct SettingsQuotaAlertsSection: View {
             .help(hub.t("quotaAlertAdvanced"))
             .disabled(!loaded)
 
-            HStack(spacing: 10) {
-                Text(hub.t("quotaAlertCategoriesHint"))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.mute)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button(hub.t("quotaAlertOpenNotifications")) {
-                    router.selectSettingsTab(.general)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(hub.t("quotaAlertCategoriesHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                    quotaOpenNotificationsButton
                 }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
+            } else {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(hub.t("quotaAlertCategoriesHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    quotaOpenNotificationsButton
+                }
             }
 
             if !statusMessage.isEmpty {
@@ -159,6 +166,20 @@ struct SettingsQuotaAlertsSection: View {
             )
             .hubSheetFrame(width: 460, height: 540)
         }
+    }
+
+    private var quotaOpenNotificationsButton: some View {
+        Button {
+            router.selectSettingsTab(.general)
+        } label: {
+            Text(hub.t("quotaAlertOpenNotifications"))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(platformControlSize)
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
     }
 
     private func saveConfig() async {

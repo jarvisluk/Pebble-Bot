@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -491,6 +492,8 @@ fun QuotaSettingsTab(
                             color = p.mute,
                             fontSize = PebbleFont.caption,
                             fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Text(
@@ -519,6 +522,7 @@ fun QuotaSettingsTab(
                 OutlinedButton(
                     enabled = !loading && !refreshing,
                     onClick = { scope.launch { loadAll(fresh = true) } },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 ) {
                     if (refreshing) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.accent)
@@ -527,6 +531,8 @@ fun QuotaSettingsTab(
                     Text(
                         text = store.t(if (refreshing) "quotaRefreshing" else "quotaRefresh"),
                         fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -568,8 +574,9 @@ fun QuotaSettingsTab(
                         router.modelsSubTab = ModelsSubTab.ENGINES
                         router.requestSelectSettingsTab(SettingsTab.MODELS)
                     },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 ) {
-                    Text(store.t("quotaOpenModels"), fontSize = PebbleFont.caption)
+                    Text(store.t("quotaOpenModels"), fontSize = PebbleFont.caption, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -910,6 +917,7 @@ private fun SemanticStatusLabel(text: String, color: Color) {
             fontSize = PebbleFont.caption,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -974,6 +982,8 @@ private fun QuotaBucketRow(
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false,
                 )
                 if (analytics != null) {
                     Spacer(Modifier.width(4.dp))
