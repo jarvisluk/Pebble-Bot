@@ -42,7 +42,7 @@ func NormalizeScope(scope, botID string) (string, error) {
 	return NormalizeScopeWithProject(scope, botID, "")
 }
 func NormalizeScopeWithProject(scope, botID, projectID string) (string, error) {
-	s, b, p := strings.ToLower(strings.TrimSpace(scope)), strings.TrimSpace(botID), strings.TrimSpace(projectID)
+	s, b, p := lowerTrimmedASCIIKey(scope), strings.TrimSpace(botID), strings.TrimSpace(projectID)
 	switch s {
 	case "":
 		if p != "" && p != "*" {
@@ -65,7 +65,7 @@ func NormalizeScopeWithProject(scope, botID, projectID string) (string, error) {
 	}
 }
 func NormalizeKind(kind string) string {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
+	switch lowerTrimmedASCIIKey(kind) {
 	case KindProfile:
 		return KindProfile
 	case KindPreference, "pref":
@@ -87,7 +87,7 @@ func NormalizeKind(kind string) string {
 	}
 }
 func NormalizeStatus(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
+	switch lowerTrimmedASCIIKey(status) {
 	case StatusCandidate:
 		return StatusCandidate
 	case StatusSuperseded:
@@ -101,7 +101,7 @@ func NormalizeStatus(status string) string {
 	}
 }
 func NormalizeAuthor(author string) string {
-	switch strings.ToLower(strings.TrimSpace(author)) {
+	switch lowerTrimmedASCIIKey(author) {
 	case AuthorUser:
 		return AuthorUser
 	case AuthorDream:
@@ -117,7 +117,7 @@ func NormalizeAuthor(author string) string {
 	}
 }
 func NormalizeCoexistence(mode string) string {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	switch lowerTrimmedASCIIKey(mode) {
 	case CoexistenceIsolated:
 		return CoexistenceIsolated
 	case CoexistencePebbleOnly:
@@ -132,13 +132,40 @@ func NormalizeTags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
 	}
+	if len(tags) <= 8 {
+		var out []string
+		for _, raw := range tags {
+			t := strings.TrimSpace(strings.TrimPrefix(raw, "#"))
+			if t == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range out {
+				if strings.EqualFold(prev, t) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			if out == nil {
+				out = make([]string, 0, len(tags))
+			}
+			out = append(out, t)
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
 	seen, out := make(map[string]bool, len(tags)), make([]string, 0, len(tags))
 	for _, raw := range tags {
 		t := strings.TrimSpace(strings.TrimPrefix(raw, "#"))
 		if t == "" {
 			continue
 		}
-		key := strings.ToLower(t)
+		key := lowerTrimmedASCIIKey(t)
 		if seen[key] {
 			continue
 		}
@@ -159,7 +186,7 @@ func IsRecencyExempt(pin bool, kind string) bool {
 	case KindFact, KindEpisode, KindDecision, KindProcedure, KindReference, "":
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(kind)) {
+	switch lowerTrimmedASCIIKey(kind) {
 	case KindRule, KindPreference, KindProfile:
 		return true
 	default:
@@ -167,11 +194,27 @@ func IsRecencyExempt(pin bool, kind string) bool {
 	}
 }
 func Slugify(text string) string {
+	s := strings.TrimSpace(text)
 	var b strings.Builder
+	b.Grow(min(len(s), 36))
 	prevDash := false
-	for _, r := range strings.ToLower(strings.TrimSpace(text)) {
+	for i := 0; i < len(s); {
+		var r rune
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			r = rune(c)
+			i++
+		} else {
+			var sz int
+			r, sz = utf8.DecodeRuneInString(s[i:])
+			r = unicode.ToLower(r)
+			i += sz
+		}
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
+			b.WriteByte(byte(r))
 			prevDash = false
 		} else if !prevDash && b.Len() > 0 {
 			b.WriteByte('-')
@@ -184,23 +227,185 @@ func Slugify(text string) string {
 	slug := strings.Trim(b.String(), "-")
 	return cmp.Or(slug, "note")
 }
-func DeriveTitle(title, text string) string {
-	if t := strings.TrimSpace(title); t != "" {
-		return truncateRunes(strings.Join(strings.Fields(t), " "), 96)
+func collapseWhitespace(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
 	}
-	for _, line := range strings.Split(text, "\n") {
-		clean := strings.TrimSpace(strings.TrimLeft(line, "#-*•> "))
-		if clean == "" {
+	needsCollapse := false
+	prevSpace := false
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c == ' ' {
+				if prevSpace {
+					needsCollapse = true
+					break
+				}
+				prevSpace = true
+			} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+				needsCollapse = true
+				break
+			} else {
+				prevSpace = false
+			}
+			i++
 			continue
 		}
-		return truncateRunes(strings.Join(strings.Fields(clean), " "), 96)
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			needsCollapse = true
+			break
+		}
+		prevSpace = false
+		i += sz
+	}
+	if !needsCollapse {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inSpace := false
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+				if !inSpace && b.Len() > 0 {
+					b.WriteByte(' ')
+					inSpace = true
+				}
+			} else {
+				b.WriteByte(c)
+				inSpace = false
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			if !inSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+		} else {
+			b.WriteRune(r)
+			inSpace = false
+		}
+		i += sz
+	}
+	return b.String()
+}
+func DeriveTitle(title, text string) string {
+	if t := strings.TrimSpace(title); t != "" {
+		return truncateRunes(collapseWhitespace(t), 96)
+	}
+	rest := text
+	for {
+		nl := strings.IndexByte(rest, '\n')
+		var line string
+		if nl < 0 {
+			line = rest
+		} else {
+			line = rest[:nl]
+		}
+		clean := strings.TrimSpace(strings.TrimLeft(line, "#-*•> "))
+		if clean != "" {
+			return truncateRunes(collapseWhitespace(clean), 96)
+		}
+		if nl < 0 {
+			break
+		}
+		rest = rest[nl+1:]
 	}
 	return "Untitled memory"
 }
 func Fingerprint(scope, botID, title, text string) string {
-	norm := normalizeForFingerprint(title + " " + text)
-	h := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(scope)) + "|" + strings.TrimSpace(botID) + "|" + norm))
-	return hex.EncodeToString(h[:16])
+	h := sha256.New()
+	var buf [256]byte
+	n := 0
+	flush := func() {
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+			n = 0
+		}
+	}
+	writeByte := func(b byte) {
+		if n == len(buf) {
+			flush()
+		}
+		buf[n] = b
+		n++
+	}
+	writeString := func(s string) {
+		for len(s) > 0 {
+			if n == len(buf) {
+				flush()
+			}
+			copied := copy(buf[n:], s)
+			n += copied
+			s = s[copied:]
+		}
+	}
+	writeString(lowerTrimmedASCIIKey(scope))
+	writeByte('|')
+	writeString(strings.TrimSpace(botID))
+	writeByte('|')
+	hasAny, pendingSpace := false, false
+	writeRune := func(r rune) {
+		var rbuf [utf8.UTFMax]byte
+		sz := utf8.EncodeRune(rbuf[:], r)
+		for i := 0; i < sz; i++ {
+			writeByte(rbuf[i])
+		}
+	}
+	feedNormalized := func(s string) {
+		for i := 0; i < len(s); {
+			c := s[i]
+			if c < utf8.RuneSelf {
+				if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+					if pendingSpace && hasAny {
+						writeByte(' ')
+					}
+					writeByte(c)
+					hasAny = true
+					pendingSpace = false
+				} else if c >= 'A' && c <= 'Z' {
+					if pendingSpace && hasAny {
+						writeByte(' ')
+					}
+					writeByte(c + ('a' - 'A'))
+					hasAny = true
+					pendingSpace = false
+				} else {
+					pendingSpace = true
+				}
+				i++
+				continue
+			}
+			r, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+			lr := unicode.ToLower(r)
+			if unicode.IsLetter(lr) || unicode.IsNumber(lr) {
+				if pendingSpace && hasAny {
+					writeByte(' ')
+				}
+				writeRune(lr)
+				hasAny = true
+				pendingSpace = false
+			} else {
+				pendingSpace = true
+			}
+		}
+	}
+	feedNormalized(title)
+	if hasAny {
+		pendingSpace = true
+	}
+	feedNormalized(text)
+	flush()
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return hex.EncodeToString(sum[:16])
 }
 func normalizeForFingerprint(s string) string {
 	s = strings.TrimSpace(s)
@@ -251,17 +456,31 @@ func normalizeForFingerprint(s string) string {
 	return b.String()
 }
 func truncateRunes(s string, max int) string {
-	if max <= 0 {
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+	count := 0
+	cut := -1
+	for i := 0; i < len(s); {
+		if count == max-1 && cut < 0 {
+			cut = i
+		}
+		if count == max {
+			if max <= 1 {
+				_, sz := utf8.DecodeRuneInString(s)
+				return s[:sz]
+			}
+			return s[:cut] + "..."
+		}
+		if s[i] < utf8.RuneSelf {
+			i++
+		} else {
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
+		}
+		count++
 	}
-	if max <= 1 {
-		return string(r[:max])
-	}
-	return string(r[:max-1]) + "..."
+	return s
 }
 func validateBotID(botID string) error {
 	id := strings.TrimSpace(botID)

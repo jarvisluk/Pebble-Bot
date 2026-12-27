@@ -47,13 +47,32 @@ func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAc
 	)
 }
 func agyStreamEffortArg(modelOptions map[string]string) string {
-	val := strings.ToLower(strings.TrimSpace(modelOptionValue(modelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel)))
-	switch val {
-	case "none", "low", "medium", "high", "xhigh", "max":
-		return val
-	default:
-		return ""
+	val := strings.TrimSpace(modelOptionValue(modelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
+	switch len(val) {
+	case 3:
+		if strings.EqualFold(val, "low") {
+			return "low"
+		}
+		if strings.EqualFold(val, "max") {
+			return "max"
+		}
+	case 4:
+		if strings.EqualFold(val, "none") {
+			return "none"
+		}
+		if strings.EqualFold(val, "high") {
+			return "high"
+		}
+	case 5:
+		if strings.EqualFold(val, "xhigh") {
+			return "xhigh"
+		}
+	case 6:
+		if strings.EqualFold(val, "medium") {
+			return "medium"
+		}
 	}
+	return ""
 }
 func agyStreamModeArgs(mode string) ([]string, error) {
 	if norm, err := config.NormalizePermissionMode(mode); err == nil && norm != "" {

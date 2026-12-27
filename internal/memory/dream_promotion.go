@@ -34,6 +34,33 @@ func dedupeTrimmed(in []string, limit int) []string {
 	if len(in) == 0 {
 		return nil
 	}
+	if len(in) <= 8 {
+		var out []string
+		for _, raw := range in {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range out {
+				if prev == v {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			if out == nil {
+				out = make([]string, 0, len(in))
+			}
+			out = append(out, v)
+		}
+		if limit > 0 && len(out) > limit {
+			out = out[len(out)-limit:]
+		}
+		return out
+	}
 	seen, out := make(map[string]bool, len(in)), make([]string, 0, len(in))
 	for _, raw := range in {
 		v := strings.TrimSpace(raw)
@@ -199,11 +226,18 @@ func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 	return false, ""
 }
 func candidateTitleKey(scope, botID, title string) string {
-	norm := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(title)), " "))
-	if len([]rune(norm)) < 6 {
+	norm := lowerTrimmedASCIIKey(collapseWhitespace(title))
+	runes := 0
+	for range norm {
+		runes++
+		if runes >= 6 {
+			break
+		}
+	}
+	if runes < 6 {
 		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(scope)) + "|" + strings.ToLower(strings.TrimSpace(botID)) + "|" + norm
+	return lowerTrimmedASCIIKey(scope) + "|" + lowerTrimmedASCIIKey(botID) + "|" + norm
 }
 func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 	idx := &dreamDedupIndex{activeFPs: map[string]bool{}, candidateByFP: map[string]string{}, candidateByTitle: map[string]string{}, ambiguousTitles: map[string]bool{}}

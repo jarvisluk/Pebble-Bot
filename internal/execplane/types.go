@@ -99,6 +99,25 @@ func (p PeerCapability) HasAllBins(required []string) bool {
 	if len(p.InstalledBins) == 0 {
 		return false
 	}
+	if len(p.InstalledBins) <= 16 || len(required) <= 3 {
+		for _, req := range required {
+			req = strings.TrimSpace(req)
+			if req == "" {
+				continue
+			}
+			found := false
+			for _, b := range p.InstalledBins {
+				if strings.TrimSpace(b) == req {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
 	have := make(map[string]struct{}, len(p.InstalledBins))
 	for _, b := range p.InstalledBins {
 		if b = strings.TrimSpace(b); b != "" {
@@ -139,6 +158,33 @@ func (p PeerCapability) HasReadyHarness(kind string) bool {
 	return ok && h.Installed && isAuthReady(h.AuthStatus)
 }
 func (p PeerCapability) ReadyHarnesses() []string {
+	if len(p.Harnesses) <= 8 {
+		var out []string
+		for _, h := range p.Harnesses {
+			if !h.Installed || !isAuthReady(h.AuthStatus) {
+				continue
+			}
+			k := strings.TrimSpace(h.Kind)
+			if k == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range out {
+				if strings.EqualFold(prev, k) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			out = append(out, k)
+		}
+		if len(out) > 1 {
+			sort.Strings(out)
+		}
+		return out
+	}
 	seen := make(map[string]struct{}, len(p.Harnesses))
 	var out []string
 	for _, h := range p.Harnesses {

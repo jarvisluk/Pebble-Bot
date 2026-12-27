@@ -107,21 +107,26 @@ func isSensitiveWorkspaceRelPath(rel string) bool {
 	if strings.TrimSpace(rel) == "" {
 		return false
 	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	cleaned := make([]string, 0, len(parts))
-	for _, seg := range parts {
+	prevSeg := ""
+	for i := 0; i < len(rel); {
+		j := i
+		for j < len(rel) && rel[j] != '/' && rel[j] != os.PathSeparator {
+			j++
+		}
+		seg := rel[i:j]
+		i = j + 1
 		if seg == "" || seg == "." {
 			continue
 		}
 		if seg == ".." || isSensitiveWorkspaceSegment(seg) {
 			return true
 		}
-		cleaned = append(cleaned, strings.ToLower(strings.TrimSpace(seg)))
-	}
-	for i := 0; i+1 < len(cleaned); i++ {
-		if (cleaned[i] == ".agents" && cleaned[i+1] == "mcp_config.json") || (cleaned[i] == ".pi" && cleaned[i+1] == "mcp.json") {
+		ts := strings.TrimSpace(seg)
+		if (strings.EqualFold(prevSeg, ".agents") && strings.EqualFold(ts, "mcp_config.json")) ||
+			(strings.EqualFold(prevSeg, ".pi") && strings.EqualFold(ts, "mcp.json")) {
 			return true
 		}
+		prevSeg = ts
 	}
 	return false
 }

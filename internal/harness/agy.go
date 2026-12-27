@@ -257,26 +257,38 @@ func isAgyModelSlug(s string) bool {
 func parseAgyModelList(raw string) ([]string, map[string]string) {
 	var list []string
 	seen, names := make(map[string]struct{}), make(map[string]string)
-	for _, line := range strings.Split(raw, "\n") {
+	rest := raw
+	for {
+		nl := strings.IndexByte(rest, '\n')
+		var line string
+		if nl < 0 {
+			line = rest
+		} else {
+			line = rest[:nl]
+		}
 		if i := strings.LastIndexByte(line, '\r'); i >= 0 {
 			line = line[i+1:]
 		}
 		trimmed := strings.TrimSpace(stripANSISequences(line))
-		if trimmed == "" || strings.HasPrefix(trimmed, "Fetching ") || strings.Contains(trimmed, "Fetching available models") {
-			continue
+		if trimmed != "" && !strings.HasPrefix(trimmed, "Fetching ") && !strings.Contains(trimmed, "Fetching available models") {
+			sp := 0
+			for sp < len(trimmed) && trimmed[sp] != ' ' && trimmed[sp] != '\t' && trimmed[sp] != '\r' && trimmed[sp] != '\v' && trimmed[sp] != '\f' {
+				sp++
+			}
+			slug := trimmed[:sp]
+			if slug != "" && isAgyModelSlug(slug) {
+				if _, dup := seen[slug]; !dup {
+					seen[slug], list = struct{}{}, append(list, slug)
+					if label := strings.TrimSpace(trimmed[sp:]); label != "" && label != slug {
+						names[slug] = label
+					}
+				}
+			}
 		}
-		f := strings.Fields(trimmed)
-		if len(f) == 0 || !isAgyModelSlug(f[0]) {
-			continue
+		if nl < 0 {
+			break
 		}
-		slug := f[0]
-		if _, dup := seen[slug]; dup {
-			continue
-		}
-		seen[slug], list = struct{}{}, append(list, slug)
-		if label := strings.TrimSpace(trimmed[len(slug):]); label != "" && label != slug {
-			names[slug] = label
-		}
+		rest = rest[nl+1:]
 	}
 	return list, names
 }
