@@ -170,6 +170,7 @@ func TestPeerDesktopStatePerfSWRAndInvalidation(t *testing.T) {
 }
 
 func TestIntranetServicesPerfSWRAndInvalidation(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newPerfR2TestServer(t, "tok")
 
 	// Cold call populates SWR cache.

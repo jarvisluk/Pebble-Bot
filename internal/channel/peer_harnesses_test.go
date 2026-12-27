@@ -43,6 +43,7 @@ func newTestHarnessServer(t *testing.T, hList ...harness.Harness) (*HTTPServer, 
 	return srv, hb
 }
 func TestPeerHarnessesForwardingAndLoopGuard(t *testing.T) {
+	t.Parallel()
 	peerSrv, peerHub := newTestHarnessServer(t, stubModelsHarness{kind: "claude", models: []string{"claude-sonnet-4-6", "claude-opus-4-6"}})
 	peerHTTP := httptest.NewServer(peerSrv.srv.Handler)
 	defer peerHTTP.Close()

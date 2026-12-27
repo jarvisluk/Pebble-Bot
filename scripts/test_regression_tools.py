@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 import atexit; import io; import json; import os; import re; import shutil; import sqlite3; import subprocess; import sys; import tempfile; import unittest; import urllib.error; import urllib.request; from pathlib import Path; SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent; sys.path.insert(0, str(SCRIPTS_DIR)); import regression_seed as rs
 def _write_fake_png(path: Path, size: int = 2048) -> Path: path.parent.mkdir(parents=True, exist_ok=True); payload = rs.PNG_MAGIC + (b"\x00" * max(0, size - len(rs.PNG_MAGIC))); path.write_bytes(payload); return path
@@ -199,11 +200,35 @@ class GalleryGeneratorTests(unittest.TestCase):
             self.assertIn(f"{mac_img}\n{ipad_img}", md); self.assertIn(f"![Web — bot/assistant（深色 · wide (1440x900)）]({web_dark})", md); self.assertIn("## 未覆盖 / 跳过项", md); self.assertIn("no online Android device", md); self.assertIn("iOS", md)
 class SandboxEndToEndTests(unittest.TestCase):
     _temp_bin_dir: tempfile.TemporaryDirectory[str] | None = None; _pebble_bin: str = ""
+    _e2e_pool: ThreadPoolExecutor | None = None
+    _e2e_futures: dict = {}
     @classmethod
-    def setUpClass(cls) -> None: cls._pebble_bin, cls._temp_bin_dir = _resolve_or_build_pebble_bin()
+    def setUpClass(cls) -> None:
+        cls._pebble_bin, cls._temp_bin_dir = _resolve_or_build_pebble_bin()
+        cls._e2e_pool = ThreadPoolExecutor(max_workers=4)
+        helper = cls("test_sandbox_refuses_port_3789")
+        cls._e2e_futures = {
+            name: cls._e2e_pool.submit(getattr(helper, f"_impl_{name}"))
+            for name in (
+                "lifecycle",
+                "fixture_and_seed_script",
+                "ui_regress_orchestrator",
+                "shell_export_mode",
+            )
+        }
     @classmethod
     def tearDownClass(cls) -> None:
+        if cls._e2e_pool is not None:
+            cls._e2e_pool.shutdown(wait=True)
+            cls._e2e_pool = None
+        cls._e2e_futures = {}
         if cls._temp_bin_dir is not None: cls._temp_bin_dir.cleanup()
+    def _await_e2e(self, name: str) -> None:
+        fut = self._e2e_futures.get(name)
+        if fut is not None:
+            fut.result()
+            return
+        getattr(self, f"_impl_{name}")()
     def _http_json(self, url: str, *, token: str = "", method: str = "GET", body: dict | None = None) -> tuple[int, dict, dict[str, str]]:
         headers: dict[str, str] = {}; data = None
         if token: headers["Authorization"] = f"Bearer {token}"
@@ -223,6 +248,8 @@ class SandboxEndToEndTests(unittest.TestCase):
         proc = subprocess.run([str(SCRIPTS_DIR / "regression-sandbox.sh"), "start", "--port=3789", f"--bin={self._pebble_bin}"], cwd=REPO_ROOT, capture_output=True, text=True, check=False); self.assertNotEqual(proc.returncode, 0)
         self.assertIn("3789", proc.stderr)
     def test_sandbox_start_query_and_stop_lifecycle(self) -> None:
+        self._await_e2e("lifecycle")
+    def _impl_lifecycle(self) -> None:
         sandbox_sh = str(SCRIPTS_DIR / "regression-sandbox.sh"); start_proc = subprocess.run([sandbox_sh, "start", "--preset=full", f"--bin={self._pebble_bin}", "--json"], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
         meta = json.loads(start_proc.stdout); url = meta["url"]; port = int(meta["port"]); token = meta["token"]; sdir = Path(meta["dir"]); pid = int(meta["pid"])
         try:
@@ -253,6 +280,8 @@ class SandboxEndToEndTests(unittest.TestCase):
             os.kill(pid, 0)
         self.assertTrue(rs.wait_port_free(port, timeout=2.0)); self.assertFalse(sdir.exists())
     def test_sandbox_fixture_and_seed_script_e2e(self) -> None:
+        self._await_e2e("fixture_and_seed_script")
+    def _impl_fixture_and_seed_script(self) -> None:
         sandbox_sh = str(SCRIPTS_DIR / "regression-sandbox.sh")
         with tempfile.TemporaryDirectory() as td:
             fixture_path = Path(td) / "extra_fixture.json"; fixture_path.write_text(json.dumps({"bots": [{"id": "qa", "name": "QA Bot", "description": "Fixture overlay QA bot"}], "workspaceFiles": [{"botId": "qa", "path": "checklist.md", "content": "# QA Checklist\n"}], "tasks": [{"id": "tsk_qa_smoke", "botId": "qa", "title": "QA Smoke Check", "prompt": "Verify fixture overlay", "status": "waiting", "alias": "qa-smoke"}]}), encoding="utf-8"); seed_script = Path(td) / "hook_seed.py"
@@ -265,6 +294,8 @@ class SandboxEndToEndTests(unittest.TestCase):
                 self.assertTrue(any("Seed script verified live DB" in (p.get("body") or "") for p in body_posts.get("posts", [])))
             finally: subprocess.run([sandbox_sh, "stop", str(sdir)], cwd=REPO_ROOT, check=True)
     def test_ui_regress_orchestrator_skips_missing_target_and_refuses_3789(self) -> None:
+        self._await_e2e("ui_regress_orchestrator")
+    def _impl_ui_regress_orchestrator(self) -> None:
         ui_sh = str(SCRIPTS_DIR / "ui-regress.sh")
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td) / "shots"; bad = subprocess.run([ui_sh, "--url", "http://127.0.0.1:3789", "--out", str(out_dir), "--targets", "macos"], cwd=REPO_ROOT, capture_output=True, text=True, check=False); self.assertNotEqual(bad.returncode, 0)
@@ -274,6 +305,8 @@ class SandboxEndToEndTests(unittest.TestCase):
             auto_proc = subprocess.run([ui_sh, "--auto-sandbox", f"--bin={self._pebble_bin}", "--preset=chat", "--out", str(auto_out), "--targets", "macos", "--macos-app", str(Path(td) / "nonexistent.app"), "--gallery", str(auto_gallery)], cwd=REPO_ROOT, capture_output=True, text=True, check=False); self.assertEqual(auto_proc.returncode, 0, msg=auto_proc.stderr); self.assertTrue(auto_gallery.is_file()); auto_md = auto_gallery.read_text(encoding="utf-8"); self.assertIn("已自动终止隔离测试服务", auto_md); self.assertNotIn("端口 `3789`", auto_md)
             self.assertNotIn("```carousel", auto_md)
     def test_sandbox_shell_export_mode(self) -> None:
+        self._await_e2e("shell_export_mode")
+    def _impl_shell_export_mode(self) -> None:
         sandbox_sh = str(SCRIPTS_DIR / "regression-sandbox.sh"); proc = subprocess.run([sandbox_sh, "start", "--preset=chat", "--no-token", f"--bin={self._pebble_bin}"], cwd=REPO_ROOT, capture_output=True, text=True, check=True); exports: dict[str, str] = {}
         for line in proc.stdout.splitlines():
             if line.startswith("export ") and "=" in line: k, v = line[len("export ") :].split("=", 1); exports[k] = v.strip("'\"")

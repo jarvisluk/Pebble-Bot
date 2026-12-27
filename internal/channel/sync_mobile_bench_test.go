@@ -84,6 +84,7 @@ func makeBenchMessages(f MobileSyncFixture) []state.ChatMessage {
 // TestMobileSyncBenchmarksAndGates executes S0, S3, S4, S5 and F1-F3 JSON encode/decode
 // plus P2 non-flaky regression gates and prints machine-readable stats.
 func TestMobileSyncBenchmarksAndGates(t *testing.T) {
+	t.Parallel()
 	// --- F1, F2, F3 JSON payload encode/decode P50/P95/P99 ---
 	for _, fx := range []MobileSyncFixture{mobileSyncFixtures.F1, mobileSyncFixtures.F2, mobileSyncFixtures.F3} {
 		msgs := makeBenchMessages(fx)

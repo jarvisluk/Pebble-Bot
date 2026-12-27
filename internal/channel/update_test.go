@@ -234,6 +234,7 @@ func waitPendingUpdateApproval(t *testing.T, h *hub.Hub, botID string) hub.Pendi
 }
 
 func TestBotUpdateApplyApprovalFlowApprovedRejectedTamperedAndTimeout(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix shell stub test")
 	}

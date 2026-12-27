@@ -89,6 +89,7 @@ func doProjectReq(t *testing.T, ts *httptest.Server, method, path, token string,
 	return resp, raw
 }
 func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
+	t.Parallel()
 	h, _, ts, tmp := newProjectTestHTTPServer(t)
 	metaResp, metaBody := doProjectReq(t, ts, http.MethodGet, "/api/meta", "master-secret", nil)
 	tbFailIf(t, metaResp.StatusCode != http.StatusOK, "GET /api/meta = %d: %s", metaResp.StatusCode, string(metaBody))

@@ -202,6 +202,7 @@ func TestR21ModelsParallelHedgedRaceAndSWRSingleflight(t *testing.T) {
 }
 
 func TestR21SettingsTopoSWRAndSingleflight(t *testing.T) {
+	t.Parallel()
 	const (
 		probeDelay  = 250 * time.Millisecond
 		concurrency = 16

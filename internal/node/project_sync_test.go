@@ -17,13 +17,18 @@ import (
 	"time"
 )
 
-func runTestGit(t *testing.T, dir string, args ...string) string {
+func runTestGitWithEnv(t *testing.T, dir string, extraEnv []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=test@example.com", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	tbFailIf(t, err != nil, "git %v in %s failed: %v\n%s", args, dir, err, string(out))
 	return strings.TrimSpace(string(out))
+}
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	return runTestGitWithEnv(t, dir, nil, args...)
 }
 func initTestRepo(t *testing.T, dir, filename, content string) string {
 	t.Helper()
@@ -169,12 +174,15 @@ func TestNodeProjectSyncAutoPushLockDeferAndPeerFetch(t *testing.T) {
 	if originB := runTestGit(t, repoB, "remote", "get-url", "origin"); originB != upstreamBare {
 		t.Fatalf("node-b origin = %q, want %q", originB, upstreamBare)
 	}
-	runTestGit(t, repoA, "checkout", "-b", "feat/auto")
-	tbMust(t, os.WriteFile(filepath.Join(repoA, "feat.txt"), []byte("new feature\n"), 0o644))
-	runTestGit(t, repoA, "add", "feat.txt")
-	runTestGit(t, repoA, "commit", "-m", "feat commit")
-	featSHA, lockPath := runTestGit(t, repoA, "rev-parse", "HEAD"), filepath.Join(repoA, ".git", "index.lock")
+	lockPath := filepath.Join(repoA, ".git", "index.lock")
 	tbMust(t, os.WriteFile(lockPath, []byte("locked"), 0o600))
+	tmpIdx := filepath.Join(tmp, "feat-auto.idx")
+	idxEnv := []string{"GIT_INDEX_FILE=" + tmpIdx}
+	runTestGitWithEnv(t, repoA, idxEnv, "checkout", "-b", "feat/auto")
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "feat.txt"), []byte("new feature\n"), 0o644))
+	runTestGitWithEnv(t, repoA, idxEnv, "add", "feat.txt")
+	runTestGitWithEnv(t, repoA, idxEnv, "commit", "-m", "feat commit")
+	featSHA := runTestGit(t, repoA, "rev-parse", "HEAD")
 	time.Sleep(180 * time.Millisecond)
 	stLocked, err := mirrors.InspectMirror(context.Background(), "demo")
 	tbMust(t, err)
