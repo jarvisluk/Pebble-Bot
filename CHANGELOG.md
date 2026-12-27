@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.111] - 2026-12-27
+
+### Features
+- **compaction**: make T1->T2 distillation atomic in SQLite and cache (`31a061b93`)
+- **mesh**: wire native network-change callbacks on Apple and Android hosts (`7bc19b51b`)
+
+### Bug Fixes
+- **hub**: retain frozen task prompt on completion for follow-up turns (`86f9f162e`)
+- **hub**: restore frozen prompt receipt flag and bound terminal-only eviction (`0386470bf`)
+- **memory**: harden dream compaction cursor, deferred project pass, and rows.Err diagnostics (`09821b52e`)
+- **voice**: unify Apple hold-to-talk gesture, fix unfocused release commit, cold-start race, and Android offline intent (`64cd22e3d`)
+- **chat**: deduplicate sending outbox bubbles across legacy backends and SSE/HTTP races (`524d38d34`)
+- **apple**: fix remote desktop keyboard lag/auto-dismiss, top pill double safe-area inset, and black canvas letterbox (`19f6658af`)
+- **apple**: stub ClientDiagnosticsLogger in MacSingleInstanceGuardTests (`5760ca980`)
+- **net**: add silent reconnect gate and idempotent 504/502 sendMessage retry across Apple, Android, and Web (`2f30e4149`)
+- **mesh**: filter auto-follow targets with cooldown, classify QUIC 1028 as unreachable, mark macOS clean exit (`a143a1474`)
+- **syncer**: preserve short-read errors and peek 1 byte in readBoundedBody (`2b8a8d144`)
+
+### Performance
+- **guards**: parallelize i18n sync check and add keyword prechecks to static guards (`aa084fa7b`)
+- **android**: eliminate O(n^2) unclosed unsafe tag scan in sanitizeHtml and make isNoReplyMarker zero-alloc (`1931f4b43`)
+- **apple**: eliminate remaining ForEach copies, string task keys, tool list double-alloc, and linear bot lookups (`12baf6ed8`)
+- **web**: binary-search live insert index, single-pass placeholder match, lazy-clone state maps (`2b2587755`)
+- **network**: pool gzip buffers, tune sync HTTP pool, fix h2c retry, and trim OnNetworkChanged allocs (`0370ae33c`)
+- **state**: cover routine_runs prune window, migrate/pin sessions legacy_ts index, and merge IncrementInFlightRunRecovery RETURNING (`2d90b3fbf`)
+- **core**: eliminate hot-path split/marshal allocations in hub and harness (20261227d) (`9aec09e56`)
+- **scripts**: replace redundant python3 spawns in ui-regress.sh with pure bash helpers (`124779c04`)
+- **android**: eliminate O(n^2) scans for unclosed link/image parens and sqrt brackets (`afa6576dc`)
+- **apple**: eliminate ChatView/Markdown copy allocations, task-id strings, and collab merge CoW (`78eb3d39d`)
+- **web**: avoid double multiline code highlights, binary-search overlay mapping, lazy-clone state maps (`c22994f7d`)
+- **syncer**: preallocate bounded HTTP body reads and reuse default sync http.Client (`a642fecf6`)
+- **state**: replace context_receipts NOT IN prune with scalar OFFSET seek and merge ClaimWakeupForDelivery PK lookup (`58ebe69f3`)
+- **core**: eliminate placement JSON round-trip, tool summary allocs, and ACP config unmarshal overhead (`9c227ebac`)
+- **scripts**: parallelize e2e unittests in pre-push and trim sandbox overhead (`645f36bc5`)
+- **android**: eliminate O(n^2) scans in YAML/TOML highlight, markdown table check, and unclosed inline math (`ecee62b74`)
+- **apple**: add memchr CRLF normalizer, inline UTF-8 fast paths/LUT, and memchr findByte (`e626dd8a3`)
+- **web**: skip empty-outbox allocations, lazy-encode HarnessIcon SVGs, avoid preFetchIds temp arrays (`2e75ac1f1`)
+- **state**: index pending_task_wakes order and pin routine_runs legacy ts check to partial index (`091ba41c1`)
+- **core**: move SSE ring encoding outside subsMu and eliminate []rune/Fields allocs (`d82b6dca6`)
+
+### Documentation
+- **prompt**: sync structured compact_context fields (goal, confirmedDecisions, activeErrors) (`99e4819a6`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 9221ff1 (`a56b67714`)
+- **apple**: wire MessageOutboxStore and ChatHistoryCache into contract test runner (`1f9d27100`)
+- **deps**: bump pebble-kit to 0c297de (`0f7e0a399`)
+- **deps**: bump pebble-kit to 01a08bf (`2c1ab5305`)
+
 ## [v0.3.105] - 2026-12-26
 
 ### Features
