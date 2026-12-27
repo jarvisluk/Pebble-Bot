@@ -49,7 +49,81 @@ Options:
 EOF
 }
 resolve_abs_path() {
-  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
+  local target="$1"
+  if [ -d "$target" ]; then
+    (cd "$target" 2>/dev/null && pwd -P) && return 0
+  fi
+  local dir="${target%/*}"
+  local base="${target##*/}"
+  if [ "$dir" = "$target" ]; then
+    printf '%s/%s\n' "$(pwd -P)" "$base"
+    return 0
+  fi
+  if [ -z "$dir" ]; then
+    dir="/"
+  fi
+  if [ -d "$dir" ]; then
+    local abs_dir
+    abs_dir="$(cd "$dir" 2>/dev/null && pwd -P)"
+    if [ "$abs_dir" = "/" ]; then
+      printf '/%s\n' "$base"
+    else
+      printf '%s/%s\n' "$abs_dir" "$base"
+    fi
+    return 0
+  fi
+  python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$target"
+}
+_sh_quote() {
+  local s="$1"
+  local sq="'\\''"
+  printf "'%s'" "${s//\'/$sq}"
+}
+parse_url_port() {
+  local url="$1"
+  local authority="${url#*://}"
+  if [ "$authority" = "$url" ]; then
+    printf '\n'
+    return 0
+  fi
+  authority="${authority%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority%%\#*}"
+  authority="${authority##*@}"
+  local port=""
+  if [[ "$authority" =~ ^\[[^]]+\]:([0-9]+)$ ]]; then
+    port="${BASH_REMATCH[1]}"
+  elif [[ "$authority" =~ ^\[[^]]+\]$ ]]; then
+    port=""
+  elif [[ "$authority" =~ ^[^:]+:([0-9]+)$ ]]; then
+    port="${BASH_REMATCH[1]}"
+  elif [[ "$authority" =~ ^[^:]+$ ]]; then
+    port=""
+  else
+    python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or "")' "$url"
+    return 0
+  fi
+  printf '%s\n' "$port"
+}
+parse_loopback_url_port() {
+  local url="$1"
+  local authority="${url#*://}"
+  if [ "$authority" = "$url" ]; then
+    printf '\n'
+    return 0
+  fi
+  authority="${authority%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority%%\#*}"
+  authority="${authority##*@}"
+  if [[ "$authority" =~ ^(127\.0\.0\.1|localhost|\[::1\]):([0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+    return 0
+  elif [[ "$authority" =~ ^[^:]+(:[0-9]+)?$ || "$authority" =~ ^\[[^]]+\](:[0-9]+)?$ ]]; then
+    printf '\n'
+    return 0
+  fi
+  python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port if (u.hostname in ("127.0.0.1","localhost","::1") and u.port) else "")' "$url"
 }
 find_cli() {
   local name="$1"; local found=""
@@ -174,25 +248,26 @@ Path(out_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8"
 PY
 }
 append_capture_record() {
-  local captures_jsonl="$1"; local route="$2"; local theme="$3"; local lang="$4"; local viewport="$5"; local png_path="$6"; local check_json=""
-  check_json="$(python3 "$SEED_PY" check-png "$png_path" 2>/dev/null || true)"
-  if [ -z "$check_json" ]; then
-    check_json='{"valid":false,"bytes":0,"error":"check failed"}'
-  fi
-  python3 - "$captures_jsonl" "$route" "$theme" "$lang" "$viewport" "$png_path" "$check_json" <<'PY'
+  local captures_jsonl="$1"; local route="$2"; local theme="$3"; local lang="$4"; local viewport="$5"; local png_path="$6"
+  python3 - "$SCRIPT_DIR" "$captures_jsonl" "$route" "$theme" "$lang" "$viewport" "$png_path" <<'PY'
 import json, sys
 from pathlib import Path
-cap_file, route, theme, lang, viewport, png_path, check_raw = sys.argv[1:]
-chk = json.loads(check_raw)
+scripts_dir, cap_file, route, theme, lang, viewport, png_path = sys.argv[1:]
+sys.path.insert(0, scripts_dir)
+try:
+    import regression_seed as rs
+    ok, size, err = rs.validate_png(Path(png_path))
+except Exception:
+    ok, size, err = False, 0, "check failed"
 rec = {
     "route": route,
     "theme": theme,
     "lang": lang,
     "viewport": viewport,
     "path": str(Path(png_path).resolve()),
-    "bytes": int(chk.get("bytes", 0)),
-    "valid": bool(chk.get("valid", False)),
-    "error": str(chk.get("error", "")),
+    "bytes": int(size),
+    "valid": bool(ok),
+    "error": str(err),
 }
 with Path(cap_file).open("a", encoding="utf-8") as f:
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -801,7 +876,7 @@ run_target_sim() {
 adb_start_view_intent() {
   local adb_bin="$1"; local serial="$2"; local intent_url="$3"
   local remote_cmd
-  remote_cmd="$(python3 -c 'import shlex,sys; print(" ".join(shlex.quote(a) for a in ["am", "start", "-a", "android.intent.action.VIEW", "-d", sys.argv[1], "ai.pebble.android/.MainActivity"]))' "$intent_url")"
+  remote_cmd="am start -a android.intent.action.VIEW -d $(_sh_quote "$intent_url") ai.pebble.android/.MainActivity"
   "$adb_bin" -s "$serial" shell "$remote_cmd" >/dev/null 2>&1 || true
 }
 run_target_android() {
@@ -835,7 +910,7 @@ run_target_android() {
     viewport_label="Android ($serial)"
   fi
   local reverse_port=""
-  reverse_port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port if (u.hostname in ("127.0.0.1","localhost","::1") and u.port) else "")' "$URL")"
+  reverse_port="$(parse_loopback_url_port "$URL")"
   local reverse_added=0
   cleanup_android() {
     if [ "$reverse_added" -eq 1 ] && [ -n "$reverse_port" ] && [ -n "$adb_bin" ] && [ -n "$serial" ]; then
@@ -1156,7 +1231,7 @@ if [ "$AUTO_SANDBOX" -eq 1 ]; then
     IFS= read -r AUTO_SANDBOX_DIR || true
   } < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["url"]); print(d.get("token","")); print(d["dir"])' "$sb_json")
 fi
-URL_PORT="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or "")' "$URL")"
+URL_PORT="$(parse_url_port "$URL")"
 if [ "$URL_PORT" = "3789" ]; then
   echo "ERROR: refusing to run UI regression against default production port 3789 ($URL)" >&2
   exit 1
