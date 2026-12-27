@@ -59,7 +59,7 @@ func deliveryPriorityForBot(opts SendOptions, mode string) int {
 	if mode == state.DeliveryModeQueuedFront {
 		return state.DeliveryPriorityFront
 	}
-	if opts.autoCompact {
+	if isSyntheticCompactSource(opts) {
 		return state.DeliveryPriorityMaintenance
 	}
 	if src := strings.TrimSpace(opts.Source); src == "routine" || strings.HasPrefix(src, "routine:") {
@@ -185,12 +185,12 @@ func decodeBotQueuePayload(raw string) botQueuePayload {
 }
 
 type queuedBotJob struct {
-	id                      int64
-	priority                int
-	mode, createdAt         string
-	persisted, msgPersisted bool
-	media                   []state.MessageMedia
-	job                     turnJob
+	id                                 int64
+	priority                           int
+	mode, createdAt                    string
+	persisted, msgPersisted, dequeuing bool
+	media                              []state.MessageMedia
+	job                                turnJob
 }
 
 func (q *queuedBotJob) toQueuedItem() state.QueuedItem {
@@ -221,6 +221,14 @@ func (l *botLane) pushQueuedLocked(item *queuedBotJob) {
 	)
 	l.queued.Store(int64(len(l.pendingJobs)))
 }
+func (l *botLane) hasWaitingQueuedLocked() bool {
+	for _, q := range l.pendingJobs {
+		if !q.dequeuing {
+			return true
+		}
+	}
+	return false
+}
 func (l *botLane) popNextQueuedLocked() *queuedBotJob {
 	if len(l.pendingJobs) == 0 {
 		return nil
@@ -228,7 +236,23 @@ func (l *botLane) popNextQueuedLocked() *queuedBotJob {
 	item := l.pendingJobs[0]
 	l.pendingJobs = l.pendingJobs[1:]
 	l.queued.Store(int64(len(l.pendingJobs)))
+	if !l.hasWaitingQueuedLocked() {
+		l.queueHeld.Store(false)
+	}
 	return item
+}
+func (l *botLane) removeQueuedLocked(target *queuedBotJob) bool {
+	for i, q := range l.pendingJobs {
+		if q == target {
+			l.pendingJobs = append(l.pendingJobs[:i], l.pendingJobs[i+1:]...)
+			l.queued.Store(int64(len(l.pendingJobs)))
+			if !l.hasWaitingQueuedLocked() {
+				l.queueHeld.Store(false)
+			}
+			return true
+		}
+	}
+	return false
 }
 func (l *botLane) snapshotQueuedItems() []state.QueuedItem {
 	l.queueMu.Lock()
@@ -238,7 +262,7 @@ func (l *botLane) snapshotQueuedItems() []state.QueuedItem {
 	}
 	out := make([]state.QueuedItem, 0, len(l.pendingJobs))
 	for _, q := range l.pendingJobs {
-		if isAutoCompactSource(q.job.opts) || q.msgPersisted {
+		if isSyntheticCompactSource(q.job.opts) || q.msgPersisted {
 			continue
 		}
 		out = append(out, q.toQueuedItem())
@@ -486,12 +510,11 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			reqMode = h.DefaultRunningSendMode()
 		}
 	}
-	if !opts.autoCompact && !opts.pebbleCompact {
-		h.cancelPreExpiryWarmTimer(lane, "new_user_turn")
+	if !isSyntheticCompactSource(opts) {
 		h.cancelIdleCompactTimer(lane, "new_user_turn")
 	}
 	slash := isSlashPrompt(prompt)
-	if wantsSteer := !withResp && !opts.autoCompact && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
+	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
 		if h.botSupportsSteer(laneBot) {
 			steerPrompt := h.formatPromptWithReplyTo(botID, prompt, opts.ReplyTo)
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
@@ -522,9 +545,6 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			select {
 			case lane.slots <- struct{}{}:
 			case <-ctx.Done():
-				if !opts.autoCompact {
-					h.rearmPreExpiryWarmForSession(lane, laneBot, "", lane.sessionGen.Load())
-				}
 				return nil, nil, SendReceipt{}, ctx.Err()
 			case <-lane.stopCh:
 				return nil, nil, SendReceipt{}, ErrHubClosed
@@ -557,9 +577,6 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	if blocking && ctx.Err() != nil {
 		lane.enqueueMu.Unlock()
 		releaseSlot()
-		if !opts.autoCompact {
-			h.rearmPreExpiryWarmForSession(lane, laneBot, "", lane.sessionGen.Load())
-		}
 		return nil, nil, SendReceipt{}, ctx.Err()
 	}
 	if h.IsDraining() && opts.Hop == 0 && !fromActive {
@@ -595,7 +612,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	var itemID int64
 	persisted := false
-	if !fastStart && h.store != nil && !opts.autoCompact {
+	if !fastStart && h.store != nil && !isSyntheticCompactSource(opts) {
 		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo)})})
 		if enqErr != nil {
 			lane.queueMu.Unlock()
@@ -637,7 +654,7 @@ func (h *Hub) DeleteBotQueueItem(botID string, itemID int64) error {
 	idx := -1
 	var removed *queuedBotJob
 	for i, q := range lane.pendingJobs {
-		if q.id == itemID {
+		if q.id == itemID && !q.dequeuing {
 			idx, removed = i, q
 			break
 		}
@@ -648,11 +665,11 @@ func (h *Hub) DeleteBotQueueItem(botID string, itemID int64) error {
 	}
 	lane.pendingJobs = append(lane.pendingJobs[:idx], lane.pendingJobs[idx+1:]...)
 	lane.queued.Store(int64(len(lane.pendingJobs)))
-	if len(lane.pendingJobs) == 0 {
+	if !lane.hasWaitingQueuedLocked() {
 		lane.queueHeld.Store(false)
 	}
 	lane.queueMu.Unlock()
-	if !isAutoCompactSource(removed.job.opts) && lane.slots != nil {
+	if !isSyntheticCompactSource(removed.job.opts) && lane.slots != nil {
 		select {
 		case <-lane.slots:
 		default:
@@ -684,7 +701,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 	lane.queueMu.Lock()
 	var target *queuedBotJob
 	for _, q := range lane.pendingJobs {
-		if q.id == itemID {
+		if q.id == itemID && !q.dequeuing {
 			target = q
 			break
 		}
@@ -725,7 +742,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	idx := -1
 	var target *queuedBotJob
 	for i, q := range lane.pendingJobs {
-		if q.id == itemID {
+		if q.id == itemID && !q.dequeuing {
 			idx, target = i, q
 			break
 		}
@@ -760,10 +777,13 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	}
 	lane.pendingJobs = append(lane.pendingJobs[:idx], lane.pendingJobs[idx+1:]...)
 	lane.queued.Store(int64(len(lane.pendingJobs)))
+	if !lane.hasWaitingQueuedLocked() {
+		lane.queueHeld.Store(false)
+	}
 	lane.queueMu.Unlock()
 	steerPrompt := h.formatPromptWithReplyTo(botID, target.job.prompt, target.job.opts.ReplyTo)
 	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, target.job.attachments); steered {
-		if !isAutoCompactSource(target.job.opts) && lane.slots != nil {
+		if !isSyntheticCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
 			default:

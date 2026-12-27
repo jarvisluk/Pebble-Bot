@@ -598,14 +598,20 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 	return msg, true, nil
 }
 func (s *Store) BackfillPendingManualRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
-	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual"})
+	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual"}, nil)
 }
 func (s *Store) BackfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int) (ChatMessage, bool, error) {
-	return s.backfillPendingRotationAndDivider(botID, newSessionID, actualFirstTurnContextTokens, []string{"manual", "checkpoint_session", "pebble_compact"})
+	return s.backfillPendingRotationAndDivider(
+		botID,
+		newSessionID,
+		actualFirstTurnContextTokens,
+		[]string{"manual", "checkpoint_session", "pebble_compact"},
+		[]string{"auto_compact", "model_switched", "cross_host_superseded"},
+	)
 }
-func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int, reasons []string) (ChatMessage, bool, error) {
+func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int, crossSessionReasons, sameSessionReasons []string) (ChatMessage, bool, error) {
 	botID, newSessionID = strings.TrimSpace(botID), strings.TrimSpace(newSessionID)
-	if botID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 || len(reasons) == 0 {
+	if botID == "" || newSessionID == "" || actualFirstTurnContextTokens <= 0 || (len(crossSessionReasons) == 0 && len(sameSessionReasons) == 0) {
 		return ChatMessage{}, false, nil
 	}
 	tx, err := s.db.Begin()
@@ -613,21 +619,34 @@ func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, ac
 		return ChatMessage{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	placeholders := make([]string, len(reasons))
-	queryArgs := make([]any, 0, len(reasons)+2)
+	var branches []string
+	queryArgs := make([]any, 0, len(crossSessionReasons)+len(sameSessionReasons)+3)
 	queryArgs = append(queryArgs, botID)
-	for i, r := range reasons {
-		placeholders[i] = "?"
-		queryArgs = append(queryArgs, r)
+	if len(sameSessionReasons) > 0 {
+		placeholders := make([]string, len(sameSessionReasons))
+		for i, r := range sameSessionReasons {
+			placeholders[i] = "?"
+			queryArgs = append(queryArgs, r)
+		}
+		queryArgs = append(queryArgs, newSessionID)
+		branches = append(branches, `(reason IN (`+strings.Join(placeholders, ", ")+`) AND new_session_id = ?)`)
 	}
-	queryArgs = append(queryArgs, newSessionID)
+	if len(crossSessionReasons) > 0 {
+		placeholders := make([]string, len(crossSessionReasons))
+		for i, r := range crossSessionReasons {
+			placeholders[i] = "?"
+			queryArgs = append(queryArgs, r)
+		}
+		queryArgs = append(queryArgs, newSessionID)
+		branches = append(branches, `(reason IN (`+strings.Join(placeholders, ", ")+`) AND new_session_id = '' AND (old_session_id = '' OR old_session_id != ?))`)
+	}
 	row := tx.QueryRow(
 		`
 		SELECT `+contextRotationSelectCols+`
 		FROM context_rotations
-		WHERE bot_id = ? AND reason IN (`+strings.Join(placeholders, ", ")+`)
-		  AND new_session_id = '' AND actual_first_turn_context_tokens = 0 AND completed_at = ''
-		  AND (old_session_id = '' OR old_session_id != ?)
+		WHERE bot_id = ?
+		  AND actual_first_turn_context_tokens = 0 AND completed_at = ''
+		  AND (`+strings.Join(branches, " OR ")+`)
 		ORDER BY created_at DESC
 		LIMIT 1
 	`,
@@ -700,6 +719,7 @@ func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, ac
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+
 const (
 	coldStartNoisyPromptMaxRunes = 6000
 	coldStartMediaTokenEstimate  = 1000

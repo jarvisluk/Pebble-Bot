@@ -24,12 +24,9 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	if !ok {
 		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
 	}
-	h.cancelPreExpiryWarmTimer(lane, "session_reset")
 	h.cancelIdleCompactTimer(lane, "session_reset")
 	lane.sessionGen.Add(1)
-	lane.rotateMu.Lock()
-	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-	lane.rotateMu.Unlock()
+	lane.compact.clearPendingRotate()
 	lane.clearInjectedProjectContext()
 	lane.clearInFlightSeedContext()
 	lane.cancelMu.Lock()
@@ -66,12 +63,9 @@ func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
 	if !ok {
 		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
 	}
-	h.cancelPreExpiryWarmTimer(lane, "session_cleared")
 	h.cancelIdleCompactTimer(lane, "session_cleared")
 	lane.sessionGen.Add(1)
-	lane.rotateMu.Lock()
-	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-	lane.rotateMu.Unlock()
+	lane.compact.clearPendingRotate()
 	lane.clearInjectedProjectContext()
 	lane.clearInFlightSeedContext()
 	lane.cancelMu.Lock()
@@ -107,18 +101,13 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	}
 	note := strings.TrimSpace(handoffNote)
 	if deferUntilTurnEnd && lane.busy.Load() {
-		lane.rotateMu.Lock()
-		lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = true, note, "reset"
-		lane.rotateMu.Unlock()
+		lane.compact.setPendingRotate(note, "reset", 0)
 		rec, _ := h.store.Get(botID)
 		return &RotateResult{Deferred: true, SessionID: rec.ID}, nil
 	}
-	h.cancelPreExpiryWarmTimer(lane, "session_rotated")
 	h.cancelIdleCompactTimer(lane, "session_rotated")
 	lane.sessionGen.Add(1)
-	lane.rotateMu.Lock()
-	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-	lane.rotateMu.Unlock()
+	lane.compact.clearPendingRotate()
 	lane.clearInjectedProjectContext()
 	lane.clearInFlightSeedContext()
 	h.CancelApprovalsByBot(botID)
@@ -154,12 +143,7 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 			PrevContextTokens: prev.LastContextTokens,
 			CreatedAt:         nowStr,
 		}
-		rotCopy := rotRec
-		dividerMsg := h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Turn: prev.TurnCount, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
-		rotRec.DividerMsgUID = dividerMsg.ID
-		if h.store != nil {
-			_, _ = h.store.InsertContextRotation(rotRec)
-		}
+		h.rotationLedger().RecordImmediateRotation(rotRec, prev.ID, prev.TurnCount)
 		h.emitStatus(lane)
 		zzIf(note == "" && prev.TurnCount >= 3, func() { h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate") })
 	}

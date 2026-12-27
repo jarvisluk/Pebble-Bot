@@ -37,15 +37,15 @@ func NormalizeClientMsgID(raw string) (string, error) {
 }
 
 type SendOptions struct {
-	Source, FromBotID string
-	Hop               int
-	MediaIDs          []string
-	DeliveryMode      string
-	ClientMsgID       string
-	Stage             *state.StageRef
-	ReplyTo           *state.MessageReplyTo
-	OnText            func(chunk string)
-	OnToolUse         func(toolName string)
+	Source, FromBotID        string
+	Hop                      int
+	MediaIDs                 []string
+	DeliveryMode             string
+	ClientMsgID              string
+	Stage                    *state.StageRef
+	ReplyTo                  *state.MessageReplyTo
+	OnText                   func(chunk string)
+	OnToolUse                func(toolName string)
 	autoCompact              bool
 	pebbleCompact            bool
 	pebbleCompactStageOnCold bool
@@ -681,6 +681,7 @@ func (h *Hub) CollabMessages(botID, peerID string, limit int) ([]state.ChatMessa
 	}
 	return h.messages.ListCollab(botID, peerID, limit)
 }
+
 var ErrSubBotOutboundForbidden = errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
 
 func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
@@ -1388,7 +1389,7 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 	lane.stopRequested.Store(true)
 	lane.steer.end()
 	lane.queueMu.Lock()
-	if len(lane.pendingJobs) > 0 {
+	if lane.hasWaitingQueuedLocked() {
 		lane.queueHeld.Store(true)
 	}
 	lane.queueMu.Unlock()

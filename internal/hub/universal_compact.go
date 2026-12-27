@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -716,11 +718,9 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 	estimated := false
 
 	if lane != nil && sess.ID != "" {
-		lane.compactMu.Lock()
-		if lane.lastCompactSessionID == sess.ID && lane.lastCompactHarness == harnessName && lane.lastCompactAfterTokens > 0 {
-			lastCompactAfter = lane.lastCompactAfterTokens
+		if v := lane.compact.lastAfterTokensFor(sess.ID, harnessName); v > 0 {
+			lastCompactAfter = v
 		}
-		lane.compactMu.Unlock()
 	}
 
 	// Only consult harness binding when token/window telemetry is missing on the session record
@@ -797,18 +797,7 @@ func (l *botLane) cancelIdleCompactTimer() (string, bool) {
 	if l == nil {
 		return "", false
 	}
-	l.idleCompactMu.Lock()
-	l.idleCompactSeq++
-	t := l.idleCompactTimer
-	sessID := l.idleCompactSessionID
-	l.idleCompactTimer = nil
-	l.idleCompactSessionID = ""
-	l.idleCompactMu.Unlock()
-	if t != nil {
-		t.Stop()
-		return sessID, true
-	}
-	return "", false
+	return l.compact.cancelIdleTimer()
 }
 
 func (h *Hub) cancelIdleCompactTimer(lane *botLane, reason string) bool {
@@ -843,13 +832,8 @@ func (h *Hub) resolveTTLForIdleGate(bot config.BotConfig, sc *config.SessionCont
 }
 
 func (h *Hub) autoCompactLowGainHardBlocked(lane *botLane, sessionID, harnessKind string) bool {
-	if lane != nil && sessionID != "" {
-		lane.compactMu.Lock()
-		if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == harnessKind && lane.compactLowGain {
-			lane.compactMu.Unlock()
-			return true
-		}
-		lane.compactMu.Unlock()
+	if lane != nil && sessionID != "" && lane.compact.isLowGainBlocked(sessionID, harnessKind) {
+		return true
 	}
 	if h != nil && h.store != nil && sessionID != "" && harnessKind != "" {
 		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sessionID, harnessKind); err == nil && ok {
@@ -888,7 +872,7 @@ func (h *Hub) maybeHandlePostTurnUniversalCompact(lane *botLane, bot config.BotC
 		return false
 	}
 	resolvedTTL := h.resolveTTLForIdleGate(bot, sc, sess, target, sessionTTL)
-	unknownTTL := !isPreExpiryWarmEligibleTarget(target, resolvedTTL) || resolvedTTL.Source == "" || resolvedTTL.Source == cachewindow.TTLSourceFallback
+	unknownTTL := !hasDeterministicOrExplicitTTL(target, resolvedTTL) || resolvedTTL.Source == "" || resolvedTTL.Source == cachewindow.TTLSourceFallback
 	if mode != config.CompactionModePebbleRollover && !unknownTTL {
 		return false
 	}
@@ -921,24 +905,17 @@ func (h *Hub) maybeArmIdleCompactTimer(lane *botLane, bot config.BotConfig, sc *
 		contextTokens: contextTokens,
 		sessionGen:    sessionGen,
 	}
-	lane.idleCompactMu.Lock()
-	lane.idleCompactSeq++
-	seq := lane.idleCompactSeq
-	prev := lane.idleCompactTimer
-	lane.idleCompactTimer = nil
-	lane.idleCompactSessionID = ""
-	lane.idleCompactMu.Unlock()
-	if prev != nil {
-		prev.Stop()
-	}
+	seq := lane.compact.beginArmIdleTimer()
 	timer := h.startTimer(grace, func() {
 		h.fireIdleCompactTimer(lane, spec, seq)
 	})
-	lane.idleCompactMu.Lock()
-	if lane.idleCompactSeq == seq && !h.isHubClosed() && lane.sessionGen.Load() == sessionGen {
-		lane.idleCompactTimer = timer
-		lane.idleCompactSessionID = sessionID
-		lane.idleCompactMu.Unlock()
+	if h.isHubClosed() {
+		if timer != nil {
+			timer.Stop()
+		}
+		return false
+	}
+	if lane.compact.commitArmIdleTimer(seq, timer, sessionID, &lane.sessionGen, sessionGen) {
 		h.logCacheDiag("info", "idle_compact_armed", map[string]string{
 			"bot":            bot.ID,
 			"session":        sessionID,
@@ -948,10 +925,6 @@ func (h *Hub) maybeArmIdleCompactTimer(lane *botLane, bot config.BotConfig, sc *
 		})
 		return true
 	}
-	lane.idleCompactMu.Unlock()
-	if timer != nil {
-		timer.Stop()
-	}
 	return false
 }
 
@@ -959,15 +932,9 @@ func (h *Hub) fireIdleCompactTimer(lane *botLane, spec idleCompactSpec, seq uint
 	if h == nil || lane == nil {
 		return
 	}
-	lane.idleCompactMu.Lock()
-	if lane.idleCompactSeq != seq {
-		lane.idleCompactMu.Unlock()
+	if !lane.compact.claimIdleTimerFire(seq) {
 		return
 	}
-	lane.idleCompactSeq++
-	lane.idleCompactTimer = nil
-	lane.idleCompactSessionID = ""
-	lane.idleCompactMu.Unlock()
 
 	if h.isHubClosed() || h.IsDraining() {
 		return
@@ -1009,7 +976,7 @@ func (h *Hub) fireIdleCompactTimer(lane *botLane, spec idleCompactSpec, seq uint
 	}
 	target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
 	resolvedTTL := h.resolveTTLForIdleGate(bot, sc, sess, target, sess.LastCacheTTLSec)
-	isImplicitProvider := !isPreExpiryWarmEligibleTarget(target, resolvedTTL) && resolvedTTL.CacheMode != cachewindow.CacheModeExplicit
+	isImplicitProvider := !hasDeterministicOrExplicitTTL(target, resolvedTTL) && resolvedTTL.CacheMode != cachewindow.CacheModeExplicit
 	stageOnCold := gate.State == CompactionGateSoftNudge && isImplicitProvider
 	if h.enqueuePebbleCompactJobWithOptions(lane, sess.ID, bot.Harness, gate.ContextTokens, true, sess.TurnCount, "", stageOnCold) {
 		h.logCacheDiag("info", "idle_compact_fired", map[string]string{
@@ -1650,19 +1617,8 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 	lowGain := beforeTokens > 0 && (beforeTokens-block.TokenAfter)*100/beforeTokens < autoCompactMinReductionPct
 	if stageOnCold {
 		if lane != nil {
-			lane.rotateMu.Lock()
-			lane.onColdHandoffNote = handoffNote
-			lane.rotateMu.Unlock()
 			h.cancelIdleCompactTimer(lane, "pebble_compact_staged")
-			lane.compactMu.Lock()
-			lane.lastCompactSessionID = sess.ID
-			lane.lastCompactHarness = bot.Harness
-			lane.lastCompactTurn = sess.TurnCount
-			lane.lastCompactAt = now
-			lane.lastCompactAfterTokens = block.TokenAfter
-			lane.compactFailures = 0
-			lane.compactLowGain = lowGain
-			lane.compactMu.Unlock()
+			lane.compact.recordStageOnCold(handoffNote, sess.ID, bot.Harness, sess.TurnCount, now, block.TokenAfter, lowGain)
 		}
 		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
 		h.InvalidateBotStatusCache(bot.ID)
@@ -1687,40 +1643,16 @@ func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess
 		WarmHit:           warmHit,
 		CreatedAt:         nowStr,
 	}
-	recCopy := rec
-	dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, sess.ID, sess.TurnCount, now)
-	dividerMsg := h.appendMessage(state.ChatMessage{
-		BotID:     bot.ID,
-		SessionID: sess.ID,
-		Turn:      sess.TurnCount,
-		Role:      "context_rotation",
-		From:      "system",
-		Text:      "",
-		Rotation:  &recCopy,
-		CreatedAt: dividerCreatedAt,
-	})
-	rec.DividerMsgUID = dividerMsg.ID
-	if _, err := h.store.InsertContextRotation(rec); err != nil {
-		log.Printf("hub: failed to insert pebble_compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
-	}
+	h.rotationLedger().RecordPostTurnRotation(rec, sess.ID, sess.TurnCount, now)
 	if _, _, err := h.store.ArchiveSessionByID(sess.ID, "compacted", "", handoffNote); err != nil {
 		log.Printf("hub: failed to archive compacted session %s for bot %s: %v", sess.ID, bot.ID, err)
 	}
 	if lane != nil {
-		h.cancelPreExpiryWarmTimer(lane, "pebble_compacted")
 		h.cancelIdleCompactTimer(lane, "pebble_compacted")
 		lane.sessionGen.Add(1)
 		lane.clearInjectedProjectContext()
 		lane.clearInFlightSeedContext()
-		lane.compactMu.Lock()
-		lane.lastCompactSessionID = sess.ID
-		lane.lastCompactHarness = bot.Harness
-		lane.lastCompactTurn = sess.TurnCount
-		lane.lastCompactAt = now
-		lane.lastCompactAfterTokens = block.TokenAfter
-		lane.compactFailures = 0
-		lane.compactLowGain = lowGain
-		lane.compactMu.Unlock()
+		lane.compact.recordSuccess(sess.ID, bot.Harness, sess.TurnCount, now, block.TokenAfter, lowGain)
 	}
 	_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, block.TokenAfter, false, lowGain)
 	h.clearSessionAllow(bot.ID)
@@ -1753,7 +1685,6 @@ func (h *Hub) RunPebbleCompact(ctx context.Context, botID, focus string) (*harne
 		return &harness.TurnResult{BotID: botID, Text: "No active session to compact."}, nil
 	}
 	h.cancelIdleCompactTimer(lane, "manual_compact")
-	h.cancelPreExpiryWarmTimer(lane, "manual_compact")
 	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
 	respCh, enqueued := h.enqueuePebbleCompactJobWithResp(ctx, lane, sess.ID, bot.Harness, gate.ContextTokens, false, sess.TurnCount, focus)
 	if !enqueued {
@@ -1795,7 +1726,6 @@ func (h *Hub) EnqueuePebbleCompactAsync(botID, focus string) (bool, error) {
 		return false, nil
 	}
 	h.cancelIdleCompactTimer(lane, "manual_compact")
-	h.cancelPreExpiryWarmTimer(lane, "manual_compact")
 	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
 	return h.enqueuePebbleCompactJob(lane, sess.ID, bot.Harness, gate.ContextTokens, false, sess.TurnCount, focus), nil
 }
@@ -2256,9 +2186,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	handoffNote := formatCompactionHandoffNote(block)
 
 	if timing == "on_cold" {
-		lane.rotateMu.Lock()
-		lane.onColdHandoffNote = handoffNote
-		lane.rotateMu.Unlock()
+		lane.compact.setOnColdHandoff(handoffNote)
 		return &CheckpointSessionResult{
 			Block:    block,
 			Deferred: false,
@@ -2267,12 +2195,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 	}
 
 	if timing == "after_turn" && lane.busy.Load() {
-		lane.rotateMu.Lock()
-		lane.pendingRotate = true
-		lane.pendingHandoff = handoffNote
-		lane.pendingRotateStatus = "compacted"
-		lane.pendingRotateBeforeTokens = gate.ContextTokens
-		lane.rotateMu.Unlock()
+		lane.compact.setPendingRotate(handoffNote, "compacted", gate.ContextTokens)
 		return &CheckpointSessionResult{
 			Block:    block,
 			Deferred: true,
@@ -2280,13 +2203,9 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 		}, nil
 	}
 
-	h.cancelPreExpiryWarmTimer(lane, "session_compacted")
 	h.cancelIdleCompactTimer(lane, "session_compacted")
 	lane.sessionGen.Add(1)
-	lane.rotateMu.Lock()
-	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-	lane.pendingRotateBeforeTokens, lane.onColdHandoffNote = 0, ""
-	lane.rotateMu.Unlock()
+	lane.compact.clearAllRotateState()
 	lane.clearInjectedProjectContext()
 	lane.clearInFlightSeedContext()
 	h.CancelApprovalsByBot(targetBotID)
@@ -2315,20 +2234,7 @@ func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSe
 			PrevContextTokens: prevTokens,
 			CreatedAt:         nowStr,
 		}
-		rotCopy := rotRec
-		dividerCreatedAt := postTurnDividerTimestamp(h.store, bot.ID, prev.ID, prev.TurnCount, h.now())
-		dividerMsg := h.appendMessage(state.ChatMessage{
-			BotID:     bot.ID,
-			SessionID: prev.ID,
-			Turn:      prev.TurnCount,
-			Role:      "context_rotation",
-			From:      "system",
-			Text:      "",
-			Rotation:  &rotCopy,
-			CreatedAt: dividerCreatedAt,
-		})
-		rotRec.DividerMsgUID = dividerMsg.ID
-		_, _ = h.store.InsertContextRotation(rotRec)
+		h.rotationLedger().RecordPostTurnRotation(rotRec, prev.ID, prev.TurnCount, h.now())
 	}
 	h.InvalidateBotStatusCache(targetBotID)
 	_ = h.store.DismissPendingReceipts(targetBotID)
@@ -2717,4 +2623,227 @@ func writeExpandedFileAtomic(dir, targetPath string, data []byte, mode os.FileMo
 	}
 	cleanup = false
 	return nil
+}
+
+// runPebbleCompactTurn executes a synthetic pebble_compact summarization turn directly
+// without traversing the normal user-turn pipeline.
+func (h *Hub) runPebbleCompactTurn(ctx context.Context, lane *botLane, bot config.BotConfig, job turnJob) (*harness.TurnResult, error) {
+	rtEnv, cleanup, err := h.buildTurnRuntimeEnv(ctx, lane, bot, job.opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	if job.queuedHarness != "" && bot.Harness != job.queuedHarness {
+		return nil, fmt.Errorf("pebble-compact skipped: harness switched from %s to %s", job.queuedHarness, bot.Harness)
+	}
+	if h.store == nil {
+		return &harness.TurnResult{BotID: bot.ID}, nil
+	}
+
+	gen := lane.sessionGen.Load()
+	sess, sErr := h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
+	if sErr != nil {
+		return nil, sErr
+	}
+	h.onActiveSessionEnsured(bot.ID, sess, bot.Harness, bot.Model)
+	if sess.ID == "" || (job.queuedSessionID != "" && sess.ID != job.queuedSessionID) {
+		return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID}, nil
+	}
+	if job.autoCompactExpectedTurn > 0 && sess.TurnCount > job.autoCompactExpectedTurn {
+		return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID}, nil
+	}
+
+	sess, binding, hasBinding, effectiveRuntimeSessionID := h.resolveCompactRuntimeSession(rtEnv.runner, bot, sess)
+	if effectiveRuntimeSessionID == "" {
+		if gen != lane.sessionGen.Load() {
+			h.InvalidateBotStatusCache(bot.ID)
+			return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID}, nil
+		}
+		parsed := h.fallbackPebbleCompactionSummary(ctx, bot, sess)
+		target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+		modelName := cmp.Or(strings.TrimSpace(sess.Model), bot.Model)
+		block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, job.autoCompactBeforeTokens, parsed, nil, false)
+		if fErr != nil {
+			return nil, fErr
+		}
+		return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID, Text: fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic)}, nil
+	}
+
+	h.lanesMu.RLock()
+	sc := bot.EffectiveSessionContext(h.cfg)
+	h.lanesMu.RUnlock()
+
+	prevContextWindow := sess.LastContextWindowTokens
+	if prevContextWindow == 0 && hasBinding {
+		prevContextWindow = binding.LastContextWindowTokens
+	}
+	effCtxWindow := effectiveContextWindowTokensForModel(sc, bot.Model, prevContextWindow)
+	runAutoCompactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
+	extraEnv := maps.Clone(rtEnv.extraEnv)
+	if h.shouldSuppressNativeAutoCompact(sc) {
+		runAutoCompactThresholdPct = 0
+		if strings.EqualFold(bot.Harness, "claude") {
+			extraEnv["DISABLE_AUTO_COMPACT"] = "1"
+		}
+	}
+
+	var toolMu sync.Mutex
+	var toolOrder []string
+	toolCounts := make(map[string]int)
+	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
+	lane.cancelMu.Lock()
+	lane.activePauseGroup = pauseGroup
+	lane.cancelMu.Unlock()
+	clearPauseGroup := func() {
+		lane.cancelMu.Lock()
+		if lane.activePauseGroup == pauseGroup {
+			lane.activePauseGroup = nil
+		}
+		lane.activeRunnerRunID = ""
+		lane.cancelMu.Unlock()
+	}
+	lane.turnMu.Lock()
+	lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = sess.ID, sess.TurnCount+1, "", nil
+	lane.turnMu.Unlock()
+
+	runID := makeBotTurnRunID(bot.ID, "")
+	sysPromptAppend := h.buildMainTurnSystemPromptAppend(bot, rtEnv.platPath, false, false, true)
+	runOpts := harness.RunOptions{
+		Bot:                      bot,
+		Prompt:                   job.prompt,
+		SessionID:                effectiveRuntimeSessionID,
+		WorkspaceSandbox:         bot.WorkspaceSandbox,
+		InheritHostConfig:        !h.StrictHarnessIsolation(),
+		PermissionMode:           bot.EffectivePermissionMode(),
+		PlatformInstructionsPath: rtEnv.platPath,
+		SystemPromptAppend:       sysPromptAppend,
+		MCPCommand:               rtEnv.mcpCmd,
+		MCPEnv:                   rtEnv.mcpEnv,
+		ExtraEnv:                 extraEnv,
+		RedactSecrets:            rtEnv.vaultSecrets,
+		ContextWindowTokens:      effCtxWindow,
+		AutoCompactThresholdPct:  runAutoCompactThresholdPct,
+		OnText: func(chunk string) {
+			if job.opts.OnText != nil {
+				job.opts.OnText(chunk)
+			}
+		},
+		OnToolUse: func(toolName string) {
+			toolName = normalizeHubToolName(toolName)
+			if toolName == "" {
+				return
+			}
+			toolMu.Lock()
+			if toolCounts[toolName] == 0 {
+				toolOrder = append(toolOrder, toolName)
+			}
+			toolCounts[toolName]++
+			toolMu.Unlock()
+			if job.opts.OnToolUse != nil {
+				job.opts.OnToolUse(toolName)
+			}
+		},
+	}
+
+	res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, runID, state.InFlightOwnerBot, bot.ID, false, false, bot.Harness, rtEnv.runner, runOpts, 0, nil)
+	clearPauseGroup()
+	lane.turnMu.Lock()
+	lane.activeSessionID, lane.activeTurn = "", 0
+	lane.turnMu.Unlock()
+	toolMu.Lock()
+	tools := formatToolCounts(toolOrder, toolCounts)
+	toolMu.Unlock()
+
+	if errors.Is(err, runnerd.ErrRunDetached) {
+		return nil, runnerd.ErrRunDetached
+	}
+	if err != nil {
+		if usedRunnerd {
+			h.clearInFlightRun(runID, usedRunnerd)
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
+			classified := harness.ClassifyError(err, "")
+			if classifySessionError(err) == sessionErrContextOverflow || classified.Kind == harness.ErrorKindRuntime {
+				parsed := h.fallbackPebbleCompactionSummary(ctx, bot, sess)
+				target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+				modelName := cmp.Or(strings.TrimSpace(sess.Model), bot.Model)
+				if block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, job.autoCompactBeforeTokens, parsed, nil, false); fErr == nil {
+					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID, Text: fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic)}, nil
+				}
+			}
+			h.recordAutoCompactFailure(lane, sess.ID, bot.Harness, sess.TurnCount)
+			h.LogDiag("warn", "turn", fmt.Sprintf("Pebble compaction failed: %v", err), map[string]string{
+				"botId":     bot.ID,
+				"sessionId": sess.ID,
+				"harness":   bot.Harness,
+				"err":       err.Error(),
+			})
+			if res != nil && strings.TrimSpace(res.Text) != "" {
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
+			}
+		}
+		return nil, err
+	}
+
+	if gen != lane.sessionGen.Load() {
+		if usedRunnerd {
+			h.ackRunnerRun(runID)
+		}
+		h.InvalidateBotStatusCache(bot.ID)
+		return res, nil
+	}
+
+	target := cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
+	actualContextTokens := 0
+	if res.Usage.ContextUsedTokens > 0 {
+		actualContextTokens = res.Usage.ContextUsedTokens
+	}
+	firstTotal, firstCacheRead, firstCacheWrite, firstExact := res.Usage.FirstStepTelemetry()
+	modelToSave := strings.TrimSpace(res.Model)
+	if modelToSave == "" {
+		modelToSave = bot.Model
+	}
+	harness.EnsureUsageCost(modelToSave, &res.Usage)
+	res.Tools = tools
+	if strings.TrimSpace(res.Text) != "" {
+		h.appendInternalMessage(state.ChatMessage{
+			BotID:                bot.ID,
+			SessionID:            sess.ID,
+			Turn:                 sess.TurnCount,
+			From:                 "bot:" + bot.ID,
+			Text:                 res.Text,
+			Tools:                tools,
+			DurationMs:           res.DurationMs,
+			GenerationDurationMs: res.GenerationDurationMs(),
+			CostUSD:              res.Usage.CostUSD,
+			InputTokens:          res.Usage.InputTokens,
+			OutputTokens:         res.Usage.OutputTokens,
+			CacheReadTokens:      res.Usage.CacheReadTokens,
+			CacheWriteTokens:     res.Usage.CacheWriteTokens,
+			ContextTokens:        actualContextTokens,
+			ColdReason:           state.ColdReasonAutoCompacted,
+		})
+	}
+	if usedRunnerd {
+		h.ackRunnerRun(runID)
+	}
+	var compactWarmHit *bool
+	if compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness)); firstExact && compactTelemetry && firstTotal > 0 {
+		hit := firstCacheRead >= cachewindow.MinClassifyCacheRead
+		compactWarmHit = &hit
+	}
+	parsed := parsePebbleCompactOutput(res.Text)
+	block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelToSave, job.autoCompactBeforeTokens, parsed, compactWarmHit, job.opts.pebbleCompactStageOnCold)
+	if fErr != nil {
+		return nil, fErr
+	}
+	return &harness.TurnResult{
+		BotID:      bot.ID,
+		SessionID:  sess.ID,
+		Text:       fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic),
+		Tools:      tools,
+		Usage:      res.Usage,
+		DurationMs: res.DurationMs,
+	}, nil
 }

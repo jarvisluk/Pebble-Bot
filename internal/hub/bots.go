@@ -141,6 +141,7 @@ func (h *Hub) activeTaskCountForBot(botID string) int {
 	}
 	return count
 }
+
 var activeTaskCountsPool = sync.Pool{
 	New: func() any { return make(map[string]int, 16) },
 }
@@ -251,6 +252,7 @@ func buildEnabledRoutines(schedules []config.ScheduleConfig) []botRoutineRef {
 	}
 	return out
 }
+
 type botStatusStats struct {
 	hasSession                       bool
 	session                          state.SessionRecord
@@ -1273,7 +1275,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	bot := lane.bot
-	prevHarness, harnessChanged, prevPermMode, prevModel, prevEffectiveSC := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model), bot.EffectiveSessionContext(h.cfg)
+	prevHarness, harnessChanged, prevPermMode, prevModel := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model)
 	prevModelOptions := config.CloneModelOptions(bot.ModelOptions)
 	if upd.Name != nil {
 		bot.Name = strings.TrimSpace(*upd.Name)
@@ -1493,7 +1495,6 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	h.InvalidateBotCommandsCache(botID)
 	var st BotStatus
 	if harnessChanged {
-		h.cancelPreExpiryWarmTimer(lane, "harness_changed")
 		if bot.Harness == "claude" {
 			_ = config.EnsureWorkspaceSkill(&bot)
 		}
@@ -1510,7 +1511,6 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		}
 		st, _ = h.statusOne(botID)
 	} else if modelChanged {
-		h.cancelPreExpiryWarmTimer(lane, "model_changed")
 		h.cancelIdleCompactTimer(lane, "model_changed")
 		lane.sessionGen.Add(1)
 		if h.store != nil {
@@ -1522,17 +1522,11 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		st = h.buildBotStatus(snap)
 	} else {
 		if instructionsChanged {
-			h.cancelPreExpiryWarmTimer(lane, "instructions_updated")
 			h.cancelIdleCompactTimer(lane, "instructions_updated")
 			if h.store != nil {
 				if sess, ok := h.store.Get(botID); ok && sess.ID != "" {
 					_ = h.store.SetPendingColdReason(botID, sess.ID, state.ColdReasonInstructionsUpdated)
 				}
-			}
-		}
-		if upd.SessionContext != nil || upd.ClearSessionContext {
-			if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSC, snap.effectiveSC, bot.Harness); reason != "" {
-				h.cancelPreExpiryWarmTimer(lane, reason)
 			}
 		}
 		st = h.buildBotStatus(snap)

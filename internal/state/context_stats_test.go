@@ -766,7 +766,7 @@ func TestContextStatsManualResetAndNonCompactionRotationsExcluded(t *testing.T) 
 			ID: NewContextRotationID(), BotID: "manual-bot", OldSessionID: s2.ID, NewSessionID: sn.ID,
 			Harness: "agy", Provider: "google", Model: "gemini-helium-medium", Reason: reason,
 			PrevContextTokens: 15000,
-			CreatedAt: base.Add(time.Duration(3+i*2) * time.Minute).Format(time.RFC3339Nano),
+			CreatedAt:         base.Add(time.Duration(3+i*2) * time.Minute).Format(time.RFC3339Nano),
 		})
 		tbMust(t, err)
 		tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
@@ -895,7 +895,7 @@ func TestContextStatsMissedColdTurnsUsesEmpiricalRotatableFloor(t *testing.T) {
 	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{
 		BotID: "forge", OldSessionID: "f1", NewSessionID: "f2", Harness: "agy",
 		Reason: "cache_expired", ActualFirstTurnContextTokens: 18400,
-		CreatedAt: now.Add(-20 * time.Minute).Format(time.RFC3339Nano),
+		CreatedAt:   now.Add(-20 * time.Minute).Format(time.RFC3339Nano),
 		CompletedAt: now.Add(-19 * time.Minute).Format(time.RFC3339Nano),
 	})))
 
@@ -1018,6 +1018,61 @@ func TestBackfillPendingRotationAndDividerForCheckpointAndPebbleCompact(t *testi
 	tbFailIf(t, err != nil || !ok || updatedPC.Rotation == nil, "BackfillPendingRotationAndDivider(pebble_compact): ok=%v err=%v", ok, err)
 	tbFailIf(t, updatedPC.Rotation.NewSessionID != s3.ID || updatedPC.Rotation.ActualFirstTurnContextTokens != 25000 || updatedPC.Rotation.SavedTokens != 110000 || updatedPC.Rotation.CompletedAt == "",
 		"unexpected backfilled pebble_compact divider: %+v", updatedPC.Rotation)
+}
+
+func TestBackfillPendingRotationAndDividerSameSessionReasons(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	base := time.Now().UTC().Add(-10 * time.Minute)
+	reasons := []struct {
+		reason string
+		prev   int
+		actual int
+	}{
+		{reason: "auto_compact", prev: 240000, actual: 52000},
+		{reason: "model_switched", prev: 150000, actual: 30000},
+		{reason: "cross_host_superseded", prev: 180000, actual: 40000},
+	}
+
+	s1 := tbVal(store.EnsureActiveSession("same-sess-bot", "agy", "gemini-4-neon-medium"))(t)
+	for i, tc := range reasons {
+		ts := base.Add(time.Duration(i+1) * time.Minute).Format(time.RFC3339Nano)
+		rot := ContextRotationRecord{
+			ID:                NewContextRotationID(),
+			BotID:             "same-sess-bot",
+			OldSessionID:      s1.ID,
+			NewSessionID:      s1.ID,
+			Harness:           "agy",
+			Provider:          "google",
+			Model:             "gemini-4-neon-medium",
+			Reason:            tc.reason,
+			PrevContextTokens: tc.prev,
+			CreatedAt:         ts,
+		}
+		div := tbVal(store.AppendMessage(ChatMessage{
+			BotID: "same-sess-bot", SessionID: s1.ID, Turn: i + 1, Role: "context_rotation", From: "system",
+			Rotation: &rot, CreatedAt: ts,
+		}))(t)
+		rot.DividerMsgUID = div.ID
+		tbMust(t, tbDrop1(store.InsertContextRotation(rot)))
+
+		// Must NOT match a different session ID.
+		_, wrongOK, err := store.BackfillPendingRotationAndDivider("same-sess-bot", "ses_other", tc.actual)
+		tbFailIf(t, err != nil || wrongOK, "same-session %s must not match different session: ok=%v err=%v", tc.reason, wrongOK, err)
+
+		// Must match the same session ID and update both context_rotations and divider message.
+		updated, ok, err := store.BackfillPendingRotationAndDivider("same-sess-bot", s1.ID, tc.actual)
+		tbFailIf(t, err != nil || !ok || updated.Rotation == nil, "BackfillPendingRotationAndDivider(%s): ok=%v err=%v", tc.reason, ok, err)
+		wantSaved := tc.prev - tc.actual
+		tbFailIf(t, updated.ID != div.ID || updated.Rotation.Reason != tc.reason || updated.Rotation.ActualFirstTurnContextTokens != tc.actual || updated.Rotation.SavedTokens != wantSaved || updated.Rotation.CompletedAt == "",
+			"unexpected backfilled %s divider: %+v", tc.reason, updated.Rotation)
+
+		// Second call must be a no-op (idempotent).
+		_, dupOK, err := store.BackfillPendingRotationAndDivider("same-sess-bot", s1.ID, tc.actual+1000)
+		tbFailIf(t, err != nil || dupOK, "second backfill for %s must be no-op: ok=%v err=%v", tc.reason, dupOK, err)
+	}
 }
 
 func TestContextStatsMissedColdTurnsExcludesIntentionalSkipDecisions(t *testing.T) {

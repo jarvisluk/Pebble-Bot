@@ -3,10 +3,13 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"cmp"
+	"errors"
+	"fmt"
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -15,9 +18,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"errors"
-	"fmt"
-	"maps"
 )
 
 func isValidJoinBotID(s string) bool {
@@ -348,6 +348,7 @@ func stateProjectMetaToConfigMeta(st state.PortableMetaState) map[string]config.
 	}
 	return out
 }
+
 type precomputedScheduleDigest struct {
 	id     string
 	digest string
@@ -980,6 +981,7 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		Sync:                            cloneSyncConfig(h.cfg.Sync),
 	}
 }
+
 // ExportPortableSettingsBundle exports a lightweight settings-only PortableBundle
 // (< 500 B) without touching SQLite portableMeta or hashing bots/projects.
 func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBundle {
@@ -1168,6 +1170,7 @@ func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, a
 	res, snap, err := h.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
 	return res.Changed, res.Added, res.Updated, snap, err
 }
+
 // ensurePortableMetaWarmOutsideLock reconciles portableMeta in SQLite before
 // acquiring h.lanesMu.Lock(), preventing slow SQLite transactions from blocking
 // concurrent h.lanesMu.RLock() readers (GET /api/sync/portable, cluster status).
@@ -1303,22 +1306,11 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		return res, cfgSnap, nil
 	}
 	prevPrimary := h.cfg.PrimaryBotID
-	var (
-		prevBotsByID        map[string]config.BotConfig
-		prevEffectiveSCByID map[string]*config.SessionContextConfig
-	)
+	var prevBotsByID map[string]config.BotConfig
 	if !settingsOnlyFast {
 		prevBotsByID = make(map[string]config.BotConfig, len(h.cfg.Bots))
 		for _, b := range h.cfg.Bots {
 			prevBotsByID[b.ID] = b
-		}
-	}
-	if plan.Changes.SessionContext || len(res.Updated) > 0 {
-		prevEffectiveSCByID = make(map[string]*config.SessionContextConfig, len(h.lanes))
-		for id, lane := range h.lanes {
-			if lane != nil {
-				prevEffectiveSCByID[id] = lane.bot.EffectiveSessionContext(h.cfg)
-			}
 		}
 	}
 	plan.ApplyToMemory(h.cfg)
@@ -1352,19 +1344,14 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		botID string
 		lane  *botLane
 	}
-	type laneWarmCancel struct {
-		lane   *botLane
-		reason string
-	}
 	var (
-		removed                          []removedLane
-		cancelWarmLanes                  []laneWarmCancel
-		schedulesChangedBots             []string
-		permChangedBots                  []string
-		modelChangedBots                 []string
-		addedSnaps, updatedSnaps         []botLaneSnapshot
-		updatedSet                       map[string]bool
-		cfgByID                          map[string]config.BotConfig
+		removed                  []removedLane
+		schedulesChangedBots     []string
+		permChangedBots          []string
+		modelChangedBots         []string
+		addedSnaps, updatedSnaps []botLaneSnapshot
+		updatedSet               map[string]bool
+		cfgByID                  map[string]config.BotConfig
 	)
 	if settingsOnlyFast {
 		if sessionCtxChanged || primaryChanged || defHarnessChanged || defModelsChanged {
@@ -1388,11 +1375,6 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 						modelSwitched := !harnessSwitched && !sameConfiguredModelIdentity(cb.Harness, prevM, cb.Model, cb.Env)
 						if harnessSwitched || modelSwitched {
 							lane.sessionGen.Add(1)
-							reason := "model_changed"
-							if harnessSwitched {
-								reason = "harness_changed"
-							}
-							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
 							modelChangedBots = append(modelChangedBots, id)
 							needSnap = true
 						} else if prevH != cb.Harness || prevM != cb.Model {
@@ -1401,10 +1383,6 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 					}
 				}
 				if sessionCtxChanged {
-					nextSC := lane.bot.EffectiveSessionContext(h.cfg)
-					if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSCByID[id], nextSC, lane.bot.Harness); reason != "" {
-						cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
-					}
 					needSnap = true
 				} else if primaryChanged && (id == prevPrimary || id == h.cfg.PrimaryBotID) {
 					needSnap = true
@@ -1437,12 +1415,6 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 			if lane, exists := h.lanes[b.ID]; exists {
 				lane.bot = b
 				lane.enabledRoutines = buildEnabledRoutines(b.Schedules)
-				if sessionCtxChanged || updatedSet[b.ID] {
-					nextSC := lane.bot.EffectiveSessionContext(h.cfg)
-					if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSCByID[b.ID], nextSC, lane.bot.Harness); reason != "" {
-						cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
-					}
-				}
 				inheritedRuntimeChanged := false
 				if updatedSet[b.ID] || defHarnessChanged || defModelsChanged {
 					if prevBot, hadPrev := prevBotsByID[b.ID]; hadPrev {
@@ -1461,11 +1433,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 							lane.sessionGen.Add(1)
 							inheritedRuntimeChanged = true
 						}
-						if harnessSwitched {
-							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: "harness_changed"})
-							modelChangedBots = append(modelChangedBots, b.ID)
-						} else if modelSwitched {
-							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: "model_changed"})
+						if harnessSwitched || modelSwitched {
 							modelChangedBots = append(modelChangedBots, b.ID)
 						}
 					}
@@ -1542,9 +1510,6 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		h.stageGen[rem.botID]++
 		h.stageMu.Unlock()
 		h.broadcast(Event{Type: "bot_deleted", BotID: rem.botID, Payload: map[string]any{"id": rem.botID}})
-	}
-	for _, item := range cancelWarmLanes {
-		h.cancelPreExpiryWarmTimer(item.lane, item.reason)
 	}
 	for _, id := range permChangedBots {
 		h.CancelApprovalsByBot(id)

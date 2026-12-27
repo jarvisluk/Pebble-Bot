@@ -117,11 +117,11 @@ func TestUniversalCompactEvaluateCompactionGate(t *testing.T) {
 
 	// 4. Below MinCompactGrowthTokens after previous compact -> none (even above hard threshold!)
 	lane := h.lanes["coder"]
-	lane.compactMu.Lock()
-	lane.lastCompactSessionID = sess.ID
-	lane.lastCompactHarness = "agy"
-	lane.lastCompactAfterTokens = 120000 // growth = 155000 - 120000 = 35000 < 50000
-	lane.compactMu.Unlock()
+	lane.compact.mu.Lock()
+	lane.compact.lastSessionID = sess.ID
+	lane.compact.lastHarness = "agy"
+	lane.compact.lastAfterTokens = 120000 // growth = 155000 - 120000 = 35000 < 50000
+	lane.compact.mu.Unlock()
 	g = h.EvaluateCompactionGate("coder", "agy", sess, *sc)
 	tbFailIf(t, g.State != CompactionGateNone || g.GrowthTokens != 35000, "expected none when growth < MinCompactGrowthTokens, got %+v", g)
 
@@ -276,9 +276,9 @@ func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
 		h.lanesMu.RLock()
 		lane := h.lanes["coder"]
 		h.lanesMu.RUnlock()
-		lane.rotateMu.Lock()
-		stagedHandoff := lane.onColdHandoffNote
-		lane.rotateMu.Unlock()
+		lane.compact.mu.Lock()
+		stagedHandoff := lane.compact.onColdHandoffNote
+		lane.compact.mu.Unlock()
 		tbFailIf(t, !strings.Contains(stagedHandoff, "Auth refactor"), "expected staged onColdHandoffNote containing block topic, got %q", stagedHandoff)
 
 		msgs, err := h.Messages("coder", 50)
@@ -593,9 +593,9 @@ func TestCheckpointSessionTimingOnColdAndOptionalFields(t *testing.T) {
 	tbFailIf(t, !hasActive || activeSess.ID != sess.ID || activeSess.Status != "active", "on_cold must keep active session intact: %+v", activeSess)
 
 	lane := h.lanes["coder"]
-	lane.rotateMu.Lock()
-	pending := lane.pendingRotate
-	lane.rotateMu.Unlock()
+	lane.compact.mu.Lock()
+	pending := lane.compact.pendingRotate
+	lane.compact.mu.Unlock()
 	tbFailIf(t, pending, "on_cold must not set pendingRotate")
 
 	// buildCrossHarnessSeedPrompt must inject the persisted compaction block on model_switched / cross_host_superseded.
@@ -1192,10 +1192,10 @@ func TestUniversalCompactLowGainHardBreaksAutoLoop(t *testing.T) {
 	}, nil, true)
 	tbMust(t, err)
 
-	lane.compactMu.Lock()
-	lowGain := lane.compactLowGain
-	lane.compactMu.Unlock()
-	tbFailIf(t, !lowGain, "expected lane.compactLowGain=true after low-gain compaction")
+	lane.compact.mu.Lock()
+	lowGain := lane.compact.lowGain
+	lane.compact.mu.Unlock()
+	tbFailIf(t, !lowGain, "expected lane.compact.lowGain=true after low-gain compaction")
 	tbFailIf(t, !h.autoCompactLowGainHardBlocked(lane, sess.ID, "agy"), "expected autoCompactLowGainHardBlocked=true after low-gain compaction")
 
 	// Even when context grows far past hard threshold, automatic post-turn compaction must hard-break.
@@ -1204,9 +1204,9 @@ func TestUniversalCompactLowGainHardBreaksAutoLoop(t *testing.T) {
 	tbFailIf(t, triggered, "expected automatic compaction loop to hard-break when lowGain is set")
 
 	// Persisted HarnessBinding must also block after in-memory reset.
-	lane.compactMu.Lock()
-	lane.compactLowGain = false
-	lane.compactMu.Unlock()
+	lane.compact.mu.Lock()
+	lane.compact.lowGain = false
+	lane.compact.mu.Unlock()
 	tbFailIf(t, !h.autoCompactLowGainHardBlocked(lane, sess.ID, "agy"), "expected persisted binding CompactLowGain to keep auto loop blocked")
 }
 

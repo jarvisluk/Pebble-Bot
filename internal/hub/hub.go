@@ -327,10 +327,10 @@ type Hub struct {
 	taskBaseCtx                                                  context.Context
 	taskBaseCancel                                               context.CancelFunc
 	taskWg                                                       sync.WaitGroup
-	tasksMu              sync.Mutex
-	tasks                map[string]*taskRuntimeState
-	frozenSysPromptCount int
-	inFlightWorktreeDirs map[string]int
+	tasksMu                                                      sync.Mutex
+	tasks                                                        map[string]*taskRuntimeState
+	frozenSysPromptCount                                         int
+	inFlightWorktreeDirs                                         map[string]int
 	startupGCDone                                                chan struct{}
 	repoLocksMu                                                  sync.Mutex
 	repoLocks                                                    map[string]*sync.Mutex
@@ -595,7 +595,6 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.initDurableRuntime()
 	h.recomputeAllCacheWindowProfiles()
 	h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
-	h.restorePreExpiryWarmTimers()
 	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 		if err := h.StartMesh(); err != nil {
 			log.Printf("[mesh] startup failed: %v", err)
@@ -746,7 +745,6 @@ func (h *Hub) Close() {
 	}
 	h.lanesMu.RUnlock()
 	for _, lane := range lanes {
-		h.cancelPreExpiryWarmTimer(lane, "hub_shutdown")
 		lane.beginStop(errTurnHubShutdown)
 	}
 	h.cancelAllIsolated()
