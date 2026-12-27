@@ -287,7 +287,8 @@ final class MessageOutboxXCTests: XCTestCase {
         let cid = "cmsg_inplace"
         let entry = makeEntry(clientMsgId: cid, scope: "default", text: "hello world", status: .sending)
         hub.botOutbox["alpha"] = [entry]
-        hub.msgs["alpha"] = [entry.toChatMessage()]
+        hub.msgs["alpha"] = []
+        XCTAssertEqual(hub.projectedMessages(for: "alpha").map(\.id), [entry.id])
 
         let serverMsg = makeMessage(id: "m_srv_99", role: "user", text: "hello world", createdAt: "2026-12-26T10:00:06Z", clientMsgId: cid)
         hub.pushIncoming("alpha", serverMsg)
@@ -295,6 +296,7 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(hub.msgs["alpha"]?.count, 1)
         XCTAssertEqual(hub.msgs["alpha"]?.first?.id, "m_srv_99")
         XCTAssertNil(hub.msgs["alpha"]?.first?.sendStatus)
+        XCTAssertEqual(hub.projectedMessages(for: "alpha").map(\.id), ["m_srv_99"])
         XCTAssertNil(hub.botOutbox["alpha"])
     }
 
@@ -464,9 +466,11 @@ final class MessageOutboxXCTests: XCTestCase {
         //    HTTP-upgraded message + later SSE merges server metadata in-place without duplicating.
         let store = HubStore(autoConnect: false, ephemeralPrefs: true, initialLangPref: "en")
         store.botOutbox["alpha"] = [sendingEntry]
-        store.msgs["alpha"] = [localSending]
+        store.msgs["alpha"] = []
+        XCTAssertEqual(store.projectedMessages(for: "alpha").map(\.id), [localSending.id])
         store.pushIncoming("alpha", legacyServerMsg)
         XCTAssertEqual(store.msgs["alpha"]?.map(\.id), ["m_legacy_1"])
+        XCTAssertEqual(store.projectedMessages(for: "alpha").map(\.id), ["m_legacy_1"])
         XCTAssertNil(store.msgs["alpha"]?.first?.sendStatus)
         XCTAssertNil(store.botOutbox["alpha"])
 
