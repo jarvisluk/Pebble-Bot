@@ -843,6 +843,34 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.mu.Unlock()
 		return
 	}
+	t.mu.Unlock()
+	if t.meshNodeFn != nil {
+		if mn := t.meshNodeFn(); mn != nil {
+			if peer, ok := t.meshPeerFromLink(directLink); ok {
+				if nodeCD := mn.DirectPathCooldown(peer); nodeCD > 0 {
+					if nodeCD > t.maxCooldown {
+						nodeCD = t.maxCooldown
+					}
+					t.mu.Lock()
+					t.lastDirectRawHeader = rawHeader
+					t.lastFailLink = directLink
+					t.lastFailUntil = now.Add(nodeCD)
+					t.directDemotedLinks[directLink] = true
+					if !t.closed && !t.directUpgraded.Load() {
+						t.scheduleRecoveryTimerLocked(nodeCD)
+					}
+					t.mu.Unlock()
+					return
+				}
+			}
+		}
+	}
+	t.mu.Lock()
+	if t.closed || t.probingLink == directLink || t.directLink == directLink || (t.lastFailLink == directLink && now.Before(t.lastFailUntil)) {
+		t.lastDirectRawHeader = rawHeader
+		t.mu.Unlock()
+		return
+	}
 	t.lastDirectRawHeader = rawHeader
 	needsRecoveryProbe := t.directDemotedLinks[directLink]
 	t.probingLink = directLink

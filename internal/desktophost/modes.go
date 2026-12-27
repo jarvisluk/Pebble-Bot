@@ -220,6 +220,9 @@ func (h *Host) probeReusableLocalService(ctx context.Context, client *http.Clien
 	if info.ProtocolVersion <= 0 && strings.TrimSpace(info.HostID) == "" {
 		return "", "", false
 	}
+	if info.Draining {
+		return "", "", false
+	}
 	pid := strings.TrimSpace(resp.Header.Get("X-Pebble-PID"))
 	if pid != "" && pid == strconv.Itoa(os.Getpid()) {
 		return "", "", false

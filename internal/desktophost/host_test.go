@@ -349,3 +349,41 @@ func TestStartLocalRejectsForeignProcessOnAddrInUse(t *testing.T) {
 	tbFailIf(t, !strings.Contains(snap.StatusError, "already in use by another process"), "expected friendly port-in-use error, got %q", snap.StatusError)
 	tbFailIf(t, snap.ActiveURL != "", "expected empty ActiveURL when port belongs to foreign process, got %q", snap.ActiveURL)
 }
+
+func TestStartLocalRejectsDrainingSameOriginServiceOnAddrInUse(t *testing.T) {
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-draining-1"}`), 0o600))
+
+	port := freeLocalPort(t)
+	cfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+	cfg, _ = tbVal2(config.Load(dir, ""))(t)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/meta", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Pebble-PID", "777777")
+		WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-draining-1", "draining": true})
+	})
+	ln, err := net.Listen("tcp", strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"))
+	tbMust(t, err)
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	h := New(dir, Hooks{
+		ServeLocal: func(context.Context, string) error {
+			return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRINUSE}
+		},
+	})
+	defer h.Halt()
+
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.StatusState != "error", "expected error state when existing same-origin instance is draining, got %+v", snap)
+	tbFailIf(t, snap.ActiveURL != "", "expected empty ActiveURL for draining instance, got %q", snap.ActiveURL)
+}

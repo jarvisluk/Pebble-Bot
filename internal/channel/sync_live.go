@@ -245,6 +245,10 @@ func (s *HTTPServer) resetSyncPeerDispatchers(peerID string) {
 }
 
 func (s *HTTPServer) stopLivePeerSync() {
+	s.stopLivePeerSyncContext(context.Background())
+}
+
+func (s *HTTPServer) stopLivePeerSyncContext(ctx context.Context) {
 	if s == nil {
 		return
 	}
@@ -262,10 +266,10 @@ func (s *HTTPServer) stopLivePeerSync() {
 	s.liveSyncMu.Unlock()
 
 	if c != nil {
-		c.Close()
+		_ = c.CloseContext(ctx)
 	}
 	if d != nil {
-		d.Close()
+		_ = d.CloseContext(ctx)
 	}
 }
 

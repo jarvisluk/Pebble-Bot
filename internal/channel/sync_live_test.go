@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/coalesce"
 )
 
 type streamingLiveHarness struct {
@@ -777,5 +780,83 @@ func TestCrossNodeTakeoverSyncAndResolveEndToEnd(t *testing.T) {
 	}
 	if rem := hubB.ListTakeovers(); len(rem) != 0 {
 		t.Fatalf("expected node-b pending takeovers to be empty after resolve, got %+v", rem)
+	}
+}
+
+func TestHTTPServerShutdownBoundsHungLiveSyncAndClosesListener(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		StateFile:   filepath.Join(tmp, "state.json"),
+		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: tmp, Harness: "opencode"}},
+	}
+	store, err := state.NewStore(cfg.StateFile)
+	tbMust(t, err)
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	tbMust(t, err)
+	h := hub.New(cfg, store, msgStore, harness.NewRegistry())
+	t.Cleanup(func() { h.Close() })
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "tok-drain"})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	addr := ln.Addr().String()
+	go func() { _ = srv.srv.Serve(ln) }()
+
+	metaCheck := func(wantDraining bool) {
+		t.Helper()
+		req, rerr := http.NewRequest(http.MethodGet, "http://"+addr+"/api/meta", nil)
+		tbMust(t, rerr)
+		req.Header.Set("Authorization", "Bearer tok-drain")
+		resp, derr := http.DefaultClient.Do(req)
+		tbMust(t, derr)
+		defer resp.Body.Close()
+		var info protocol.ServerInfo
+		tbMust(t, json.NewDecoder(resp.Body).Decode(&info))
+		if info.Draining != wantDraining {
+			t.Fatalf("/api/meta draining = %v, want %v", info.Draining, wantDraining)
+		}
+	}
+	metaCheck(false)
+	h.BeginDrain("shutdown")
+	metaCheck(true)
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	srv.liveSyncMu.Lock()
+	srv.liveSyncDispatcher = coalesce.NewPeerDispatcher(coalesce.PeerDispatcherConfig[string, livePeerPayload]{
+		SendTimeout: 10 * time.Second,
+		Deliver: func(ctx context.Context, peer string, payload livePeerPayload) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil
+		},
+	})
+	disp := srv.liveSyncDispatcher
+	srv.liveSyncMu.Unlock()
+	disp.Dispatch("hung-peer", livePeerPayload{})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hung liveSync worker to start")
+	}
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Shutdown(shutCtx) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTPServer.Shutdown hung on wedged liveSyncDispatcher")
+	}
+
+	if conn, dialErr := net.DialTimeout("tcp", addr, 200*time.Millisecond); dialErr == nil {
+		_ = conn.Close()
+		t.Fatalf("expected HTTP listener %s to be closed after Shutdown", addr)
 	}
 }

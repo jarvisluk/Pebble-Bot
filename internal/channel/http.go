@@ -905,23 +905,29 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 	}
 }
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
-	s.stopFastPeerSync()
-	s.stopLivePeerSync()
 	if s.hub != nil {
 		s.hub.SetOnLocalSyncChange(nil)
 		s.hub.SetOnLocalLiveEvent(nil)
 		s.hub.SetOnMeshEventSync(nil)
 	}
+	s.stopManifestPrewarmAndMemorySync()
+	s.cancelBaseContext()
+	s.closeAllSSE(true)
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
 	s.closeIntranet()
 	s.closeLocalGitProxies()
-	s.closeAllSSE(true)
-	s.cancelBaseContext()
-	s.stopManifestPrewarmAndMemorySync()
 	var wg sync.WaitGroup
 	var mainErr error
-	wg.Add(4)
+	wg.Add(6)
+	go func() {
+		defer wg.Done()
+		s.stopFastPeerSyncContext(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		s.stopLivePeerSyncContext(ctx)
+	}()
 	go func() {
 		defer wg.Done()
 		s.tailcat.shutdown(ctx)
@@ -1800,6 +1806,7 @@ func (s *HTTPServer) hevcSupported() bool {
 func (s *HTTPServer) serverInfo() protocol.ServerInfo {
 	info := protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{VirtualSupported: s.virtualSupported(), HEVCSupported: s.hevcSupported()})
 	info.HostID = s.selfHostID()
+	info.Draining = s.hub != nil && s.hub.IsDraining()
 	return info
 }
 func (s *HTTPServer) serverInfoForSameHost(same bool) protocol.ServerInfo {

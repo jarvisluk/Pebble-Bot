@@ -368,3 +368,60 @@ func TestAdaptiveTransportDemotesDirectOnHTTP408(t *testing.T) {
 		t.Fatalf("expected second POST to use relay after 408 demotion, status=%d relayHits=%d->%d", r2.StatusCode, relayBefore, relayHits.Load())
 	}
 }
+
+func TestAdaptiveTransportHonorsMeshNodeCooldownAcrossFreshTransport(t *testing.T) {
+	id, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity: %v", err)
+	}
+	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("mesh.NewNode: %v", err)
+	}
+	defer func() { _ = mn.Close() }()
+
+	peerID, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity(peer): %v", err)
+	}
+	advertised := FormatMeshLinkWithOptions(peerID.PeerID, "[2001:db8::1]:4433", mesh.PeerLinkOptions{})
+	noRouteErr := errors.New("write udp [::]:4433->[2001:db8::1]:4433: sendmsg: no route to host")
+	mn.ReportDirectPathFailure(peerID.PeerID, noRouteErr)
+	if !mn.ReportDirectPathFailure(peerID.PeerID, noRouteErr) {
+		t.Fatal("expected second no-route failure to enter direct path cooldown")
+	}
+
+	var connectCalls atomic.Int32
+	fallbackSrv, _ := newH2CTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(HeaderPebbleDirectMesh, advertised)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fallback"))
+	}))
+	tr := NewAdaptiveTransport(
+		func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", fallbackSrv.Listener.Addr().String())
+		},
+		AdaptiveTransportOptions{
+			DisableH2C:             true,
+			AllowDirectMeshUpgrade: true,
+			MeshNode:               func() *mesh.Node { return mn },
+			DirectMeshConnect: func(ctx context.Context, directLink string) (func(context.Context) (net.Conn, error), func() error, error) {
+				connectCalls.Add(1)
+				return nil, nil, errors.New("must not probe during active mesh cooldown")
+			},
+		},
+	)
+	defer func() { _ = tr.Close() }()
+
+	cli := &http.Client{Transport: tr}
+	resp, err := cli.Get("http://pebble.local/ping")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+
+	if connectCalls.Load() != 0 || tr.IsDirectUpgraded() {
+		t.Fatalf("fresh AdaptiveTransport must honor MeshNode cooldown, connectCalls=%d upgraded=%v", connectCalls.Load(), tr.IsDirectUpgraded())
+	}
+}

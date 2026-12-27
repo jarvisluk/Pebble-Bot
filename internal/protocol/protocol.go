@@ -106,6 +106,7 @@ type ServerInfo struct {
 	MinClientVersion  string   `json:"minClientVersion,omitempty"`
 	HostID            string   `json:"hostId,omitempty"`
 	ClientSameHost    *bool    `json:"clientSameHost,omitempty"`
+	Draining          bool     `json:"draining,omitempty"`
 	Version           string   `json:"version,omitempty"`
 	Commit            string   `json:"commit,omitempty"`
 	Capabilities      []string `json:"capabilities,omitempty"`

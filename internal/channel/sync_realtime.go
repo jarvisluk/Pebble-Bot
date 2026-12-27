@@ -123,6 +123,10 @@ func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessa
 }
 
 func (s *HTTPServer) stopFastPeerSync() {
+	s.stopFastPeerSyncContext(context.Background())
+}
+
+func (s *HTTPServer) stopFastPeerSyncContext(ctx context.Context) {
 	if s == nil {
 		return
 	}
@@ -143,7 +147,7 @@ func (s *HTTPServer) stopFastPeerSync() {
 	s.fastSyncMu.Unlock()
 
 	if d != nil {
-		d.Close()
+		_ = d.CloseContext(ctx)
 	}
 }
 
