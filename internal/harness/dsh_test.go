@@ -1050,5 +1050,54 @@ done
 	}
 }
 
+func TestDshUnknownModelKeepsAdvertisedSessionDefault(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	rpcLog := filepath.Join(tmp, "rpc.log")
+	fakeDsh := filepath.Join(tmp, "fake-dsh-fallback")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-fb-1","configOptions":[{"id":"model","category":"model","currentValue":"[\\"deepseek-account\\",\\"deepseek-flash\\"]","options":[{"value":"[\\"deepseek-account\\",\\"deepseek-flash\\"]","name":"DeepSeek Flash"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf 'UNEXPECTED:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-fb-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"dsh-fb-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &DshHarness{binary: fakeDsh}
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := h.RunTurn(ctx, RunOptions{
+		Bot:    config.BotConfig{ID: "dsh-fb", Workspace: tmp, Model: "stale-provider/nonexistent-model"},
+		Prompt: "hi",
+	})
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res.Text != "dsh-fb-ok" || res.Model != "deepseek-flash" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if raw, _ := os.ReadFile(rpcLog); strings.Contains(string(raw), "UNEXPECTED:") {
+		t.Fatalf("must not send unavailable model to dsh set_config_option:\n%s", raw)
+	}
+}
+
 
 

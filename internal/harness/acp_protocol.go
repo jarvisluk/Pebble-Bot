@@ -2297,6 +2297,8 @@ type acpClient struct {
 	appliedModel, appliedThoughtLevel                                         string
 	advertisesModels                                                          bool
 	availableModels                                                           map[string]bool
+	availableModelNames                                                       map[string]string
+	configModelValues, configThoughtValues                                    map[string]bool
 	modelConfigID, agentConfigID, thoughtConfigID, appliedAgent, sessionTitle string
 	optionDescriptors                                                         []ModelOptionDescriptor
 	appliedOptions                                                            map[string]string
@@ -2384,6 +2386,215 @@ func resolveACPConfigModel(currentModel, modelVal, thoughtVal string, available 
 	}
 	return currentModel
 }
+var acpThoughtSuffixes = map[string]bool{
+	"off": true, "none": true, "auto": true, "minimal": true,
+	"low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+}
+
+func closestACPThoughtFallbacks(suffix string) []string {
+	switch strings.ToLower(strings.TrimSpace(suffix)) {
+	case "max", "xhigh":
+		return []string{"high", "medium", "low", "minimal"}
+	case "high":
+		return []string{"medium", "xhigh", "low", "minimal"}
+	case "medium":
+		return []string{"high", "low", "xhigh", "minimal"}
+	case "low", "minimal":
+		return []string{"medium", "high", "xhigh"}
+	default:
+		return []string{"medium", "high", "low", "xhigh"}
+	}
+}
+
+type acpModelResolution struct {
+	modelID            string
+	configModelValue   string
+	configThoughtValue string
+	keepSessionDefault bool
+}
+
+func (c *acpClient) attachConfigSplit(res *acpModelResolution) {
+	if c == nil || res == nil || res.modelID == "" || len(c.configModelValues) == 0 {
+		return
+	}
+	if canonical, ok := matchAvailableACPModel(c.configModelValues, res.modelID); ok {
+		res.configModelValue = canonical
+		return
+	}
+	base, thought := splitModelEffortSuffix(res.modelID, acpThoughtSuffixes)
+	if base == "" || thought == "" {
+		return
+	}
+	canonBase, okBase := matchAvailableACPModel(c.configModelValues, base)
+	if !okBase {
+		return
+	}
+	res.configModelValue = canonBase
+	if len(c.configThoughtValues) > 0 {
+		if canonThought, okThought := matchAvailableACPModel(c.configThoughtValues, thought); okThought {
+			res.configThoughtValue = canonThought
+		}
+	} else {
+		res.configThoughtValue = thought
+	}
+}
+
+// resolveRequestedModel normalizes a requested model ID against the live model
+// catalog and configOptions advertised by the ACP server in session/new or
+// config_option_update. When the server advertised a non-empty availableModels
+// catalog and the requested model cannot be matched (for example, a cross-node
+// or account-tier-unavailable model ID), it falls back to the closest
+// same-family tier or keeps the session's active default model instead of
+// failing the turn with an unknown-model RPC error.
+func (c *acpClient) resolveRequestedModel(requested string) acpModelResolution {
+	req := strings.TrimSpace(requested)
+	if c == nil || req == "" {
+		return acpModelResolution{modelID: req}
+	}
+	if len(c.availableModels) == 0 {
+		res := acpModelResolution{modelID: req}
+		c.attachConfigSplit(&res)
+		return res
+	}
+	// 1. Exact or case-insensitive match against advertised models.
+	if m, ok := matchAvailableACPModel(c.availableModels, req); ok {
+		res := acpModelResolution{modelID: m}
+		c.attachConfigSplit(&res)
+		return res
+	}
+	// 2. Cross-node federated prefix resolution (e.g. magpie/node/auto/x <-> magpie/auto/x).
+	keys := make([]string, 0, len(c.availableModels))
+	for k := range c.availableModels {
+		keys = append(keys, k)
+	}
+	if resolved := resolveLocalModelID(req, keys); resolved != "" {
+		if m, ok := matchAvailableACPModel(c.availableModels, resolved); ok {
+			res := acpModelResolution{modelID: m}
+			c.attachConfigSplit(&res)
+			return res
+		}
+	}
+	// 3. Provider-stripped bare model ID (e.g. google/gemini-4-neon-high -> gemini-4-neon-high).
+	_, bare := splitProviderModel(req)
+	if bare != "" && bare != req {
+		if m, ok := matchAvailableACPModel(c.availableModels, bare); ok {
+			res := acpModelResolution{modelID: m}
+			c.attachConfigSplit(&res)
+			return res
+		}
+	}
+	// 4. Display-name match (e.g. "Gemini Neon (High)" -> "gemini-4-neon-high").
+	if len(c.availableModelNames) > 0 {
+		if m, ok := c.availableModelNames[strings.ToLower(req)]; ok && m != "" {
+			res := acpModelResolution{modelID: m}
+			c.attachConfigSplit(&res)
+			return res
+		}
+	}
+	// 5. Split <base>-<thought> against configOptions[model] + configOptions[thought_level].
+	candidates := []string{req}
+	if bare != "" && bare != req {
+		candidates = append(candidates, bare)
+	}
+	for _, cand := range candidates {
+		base, thought := splitModelEffortSuffix(cand, acpThoughtSuffixes)
+		if base == "" || thought == "" {
+			continue
+		}
+		if canonBase, okBase := matchAvailableACPModel(c.configModelValues, base); okBase {
+			if canonThought, okThought := matchAvailableACPModel(c.configThoughtValues, thought); okThought {
+				composite := canonBase + "-" + canonThought
+				if m, ok := matchAvailableACPModel(c.availableModels, composite); ok {
+					composite = m
+				}
+				return acpModelResolution{
+					modelID:            composite,
+					configModelValue:   canonBase,
+					configThoughtValue: canonThought,
+				}
+			}
+		}
+	}
+	// 6. Same-family thinking-tier fallback (e.g. gemini-4-neon-xhigh -> gemini-4-neon-high).
+	for _, cand := range candidates {
+		base, suffix := splitModelEffortSuffix(cand, acpThoughtSuffixes)
+		if base == "" {
+			continue
+		}
+		for _, alt := range closestACPThoughtFallbacks(suffix) {
+			if m, ok := matchAvailableACPModel(c.availableModels, base+"-"+alt); ok {
+				log.Printf("[%s] requested model %q not in advertised availableModels; using same-family variant %q", c.logPrefix, req, m)
+				res := acpModelResolution{modelID: m}
+				c.attachConfigSplit(&res)
+				return res
+			}
+		}
+		if suffix != "" {
+			if m, ok := matchAvailableACPModel(c.availableModels, base); ok {
+				log.Printf("[%s] requested model %q not in advertised availableModels; using base model %q", c.logPrefix, req, m)
+				res := acpModelResolution{modelID: m}
+				c.attachConfigSplit(&res)
+				return res
+			}
+		}
+	}
+	// 7. Requested model is absent from the server's advertised catalog.
+	// When the session already has a valid active model, keep it rather than
+	// failing the turn with an unknown-model RPC error.
+	if cur := strings.TrimSpace(c.appliedModel); cur != "" {
+		log.Printf("[%s] requested model %q is not in advertised availableModels (%d models); keeping session default %q", c.logPrefix, req, len(c.availableModels), cur)
+		return acpModelResolution{keepSessionDefault: true}
+	}
+	return acpModelResolution{modelID: req}
+}
+
+func (c *acpClient) applyModelConfigOption(ctx context.Context, timeout time.Duration, cfgID string, res acpModelResolution) error {
+	val := res.configModelValue
+	if val == "" {
+		val = res.modelID
+	}
+	cCtx, cCancel := context.WithTimeout(ctx, timeout)
+	raw, err := c.call(cCtx, "session/set_config_option", map[string]any{"sessionId": c.sessionID, "configId": cfgID, "value": val}, nil)
+	cCancel()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return formatACPTimeoutError(c.logPrefix, "session/set_config_option", timeout, c.stderrDetail(), err)
+		}
+		return err
+	}
+	var cfgRes struct {
+		ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &cfgRes) == nil && len(cfgRes.ConfigOptions) > 0 {
+		c.applyConfigOptions(cfgRes.ConfigOptions)
+	}
+	if res.configThoughtValue != "" && c.thoughtConfigID != "" && !strings.EqualFold(strings.TrimSpace(c.appliedThoughtLevel), res.configThoughtValue) {
+		tCtx, tCancel := context.WithTimeout(ctx, timeout)
+		tRaw, tErr := c.call(tCtx, "session/set_config_option", map[string]any{"sessionId": c.sessionID, "configId": c.thoughtConfigID, "value": res.configThoughtValue}, nil)
+		tCancel()
+		if tErr != nil {
+			if ctx.Err() != nil || !c.alive() {
+				return tErr
+			}
+			if !isACPMethodUnsupported(tErr) {
+				log.Printf("[%s] session/set_config_option(%s=%q) after model switch failed (%v); keeping server thought level", c.logPrefix, c.thoughtConfigID, res.configThoughtValue, tErr)
+			}
+		} else {
+			c.appliedThoughtLevel = res.configThoughtValue
+			var tCfgRes struct {
+				ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
+			}
+			if len(tRaw) > 0 && json.Unmarshal(tRaw, &tCfgRes) == nil && len(tCfgRes.ConfigOptions) > 0 {
+				c.applyConfigOptions(tCfgRes.ConfigOptions)
+			}
+		}
+	}
+	if res.modelID != "" {
+		c.appliedModel = res.modelID
+	}
+	return nil
+}
+
 func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 	var modelVal, thoughtVal string
 	for _, opt := range opts {
@@ -2395,20 +2606,32 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 			if val != "" {
 				modelVal = val
 			}
-			for _, o := range opt.Options {
-				if v := strings.TrimSpace(o.Value); v != "" {
-					if c.availableModels == nil {
-						c.availableModels = make(map[string]bool)
-					}
-					c.availableModels[v] = true
+			recordModelOpt := func(v, name string) {
+				v = strings.TrimSpace(v)
+				if v == "" {
+					return
 				}
-				for _, sub := range o.Options {
-					if v := strings.TrimSpace(sub.Value); v != "" {
-						if c.availableModels == nil {
-							c.availableModels = make(map[string]bool)
-						}
-						c.availableModels[v] = true
+				if c.availableModels == nil {
+					c.availableModels = make(map[string]bool)
+				}
+				c.availableModels[v] = true
+				if c.configModelValues == nil {
+					c.configModelValues = make(map[string]bool)
+				}
+				c.configModelValues[v] = true
+				if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+					if c.availableModelNames == nil {
+						c.availableModelNames = make(map[string]string)
 					}
+					if _, exists := c.availableModelNames[n]; !exists {
+						c.availableModelNames[n] = v
+					}
+				}
+			}
+			for _, o := range opt.Options {
+				recordModelOpt(o.Value, o.Name)
+				for _, sub := range o.Options {
+					recordModelOpt(sub.Value, sub.Name)
 				}
 			}
 		}
@@ -2418,6 +2641,20 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 			}
 			if val != "" {
 				thoughtVal = val
+			}
+			recordThoughtOpt := func(v string) {
+				if v = strings.TrimSpace(v); v != "" {
+					if c.configThoughtValues == nil {
+						c.configThoughtValues = make(map[string]bool)
+					}
+					c.configThoughtValues[v] = true
+				}
+			}
+			for _, o := range opt.Options {
+				recordThoughtOpt(o.Value)
+				for _, sub := range o.Options {
+					recordThoughtOpt(sub.Value)
+				}
 			}
 		}
 		if id == "mode" || cat == "mode" {
@@ -2675,6 +2912,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			AvailableModels []struct {
 				ID      string `json:"id"`
 				ModelID string `json:"modelId"`
+				Name    string `json:"name"`
 			} `json:"availableModels"`
 		} `json:"models"`
 		ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
@@ -2697,17 +2935,29 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	}
 	var currentModel string
 	var availModels map[string]bool
+	var availModelNames map[string]string
+	var cfgModelVals, cfgThoughtVals map[string]bool
 	advertisesModels := false
 	if out.Models != nil {
 		advertisesModels, currentModel = true, strings.TrimSpace(out.Models.CurrentModelID)
 		if len(out.Models.AvailableModels) > 0 {
 			availModels = make(map[string]bool, len(out.Models.AvailableModels))
 			for _, m := range out.Models.AvailableModels {
+				canonical := strings.TrimSpace(m.ModelID)
+				if canonical == "" {
+					canonical = strings.TrimSpace(m.ID)
+				}
 				if id := strings.TrimSpace(m.ModelID); id != "" {
 					availModels[id] = true
 				}
 				if id := strings.TrimSpace(m.ID); id != "" {
 					availModels[id] = true
+				}
+				if n := strings.ToLower(strings.TrimSpace(m.Name)); n != "" && canonical != "" {
+					if availModelNames == nil {
+						availModelNames = make(map[string]string)
+					}
+					availModelNames[n] = canonical
 				}
 			}
 		}
@@ -2732,26 +2982,52 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			if val != "" {
 				configModelVal = val
 			}
-			for _, o := range opt.Options {
-				if v := strings.TrimSpace(o.Value); v != "" {
-					if availModels == nil {
-						availModels = make(map[string]bool)
-					}
-					availModels[v] = true
+			recordModelOpt := func(v, name string) {
+				v = strings.TrimSpace(v)
+				if v == "" {
+					return
 				}
-				for _, sub := range o.Options {
-					if v := strings.TrimSpace(sub.Value); v != "" {
-						if availModels == nil {
-							availModels = make(map[string]bool)
-						}
-						availModels[v] = true
+				if availModels == nil {
+					availModels = make(map[string]bool)
+				}
+				availModels[v] = true
+				if cfgModelVals == nil {
+					cfgModelVals = make(map[string]bool)
+				}
+				cfgModelVals[v] = true
+				if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+					if availModelNames == nil {
+						availModelNames = make(map[string]string)
 					}
+					if _, exists := availModelNames[n]; !exists {
+						availModelNames[n] = v
+					}
+				}
+			}
+			for _, o := range opt.Options {
+				recordModelOpt(o.Value, o.Name)
+				for _, sub := range o.Options {
+					recordModelOpt(sub.Value, sub.Name)
 				}
 			}
 		}
 		if id == "thought_level" || cat == "thought_level" {
 			if val != "" {
 				currentThoughtLevel = val
+			}
+			recordThoughtOpt := func(v string) {
+				if v = strings.TrimSpace(v); v != "" {
+					if cfgThoughtVals == nil {
+						cfgThoughtVals = make(map[string]bool)
+					}
+					cfgThoughtVals[v] = true
+				}
+			}
+			for _, o := range opt.Options {
+				recordThoughtOpt(o.Value)
+				for _, sub := range o.Options {
+					recordThoughtOpt(sub.Value)
+				}
 			}
 		}
 		if (id == "mode" || cat == "mode") && currentMode == "" && val != "" {
@@ -2783,6 +3059,15 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	}
 	if c.advertisesModels = advertisesModels; len(availModels) > 0 {
 		c.availableModels = availModels
+	}
+	if len(availModelNames) > 0 {
+		c.availableModelNames = availModelNames
+	}
+	if len(cfgModelVals) > 0 {
+		c.configModelValues = cfgModelVals
+	}
+	if len(cfgThoughtVals) > 0 {
+		c.configThoughtValues = cfgThoughtVals
 	}
 	if modelConfigID != "" {
 		c.modelConfigID = modelConfigID

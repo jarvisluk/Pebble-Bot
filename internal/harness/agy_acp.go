@@ -218,11 +218,11 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 	if modelID = strings.TrimSpace(modelID); modelID == "" || strings.EqualFold(modelID, "default") {
 		return nil
 	}
-	if len(p.availableModels) > 0 && !p.availableModels[modelID] {
-		if _, bare := splitProviderModel(modelID); bare != "" && p.availableModels[bare] {
-			modelID = bare
-		}
+	res := p.resolveRequestedModel(modelID)
+	if res.keepSessionDefault {
+		return nil
 	}
+	modelID = res.modelID
 	if sameACPModelID(p.appliedModel, modelID) {
 		return nil
 	}
@@ -237,15 +237,9 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 		if ctx.Err() != nil || !p.alive() {
 			return mErr
 		}
-		cfgID := p.modelConfigID
-		cfgID = cmp.Or(cfgID, "model")
-		cCtx, cCancel := context.WithTimeout(ctx, timeout)
-		_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{"sessionId": p.sessionID, "configId": cfgID, "value": modelID}, nil)
-		cCancel()
+		cfgID := cmp.Or(p.modelConfigID, "model")
+		cErr := p.applyModelConfigOption(ctx, timeout, cfgID, res)
 		if cErr != nil {
-			if errors.Is(cErr, context.DeadlineExceeded) && ctx.Err() == nil {
-				return formatACPTimeoutError(p.logPrefix, "session/set_config_option", timeout, p.stderrDetail(), cErr)
-			}
 			if ctx.Err() != nil || !p.alive() {
 				return cErr
 			}
@@ -258,6 +252,7 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 			}
 			return nil
 		}
+		return nil
 	}
 	p.appliedModel = modelID
 	return nil

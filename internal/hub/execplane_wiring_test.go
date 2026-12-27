@@ -128,12 +128,14 @@ func TestHubExecPlaneBrainHandsSplitRemoteShellAndZeroProxyRefusal(t *testing.T)
 	var pe *execplane.PlacementError
 	tbLazyF(t, !errors.As(err, &pe) || pe.Code != execplane.ErrCodeNoEligibleBrainPeer, "expected *execplane.PlacementError(%q), got %T: %v", func() []any { return []any{execplane.ErrCodeNoEligibleBrainPeer, err, err} })
 	tbLazyF(t, !strings.Contains(pe.Message, "needs_login"), "expected actionable diagnostics mentioning needs_login, got %q", func() []any { return []any{pe.Message} })
-	fbTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "fallback allowed", DeviceID: "linux-gpu", Harness: "codex", AllowHarnessFallback: true, Delivery: state.TaskDeliverySilent})
+	h.cfg.DefaultModels = map[string]string{"claude": "sonnet"}
+	fbTk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "fallback allowed", DeviceID: "linux-gpu", Harness: "codex", Model: "gpt-5.4-codex", AllowHarnessFallback: true, Delivery: state.TaskDeliverySilent})
 	tbFailIf(t, err != nil, "SpawnTask with AllowHarnessFallback failed: %v", err)
 	doneFB, err := h.WaitTask(context.Background(), fbTk.ID)
 	tbFailIf(t, err != nil || doneFB.Status != state.TaskStatusCompleted || doneFB.Output != "local-claude-ok", "fallback task failed: %+v err=%v", doneFB, err)
 	fbDec, _ := h.GetTaskPlacement(fbTk.ID)
 	tbFailIf(t, !fbDec.HarnessFallback || fbDec.SelectedHarness != "claude", "expected HarnessFallback=true SelectedHarness=claude, got %+v", fbDec)
+	tbFailIf(t, fbTk.Model != "sonnet", "expected HarnessFallback to reset model to claude default \"sonnet\", got %q", fbTk.Model)
 }
 func TestHubExecPlaneSplitGitSyncAndAutoPriorityFailover(t *testing.T) {
 	t.Parallel()

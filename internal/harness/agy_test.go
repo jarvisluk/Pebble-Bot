@@ -1437,3 +1437,163 @@ func TestWriteAgyRulesFileSyncsAndCleansSharedUserMD(t *testing.T) {
 		t.Fatalf("expected stale user-prefs.md removed when USER.md is missing, got err=%v", err)
 	}
 }
+
+func TestAgyACPSetModelResolutionAndFallback(t *testing.T) {
+	t.Parallel()
+	t.Run("resolves display name to canonical modelId", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "fake-agy-name.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-name-1","models":{"currentModelId":"gemini-4-neon-high","availableModels":[{"modelId":"gemini-4-neon-high","name":"Gemini Neon (High)"},{"modelId":"gemini-4-neon-medium","name":"Gemini Neon (Medium)"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf 'SET_MODEL:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		defer h.Close()
+		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-name", Workspace: dir, Model: "Gemini Neon (Medium)", PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "RunTurn failed: %v")
+		tbFailIf(t, res.Model != "gemini-4-neon-medium", "res.Model = %q, want gemini-4-neon-medium", res.Model)
+		raw := string(tbVal(os.ReadFile(rpcLog))(t))
+		tbFailIf(t, !strings.Contains(raw, `"modelId":"gemini-4-neon-medium"`), "expected canonical modelId in set_model:\n%s", raw)
+	})
+	t.Run("splits composite model into model and thought_level on set_config_option fallback", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "fake-agy-split.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-split-1","configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-hydrogen","options":[{"value":"gemini-4-hydrogen","name":"Gemini Hydrogen"},{"value":"gemini-4-neon","name":"Gemini Neon"}]},{"id":"thought_level","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf 'SET_CFG:%s\n' "$line" >> "` + rpcLog + `"
+      case "$line" in
+        *'"value":"gemini-4-neon-high"'*)
+          printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: gemini-4-neon-high"}}\n' "$id"
+          ;;
+        *)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+          ;;
+      esac
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"split-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		defer h.Close()
+		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-split", Workspace: dir, Model: "gemini-4-neon-high", PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "RunTurn failed: %v")
+		tbFailIf(t, res.Text != "split-ok" || res.Model != "gemini-4-neon-high", "unexpected result: %+v", res)
+		raw := string(tbVal(os.ReadFile(rpcLog))(t))
+		tbFailIf(t, !strings.Contains(raw, `"configId":"model"`) || !strings.Contains(raw, `"value":"gemini-4-neon"`), "expected base model in set_config_option:\n%s", raw)
+		tbFailIf(t, !strings.Contains(raw, `"configId":"thought_level"`) || !strings.Contains(raw, `"value":"high"`), "expected thought_level in set_config_option:\n%s", raw)
+	})
+	t.Run("falls back to closest same-family tier when requested tier is unavailable", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "fake-agy-family.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-fam-1","models":{"currentModelId":"gemini-4-hydrogen-medium","availableModels":[{"modelId":"gemini-4-hydrogen-medium"},{"modelId":"gemini-4-neon-medium"},{"modelId":"gemini-4-neon-low"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf 'SET_MODEL:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fam-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		defer h.Close()
+		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-fam", Workspace: dir, Model: "gemini-4-neon-high", PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "RunTurn failed: %v")
+		tbFailIf(t, res.Model != "gemini-4-neon-medium", "res.Model = %q, want gemini-4-neon-medium", res.Model)
+		raw := string(tbVal(os.ReadFile(rpcLog))(t))
+		tbFailIf(t, !strings.Contains(raw, `"modelId":"gemini-4-neon-medium"`), "expected same-family fallback modelId:\n%s", raw)
+	})
+	t.Run("keeps advertised session default when cross-node model is absent from availableModels", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "fake-agy-fallback.sh")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-fb-1","models":{"currentModelId":"gemini-4-hydrogen-high","availableModels":[{"modelId":"gemini-4-hydrogen-high","name":"Gemini Hydrogen (High)"},{"modelId":"gemini-4-hydrogen-medium","name":"Gemini Hydrogen (Medium)"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*)
+      printf 'UNEXPECTED:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unknown model ID: gemini-4-neon-high"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fallback-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewAgyHarness()
+		h.binary, h.acpSupported = script, map[string]bool{script: true}
+		defer h.Close()
+		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-fb", Workspace: dir, Model: "gemini-4-neon-high", PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "RunTurn failed: %v")
+		tbFailIf(t, res.Text != "fallback-ok" || res.Model != "gemini-4-hydrogen-high", "unexpected result: %+v", res)
+		if raw, _ := os.ReadFile(rpcLog); strings.Contains(string(raw), "UNEXPECTED:") {
+			t.Fatalf("must not send unknown model ID when advertised availableModels excludes it:\n%s", raw)
+		}
+	})
+}

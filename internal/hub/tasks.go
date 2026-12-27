@@ -824,7 +824,14 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if placeErr != nil {
 		return nil, placeErr
 	}
-	zzSet(decision.HarnessFallback && decision.SelectedHarness != "", &targetHarness, decision.SelectedHarness)
+	if decision.HarnessFallback && decision.SelectedHarness != "" {
+		if !strings.EqualFold(decision.SelectedHarness, targetHarness) {
+			targetHarness = decision.SelectedHarness
+			h.lanesMu.RLock()
+			targetModel = h.cfg.DefaultModelFor(targetHarness)
+			h.lanesMu.RUnlock()
+		}
+	}
 	if decision.Mode == execplane.ModeSplitGitSync && rawProjectID != "" && !h.peerHasProjectMount(decision.BrainPeerID, rawProjectID) {
 		if canFetchViaMesh := decision.BrainIsLocal && h.MeshSync() != nil && h.HasRemoteMeshPeer(decision.HandsPeerID) && !req.RequireTargetEnv; !canFetchViaMesh {
 			handsHasShell := false

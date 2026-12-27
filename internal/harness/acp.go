@@ -366,17 +366,11 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 	if !p.advertisesModels && p.modelConfigID == "" {
 		return nil
 	}
-	if len(p.availableModels) > 0 && !p.availableModels[modelID] {
-		keys := make([]string, 0, len(p.availableModels))
-		for k := range p.availableModels {
-			keys = append(keys, k)
-		}
-		if resolved := resolveLocalModelID(modelID, keys); resolved != "" && p.availableModels[resolved] {
-			modelID = resolved
-		} else if _, bare := splitProviderModel(modelID); bare != "" && p.availableModels[bare] {
-			modelID = bare
-		}
+	res := p.resolveRequestedModel(modelID)
+	if res.keepSessionDefault {
+		return nil
 	}
+	modelID = res.modelID
 	if sameACPModelID(p.appliedModel, modelID) {
 		return nil
 	}
@@ -393,13 +387,9 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 			return mErr
 		}
 		if p.modelConfigID != "" || isACPMethodUnsupported(mErr) {
-			cfgID := p.modelConfigID
-			cfgID = cmp.Or(cfgID, "model")
-			cCtx, cCancel := context.WithTimeout(ctx, timeout)
-			_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{"sessionId": p.sessionID, "configId": cfgID, "value": modelID}, nil)
-			cCancel()
+			cfgID := cmp.Or(p.modelConfigID, "model")
+			cErr := p.applyModelConfigOption(ctx, timeout, cfgID, res)
 			if cErr == nil {
-				p.appliedModel = modelID
 				return nil
 			}
 			if ctx.Err() != nil || !p.alive() {
@@ -421,11 +411,8 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 		log.Printf("[%s] session/set_model unsupported for %q (%v); keeping server default", p.logPrefix, modelID, mErr)
 		return nil
 	}
-	cCtx, cCancel := context.WithTimeout(ctx, timeout)
-	_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{"sessionId": p.sessionID, "configId": p.modelConfigID, "value": modelID}, nil)
-	cCancel()
+	cErr := p.applyModelConfigOption(ctx, timeout, p.modelConfigID, res)
 	if cErr == nil {
-		p.appliedModel = modelID
 		return nil
 	}
 	if ctx.Err() != nil || !p.alive() {

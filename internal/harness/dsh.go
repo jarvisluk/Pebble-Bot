@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os/exec"
 	"sort"
 	"strings"
@@ -909,22 +910,45 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	s.mu.Lock()
 	curModel := s.model
 	s.mu.Unlock()
-	if bot.Model != "" && !sameDshModelID(curModel, bot.Model) {
-		provider, id := splitModel(bot.Model)
-		value, _ := json.Marshal([]string{provider, id})
-		rawCfg, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": "model", "value": string(value)})
-		if err != nil {
-			return partial, fmt.Errorf("dsh model %q: %w", bot.Model, err)
+	if reqModel := strings.TrimSpace(bot.Model); reqModel != "" && !strings.EqualFold(reqModel, "default") {
+		h.mu.Lock()
+		availModels := append([]string(nil), h.models...)
+		h.mu.Unlock()
+		keepDefault := false
+		if len(availModels) > 0 {
+			if resolved := resolveLocalModelID(reqModel, availModels); resolved != "" {
+				reqModel = resolved
+			}
+			matched := false
+			for _, m := range availModels {
+				if sameDshModelID(m, reqModel) {
+					reqModel = m
+					matched = true
+					break
+				}
+			}
+			if !matched && curModel != "" {
+				log.Printf("[dsh] requested model %q is not in advertised models (%d models); keeping session default %q", reqModel, len(availModels), curModel)
+				keepDefault = true
+			}
 		}
-		var cfgRes struct {
-			ConfigOptions []acpConfigOption `json:"configOptions"`
+		if !keepDefault && !sameDshModelID(curModel, reqModel) {
+			provider, id := splitModel(reqModel)
+			value, _ := json.Marshal([]string{provider, id})
+			rawCfg, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": "model", "value": string(value)})
+			if err != nil {
+				return partial, fmt.Errorf("dsh model %q: %w", reqModel, err)
+			}
+			var cfgRes struct {
+				ConfigOptions []acpConfigOption `json:"configOptions"`
+			}
+			if err := json.Unmarshal(rawCfg, &cfgRes); err == nil && len(cfgRes.ConfigOptions) > 0 {
+				h.applyConfigOptionEntries(s, acpConfigOptionsToEntries(cfgRes.ConfigOptions), true)
+			}
+			s.mu.Lock()
+			s.model = reqModel
+			s.mu.Unlock()
 		}
-		if err := json.Unmarshal(rawCfg, &cfgRes); err == nil && len(cfgRes.ConfigOptions) > 0 {
-			h.applyConfigOptionEntries(s, acpConfigOptionsToEntries(cfgRes.ConfigOptions), true)
-		}
-		s.mu.Lock()
-		s.model = bot.Model
-		s.mu.Unlock()
 	}
 	if len(bot.ModelOptions) > 0 {
 		h.mu.Lock()

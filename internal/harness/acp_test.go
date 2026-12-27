@@ -1552,3 +1552,65 @@ func TestACPPerHarnessConfigs(t *testing.T) {
 		t.Fatalf("copilot models = %v", copilot.opts.DefaultModels)
 	}
 }
+
+func TestACPHarnessModelResolutionSplitAndCatalogFallback(t *testing.T) {
+	t.Parallel()
+	t.Run("resolves display name and falls back to advertised session default for unavailable model", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "mock-acp-res")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-res-1","models":{"currentModelId":"deepseek-v3","availableModels":[{"modelId":"deepseek-v3","name":"DeepSeek V3"},{"modelId":"deepseek-r1","name":"DeepSeek R1"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf 'SET_MODEL:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := NewACPHarness(ACPOptions{Kind: "qwen", Label: "Qwen", Binaries: []string{script}, EnvPrefix: "QW_RES_TEST"})
+		defer h.Close()
+
+		// 1. Display name matches canonical modelId.
+		res1, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir, Model: "DeepSeek R1"}, Prompt: "t1"})
+		if err != nil {
+			t.Fatalf("turn 1 failed: %v", err)
+		}
+		if res1.Model != "deepseek-r1" {
+			t.Fatalf("res1.Model = %q, want deepseek-r1", res1.Model)
+		}
+
+		// 2. Stale/cross-node model absent from advertised availableModels keeps active model.
+		res2, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir, Model: "stale-other-node-model"}, SessionID: res1.SessionID, Prompt: "t2"})
+		if err != nil {
+			t.Fatalf("turn 2 failed: %v", err)
+		}
+		if res2.Model != "deepseek-r1" {
+			t.Fatalf("res2.Model = %q, want deepseek-r1", res2.Model)
+		}
+		raw, _ := os.ReadFile(rpcLog)
+		if strings.Contains(string(raw), "stale-other-node-model") {
+			t.Fatalf("must not send unadvertised model to set_model:\n%s", raw)
+		}
+		if !strings.Contains(string(raw), `"modelId":"deepseek-r1"`) {
+			t.Fatalf("expected canonical modelId deepseek-r1 in set_model:\n%s", raw)
+		}
+	})
+}
