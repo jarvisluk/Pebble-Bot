@@ -1448,27 +1448,82 @@ func plainPreviewUncached(_ s: String) -> String {
     }
     return String(decoding: outBytes, as: UTF8.self)
 }
+func fastBoundedAppendInPlace(_ existing: inout String, chunk: String, maxChars: Int) {
+    guard !chunk.isEmpty else { return }
+    guard maxChars > 0 else { existing = ""; return }
+    if existing.utf8.count &+ chunk.utf8.count <= maxChars {
+        existing.append(chunk)
+        return
+    }
+    let existingCount = existing.count
+    guard existingCount < maxChars else { return }
+    let rem = maxChars - existingCount
+    if chunk.utf8.count <= rem {
+        existing.append(chunk)
+        return
+    }
+    if chunk.count > rem {
+        existing.append(contentsOf: chunk.prefix(rem))
+    } else {
+        existing.append(chunk)
+    }
+}
+
 func fastBoundedAppend(_ existing: String, chunk: String, maxChars: Int) -> String {
     guard !chunk.isEmpty else { return existing }
     guard maxChars > 0 else { return "" }
-    if existing.utf8.count &+ chunk.utf8.count <= maxChars {
-        return existing + chunk
+    var out = existing
+    fastBoundedAppendInPlace(&out, chunk: chunk, maxChars: maxChars)
+    return out
+}
+
+func fastBoundedSuffixAppendInPlace(_ existing: inout String, chunk: String, maxChars: Int) {
+    guard !chunk.isEmpty else { return }
+    guard maxChars > 0 else { existing = ""; return }
+    let eBytes = existing.utf8.count
+    let cBytes = chunk.utf8.count
+    if eBytes &+ cBytes <= maxChars {
+        existing.append(chunk)
+        return
     }
-    let existingCount = existing.count
-    guard existingCount < maxChars else { return existing }
-    let rem = maxChars - existingCount
-    if chunk.utf8.count <= rem { return existing + chunk }
-    return existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
+    if cBytes >= maxChars {
+        let cCount = chunk.count
+        if cCount >= maxChars {
+            existing = cCount > maxChars ? String(chunk.suffix(maxChars)) : chunk
+            return
+        }
+    }
+    existing.append(chunk)
+    let u = existing.utf8
+    let total = u.count
+    guard total > maxChars else { return }
+    let isPureASCIIAndNoCR = u.withContiguousStorageIfAvailable { buf -> Bool in
+        guard let base = buf.baseAddress else { return false }
+        if memchr(base, 0x0D, buf.count) != nil { return false }
+        var i = 0
+        while i < buf.count {
+            if base[i] >= 0x80 { return false }
+            i &+= 1
+        }
+        return true
+    } ?? false
+    if isPureASCIIAndNoCR {
+        let dropStart = u.index(u.startIndex, offsetBy: total - maxChars)
+        existing.removeSubrange(u.startIndex..<dropStart)
+        return
+    }
+    let cutIndex = existing.suffix(maxChars).startIndex
+    if cutIndex > existing.startIndex {
+        existing.removeSubrange(existing.startIndex..<cutIndex)
+    }
 }
 
 func fastBoundedSuffixAppend(_ existing: String, chunk: String, maxChars: Int) -> String {
     guard !chunk.isEmpty else { return existing }
     guard maxChars > 0 else { return "" }
-    if existing.utf8.count &+ chunk.utf8.count <= maxChars {
-        return existing + chunk
-    }
-    let combined = existing + chunk
-    return combined.count > maxChars ? String(combined.suffix(maxChars)) : combined
+    var out = existing
+    fastBoundedSuffixAppendInPlace(&out, chunk: chunk, maxChars: maxChars)
+    return out
 }
 
 func isTextLongerOrEqual(_ lhs: String, than rhs: String) -> Bool {

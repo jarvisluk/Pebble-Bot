@@ -12,14 +12,14 @@ enum ChatSearchLogic {
     static func highlightSegments(_ text: String, query: String) -> [(text: String, hit: Bool)] {
         let q = normalizedQuery(query)
         guard !q.isEmpty, !text.isEmpty else { return [(text, false)] }
-        let qBytes = Array(q.utf8)
-        let qIsASCII = qBytes.allSatisfy { $0 < 128 }
+        var qLower: [UInt8] = []
+        qLower.reserveCapacity(q.utf8.count)
+        var qIsASCII = true
+        for b in q.utf8 {
+            if b >= 128 { qIsASCII = false; break }
+            qLower.append((b >= 65 && b <= 90) ? (b &+ 32) : b)
+        }
         if qIsASCII {
-            var qLower = qBytes
-            for i in 0..<qLower.count {
-                let b = qLower[i]
-                if b >= 65 && b <= 90 { qLower[i] = b &+ 32 }
-            }
             let m = qLower.count
             let first = qLower[0]
             func findMatches(_ buf: UnsafeBufferPointer<UInt8>) -> [(Int, Int)] {

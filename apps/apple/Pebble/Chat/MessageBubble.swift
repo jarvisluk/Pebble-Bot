@@ -732,7 +732,8 @@ struct UserImageThumbStrip: View {
                 if !compactFit && alignment == .trailing { Spacer(minLength: 0) }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(Array(images.enumerated()), id: \.offset) { idx, img in
+                        ForEach(images.indices, id: \.self) { idx in
+                            let img = images[idx]
                             let label = hub.t("inlineImageRef", ["n": idx + 1])
                             Button { onPreviewMedia?(img) } label: {
                                 ZStack(alignment: .bottomLeading) {

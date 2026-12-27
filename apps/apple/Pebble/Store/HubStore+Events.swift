@@ -230,7 +230,10 @@ extension HubStore {
             if (target.interimOrder ?? 0) <= 0, let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
             let curInterim = target.interimText ?? ""
             if inInterim != curInterim && isTextLongerOrEqual(inInterim, than: curInterim) { target.interimText = inInterim } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose" && inInterim.isEmpty && !deltaChunk.isEmpty {
-                target.interimText = fastBoundedAppend(curInterim, chunk: deltaChunk, maxChars: maxLiveChars)
+                var buf = curInterim
+                target.interimText = nil
+                fastBoundedAppendInPlace(&buf, chunk: deltaChunk, maxChars: maxLiveChars)
+                target.interimText = buf
             }
         } else if curSeq == 0, (!inInterim.isEmpty || !deltaChunk.isEmpty) {
             target.segmentSeq = inSeq > 0 ? inSeq : 1; target.interimKind = inKind.isEmpty ? "prose" : inKind
@@ -248,8 +251,9 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
-        if var existing = msgs[botId], !msg.id.isEmpty,
-           let existingIdx = existing.lastIndex(where: { $0.id == msg.id }) {
+        if !msg.id.isEmpty,
+           let existingIdx = msgs[botId]?.lastIndex(where: { $0.id == msg.id }),
+           var existing = msgs.removeValue(forKey: botId) {
             let merged = mergeMessageUpdate(existing: existing[existingIdx], incoming: msg)
             var mutated = (merged != existing[existingIdx])
             if mutated { existing[existingIdx] = merged }
@@ -261,9 +265,9 @@ extension HubStore {
                 existing.remove(at: dupIdx)
                 mutated = true
             }
+            msgs[botId] = existing
             cleanupOutboxForConfirmedBotMessage(botId, merged, extraClientMsgId: extraDupCid)
             if mutated {
-                msgs[botId] = existing
                 markMessageUpdated(merged.id)
                 messageEtags.removeValue(forKey: botId)
                 scheduleBotCachePersist(botId)
@@ -448,15 +452,22 @@ extension HubStore {
     }
     private func applyTurnChunkBatch(botId bid: String, batch: PendingTurnChunkBatch) {
         let chunk = batch.chunk; let segSeq = batch.segSeq; let interimKind = batch.interimKind; let interimText = batch.interimText; let interimOrder = batch.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { return }; let segments = batch.rawSegmentsData.flatMap { SSEEventDecoder.decodeTurnChunkSegments(from: $0) }; let turnId = batch.turnId; let startedAt = batch.startedAt; let afterMessageId = batch.afterMessageId; let sessionId = batch.sessionId; let turnNum = batch.turnNum; let maxLiveChars = 64 * 1024
-        if var cur = liveTurns[bid],
-           (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
+        if let curPreview = liveTurns[bid],
+           (curPreview.turnId == turnId || turnId.isEmpty || curPreview.turnId.isEmpty),
+           var cur = liveTurns.removeValue(forKey: bid) {
             if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }; if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }; if let afterMessageId, !afterMessageId.isEmpty { cur.afterMessageId = afterMessageId }; if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }; if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
             if !chunk.isEmpty {
-                cur.text = fastBoundedAppend(cur.text ?? "", chunk: chunk, maxChars: maxLiveChars)
+                var textBuf = cur.text ?? ""
+                cur.text = nil
+                fastBoundedAppendInPlace(&textBuf, chunk: chunk, maxChars: maxLiveChars)
+                cur.text = textBuf
             }
             if !hasInterim && !chunk.isEmpty {
                 if (cur.segmentSeq ?? 0) > 0 && (cur.interimKind ?? "") == "prose" {
-                    cur.interimText = fastBoundedAppend(cur.interimText ?? "", chunk: chunk, maxChars: maxLiveChars)
+                    var interimBuf = cur.interimText ?? ""
+                    cur.interimText = nil
+                    fastBoundedAppendInPlace(&interimBuf, chunk: chunk, maxChars: maxLiveChars)
+                    cur.interimText = interimBuf
                 } else {
                     let fallbackInterim = fastTrimWhitespace(cur.text ?? "")
                     mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: "prose", interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
@@ -475,7 +486,10 @@ extension HubStore {
         }
     }
     private func appendBoundedTaskStream(_ taskId: String, chunk: String) {
-        let maxTaskStreamChars = 64 * 1024; setTaskStreamText(taskId, fastBoundedSuffixAppend(taskStreamText[taskId] ?? "", chunk: chunk, maxChars: maxTaskStreamChars))
+        let maxTaskStreamChars = 64 * 1024
+        var buf = taskStreamText.removeValue(forKey: taskId) ?? ""
+        fastBoundedSuffixAppendInPlace(&buf, chunk: chunk, maxChars: maxTaskStreamChars)
+        setTaskStreamText(taskId, buf)
     }
     private func flushPendingTaskChunks(for taskId: String) {
         guard let chunk = pendingTaskChunks.removeValue(forKey: taskId), !chunk.isEmpty else { return }; lastTaskChunkFlushAt = Date().timeIntervalSinceReferenceDate; appendBoundedTaskStream(taskId, chunk: chunk); if pendingTaskChunks.isEmpty { taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil }
@@ -682,7 +696,7 @@ extension HubStore {
             flushPendingTaskChunks(for: task.id)
             upsertBotTask(task)
         case let .taskEvent(ev):
-            guard !ev.taskId.isEmpty else { break }; var existing = taskEvents[ev.taskId] ?? []
+            guard !ev.taskId.isEmpty else { break }; var existing = taskEvents.removeValue(forKey: ev.taskId) ?? []
             upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: true)
             setTaskEvents(ev.taskId, existing)
             if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) { taskFetchedMaxSeq[ev.taskId] = ev.seq }
@@ -720,19 +734,20 @@ extension HubStore {
                 taskLiveChannels[taskId]?.latestTask = cached
             }
             if let seqNum = payload.seq, seqNum > 0 {
-                let ev = BotTaskEvent(seq: seqNum, taskId: taskId, botId: bid, eventType: "tool_use", payload: JSONValue.object(["tool": .string(tool)]), createdAt: payload.createdAt); var existing = taskEvents[taskId] ?? []
+                let ev = BotTaskEvent(seq: seqNum, taskId: taskId, botId: bid, eventType: "tool_use", payload: JSONValue.object(["tool": .string(tool)]), createdAt: payload.createdAt); var existing = taskEvents.removeValue(forKey: taskId) ?? []
                 if upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: false) {
                     setTaskEvents(taskId, existing)
+                } else {
+                    taskEvents[taskId] = existing
                 }
             } else { taskUnsequencedToolTick[taskId, default: 0] += 1 }
         case let .rippleUpdated(ripple):
             upsertRipple(ripple)
             rippleEventSeq[ripple.id, default: 0] += 1
         case let .ripplePost(post):
-            var list = ripplePosts[post.rippleId] ?? []
-            if upsertSortedBySeq(&list, item: post, seq: { $0.seq }, replaceExisting: false) {
-                ripplePosts[post.rippleId] = list
-            }
+            var list = ripplePosts.removeValue(forKey: post.rippleId) ?? []
+            upsertSortedBySeq(&list, item: post, seq: { $0.seq }, replaceExisting: false)
+            ripplePosts[post.rippleId] = list
             rippleEventSeq[post.rippleId, default: 0] += 1
         case let .updateStatus(st): if updateStatus != st { updateStatus = st }
         case let .localEmbedStatus(st): if localEmbedStatus != st { localEmbedStatus = st }
