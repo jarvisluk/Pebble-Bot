@@ -7,15 +7,26 @@ private final class CellularPathState: @unchecked Sendable {
     static let shared = CellularPathState()
     private let lock = NSLock()
     private let monitor = NWPathMonitor()
+    private let transitionTracker = NetworkTransitionTracker()
+    private let roamDebouncer = NetworkRoamDebouncer(debounceInterval: 0.25) {
+        Tunnel.notifyNetworkChanged()
+    }
     private var _isCellularOnly = false
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
             let cellularOnly = path.status == .satisfied && path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
-            self?.lock.lock()
-            self?._isCellularOnly = cellularOnly
-            self?.lock.unlock()
+            self.lock.lock()
+            self._isCellularOnly = cellularOnly
+            self.lock.unlock()
+            if self.transitionTracker.observe(NetworkPathSignature.from(path: path)) {
+                self.roamDebouncer.schedule()
+            }
         }
         monitor.start(queue: DispatchQueue(label: "ai.pebble.pathmonitor", qos: .utility))
+    }
+    static func ensureStarted() {
+        _ = shared
     }
     var isCellularOnly: Bool {
         lock.lock()
@@ -23,6 +34,10 @@ private final class CellularPathState: @unchecked Sendable {
         lock.unlock()
         return v
     }
+}
+
+func ensureNetworkRoamMonitorStarted() {
+    CellularPathState.ensureStarted()
 }
 
 // MARK: - Canonical PebbleMeshPairing & LANDiscoveryBrowser Compatibility Aliases

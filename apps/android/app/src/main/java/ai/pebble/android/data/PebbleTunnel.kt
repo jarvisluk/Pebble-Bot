@@ -18,6 +18,7 @@ object PebbleTunnel {
         start(spec, defaultToken)
     }
     suspend fun stop() = withContext(Dispatchers.IO) { runCatching { BothubTunnelModule.nativeStopTunnel() } }
+    suspend fun notifyNetworkChanged() = withContext(Dispatchers.IO) { runCatching { BothubTunnelModule.nativeNotifyNetworkChanged() } }
     private fun defaultTailscaleDir(context: Context): String { val dir = File(context.filesDir, "tsnet"); if (!dir.exists()) dir.mkdirs(); return dir.absolutePath }
     suspend fun tailscaleStart(context: Context, hostname: String = "", controlUrl: String = "", authKey: String = ""): MobileTailscaleStatus = withContext(Dispatchers.IO) {
         val dir = defaultTailscaleDir(context)

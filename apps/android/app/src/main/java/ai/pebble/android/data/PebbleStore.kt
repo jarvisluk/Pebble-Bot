@@ -335,6 +335,29 @@ class PebbleStore(context: Context) {
         }
         scope.launch(Dispatchers.Default) { registerNetworkSwitchMonitor() }
     }
+    internal class NetworkSwitchTracker {
+        @Volatile private var lastTransport: String = ""
+        fun seed(initial: String) {
+            synchronized(this) { lastTransport = initial }
+        }
+        fun onLost() {
+            synchronized(this) { lastTransport = "none" }
+        }
+        fun observe(next: String): Boolean = synchronized(this) {
+            if (lastTransport.isEmpty()) {
+                lastTransport = next
+                return false
+            }
+            if (next == "none") {
+                lastTransport = "none"
+                return false
+            }
+            if (next == lastTransport) return false
+            lastTransport = next
+            return true
+        }
+    }
+    private val networkSwitchTracker = NetworkSwitchTracker()
     private fun classifyNetworkTransport(caps: NetworkCapabilities?): String = when {
         caps == null -> "none"
         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
@@ -345,20 +368,26 @@ class PebbleStore(context: Context) {
     private fun registerNetworkSwitchMonitor() {
         runCatching {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-            lastNetworkTransport = classifyNetworkTransport(cm.getNetworkCapabilities(cm.activeNetwork))
+            val initial = classifyNetworkTransport(cm.getNetworkCapabilities(cm.activeNetwork))
+            lastNetworkTransport = initial
+            networkSwitchTracker.seed(initial)
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    lastNetworkTransport = "none"
+                    networkSwitchTracker.onLost()
+                }
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     val next = classifyNetworkTransport(networkCapabilities)
-                    if (next == "none" || next == lastNetworkTransport) return
-                    val prev = lastNetworkTransport
+                    if (!networkSwitchTracker.observe(next)) return
                     lastNetworkTransport = next
-                    if (prev.isEmpty()) return
                     scope.launch {
-                        if (!inForeground || activeServer == null) return@launch
+                        if (activeServer == null) return@launch
                         networkSwitchJob?.cancel()
                         networkSwitchJob = scope.launch {
                             delay(250L)
-                            if (!inForeground || activeServer == null) return@launch
+                            if (activeServer == null) return@launch
+                            PebbleTunnel.notifyNetworkChanged()
+                            if (!inForeground) return@launch
                             if (connState == ConnState.CONNECTED && baseURL.isNotEmpty()) {
                                 resume()
                             } else if (connState == ConnState.ERROR) {
