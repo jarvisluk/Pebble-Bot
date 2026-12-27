@@ -427,11 +427,19 @@ enum NodePriorityTiers {
     static func descKey(_ raw: String?) -> String { switch normalize(raw) { case "primary": return "nodePriorityPrimaryDesc"; case "on_demand": return "nodePriorityOnDemandDesc"; case "client_only": return "nodePriorityClientOnlyDesc"; default: return "nodePriorityStandardDesc" } }
 }
 struct NodeSettingsSnapshot: Codable, Equatable, Hashable { var id: String? = nil; var name: String? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil }
+struct IPv6DirectWarning: Codable, Equatable, Hashable, Identifiable {
+    var code: String
+    var severity: String?
+    var summary: String
+    var detail: String?
+    var fixCommand: String?
+    var id: String { "\(code)|\(summary)" }
+}
 struct MeshStatus: Codable, Equatable, Hashable {
-    var enabled: Bool; var peerId: String; var listenAddrs: [String]; var relayAddr: String?; var connectedPeers: [String]; var eventLogCount: Int64; var error: String?
-    init(enabled: Bool = false, peerId: String = "", listenAddrs: [String] = [], relayAddr: String? = nil, connectedPeers: [String] = [], eventLogCount: Int64 = 0, error: String? = nil) { self.enabled = enabled; self.peerId = peerId; self.listenAddrs = listenAddrs; self.relayAddr = relayAddr; self.connectedPeers = connectedPeers; self.eventLogCount = eventLogCount; self.error = error }
-    enum CodingKeys: String, CodingKey { case enabled, peerId, listenAddrs, relayAddr, connectedPeers, eventLogCount, error }
-    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false; peerId = (try? c.decodeIfPresent(String.self, forKey: .peerId)) ?? ""; listenAddrs = (try? c.decodeIfPresent([String].self, forKey: .listenAddrs)) ?? []; relayAddr = try? c.decodeIfPresent(String.self, forKey: .relayAddr); connectedPeers = (try? c.decodeIfPresent([String].self, forKey: .connectedPeers)) ?? []; eventLogCount = (try? c.decodeIfPresent(Int64.self, forKey: .eventLogCount)) ?? 0; error = try? c.decodeIfPresent(String.self, forKey: .error) }
+    var enabled: Bool; var peerId: String; var listenAddrs: [String]; var relayAddr: String?; var connectedPeers: [String]; var eventLogCount: Int64; var error: String?; var ipv6DirectWarnings: [IPv6DirectWarning]
+    init(enabled: Bool = false, peerId: String = "", listenAddrs: [String] = [], relayAddr: String? = nil, connectedPeers: [String] = [], eventLogCount: Int64 = 0, error: String? = nil, ipv6DirectWarnings: [IPv6DirectWarning] = []) { self.enabled = enabled; self.peerId = peerId; self.listenAddrs = listenAddrs; self.relayAddr = relayAddr; self.connectedPeers = connectedPeers; self.eventLogCount = eventLogCount; self.error = error; self.ipv6DirectWarnings = ipv6DirectWarnings }
+    enum CodingKeys: String, CodingKey { case enabled, peerId, listenAddrs, relayAddr, connectedPeers, eventLogCount, error, ipv6DirectWarnings }
+    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false; peerId = (try? c.decodeIfPresent(String.self, forKey: .peerId)) ?? ""; listenAddrs = (try? c.decodeIfPresent([String].self, forKey: .listenAddrs)) ?? []; relayAddr = try? c.decodeIfPresent(String.self, forKey: .relayAddr); connectedPeers = (try? c.decodeIfPresent([String].self, forKey: .connectedPeers)) ?? []; eventLogCount = (try? c.decodeIfPresent(Int64.self, forKey: .eventLogCount)) ?? 0; error = try? c.decodeIfPresent(String.self, forKey: .error); ipv6DirectWarnings = (try? c.decodeIfPresent([IPv6DirectWarning].self, forKey: .ipv6DirectWarnings)) ?? [] }
 }
 struct MeshLeaveResponse: Codable { var ok: Bool?; var roleState: String?; var disconnectedPeers: Int?; var removedSyncPeers: Int?; var removedNodes: Int?; var removedMobileClients: Int?; var revokedInvites: Int?; var clearedJoinRequests: Int?; var mesh: MeshStatus? }
 struct DesktopSharingSettings: Codable, Equatable, Hashable { var allowPeerView: Bool; var allowPeerControl: Bool }

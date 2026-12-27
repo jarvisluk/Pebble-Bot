@@ -785,10 +785,18 @@ func (h *Hub) StartMesh() error {
 		log.Printf("[mesh] linux fwmark 0x%x failed (requires CAP_NET_ADMIN): %s", linuxFwmark, fwErr)
 		h.LogDiag("warn", "mesh", fmt.Sprintf("linux fwmark 0x%x failed: %s", linuxFwmark, fwErr), map[string]string{"fwmark": fmt.Sprintf("0x%x", linuxFwmark)})
 	}
-	ipv6Warnings := mesh.DiagnoseLinuxIPv6DirectEgress(listenPort, appliedFwmark)
+	ipv6Warnings := mesh.DiagnoseIPv6DirectEgress(listenPort, appliedFwmark)
 	for _, w := range ipv6Warnings {
-		log.Printf("[mesh] ipv6 direct warning [%s]: %s (fix: %s)", w.Code, w.Summary, w.FixCommand)
-		h.LogDiag("warn", "mesh", fmt.Sprintf("ipv6_direct_warning %s: %s", w.Code, w.Summary), map[string]string{"code": w.Code, "fix": w.FixCommand})
+		level := w.Severity
+		if level != "info" {
+			level = "warn"
+		}
+		if w.FixCommand != "" {
+			log.Printf("[mesh] ipv6 direct warning [%s]: %s (fix: %s)", w.Code, w.Summary, strings.ReplaceAll(w.FixCommand, "\n", " | "))
+		} else {
+			log.Printf("[mesh] ipv6 direct warning [%s]: %s", w.Code, w.Summary)
+		}
+		h.LogDiag(level, "mesh", fmt.Sprintf("ipv6_direct_warning %s: %s", w.Code, w.Summary), map[string]string{"code": w.Code, "severity": level, "fix": w.FixCommand})
 	}
 	ms, err := eventlog.NewMeshSync(
 		mn, evLog,

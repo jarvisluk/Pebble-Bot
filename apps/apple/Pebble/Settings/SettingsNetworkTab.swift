@@ -27,6 +27,13 @@ struct SettingsNetworkTab: View {
                         meshInvitePairedName = ""
                     }
                 )
+                SettingsIPv6WarningsSection(
+                    warnings: hub.meshStatus?.ipv6DirectWarnings ?? [],
+                    onCopied: { msg in
+                        saved = msg
+                        copyFeedbackSeq += 1
+                    }
+                )
                 connectionOrManagedSection
                 meshInviteSection
             } else {

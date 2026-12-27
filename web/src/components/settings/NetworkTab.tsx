@@ -14,6 +14,7 @@ import { api, APIError, fetchMeshStatus } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
 import { DevicesMatrixCard } from './DevicesMatrixCard';
+import { IPv6DirectWarningsCard } from './IPv6DirectWarningsCard';
 import { IntranetForwardsCard } from './IntranetForwardsCard';
 import { MeshInviteCard } from './MeshInviteCard';
 
@@ -349,6 +350,11 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
           onManageHarnesses={(peerId) => {
             onManagePeerHarnesses?.(peerId);
           }}
+        />
+        <IPv6DirectWarningsCard
+          warnings={meshStatus?.ipv6DirectWarnings}
+          lang={lang}
+          onToast={onToast}
         />
         <MeshInviteCard
           active={active && subTab === 'mesh'}
