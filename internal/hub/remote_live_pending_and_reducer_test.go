@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/state"
+	"context"
 	"encoding/json"
 	"strings"
 	"sync/atomic"
@@ -221,6 +222,53 @@ func TestStartLiveTurnAutoAfterMessageIDAndOverride(t *testing.T) {
 		t.Fatalf("expected overridden AfterMessageID=msg_override_1, got %+v", snap2)
 	}
 	h.endLiveTurn(lane)
+}
+
+func TestTurnPipelineSetsLiveTurnAfterMessageIDFromUserMsg(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{emitted: make(chan struct{}), release: make(chan struct{})}
+	h := newLiveTurnTestHub(t, m)
+	userMsg := h.appendMessage(state.ChatMessage{
+		BotID: "alpha",
+		Role:  "user",
+		From:  "web",
+		Text:  "trigger turn",
+	})
+	laterMsg := h.appendMessage(state.ChatMessage{
+		BotID: "alpha",
+		Role:  "system",
+		From:  "system",
+		Text:  "later system note",
+	})
+	if laterMsg.ID == userMsg.ID {
+		t.Fatalf("expected distinct message IDs, got %q", userMsg.ID)
+	}
+	lane := h.lanes["alpha"]
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.executeTurn(context.Background(), lane, lane.bot, "trigger turn", nil, SendOptions{Source: "web"}, userMsg.ID, "", 1, turnRecoveryMeta{})
+		done <- err
+	}()
+	select {
+	case <-m.emitted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for mock harness emission")
+	}
+	snap := lane.liveTurnSnapshot()
+	if snap == nil || snap.AfterMessageID != userMsg.ID {
+		close(m.release)
+		<-done
+		t.Fatalf("expected executeTurn liveTurn AfterMessageID=%q (not later %q), got %+v", userMsg.ID, laterMsg.ID, snap)
+	}
+	close(m.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("executeTurn returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for executeTurn to finish")
+	}
 }
 
 func TestEmitLiveUsageLightweightAndCrossNode(t *testing.T) {

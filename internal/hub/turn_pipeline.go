@@ -1014,6 +1014,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	lane.turnMu.Unlock()
 	if liveStart := h.now(); isUserDirectSource(opts) {
 		h.startLiveTurn(lane, pt.sess.ID, pt.turnNum, liveStart)
+		h.SetLiveTurnAfterMessageID(lane, userMsgID)
 		h.emitStatus(lane)
 	}
 	steerAllowed := !isSlashPrompt(pt.prompt) && harness.SupportsSteer(rtEnv.runner)
