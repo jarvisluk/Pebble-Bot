@@ -31,6 +31,155 @@ enum VoiceInputState: Equatable, Sendable {
     case error(message: String)
 }
 
+/// Deterministic press-hold-drag-release state machine for `ComposerVoiceButton`.
+/// Unifies short-tap toggle (<200ms) and press-and-hold dictation (>=200ms) with
+/// slide-up cancel tracking so pressing and holding starts recording immediately at
+/// the threshold without waiting for touch release or competing with `Button`/`LongPressGesture`.
+struct VoiceHoldGestureStateMachine: Equatable, Sendable {
+    enum Phase: Equatable, Sendable {
+        case idle
+        case pressing(pressId: UInt64, allowHold: Bool)
+        case holding(pressId: UInt64, isCancelPending: Bool)
+    }
+
+    enum Action: Equatable, Sendable {
+        case none
+        case startHoldTimer(pressId: UInt64)
+        case holdStarted(isCancelPending: Bool)
+        case cancelPendingChanged(Bool)
+        case tap
+        case holdEnded(shouldCancel: Bool)
+        case cancelled
+    }
+
+    static let defaultHoldDurationMs: Int = 200
+    static let defaultCancelThresholdY: Double = -60.0
+    static let defaultTapSlopDistance: Double = 24.0
+
+    let cancelThresholdY: Double
+    let tapSlopDistance: Double
+
+    private(set) var phase: Phase = .idle
+    private var nextPressId: UInt64 = 0
+    private var latestTranslationX: Double = 0
+    private var latestTranslationY: Double = 0
+    private var maxDistanceFromStart: Double = 0
+
+    init(
+        cancelThresholdY: Double = defaultCancelThresholdY,
+        tapSlopDistance: Double = defaultTapSlopDistance
+    ) {
+        self.cancelThresholdY = cancelThresholdY
+        self.tapSlopDistance = tapSlopDistance
+    }
+
+    var isPressingOrHolding: Bool {
+        if case .idle = phase { return false }
+        return true
+    }
+
+    var isHolding: Bool {
+        if case .holding = phase { return true }
+        return false
+    }
+
+    mutating func handleDragChanged(
+        translationX: Double,
+        translationY: Double,
+        canStartHold: Bool
+    ) -> Action {
+        latestTranslationX = translationX
+        latestTranslationY = translationY
+        let dist = hypot(translationX, translationY)
+        if dist > maxDistanceFromStart {
+            maxDistanceFromStart = dist
+        }
+
+        switch phase {
+        case .idle:
+            nextPressId &+= 1
+            let pid = nextPressId
+            maxDistanceFromStart = dist
+            phase = .pressing(pressId: pid, allowHold: canStartHold)
+            return canStartHold ? .startHoldTimer(pressId: pid) : .none
+
+        case .pressing:
+            return .none
+
+        case .holding(let pid, let wasCancelPending):
+            let nextCancel = translationY < cancelThresholdY
+            if nextCancel != wasCancelPending {
+                phase = .holding(pressId: pid, isCancelPending: nextCancel)
+                return .cancelPendingChanged(nextCancel)
+            }
+            return .none
+        }
+    }
+
+    mutating func handleHoldTimerFired(pressId: UInt64, canStartHold: Bool) -> Action {
+        guard case .pressing(let activeId, let allowHold) = phase,
+              activeId == pressId,
+              allowHold else {
+            return .none
+        }
+        guard canStartHold else {
+            phase = .pressing(pressId: activeId, allowHold: false)
+            return .none
+        }
+        let isCancel = latestTranslationY < cancelThresholdY
+        phase = .holding(pressId: activeId, isCancelPending: isCancel)
+        return .holdStarted(isCancelPending: isCancel)
+    }
+
+    mutating func handleDragEnded(translationX: Double, translationY: Double) -> Action {
+        latestTranslationX = translationX
+        latestTranslationY = translationY
+        let dist = hypot(translationX, translationY)
+        if dist > maxDistanceFromStart {
+            maxDistanceFromStart = dist
+        }
+
+        let currentPhase = phase
+        let movedDist = maxDistanceFromStart
+        resetInternal()
+
+        switch currentPhase {
+        case .idle:
+            return .none
+
+        case .pressing:
+            if movedDist <= tapSlopDistance {
+                return .tap
+            }
+            return .cancelled
+
+        case .holding:
+            let shouldCancel = translationY < cancelThresholdY
+            return .holdEnded(shouldCancel: shouldCancel)
+        }
+    }
+
+    mutating func handleGestureInterrupted() -> Action {
+        let currentPhase = phase
+        resetInternal()
+        switch currentPhase {
+        case .idle:
+            return .none
+        case .pressing:
+            return .cancelled
+        case .holding:
+            return .holdEnded(shouldCancel: true)
+        }
+    }
+
+    private mutating func resetInternal() {
+        phase = .idle
+        latestTranslationX = 0
+        latestTranslationY = 0
+        maxDistanceFromStart = 0
+    }
+}
+
 @MainActor
 @Observable
 final class VoiceInputController {
@@ -61,6 +210,10 @@ final class VoiceInputController {
     private var usedFallbackThisSession = false
     private var currentHotwords: [String] = []
     private var activeSessionId: UInt64 = 0
+    private var startTask: Task<Void, Never>?
+    private var startTaskSessionId: UInt64 = 0
+    private var stopRequestedSessionId: UInt64 = 0
+    private var committingSessionId: UInt64 = 0
     private var polishTask: Task<String, Error>?
 
     static var isUITestMockEnabled: Bool {
@@ -122,7 +275,12 @@ final class VoiceInputController {
         return false
     }
 
+    var isStarting: Bool {
+        startTask != nil
+    }
+
     var isBusy: Bool {
+        if startTask != nil { return true }
         switch state {
         case .listening, .transcribing, .polishing:
             return true
@@ -131,10 +289,15 @@ final class VoiceInputController {
         }
     }
 
-    func start(hotwords: [String] = []) async {
-        guard !isBusy else { return }
+    /// Synchronously claims a new voice session and schedules engine startup so immediate
+    /// release (`stopAndCommit()` / `cancel()`) during cold start is serialized cleanly.
+    @discardableResult
+    func beginStart(hotwords: [String] = []) -> Task<Void, Never>? {
+        guard !isBusy else { return nil }
         activeSessionId &+= 1
         let sessionId = activeSessionId
+        stopRequestedSessionId = 0
+        committingSessionId = 0
         polishTask?.cancel()
         polishTask = nil
         fallbackNoticeVisible = false
@@ -148,6 +311,25 @@ final class VoiceInputController {
         lastPermissionErrorIsSpeech = false
         currentHotwords = hotwords
 
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runStart(sessionId: sessionId, hotwords: hotwords)
+            if self.startTaskSessionId == sessionId {
+                self.startTask = nil
+                self.startTaskSessionId = 0
+            }
+        }
+        startTask = task
+        startTaskSessionId = sessionId
+        return task
+    }
+
+    func start(hotwords: [String] = []) async {
+        guard let task = beginStart(hotwords: hotwords) else { return }
+        await task.value
+    }
+
+    private func runStart(sessionId: UInt64, hotwords: [String]) async {
         let permResult: Result<Void, VoiceRecognitionError>
         if settings.engineMode == .customApi {
             permResult = await micPermissionRequester()
@@ -172,6 +354,10 @@ final class VoiceInputController {
         }
 
         guard activeSessionId == sessionId else { return }
+        if stopRequestedSessionId == sessionId {
+            state = .idle
+            return
+        }
 
         // Transition immediately to .listening so VoiceRecordingBarView mounts on the very next frame
         // before AVAudioSession.setActive(true) / AVAudioEngine.start() completes.
@@ -203,7 +389,9 @@ final class VoiceInputController {
             if configured, let customEngine {
                 activeEngine = customEngine
                 activeEngineBadge = customEngine.engineBadgeLabel
-                state = .listening
+                if stopRequestedSessionId != sessionId {
+                    state = .listening
+                }
                 do {
                     try await customEngine.start(
                         language: language,
@@ -218,6 +406,11 @@ final class VoiceInputController {
                 } catch {
                     await customEngine.cancel()
                     guard activeSessionId == sessionId else { return }
+                    if stopRequestedSessionId == sessionId {
+                        activeEngine = nil
+                        state = .idle
+                        return
+                    }
                     if settings.autoFallbackToSystem {
                         fallbackNoticeKey = "voiceAsrFallbackNotice"
                         if case .failure(let sysPermErr) = await permissionRequester() {
@@ -230,7 +423,13 @@ final class VoiceInputController {
                             return
                         }
                         guard activeSessionId == sessionId else { return }
+                        if stopRequestedSessionId == sessionId {
+                            activeEngine = nil
+                            state = .idle
+                            return
+                        }
                         await startSystemEngine(
+                            sessionId: sessionId,
                             language: language,
                             hotwords: hotwords,
                             isFallback: true,
@@ -256,7 +455,12 @@ final class VoiceInputController {
                     return
                 }
                 guard activeSessionId == sessionId else { return }
+                if stopRequestedSessionId == sessionId {
+                    state = .idle
+                    return
+                }
                 await startSystemEngine(
+                    sessionId: sessionId,
                     language: language,
                     hotwords: hotwords,
                     isFallback: true,
@@ -274,7 +478,9 @@ final class VoiceInputController {
            let localEngine = localEngineFactory(modelId) {
             activeEngine = localEngine
             activeEngineBadge = localEngine.engineBadgeLabel
-            state = .listening
+            if stopRequestedSessionId != sessionId {
+                state = .listening
+            }
             do {
                 try await localEngine.start(
                     language: language,
@@ -289,8 +495,14 @@ final class VoiceInputController {
             } catch {
                 await localEngine.cancel()
                 guard activeSessionId == sessionId else { return }
+                if stopRequestedSessionId == sessionId {
+                    activeEngine = nil
+                    state = .idle
+                    return
+                }
                 if settings.autoFallbackToSystem {
                     await startSystemEngine(
+                        sessionId: sessionId,
                         language: language,
                         hotwords: hotwords,
                         isFallback: true,
@@ -313,6 +525,7 @@ final class VoiceInputController {
         }
 
         await startSystemEngine(
+            sessionId: sessionId,
             language: language,
             hotwords: hotwords,
             isFallback: wantsLocalFallback,
@@ -322,19 +535,27 @@ final class VoiceInputController {
     }
 
     private func startSystemEngine(
+        sessionId: UInt64,
         language: VoiceLanguageOption,
         hotwords: [String],
         isFallback: Bool,
         onPartial: @escaping @Sendable (String) -> Void,
         onLevel: @escaping @Sendable (Double) -> Void
     ) async {
-        let sessionId = activeSessionId
+        guard activeSessionId == sessionId else { return }
+        if stopRequestedSessionId == sessionId {
+            activeEngine = nil
+            state = .idle
+            return
+        }
         let sys = systemEngineFactory()
         activeEngine = sys
         activeEngineBadge = sys.engineBadgeLabel
         usedFallbackThisSession = isFallback
         fallbackNoticeVisible = isFallback
-        state = .listening
+        if stopRequestedSessionId != sessionId {
+            state = .listening
+        }
         do {
             try await sys.start(
                 language: language,
@@ -356,8 +577,41 @@ final class VoiceInputController {
     }
 
     func stopAndCommit() async -> String? {
-        guard case .listening = state, let engine = activeEngine else { return nil }
         let sessionId = activeSessionId
+        guard sessionId != 0, committingSessionId != sessionId else { return nil }
+        let hasPendingStart = (startTask != nil && startTaskSessionId == sessionId)
+        guard hasPendingStart || isRecording else { return nil }
+
+        committingSessionId = sessionId
+        stopRequestedSessionId = sessionId
+        defer {
+            if committingSessionId == sessionId {
+                committingSessionId = 0
+            }
+            if stopRequestedSessionId == sessionId {
+                stopRequestedSessionId = 0
+            }
+        }
+
+        if let pendingStart = startTask, startTaskSessionId == sessionId {
+            if case .listening = state {
+                state = .transcribing
+                audioLevel = 0
+            }
+            await pendingStart.value
+            guard activeSessionId == sessionId else { return nil }
+        }
+
+        guard let engine = activeEngine else {
+            if state == .listening || state == .transcribing {
+                state = .idle
+            }
+            audioLevel = 0
+            isCancelPending = false
+            return nil
+        }
+        guard state == .listening || state == .transcribing else { return nil }
+
         state = .transcribing
         audioLevel = 0
         do {
@@ -422,6 +676,12 @@ final class VoiceInputController {
 
     func cancel() async {
         activeSessionId &+= 1
+        stopRequestedSessionId = 0
+        committingSessionId = 0
+        let pendingStart = startTask
+        startTask = nil
+        startTaskSessionId = 0
+        pendingStart?.cancel()
         polishTask?.cancel()
         polishTask = nil
         let engine = activeEngine
@@ -438,6 +698,11 @@ final class VoiceInputController {
 
     func dismissError() {
         activeSessionId &+= 1
+        stopRequestedSessionId = 0
+        committingSessionId = 0
+        startTask?.cancel()
+        startTask = nil
+        startTaskSessionId = 0
         polishTask?.cancel()
         polishTask = nil
         if case .error = state {

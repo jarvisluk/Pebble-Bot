@@ -757,6 +757,195 @@ struct VoiceInputTestsRunner {
         await startTask.value
         check(slowCtrl.state == .idle && slowEngine.cancelled, "canceling during slow engine.start() resets state to .idle and cancels engine")
 
+        // 19. Regression: VoiceHoldGestureStateMachine (short tap, 200ms hold start, slide-up cancel, pullback, interruption)
+        var gm = VoiceHoldGestureStateMachine()
+        check(!gm.isPressingOrHolding && !gm.isHolding, "gesture machine starts idle")
+
+        // Short tap (<200ms, minimal jitter)
+        let tapDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
+        guard case .startHoldTimer(let tapPressId) = tapDown else {
+            check(false, "initial drag down requests hold timer")
+            fatalError("unreachable")
+        }
+        check(tapPressId == 1, "first press gets pressId 1")
+        check(gm.handleDragChanged(translationX: 6, translationY: -8, canStartHold: true) == .none, "jitter during pressing stays pressing")
+        check(gm.handleDragEnded(translationX: 6, translationY: -8) == .tap, "releasing within tap slop before 200ms emits .tap")
+        check(!gm.isPressingOrHolding, "gesture machine resets to idle after tap")
+        check(gm.handleHoldTimerFired(pressId: tapPressId, canStartHold: true) == .none, "stale timer from finished tap is ignored")
+
+        // Swipe-off before 200ms should cancel instead of triggering tap
+        let swipeDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
+        guard case .startHoldTimer(let swipePressId) = swipeDown else {
+            check(false, "swipe-off down requests hold timer")
+            fatalError("unreachable")
+        }
+        _ = gm.handleDragChanged(translationX: 0, translationY: -40, canStartHold: true)
+        check(gm.handleDragEnded(translationX: 0, translationY: -40) == .cancelled, "dragging past tap slop before 200ms does not trigger tap")
+        check(gm.handleHoldTimerFired(pressId: swipePressId, canStartHold: true) == .none, "stale timer after swipe-off is ignored")
+
+        // Hold >=200ms starts immediately and commits on release without drag
+        let holdDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
+        guard case .startHoldTimer(let holdPressId) = holdDown else {
+            check(false, "hold down requests hold timer")
+            fatalError("unreachable")
+        }
+        check(
+            gm.handleHoldTimerFired(pressId: holdPressId, canStartHold: true) == .holdStarted(isCancelPending: false),
+            "hold timer firing starts recording immediately while finger is still down"
+        )
+        check(gm.isHolding, "gesture machine is in holding phase")
+        check(gm.handleDragEnded(translationX: 2, translationY: -5) == .holdEnded(shouldCancel: false), "releasing hold without slide-up commits")
+
+        // Hold + slide-up past -60 -> pullback -> slide-up again -> release cancels
+        let cancelDown = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true)
+        guard case .startHoldTimer(let cancelPressId) = cancelDown else {
+            check(false, "cancel-hold down requests hold timer")
+            fatalError("unreachable")
+        }
+        check(gm.handleHoldTimerFired(pressId: cancelPressId, canStartHold: true) == .holdStarted(isCancelPending: false), "hold starts for slide-up test")
+        check(gm.handleDragChanged(translationX: 0, translationY: -75, canStartHold: true) == .cancelPendingChanged(true), "sliding above -60pt enters cancel pending")
+        check(gm.handleDragChanged(translationX: 0, translationY: -80, canStartHold: true) == .none, "staying above -60pt does not re-emit")
+        check(gm.handleDragChanged(translationX: 0, translationY: -20, canStartHold: true) == .cancelPendingChanged(false), "pulling back below -60pt clears cancel pending")
+        check(gm.handleDragChanged(translationX: 0, translationY: -90, canStartHold: true) == .cancelPendingChanged(true), "sliding above -60pt again re-enters cancel pending")
+        check(gm.handleDragEnded(translationX: 0, translationY: -90) == .holdEnded(shouldCancel: true), "releasing above -60pt cancels")
+
+        // Hold + slide-up + pullback + release commits
+        if case .startHoldTimer(let pullbackId) = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true) {
+            _ = gm.handleHoldTimerFired(pressId: pullbackId, canStartHold: true)
+            _ = gm.handleDragChanged(translationX: 0, translationY: -85, canStartHold: true)
+            _ = gm.handleDragChanged(translationX: 0, translationY: -15, canStartHold: true)
+            check(gm.handleDragEnded(translationX: 0, translationY: -15) == .holdEnded(shouldCancel: false), "pulling back from cancel zone and releasing commits")
+        }
+
+        // System interruption while holding cancels cleanly
+        if case .startHoldTimer(let interruptId) = gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: true) {
+            _ = gm.handleHoldTimerFired(pressId: interruptId, canStartHold: true)
+            check(gm.handleGestureInterrupted() == .holdEnded(shouldCancel: true), "system interruption while holding emits holdEnded(shouldCancel: true)")
+            check(!gm.isPressingOrHolding, "interrupted gesture resets to idle")
+        }
+
+        // Press when already busy does not start hold timer, short release emits tap to toggle stop
+        check(gm.handleDragChanged(translationX: 0, translationY: 0, canStartHold: false) == .none, "press while already busy does not start hold timer")
+        check(gm.handleDragEnded(translationX: 0, translationY: 0) == .tap, "release while already busy acts as tap to stop")
+
+        // 20. Regression: stopAndCommit() during slow engine.start() waits for init and commits cleanly
+        final class ColdStartCommitMockEngine: VoiceRecognitionEngine, @unchecked Sendable {
+            let engineBadgeLabel = "ColdStartMock"
+            var startGate: CheckedContinuation<Void, Never>?
+            var startEntered = false
+            var isActive = false
+            var stopCalls = 0
+            var cancelled = false
+            func start(
+                language: VoiceLanguageOption,
+                hotwords: [String],
+                onPartial: @escaping @Sendable (String) -> Void,
+                onLevel: @escaping @Sendable (Double) -> Void
+            ) async throws {
+                startEntered = true
+                await withCheckedContinuation { cont in
+                    startGate = cont
+                }
+                isActive = true
+                onPartial("cold start transcript")
+            }
+            func stopAndFinalize() async throws -> String {
+                stopCalls += 1
+                guard isActive else { return "" }
+                isActive = false
+                return "cold start transcript"
+            }
+            func cancel() async {
+                cancelled = true
+                isActive = false
+                startGate?.resume()
+                startGate = nil
+            }
+        }
+
+        let coldSettings = VoiceSettings(defaults: defaults)
+        coldSettings.engineMode = .system
+        coldSettings.polishEnabled = false
+        let coldEngine = ColdStartCommitMockEngine()
+        let coldCtrl = VoiceInputController(
+            settings: coldSettings,
+            systemEngineFactory: { coldEngine },
+            localEngineFactory: { _ in nil },
+            permissionStatusProvider: { .success(()) }
+        )
+        coldCtrl.beginStart()
+        try? await Task.sleep(for: .milliseconds(30))
+        check(coldEngine.startEntered && coldCtrl.isStarting && coldCtrl.isBusy, "cold start enters engine.start() with isStarting/isBusy true")
+
+        let coldCommitTask = Task { @MainActor in
+            await coldCtrl.stopAndCommit()
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        check(coldEngine.stopCalls == 0, "stopAndCommit() waits for in-flight engine.start() instead of calling stop prematurely")
+        check(coldCtrl.state == .transcribing, "stopAndCommit() transitions UI to .transcribing while awaiting cold start")
+
+        coldEngine.startGate?.resume()
+        coldEngine.startGate = nil
+        let coldCommitted = await coldCommitTask.value
+        check(coldCommitted == "cold start transcript", "stopAndCommit() during cold start finalizes and returns transcript")
+        check(coldEngine.stopCalls == 1 && !coldEngine.isActive, "cold start engine was finalized exactly once and deactivated")
+        check(coldCtrl.state == .idle && !coldCtrl.isBusy && !coldCtrl.isStarting, "controller returns to idle cleanly after cold-start commit")
+
+        // 21. Regression: stopAndCommit() while awaiting permissionRequester() aborts before opening engine
+        var permGate: CheckedContinuation<Result<Void, VoiceRecognitionError>, Never>?
+        var permEngineCreated = 0
+        let permStopCtrl = VoiceInputController(
+            settings: coldSettings,
+            systemEngineFactory: {
+                permEngineCreated += 1
+                return MockVoiceEngine(badge: "NeverStarted")
+            },
+            localEngineFactory: { _ in nil },
+            permissionRequester: {
+                await withCheckedContinuation { cont in
+                    permGate = cont
+                }
+            }
+        )
+        permStopCtrl.beginStart()
+        try? await Task.sleep(for: .milliseconds(20))
+        check(permStopCtrl.isBusy && permStopCtrl.isStarting, "controller reports busy/starting while awaiting permissions")
+        let permCommitTask = Task { @MainActor in
+            await permStopCtrl.stopAndCommit()
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        permGate?.resume(returning: .success(()))
+        permGate = nil
+        let permCommitResult = await permCommitTask.value
+        check(permCommitResult == nil, "releasing while permission prompt is pending returns nil")
+        check(permEngineCreated == 0, "releasing during permission check never starts audio engine")
+        check(permStopCtrl.state == .idle && !permStopCtrl.isBusy, "controller does not get stuck in .listening after permission-phase release")
+
+        // 22. Regression: cancel() while awaiting permissionRequester() aborts cleanly
+        var permCancelGate: CheckedContinuation<Result<Void, VoiceRecognitionError>, Never>?
+        var permCancelEngineCreated = 0
+        let permCancelCtrl = VoiceInputController(
+            settings: coldSettings,
+            systemEngineFactory: {
+                permCancelEngineCreated += 1
+                return MockVoiceEngine(badge: "NeverStartedCancel")
+            },
+            localEngineFactory: { _ in nil },
+            permissionRequester: {
+                await withCheckedContinuation { cont in
+                    permCancelGate = cont
+                }
+            }
+        )
+        permCancelCtrl.beginStart()
+        try? await Task.sleep(for: .milliseconds(20))
+        await permCancelCtrl.cancel()
+        check(permCancelCtrl.state == .idle && !permCancelCtrl.isBusy, "cancel during permission check resets state immediately")
+        permCancelGate?.resume(returning: .success(()))
+        permCancelGate = nil
+        try? await Task.sleep(for: .milliseconds(20))
+        check(permCancelEngineCreated == 0 && permCancelCtrl.state == .idle, "late permission grant after cancel never starts audio engine")
+
         print("Results: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
     }

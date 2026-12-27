@@ -78,23 +78,47 @@ final class VoiceInputUITests: XCTestCase {
         return element.exists
     }
 
-    // MARK: - 1. Unfocused long-press starts voice recording without opening keyboard
+    // MARK: - 1. Unfocused long-press starts voice recording, commits on release, and never opens keyboard
 
     func testUnfocusedLongPressStartsVoiceWithoutOpeningKeyboard() throws {
         let app = try launchApp()
         let composer = waitForComposer(app: app)
         XCTAssertFalse(isSoftwareKeyboardVisible(app), "Keyboard should be closed before unfocused long-press")
 
+        // Press-and-hold unfocused composer, then release -> should commit mock transcript into composer
         composer.press(forDuration: 0.65)
 
         let bar = recordingBar(in: app)
-        XCTAssertTrue(bar.waitForExistence(timeout: 5), "Expected voice.recording.bar to appear on unfocused long-press")
+        let deadline = CFAbsoluteTimeGetCurrent() + 5.0
+        var committed = false
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            let val = (composer.value as? String) ?? ""
+            if val.contains("Mock voice transcript") && !bar.exists {
+                committed = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(
+            committed,
+            "Expected unfocused long-press release to commit transcript and dismiss recording bar (got: '\((composer.value as? String) ?? "")', barExists=\(bar.exists))"
+        )
         XCTAssertEqual(app.keyboards.count, 0, "Software keyboard must NOT open on unfocused voice long-press")
 
-        let cancelBtn = app.buttons["voice.recording.cancelZone"].firstMatch
-        if cancelBtn.exists {
-            cancelBtn.tap()
-        }
+        // Unfocused long-press + slide-up cancel must dismiss without appending another transcript
+        let beforeCancelVal = (composer.value as? String) ?? ""
+        let start = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 0, dy: -120))
+        start.press(forDuration: 0.55, thenDragTo: end)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertFalse(bar.exists, "Expected recording bar to dismiss after unfocused slide-up cancel")
+        XCTAssertEqual(app.keyboards.count, 0, "Software keyboard must NOT open on unfocused slide-up cancel")
+        let afterCancelVal = (composer.value as? String) ?? ""
+        XCTAssertEqual(
+            afterCancelVal,
+            beforeCancelVal,
+            "Unfocused slide-up cancel must NOT insert another transcript"
+        )
     }
 
     // MARK: - 2. Focused long-press does NOT trigger voice recording
@@ -116,7 +140,7 @@ final class VoiceInputUITests: XCTestCase {
         XCTAssertTrue(isSoftwareKeyboardVisible(app), "Keyboard should remain open on focused long-press")
     }
 
-    // MARK: - 3. Mic button tap toggle + press-and-hold slide-up cancel
+    // MARK: - 3. Mic button tap toggle + press-and-hold commit + slide-up cancel
 
     func testMicButtonTapAndHoldSlideUpCancel() throws {
         let app = try launchApp()
@@ -129,7 +153,7 @@ final class VoiceInputUITests: XCTestCase {
         let bar = recordingBar(in: app)
         XCTAssertTrue(bar.waitForExistence(timeout: 5), "Expected voice.recording.bar after tapping mic button")
 
-        // Tap cancel button to clear cleanly before hold-slide-up check
+        // Tap cancel button to clear cleanly before hold checks
         let cancelBtn = app.buttons["voice.recording.cancelZone"].firstMatch
         if cancelBtn.exists {
             cancelBtn.tap()
@@ -147,10 +171,28 @@ final class VoiceInputUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertFalse(bar.exists, "Expected recording bar to dismiss after slide-up cancel")
 
-        let composerVal = (composer.value as? String) ?? ""
+        let composerValAfterCancel = (composer.value as? String) ?? ""
         XCTAssertFalse(
-            composerVal.contains("Mock voice transcript"),
-            "Slide-up cancel must NOT insert transcript into composer (got: '\(composerVal)')"
+            composerValAfterCancel.contains("Mock voice transcript"),
+            "Slide-up cancel must NOT insert transcript into composer (got: '\(composerValAfterCancel)')"
+        )
+
+        // Press-and-hold mic button without dragging up -> starts during hold and commits on release
+        mic.press(forDuration: 0.55)
+
+        let commitDeadline = CFAbsoluteTimeGetCurrent() + 5.0
+        var holdCommitted = false
+        while CFAbsoluteTimeGetCurrent() < commitDeadline {
+            let val = (composer.value as? String) ?? ""
+            if val.contains("Mock voice transcript") && !bar.exists {
+                holdCommitted = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertTrue(
+            holdCommitted,
+            "Press-and-hold mic button should start during hold, commit on release, and dismiss bar (got: '\((composer.value as? String) ?? "")', barExists=\(bar.exists))"
         )
     }
 
@@ -402,12 +444,11 @@ final class VoiceInputUITests: XCTestCase {
             XCTAssertEqual(app.keyboards.count, 0, "Keyboard should remain closed before cycle \(cycle + 1)")
 
             if isLongPress {
+                // Unfocused long-press starts recording at 200ms and commits cleanly on release at 550ms.
                 let t0 = CFAbsoluteTimeGetCurrent()
-                composer.press(forDuration: 0.30)
-                let appeared = waitForBarFast(timeout: 4.0)
+                composer.press(forDuration: 0.55)
                 let rawMs = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
                 let postThresholdMs = max(0, rawMs - 200)
-                XCTAssertTrue(appeared, "Cycle \(cycle + 1) (long-press): recording bar did not appear")
                 longPressRawLatencies.append(rawMs)
                 longPressPostThresholdLatencies.append(postThresholdMs)
             } else {
@@ -417,21 +458,12 @@ final class VoiceInputUITests: XCTestCase {
                 let ms = Int(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0).rounded())
                 XCTAssertTrue(appeared, "Cycle \(cycle + 1) (mic tap): recording bar did not appear")
                 micLatencies.append(ms)
-            }
 
-            // Capture briefly while real AVAudioSession / AVAudioEngine runs
-            Thread.sleep(forTimeInterval: 0.15)
-            XCTAssertEqual(app.state, .runningForeground, "App crashed during cycle \(cycle + 1)")
-            XCTAssertEqual(app.keyboards.count, 0, "Keyboard opened unexpectedly during cycle \(cycle + 1)")
+                // Capture briefly while real AVAudioSession / AVAudioEngine runs
+                Thread.sleep(forTimeInterval: 0.15)
+                XCTAssertEqual(app.state, .runningForeground, "App crashed during cycle \(cycle + 1)")
+                XCTAssertEqual(app.keyboards.count, 0, "Keyboard opened unexpectedly during cycle \(cycle + 1)")
 
-            // Cancel for long-press cycles, stop for mic-tap cycles
-            if isLongPress {
-                if cancelBtn.exists && cancelBtn.isHittable {
-                    cancelBtn.tap()
-                } else if app.buttons["Cancel"].firstMatch.exists && app.buttons["Cancel"].firstMatch.isHittable {
-                    app.buttons["Cancel"].firstMatch.tap()
-                }
-            } else {
                 if stopBtn.exists && stopBtn.isHittable {
                     stopBtn.tap()
                 } else if cancelBtn.exists && cancelBtn.isHittable {

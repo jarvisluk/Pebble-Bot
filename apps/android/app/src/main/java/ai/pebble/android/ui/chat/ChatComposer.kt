@@ -512,6 +512,7 @@ onRemoveAttachment(att.id) },
                                         while (true) {
                                             val down = awaitPointerEvent(PointerEventPass.Initial)
                                             if (!down.changes.any { it.pressed }) continue
+                                            micHoldActive = false
                                             val releasedEarly = withTimeoutOrNull(300L) {
                                                 while (true) {
                                                     val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -530,6 +531,7 @@ onRemoveAttachment(att.id) },
                                                     val ev = awaitPointerEvent(PointerEventPass.Initial)
                                                     val anyPressed = ev.changes.any { it.pressed }
                                                     val dragY = ev.changes.firstOrNull()?.positionChange()?.y ?: 0f
+                                                    ev.changes.forEach { it.consume() }
                                                     totalDragY += dragY
                                                     val nextCancel = totalDragY < -cancelDragThresholdPx
                                                     if (nextCancel != shouldCancel) {
@@ -538,6 +540,7 @@ onRemoveAttachment(att.id) },
                                                     }
                                                     if (!anyPressed) break
                                                 }
+                                                micHoldActive = false
                                                 if (shouldCancel) {
                                                     voiceController.cancel()
                                                 } else {

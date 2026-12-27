@@ -2515,7 +2515,7 @@ let hubComposerMaxInputHeight: CGFloat = {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     var body: some View {
@@ -2718,7 +2718,7 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
@@ -2765,7 +2765,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
 final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     let textView = HubUIComposerTextView(usingTextLayoutManager: false)
     var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onFocusChange: ((Bool) -> Void)?
-    var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat) -> Void)?
+    var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
     private var unfocusedLongPress: UILongPressGestureRecognizer?
     private var longPressStartY: CGFloat = 0
@@ -2810,8 +2810,10 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
             onUnfocusedLongPressStart?()
         case .changed:
             onUnfocusedLongPressDrag?(loc.y - longPressStartY)
-        case .ended, .cancelled, .failed:
-            onUnfocusedLongPressEnd?(loc.y - longPressStartY)
+        case .ended:
+            onUnfocusedLongPressEnd?(loc.y - longPressStartY, false)
+        case .cancelled, .failed:
+            onUnfocusedLongPressEnd?(loc.y - longPressStartY, true)
         default:
             break
         }

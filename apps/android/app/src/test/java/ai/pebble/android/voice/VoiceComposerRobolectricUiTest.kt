@@ -7,6 +7,8 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleTheme
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.speech.RecognizerIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -241,6 +243,43 @@ class VoiceComposerRobolectricUiTest {
         assertEquals(VoiceInputUiState.Idle, controller.state.value)
         assertEquals("", textFieldState.text.toString())
         composeRule.onNodeWithTag("voice_recording_hud").assertDoesNotExist()
+
+        // Immediately following a slide-up cancel, a short tap must start recording on the first tap.
+        val startsBeforeTap = fakeEngine.startCalls
+        composeRule.onNodeWithTag("voice_composer_mic_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(startsBeforeTap + 1, fakeEngine.startCalls)
+        composeRule.onNodeWithTag("voice_recording_hud").assertIsDisplayed()
+        controller.cancel()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun systemSpeechEngine_buildRecognitionIntent_onlyPrefersOfflineWhenOnDevice() {
+        val cloudIntent = SystemSpeechEngine.buildRecognitionIntent(
+            language = VoiceLanguage.ZH,
+            hotwords = listOf("Pebble", "Qwen3-ASR"),
+            preferOffline = false,
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+        )
+        assertTrue(cloudIntent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
+        assertFalse(cloudIntent.hasExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE))
+        assertFalse(cloudIntent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+        assertEquals("zh-CN", cloudIntent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
+        assertEquals(
+            arrayListOf("Pebble", "Qwen3-ASR"),
+            cloudIntent.getStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS),
+        )
+
+        val onDeviceIntent = SystemSpeechEngine.buildRecognitionIntent(
+            language = VoiceLanguage.EN,
+            hotwords = listOf("Pebble"),
+            preferOffline = true,
+            sdkInt = Build.VERSION_CODES.TIRAMISU,
+        )
+        assertTrue(onDeviceIntent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
+        assertTrue(onDeviceIntent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+        assertEquals("en-US", onDeviceIntent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
     }
 
     @Test

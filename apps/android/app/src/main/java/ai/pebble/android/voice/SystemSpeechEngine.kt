@@ -21,6 +21,11 @@ class SystemSpeechEngine(
     private var lastPartialText: String = ""
     private var stoppedManually: Boolean = false
 
+    private data class CreatedRecognizer(
+        val recognizer: SpeechRecognizer,
+        val isOnDevice: Boolean,
+    )
+
     override val kind: VoiceEngineMode = VoiceEngineMode.SYSTEM
 
     override val isAvailable: Boolean
@@ -41,8 +46,8 @@ class SystemSpeechEngine(
             lastPartialText = ""
             stoppedManually = false
 
-            val sr = createBestRecognizer()
-            if (sr == null) {
+            val created = createBestRecognizer()
+            if (created == null) {
                 listener.onError(
                     code = VoiceEngineErrorCode.UNAVAILABLE,
                     message = "System speech recognition is not available on this device.",
@@ -50,6 +55,7 @@ class SystemSpeechEngine(
                 )
                 return@runOnMain
             }
+            val sr = created.recognizer
             recognizer = sr
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
@@ -123,7 +129,11 @@ class SystemSpeechEngine(
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
 
-            val intent = buildIntent(language, hotwords)
+            val intent = buildRecognitionIntent(
+                language = language,
+                hotwords = hotwords,
+                preferOffline = created.isOnDevice,
+            )
             runCatching {
                 sr.startListening(intent)
             }.onFailure { err ->
@@ -162,7 +172,7 @@ class SystemSpeechEngine(
         }
     }
 
-    private fun createBestRecognizer(): SpeechRecognizer? {
+    private fun createBestRecognizer(): CreatedRecognizer? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val onDeviceOk = runCatching {
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
@@ -171,27 +181,40 @@ class SystemSpeechEngine(
                 val sr = runCatching {
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
                 }.getOrNull()
-                if (sr != null) return sr
+                if (sr != null) return CreatedRecognizer(sr, isOnDevice = true)
             }
         }
         return if (runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)) {
             runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull()
+                ?.let { CreatedRecognizer(it, isOnDevice = false) }
         } else {
             null
         }
     }
 
-    private fun buildIntent(language: VoiceLanguage, hotwords: List<String>): Intent {
-        val langTag = language.bcp47Tag ?: Locale.getDefault().toLanguageTag()
-        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            if (hotwords.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(hotwords))
+    companion object {
+        internal fun buildRecognitionIntent(
+            language: VoiceLanguage,
+            hotwords: List<String>,
+            preferOffline: Boolean,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): Intent {
+            val langTag = language.bcp47Tag ?: Locale.getDefault().toLanguageTag()
+            return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                // Only prefer offline when backed by an on-device recognizer; forcing
+                // EXTRA_PREFER_OFFLINE on the default/cloud fallback path can stall streaming
+                // partial results until stopListening() is called.
+                if (preferOffline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
+                if (hotwords.isNotEmpty() && sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(hotwords))
+                }
             }
         }
     }
