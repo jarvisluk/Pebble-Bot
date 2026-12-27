@@ -190,14 +190,18 @@ private fun findMatchingParen(src: String, openIdx: Int, limit: Int): Int {
 private fun findClosingDelim(src: String, from: Int, limit: Int, delim: Char, count: Int, checkWord: Boolean): Int {
     var i = from
     val maxStart = limit - count
+    var minMissingTickRun = Int.MAX_VALUE
     while (i <= maxStart) {
         val c = src[i]
         if (c == '\\' && i + 1 < limit) { i += 2; continue }
         if (c == '`') {
             var ticks = 1
             while (i + ticks < limit && src[i + ticks] == '`') ticks += 1
-            val end = findCharRun(src, i + ticks, limit, '`', ticks)
-            if (end >= 0) { i = end + ticks; continue }
+            if (ticks < minMissingTickRun) {
+                val end = findCharRun(src, i + ticks, limit, '`', ticks)
+                if (end >= 0) { i = end + ticks; continue }
+                minMissingTickRun = ticks
+            }
         }
         if (c == delim) {
             var ok = true
@@ -298,6 +302,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     val plainBuf = StringBuilder(minOf(end - start, 256))
     var unclosedMask = 0
     var unclosedHtmlMask = 0
+    var minMissingTickRun = Int.MAX_VALUE
     var noCloseBracketBefore = -1
     var noCloseParenBefore = -1
     var noCloseDollarBefore = -1
@@ -353,7 +358,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             var ticks = 1
             while (i + ticks < end && cleaned[i + ticks] == '`') ticks += 1
             val tickBit = when (ticks) { 1 -> UNCLOSED_TICK1; 2 -> UNCLOSED_TICK2; else -> 0 }
-            val closeEnd = if (tickBit != 0 && (unclosedMask and tickBit) != 0) -1 else findCharRun(cleaned, i + ticks, end, '`', ticks)
+            val knownMissing = (tickBit != 0 && (unclosedMask and tickBit) != 0) || ticks >= minMissingTickRun
+            val closeEnd = if (knownMissing) -1 else findCharRun(cleaned, i + ticks, end, '`', ticks)
             if (closeEnd >= 0) {
                 flushPlain()
                 var cs = i + ticks
@@ -370,8 +376,9 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 }
                 i = closeEnd + ticks
                 continue
-            } else if (tickBit != 0) {
-                unclosedMask = unclosedMask or tickBit
+            } else {
+                if (tickBit != 0) unclosedMask = unclosedMask or tickBit
+                if (ticks < minMissingTickRun) minMissingTickRun = ticks
             }
         }
         if (ch == '<' && i + 2 < end) {

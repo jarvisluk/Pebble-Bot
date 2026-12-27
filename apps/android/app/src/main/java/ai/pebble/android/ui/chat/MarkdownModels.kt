@@ -125,38 +125,37 @@ object MarkdownParser {
             val tagLen = matchUnsafeTagLen(src, p, n)
             if (tagLen > 0) {
                 val gt = src.indexOf('>', p + tagLen)
-                if (gt >= 0) {
-                    var stripEnd = gt + 1
-                    if (!isClosing) {
-                        val tagBit = unsafeTagBit(src, p, tagLen)
-                        if (tagBit == 0 || (unclosedUnsafeMask and tagBit) == 0) {
-                            var foundClose = false
-                            var search = gt + 1
-                            while (search < n) {
-                                val closeLt = src.indexOf("</", search)
-                                if (closeLt < 0) break
-                                val closeNameStart = closeLt + 2
-                                val closeGt = closeNameStart + tagLen
-                                if (closeGt < n && src[closeGt] == '>' &&
-                                    src.regionMatches(closeNameStart, src, p, tagLen, ignoreCase = true)
-                                ) {
-                                    stripEnd = closeGt + 1
-                                    foundClose = true
-                                    break
-                                }
-                                search = closeLt + 2
+                if (gt < 0) break
+                var stripEnd = gt + 1
+                if (!isClosing) {
+                    val tagBit = unsafeTagBit(src, p, tagLen)
+                    if (tagBit == 0 || (unclosedUnsafeMask and tagBit) == 0) {
+                        var foundClose = false
+                        var search = gt + 1
+                        while (search < n) {
+                            val closeLt = src.indexOf("</", search)
+                            if (closeLt < 0) break
+                            val closeNameStart = closeLt + 2
+                            val closeGt = closeNameStart + tagLen
+                            if (closeGt < n && src[closeGt] == '>' &&
+                                src.regionMatches(closeNameStart, src, p, tagLen, ignoreCase = true)
+                            ) {
+                                stripEnd = closeGt + 1
+                                foundClose = true
+                                break
                             }
-                            if (!foundClose && tagBit != 0) {
-                                unclosedUnsafeMask = unclosedUnsafeMask or tagBit
-                            }
+                            search = closeLt + 2
+                        }
+                        if (!foundClose && tagBit != 0) {
+                            unclosedUnsafeMask = unclosedUnsafeMask or tagBit
                         }
                     }
-                    val out = sb ?: StringBuilder(n).also { sb = it }
-                    if (i > lastCopied) out.append(src, lastCopied, i)
-                    lastCopied = stripEnd
-                    i = if (stripEnd < n) src.indexOf('<', stripEnd) else -1
-                    continue
                 }
+                val out = sb ?: StringBuilder(n).also { sb = it }
+                if (i > lastCopied) out.append(src, lastCopied, i)
+                lastCopied = stripEnd
+                i = if (stripEnd < n) src.indexOf('<', stripEnd) else -1
+                continue
             }
             i = src.indexOf('<', i + 1)
         }
@@ -171,7 +170,7 @@ object MarkdownParser {
             var p = i + 1
             if (p < n && src[p] == '/') p += 1
             val tagLen = matchUnsafeTagLen(src, p, n)
-            if (tagLen > 0 && src.indexOf('>', p + tagLen) >= 0) return true
+            if (tagLen > 0) return src.indexOf('>', p + tagLen) >= 0
             i = src.indexOf('<', i + 1)
         }
         return false

@@ -418,18 +418,53 @@ object SyntaxHighlighter {
         }
 
     fun findMatchRanges(text: String, query: String, maxMatches: Int = 10_000): List<IntRange> {
-        if (query.isEmpty() || text.length < query.length) return emptyList()
-        val out = mutableListOf<IntRange>()
-        var idx = 0
         val qLen = query.length
-        val limit = text.length - qLen
-        while (idx <= limit && out.size < maxMatches) {
-            val found = text.indexOf(query, startIndex = idx, ignoreCase = true)
-            if (found < 0) break
-            out.add(found until (found + qLen))
-            idx = found + qLen
+        val tLen = text.length
+        if (qLen == 0 || tLen < qLen || maxMatches <= 0) return emptyList()
+        var isAscii = true
+        for (i in 0 until qLen) {
+            if (query[i].code >= 128) {
+                isAscii = false
+                break
+            }
         }
-        return out
+        if (!isAscii) {
+            val out = ArrayList<IntRange>(4)
+            var idx = 0
+            val limit = tLen - qLen
+            while (idx <= limit && out.size < maxMatches) {
+                val found = text.indexOf(query, startIndex = idx, ignoreCase = true)
+                if (found < 0) break
+                out.add(found until (found + qLen))
+                idx = found + qLen
+            }
+            return out
+        }
+        val lower = CharArray(qLen) { idx -> asciiLowerChar(query[idx]) }
+        val firstLower = lower[0]
+        val firstUpper = if (firstLower in 'a'..'z') (firstLower.code - 32).toChar() else firstLower
+        val limit = tLen - qLen
+        var out: ArrayList<IntRange>? = null
+        var pos = 0
+        while (pos <= limit) {
+            val tc = text[pos]
+            if (tc == firstLower || tc == firstUpper) {
+                var k = 1
+                while (k < qLen) {
+                    if (asciiLowerChar(text[pos + k]) != lower[k]) break
+                    k += 1
+                }
+                if (k == qLen) {
+                    val list = out ?: ArrayList<IntRange>(4).also { out = it }
+                    list.add(pos until (pos + qLen))
+                    if (list.size >= maxMatches) break
+                    pos += qLen
+                    continue
+                }
+            }
+            pos += 1
+        }
+        return out ?: emptyList()
     }
 
     fun applySearchHighlights(
