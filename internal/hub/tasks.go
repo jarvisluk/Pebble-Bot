@@ -2730,14 +2730,16 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		h.tasksMu.Unlock()
 		terminal := false
+		cancelled := false
 		if h.store != nil {
 			if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
 				terminal = state.IsTaskTerminalStatus(cur.Status)
+				cancelled = cur.Status == state.TaskStatusCancelled
 			}
 		} else {
 			terminal = true
 		}
-		if terminal {
+		if cancelled {
 			h.tasksMu.Lock()
 			if _, active := h.taskRuns[task.ID]; !active {
 				h.deleteTaskFrozenSysPromptLocked(task.ID)
@@ -3349,9 +3351,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	if uErr == nil && updated {
 		if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
 			delete(h.taskRuns, task.ID)
-		}
-		if _, active := h.taskRuns[task.ID]; !active {
-			h.deleteTaskFrozenSysPromptLocked(task.ID)
 		}
 	}
 	h.tasksMu.Unlock()
