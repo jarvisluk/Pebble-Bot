@@ -52,6 +52,7 @@ type HTTPServer struct {
 	hub                                                 *hub.Hub
 	cfgMu                                               sync.RWMutex
 	cfg                                                 config.HTTPConfig
+	deviceTokensGen                                     uint64
 	authIdx                                             atomic.Pointer[authTokenIndex]
 	hasDynamicTokens                                    atomic.Bool
 	dynamicTokens                                       sync.Map // [32]byte -> deviceTokenEntry
@@ -351,6 +352,16 @@ func (s *HTTPServer) notifyTokenChanged(token string) {
 	}
 }
 func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
+	if len(cfg.DeviceTokens) > 0 {
+		cloned := make([]config.DeviceTokenConfig, len(cfg.DeviceTokens))
+		for i, dt := range cfg.DeviceTokens {
+			if len(dt.Scopes) > 0 {
+				dt.Scopes = append([]string(nil), dt.Scopes...)
+			}
+			cloned[i] = dt
+		}
+		cfg.DeviceTokens = cloned
+	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), healthCacheTTL: defaultHealthCacheTTL, harnessesCacheTTL: defaultHarnessesCacheTTL, loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
 	s.rebuildAuthTokenIndexLocked()

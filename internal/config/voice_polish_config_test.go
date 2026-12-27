@@ -266,7 +266,7 @@ func TestVoicePolishModelPortableExportImport(t *testing.T) {
 		t.Fatalf("expected local APIKey preserved, got %q", local.VoicePolishModel.APIKey)
 	}
 
-	// ApplyPortableToRawConfig preserves ${ENV} refs in apiKey, baseUrl, and model.
+	// PortableMergePlan.ApplyToRaw preserves ${ENV} refs in apiKey, baseUrl, and model.
 	raw := &HubConfig{
 		DefaultHarness: "claude",
 		Bots:           []BotConfig{{ID: "assistant", Name: "Assistant", Harness: "claude"}},
@@ -278,8 +278,12 @@ func TestVoicePolishModelPortableExportImport(t *testing.T) {
 			UpdatedAt: "2026-12-24T10:00:00Z",
 		},
 	}
-	if err := ApplyPortableToRawConfig(raw, bundle, PortableApplyOptions{LocalHost: "macbook"}); err != nil {
-		t.Fatalf("ApplyPortableToRawConfig: %v", err)
+	plan, err := PlanPortableMerge(raw, bundle, PortableApplyOptions{LocalHost: "macbook"})
+	if err != nil {
+		t.Fatalf("PlanPortableMerge: %v", err)
+	}
+	if err := plan.ApplyToRaw(raw); err != nil {
+		t.Fatalf("ApplyToRaw: %v", err)
 	}
 	if raw.VoicePolishModel.APIKey != "${LOCAL_VP_API_KEY}" {
 		t.Fatalf("expected APIKey env ref preserved, got %q", raw.VoicePolishModel.APIKey)
@@ -291,7 +295,7 @@ func TestVoicePolishModelPortableExportImport(t *testing.T) {
 		t.Fatalf("expected Model env ref preserved, got %q", raw.VoicePolishModel.Model)
 	}
 
-	// ApplyPortableToRawConfig also preserves non-env-ref changes when local raw has only apiKey as env ref.
+	// PortableMergePlan.ApplyToRaw also preserves non-env-ref changes when local raw has only apiKey as env ref.
 	rawKeyOnly := &HubConfig{
 		DefaultHarness: "claude",
 		Bots:           []BotConfig{{ID: "assistant", Name: "Assistant", Harness: "claude"}},
@@ -303,8 +307,12 @@ func TestVoicePolishModelPortableExportImport(t *testing.T) {
 			UpdatedAt: "2026-12-24T10:00:00Z",
 		},
 	}
-	if err := ApplyPortableToRawConfig(rawKeyOnly, bundle, PortableApplyOptions{LocalHost: "macbook"}); err != nil {
-		t.Fatalf("ApplyPortableToRawConfig key-only: %v", err)
+	planKeyOnly, err := PlanPortableMerge(rawKeyOnly, bundle, PortableApplyOptions{LocalHost: "macbook"})
+	if err != nil {
+		t.Fatalf("PlanPortableMerge key-only: %v", err)
+	}
+	if err := planKeyOnly.ApplyToRaw(rawKeyOnly); err != nil {
+		t.Fatalf("ApplyToRaw key-only: %v", err)
 	}
 	if rawKeyOnly.VoicePolishModel.APIKey != "${LOCAL_VP_API_KEY}" {
 		t.Fatalf("expected APIKey env ref preserved, got %q", rawKeyOnly.VoicePolishModel.APIKey)

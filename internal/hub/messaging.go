@@ -689,9 +689,9 @@ func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
 		return "", false
 	}
 	h.tasksMu.Lock()
-	run, ok := h.taskRuns[taskID]
+	run := h.activeTaskRunLocked(taskID)
 	h.tasksMu.Unlock()
-	if ok && run != nil {
+	if run != nil {
 		return strings.TrimSpace(run.kind), true
 	}
 	if h.store != nil {
@@ -708,7 +708,10 @@ func (h *Hub) TaskOutboundSentCount(taskID string) int {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	return h.taskOutboundSent[taskID]
+	if st := h.getTaskStateLocked(taskID); st != nil {
+		return st.outboundSent
+	}
+	return 0
 }
 func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
@@ -717,8 +720,13 @@ func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	n := h.taskOutboundSent[taskID]
-	delete(h.taskOutboundSent, taskID)
+	st := h.getTaskStateLocked(taskID)
+	if st == nil {
+		return 0
+	}
+	n := st.outboundSent
+	st.outboundSent = 0
+	h.gcTaskStateLocked(taskID)
 	return n
 }
 func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
@@ -741,10 +749,7 @@ func (h *Hub) SendOutboundMessageForTask(botID, taskID, text string, images []Ou
 		return state.ChatMessage{}, err
 	}
 	h.tasksMu.Lock()
-	if h.taskOutboundSent == nil {
-		h.taskOutboundSent = make(map[string]int)
-	}
-	h.taskOutboundSent[taskID]++
+	h.taskStateLocked(taskID).outboundSent++
 	h.tasksMu.Unlock()
 	return msg, nil
 }

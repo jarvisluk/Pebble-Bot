@@ -368,6 +368,10 @@ func (h *PiHarness) runRPCModels(ctx context.Context, bin string, offline bool) 
 
 var piThinkingLevelOrder = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
+var piThinkingLevelSet = map[string]bool{
+	"off": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+}
+
 const piDefaultThinkingLevel = "medium"
 
 const piPermRequestPrefix = "__pebble_perm__:"
@@ -516,7 +520,7 @@ func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	modelArg, thinking := splitPiModelThinking(trimmed)
+	modelArg, _ := splitPiModelThinking(trimmed)
 	if modelArg == "" || !strings.Contains(modelArg, "/") {
 		return trimmed
 	}
@@ -543,14 +547,17 @@ func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
 	if len(avail) == 0 {
 		return trimmed
 	}
-	resolved := resolveLocalModelID(modelArg, avail)
-	if resolved == modelArg {
+	res := ResolveModel(trimmed, ResolveModelOptions{
+		Available:                avail,
+		ThoughtSeparators:        ":",
+		AllowedThoughtSuffixes:   piThinkingLevelSet,
+		PreserveThoughtSeparator: ":",
+		Fallback:                 ModelFallbackPassThrough,
+	})
+	if res.ModelID == "" {
 		return trimmed
 	}
-	if thinking != "" {
-		return resolved + ":" + thinking
-	}
-	return resolved
+	return res.ModelID
 }
 func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...string) []string {
 	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)

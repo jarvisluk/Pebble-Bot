@@ -148,26 +148,25 @@ func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 func (h *Hub) getOrCreateRemoteBridge(taskID, nodeID string, bot config.BotConfig, permMode string, dispatchSeq int64) (*remoteTaskBridge, bool) {
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	if h.remoteTasks == nil {
-		h.remoteTasks = make(map[string]*remoteTaskBridge)
-	}
-	if b, ok := h.remoteTasks[taskID]; ok && b.nodeID == nodeID {
+	st := h.taskStateLocked(taskID)
+	if b := st.remoteBridge; b != nil && b.nodeID == nodeID {
 		if prevBot, _ := b.snapshotBot(); prevBot.Harness == bot.Harness && prevBot.Model == bot.Model {
 			b.setTurnContext(bot, permMode, dispatchSeq)
 			return b, true
 		}
 	}
 	b := newRemoteTaskBridge(taskID, nodeID, bot, permMode, dispatchSeq)
-	h.remoteTasks[taskID] = b
+	st.remoteBridge = b
 	return b, false
 }
 func (h *Hub) removeRemoteBridge(taskID string) {
 	var nodeID string
 	h.tasksMu.Lock()
-	if b, ok := h.remoteTasks[taskID]; ok && b != nil {
-		nodeID = b.nodeID
+	if st := h.getTaskStateLocked(taskID); st != nil && st.remoteBridge != nil {
+		nodeID = st.remoteBridge.nodeID
+		st.remoteBridge = nil
+		h.gcTaskStateLocked(taskID)
 	}
-	delete(h.remoteTasks, taskID)
 	h.tasksMu.Unlock()
 	h.evictRemoteExecutorTask(nodeID, taskID)
 	if h.nodes != nil {
@@ -179,7 +178,8 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 	now := time.Now()
 	var evicted []string
 	h.tasksMu.Lock()
-	if b, ok := h.remoteTasks[taskID]; ok {
+	if st := h.getTaskStateLocked(taskID); st != nil && st.remoteBridge != nil {
+		b := st.remoteBridge
 		b.mu.Lock()
 		b.idleAt = now
 		b.mu.Unlock()
@@ -189,10 +189,11 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 		idleAt time.Time
 	}
 	var idleList []idleEntry
-	for tid, b := range h.remoteTasks {
-		if _, running := h.taskRuns[tid]; running {
+	for tid, st := range h.tasks {
+		if st == nil || st.remoteBridge == nil || st.run != nil {
 			continue
 		}
+		b := st.remoteBridge
 		b.mu.Lock()
 		at := b.idleAt
 		b.mu.Unlock()
@@ -212,8 +213,12 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 		})
 		drop := len(idleList) - maxIdleRemoteBridges
 		for i := 0; i < drop; i++ {
-			delete(h.remoteTasks, idleList[i].id)
-			evicted = append(evicted, idleList[i].id)
+			id := idleList[i].id
+			if st := h.getTaskStateLocked(id); st != nil {
+				st.remoteBridge = nil
+				h.gcTaskStateLocked(id)
+			}
+			evicted = append(evicted, id)
 		}
 	}
 	h.tasksMu.Unlock()
@@ -487,7 +492,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 				var updatedTask state.BotTask
 				var didUpdate bool
 				h.tasksMu.Lock()
-				if run := h.taskRuns[task.ID]; run != nil && !run.isCancelled() {
+				if run := h.activeTaskRunLocked(task.ID); run != nil && !run.isCancelled() {
 					if cur, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok && !state.IsTaskTerminalStatus(cur.Status) && cur.Status != st && cur.Status != state.TaskStatusWaitingApproval && cur.Status != state.TaskStatusWaitingQuestion && cur.Status != state.TaskStatusWaitingSecret && cur.Status != state.TaskStatusWaitingTakeover {
 						if cur.Status = st; dispatchSeq > 0 {
 							if updated, uErr := h.store.UpdateBotTaskFenced(cur, dispatchSeq); uErr == nil && updated {
@@ -550,10 +555,15 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 	}
 	h.tasksMu.Lock()
 	bridges := make([]*remoteTaskBridge, 0, len(seen))
-	for tid, b := range h.remoteTasks {
+	for tid, st := range h.tasks {
+		if st == nil || st.remoteBridge == nil {
+			continue
+		}
+		b := st.remoteBridge
 		if b.nodeID == nodeID || seen[tid] {
 			seen[tid], bridges = true, append(bridges, b)
-			delete(h.remoteTasks, tid)
+			st.remoteBridge = nil
+			h.gcTaskStateLocked(tid)
 		}
 	}
 	h.tasksMu.Unlock()
@@ -571,7 +581,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 			h.desktop.CancelTakeoversByTask(tid)
 		}
 		h.tasksMu.Lock()
-		_, hasRun := h.taskRuns[tid]
+		hasRun := h.activeTaskRunLocked(tid) != nil
 		h.tasksMu.Unlock()
 		if !hasRun {
 			h.settleOrphanedRemoteTask(tid, "remote device offline")
@@ -588,7 +598,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 					continue
 				}
 				h.tasksMu.Lock()
-				_, hasRun := h.taskRuns[t.ID]
+				hasRun := h.activeTaskRunLocked(t.ID) != nil
 				h.tasksMu.Unlock()
 				if hasRun {
 					continue
@@ -616,12 +626,14 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 	}
 	var evictedOnReconnect []string
 	h.tasksMu.Lock()
-	for tid, b := range h.remoteTasks {
-		if b.nodeID == nodeID && !activeSet[tid] {
-			if _, hasRun := h.taskRuns[tid]; !hasRun {
-				delete(h.remoteTasks, tid)
-				evictedOnReconnect = append(evictedOnReconnect, tid)
-			}
+	for tid, st := range h.tasks {
+		if st == nil || st.remoteBridge == nil {
+			continue
+		}
+		if st.remoteBridge.nodeID == nodeID && !activeSet[tid] && st.run == nil {
+			st.remoteBridge = nil
+			h.gcTaskStateLocked(tid)
+			evictedOnReconnect = append(evictedOnReconnect, tid)
 		}
 	}
 	h.tasksMu.Unlock()
@@ -641,7 +653,7 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 				continue
 			}
 			h.tasksMu.Lock()
-			_, hasRun := h.taskRuns[t.ID]
+			hasRun := h.activeTaskRunLocked(t.ID) != nil
 			h.tasksMu.Unlock()
 			if hasRun {
 				continue
@@ -658,7 +670,7 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		return
 	}
 	h.tasksMu.Lock()
-	if _, hasRun := h.taskRuns[taskID]; hasRun {
+	if h.activeTaskRunLocked(taskID) != nil {
 		h.tasksMu.Unlock()
 		return
 	}

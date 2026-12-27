@@ -377,6 +377,30 @@ func (s *Store) UpdateBotTask(t BotTask) error {
 	s.bumpTaskVersion()
 	return nil
 }
+func (s *Store) UpdateBotTaskIfNotCancelled(t BotTask) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, errors.New("state store unavailable")
+	}
+	t.CostUSD = roundCost(t.CostUSD)
+	args := append(botTaskUpdateArgs(t), t.ID, TaskStatusCancelled)
+	res, err := s.db.Exec(
+		`
+			UPDATE bot_tasks
+			SET `+botTaskUpdateSetSQL+`
+			WHERE id = ? AND status != ?
+		`,
+		args...,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	zzIf(n > 0, func() { s.bumpTaskVersion() })
+	return n > 0, nil
+}
 func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, baseRef, checkpointRef string) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")

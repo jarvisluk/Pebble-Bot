@@ -74,16 +74,15 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-	if hk := strings.TrimSpace(opts.Harness); hk != "" && hk != bot.Harness {
-		if bot.Harness = hk; strings.TrimSpace(opts.Model) == "" {
-			h.lanesMu.RLock()
-			bot.Model = h.cfg.DefaultModelFor(bot.Harness)
-			h.lanesMu.RUnlock()
-			bot.ModelInherited = true
-		}
-	}
-	if m := strings.TrimSpace(opts.Model); m != "" {
-		bot.Model, bot.ModelInherited = m, false
+	if strings.TrimSpace(opts.Harness) != "" || strings.TrimSpace(opts.Model) != "" {
+		h.lanesMu.RLock()
+		resolved := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+			Bot:              &bot,
+			RequestedHarness: opts.Harness,
+			RequestedModel:   opts.Model,
+		})
+		h.lanesMu.RUnlock()
+		bot.Harness, bot.Model, bot.ModelInherited = resolved.Harness, resolved.Model, resolved.ModelInherited
 	}
 	if opts.TimeoutSec > 0 {
 		bot.TimeoutSec = opts.TimeoutSec

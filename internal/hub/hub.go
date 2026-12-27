@@ -272,6 +272,7 @@ type Hub struct {
 	lanesMu                                                      sync.RWMutex
 	lanes                                                        map[string]*botLane
 	order                                                        []string
+	deviceTokensGen                                              uint64
 	laneWG                                                       sync.WaitGroup
 	reloadMu                                                     sync.Mutex
 	pendingReload                                                map[string]bool
@@ -326,18 +327,10 @@ type Hub struct {
 	taskBaseCtx                                                  context.Context
 	taskBaseCancel                                               context.CancelFunc
 	taskWg                                                       sync.WaitGroup
-	tasksMu                                                      sync.Mutex
-	taskRuns                                                     map[string]*activeTaskRun
-	taskFrozenSysPrompts                                         map[string]frozenTaskSysPrompt
-	taskOutboundSent                                             map[string]int
-	taskQueueHeld                                                map[string]bool
-	taskWaiters                                                  map[string][]chan struct{}
-	remoteTasks                                                  map[string]*remoteTaskBridge
-	rollingBackTasks                                             map[string]chan struct{}
-	taskOps                                                      map[string]string
-	taskOpDone                                                   map[string]chan struct{}
-	taskClientMsgInFlight                                        map[string]chan struct{}
-	inFlightWorktreeDirs                                         map[string]int
+	tasksMu              sync.Mutex
+	tasks                map[string]*taskRuntimeState
+	frozenSysPromptCount int
+	inFlightWorktreeDirs map[string]int
 	startupGCDone                                                chan struct{}
 	repoLocksMu                                                  sync.Mutex
 	repoLocks                                                    map[string]*sync.Mutex
@@ -537,8 +530,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
 		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
-		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), taskRuns: make(map[string]*activeTaskRun), taskOutboundSent: make(map[string]int), taskQueueHeld: make(map[string]bool), taskWaiters: make(map[string][]chan struct{}), remoteTasks: make(map[string]*remoteTaskBridge), rollingBackTasks: make(map[string]chan struct{}),
-		taskOps: make(map[string]string), taskOpDone: make(map[string]chan struct{}), inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
+		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), tasks: make(map[string]*taskRuntimeState),
+		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
 		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16),

@@ -1397,12 +1397,18 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		afterSessionAt  string
 		hasSessionParam bool
 		excludeOrigin   string
+		skipMessages    bool
 	)
 	limit := 1000
 	if rawQ != "" {
-		if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
-			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-				afterMsgID = n
+		if raw := strings.TrimSpace(queryParamFast(rawQ, "skipMessages")); raw == "1" || strings.EqualFold(raw, "true") {
+			skipMessages = true
+		}
+		if !skipMessages {
+			if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
+				if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+					afterMsgID = n
+				}
 			}
 		}
 		afterRunAt = strings.TrimSpace(queryParamFast(rawQ, "afterRunAt"))
@@ -1418,10 +1424,17 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	store := s.hub.Store()
-	msgs, nextMsg, err := store.ExportMessagesSinceExcludingOrigin(afterMsgID, limit, excludeOrigin)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+	var (
+		msgs    []state.SyncMessageRow
+		nextMsg int64
+		err     error
+	)
+	if !skipMessages {
+		msgs, nextMsg, err = store.ExportMessagesSinceExcludingOrigin(afterMsgID, limit, excludeOrigin)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	runs, nextRun, err := store.ExportRoutineRunsSince(afterRunAt, limit)
 	if err != nil {
@@ -1627,6 +1640,7 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		cli.Transport = stripAuthTransport{base: cli.Transport}
 	}
 	var meshSyncRes MeshSyncPeerResult
+	meshSynced := false
 	if rawMeshLink != "" && s.hub.MeshSync() != nil {
 		cleanLink, _ := tunnel.ExtractTokenFromLink(rawMeshLink)
 		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
@@ -1636,8 +1650,13 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 			}
 			if mres, merr := s.syncPeerViaMesh(r.Context(), "mesh-peer", *pid); merr == nil {
 				meshSyncRes = mres
+				meshSynced = true
 			}
 		}
+	}
+	httpOpts := syncer.SyncOptions{
+		SkipMedia:    meshSynced,
+		SkipMessages: meshSynced,
 	}
 	svc := s.syncService()
 	var (
@@ -1645,12 +1664,12 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		err     error
 	)
 	if pull {
-		summary, err = svc.PullFromPeer(r.Context(), cli, peerURL, peerToken)
+		summary, err = svc.PullFromPeerWithOptions(r.Context(), cli, peerURL, peerToken, httpOpts)
 		if err == nil && summary.FilesSynced > 0 {
 			_ = s.hub.SyncMemoryFromDisk(r.Context())
 		}
 	} else {
-		summary, err = svc.PushToPeer(r.Context(), cli, peerURL, peerToken)
+		summary, err = svc.PushToPeerWithOptions(r.Context(), cli, peerURL, peerToken, httpOpts)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})

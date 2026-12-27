@@ -615,15 +615,13 @@ func (s *HTTPServer) mintPairedDeviceToken(peerID, deviceName, platform, role st
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 		Revoked:    false,
 	}
-	s.cfgMu.Lock()
-	s.cfg.DeviceTokens = append(s.cfg.DeviceTokens, dt)
-	s.addDeviceTokenToIndexLocked(dt, sum)
-	s.cfgMu.Unlock()
-	if s.hub != nil {
-		if err := s.hub.UpsertDeviceToken(dt); err != nil {
-			return "", config.DeviceTokenConfig{}, err
-		}
+	if s.hub == nil {
+		return "", config.DeviceTokenConfig{}, errors.New("hub unavailable")
 	}
+	if err := s.hub.UpsertDeviceToken(dt); err != nil {
+		return "", config.DeviceTokenConfig{}, err
+	}
+	s.syncAuthDeviceTokensFromHub()
 	s.invalidatePortableExportCache()
 	return rawToken, dt, nil
 }
@@ -866,9 +864,14 @@ func (s *HTTPServer) handleMeshDevicesList(w http.ResponseWriter, _ *http.Reques
 			}
 		}
 	}
-	s.cfgMu.RLock()
-	tokens := append([]config.DeviceTokenConfig(nil), s.cfg.DeviceTokens...)
-	s.cfgMu.RUnlock()
+	var tokens []config.DeviceTokenConfig
+	if s.hub != nil {
+		tokens = s.hub.DeviceTokensSnapshot()
+	} else {
+		s.cfgMu.RLock()
+		tokens = append([]config.DeviceTokenConfig(nil), s.cfg.DeviceTokens...)
+		s.cfgMu.RUnlock()
+	}
 	out := make([]pairedDeviceView, 0, len(tokens))
 	for _, dt := range tokens {
 		isConn := false
@@ -898,16 +901,18 @@ func (s *HTTPServer) handleMeshDeviceDelete(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "device id is required"})
 		return
 	}
-	s.cfgMu.RLock()
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
 	var target *config.DeviceTokenConfig
-	for i := range s.cfg.DeviceTokens {
-		if strings.TrimSpace(s.cfg.DeviceTokens[i].ID) == id {
-			cp := s.cfg.DeviceTokens[i]
+	for _, dt := range s.hub.DeviceTokensSnapshot() {
+		if strings.TrimSpace(dt.ID) == id {
+			cp := dt
 			target = &cp
 			break
 		}
 	}
-	s.cfgMu.RUnlock()
 	if target == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "paired device not found", "code": "device_not_found"})
 		return
@@ -918,35 +923,19 @@ func (s *HTTPServer) handleMeshDeviceDelete(w http.ResponseWriter, r *http.Reque
 		writeOwnerAuthError(w, err)
 		return
 	}
-	var peerIDStr string
-	var revokedDT config.DeviceTokenConfig
-	var foundRevoked bool
-	s.cfgMu.Lock()
-	for i := range s.cfg.DeviceTokens {
-		if strings.TrimSpace(s.cfg.DeviceTokens[i].ID) == id {
-			s.cfg.DeviceTokens[i].Revoked = true
-			peerIDStr = strings.TrimSpace(s.cfg.DeviceTokens[i].PeerID)
-			revokedDT = s.cfg.DeviceTokens[i]
-			foundRevoked = true
-			break
+	revokedDT, _, err := s.hub.RevokeDeviceToken(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	s.syncAuthDeviceTokensFromHub()
+	peerIDStr := strings.TrimSpace(revokedDT.PeerID)
+	if peerIDStr != "" {
+		if pid, err := mesh.ParsePeerID(peerIDStr); err == nil && !pid.IsZero() {
+			s.hub.RevokeMeshPeer(pid)
 		}
 	}
-	if foundRevoked {
-		s.revokeDeviceTokenInIndexLocked(revokedDT)
-	}
-	s.cfgMu.Unlock()
-	if s.hub != nil {
-		if _, _, err := s.hub.RevokeDeviceToken(id); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-			return
-		}
-		if peerIDStr != "" {
-			if pid, err := mesh.ParsePeerID(peerIDStr); err == nil && !pid.IsZero() {
-				s.hub.RevokeMeshPeer(pid)
-			}
-		}
-		s.hub.BroadcastEvent("mesh_device_revoked", "", map[string]any{"id": id, "peerId": peerIDStr})
-	}
+	s.hub.BroadcastEvent("mesh_device_revoked", "", map[string]any{"id": id, "peerId": peerIDStr})
 	s.invalidatePortableExportCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "revoked": true})
 }
@@ -1604,17 +1593,10 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 			st = rec.Status
 		}
 		s.meshOnboard.mu.Unlock()
-		s.cfgMu.Lock()
-		for i := range s.cfg.DeviceTokens {
-			if s.cfg.DeviceTokens[i].ID == mintedDT.ID {
-				s.cfg.DeviceTokens[i].Revoked = true
-				s.revokeDeviceTokenInIndexLocked(s.cfg.DeviceTokens[i])
-				break
-			}
-		}
-		s.cfgMu.Unlock()
 		if s.hub != nil {
-			_, _, _ = s.hub.RevokeDeviceToken(mintedDT.ID)
+			if _, _, rerr := s.hub.RevokeDeviceToken(mintedDT.ID); rerr == nil {
+				s.syncAuthDeviceTokensFromHub()
+			}
 		}
 		writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st, "code": joinRequestConflictCode(st)})
 		return

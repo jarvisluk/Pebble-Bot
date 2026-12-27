@@ -351,9 +351,11 @@ func (h *Hub) SnapshotActiveLocalLiveTasks() []state.BotTask {
 		return nil
 	}
 	h.tasksMu.Lock()
-	ids := make([]string, 0, len(h.taskRuns))
-	for id := range h.taskRuns {
-		ids = append(ids, id)
+	ids := make([]string, 0, len(h.tasks))
+	for id, st := range h.tasks {
+		if st != nil && st.run != nil {
+			ids = append(ids, id)
+		}
 	}
 	h.tasksMu.Unlock()
 	if len(ids) == 0 {

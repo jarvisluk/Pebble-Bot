@@ -207,80 +207,36 @@ func makeDeviceTokenEntry(dt config.DeviceTokenConfig, sum [32]byte) deviceToken
 	}
 }
 
-// addDeviceTokenToIndexLocked publishes a newly minted token in O(1) once the
-// base snapshot exceeds 128 entries, avoiding O(N^2) rebuilds under high churn
-// while keeping hot-path reads lock-free. Caller must hold s.cfgMu.Lock().
-func (s *HTTPServer) addDeviceTokenToIndexLocked(dt config.DeviceTokenConfig, sum [32]byte) {
-	if dt.Revoked {
-		return
-	}
-	if len(s.cfg.DeviceTokens) <= 128 && !s.hasDynamicTokens.Load() {
-		s.rebuildAuthTokenIndexLocked()
-		return
-	}
-	entry := makeDeviceTokenEntry(dt, sum)
-	s.dynamicTokens.Store(sum, entry)
-	s.dynamicRevokedTokens.Delete(sum)
-	if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
-		if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
-			s.dynamicTrustedPeers.Store(pid, struct{}{})
-		}
-	}
-	s.hasDynamicTokens.Store(true)
-	if idx := s.authIdx.Load(); idx == nil || !idx.hasAuth {
-		s.rebuildAuthTokenIndexLocked()
-	}
-}
-
-// revokeDeviceTokenInIndexLocked removes a revoked token from the lock-free
-// lookup structures. Caller must hold s.cfgMu.Lock().
-func (s *HTTPServer) revokeDeviceTokenInIndexLocked(dt config.DeviceTokenConfig) {
-	if s.hasDynamicTokens.Load() {
-		if sum, ok := deviceTokenHashKey(dt); ok {
-			s.dynamicTokens.Delete(sum)
-			s.dynamicRevokedTokens.Store(sum, struct{}{})
-		}
-		if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
-			if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
-				s.dynamicTrustedPeers.Delete(pid)
-			}
-		}
-		if idx := s.authIdx.Load(); idx != nil {
-			if sum, ok := deviceTokenHashKey(dt); ok {
-				if _, inBase := idx.byHash[sum]; !inBase {
-					return
-				}
-			}
-		}
-	}
-	s.rebuildAuthTokenIndexLocked()
-}
-
 // syncAuthDeviceTokensFromHub refreshes HTTPServer's in-memory DeviceTokens and
 // lock-free auth index from Hub's merged config (used after portable peer sync
-// adopts peer-minted hashed device tokens or revocation tombstones).
+// adopts peer-minted hashed device tokens or revocation tombstones, or after
+// local mint/revoke via Hub's single write source). Monotonic generation guards
+// against out-of-order stale snapshots overwriting newer auth state.
 func (s *HTTPServer) syncAuthDeviceTokensFromHub() {
 	if s == nil || s.hub == nil {
 		return
 	}
-	snap := s.hub.DeviceTokensSnapshot()
+	snap, gen := s.hub.DeviceTokensSnapshotWithGen()
 	s.cfgMu.Lock()
-	if !config.DeviceTokensEqual(s.cfg.DeviceTokens, snap) {
-		s.cfg.DeviceTokens = snap
-		s.dynamicTokens.Range(func(k, _ any) bool {
-			s.dynamicTokens.Delete(k)
-			return true
-		})
-		s.dynamicRevokedTokens.Range(func(k, _ any) bool {
-			s.dynamicRevokedTokens.Delete(k)
-			return true
-		})
-		s.dynamicTrustedPeers.Range(func(k, _ any) bool {
-			s.dynamicTrustedPeers.Delete(k)
-			return true
-		})
-		s.hasDynamicTokens.Store(false)
-		s.rebuildAuthTokenIndexLocked()
+	if gen > s.deviceTokensGen {
+		s.deviceTokensGen = gen
+		if !config.DeviceTokensEqual(s.cfg.DeviceTokens, snap) {
+			s.cfg.DeviceTokens = snap
+			s.dynamicTokens.Range(func(k, _ any) bool {
+				s.dynamicTokens.Delete(k)
+				return true
+			})
+			s.dynamicRevokedTokens.Range(func(k, _ any) bool {
+				s.dynamicRevokedTokens.Delete(k)
+				return true
+			})
+			s.dynamicTrustedPeers.Range(func(k, _ any) bool {
+				s.dynamicTrustedPeers.Delete(k)
+				return true
+			})
+			s.hasDynamicTokens.Store(false)
+			s.rebuildAuthTokenIndexLocked()
+		}
 	}
 	s.cfgMu.Unlock()
 }

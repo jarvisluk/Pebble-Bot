@@ -945,10 +945,12 @@ func (h *Hub) hydrateTasksQueueState(tasks []state.BotTask) {
 	var heldMap map[string]bool
 	if len(pendingByTask) > 0 {
 		h.tasksMu.Lock()
-		if len(h.taskQueueHeld) > 0 {
-			heldMap = make(map[string]bool, len(pendingByTask))
+		if len(h.tasks) > 0 {
 			for tid := range pendingByTask {
-				if h.taskQueueHeld[tid] {
+				if st := h.tasks[tid]; st != nil && st.queueHeld {
+					if heldMap == nil {
+						heldMap = make(map[string]bool, len(pendingByTask))
+					}
 					heldMap[tid] = true
 				}
 			}
@@ -970,20 +972,21 @@ func (h *Hub) isTaskQueueHeld(taskID string) bool {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	return h.taskQueueHeld[taskID]
+	if st := h.getTaskStateLocked(taskID); st != nil {
+		return st.queueHeld
+	}
+	return false
 }
 func (h *Hub) setTaskQueueHeld(taskID string, held bool) {
 	if h == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
 	h.tasksMu.Lock()
-	if h.taskQueueHeld == nil {
-		h.taskQueueHeld = make(map[string]bool)
-	}
 	if held {
-		h.taskQueueHeld[taskID] = true
-	} else {
-		delete(h.taskQueueHeld, taskID)
+		h.taskStateLocked(taskID).queueHeld = true
+	} else if st := h.getTaskStateLocked(taskID); st != nil {
+		st.queueHeld = false
+		h.gcTaskStateLocked(taskID)
 	}
 	h.tasksMu.Unlock()
 }

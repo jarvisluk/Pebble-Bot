@@ -130,23 +130,3 @@ func modelOptionBool(opts map[string]string, keys ...string) bool {
 		return false
 	}
 }
-
-func splitModelEffortSuffix(raw string, allowed map[string]bool) (string, string) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", ""
-	}
-	sepIdx := max(strings.LastIndexByte(s, '-'), strings.LastIndexByte(s, ':'))
-	if sepIdx <= 0 || sepIdx >= len(s)-1 {
-		return s, ""
-	}
-	base := strings.TrimSpace(s[:sepIdx])
-	if base == "" || strings.HasSuffix(base, "/") {
-		return s, ""
-	}
-	suffix := strings.ToLower(strings.TrimSpace(s[sepIdx+1:]))
-	if !allowed[suffix] {
-		return s, ""
-	}
-	return base, suffix
-}

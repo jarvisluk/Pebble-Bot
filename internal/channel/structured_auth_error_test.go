@@ -84,15 +84,11 @@ func TestStructuredAuthError_RevokedTombstoneVsPeerTokenMismatch(t *testing.T) {
 		}
 	}
 
-	// 3. Dynamically revoking active token records tombstone in index
-	srv.cfgMu.Lock()
-	for i := range srv.cfg.DeviceTokens {
-		if srv.cfg.DeviceTokens[i].ID == "dt-active" {
-			srv.cfg.DeviceTokens[i].Revoked = true
-			srv.revokeDeviceTokenInIndexLocked(srv.cfg.DeviceTokens[i])
-		}
+	// 3. Dynamically revoking active token via Hub single-writer + syncAuthDeviceTokensFromHub records tombstone in index
+	if _, ok, err := srv.hub.RevokeDeviceToken("dt-active"); err != nil || !ok {
+		t.Fatalf("RevokeDeviceToken(dt-active) = ok:%v err:%v, want ok:true err:nil", ok, err)
 	}
-	srv.cfgMu.Unlock()
+	srv.syncAuthDeviceTokensFromHub()
 
 	recDynRevoked := httptest.NewRecorder()
 	reqDynRevoked := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3789/api/bots", nil)

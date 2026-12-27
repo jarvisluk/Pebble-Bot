@@ -934,7 +934,13 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		}
 	}
 	h.lanesMu.RLock()
-	targetHarness, _ := bot.ResolveSubagentTarget(h.cfg, req.Harness, req.Model)
+	target := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+		Bot:                 &bot,
+		RequestedHarness:    req.Harness,
+		RequestedModel:      req.Model,
+		UseSubagentDefaults: true,
+	})
+	targetHarness := target.Harness
 	h.lanesMu.RUnlock()
 	if !remote {
 		if _, err := h.registry.Get(targetHarness); err != nil {
@@ -1762,16 +1768,17 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 	defaultModelForNewHarness := ""
 	if newHarness != "" && newModel == "" {
 		h.lanesMu.RLock()
-		if h.cfg != nil {
-			defaultModelForNewHarness = h.cfg.DefaultModelFor(newHarness)
-		}
+		defaultModelForNewHarness = ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+			RequestedHarness: newHarness,
+		}).Model
 		h.lanesMu.RUnlock()
 	}
 	var prevHarness, prevModel string
 	var wasPaused bool
 	for {
 		h.tasksMu.Lock()
-		if op := h.taskOps[member.ID]; op != "" {
+		if st := h.getTaskStateLocked(member.ID); st != nil && st.op != "" {
+			op := st.op
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("cannot switch model while %s is in progress", op)
 		}
@@ -1792,7 +1799,7 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("member @%s workspace was already removed", member.Alias)
 		}
-		if run, active := h.taskRuns[member.ID]; active {
+		if run := h.activeTaskRunLocked(member.ID); run != nil {
 			waitDone := run.done
 			h.tasksMu.Unlock()
 			timer := time.NewTimer(5 * time.Second)

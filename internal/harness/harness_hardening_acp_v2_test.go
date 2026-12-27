@@ -84,6 +84,9 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-v2-1"}}\n' "$id"
       ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
     *'"method":"session/prompt"'*)
       printf 'PROMPT %s\n' "$line" >> "` + logFile + `"
       # In ACP v2, session/prompt returns messageId immediately (acceptance), NOT end of turn.
@@ -141,6 +144,9 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-v1-fallback"}}\n' "$id"
       ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
     *'"method":"session/prompt"'*)
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-v1-fallback","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"fallback v1 ok"}}}}\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
@@ -176,6 +182,9 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"dsh-v2-1"}}\n' "$id"
       ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
     *'"method":"session/prompt"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"messageId":"msg-1"}}\n' "$id"
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"dsh-v2-1","update":{"sessionUpdate":"state_update","state":"running"}}}\n'
@@ -192,4 +201,162 @@ done
 	if res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-v2-bot", Workspace: tmp, TimeoutSec: 5}, Prompt: "routine check", Ephemeral: true}))(t, "expected dsh v2 ephemeral NO_REPLY to settle cleanly, got: %v"); strings.TrimSpace(res.Text) != "NO_REPLY" {
 		t.Fatalf("expected NO_REPLY, got %q", res.Text)
 	}
+}
+
+func TestACPOpenSessionTrailingConfigOptionUpdateBurstNoRace(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell fake acp server")
+	}
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, "fake-acp-burst")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-burst","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"bypass"}]},"models":{"currentModelId":"model-a","availableModels":[{"modelId":"model-a","name":"Model A"},{"modelId":"model-b","name":"Model B"}]},"configOptions":[{"id":"model","category":"model","currentValue":"model-a","options":[{"value":"model-a","name":"Model A"},{"value":"model-b","name":"Model B"}]},{"id":"thought_level","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}\n' "$id"
+      # Immediately flood session/update notifications right after session/new response
+      # to exercise the exact window where openSession populates acpClient maps.
+      i=0
+      while [ "$i" -lt 25 ]; do
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-burst","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"model-b","options":[{"value":"model-a","name":"Model A"},{"value":"model-b","name":"Model B"}]},{"id":"thought_level","category":"thought_level","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-burst","update":{"sessionUpdate":"current_mode_update","currentModeId":"bypass"}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-burst","update":{"sessionUpdate":"session_info_update","title":"Burst Title %d"}}}\n' "$i"
+        i=$((i + 1))
+      done
+      ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-burst","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"burst ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakeBin, []byte(script), 0o755))
+	for iter := 0; iter < 5; iter++ {
+		h := NewACPHarness(ACPOptions{Kind: "fake-burst", Binaries: []string{fakeBin}})
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:       config.BotConfig{ID: "bot-burst", Workspace: tmp, TimeoutSec: 15},
+			Prompt:    "hello burst",
+			Ephemeral: true,
+		})
+		h.Close()
+		if err != nil {
+			t.Fatalf("iter %d RunTurn failed: %v", iter, err)
+		}
+		tbFailIf(t, res.Text != "burst ok", "iter %d expected %q, got %q", iter, "burst ok", res.Text)
+	}
+}
+
+func TestACPV2SubprocessCrashAfterPromptAckFailsFast(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell fake acp server")
+	}
+	tmp := t.TempDir()
+	crashBin := filepath.Join(tmp, "fake-acp-v2-crash")
+	crashScript := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":2,"info":{"name":"fake-v2-crash","version":"2.0.0"},"capabilities":{"session":{}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-v2-crash"}}\n' "$id"
+      ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"messageId":"msg-ack-1"}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-v2-crash","update":{"sessionUpdate":"state_update","state":"running"}}}\n'
+      exit 13
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(crashBin, []byte(crashScript), 0o755))
+
+	t.Run("acp v2 fails fast on post-ack crash", func(t *testing.T) {
+		t.Parallel()
+		h := NewACPHarness(ACPOptions{Kind: "fake-v2-crash", Binaries: []string{crashBin}})
+		defer h.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := h.RunTurn(ctx, RunOptions{
+			Bot:    config.BotConfig{ID: "bot-v2-crash", Workspace: tmp, TimeoutSec: 15},
+			Prompt: "trigger crash",
+		})
+		elapsed := time.Since(start)
+		tbFailNowIf(t, err == nil, "expected error when v2 subprocess crashes after prompt ACK")
+		tbFailIf(t, elapsed > 5*time.Second, "expected fast fail (<5s), took %v (err=%v)", elapsed, err)
+		tbFailIf(t, !strings.Contains(err.Error(), "process exited") && !strings.Contains(err.Error(), "13"), "expected process exit error, got: %v", err)
+	})
+
+	t.Run("dsh v2 fails fast on post-ack crash", func(t *testing.T) {
+		t.Parallel()
+		h := &DshHarness{binary: crashBin}
+		defer h.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := h.RunTurn(ctx, RunOptions{
+			Bot:    config.BotConfig{ID: "dsh-v2-crash", Workspace: tmp, TimeoutSec: 15},
+			Prompt: "trigger crash",
+		})
+		elapsed := time.Since(start)
+		tbFailNowIf(t, err == nil, "expected error when dsh v2 subprocess crashes after prompt ACK")
+		tbFailIf(t, elapsed > 5*time.Second, "expected fast fail (<5s), took %v (err=%v)", elapsed, err)
+		tbFailIf(t, !strings.Contains(err.Error(), "process exited") && !strings.Contains(err.Error(), "13"), "expected process exit error, got: %v", err)
+	})
+
+	t.Run("acp v2 normal idle immediately followed by exit succeeds", func(t *testing.T) {
+		t.Parallel()
+		exitAfterIdleBin := filepath.Join(tmp, "fake-acp-v2-idle-exit")
+		idleExitScript := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":2,"info":{"name":"fake-v2-idle-exit","version":"2.0.0"},"capabilities":{"session":{}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-v2-idle-exit"}}\n' "$id"
+      ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"messageId":"msg-ack-2"}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-v2-idle-exit","update":{"sessionUpdate":"agent_message","messageId":"m-1","content":{"type":"text","text":"done before eof"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-v2-idle-exit","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}\n'
+      exit 0
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(exitAfterIdleBin, []byte(idleExitScript), 0o755))
+		for iter := 0; iter < 5; iter++ {
+			h := NewACPHarness(ACPOptions{Kind: "fake-v2-idle-exit", Binaries: []string{exitAfterIdleBin}})
+			res, err := h.RunTurn(context.Background(), RunOptions{
+				Bot:       config.BotConfig{ID: "bot-v2-idle-exit", Workspace: tmp, TimeoutSec: 15},
+				Prompt:    "finish and exit",
+				Ephemeral: true,
+			})
+			h.Close()
+			if err != nil {
+				t.Fatalf("iter %d expected normal idle before EOF to succeed: %v", iter, err)
+			}
+			tbFailIf(t, res.Text != "done before eof", "iter %d expected %q, got %q", iter, "done before eof", res.Text)
+		}
+	})
 }
