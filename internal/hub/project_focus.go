@@ -157,6 +157,9 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 		return BotProjectFocus{}, err
 	}
 	projID, nodeID := config.ParseProjectTarget(norm)
+	if err := h.authorizeProjectAccess(ctx, projID, ProjectOpRead); err != nil {
+		return BotProjectFocus{}, err
+	}
 	if !bot.CanAccessProject(projID) {
 		return BotProjectFocus{}, fmt.Errorf("bot %q is not allowed to access project %q: %w", botID, projID, ErrProjectForbidden)
 	}

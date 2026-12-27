@@ -64,6 +64,37 @@ func seedCachePerfStore(b *testing.B) *Store {
 			if err != nil {
 				b.Fatal(err)
 			}
+			passiveHit := -1
+			if turn > 1 {
+				if (sIdx+turn)%3 != 0 {
+					passiveHit = 1
+				} else {
+					passiveHit = 0
+				}
+			}
+			if err := st.UpsertTurnTelemetry(TurnTelemetryRow{
+				SessionID:              sess.ID,
+				Turn:                   turn,
+				BotID:                  botID,
+				Harness:                hName,
+				Provider:               "default",
+				Model:                  "model-x",
+				InputTokens:            20000,
+				OutputTokens:           500,
+				CacheReadTokens:        16000,
+				CacheWriteTokens:       2000,
+				ContextTokens:          22000,
+				FirstStepContextTokens: 18000,
+				CacheHitRate:           hitRate,
+				PassiveHit:             passiveHit,
+				IdleSec:                180 + (turn%5)*60,
+				EffectiveTTLSec:        300,
+				DurationMs:             1200 + int64(turn*50),
+				OriginHost:             "mac-mini",
+				CreatedAt:              formatFixedUTC(now.Add(-time.Duration(sIdx*60+turn) * time.Minute)),
+			}); err != nil {
+				b.Fatal(err)
+			}
 		}
 		if sIdx < 16 {
 			_, _, _ = st.ArchiveActive(botID, "rotated", "", "")
@@ -120,21 +151,8 @@ func BenchmarkCachePerf_GetContextStats(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		sum, err := st.GetContextStats("", 30, 20)
-		if err != nil || sum == nil {
+		if err != nil || sum == nil || len(sum.HarnessEvaluations) == 0 {
 			b.Fatalf("GetContextStats: %v", err)
-		}
-	}
-}
-
-func BenchmarkCachePerf_GetHarnessCacheEvaluations(b *testing.B) {
-	st := seedCachePerfStore(b)
-	cutoff := time.Now().UTC().AddDate(0, 0, -30).Format(time.RFC3339)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		evals, err := st.getHarnessCacheEvaluations("", cutoff)
-		if err != nil || len(evals) == 0 {
-			b.Fatalf("getHarnessCacheEvaluations: %v len=%d", err, len(evals))
 		}
 	}
 }

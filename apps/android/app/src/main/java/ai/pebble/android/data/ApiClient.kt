@@ -1,19 +1,93 @@
 package ai.pebble.android.data
 import ai.pebble.android.BuildConfig; import ai.pebble.android.i18n.L; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.ExperimentalCoroutinesApi; import kotlinx.coroutines.Job; import kotlinx.coroutines.channels.Channel; import kotlinx.coroutines.channels.ChannelResult; import kotlinx.coroutines.delay; import kotlinx.coroutines.ensureActive; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.selects.onTimeout; import kotlinx.coroutines.selects.select; import kotlinx.coroutines.suspendCancellableCoroutine; import kotlinx.coroutines.withContext; import kotlin.coroutines.resume; import kotlin.coroutines.resumeWithException; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.longOrNull; import okhttp3.Call; import okhttp3.ConnectionPool; import okhttp3.Dispatcher; import okhttp3.HttpUrl; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import okhttp3.Interceptor; import okhttp3.MediaType.Companion.toMediaType; import okhttp3.MultipartBody; import okhttp3.OkHttpClient; import okhttp3.Request; import okhttp3.RequestBody.Companion.toRequestBody; import okhttp3.Response; import okio.BufferedSource; import java.io.IOException; import java.net.ConnectException; import java.net.SocketTimeoutException; import java.net.URLDecoder
 import java.net.URLEncoder; import java.net.UnknownHostException; import java.net.UnknownServiceException; import java.util.concurrent.TimeUnit; import kotlin.math.min
-class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList()) : Exception(message) {
+class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList()) : Exception(message) {
+    companion object {
+        const val CODE_AUTH_REVOKED = "auth_revoked"
+        const val CODE_PEER_TOKEN_MISMATCH = "peer_token_mismatch"
+        const val CODE_TUNNEL_TRANSIENT = "tunnel_transient"
+        fun normalizeCode(raw: String): String {
+            val trimmed = raw.trim()
+            return if (trimmed == "peer_unauthorized") CODE_PEER_TOKEN_MISMATCH else trimmed
+        }
+    }
     val isUnsupportedCapability: Boolean
         get() = status == 404 || status == 405 || status == 501 || code == "capability_unsupported"
     val isAttachmentExpired: Boolean
         get() = status == 410 || code == "attachment_expired"
+    val isPeerTokenMismatch: Boolean
+        get() = code == CODE_PEER_TOKEN_MISMATCH || code == "peer_unauthorized"
+    val isTunnelTransient: Boolean
+        get() = code == CODE_TUNNEL_TRANSIENT || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504
+    val isAuthRevoked: Boolean
+        get() {
+            if (code == CODE_AUTH_REVOKED) return true
+            if (isPeerTokenMismatch || code == CODE_TUNNEL_TRANSIENT) return false
+            // legacy-compat: older backends return 401 with no structured code or legacy invalid_token/missing_token
+            return (unauthorized || status == 401) && (code.isEmpty() || code == "unauthorized" || code == "invalid_token" || code == "missing_token")
+        }
 }
-internal data class ParsedHubError(val message: String? = null, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList())
-internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching { val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject; val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }; val code = obj["code"]?.asDisplayString()?.trim().orEmpty(); val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }; val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty(); val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty(); val missingMediaIds = obj["missingMediaIds"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); ParsedHubError(message = msg, code = code, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds) }.getOrDefault(ParsedHubError())
+internal data class ParsedHubError(val message: String? = null, val code: String = "", val peerId: String? = null, val retryable: Boolean? = null, val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "", val missingMediaIds: List<String> = emptyList())
+internal fun parseHubErrorDetails(bytes: ByteArray, response: Response? = null): ParsedHubError {
+    val headerCode = HubException.normalizeCode(response?.header("X-Pebble-Error-Code").orEmpty())
+    val headerPeerId = response?.header("X-Pebble-Peer-Id")?.trim()?.takeIf { it.isNotEmpty() }
+    val bodyParsed = runCatching {
+        val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject
+        val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }
+        val bodyCode = HubException.normalizeCode(obj["code"]?.asDisplayString().orEmpty())
+        val bodyPeerId = obj["peerId"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
+        val retryable = (obj["retryable"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+        val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
+        val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
+        val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }
+        val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty()
+        val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty()
+        val missingMediaIds = obj["missingMediaIds"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty()
+        ParsedHubError(message = msg, code = bodyCode, peerId = bodyPeerId, retryable = retryable, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName, missingMediaIds = missingMediaIds)
+    }.getOrDefault(ParsedHubError())
+    val effectiveCode = headerCode.ifEmpty { bodyParsed.code }
+    val effectivePeerId = headerPeerId ?: bodyParsed.peerId
+    val effectiveRetryable = bodyParsed.retryable ?: when (effectiveCode) {
+        HubException.CODE_PEER_TOKEN_MISMATCH, HubException.CODE_TUNNEL_TRANSIENT, "tunnel_timeout", "tunnel_bad_gateway" -> true
+        HubException.CODE_AUTH_REVOKED -> false
+        else -> null
+    }
+    return bodyParsed.copy(code = effectiveCode, peerId = effectivePeerId, retryable = effectiveRetryable)
+}
+internal fun buildHubExceptionFromResponse(status: Int, bytes: ByteArray, response: Response? = null, defaultUnauthorizedMessage: String? = null): HubException {
+    val details = parseHubErrorDetails(bytes, response)
+    val fallbackMsg = if (status == 401 && defaultUnauthorizedMessage != null) defaultUnauthorizedMessage else "HTTP $status"
+    return HubException(
+        message = details.message ?: fallbackMsg,
+        unauthorized = status == 401,
+        status = status,
+        code = details.code,
+        peerId = details.peerId,
+        retryable = details.retryable,
+        conflicts = details.conflicts,
+        files = details.files,
+        branch = details.branch,
+        ownerClientId = details.ownerClientId,
+        ownerClientName = details.ownerClientName,
+        missingMediaIds = details.missingMediaIds,
+    )
+}
+fun isIdempotentHttpRequest(method: String, headers: Map<String, String> = emptyMap(), body: Map<String, Any?>? = null): Boolean {
+    val upper = method.trim().uppercase()
+    if (upper.isEmpty() || upper == "GET" || upper == "HEAD" || upper == "PUT" || upper == "DELETE") return true
+    if (upper == "POST") {
+        val idem = headers.entries.firstOrNull { it.key.equals("Idempotency-Key", ignoreCase = true) }?.value?.trim()
+        if (!idem.isNullOrEmpty()) return true
+        val cid = (body?.get("clientMsgId") as? String)?.trim()
+        if (!cid.isNullOrEmpty()) return true
+    }
+    return false
+}
 fun isRetryableUploadError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     if (error is HubException) {
-        if (error.unauthorized) return false
-        if (error.code in setOf("upload_interrupted", "upload_timeout", "tunnel_bad_gateway", "tunnel_timeout")) return true
+        if (error.isAuthRevoked) return false
+        if (error.isPeerTokenMismatch || error.code in setOf("upload_interrupted", "upload_timeout", "tunnel_bad_gateway", "tunnel_timeout", HubException.CODE_TUNNEL_TRANSIENT)) return true
         return error.status == 0 || error.status == 408 || error.status == 429 || error.status in 500..599
     }
     return error is IOException
@@ -21,9 +95,8 @@ fun isRetryableUploadError(error: Throwable): Boolean {
 fun isRetryableTunnelError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     if (error is HubException) {
-        if (error.unauthorized) return false
-        if (error.code == "tunnel_timeout" || error.code == "tunnel_bad_gateway") return true
-        return error.status == 502 || error.status == 504
+        if (error.isAuthRevoked) return false
+        return error.isPeerTokenMismatch || error.isTunnelTransient
     }
     return error is IOException
 }
@@ -364,6 +437,8 @@ class ApiClient(
     val token: String,
     private val beforeRequest: (suspend () -> Unit)? = null,
     private val endpointProvider: (() -> Pair<String, String>)? = null,
+    private val onAuthRevoked: (suspend (HubException) -> Unit)? = null,
+    private val onSilentReconnect: (suspend (HubException?) -> Boolean)? = null,
 ) {
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -402,7 +477,7 @@ class ApiClient(
     }
     internal fun buildRequest(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), requireSameOrigin: Boolean = false): Request {
         val (_, _, curToken) = currentEndpoint()
-        val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); headers.forEach { (k, v) -> builder.header(k, v) }; if (curToken.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $curToken") }
+        val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); headers.forEach { (k, v) -> builder.header(k, v) }; if (headers.keys.none { it.equals("Idempotency-Key", ignoreCase = true) }) { (body?.get("clientMsgId") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { builder.header("Idempotency-Key", it) } }; if (curToken.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $curToken") }
         val reqBody = if (body != null) { val jsonText = mapToJsonObject(body).toString(); jsonText.toRequestBody(JSON_MEDIA_TYPE) } else if (method == "POST" || method == "PUT" || method == "PATCH") { EMPTY_JSON_BODY } else { null }
         when (method) {
             "GET" -> builder.get()
@@ -437,12 +512,26 @@ class ApiClient(
             }
         })
     }
-    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
+    private suspend fun handleStructuredAuthOrRetry(
+        err: HubException,
+        bypassGate: Boolean,
+        canRetry: Boolean,
+        attempt: Int,
+    ): Boolean {
+        if (err.isAuthRevoked) {
+            if (!bypassGate) onAuthRevoked?.invoke(err)
+            throw err
+        }
+        if (!bypassGate && (err.isPeerTokenMismatch || err.isTunnelTransient) && onSilentReconnect != null) {
+            val reconnected = onSilentReconnect.invoke(err)
+            if (attempt == 0 && canRetry && reconnected) return true
+        }
+        throw err
+    }
+    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false, bypassGate: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
-            if (!lanProbeTimeout && !fastTimeout) {
-                beforeRequest?.invoke()
-            }
-            val request = buildRequest(path, method = method, body = body, headers = headers, requireSameOrigin = requireSameOrigin)
+            val effectiveBypass = bypassGate || lanProbeTimeout || fastTimeout
+            val canRetry = !effectiveBypass && isIdempotentHttpRequest(method, headers, body)
             val httpClient = when {
                 lanProbeTimeout -> SharedHttp.lanProbeClient
                 fastTimeout -> SharedHttp.fastClient
@@ -451,26 +540,37 @@ class ApiClient(
                 longTimeout -> SharedHttp.longApiClient
                 else -> SharedHttp.apiClient
             }
-            try {
-                httpClient.newCall(request).awaitResponse().use { resp ->
-                    val code = resp.code
-                    val bytes = resp.body?.bytes() ?: ByteArray(0)
-                    if (code == 401) {
-                        throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
-                    }
-                    if (code !in 200..299) {
-                        val details = parseHubErrorDetails(bytes)
-                        logApiFailure(method, path, status = code, detail = details.message ?: details.code)
-                        throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch, ownerClientId = details.ownerClientId, ownerClientName = details.ownerClientName, missingMediaIds = details.missingMediaIds)
-                    }
-                    bytes
+            for (attempt in 0 until 2) {
+                if (!effectiveBypass) {
+                    beforeRequest?.invoke()
                 }
-            } catch (e: Throwable) {
-                if (e !is HubException && e !is CancellationException) {
-                    logApiFailure(method, path, error = e)
+                val request = buildRequest(path, method = method, body = body, headers = headers, requireSameOrigin = requireSameOrigin)
+                try {
+                    httpClient.newCall(request).awaitResponse().use { resp ->
+                        val code = resp.code
+                        val bytes = resp.body?.bytes() ?: ByteArray(0)
+                        if (code !in 200..299) {
+                            val err = buildHubExceptionFromResponse(code, bytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                            if (code != 401) {
+                                logApiFailure(method, path, status = code, detail = err.message.ifEmpty { err.code })
+                            }
+                            if (handleStructuredAuthOrRetry(err, effectiveBypass, canRetry, attempt)) {
+                                return@use
+                            }
+                        }
+                        return@withContext bytes
+                    }
+                } catch (e: Throwable) {
+                    if (e !is HubException && e !is CancellationException) {
+                        if (attempt == 0 && canRetry && isRetryableTunnelError(e) && onSilentReconnect != null) {
+                            if (onSilentReconnect.invoke(null)) continue
+                        }
+                        logApiFailure(method, path, error = e)
+                    }
+                    throw e
                 }
-                throw e
             }
+            throw HubException("request failed")
         }
     suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, headers = headers, longTimeout = longTimeout, sendTimeout = sendTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout), Charsets.UTF_8) }
     suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, sendTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, headers = headers, longTimeout = longTimeout, sendTimeout = sendTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
@@ -505,14 +605,13 @@ class ApiClient(
         try {
             httpClient.newCall(request).awaitResponse().use { resp ->
                 val code = resp.code
-                if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
                 val responseEtag = resp.header("ETag").orEmpty()
                 if (code == 304) { return@withContext BootstrapFetchResult.NotModified(etag = responseEtag.ifEmpty { ifNoneMatch }) }
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
                 if (code !in 200..299) {
-                    val details = parseHubErrorDetails(bytes)
-                    logApiFailure("GET", path, status = code, detail = details.message ?: details.code)
-                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch)
+                    val err = buildHubExceptionFromResponse(code, bytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                    if (code != 401) logApiFailure("GET", path, status = code, detail = err.message.ifEmpty { err.code })
+                    throw err
                 }
                 val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
                 BootstrapFetchResult.Modified(bootstrap = HubJson.decodeFromString(text), etag = responseEtag)
@@ -528,29 +627,43 @@ class ApiClient(
         (fetchBootstrapConditional(activeBot = activeBot, messagesLimit = messagesLimit, activeBotEtag = activeBotEtag, activeBotAfterId = activeBotAfterId, ifNoneMatch = "", fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout) as BootstrapFetchResult.Modified).bootstrap
     suspend fun fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = ""): MessagesFetchResult = withContext(Dispatchers.IO) {
         val afterParam = if (afterId.isNotEmpty() && etag.isNotEmpty()) "&afterId=${encodeURIComponent(afterId)}" else ""
-        val path = "/api/bots/${encodeURIComponent(botId)}/messages?limit=$limit$afterParam"; val target = resolveRequestTarget(path); val builder = attachClientHeaders(Request.Builder().url(target.url)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }; if (etag.isNotEmpty()) { builder.header("If-None-Match", etag) }; val request = builder.get().build()
-        try {
-            SharedHttp.apiClient.newCall(request).awaitResponse().use { resp ->
-                val code = resp.code
-                if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
-                val responseEtag = resp.header("ETag").orEmpty()
-                if (code == 304) { return@withContext MessagesFetchResult.NotModified(etag = responseEtag.ifEmpty { etag }) }
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                if (code !in 200..299) {
-                    val details = parseHubErrorDetails(bytes)
-                    logApiFailure("GET", path, status = code, detail = details.message ?: details.code)
-                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch)
+        val path = "/api/bots/${encodeURIComponent(botId)}/messages?limit=$limit$afterParam"
+        for (attempt in 0 until 2) {
+            beforeRequest?.invoke()
+            val (_, _, curToken) = currentEndpoint()
+            val target = resolveRequestTarget(path)
+            val builder = attachClientHeaders(Request.Builder().url(target.url))
+            if (curToken.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $curToken") }
+            if (etag.isNotEmpty()) { builder.header("If-None-Match", etag) }
+            val request = builder.get().build()
+            try {
+                SharedHttp.apiClient.newCall(request).awaitResponse().use { resp ->
+                    val code = resp.code
+                    val responseEtag = resp.header("ETag").orEmpty()
+                    if (code == 304) { return@withContext MessagesFetchResult.NotModified(etag = responseEtag.ifEmpty { etag }) }
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (code !in 200..299) {
+                        val err = buildHubExceptionFromResponse(code, bytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                        if (code != 401) logApiFailure("GET", path, status = code, detail = err.message.ifEmpty { err.code })
+                        if (handleStructuredAuthOrRetry(err, bypassGate = false, canRetry = true, attempt = attempt)) {
+                            return@use
+                        }
+                    }
+                    val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
+                    val decoded = HubJson.decodeFromString<MessagesResp>(text)
+                    return@withContext MessagesFetchResult.Modified(messages = decoded.messages.orEmpty(), etag = responseEtag, delta = decoded.delta == true)
                 }
-                val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
-                val decoded = HubJson.decodeFromString<MessagesResp>(text)
-                MessagesFetchResult.Modified(messages = decoded.messages.orEmpty(), etag = responseEtag, delta = decoded.delta == true)
+            } catch (e: Throwable) {
+                if (e !is HubException && e !is CancellationException) {
+                    if (attempt == 0 && isRetryableTunnelError(e) && onSilentReconnect != null) {
+                        if (onSilentReconnect.invoke(null)) continue
+                    }
+                    logApiFailure("GET", path, error = e)
+                }
+                throw e
             }
-        } catch (e: Throwable) {
-            if (e !is HubException && e !is CancellationException) {
-                logApiFailure("GET", path, error = e)
-            }
-            throw e
         }
+        throw HubException("request failed")
     }
     private fun uploadBackoffMs(attempt: Int): Long {
         val exp = min(5_000L, 800L shl attempt.coerceIn(0, 4))
@@ -628,10 +741,11 @@ class ApiClient(
                     uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp ->
                         val code = resp.code
                         val respBytes = resp.body?.bytes() ?: ByteArray(0)
-                        if (code == 401) throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
                         if (code !in 200..299) {
-                            val details = parseHubErrorDetails(respBytes)
-                            throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                            val err = buildHubExceptionFromResponse(code, respBytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                            if (err.isAuthRevoked) onAuthRevoked?.invoke(err)
+                            else if (err.isPeerTokenMismatch || err.isTunnelTransient) onSilentReconnect?.invoke(err)
+                            throw err
                         }
                         initSess = HubJson.decodeFromString(String(respBytes, Charsets.UTF_8))
                     }
@@ -664,7 +778,12 @@ class ApiClient(
                             uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp ->
                                 val code = resp.code
                                 val respBytes = resp.body?.bytes() ?: ByteArray(0)
-                                if (code == 401) throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+                                if (code == 401) {
+                                    val err = buildHubExceptionFromResponse(401, respBytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                                    if (err.isAuthRevoked) onAuthRevoked?.invoke(err)
+                                    else if (err.isPeerTokenMismatch || err.isTunnelTransient) onSilentReconnect?.invoke(err)
+                                    throw err
+                                }
                                 if (code == 409) {
                                     val serverOff = parseReceivedBytes(respBytes)
                                     if (serverOff != null && serverOff in 0..bytes.size && serverOff != offset) {
@@ -713,10 +832,11 @@ class ApiClient(
                         val done = uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp ->
                             val code = resp.code
                             val respBytes = resp.body?.bytes() ?: ByteArray(0)
-                            if (code == 401) throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
                             if (code !in 200..299) {
-                                val details = parseHubErrorDetails(respBytes)
-                                throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                                val err = buildHubExceptionFromResponse(code, respBytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                                if (err.isAuthRevoked) onAuthRevoked?.invoke(err)
+                                else if (err.isPeerTokenMismatch || err.isTunnelTransient) onSilentReconnect?.invoke(err)
+                                throw err
                             }
                             HubJson.decodeFromString<InboundAttachmentResponse>(String(respBytes, Charsets.UTF_8))
                         }
@@ -750,8 +870,10 @@ class ApiClient(
         }
     }
     suspend fun uploadAttachment(path: String, bytes: ByteArray, filename: String, mimeType: String, forceCloseConnection: Boolean = false): InboundAttachmentResponse = withContext(Dispatchers.IO) {
-        val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (forceCloseConnection) { builder.header("Connection", "close") }; if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
-        SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch) }; HubJson.decodeFromString(String(respBytes, Charsets.UTF_8)) }
+        beforeRequest?.invoke()
+        val (_, _, curToken) = currentEndpoint()
+        val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (forceCloseConnection) { builder.header("Connection", "close") }; if (curToken.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $curToken") }
+        SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code !in 200..299) { val err = buildHubExceptionFromResponse(code, respBytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr")); if (err.isAuthRevoked) onAuthRevoked?.invoke(err) else if (err.isPeerTokenMismatch || err.isTunnelTransient) onSilentReconnect?.invoke(err); throw err }; HubJson.decodeFromString(String(respBytes, Charsets.UTF_8)) }
     }
     suspend fun transcribeVoice(bytes: ByteArray, filename: String = "dictation.wav", mimeType: String = "audio/wav", language: String = "auto", hotwords: List<String> = emptyList()): VoiceTranscribeResult = withContext(Dispatchers.IO) {
         val target = resolveRequestTarget("/api/voice/transcribe", requireSameOrigin = true)
@@ -775,12 +897,11 @@ class ApiClient(
         SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp ->
             val code = resp.code
             val respBytes = resp.body?.bytes() ?: ByteArray(0)
-            if (code == 401) {
-                throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
-            }
             if (code !in 200..299) {
-                val details = parseHubErrorDetails(respBytes)
-                throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                val err = buildHubExceptionFromResponse(code, respBytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                if (err.isAuthRevoked) onAuthRevoked?.invoke(err)
+                else if (err.isPeerTokenMismatch || err.isTunnelTransient) onSilentReconnect?.invoke(err)
+                throw err
             }
             HubJson.decodeFromString(String(respBytes, Charsets.UTF_8))
         }
@@ -795,33 +916,42 @@ class ApiClient(
     }
     suspend fun listProjectsConditional(ifNoneMatch: String = ""): ProjectsFetchResult = withContext(Dispatchers.IO) {
         val path = "/api/projects"
-        val target = resolveRequestTarget(path)
-        val builder = attachClientHeaders(Request.Builder().url(target.url))
-        if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
-        if (ifNoneMatch.isNotEmpty()) { builder.header("If-None-Match", ifNoneMatch) }
-        val request = builder.get().build()
-        try {
-            SharedHttp.apiClient.newCall(request).awaitResponse().use { resp ->
-                val code = resp.code
-                if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
-                val responseEtag = resp.header("ETag").orEmpty()
-                if (code == 304) { return@withContext ProjectsFetchResult.NotModified(etag = responseEtag.ifEmpty { ifNoneMatch }) }
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                if (code !in 200..299) {
-                    val details = parseHubErrorDetails(bytes)
-                    logApiFailure("GET", path, status = code, detail = details.message ?: details.code)
-                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch)
+        for (attempt in 0 until 2) {
+            beforeRequest?.invoke()
+            val (_, _, curToken) = currentEndpoint()
+            val target = resolveRequestTarget(path)
+            val builder = attachClientHeaders(Request.Builder().url(target.url))
+            if (curToken.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $curToken") }
+            if (ifNoneMatch.isNotEmpty()) { builder.header("If-None-Match", ifNoneMatch) }
+            val request = builder.get().build()
+            try {
+                SharedHttp.apiClient.newCall(request).awaitResponse().use { resp ->
+                    val code = resp.code
+                    val responseEtag = resp.header("ETag").orEmpty()
+                    if (code == 304) { return@withContext ProjectsFetchResult.NotModified(etag = responseEtag.ifEmpty { ifNoneMatch }) }
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (code !in 200..299) {
+                        val err = buildHubExceptionFromResponse(code, bytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr"))
+                        if (code != 401) logApiFailure("GET", path, status = code, detail = err.message.ifEmpty { err.code })
+                        if (handleStructuredAuthOrRetry(err, bypassGate = false, canRetry = true, attempt = attempt)) {
+                            return@use
+                        }
+                    }
+                    val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
+                    val decoded = HubJson.decodeFromString<ProjectsResp>(text)
+                    return@withContext ProjectsFetchResult.Modified(projects = decoded.projects, etag = responseEtag)
                 }
-                val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
-                val decoded = HubJson.decodeFromString<ProjectsResp>(text)
-                ProjectsFetchResult.Modified(projects = decoded.projects, etag = responseEtag)
+            } catch (e: Throwable) {
+                if (e !is HubException && e !is CancellationException) {
+                    if (attempt == 0 && isRetryableTunnelError(e) && onSilentReconnect != null) {
+                        if (onSilentReconnect.invoke(null)) continue
+                    }
+                    logApiFailure("GET", path, error = e)
+                }
+                throw e
             }
-        } catch (e: Throwable) {
-            if (e !is HubException && e !is CancellationException) {
-                logApiFailure("GET", path, error = e)
-            }
-            throw e
         }
+        throw HubException("request failed")
     }
     suspend fun listProjects(): ProjectsResp = call("/api/projects"); suspend fun getProject(id: String): ProjectView = call("/api/projects/${encodeURIComponent(id)}"); suspend fun createProject(req: CreateProjectRequest): ProjectView = call("/api/projects", method = "POST", body = req.toBodyMap(), longTimeout = true)
     suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView = withContext(Dispatchers.IO) { val text = rawText("/api/projects/${encodeURIComponent(id)}", method = "PATCH", body = req.toBodyMap()).ifBlank { "{}" }; val obj = HubJson.parseToJsonElement(text).jsonObject; if (obj["config"] is JsonObject) { HubJson.decodeFromJsonElement(obj) } else { ProjectView(config = HubJson.decodeFromJsonElement(obj)) } }
@@ -930,10 +1060,9 @@ private class TurnChunkAcc(
                 interimText.append(curInterim)
             }
             interimText.isNotEmpty() && interimKind == "prose" && curChunk.isNotEmpty() -> {
-                val room = MAX_LIVE_TEXT_CHARS - interimText.length
-                if (room > 0) {
-                    if (curChunk.length <= room) interimText.append(curChunk)
-                    else interimText.append(curChunk, 0, room)
+                interimText.append(curChunk)
+                if (interimText.length > MAX_LIVE_TEXT_CHARS) {
+                    interimText.delete(0, interimText.length - MAX_LIVE_TEXT_CHARS)
                 }
             }
         }
@@ -1092,7 +1221,17 @@ internal fun coalesceSseEventBatch(batch: List<Pair<String, JsonObject>>): List<
 class EventStream {
     private val lock = Any(); private var job: Job? = null; private var activeCall: Call? = null; private var storedBase: String = ""; private var storedCursor = SseCursorTracker(); @Volatile private var streamGen: Long = 0L
     private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) { if (storedBase != base) { storedBase = base; storedCursor = SseCursorTracker() }; storedCursor }
-    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, onStatus: (Boolean) -> Unit, onUnauthorized: () -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
+    fun seedBootstrapCursor(base: String, eventCursor: String?, eventSeq: Long?) {
+        if (eventCursor.isNullOrBlank() && (eventSeq == null || eventSeq <= 0L)) return
+        synchronized(lock) {
+            if (storedBase != base) {
+                storedBase = base
+                storedCursor = SseCursorTracker()
+            }
+            storedCursor.seedFromBootstrap(eventCursor, eventSeq)
+        }
+    }
+    @OptIn(ExperimentalCoroutinesApi::class) fun start(scope: CoroutineScope, base: String, token: String, onStatus: (Boolean) -> Unit, onUnauthorized: (HubException?) -> Unit, onResyncNeeded: () -> Unit = {}, onConsecutiveFailure: (Int) -> Unit = {}, onEvent: (String, JsonObject) -> Unit) {
         stop(); if (base.isBlank()) return; val myGen = synchronized(lock) { ++streamGen }; val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
             val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
@@ -1119,7 +1258,7 @@ class EventStream {
                         if (!registered) { created.cancel(); break }
                         call = created
                         created.execute().use { resp -> val code = resp.code
-                            if (code == 401) { if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(false); onUnauthorized() } }; return@launch }
+                            if (code == 401) { val errBytes = runCatching { resp.body?.bytes() ?: ByteArray(0) }.getOrDefault(ByteArray(0)); val err = buildHubExceptionFromResponse(401, errBytes, resp, defaultUnauthorizedMessage = L.t("invalidTokenErr")); if (streamGen == myGen) { withContext(Dispatchers.Main) { onStatus(false); onUnauthorized(err) } }; return@launch }
                             if (code != 200) { throw HubException("HTTP $code", status = code) }; val source = resp.body?.source() ?: throw IOException("empty sse stream")
                             readSseLoop(
                                 source = source,

@@ -44,6 +44,8 @@ export interface BotOutboxItem {
   createdAt: string;
   sendStatus: MessageSendStatus;
   sendError?: string;
+  queueItemId?: number;
+  serverMsgId?: string;
 }
 
 export interface TaskOutboxItem {
@@ -58,6 +60,28 @@ export interface TaskOutboxItem {
   createdAt: string;
   sendStatus: MessageSendStatus;
   sendError?: string;
+  queueItemId?: number;
+}
+
+export function isAcceptedOutboxStatus(status?: MessageSendStatus): boolean {
+  return status === 'accepted_queued' || status === 'accepted_durable_pending';
+}
+
+export function classifySendResponse(resp: {
+  accepted?: boolean;
+  appliedMode?: string;
+  queueItemId?: number;
+  messageId?: string;
+}): { isQueued: boolean; isInstantCommand: boolean; queueItemId: number; serverMsgId: string } {
+  const mode = (resp.appliedMode || '').trim();
+  const queueItemId =
+    typeof resp.queueItemId === 'number' && Number.isFinite(resp.queueItemId) && resp.queueItemId > 0
+      ? resp.queueItemId
+      : 0;
+  const serverMsgId = (resp.messageId || '').trim();
+  const isQueued = mode === 'queued' || mode === 'queued_front' || queueItemId > 0;
+  const isInstantCommand = !resp.accepted && !isQueued && !serverMsgId;
+  return { isQueued, isInstantCommand, queueItemId, serverMsgId };
 }
 
 export interface RippleOutboxItem {
@@ -195,27 +219,30 @@ export function outboxAttachmentsToMedia(
 let defaultPreviewResolver: ((blobKey: string) => string | undefined) | null = null;
 
 export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
+  const accepted = isAcceptedOutboxStatus(item.sendStatus);
   return {
-    id: item.id || localOutboxMessageId(item.clientMsgId),
+    id: (accepted && item.serverMsgId) ? item.serverMsgId : (item.id || localOutboxMessageId(item.clientMsgId)),
     botId: item.botId,
     role: 'user',
     from: 'web',
     text: item.text,
-    media: outboxAttachmentsToMedia(item.attachments),
+    media: outboxAttachmentsToMedia(item.attachments, accepted ? { preferServerUrl: false } : undefined),
     replyTo: item.replyTo || undefined,
     createdAt: item.createdAt,
     clientMsgId: item.clientMsgId,
     steered: item.mode === 'steer' ? true : undefined,
     sendStatus: item.sendStatus,
-    sendError: item.sendError,
-    localRetryPayload: {
-      clientMsgId: item.clientMsgId,
-      text: item.text,
-      mediaIds: item.mediaIds ? [...item.mediaIds] : undefined,
-      attachments: item.attachments ? item.attachments.map((a) => ({ ...a })) : undefined,
-      mode: item.mode,
-      replyTo: item.replyTo ?? null,
-    },
+    sendError: accepted ? undefined : item.sendError,
+    localRetryPayload: accepted
+      ? undefined
+      : {
+          clientMsgId: item.clientMsgId,
+          text: item.text,
+          mediaIds: item.mediaIds ? [...item.mediaIds] : undefined,
+          attachments: item.attachments ? item.attachments.map((a) => ({ ...a })) : undefined,
+          mode: item.mode,
+          replyTo: item.replyTo ?? null,
+        },
   };
 }
 
@@ -223,17 +250,28 @@ export function extractConfirmedClientMsgIds(
   messages: ChatMessage[],
   queuedItems?: QueuedItem[],
   outboxItems?: BotOutboxItem[],
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
 ): Set<string> {
   const confirmed = new Set<string>();
+  const durableMsgIds = new Set<string>();
   const legacyServerUsers: ChatMessage[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
     if (m && !isSyntheticLocalMessage(m)) {
+      if (m.id) durableMsgIds.add(m.id);
       const cid = typeof m.clientMsgId === 'string' ? m.clientMsgId.trim() : '';
       if (cid) {
         confirmed.add(cid);
       } else if (m.role === 'user') {
         legacyServerUsers.push(m);
+      }
+    }
+  }
+  if (Array.isArray(outboxItems)) {
+    for (let i = 0; i < outboxItems.length; i += 1) {
+      const it = outboxItems[i];
+      if (it?.serverMsgId && durableMsgIds.has(it.serverMsgId)) {
+        confirmed.add(it.clientMsgId);
       }
     }
   }
@@ -243,7 +281,7 @@ export function extractConfirmedClientMsgIds(
       if (q && q.clientMsgId) confirmed.add(q.clientMsgId);
     }
   }
-  if (legacyServerUsers.length > 0 && Array.isArray(outboxItems) && outboxItems.length > 0) {
+  if (!opts?.serverSupportsClientMsgIDEcho && legacyServerUsers.length > 0 && Array.isArray(outboxItems) && outboxItems.length > 0) {
     const unmatched: BotOutboxItem[] = [];
     for (let i = 0; i < outboxItems.length; i += 1) {
       const it = outboxItems[i];
@@ -266,6 +304,7 @@ export function extractConfirmedTaskClientMsgIds(
   events: BotTaskEvent[],
   queuedItems?: QueuedItem[],
   outboxItems?: TaskOutboxItem[],
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
 ): Set<string> {
   const confirmed = new Set<string>();
   const legacyUserEvents: Array<{ text: string; mediaCount: number; createdAt: string }> = [];
@@ -288,7 +327,7 @@ export function extractConfirmedTaskClientMsgIds(
       if (q && q.clientMsgId) confirmed.add(q.clientMsgId);
     }
   }
-  if (legacyUserEvents.length > 0 && Array.isArray(outboxItems) && outboxItems.length > 0) {
+  if (!opts?.serverSupportsClientMsgIDEcho && legacyUserEvents.length > 0 && Array.isArray(outboxItems) && outboxItems.length > 0) {
     const usedLegacy = new Set<number>();
     for (const item of outboxItems) {
       if (!item.clientMsgId || confirmed.has(item.clientMsgId)) continue;
@@ -320,9 +359,83 @@ export function extractConfirmedTaskClientMsgIds(
   return confirmed;
 }
 
+function isRenderedInQueuedTray(
+  item: { clientMsgId: string; queueItemId?: number },
+  serverQueuedItems?: QueuedItem[],
+): boolean {
+  if (!Array.isArray(serverQueuedItems) || serverQueuedItems.length === 0) return false;
+  for (let i = 0; i < serverQueuedItems.length; i += 1) {
+    const q = serverQueuedItems[i];
+    if (!q) continue;
+    const qKind = (q.kind || '').trim().toLowerCase();
+    if (qKind && qKind !== 'user') continue;
+    if (q.clientMsgId && q.clientMsgId.trim() === item.clientMsgId) return true;
+    if (item.queueItemId && item.queueItemId > 0 && q.id === item.queueItemId) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure view projection: (durableMsgs, serverQueuedItems, outboxEntries) -> rendered chat messages.
+ *
+ * Hard invariant ("send never disappears"):
+ * 1. If durableMsgs already contains this clientMsgId / serverMsgId (or legacy match on old servers),
+ *    the outbox entry is retired and only the durable message renders.
+ * 2. Else if serverQueuedItems currently holds this item (rendered immediately at 0ms in QueuedTray),
+ *    omit it from the message stream; the instant it dequeues before durable arrives, it falls back
+ *    to the message stream with zero 0-bubble gap.
+ * 3. Else (sending / failed / accepted_queued awaiting bot_status or post-dequeue / accepted_durable_pending),
+ *    project it into the message stream in timestamp order.
+ */
+export function projectChatMessages(
+  durableMsgs: ChatMessage[],
+  serverQueuedItems: QueuedItem[] | undefined,
+  outboxItems: BotOutboxItem[],
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
+): ChatMessage[] {
+  if (outboxItems.length === 0) {
+    return durableMsgs;
+  }
+  const durableConfirmed = extractConfirmedClientMsgIds(durableMsgs, undefined, outboxItems, opts);
+  const visibleOutbox: BotOutboxItem[] = [];
+  for (let i = 0; i < outboxItems.length; i += 1) {
+    const item = outboxItems[i];
+    if (!item.clientMsgId || durableConfirmed.has(item.clientMsgId)) continue;
+    if (isRenderedInQueuedTray(item, serverQueuedItems)) continue;
+    visibleOutbox.push(item);
+  }
+  if (visibleOutbox.length === 0) {
+    return durableMsgs;
+  }
+  return mergeOutboxIntoMessages(durableMsgs, visibleOutbox, opts);
+}
+
+/**
+ * Pure view projection for Sub-bot task outbox items.
+ * Retires only when durable task user message event exists; suppresses only while QueuedTray renders it.
+ */
+export function projectTaskOutboxItems(
+  events: BotTaskEvent[],
+  serverQueuedItems: QueuedItem[] | undefined,
+  outboxItems: TaskOutboxItem[],
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
+): TaskOutboxItem[] {
+  if (outboxItems.length === 0) return outboxItems;
+  const durableConfirmed = extractConfirmedTaskClientMsgIds(events, undefined, outboxItems, opts);
+  const visible: TaskOutboxItem[] = [];
+  for (let i = 0; i < outboxItems.length; i += 1) {
+    const item = outboxItems[i];
+    if (!item.clientMsgId || durableConfirmed.has(item.clientMsgId)) continue;
+    if (isRenderedInQueuedTray(item, serverQueuedItems)) continue;
+    visible.push(item);
+  }
+  return visible;
+}
+
 export function mergeOutboxIntoMessages(
   messages: ChatMessage[],
   outboxItems: BotOutboxItem[],
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
 ): ChatMessage[] {
   // Fast path: when outbox is empty (99%+ of hydration calls) and no synthetic
   // local placeholder exists, return the original list with zero allocations.
@@ -340,7 +453,7 @@ export function mergeOutboxIntoMessages(
     }
   }
 
-  const confirmedIds = extractConfirmedClientMsgIds(messages, undefined, outboxItems);
+  const confirmedIds = extractConfirmedClientMsgIds(messages, undefined, outboxItems, opts);
   const activeByClientId = new Map<string, BotOutboxItem>();
   for (let i = 0; i < outboxItems.length; i += 1) {
     const item = outboxItems[i];
@@ -350,6 +463,7 @@ export function mergeOutboxIntoMessages(
 
   const fallbackMatchedInMessages = findFallbackMatchedLocalIndices(messages, messages, {
     sameListServerOrder: true,
+    serverSupportsClientMsgIDEcho: opts?.serverSupportsClientMsgIDEcho,
   });
 
   let changed = false;
@@ -600,12 +714,17 @@ export class ChatOutboxStore {
   private loadedScopes = new Set<string>();
   private listeners = new Map<string, Set<() => void>>();
   private previewUrls = new Map<string, string>();
+  private previewRev = 0;
   private pendingRevokeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private inFlightUploads = new Map<string, Promise<{ media: MessageMedia }>>();
 
   getPreviewUrl(localBlobKey?: string): string | undefined {
     if (!localBlobKey) return undefined;
     return this.previewUrls.get(localBlobKey);
+  }
+
+  getPreviewRevision(): number {
+    return this.previewRev;
   }
 
   private registerPreviewBlobs(
@@ -688,6 +807,7 @@ export class ChatOutboxStore {
       }),
     ).then((results) => {
       if (results.some(Boolean)) {
+        this.previewRev += 1;
         this.notify(bucketKey);
         this.notify('previews');
       }
@@ -843,17 +963,31 @@ export class ChatOutboxStore {
     if (!this.storage) return;
     const data = this.scopes.get(scope);
     const key = `${STORAGE_PREFIX}${scope}`;
-    const hasAny = Boolean(
-      data &&
-      (Object.keys(data.bots).length > 0 ||
-        Object.keys(data.tasks).length > 0 ||
-        Object.keys(data.ripples).length > 0)
-    );
+    if (!data) {
+      try { this.storage.removeItem(key); } catch {}
+      return;
+    }
+    // Only persist sending/failed entries to disk so cold reload never resurrects
+    // already server-accepted (accepted_queued / accepted_durable_pending) items as failed.
+    const persistBots: Record<string, BotOutboxItem[]> = {};
+    for (const [bid, list] of Object.entries(data.bots)) {
+      const retryable = list.filter((it) => !isAcceptedOutboxStatus(it.sendStatus));
+      if (retryable.length > 0) persistBots[bid] = retryable;
+    }
+    const persistTasks: Record<string, TaskOutboxItem[]> = {};
+    for (const [tid, list] of Object.entries(data.tasks)) {
+      const retryable = list.filter((it) => !isAcceptedOutboxStatus(it.sendStatus));
+      if (retryable.length > 0) persistTasks[tid] = retryable;
+    }
+    const hasAny =
+      Object.keys(persistBots).length > 0 ||
+      Object.keys(persistTasks).length > 0 ||
+      Object.keys(data.ripples).length > 0;
     try {
       if (!hasAny) {
         this.storage.removeItem(key);
       } else {
-        this.storage.setItem(key, JSON.stringify(data));
+        this.storage.setItem(key, JSON.stringify({ version: 1, bots: persistBots, tasks: persistTasks, ripples: data.ripples }));
       }
     } catch {
       // Ignore storage quota errors
@@ -913,9 +1047,26 @@ export class ChatOutboxStore {
   hasSendingBotItems(botId: string, scope = this.activeScope): boolean {
     const items = this.getBotItems(botId, scope);
     for (let i = 0; i < items.length; i += 1) {
-      if (items[i].sendStatus === 'sending') return true;
+      if (items[i].sendStatus === 'sending' || isAcceptedOutboxStatus(items[i].sendStatus)) return true;
     }
     return false;
+  }
+
+  getAcceptedPendingIds(
+    botId: string,
+    scope = this.activeScope,
+  ): { serverMsgIds: Set<string>; clientMsgIds: Set<string> } {
+    const serverMsgIds = new Set<string>();
+    const clientMsgIds = new Set<string>();
+    const items = this.getBotItems(botId, scope);
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it.sendStatus === 'accepted_durable_pending' || it.sendStatus === 'accepted_queued') {
+        if (it.clientMsgId) clientMsgIds.add(it.clientMsgId);
+        if (it.serverMsgId) serverMsgIds.add(it.serverMsgId);
+      }
+    }
+    return { serverMsgIds, clientMsgIds };
   }
 
   listBotIdsWithItems(scope = this.activeScope): string[] {
@@ -972,7 +1123,7 @@ export class ChatOutboxStore {
   updateBotItem(
     botId: string,
     clientMsgId: string,
-    patch: Partial<Pick<BotOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments'>>,
+    patch: Partial<Pick<BotOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments' | 'queueItemId' | 'serverMsgId'>>,
     scope = this.activeScope,
   ): BotOutboxItem | null {
     if (!botId || !clientMsgId) return null;
@@ -981,13 +1132,75 @@ export class ChatOutboxStore {
     if (!prev || prev.length === 0) return null;
     const idx = prev.findIndex((x) => x.clientMsgId === clientMsgId);
     if (idx < 0) return null;
-    const updated: BotOutboxItem = { ...prev[idx], ...patch };
+    const cur = prev[idx];
+    // Monotonic guard: once accepted by server, never regress back to sending or failed.
+    if (
+      isAcceptedOutboxStatus(cur.sendStatus) &&
+      (patch.sendStatus === 'sending' || patch.sendStatus === 'failed')
+    ) {
+      return cur;
+    }
+    const updated: BotOutboxItem = { ...cur, ...patch };
     const next = prev.slice();
     next[idx] = updated;
     data.bots[botId] = next;
     this.persistScope(scope);
     this.notify(`bot:${botId}`);
     return updated;
+  }
+
+  markBotItemAcceptedQueued(
+    botId: string,
+    clientMsgId: string,
+    queueItemId?: number,
+    scope = this.activeScope,
+  ): BotOutboxItem | null {
+    return this.updateBotItem(
+      botId,
+      clientMsgId,
+      {
+        sendStatus: 'accepted_queued',
+        sendError: undefined,
+        queueItemId: queueItemId && queueItemId > 0 ? queueItemId : undefined,
+      },
+      scope,
+    );
+  }
+
+  markBotItemAcceptedDurablePending(
+    botId: string,
+    clientMsgId: string,
+    serverMsgId?: string,
+    scope = this.activeScope,
+  ): BotOutboxItem | null {
+    const cleanServerId = (serverMsgId || '').trim() || undefined;
+    return this.updateBotItem(
+      botId,
+      clientMsgId,
+      {
+        sendStatus: 'accepted_durable_pending',
+        sendError: undefined,
+        serverMsgId: cleanServerId,
+      },
+      scope,
+    );
+  }
+
+  removeBotItemByQueueId(
+    botId: string,
+    queueItemId: number,
+    clientMsgId?: string,
+    scope = this.activeScope,
+  ): boolean {
+    if (!botId) return false;
+    if (clientMsgId && this.removeBotItem(botId, clientMsgId, scope)) {
+      return true;
+    }
+    if (!queueItemId || queueItemId <= 0) return false;
+    const items = this.getBotItems(botId, scope);
+    const match = items.find((it) => it.queueItemId === queueItemId);
+    if (!match) return false;
+    return this.removeBotItem(botId, match.clientMsgId, scope);
   }
 
   removeBotItem(botId: string, clientMsgId: string, scope = this.activeScope): boolean {
@@ -1026,16 +1239,29 @@ export class ChatOutboxStore {
     this.notify(`bot:${botId}`);
   }
 
-  reconcileIncomingBotMessage(botId: string, msg: ChatMessage, scope = this.activeScope): string | null {
+  reconcileIncomingBotMessage(
+    botId: string,
+    msg: ChatMessage,
+    scopeOrOpts: string | { scope?: string; serverSupportsClientMsgIDEcho?: boolean } = this.activeScope,
+  ): string | null {
     if (!botId || !msg || isSyntheticLocalMessage(msg)) return null;
+    const scope = typeof scopeOrOpts === 'string' ? scopeOrOpts : (scopeOrOpts.scope ?? this.activeScope);
+    const strictEcho = typeof scopeOrOpts === 'object' && Boolean(scopeOrOpts.serverSupportsClientMsgIDEcho);
     const rawCid = typeof msg.clientMsgId === 'string' ? msg.clientMsgId.trim() : '';
     if (rawCid) {
       this.removeBotItem(botId, rawCid, scope);
       return rawCid;
     }
-    if (msg.role !== 'user') return null;
     const prev = this.getBotItems(botId, scope);
     if (prev.length === 0) return null;
+    if (msg.id) {
+      const byServerId = prev.find((it) => it.serverMsgId && it.serverMsgId === msg.id);
+      if (byServerId) {
+        this.removeBotItem(botId, byServerId.clientMsgId, scope);
+        return byServerId.clientMsgId;
+      }
+    }
+    if (strictEcho || msg.role !== 'user') return null;
     for (const matchFailed of [false, true]) {
       for (const it of prev) {
         if ((it.sendStatus === 'failed') !== matchFailed) continue;
@@ -1046,6 +1272,18 @@ export class ChatOutboxStore {
       }
     }
     return null;
+  }
+
+  reconcileBotDurableMessages(
+    botId: string,
+    durableMsgs: ChatMessage[],
+    opts?: { scope?: string; serverSupportsClientMsgIDEcho?: boolean },
+  ): boolean {
+    const scope = opts?.scope ?? this.activeScope;
+    const items = this.getBotItems(botId, scope);
+    if (items.length === 0) return false;
+    const confirmed = extractConfirmedClientMsgIds(durableMsgs, undefined, items, opts);
+    return this.reconcileBotItems(botId, confirmed, scope);
   }
 
   reconcileBotItems(
@@ -1142,7 +1380,7 @@ export class ChatOutboxStore {
   updateTaskItem(
     taskId: string,
     clientMsgId: string,
-    patch: Partial<Pick<TaskOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments'>>,
+    patch: Partial<Pick<TaskOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments' | 'queueItemId'>>,
     scope = this.activeScope,
   ): TaskOutboxItem | null {
     if (!taskId || !clientMsgId) return null;
@@ -1151,13 +1389,83 @@ export class ChatOutboxStore {
     if (!prev || prev.length === 0) return null;
     const idx = prev.findIndex((x) => x.clientMsgId === clientMsgId);
     if (idx < 0) return null;
-    const updated: TaskOutboxItem = { ...prev[idx], ...patch };
+    const cur = prev[idx];
+    if (
+      isAcceptedOutboxStatus(cur.sendStatus) &&
+      (patch.sendStatus === 'sending' || patch.sendStatus === 'failed')
+    ) {
+      return cur;
+    }
+    const updated: TaskOutboxItem = { ...cur, ...patch };
     const next = prev.slice();
     next[idx] = updated;
     data.tasks[taskId] = next;
     this.persistScope(scope);
     this.notify(`task:${taskId}`);
     return updated;
+  }
+
+  markTaskItemAcceptedQueued(
+    taskId: string,
+    clientMsgId: string,
+    queueItemId?: number,
+    scope = this.activeScope,
+  ): TaskOutboxItem | null {
+    return this.updateTaskItem(
+      taskId,
+      clientMsgId,
+      {
+        sendStatus: 'accepted_queued',
+        sendError: undefined,
+        queueItemId: queueItemId && queueItemId > 0 ? queueItemId : undefined,
+      },
+      scope,
+    );
+  }
+
+  markTaskItemAcceptedDurablePending(
+    taskId: string,
+    clientMsgId: string,
+    scope = this.activeScope,
+  ): TaskOutboxItem | null {
+    return this.updateTaskItem(
+      taskId,
+      clientMsgId,
+      {
+        sendStatus: 'accepted_durable_pending',
+        sendError: undefined,
+      },
+      scope,
+    );
+  }
+
+  removeTaskItemByQueueId(
+    taskId: string,
+    queueItemId: number,
+    clientMsgId?: string,
+    scope = this.activeScope,
+  ): boolean {
+    if (!taskId) return false;
+    if (clientMsgId && this.removeTaskItem(taskId, clientMsgId, scope)) {
+      return true;
+    }
+    if (!queueItemId || queueItemId <= 0) return false;
+    const items = this.getTaskItems(taskId, scope);
+    const match = items.find((it) => it.queueItemId === queueItemId);
+    if (!match) return false;
+    return this.removeTaskItem(taskId, match.clientMsgId, scope);
+  }
+
+  reconcileTaskDurableEvents(
+    taskId: string,
+    events: BotTaskEvent[],
+    opts?: { scope?: string; serverSupportsClientMsgIDEcho?: boolean },
+  ): boolean {
+    const scope = opts?.scope ?? this.activeScope;
+    const items = this.getTaskItems(taskId, scope);
+    if (items.length === 0) return false;
+    const confirmed = extractConfirmedTaskClientMsgIds(events, undefined, items, opts);
+    return this.reconcileTaskItems(taskId, confirmed, scope);
   }
 
   removeTaskItem(taskId: string, clientMsgId: string, scope = this.activeScope): boolean {

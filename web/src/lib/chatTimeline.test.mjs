@@ -260,3 +260,26 @@ test('groupTimelineOverlays uses stable secondary key sort when createdAt timest
   ]);
   assert.deepEqual(plan.byRenderIndex.get(1)?.map((it) => it.key), ['live-task-a', 'live-task-m', 'live-task-z']);
 });
+
+test('findLiveTurnInsertIndex deterministicAnchor disables 100ms clock heuristic and falls back to tail when afterMessageId slides out of window', () => {
+  const entries = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'first', createdAt: '2026-12-27T10:00:00.000Z' } },
+    { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 5, text: 'mid', createdAt: '2026-12-27T10:00:02.000Z' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'second', createdAt: '2026-12-27T10:00:05.000Z' } },
+  ];
+  // Exact afterMessageId found -> anchors immediately after it.
+  assert.equal(
+    findLiveTurnInsertIndex(entries, 's1', 5, 0, Date.parse('2026-12-27T10:00:00.500Z'), 'a1', { deterministicAnchor: true }),
+    2,
+  );
+  // afterMessageId slid out of 200-msg window -> safely falls back to tail (entries.length).
+  assert.equal(
+    findLiveTurnInsertIndex(entries, 's1', 5, 1, Date.parse('2026-12-27T10:00:00.500Z'), 'm_evicted_0', { deterministicAnchor: true }),
+    entries.length,
+  );
+  // Without afterMessageId, deterministicAnchor does NOT use the >100ms clock heuristic to jump above u2.
+  const withoutAfterLegacy = findLiveTurnInsertIndex(entries, 's1', 5, 0, Date.parse('2026-12-27T10:00:00.500Z'), undefined, { deterministicAnchor: false });
+  const withoutAfterDeterministic = findLiveTurnInsertIndex(entries, 's1', 5, 0, Date.parse('2026-12-27T10:00:00.500Z'), undefined, { deterministicAnchor: true });
+  assert.equal(withoutAfterLegacy, 1);
+  assert.equal(withoutAfterDeterministic, entries.length);
+});

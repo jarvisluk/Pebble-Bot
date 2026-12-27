@@ -1,25 +1,20 @@
 package hub
 
 import (
-	"bot-hub/internal/cluster"
-	"bot-hub/internal/config"
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
-	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 const (
@@ -140,12 +135,20 @@ func (s *meshProjectRPCServer) authorizePeer(peer mesh.PeerID) error {
 	if !s.hub.isMeshPeerTrusted(peer) {
 		return fmt.Errorf("%w: mesh peer %s is not paired or trusted", ErrMeshPolicyDenied, peer.ShortString())
 	}
-	tier, perms, explicitPerms := s.hub.localMeshNodePermissions()
+	tier, _, _ := s.hub.localMeshNodePermissions()
 	if tier == protocol.PeerPriorityClientOnly {
 		return fmt.Errorf("%w: client_only peer does not permit project operations", ErrMeshPolicyDenied)
 	}
-	if !meshPermAllows(perms, explicitPerms, node.PermFiles) {
-		return fmt.Errorf("%w: node permissions do not permit project file access", ErrMeshPolicyDenied)
+	return nil
+}
+
+func (s *meshProjectRPCServer) authorizePeerPerm(requiredPerm string) error {
+	if requiredPerm == "" {
+		return nil
+	}
+	_, perms, explicitPerms := s.hub.localMeshNodePermissions()
+	if !meshPermAllows(perms, explicitPerms, requiredPerm) {
+		return fmt.Errorf("%w: node permissions do not permit %q access", ErrMeshPolicyDenied, node.PermLabel(requiredPerm))
 	}
 	return nil
 }
@@ -179,18 +182,26 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 	}
 	execCtx, cancel := context.WithTimeout(ctx, meshProjectRPCMaxServerExecTimeout)
 	defer cancel()
+	action := strings.TrimSpace(req.Action)
 	var res node.Result
-	switch strings.TrimSpace(req.Action) {
-	case "project_probe":
-		res = s.rpcProjectProbe(execCtx, req.Args)
-	case "project_context":
-		res = s.rpcProjectContext(execCtx, req.Args)
-	case "project_attach":
-		res = s.rpcProjectAttach(execCtx, req.Args)
-	case "project_sync":
-		res = s.rpcProjectSync(execCtx, req.Args)
-	case "project_checkout":
-		res = s.rpcProjectCheckout(execCtx, req.Args)
+	switch action {
+	case "project_probe", "project_context", "project_attach", "project_sync", "project_checkout":
+		if err := s.authorizePeerPerm(node.PermFiles); err != nil {
+			writeResp(node.Result{OK: false, Error: err.Error()})
+			return
+		}
+		switch action {
+		case "project_probe":
+			res = s.rpcProjectProbe(execCtx, req.Args)
+		case "project_context":
+			res = s.rpcProjectContext(execCtx, req.Args)
+		case "project_attach":
+			res = s.rpcProjectAttach(execCtx, req.Args)
+		case "project_sync":
+			res = s.rpcProjectSync(execCtx, req.Args)
+		case "project_checkout":
+			res = s.rpcProjectCheckout(execCtx, req.Args)
+		}
 	case ActionMCPCatalog:
 		res = s.hub.handleRPCMCPCatalog(execCtx, req.Args)
 	case ActionMCPCall:
@@ -201,99 +212,12 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 	writeResp(res)
 }
 
-func (s *meshProjectRPCServer) resolveLocalDir(projectID, workspaceID, rawPath string) (string, *config.NodeWorkspaceConfig, error) {
-	workspaces := s.hub.snapshotLocalWorkspaces()
-	wsID, pid, p := strings.TrimSpace(workspaceID), strings.TrimSpace(projectID), strings.TrimSpace(rawPath)
-	if wsID != "" {
-		for i := range workspaces {
-			if workspaces[i].ID == wsID {
-				ws := workspaces[i]
-				if pid != "" && strings.TrimSpace(ws.ProjectID) != pid {
-					return "", nil, fmt.Errorf("workspace %q is not bound to project %q", wsID, pid)
-				}
-				return ws.Path, &ws, nil
-			}
-		}
-		if p == "" {
-			return "", nil, fmt.Errorf("workspace %q not found on node", wsID)
-		}
-	}
-	if p != "" {
-		if hasDotDotPathSegment(p) {
-			return "", nil, fmt.Errorf("path %q contains invalid path traversal segment", rawPath)
-		}
-		expanded := expandHomePath(p)
-		if !filepath.IsAbs(expanded) {
-			return "", nil, fmt.Errorf("path %q must be an absolute path", rawPath)
-		}
-		clean := filepath.Clean(expanded)
-		canon := evalCleanPath(clean)
-		for i := range workspaces {
-			if evalCleanPath(workspaces[i].Path) == canon {
-				ws := workspaces[i]
-				return ws.Path, &ws, nil
-			}
-		}
-		return clean, nil, nil
-	}
-	if pid != "" {
-		for i := range workspaces {
-			if strings.TrimSpace(workspaces[i].ProjectID) == pid {
-				ws := workspaces[i]
-				return ws.Path, &ws, nil
-			}
-		}
-		return "", nil, fmt.Errorf("project %q is not mounted on this node", pid)
-	}
-	return "", nil, errors.New("workspaceId or path is required")
-}
-
-func (s *meshProjectRPCServer) relayURLForRPC(ctx context.Context, projectID, relayMode, relayURL, credEnvVar string) (remoteURL, effectiveCredEnv string, err error) {
-	if strings.EqualFold(strings.TrimSpace(relayMode), project.RelayModeExternal) {
-		u := strings.TrimSpace(relayURL)
-		if u == "" {
-			return "", "", &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: "relayUrl is required when relayMode is external"}
-		}
-		if err := project.ValidateRemoteURL(u); err != nil {
-			return "", "", err
-		}
-		if err := project.ValidateCredEnvVar(credEnvVar); err != nil {
-			return "", "", err
-		}
-		return u, strings.TrimSpace(credEnvVar), nil
-	}
-	if err := project.ValidateProjectID(projectID); err != nil {
-		return "", "", err
-	}
-	if u := strings.TrimSpace(relayURL); u != "" {
-		if err := project.ValidateRemoteURL(u); err != nil {
-			return "", "", err
-		}
-		if err := project.ValidateCredEnvVar(credEnvVar); err != nil {
-			return "", "", err
-		}
-		return u, strings.TrimSpace(credEnvVar), nil
-	}
-	if s.hub.mirrors == nil {
-		return "", "", errors.New("mirror manager unavailable")
-	}
-	mirrorPath, err := s.hub.mirrors.EnsureMirror(ctx, projectID)
-	if err != nil {
-		return "", "", err
-	}
-	return mirrorPath, "", nil
-}
-
 func (s *meshProjectRPCServer) rpcProjectProbe(ctx context.Context, raw json.RawMessage) node.Result {
 	var args node.ProjectProbeArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return node.Result{OK: false, Error: "invalid project_probe args"}
 	}
-	dir, _, err := s.resolveLocalDir("", args.WorkspaceID, args.Path)
-	if err != nil {
-		return meshProjectErrorResult(err)
-	}
-	probe, err := project.ProbeRepo(ctx, dir)
+	probe, err := s.hub.localProjectExecutor(true).Probe(ctx, args)
 	if err != nil {
 		return meshProjectErrorResult(err)
 	}
@@ -311,26 +235,10 @@ func (s *meshProjectRPCServer) rpcProjectContext(ctx context.Context, raw json.R
 			return node.Result{OK: false, Error: "invalid project_context args"}
 		}
 	}
-	dir, ws, err := s.resolveLocalDir(args.ProjectID, args.WorkspaceID, args.Path)
+	pctx, err := s.hub.localProjectExecutor(true).Context(ctx, args)
 	if err != nil {
 		return meshProjectErrorResult(err)
 	}
-	opts := project.ContextOptions{
-		ProjectID: strings.TrimSpace(args.ProjectID),
-		NodeID:    s.hub.localProjectNodeID(),
-		MaxChars:  args.MaxChars,
-	}
-	if ws != nil {
-		opts.WorkspaceID = ws.ID
-		if opts.ProjectID == "" {
-			opts.ProjectID = strings.TrimSpace(ws.ProjectID)
-		}
-	}
-	pctx, err := project.CollectProjectContext(ctx, dir, opts)
-	if err != nil {
-		return meshProjectErrorResult(err)
-	}
-	pctx.Source = project.ContextSourceNode
 	b, err := json.Marshal(pctx)
 	if err != nil {
 		return node.Result{OK: false, Error: err.Error()}
@@ -343,134 +251,13 @@ func (s *meshProjectRPCServer) rpcProjectAttach(ctx context.Context, raw json.Ra
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return node.Result{OK: false, Error: "invalid project_attach args"}
 	}
+	resp, err := s.hub.localProjectExecutor(true).Attach(ctx, args)
+	if err != nil {
+		return meshProjectErrorResult(err)
+	}
 	projectID := strings.TrimSpace(args.ProjectID)
-	if err := project.ValidateProjectID(projectID); err != nil {
-		return meshProjectErrorResult(err)
-	}
-	if err := project.ValidateAutoFastForward(args.AutoFastForward); err != nil {
-		return meshProjectErrorResult(err)
-	}
-	dir, existingWS, err := s.resolveLocalDir("", args.WorkspaceID, args.Path)
-	if err != nil {
-		return meshProjectErrorResult(err)
-	}
-	probe, err := project.ProbeRepo(ctx, dir)
-	if err != nil {
-		return meshProjectErrorResult(err)
-	}
-	if !probe.IsGit {
-		return meshProjectErrorResult(&project.Error{
-			Code:    project.ErrCodeNotGitRepo,
-			Message: fmt.Sprintf("%q is not a git repository", dir),
-			Err:     project.ErrNotGitRepo,
-		})
-	}
-	workspaces := s.hub.snapshotLocalWorkspaces()
-	repoCanon := evalCleanPath(probe.RepoRoot)
-	if mainRoot := project.MainWorktreeRoot(probe); mainRoot != "" {
-		mainCanon := evalCleanPath(mainRoot)
-		for i := range workspaces {
-			if evalCleanPath(workspaces[i].Path) == mainCanon {
-				if mainProbe, merr := project.ProbeRepo(ctx, mainRoot); merr == nil && mainProbe != nil && mainProbe.IsGit {
-					probe = mainProbe
-					repoCanon = evalCleanPath(probe.RepoRoot)
-				}
-				cp := workspaces[i]
-				existingWS = &cp
-				break
-			}
-		}
-	}
-	if existingWS == nil {
-		for i := range workspaces {
-			if evalCleanPath(workspaces[i].Path) == repoCanon {
-				cp := workspaces[i]
-				existingWS = &cp
-				break
-			}
-		}
-	}
-	if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != projectID {
-		return meshProjectErrorResult(&project.Error{
-			Code:    project.ErrCodeMountConflict,
-			Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID),
-			Err:     project.ErrMountConflict,
-		})
-	}
-	expectedRoot := strings.TrimSpace(args.ExpectedRoot)
-	if expectedRoot != "" {
-		if err := project.VerifyLocalRootCommit(ctx, probe.RepoRoot, expectedRoot); err != nil {
-			return meshProjectErrorResult(err)
-		}
-	}
-	for _, other := range workspaces {
-		if strings.TrimSpace(other.ProjectID) != projectID {
-			continue
-		}
-		if evalCleanPath(other.Path) == repoCanon {
-			continue
-		}
-		if info, serr := os.Stat(other.Path); serr == nil && info.IsDir() {
-			return meshProjectErrorResult(&project.Error{
-				Code:    project.ErrCodeNodeAlreadyMounted,
-				Message: fmt.Sprintf("project %q is already mounted on this node at %q (workspace %q)", projectID, other.Path, other.ID),
-				Err:     project.ErrNodeAlreadyMounted,
-			})
-		}
-	}
-	alreadyMounted := existingWS != nil && strings.TrimSpace(existingWS.ProjectID) == projectID
-	remoteName := cmp.Or(strings.TrimSpace(args.RemoteName), project.DefaultRemoteName)
-	if remoteURL, _, rerr := s.relayURLForRPC(ctx, projectID, args.RelayMode, args.RelayURL, args.CredEnvVar); rerr == nil && remoteURL != "" {
-		if err := project.EnsureSyncRemote(ctx, probe.RepoRoot, remoteName, remoteURL); err != nil {
-			return meshProjectErrorResult(err)
-		}
-	} else if strings.EqualFold(strings.TrimSpace(args.RelayMode), project.RelayModeExternal) {
-		return meshProjectErrorResult(rerr)
-	}
-	wsRoot := probe.RootCommit
-	if expectedRoot != "" && probe.HasRootCommits() {
-		wsRoot = expectedRoot
-	}
-	wsCfg := config.NodeWorkspaceConfig{
-		ID:              strings.TrimSpace(args.WorkspaceID),
-		Name:            filepath.Base(probe.RepoRoot),
-		Path:            probe.RepoRoot,
-		IsGit:           true,
-		DefaultBranch:   probe.DefaultBranch,
-		ProjectID:       projectID,
-		SyncEnabled:     cloneBoolPtrHub(args.SyncEnabled),
-		AutoFastForward: strings.ToLower(strings.TrimSpace(args.AutoFastForward)),
-		ShadowWIP:       cloneBoolPtrHub(args.ShadowWIP),
-		RootCommit:      wsRoot,
-		CanonicalOrigin: probe.CanonicalOrigin,
-		UpstreamURL:     probe.OriginURL,
-	}
-	if existingWS != nil {
-		wsCfg.ID, wsCfg.Name = existingWS.ID, existingWS.Name
-		if alreadyMounted {
-			if wsCfg.SyncEnabled == nil {
-				wsCfg.SyncEnabled = cloneBoolPtrHub(existingWS.SyncEnabled)
-			}
-			if wsCfg.AutoFastForward == "" {
-				wsCfg.AutoFastForward = strings.ToLower(strings.TrimSpace(existingWS.AutoFastForward))
-			}
-			if wsCfg.ShadowWIP == nil {
-				wsCfg.ShadowWIP = cloneBoolPtrHub(existingWS.ShadowWIP)
-			}
-		}
-	}
-	savedWSID, err := s.hub.upsertLocalProjectWorkspace(wsCfg)
-	if err != nil {
-		return meshProjectErrorResult(fmt.Errorf("save local mount: %w", err))
-	}
 	s.hub.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": projectID, "action": "attached"}})
 	s.hub.wakeProjectSyncLoop()
-	resp := node.ProjectAttachResponse{
-		Attached:     true,
-		Deduplicated: alreadyMounted,
-		Probe:        probe,
-		WorkspaceID:  savedWSID,
-	}
 	b, err := json.Marshal(resp)
 	if err != nil {
 		return node.Result{OK: false, Error: err.Error()}
@@ -483,90 +270,9 @@ func (s *meshProjectRPCServer) rpcProjectSync(ctx context.Context, raw json.RawM
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return node.Result{OK: false, Error: "invalid project_sync args"}
 	}
-	projectID := strings.TrimSpace(args.ProjectID)
-	if err := project.ValidateProjectID(projectID); err != nil {
-		return meshProjectErrorResult(err)
-	}
-	dir, ws, err := s.resolveLocalDir(projectID, args.WorkspaceID, args.Path)
+	resp, err := s.hub.localProjectExecutor(true).Sync(ctx, args)
 	if err != nil {
 		return meshProjectErrorResult(err)
-	}
-	remoteURL, credEnv, err := s.relayURLForRPC(ctx, projectID, args.RelayMode, args.RelayURL, args.CredEnvVar)
-	if err != nil {
-		return meshProjectErrorResult(err)
-	}
-	direction := strings.ToLower(strings.TrimSpace(args.Direction))
-	if direction == "" {
-		direction = "both"
-	}
-	if direction != "both" && direction != "push" && direction != "fetch" {
-		return meshProjectErrorResult(&project.Error{
-			Code:    project.ErrCodeInvalidConfig,
-			Message: fmt.Sprintf("invalid direction %q (expected both, push, or fetch)", args.Direction),
-		})
-	}
-	refNS := strings.TrimSpace(args.RefNamespace)
-	if refNS == "" {
-		refNS = project.DefaultRefNamespace
-	}
-	remoteName := cmp.Or(strings.TrimSpace(args.RemoteName), project.DefaultRemoteName)
-	localNodeID := s.hub.localProjectNodeID()
-	var resp node.ProjectSyncResponse
-	if direction == "push" || direction == "both" {
-		shadowWIP := false
-		if args.ShadowWIP != nil {
-			shadowWIP = *args.ShadowWIP
-		} else if ws != nil && ws.ShadowWIP != nil {
-			shadowWIP = *ws.ShadowWIP
-		}
-		includeUntracked := shadowWIP
-		if args.ShadowWIPUntracked != nil {
-			includeUntracked = shadowWIP && *args.ShadowWIPUntracked
-		}
-		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{
-			Dir:              dir,
-			NodeID:           localNodeID,
-			RemoteName:       remoteName,
-			RemoteURL:        remoteURL,
-			RefNamespace:     refNS,
-			CredEnvVar:       credEnv,
-			ShadowWIP:        shadowWIP,
-			IncludeUntracked: includeUntracked,
-			ExpectedRoot:     strings.TrimSpace(args.ExpectedRoot),
-		})
-		s.hub.recordMountSync(projectID, localNodeID, dir, "", false, perr)
-		if perr != nil {
-			return meshProjectErrorResult(perr)
-		}
-		resp.Push = pushRes
-		if pushRes != nil && pushRes.RefsDigest != "" && !pushRes.Deferred {
-			s.hub.recordLocalMountDigest(projectID, localNodeID, dir, pushRes.RefsDigest)
-		}
-		if pushRes != nil && pushRes.Pushed {
-			if proj, ok := s.hub.findProjectConfig(projectID); ok {
-				s.hub.notifyAfterPush(proj, localNodeID, pushRes.PushedRefs)
-			}
-		}
-	}
-	if direction == "fetch" || direction == "both" {
-		autoFF := strings.ToLower(strings.TrimSpace(args.AutoFastForward))
-		if autoFF == "" && ws != nil {
-			autoFF = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
-		}
-		fetchRes, ferr := project.FetchNodeRefs(ctx, project.FetchOptions{
-			Dir:             dir,
-			SelfNodeID:      localNodeID,
-			RemoteName:      remoteName,
-			RemoteURL:       remoteURL,
-			RefNamespace:    refNS,
-			CredEnvVar:      credEnv,
-			AutoFastForward: autoFF,
-		})
-		s.hub.recordMountSync(projectID, localNodeID, dir, "", false, ferr)
-		if ferr != nil {
-			return meshProjectErrorResult(ferr)
-		}
-		resp.Fetch = fetchRes
 	}
 	b, err := json.Marshal(resp)
 	if err != nil {
@@ -580,91 +286,14 @@ func (s *meshProjectRPCServer) rpcProjectCheckout(ctx context.Context, raw json.
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return node.Result{OK: false, Error: "invalid project_checkout args"}
 	}
-	projectID := strings.TrimSpace(args.ProjectID)
-	if err := project.ValidateProjectID(projectID); err != nil {
+	resp, err := s.hub.localProjectExecutor(true).Checkout(ctx, args)
+	if err != nil {
 		return meshProjectErrorResult(err)
 	}
-	targetDir := strings.TrimSpace(args.TargetDir)
-	if targetDir == "" {
-		return meshProjectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: "targetDir is required"})
-	}
-	if hasDotDotPathSegment(targetDir) {
-		return meshProjectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q contains invalid path traversal segment", targetDir)})
-	}
-	expanded := expandHomePath(targetDir)
-	if !filepath.IsAbs(expanded) {
-		return meshProjectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q must be an absolute path", targetDir)})
-	}
-	expanded = filepath.Clean(expanded)
-	localNodeID := s.hub.localProjectNodeID()
-	refNS := strings.TrimSpace(args.RefNamespace)
-	if refNS == "" {
-		refNS = project.DefaultRefNamespace
-	}
-	relayURL, relayCred, rerr := s.relayURLForRPC(ctx, projectID, args.RelayMode, args.RelayURL, args.RelayCredEnv)
-	var res *project.CheckoutResult
-	if rerr != nil {
-		projCfg, ok := s.hub.findProjectConfig(projectID)
-		if !ok {
-			projCfg = project.ProjectConfig{ID: projectID, RootCommit: strings.TrimSpace(args.ExpectedRoot)}
-		}
-		meshRes, meshErr := s.hub.tryCheckoutProjectFromMeshPeer(ctx, projCfg, expanded)
-		if meshErr != nil {
-			return meshProjectErrorResult(rerr)
-		}
-		res = meshRes
-	} else {
-		var cerr error
-		res, cerr = project.CheckoutProject(ctx, project.CheckoutOptions{
-			TargetDir:       expanded,
-			UpstreamURL:     strings.TrimSpace(args.UpstreamURL),
-			UpstreamCredEnv: strings.TrimSpace(args.UpstreamCredEnv),
-			AllowUpstream:   args.AllowUpstream,
-			RelayURL:        relayURL,
-			RemoteName:      project.DefaultRemoteName,
-			RefNamespace:    refNS,
-			SelfNodeID:      localNodeID,
-			RelayCredEnv:    relayCred,
-			FromRef:         strings.TrimSpace(args.FromRef),
-			Branch:          strings.TrimSpace(args.Branch),
-			ExpectedRoot:    strings.TrimSpace(args.ExpectedRoot),
-		})
-		if cerr != nil {
-			projCfg, ok := s.hub.findProjectConfig(projectID)
-			if !ok {
-				projCfg = project.ProjectConfig{ID: projectID, RootCommit: strings.TrimSpace(args.ExpectedRoot)}
-			}
-			meshRes, meshErr := s.hub.tryCheckoutProjectFromMeshPeer(ctx, projCfg, expanded)
-			if meshErr != nil {
-				return meshProjectErrorResult(cerr)
-			}
-			res = meshRes
-		}
-	}
-	var wsID string
-	if args.RegisterWorkspace == nil || *args.RegisterWorkspace {
-		wsName := strings.TrimSpace(args.WorkspaceName)
-		if wsName == "" {
-			wsName = filepath.Base(res.TargetDir)
-		}
-		var uerr error
-		wsID, uerr = s.hub.upsertLocalProjectWorkspace(config.NodeWorkspaceConfig{
-			Name:            wsName,
-			Path:            res.TargetDir,
-			IsGit:           true,
-			DefaultBranch:   res.CurrentBranch,
-			ProjectID:       projectID,
-			RootCommit:      res.RootCommit,
-			CanonicalOrigin: project.CanonicalOriginURL(res.OriginURL),
-			UpstreamURL:     res.OriginURL,
-		})
-		if uerr != nil {
-			return meshProjectErrorResult(fmt.Errorf("register local workspace: %w", uerr))
-		}
-	}
+	projectID := strings.TrimSpace(args.ProjectID)
 	s.hub.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": projectID, "action": "checked_out"}})
 	s.hub.wakeProjectSyncLoop()
-	b, err := json.Marshal(node.ProjectCheckoutResponse{Checkout: res, WorkspaceID: wsID})
+	b, err := json.Marshal(resp)
 	if err != nil {
 		return node.Result{OK: false, Error: err.Error()}
 	}
@@ -714,233 +343,4 @@ func CallMeshProjectRPC(ctx context.Context, n *mesh.Node, peer mesh.PeerID, act
 		return nil, err
 	}
 	return &res, nil
-}
-
-// resolveOnlineMeshProjectPeer returns the QUIC Mesh PeerID for targetNodeID
-// if a mesh node is active, the peer is known, not self, not revoked, not
-// marked client_only, and currently reachable/online over QUIC Mesh.
-func (h *Hub) resolveOnlineMeshProjectPeer(targetNodeID string) (mesh.PeerID, bool) {
-	if h == nil {
-		return mesh.ZeroPeerID, false
-	}
-	id := strings.TrimSpace(targetNodeID)
-	if id == "" || h.isLocalNodeTarget(id) {
-		return mesh.ZeroPeerID, false
-	}
-	mn := h.MeshNode()
-	if mn == nil {
-		return mesh.ZeroPeerID, false
-	}
-	pid, ok := h.ResolveDeviceMeshPeer(id)
-	if !ok || pid.IsZero() || pid == mn.PeerID() || h.isMeshPeerRevoked(pid) {
-		return mesh.ZeroPeerID, false
-	}
-	if h.nodes != nil {
-		if info, found := h.nodes.Get(id); found {
-			if protocol.EffectivePriorityTier(info.PriorityTier) == protocol.PeerPriorityClientOnly {
-				return mesh.ZeroPeerID, false
-			}
-		}
-	}
-	for _, connected := range mn.ConnectedPeers() {
-		if connected == pid {
-			return pid, true
-		}
-	}
-	if len(mn.PeerAddrs(pid)) > 0 {
-		return pid, true
-	}
-	if h.isFullMeshPeerOnline(id) {
-		return pid, true
-	}
-	lowerID := strings.ToLower(id)
-	h.projectsMu.Lock()
-	for _, st := range h.meshPeerWorkspaces {
-		if st.Online && (strings.ToLower(strings.TrimSpace(st.PeerID)) == lowerID || strings.ToLower(strings.TrimSpace(st.PeerName)) == lowerID) {
-			h.projectsMu.Unlock()
-			return pid, true
-		}
-	}
-	h.projectsMu.Unlock()
-	return mesh.ZeroPeerID, false
-}
-
-// isRemoteProjectNodeOnline reports whether targetNodeID is reachable for
-// cross-node project RPCs via either a connected legacy WebSocket node or an
-// online QUIC Mesh peer.
-func (h *Hub) isRemoteProjectNodeOnline(targetNodeID string) bool {
-	if h == nil {
-		return false
-	}
-	id := strings.TrimSpace(targetNodeID)
-	if id == "" {
-		return false
-	}
-	if h.nodes != nil {
-		if info, found := h.nodes.Get(id); found && info.Connected && !info.Reconnecting {
-			return true
-		}
-	}
-	_, ok := h.resolveOnlineMeshProjectPeer(id)
-	return ok
-}
-
-// callRemoteProjectRPC routes a cross-node project RPC ("project_probe",
-// "project_context", "project_attach", "project_sync", "project_checkout") to
-// either a connected legacy WebSocket node in h.nodes or an online QUIC Mesh
-// peer over mesh.StreamProjectRPC.
-func (h *Hub) callRemoteProjectRPC(ctx context.Context, targetNodeID, action string, args any, timeout time.Duration) (*node.Result, error) {
-	id := strings.TrimSpace(targetNodeID)
-	if h == nil || id == "" {
-		return nil, fmt.Errorf("node %q is offline: %w", id, ErrNodeOffline)
-	}
-	if h.nodes != nil {
-		if info, found := h.nodes.Get(id); found && info.Connected && !info.Reconnecting {
-			if !slices.Contains(info.Permissions, node.PermFiles) {
-				return nil, fmt.Errorf("node %q does not have %q permission enabled", id, node.PermLabel(node.PermFiles))
-			}
-			res, _, err := h.nodes.Call(ctx, id, action, args, timeout)
-			return res, err
-		}
-	}
-	peerID, ok := h.resolveOnlineMeshProjectPeer(id)
-	if !ok {
-		return nil, fmt.Errorf("node %q is offline: %w", id, ErrNodeOffline)
-	}
-	res, err := CallMeshProjectRPC(ctx, h.MeshNode(), peerID, action, args, timeout)
-	if err != nil {
-		if errors.Is(err, mesh.ErrUnknownPeer) || errors.Is(err, mesh.ErrNodeClosed) {
-			return nil, fmt.Errorf("node %q is offline: %w", id, ErrNodeOffline)
-		}
-		return nil, err
-	}
-	return res, nil
-}
-
-type remoteNodeWorkspace struct {
-	ID              string
-	Name            string
-	Path            string
-	ProjectID       string
-	DefaultBranch   string
-	SyncEnabled     *bool
-	AutoFastForward string
-	ShadowWIP       *bool
-}
-
-func (w remoteNodeWorkspace) isSyncEnabled() bool {
-	return w.SyncEnabled == nil || *w.SyncEnabled
-}
-
-// findRemoteNodeWorkspaces returns the known workspaces for targetNodeID from
-// either the legacy node registry or the QUIC Mesh peer workspace snapshot.
-func (h *Hub) findRemoteNodeWorkspaces(targetNodeID string) []remoteNodeWorkspace {
-	if h == nil {
-		return nil
-	}
-	id := strings.TrimSpace(targetNodeID)
-	if id == "" {
-		return nil
-	}
-	if h.nodes != nil {
-		if info, found := h.nodes.Get(id); found && len(info.Workspaces) > 0 {
-			out := make([]remoteNodeWorkspace, 0, len(info.Workspaces))
-			for _, ws := range info.Workspaces {
-				out = append(out, remoteNodeWorkspace{
-					ID:              ws.ID,
-					Name:            ws.Name,
-					Path:            ws.Path,
-					ProjectID:       ws.ProjectID,
-					DefaultBranch:   ws.DefaultBranch,
-					SyncEnabled:     cloneBoolPtrHub(ws.SyncEnabled),
-					AutoFastForward: ws.AutoFastForward,
-					ShadowWIP:       cloneBoolPtrHub(ws.ShadowWIP),
-				})
-			}
-			return out
-		}
-	}
-	targetPeer, hasTargetPeer := h.ResolveDeviceMeshPeer(id)
-	lowerID := strings.ToLower(id)
-	for _, peer := range h.snapshotMeshPeerWorkspaces() {
-		matched := strings.ToLower(strings.TrimSpace(peer.PeerID)) == lowerID ||
-			strings.ToLower(strings.TrimSpace(peer.PeerName)) == lowerID
-		if !matched && hasTargetPeer && !targetPeer.IsZero() {
-			if pp, ok := h.ResolveDeviceMeshPeer(peer.PeerID); ok && pp == targetPeer {
-				matched = true
-			}
-		}
-		if !matched {
-			continue
-		}
-		out := make([]remoteNodeWorkspace, 0, len(peer.Workspaces))
-		for _, ws := range peer.Workspaces {
-			out = append(out, remoteNodeWorkspace{
-				ID:              ws.ID,
-				Name:            ws.Name,
-				Path:            ws.Path,
-				ProjectID:       ws.ProjectID,
-				DefaultBranch:   ws.DefaultBranch,
-				SyncEnabled:     cloneBoolPtrHub(ws.SyncEnabled),
-				AutoFastForward: ws.AutoFastForward,
-				ShadowWIP:       cloneBoolPtrHub(ws.ShadowWIP),
-			})
-		}
-		return out
-	}
-	return nil
-}
-
-// upsertMeshPeerAttachedWorkspace optimistically records a newly attached or
-// checked-out workspace on a QUIC Mesh peer so ProjectView.Mounts reflects it
-// immediately before the next periodic cluster workspace gossip cycle.
-func (h *Hub) upsertMeshPeerAttachedWorkspace(targetNodeID string, ws cluster.PeerWorkspace) {
-	if h == nil {
-		return
-	}
-	id := strings.TrimSpace(targetNodeID)
-	if id == "" {
-		return
-	}
-	if h.nodes != nil {
-		if info, found := h.nodes.Get(id); found && info.Connected && !info.Reconnecting {
-			return
-		}
-	}
-	key := strings.ToLower(id)
-	h.projectsMu.Lock()
-	defer h.projectsMu.Unlock()
-	if h.meshPeerWorkspaces == nil {
-		h.meshPeerWorkspaces = make(map[string]meshPeerWorkspaceState)
-	}
-	st, exists := h.meshPeerWorkspaces[key]
-	if !exists {
-		for k, existing := range h.meshPeerWorkspaces {
-			if strings.EqualFold(strings.TrimSpace(existing.PeerName), id) {
-				key, st, exists = k, existing, true
-				break
-			}
-		}
-	}
-	if !exists {
-		st = meshPeerWorkspaceState{PeerID: id, PeerName: id, Online: true}
-	} else {
-		st.Online = true
-	}
-	next := append([]cluster.PeerWorkspace(nil), st.Workspaces...)
-	updated := false
-	cleanPath := filepath.Clean(strings.TrimSpace(ws.Path))
-	for i := range next {
-		if (ws.ID != "" && next[i].ID == ws.ID) ||
-			(cleanPath != "" && cleanPath != "." && filepath.Clean(strings.TrimSpace(next[i].Path)) == cleanPath) {
-			next[i] = ws
-			updated = true
-			break
-		}
-	}
-	if !updated {
-		next = append(next, ws)
-	}
-	st.Workspaces = next
-	h.meshPeerWorkspaces[key] = st
 }

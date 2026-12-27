@@ -159,7 +159,12 @@ var codexAllowedEffort = map[string]bool{"minimal": true, "low": true, "medium":
 
 func resolveCodexModelOptions(bot config.BotConfig) (string, string, bool) {
 	raw := normalizeCodexModel(bot.Model)
-	baseModel, suffixEffort := splitModelEffortSuffix(raw, codexAllowedEffort)
+	resolved := ResolveModel(raw, ResolveModelOptions{
+		ThoughtSeparators:      "-:",
+		AllowedThoughtSuffixes: codexAllowedEffort,
+		Fallback:               ModelFallbackPassThrough,
+	})
+	baseModel, suffixEffort := resolved.BaseModel, resolved.ThoughtLevel
 	effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
 	if effort == "" {
 		effort = suffixEffort

@@ -519,11 +519,13 @@ func TestPortableBotSyncsThinkingLevelAndLegacyPeerCompat(t *testing.T) {
 		t.Fatalf("expected disk bots.json to store empty inherited model and cleared modelOptions, got %+v", rawDisk.Bots[0])
 	}
 
-	// 4. ApplyPortableToRawConfig must also keep inherited model as "" on raw disk config.
+	// 4. PortableMergePlan.ApplyToRaw must also keep inherited model as "" on raw disk config.
 	rawOnly := &HubConfig{DefaultHarness: "agy", DefaultModel: "gemini-4-neon-medium", Bots: []BotConfig{{ID: "pebble", Name: "Pebble", Harness: "agy", Model: "gemini-4-neon-high", ModelOptions: map[string]string{"effort": "high"}}}}
-	tbMust(t, ApplyPortableToRawConfig(rawOnly, remoteClear, PortableApplyOptions{}))
+	plan, err := PlanPortableMerge(rawOnly, remoteClear, PortableApplyOptions{})
+	tbMust(t, err)
+	tbMust(t, plan.ApplyToRaw(rawOnly))
 	if rawOnly.Bots[0].Model != "" || len(rawOnly.Bots[0].ModelOptions) != 0 {
-		t.Fatalf("ApplyPortableToRawConfig should persist inherited model as empty string and clear modelOptions, got %+v", rawOnly.Bots[0])
+		t.Fatalf("ApplyToRaw should persist inherited model as empty string and clear modelOptions, got %+v", rawOnly.Bots[0])
 	}
 }
 

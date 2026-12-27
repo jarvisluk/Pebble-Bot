@@ -3,57 +3,38 @@ import Foundation
 import UIKit
 #endif
 extension HubStore {
-    private static let directMeshHintsKey = "pebble.directMeshHints.v1"
-    private static let meshEntryHintsKey = "pebble.meshEntryHints.v1"
-    static let meshHintTTL: TimeInterval = 24 * 3600
-    private func meshEntryHints(for key: String, now: TimeInterval = Date().timeIntervalSince1970) -> [String] {
-        guard !ephemeralPrefs, !key.isEmpty else { return [] }
-        guard var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey),
-              let entry = map[key] else { return [] }
-        if let timed = entry as? [String: Any] {
-            if let savedAt = (timed["savedAt"] as? NSNumber)?.doubleValue,
-               (now - savedAt) > Self.meshHintTTL {
-                map.removeValue(forKey: key)
-                UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
-                return []
-            }
-            let raw = timed["links"] as? [String] ?? []
-            return raw.filter { PebbleMeshURL.isAnyMesh($0) }
-        }
-        if let legacy = entry as? [String] {
-            return legacy.filter { PebbleMeshURL.isAnyMesh($0) }
-        }
-        return []
+    static let meshHintTTL: TimeInterval = ProfileRouteHintsStore.defaultTTL
+    private func routeHintsRecord(for profile: ServerProfile, now: TimeInterval = Date().timeIntervalSince1970) -> ProfileRouteHintRecord? {
+        guard !ephemeralPrefs, !profile.id.isEmpty else { return nil }
+        let primaryClean = normalizeAddress(profile.address).cleanAddress
+        return ProfileRouteHintsStore.shared.load(
+            profileId: profile.id,
+            legacyHintKey: profileDirectHintKey(profile),
+            legacyDirectKey: primaryClean,
+            now: now
+        )
     }
-    private func clearMeshEntryHints(for key: String) {
-        guard !ephemeralPrefs, !key.isEmpty else { return }
-        guard var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey),
-              map.removeValue(forKey: key) != nil else { return }
-        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+    private func meshEntryHints(for profile: ServerProfile, now: TimeInterval = Date().timeIntervalSince1970) -> [String] {
+        guard !ephemeralPrefs, !profile.id.isEmpty else { return [] }
+        let primaryClean = normalizeAddress(profile.address).cleanAddress
+        return ProfileRouteHintsStore.shared.orderedMeshLinks(
+            profileId: profile.id,
+            legacyHintKey: profileDirectHintKey(profile),
+            legacyDirectKey: primaryClean,
+            now: now
+        )
     }
-    private func demoteMeshEntryHint(matchingPeerShortID rawShortID: String, for key: String) {
-        guard !ephemeralPrefs, !key.isEmpty else { return }
-        let shortID = rawShortID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !shortID.isEmpty else { return }
-        let now = Date().timeIntervalSince1970
-        var cur = meshEntryHints(for: key, now: now)
-        guard cur.count > 1 else { return }
-        var kept: [String] = []
-        var demoted: [String] = []
-        for link in cur {
-            if let pid = PebbleMeshURL.extractPeerID(link)?.lowercased(), pid.hasPrefix(shortID) {
-                demoted.append(link)
-            } else {
-                kept.append(link)
-            }
-        }
-        guard !demoted.isEmpty, !kept.isEmpty else { return }
-        let reordered = kept + demoted
-        var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
-        map[key] = ["links": reordered, "savedAt": now]
-        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+    private func demotePeerRouteHint(matchingPeerShortID rawShortID: String, for profile: ServerProfile) {
+        guard !ephemeralPrefs, !profile.id.isEmpty else { return }
+        ProfileRouteHintsStore.shared.demotePeer(profileId: profile.id, peerId: rawShortID)
     }
     nonisolated static func extractUnauthorizedPeerShortID(from error: Error) -> String? {
+        if let he = error as? HubError {
+            if let pid = he.peerId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty {
+                return pid.lowercased()
+            }
+        }
+        // legacy-compat: older libbothub FFI without structured peerId
         let msg = ((error as? HubError)?.message ?? error.localizedDescription).lowercased()
         guard msg.contains("race health probe unauthorized status 401")
                 || msg.contains("race health probe unauthorized status 403"),
@@ -66,6 +47,10 @@ extension HubStore {
         return id.isEmpty ? nil : id
     }
     nonisolated static func isSiblingPeerUnauthorizedError(_ error: Error, primaryAddress: String) -> Bool {
+        if let he = error as? HubError {
+            if he.isPeerTokenMismatch { return true }
+            if he.code == HubError.codeAuthRevoked { return false }
+        }
         guard (error as? HubError)?.unauthorized == true,
               let offendingShortID = extractUnauthorizedPeerShortID(from: error)?.lowercased(),
               !offendingShortID.isEmpty,
@@ -75,113 +60,21 @@ extension HubStore {
         }
         return !primaryPeerID.hasPrefix(offendingShortID) && !offendingShortID.hasPrefix(primaryPeerID)
     }
-    nonisolated static func mergeLearnedMeshFallbackHosts(
-        existing: [FallbackHost]?,
-        learnedLinks: [String]?,
-        fallbackDirect: String?,
-        primaryAddress: String,
-        maxMeshFallbacks: Int = 6
-    ) -> [FallbackHost]? {
-        let primaryClean = PebbleMeshURL.canonicalize(primaryAddress.trimmingCharacters(in: .whitespacesAndNewlines))
-        var candidates: [String] = []
-        for item in (learnedLinks ?? []) {
-            let s = item.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard PebbleMeshURL.isAnyMesh(s) else { continue }
-            let canon = PebbleMeshURL.canonicalize(s)
-            if !candidates.contains(canon) { candidates.append(canon) }
-        }
-        if let direct = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), PebbleMeshURL.isAnyMesh(direct) {
-            let canon = PebbleMeshURL.canonicalize(direct)
-            if !candidates.contains(canon) { candidates.append(canon) }
-        }
-        candidates = candidates.filter { $0 != primaryClean }
-        guard !candidates.isEmpty else { return nil }
-        let limited = Array(candidates.prefix(maxMeshFallbacks))
-        var learnedByPeer: [String: String] = [:]
-        var learnedOrder: [String] = []
-        for link in limited {
-            let pid = PebbleMeshURL.extractPeerID(link)?.lowercased() ?? link.lowercased()
-            if learnedByPeer[pid] == nil { learnedOrder.append(pid) }
-            learnedByPeer[pid] = link
-        }
-        let current = existing ?? []
-        var merged: [FallbackHost] = []
-        var placedPeers = Set<String>()
-        for host in current {
-            let trimmed = host.address.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if PebbleMeshURL.isAnyMesh(trimmed) {
-                let canon = PebbleMeshURL.canonicalize(trimmed)
-                let pid = PebbleMeshURL.extractPeerID(canon)?.lowercased() ?? canon.lowercased()
-                if let fresh = learnedByPeer[pid] {
-                    if placedPeers.insert(pid).inserted {
-                        merged.append(FallbackHost(label: host.label, address: fresh, token: host.token))
-                    }
-                    continue
-                }
-            }
-            merged.append(host)
-        }
-        for pid in learnedOrder where placedPeers.insert(pid).inserted {
-            if let fresh = learnedByPeer[pid] {
-                merged.append(FallbackHost(label: nil, address: fresh, token: nil))
-            }
-        }
-        // Cap learned mesh fallback entries to prevent unbounded growth across restarts.
-        var meshSeen = 0
-        var finalList: [FallbackHost] = []
-        for host in merged {
-            if PebbleMeshURL.isAnyMesh(host.address) {
-                meshSeen += 1
-                if meshSeen > maxMeshFallbacks { continue }
-            }
-            finalList.append(host)
-        }
-        return finalList == current ? nil : finalList
-    }
-    private func persistLearnedMeshFallbackHosts(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
-        guard !ephemeralPrefs, ephemeralServer?.id != profile.id else { return }
-        guard let i = servers.firstIndex(where: { $0.id == profile.id }) else { return }
-        guard let updated = Self.mergeLearnedMeshFallbackHosts(
-            existing: servers[i].fallbackHosts,
-            learnedLinks: links,
-            fallbackDirect: fallbackDirect,
-            primaryAddress: servers[i].address
-        ) else { return }
-        servers[i].fallbackHosts = updated
-        persistServers()
-    }
     func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile, verifiedCanonicalMesh: Bool = false) {
-        guard !ephemeralPrefs else { return }
-        let key = profileDirectHintKey(profile)
-        guard !key.isEmpty else { return }
-        var cleaned: [String] = []
-        for item in (links ?? []) {
-            let s = item.trimmingCharacters(in: .whitespacesAndNewlines)
-            if PebbleMeshURL.isAnyMesh(s) {
-                let canon = PebbleMeshURL.canonicalize(s)
-                if !cleaned.contains(canon) {
-                    cleaned.append(canon)
-                    if cleaned.count >= 8 { break }
-                }
-            }
+        guard !ephemeralPrefs, !profile.id.isEmpty else { return }
+        let canonLinks = (links ?? []).compactMap { raw -> String? in
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return PebbleMeshURL.isAnyMesh(s) ? PebbleMeshURL.canonicalize(s) : nil
         }
-        if cleaned.isEmpty, let direct = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), PebbleMeshURL.isAnyMesh(direct) {
-            cleaned.append(PebbleMeshURL.canonicalize(direct))
-        }
-        if !cleaned.isEmpty {
-            let now = Date().timeIntervalSince1970
-            var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
-            let existing = map[key] as? [String: Any]
-            let existingLinks = existing?["links"] as? [String]
-            let existingSavedAt = (existing?["savedAt"] as? NSNumber)?.doubleValue ?? 0
-            if existingLinks != cleaned || (now - existingSavedAt) >= 30 {
-                if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-                map[key] = ["links": cleaned, "savedAt": now]
-                UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
-            }
-        }
-        persistLearnedMeshFallbackHosts(links, fallbackDirect: fallbackDirect, for: profile)
+        let canonDirect: String? = {
+            guard let d = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), PebbleMeshURL.isAnyMesh(d) else { return nil }
+            return PebbleMeshURL.canonicalize(d)
+        }()
+        ProfileRouteHintsStore.shared.saveMeshHints(
+            profileId: profile.id,
+            links: canonLinks,
+            directMeshLink: canonDirect
+        )
         upgradeLegacyServerAddressIfNeeded(meshEntryLinks: links, directMeshLink: fallbackDirect, for: profile, verifiedCanonicalMesh: verifiedCanonicalMesh)
     }
     /// Selects the canonical `pebble://mesh/...` URL to auto-upgrade a legacy `tailcat://` or
@@ -205,46 +98,16 @@ extension HubStore {
             meshEntryLinks: meshEntryLinks,
             directMeshLink: directMeshLink
         ) else { return }
-        let oldHintKey = profileDirectHintKey(profile)
         guard let i = servers.firstIndex(where: { $0.id == profile.id }) else { return }
         guard PebbleMeshURL.isLegacyPrefix(servers[i].address) else { return }
         servers[i].address = upgraded
         persistServers()
-        let updatedProfile = servers[i]
-        let newHintKey = profileDirectHintKey(updatedProfile)
-        if !newHintKey.isEmpty, newHintKey != oldHintKey {
-            let oldHints = meshEntryHints(for: oldHintKey)
-            if !oldHints.isEmpty {
-                var nextMap = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
-                if nextMap[newHintKey] == nil {
-                    nextMap[newHintKey] = ["links": oldHints, "savedAt": Date().timeIntervalSince1970]
-                    UserDefaults.standard.set(nextMap, forKey: Self.meshEntryHintsKey)
-                }
-            }
-            if let direct = directMeshHint(for: oldHintKey) {
-                saveDirectMeshHint(direct, for: newHintKey)
-            }
-        }
     }
     private func promoteMeshEntryHint(_ matchedLink: String, for profile: ServerProfile) {
-        guard !ephemeralPrefs else { return }
+        guard !ephemeralPrefs, !profile.id.isEmpty else { return }
         let clean = matchedLink.trimmingCharacters(in: .whitespacesAndNewlines)
         guard PebbleMeshURL.isAnyMesh(clean) else { return }
-        let canon = PebbleMeshURL.canonicalize(clean)
-        let key = profileDirectHintKey(profile)
-        guard !key.isEmpty else { return }
-        let now = Date().timeIntervalSince1970
-        var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) ?? [:]
-        var cur = meshEntryHints(for: key, now: now)
-        cur.removeAll { PebbleMeshURL.canonicalize($0) == canon }
-        cur.insert(canon, at: 0)
-        if cur.count > 8 { cur = Array(cur.prefix(8)) }
-        let existing = map[key] as? [String: Any]
-        let existingLinks = existing?["links"] as? [String]
-        let existingSavedAt = (existing?["savedAt"] as? NSNumber)?.doubleValue ?? 0
-        if existingLinks == cur && (now - existingSavedAt) < 30 { return }
-        map[key] = ["links": cur, "savedAt": now]
-        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+        ProfileRouteHintsStore.shared.promoteMeshLink(profileId: profile.id, matchedLink: PebbleMeshURL.canonicalize(clean))
     }
     private func hasDualPathMeshLink(_ cleanAddress: String) -> Bool {
         guard PebbleMeshURL.isAnyMesh(cleanAddress) else { return false }
@@ -275,7 +138,10 @@ extension HubStore {
         return e.message.lowercased().contains("no valid tunnel race candidates")
     }
     nonisolated static func isRetryableTransientTunnelError(_ error: Error) -> Bool {
-        if (error as? HubError)?.unauthorized == true { return false }
+        if let he = error as? HubError {
+            if he.isAuthRevoked { return false }
+            if he.isTunnelTransient || he.isPeerTokenMismatch { return true }
+        }
         if error is CancellationError { return false }
         let msg = ((error as? HubError)?.message ?? error.localizedDescription).lowercased()
         return msg.contains("tailcat dial udp")
@@ -312,15 +178,11 @@ extension HubStore {
         for link in extraMeshLinks {
             addCandidate(link, token: profile.token, isExplicitToken: false)
         }
-        let hintKey = profileDirectHintKey(profile)
-        for link in meshEntryHints(for: hintKey) {
+        for link in meshEntryHints(for: profile) {
             addCandidate(link, token: profile.token, isExplicitToken: false)
         }
-        if includeDirectHint {
-            let primaryClean = normalizeAddress(profile.address).cleanAddress
-            if let d = directMeshHint(for: primaryClean) ?? directMeshHint(for: hintKey) {
-                addCandidate(d, token: profile.token, isExplicitToken: false)
-            }
+        if includeDirectHint, let d = routeHintsRecord(for: profile)?.directMeshLink {
+            addCandidate(d, token: profile.token, isExplicitToken: false)
         }
         addCandidate(profile.address, token: profile.token, isExplicitToken: !profile.token.isEmpty)
         for item in fallbackCandidates {
@@ -328,46 +190,6 @@ extension HubStore {
             addCandidate(item.0, token: tok.isEmpty ? profile.token : tok, isExplicitToken: !tok.isEmpty)
         }
         return out
-    }
-    private func directMeshHint(for address: String, now: TimeInterval = Date().timeIntervalSince1970) -> String? {
-        guard !ephemeralPrefs, !address.isEmpty else { return nil }
-        guard var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey),
-              let entry = map[address] else { return nil }
-        if let timed = entry as? [String: Any] {
-            if let savedAt = (timed["savedAt"] as? NSNumber)?.doubleValue,
-               (now - savedAt) > Self.meshHintTTL {
-                map.removeValue(forKey: address)
-                UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
-                return nil
-            }
-            guard let v = timed["link"] as? String, PebbleMeshURL.isAnyMesh(v) else { return nil }
-            return v
-        }
-        if let legacy = entry as? String, PebbleMeshURL.isAnyMesh(legacy) {
-            return legacy
-        }
-        return nil
-    }
-    private func saveDirectMeshHint(_ directLink: String?, for address: String) {
-        guard !ephemeralPrefs, !address.isEmpty else { return }
-        let clean = (directLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PebbleMeshURL.isAnyMesh(clean) else { return }
-        let canon = PebbleMeshURL.canonicalize(clean)
-        let now = Date().timeIntervalSince1970
-        var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) ?? [:]
-        let existing = map[address] as? [String: Any]
-        let existingLink = existing?["link"] as? String
-        let existingSavedAt = (existing?["savedAt"] as? NSNumber)?.doubleValue ?? 0
-        if existingLink == canon && (now - existingSavedAt) < 30 { return }
-        if map.count >= 16 { map.removeAll(keepingCapacity: true) }
-        map[address] = ["link": canon, "savedAt": now]
-        UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
-    }
-    private func clearDirectMeshHint(for address: String) {
-        guard !ephemeralPrefs, !address.isEmpty else { return }
-        guard var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey),
-              map.removeValue(forKey: address) != nil else { return }
-        UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
     }
     private func isPrivateLANHTTPAddress(_ cleanAddress: String) -> Bool {
         guard let u = URL(string: cleanAddress),
@@ -387,10 +209,14 @@ extension HubStore {
         return "profile:\(profile.id)|\(primary)"
     }
     private func saveDirectMeshHint(_ directLink: String?, for profile: ServerProfile, endpointAddress: String, isPrimaryOrStandby: Bool) {
-        saveDirectMeshHint(directLink, for: endpointAddress)
-        if isPrimaryOrStandby {
-            saveDirectMeshHint(directLink, for: profileDirectHintKey(profile))
-        }
+        guard !ephemeralPrefs, !profile.id.isEmpty else { return }
+        let clean = (directLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PebbleMeshURL.isAnyMesh(clean) else { return }
+        ProfileRouteHintsStore.shared.saveMeshHints(
+            profileId: profile.id,
+            links: nil,
+            directMeshLink: PebbleMeshURL.canonicalize(clean)
+        )
     }
     private struct RacedEndpointWinner: @unchecked Sendable {
         let norm: NormalizedAddress
@@ -506,8 +332,7 @@ extension HubStore {
         // Tier 2 (60ms stagger / immediate early-advance): WAN HTTP endpoints + full mesh/relay/tailcat/tailscale tunnel race
         let primaryNorm = normalizeAddress(profile.address)
         let isTunnelPrimary = primaryNorm.isMesh || primaryNorm.isTailcat || primaryNorm.isTailscale
-        let routeKey = profileDirectHintKey(profile)
-        let cachedRoute = ephemeralPrefs ? nil : PebbleLANRouteCache.shared.load(forKey: routeKey)
+        let cachedRoute = routeHintsRecord(for: profile)?.winner
         let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
         let sameCachedScope = targetScope != nil && targetScope == activeCacheScope
         let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
@@ -561,6 +386,7 @@ extension HubStore {
 
         var mixedCandidates: [PebbleEndpointRaceCandidate<RacedEndpointWinner>] = []
         var seenHTTP = Set<String>()
+        var privateLanCandidateIDs = Set<String>()
 
         func appendHTTPCandidate(id: String, rawAddr: String, rawToken: String, isStandby: Bool, forceCachedPriority: Bool = false) {
             let norm = normalizeAddress(rawAddr)
@@ -568,6 +394,9 @@ extension HubStore {
             let dedupKey = norm.cleanAddress.lowercased()
             guard seenHTTP.insert(dedupKey).inserted else { return }
             let isLan = isPrivateLANHTTPAddress(norm.cleanAddress)
+            if isLan {
+                privateLanCandidateIDs.insert(id)
+            }
             let priority: PebbleEndpointRacePriority = forceCachedPriority
                 ? .cachedWinner
                 : (isLan ? .lanDirect : .remoteFallback)
@@ -687,13 +516,13 @@ extension HubStore {
                             timeout: 10
                         )
                     } catch let he as HubError where he.unauthorized {
+                        if he.isPeerTokenMismatch || he.code == HubError.codeAuthRevoked { throw he }
                         if let matchedPeer = PebbleMeshURL.extractPeerID(matchedNorm.cleanAddress)?.lowercased(),
                            let primaryPID = primaryPeerID?.lowercased(),
                            !matchedPeer.isEmpty, !primaryPID.isEmpty,
                            !matchedPeer.hasPrefix(primaryPID) && !primaryPID.hasPrefix(matchedPeer) {
-                            let shortID = String(matchedPeer.prefix(12))
                             let st = he.status > 0 ? he.status : 401
-                            throw HubError(message: "race health probe unauthorized status \(st) from peer:\(shortID)", unauthorized: true, status: st)
+                            throw HubError(message: he.message, unauthorized: true, status: st, code: HubError.codePeerTokenMismatch, peerId: matchedPeer, retryable: true)
                         }
                         throw he
                     }
@@ -715,8 +544,13 @@ extension HubStore {
 
         if mixedCandidates.count > 1 || (mixedCandidates.count == 1 && (isTunnelPrimary || !bonjourLANURLs.isEmpty || cachedRoute != nil)) {
             do {
+                let onCellular = DesktopNetworkPathMonitor.shared.isCellularOnly
+                let hasRemoteCandidate = mixedCandidates.contains { !privateLanCandidateIDs.contains($0.id) }
+                let effectiveCandidates = (onCellular && hasRemoteCandidate)
+                    ? mixedCandidates.filter { !privateLanCandidateIDs.contains($0.id) }
+                    : mixedCandidates
                 let winner = try await PebbleEndpointRacer.race(
-                    candidates: mixedCandidates,
+                    candidates: effectiveCandidates,
                     cachedHeadStartMs: PebbleEndpointRacer.defaultCachedHeadStartMs,
                     lanStaggerMs: PebbleEndpointRacer.defaultLanStaggerMs,
                     // Never abort a multi-host race on a single candidate's 401: sibling LAN/mesh
@@ -727,12 +561,12 @@ extension HubStore {
                 if !winner.usesTunnel {
                     Task.detached(priority: .utility) { await Tunnel.stop() }
                 }
-                if !ephemeralPrefs, !routeKey.isEmpty {
-                    PebbleLANRouteCache.shared.record(
+                if !ephemeralPrefs, !profile.id.isEmpty {
+                    ProfileRouteHintsStore.shared.recordWinner(
+                        profileId: profile.id,
                         endpoint: winner.routeEndpoint,
                         isStandby: winner.isStandby,
-                        isTunnel: winner.usesTunnel,
-                        forKey: routeKey
+                        isTunnel: winner.usesTunnel
                     )
                 }
                 if let learnedDirect = winner.boot?.directMeshLink, !learnedDirect.isEmpty {
@@ -763,14 +597,14 @@ extension HubStore {
                 return
             } catch {
                 guard seq == connSeq else { return }
-                if !ephemeralPrefs, !routeKey.isEmpty {
-                    PebbleLANRouteCache.shared.invalidate(forKey: routeKey)
+                if !ephemeralPrefs, !profile.id.isEmpty {
+                    ProfileRouteHintsStore.shared.invalidateWinner(profileId: profile.id)
                 }
-                // Never wipe all cached directMeshHint / meshEntryHints on a single peer's 401
+                // Never wipe all cached route hints on a single peer's 401
                 // or a transient tunnel timeout — doing so collapses multi-candidate races to 1.
-                if (error as? HubError)?.unauthorized == true {
-                    if !routeKey.isEmpty, let offendingPeer = Self.extractUnauthorizedPeerShortID(from: error) {
-                        demoteMeshEntryHint(matchingPeerShortID: offendingPeer, for: routeKey)
+                if (error as? HubError)?.unauthorized == true || (error as? HubError)?.isPeerTokenMismatch == true {
+                    if let offendingPeer = Self.extractUnauthorizedPeerShortID(from: error) {
+                        demotePeerRouteHint(matchingPeerShortID: offendingPeer, for: profile)
                     }
                     if Self.isSiblingPeerUnauthorizedError(error, primaryAddress: primaryNorm.cleanAddress) {
                         ClientDiagnosticsLogger.shared.log(
@@ -876,7 +710,7 @@ extension HubStore {
             connError = errText(error, L.t("connFailed"))
         }
     }
-    func handleRuntimeUnauthorized(seq: Int, usedToken: String) {
+    func handleRuntimeUnauthorized(seq: Int, usedToken: String, error: HubError? = nil) {
         guard seq == connSeq else { return }
         if !authToken.isEmpty && usedToken != authToken {
             if !baseURL.isEmpty {
@@ -884,17 +718,28 @@ extension HubStore {
             }
             return
         }
+        if let error, error.isAuthRevoked {
+            online = false
+            LiveActivityManager.shared.endAll()
+            connState = .unauthorized
+            connError = L.t("needsToken")
+            stream.stop()
+            return
+        }
         if !ephemeralPrefs, let active = activeServer {
+            if let offendingPeer = error.flatMap({ Self.extractUnauthorizedPeerShortID(from: $0) }) {
+                demotePeerRouteHint(matchingPeerShortID: offendingPeer, for: active)
+            }
             ClientDiagnosticsLogger.shared.log(
                 "warn",
                 category: "conn",
-                "runtime 401 on paired profile, triggering silent reconnect to verify primary"
+                "runtime peer mismatch / transient 401 on paired profile, triggering single-flight silent reconnect"
             )
             online = false
             stream.stop()
             Task { @MainActor [weak self] in
                 guard let self, self.connSeq == seq else { return }
-                await self.connectProfile(active, silent: true)
+                _ = await self.runSilentReconnectOnce()
             }
             return
         }
@@ -999,6 +844,7 @@ extension HubStore {
                 if messageSyncSeq[activeBot] == nil { messageSyncSeq[activeBot] = 1 }
                 return true
             } else if let activeMsgs = boot.activeMessages {
+                let pendingIds = acceptedPendingIds(for: activeBot)
                 let mergeResult = resolveBootstrapActiveMessagesMerge(
                     fetched: activeMsgs,
                     isDelta: boot.activeMessagesDelta == true,
@@ -1006,11 +852,14 @@ extension HubStore {
                     current: cur,
                     preFetchIds: preFetchIds,
                     updatedIds: updatedIds,
+                    protectedIds: pendingIds.serverMsgIds,
+                    protectedClientMsgIds: pendingIds.clientMsgIds,
+                    serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho,
                     combineDelta: { existing, delta in
                         self.combineDeltaMessages(existing: existing, delta: delta, limit: 200)
                     }
                 )
-                let merged = reconcileBotOutbox(botId: activeBot, messages: mergeResult.messages, queuedItems: bot(for: activeBot)?.queuedItems)
+                let merged = reconcileBotOutbox(botId: activeBot, messages: mergeResult.messages, queuedItems: nil)
                 let effectiveEtag = mergeResult.effectiveEtag
                 if !effectiveEtag.isEmpty { messageEtags[activeBot] = effectiveEtag } else { messageEtags.removeValue(forKey: activeBot) }
                 messageGapBots.remove(activeBot)
@@ -1039,8 +888,7 @@ extension HubStore {
         do {
             var fetchedPair: (BotsResp, BootstrapResp?, BootstrapMessageFetchSnapshot?)? = nil
             #if os(iOS)
-            let profileHintKey = profileDirectHintKey(profile)
-            let cachedDirect = skipDirectHint ? nil : (directMeshHint(for: norm.cleanAddress) ?? (!isStandby ? directMeshHint(for: profileHintKey) : nil))
+            let cachedDirect = skipDirectHint ? nil : routeHintsRecord(for: profile)?.directMeshLink
             if let cachedDirect,
                cachedDirect != norm.cleanAddress,
                (norm.isTailcat || norm.isTailscale || norm.isMesh || isPrivateLANHTTPAddress(norm.cleanAddress)) {
@@ -1055,8 +903,9 @@ extension HubStore {
                     tok = fastTok
                 } catch {
                     guard seq == connSeq else { return }
-                    clearDirectMeshHint(for: norm.cleanAddress)
-                    if !isStandby { clearDirectMeshHint(for: profileHintKey) }
+                    if !ephemeralPrefs, !profile.id.isEmpty {
+                        ProfileRouteHintsStore.shared.invalidateWinner(profileId: profile.id)
+                    }
                 }
             }
             #endif
@@ -1086,6 +935,10 @@ extension HubStore {
         sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
         if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
         routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); usingStandby = isStandby; connState = .connected; connError = ""
+        // Seed SSE cursor from bootstrap snapshot so cold-start SSE seamlessly resumes without gap.
+        if let boot {
+            stream.seedBootstrapCursor(base: url, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
+        }
         // Start live SSE and apply active chat messages immediately before diagnostics, push registration, or disk snapshot persist.
         startStream(url, tok)
         if let boot {
@@ -1347,6 +1200,9 @@ extension HubStore {
             routines = [:]; tasks = [:]; wakeupsByTarget = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache()
             if !ephemeralPrefs, let nextScope, !nextScope.isEmpty { let env = ProcessInfo.processInfo.environment; if (env["PEBBLE_DATA_DIR"] ?? "").isEmpty && (env["BOT_HUB_DATA_DIR"] ?? "").isEmpty { UserDefaults.standard.set(nextScope, forKey: "pebble.mac.lastCacheScope") } }
             managedStatusText = ""; connState = .connected; connError = ""
+            if let boot {
+                stream.seedBootstrapCursor(base: cleanURL, eventCursor: boot.eventCursor, eventSeq: boot.eventSeq)
+            }
             startStream(cleanURL, token)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq, messageFetchSnapshot: msgSnapshot)

@@ -1047,16 +1047,18 @@ func (h *Hub) snapshotInFlightManagedDirs() map[string]bool {
 }
 func (h *Hub) isTaskRunActive(taskID string) bool {
 	h.tasksMu.Lock()
-	_, active := h.taskRuns[taskID]
+	active := h.activeTaskRunLocked(taskID) != nil
 	h.tasksMu.Unlock()
 	return active
 }
 func (h *Hub) snapshotActiveTaskSegments() map[string]bool {
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	segs := make(map[string]bool, len(h.taskRuns))
-	for id := range h.taskRuns {
-		segs[sanitizeTaskPathSegment(id)] = true
+	segs := make(map[string]bool, len(h.tasks))
+	for id, st := range h.tasks {
+		if st != nil && st.run != nil {
+			segs[sanitizeTaskPathSegment(id)] = true
+		}
 	}
 	return segs
 }

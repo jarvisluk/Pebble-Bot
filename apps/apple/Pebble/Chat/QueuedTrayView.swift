@@ -5,15 +5,19 @@ final class QueuedRevealController {
     @ObservationIgnored private var itemTasks: [Int64: Task<Void, Never>] = [:]
     @ObservationIgnored private var summaryTask: Task<Void, Never>? = nil
     @ObservationIgnored private let delayNs: UInt64
-    init(delayNs: UInt64 = 180_000_000) { self.delayNs = delayNs }
+    @ObservationIgnored private let summaryDelayNs: UInt64
+    init(delayNs: UInt64 = 0, summaryDelayNs: UInt64 = 180_000_000) {
+        self.delayNs = delayNs
+        self.summaryDelayNs = summaryDelayNs
+    }
     func sync(itemIds: [Int64], queuedCount: Int, queueHeld: Bool) {
         let activeIds = Set(itemIds)
-        for (id, task) in itemTasks where !activeIds.contains(id) || queueHeld { task.cancel(); itemTasks.removeValue(forKey: id) }
+        for (id, task) in itemTasks where !activeIds.contains(id) || queueHeld || delayNs == 0 { task.cancel(); itemTasks.removeValue(forKey: id) }
         var nextRevealed = revealedIds.intersection(activeIds)
-        if queueHeld { nextRevealed.formUnion(activeIds) }
+        if queueHeld || delayNs == 0 { nextRevealed.formUnion(activeIds) }
         if nextRevealed != revealedIds { revealedIds = nextRevealed }
-        if !queueHeld { for id in itemIds where !revealedIds.contains(id) && itemTasks[id] == nil { let delay = delayNs; itemTasks[id] = Task { [weak self] in try? await Task.sleep(nanoseconds: delay); guard !Task.isCancelled, let self else { return }; self.itemTasks.removeValue(forKey: id); self.revealedIds.insert(id) } } }
-        if queueHeld || !itemIds.isEmpty || queuedCount <= 0 { summaryTask?.cancel(); summaryTask = nil; if summaryRevealed { summaryRevealed = false } } else if !summaryRevealed && summaryTask == nil { let delay = delayNs; summaryTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delay); guard !Task.isCancelled, let self else { return }; self.summaryTask = nil; self.summaryRevealed = true } }
+        if !queueHeld && delayNs > 0 { for id in itemIds where !revealedIds.contains(id) && itemTasks[id] == nil { let delay = delayNs; itemTasks[id] = Task { [weak self] in try? await Task.sleep(nanoseconds: delay); guard !Task.isCancelled, let self else { return }; self.itemTasks.removeValue(forKey: id); self.revealedIds.insert(id) } } }
+        if queueHeld || !itemIds.isEmpty || queuedCount <= 0 { summaryTask?.cancel(); summaryTask = nil; if summaryRevealed { summaryRevealed = false } } else if !summaryRevealed && summaryTask == nil { let delay = summaryDelayNs; summaryTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delay); guard !Task.isCancelled, let self else { return }; self.summaryTask = nil; self.summaryRevealed = true } }
     }
     func reset() { for task in itemTasks.values { task.cancel() }; itemTasks.removeAll(); summaryTask?.cancel(); summaryTask = nil; if !revealedIds.isEmpty { revealedIds.removeAll() }; if summaryRevealed { summaryRevealed = false } }
 }
@@ -26,7 +30,7 @@ struct QueuedTrayView: View {
         let userItems = visibleUserQueuedItems(items)
         let effectiveCount = effectiveUserQueuedCount(items: items, rawQueuedCount: queuedCount)
         if effectiveCount > 0 || queueHeld || !wakeups.isEmpty {
-            let shownItems = queueHeld ? userItems : userItems.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = userItems.isEmpty && (queueHeld || (effectiveCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly || !wakeups.isEmpty; let itemIds = userItems.map(\.id)
+            let shownItems = (queueHeld || !userItems.isEmpty) ? userItems : userItems.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = userItems.isEmpty && (queueHeld || (effectiveCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly || !wakeups.isEmpty; let itemIds = userItems.map(\.id)
             Group {
                 if hasVisible {
                     let count = shownItems.isEmpty ? effectiveCount : shownItems.count

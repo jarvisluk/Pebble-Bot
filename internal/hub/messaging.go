@@ -37,15 +37,15 @@ func NormalizeClientMsgID(raw string) (string, error) {
 }
 
 type SendOptions struct {
-	Source, FromBotID string
-	Hop               int
-	MediaIDs          []string
-	DeliveryMode      string
-	ClientMsgID       string
-	Stage             *state.StageRef
-	ReplyTo           *state.MessageReplyTo
-	OnText            func(chunk string)
-	OnToolUse         func(toolName string)
+	Source, FromBotID        string
+	Hop                      int
+	MediaIDs                 []string
+	DeliveryMode             string
+	ClientMsgID              string
+	Stage                    *state.StageRef
+	ReplyTo                  *state.MessageReplyTo
+	OnText                   func(chunk string)
+	OnToolUse                func(toolName string)
 	autoCompact              bool
 	pebbleCompact            bool
 	pebbleCompactStageOnCold bool
@@ -681,6 +681,7 @@ func (h *Hub) CollabMessages(botID, peerID string, limit int) ([]state.ChatMessa
 	}
 	return h.messages.ListCollab(botID, peerID, limit)
 }
+
 var ErrSubBotOutboundForbidden = errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
 
 func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
@@ -689,9 +690,9 @@ func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
 		return "", false
 	}
 	h.tasksMu.Lock()
-	run, ok := h.taskRuns[taskID]
+	run := h.activeTaskRunLocked(taskID)
 	h.tasksMu.Unlock()
-	if ok && run != nil {
+	if run != nil {
 		return strings.TrimSpace(run.kind), true
 	}
 	if h.store != nil {
@@ -708,7 +709,10 @@ func (h *Hub) TaskOutboundSentCount(taskID string) int {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	return h.taskOutboundSent[taskID]
+	if st := h.getTaskStateLocked(taskID); st != nil {
+		return st.outboundSent
+	}
+	return 0
 }
 func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
@@ -717,8 +721,13 @@ func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 	}
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
-	n := h.taskOutboundSent[taskID]
-	delete(h.taskOutboundSent, taskID)
+	st := h.getTaskStateLocked(taskID)
+	if st == nil {
+		return 0
+	}
+	n := st.outboundSent
+	st.outboundSent = 0
+	h.gcTaskStateLocked(taskID)
 	return n
 }
 func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
@@ -741,10 +750,7 @@ func (h *Hub) SendOutboundMessageForTask(botID, taskID, text string, images []Ou
 		return state.ChatMessage{}, err
 	}
 	h.tasksMu.Lock()
-	if h.taskOutboundSent == nil {
-		h.taskOutboundSent = make(map[string]int)
-	}
-	h.taskOutboundSent[taskID]++
+	h.taskStateLocked(taskID).outboundSent++
 	h.tasksMu.Unlock()
 	return msg, nil
 }
@@ -1383,7 +1389,7 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 	lane.stopRequested.Store(true)
 	lane.steer.end()
 	lane.queueMu.Lock()
-	if len(lane.pendingJobs) > 0 {
+	if lane.hasWaitingQueuedLocked() {
 		lane.queueHeld.Store(true)
 	}
 	lane.queueMu.Unlock()

@@ -241,11 +241,29 @@ func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (strin
 		}
 		clean := filepath.Clean(expanded)
 		canon := canonicalNodePath(clean)
+		var matchedWS *NodeWorkspace
+		bestLen := -1
 		for i := range workspaces {
-			if canonicalNodePath(workspaces[i].Path) == canon {
-				ws := workspaces[i]
-				return ws.Path, &ws, nil
+			wsCanon := canonicalNodePath(workspaces[i].Path)
+			if wsCanon == "" {
+				continue
 			}
+			if wsCanon == canon || strings.HasPrefix(canon, wsCanon+string(os.PathSeparator)) {
+				if len(wsCanon) > bestLen {
+					ws := workspaces[i]
+					matchedWS = &ws
+					bestLen = len(wsCanon)
+				}
+			}
+		}
+		if matchedWS != nil {
+			if pid != "" && strings.TrimSpace(matchedWS.ProjectID) != "" && strings.TrimSpace(matchedWS.ProjectID) != pid {
+				return "", nil, fmt.Errorf("path %q is bound to project %q, not %q", rawPath, matchedWS.ProjectID, pid)
+			}
+			if canonicalNodePath(matchedWS.Path) == canon {
+				return matchedWS.Path, matchedWS, nil
+			}
+			return clean, matchedWS, nil
 		}
 		return clean, nil, nil
 	}
@@ -387,6 +405,9 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 		return projectErrorResult(&project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo})
 	}
 	workspaces, repoCanon := a.snapshotWorkspaces(), canonicalNodePath(probe.RepoRoot)
+	if existingWS != nil && strings.TrimSpace(args.WorkspaceID) == "" && canonicalNodePath(existingWS.Path) != repoCanon {
+		existingWS = nil
+	}
 	if mainRoot := project.MainWorktreeRoot(probe); mainRoot != "" {
 		mainCanon := canonicalNodePath(mainRoot)
 		for i := range workspaces {

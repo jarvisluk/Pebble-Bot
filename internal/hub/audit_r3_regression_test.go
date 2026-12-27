@@ -464,7 +464,8 @@ func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 		t, 2*time.Second,
 		func() bool {
 			h.tasksMu.Lock()
-			_, stillCached := h.remoteTasks[tk.ID]
+			st := h.getTaskStateLocked(tk.ID)
+			stillCached := st != nil && st.remoteBridge != nil
 			h.tasksMu.Unlock()
 			return !stillCached
 		},

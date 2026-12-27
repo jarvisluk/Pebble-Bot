@@ -105,12 +105,89 @@ export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROT
   const params = new URLSearchParams(queryPart);
   params.set('proto', String(protocol));
   return `${pathPart}?${params.toString()}${hash}`;
-} export const SEND_MESSAGE_TIMEOUT_MS = 20_000; export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown; }
+} export const SEND_MESSAGE_TIMEOUT_MS = 20_000;
+export const ERR_CODE_AUTH_REVOKED = 'auth_revoked';
+export const ERR_CODE_PEER_TOKEN_MISMATCH = 'peer_token_mismatch';
+export const ERR_CODE_TUNNEL_TRANSIENT = 'tunnel_transient';
+export const HEADER_PEBBLE_ERROR_CODE = 'X-Pebble-Error-Code';
+export const HEADER_PEBBLE_PEER_ID = 'X-Pebble-Peer-Id';
+export const HEADER_IDEMPOTENCY_KEY = 'Idempotency-Key';
+export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; peerId?: string; retryable?: boolean; payload?: unknown; }
 export class APIError extends Error {
-  status: number; code?: string; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown; constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) { super(message); this.name = 'APIError'; this.status = status; this.code = code; this.requiredCapability = requiredCapability; this.minProtocol = minProtocol; this.conflicts = details?.conflicts; this.files = details?.files; this.branch = details?.branch; this.missingMediaIds = details?.missingMediaIds; this.payload = details?.payload; }
+  status: number; code?: string; peerId?: string; retryable?: boolean; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; missingMediaIds?: string[]; payload?: unknown;
+  constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) {
+    super(message);
+    this.name = 'APIError';
+    this.status = status;
+    this.code = code;
+    this.peerId = details?.peerId;
+    this.retryable = details?.retryable;
+    this.requiredCapability = requiredCapability;
+    this.minProtocol = minProtocol;
+    this.conflicts = details?.conflicts;
+    this.files = details?.files;
+    this.branch = details?.branch;
+    this.missingMediaIds = details?.missingMediaIds;
+    this.payload = details?.payload;
+  }
 }
 function parseStringArray(value: unknown): string[] | undefined { if (!Array.isArray(value)) return undefined; return value.filter((item): item is string => typeof item === 'string'); }
-function buildAPIError(status: number, data: unknown): APIError { const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null; const message = obj && typeof obj.error === 'string' && obj.error.trim() ? obj.error : `HTTP ${status}`; const code = obj && typeof obj.code === 'string' && obj.code ? obj.code : undefined; const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined; const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined; const conflicts = obj ? parseStringArray(obj.conflicts) : undefined; const files = obj ? parseStringArray(obj.files) : undefined; const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined; const missingMediaIds = obj ? parseStringArray(obj.missingMediaIds) : undefined; return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, payload: data }); }
+function readHeader(headers: Headers | Record<string, string> | null | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  if (typeof (headers as Headers).get === 'function') {
+    const v = (headers as Headers).get(name) || (headers as Headers).get(name.toLowerCase());
+    return v && v.trim() ? v.trim() : undefined;
+  }
+  const rec = headers as Record<string, string>;
+  const direct = rec[name] ?? rec[name.toLowerCase()];
+  return typeof direct === 'string' && direct.trim() ? direct.trim() : undefined;
+}
+function normalizeErrorCode(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed === 'peer_unauthorized') return ERR_CODE_PEER_TOKEN_MISMATCH;
+  return trimmed;
+}
+export function buildAPIError(status: number, data: unknown, headers?: Headers | Record<string, string> | null): APIError {
+  const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  const message = obj && typeof obj.error === 'string' && obj.error.trim() ? obj.error : `HTTP ${status}`;
+  const headerCode = normalizeErrorCode(readHeader(headers, HEADER_PEBBLE_ERROR_CODE));
+  const bodyCode = normalizeErrorCode(obj && typeof obj.code === 'string' ? obj.code : undefined);
+  const code = headerCode || bodyCode;
+  const peerId = readHeader(headers, HEADER_PEBBLE_PEER_ID) || (obj && typeof obj.peerId === 'string' && obj.peerId.trim() ? obj.peerId.trim() : undefined);
+  const retryable = obj && typeof obj.retryable === 'boolean' ? obj.retryable : (code === ERR_CODE_PEER_TOKEN_MISMATCH || code === ERR_CODE_TUNNEL_TRANSIENT || code === 'tunnel_bad_gateway' || code === 'tunnel_timeout' ? true : code === ERR_CODE_AUTH_REVOKED ? false : undefined);
+  const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined;
+  const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined;
+  const conflicts = obj ? parseStringArray(obj.conflicts) : undefined;
+  const files = obj ? parseStringArray(obj.files) : undefined;
+  const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined;
+  const missingMediaIds = obj ? parseStringArray(obj.missingMediaIds) : undefined;
+  return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, missingMediaIds, peerId, retryable, payload: data });
+}
+export function isAuthRevokedError(err: unknown): boolean {
+  if (!(err instanceof APIError)) return false;
+  if (err.code === ERR_CODE_AUTH_REVOKED) return true;
+  if (err.code === ERR_CODE_PEER_TOKEN_MISMATCH || err.code === ERR_CODE_TUNNEL_TRANSIENT) return false;
+  // legacy-compat: older backends return 401 with no structured code or legacy invalid_token/missing_token
+  return err.status === 401 && (!err.code || err.code === 'unauthorized' || err.code === 'invalid_token' || err.code === 'missing_token');
+}
+export function isPeerTokenMismatchError(err: unknown): boolean {
+  return err instanceof APIError && (err.code === ERR_CODE_PEER_TOKEN_MISMATCH || err.code === 'peer_unauthorized');
+}
+export function isIdempotentRequest(method: string, opts?: { idempotencyKey?: string; clientMsgId?: string; body?: unknown }): boolean {
+  const upper = (method || 'GET').toUpperCase();
+  if (upper === 'GET' || upper === 'HEAD' || upper === 'PUT' || upper === 'DELETE') return true;
+  if (upper === 'POST') {
+    if (opts?.idempotencyKey && opts.idempotencyKey.trim()) return true;
+    if (opts?.clientMsgId && opts.clientMsgId.trim()) return true;
+    if (opts?.body && typeof opts.body === 'object' && !Array.isArray(opts.body)) {
+      const cid = (opts.body as Record<string, unknown>).clientMsgId;
+      if (typeof cid === 'string' && cid.trim()) return true;
+    }
+  }
+  return false;
+}
 export function isAttachmentExpiredError(err: unknown): err is APIError { return (err instanceof APIError && (err.status === 410 || err.code === 'attachment_expired')); } export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && UNLANDED_ERR_RE.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); } let unauthorizedHandler: (() => void) | null = null; export function setUnauthorizedHandler(fn: (() => void) | null): void { unauthorizedHandler = fn; }
 export type ApiErrorReporter = (level: 'warn' | 'error', message: string, fields?: Record<string, string>) => void;
 let apiErrorReporter: ApiErrorReporter | null = null;
@@ -161,13 +238,38 @@ async function refreshLoopbackSessionCookie(): Promise<boolean> {
   return inFlightLoopbackCookieRefresh;
 }
 
-export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'error'> { try { let res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); if (res.status === 401 && isLoopbackWindowOrigin()) { if (await refreshLoopbackSessionCookie()) { res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> }); } } if (res.status === 401) { unauthorizedHandler?.(); return 'unauthorized'; } return res.ok ? 'ok' : 'error'; } catch { return 'error'; } }
+export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'reconnect' | 'error'> {
+  try {
+    let res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> });
+    if (res.status === 401 && isLoopbackWindowOrigin()) {
+      if (await refreshLoopbackSessionCookie()) {
+        res = await fetch('/api/bots', { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string> });
+      }
+    }
+    if (res.status === 401) {
+      let data: unknown = undefined;
+      try { data = await res.json(); } catch { data = undefined; }
+      const err = buildAPIError(401, data, res.headers);
+      if (isPeerTokenMismatchError(err) || err.code === ERR_CODE_TUNNEL_TRANSIENT) {
+        void runSilentReconnectOnce();
+        return 'reconnect';
+      }
+      unauthorizedHandler?.();
+      return 'unauthorized';
+    }
+    return res.ok ? 'ok' : 'error';
+  } catch {
+    return 'error';
+  }
+}
 let silentReconnectDepth = 0;
 let silentReconnectWaiters: Array<() => void> = [];
 let silentReconnectHandler: (() => Promise<void>) | null = null;
+let inFlightSilentReconnect: Promise<boolean> | null = null;
 
 export function setSilentReconnectHandler(fn: (() => Promise<void>) | null): void {
   silentReconnectHandler = fn;
+  inFlightSilentReconnect = null;
 }
 
 export function beginSilentReconnectGate(): void {
@@ -181,6 +283,22 @@ export function endSilentReconnectGate(): void {
     silentReconnectWaiters = [];
     for (const wake of waiters) wake();
   }
+}
+
+export async function runSilentReconnectOnce(): Promise<boolean> {
+  if (!silentReconnectHandler) return false;
+  if (!inFlightSilentReconnect) {
+    beginSilentReconnectGate();
+    inFlightSilentReconnect = Promise.resolve()
+      .then(() => silentReconnectHandler!())
+      .then(() => true)
+      .catch(() => false)
+      .finally(() => {
+        inFlightSilentReconnect = null;
+        endSilentReconnectGate();
+      });
+  }
+  return inFlightSilentReconnect;
 }
 
 export async function waitForSilentReconnectIfNeeded(timeoutMs = 7_000): Promise<void> {
@@ -201,39 +319,98 @@ export async function waitForSilentReconnectIfNeeded(timeoutMs = 7_000): Promise
   });
 }
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; } = {}): Promise<T> {
+function isGateBypassPath(cleanPath: string): boolean {
+  return cleanPath === '/api/healthz' || cleanPath === '/api/health' || cleanPath === '/api/login' || cleanPath === '/healthz';
+}
+
+async function fetchWithUnifiedMiddleware(
+  path: string,
+  method: string,
+  makeInit: () => RequestInit,
+  opts: { bypassGate?: boolean; idempotencyKey?: string; clientMsgId?: string; body?: unknown; signal?: AbortSignal; retryDelayMs?: number } = {},
+): Promise<{ res: Response; data: unknown; parsedBody: boolean }> {
   const cleanPath = path.split('?')[0];
-  if (cleanPath !== '/api/healthz' && cleanPath !== '/api/login') {
-    await waitForSilentReconnectIfNeeded();
-  }
-  const method = opts.method || 'GET';
-  const headers = (opts.body !== undefined ? DEFAULT_JSON_HEADERS : DEFAULT_GET_HEADERS) as Record<string, string>;
-  const reqInit: RequestInit = { method: opts.method, headers, signal: opts.signal, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined };
-  let res: Response;
-  try {
-    res = await fetch(path, reqInit);
-  } catch (err) {
-    reportApiFailure(method, path, undefined, err);
-    throw err;
-  }
-  if (res.status === 401 && path !== '/api/login' && isLoopbackWindowOrigin()) {
-    if (await refreshLoopbackSessionCookie()) {
-      try {
-        res = await fetch(path, reqInit);
-      } catch (err) {
-        reportApiFailure(method, path, undefined, err);
-        throw err;
+  const bypassGate = Boolean(opts.bypassGate) || isGateBypassPath(cleanPath);
+  const canRetry = !bypassGate && isIdempotentRequest(method, opts);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (!bypassGate) {
+      await waitForSilentReconnectIfNeeded();
+    }
+    let res: Response;
+    try {
+      res = await fetch(path, makeInit());
+    } catch (err) {
+      if (attempt === 0 && canRetry && !isAbortError(err) && !opts.signal?.aborted && silentReconnectHandler) {
+        await runSilentReconnectOnce();
+        continue;
+      }
+      reportApiFailure(method, path, undefined, err);
+      throw err;
+    }
+    if (res.status === 401 && cleanPath !== '/api/login' && isLoopbackWindowOrigin()) {
+      if (await refreshLoopbackSessionCookie()) {
+        try {
+          res = await fetch(path, makeInit());
+        } catch (err) {
+          reportApiFailure(method, path, undefined, err);
+          throw err;
+        }
       }
     }
+    if (res.status === 401 && cleanPath !== '/api/login') {
+      let data: unknown = undefined;
+      try { data = await res.json(); } catch { data = undefined; }
+      const apiErr = buildAPIError(401, data, res.headers);
+      if (isPeerTokenMismatchError(apiErr) || apiErr.code === ERR_CODE_TUNNEL_TRANSIENT) {
+        if (!bypassGate && attempt === 0 && !opts.signal?.aborted) {
+          if (silentReconnectHandler) {
+            await runSilentReconnectOnce();
+          } else if (canRetry && opts.retryDelayMs !== undefined) {
+            await sleepWithSignal(opts.retryDelayMs, opts.signal);
+          }
+          if (canRetry) continue;
+        }
+        throw apiErr;
+      }
+      unauthorizedHandler?.();
+      throw apiErr;
+    }
+    if (!res.ok && res.status !== 304) {
+      let data: unknown = undefined;
+      try { data = await res.json(); } catch { data = undefined; }
+      const apiErr = buildAPIError(res.status, data, res.headers);
+      if (attempt === 0 && canRetry && !opts.signal?.aborted && isRetryableTunnelError(apiErr)) {
+        if (silentReconnectHandler) {
+          await runSilentReconnectOnce();
+        } else {
+          await sleepWithSignal(opts.retryDelayMs ?? 500, opts.signal);
+        }
+        continue;
+      }
+      reportApiFailure(method, path, res.status, undefined, apiErr.message);
+      throw apiErr;
+    }
+    return { res, data: undefined, parsedBody: false };
   }
-  if (res.status === 401 && path !== '/api/login') { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
+  throw new APIError('request failed', 0);
+}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; bypassGate?: boolean; idempotencyKey?: string; retryDelayMs?: number; } = {}): Promise<T> {
+  const method = opts.method || 'GET';
+  const bodyObj = opts.body && typeof opts.body === 'object' && !Array.isArray(opts.body) ? (opts.body as Record<string, unknown>) : null;
+  const clientMsgId = bodyObj && typeof bodyObj.clientMsgId === 'string' && bodyObj.clientMsgId.trim() ? bodyObj.clientMsgId.trim() : undefined;
+  const effectiveIdemKey = opts.idempotencyKey?.trim() || clientMsgId;
+  const baseHeaders = (opts.body !== undefined ? DEFAULT_JSON_HEADERS : DEFAULT_GET_HEADERS) as Record<string, string>;
+  const headers: Record<string, string> = effectiveIdemKey ? { ...baseHeaders, [HEADER_IDEMPOTENCY_KEY]: effectiveIdemKey } : baseHeaders;
+  const bodyStr = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+  const { res } = await fetchWithUnifiedMiddleware(
+    path,
+    method,
+    () => ({ method: opts.method, headers, signal: opts.signal, body: bodyStr }),
+    { bypassGate: opts.bypassGate, idempotencyKey: effectiveIdemKey, clientMsgId, body: opts.body, signal: opts.signal, retryDelayMs: opts.retryDelayMs },
+  );
   let data: unknown = undefined;
   try { data = await res.json(); } catch { data = undefined; }
-  if (!res.ok) {
-    const apiErr = buildAPIError(res.status, data);
-    reportApiFailure(method, path, res.status, undefined, apiErr.message);
-    throw apiErr;
-  }
   return (data ?? {}) as T;
 } export type FetchBotMessagesResult = | { notModified: true; etag: string; } | { notModified: false; messages: ChatMessage[]; etag: string; delta?: boolean; };
 export interface BootstrapResp {
@@ -254,6 +431,8 @@ export interface BootstrapResp {
   activeMessagesEtag?: string;
   activeMessagesNotModified?: boolean;
   activeMessagesDelta?: boolean;
+  eventSeq?: number;
+  eventCursor?: string;
 }
 export async function fetchBootstrap(opts: { activeBot?: string; messagesLimit?: number; activeBotEtag?: string; activeBotAfterId?: string; } = {}): Promise<BootstrapResp> {
   const qs = new URLSearchParams();
@@ -270,14 +449,8 @@ export async function fetchBotMessages(
   botId: string, opts: { limit?: number; etag?: string; afterId?: string; signal?: AbortSignal; } = {}
 ): Promise<FetchBotMessagesResult> {
   const limit = opts.limit ?? 200; const afterPart = opts.afterId && opts.etag ? `&afterId=${encodeURIComponent(opts.afterId)}` : ''; const path = `/api/bots/${encodeURIComponent(botId)}/messages?limit=${limit}${afterPart}`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (opts.etag) { headers['If-None-Match'] = opts.etag; }
-  let res: Response;
-  try {
-    res = await fetch(path, { method: 'GET', headers, cache: 'no-store', signal: opts.signal });
-  } catch (err) {
-    reportApiFailure('GET', path, undefined, err);
-    throw err;
-  }
-  if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } const responseEtag = res.headers.get('ETag') || res.headers.get('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { const apiErr = buildAPIError(res.status, data); reportApiFailure('GET', path, res.status, undefined, apiErr.message); throw apiErr; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true };
+  const { res } = await fetchWithUnifiedMiddleware(path, 'GET', () => ({ method: 'GET', headers, cache: 'no-store', signal: opts.signal }), { signal: opts.signal });
+  const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true };
 }
 export async function fetchCollabMessages<T = unknown>(botId: string, peerId: string, limit = 200): Promise<T[]> { const data = await api<{ messages?: T[]; }>(`/api/bots/${encodeURIComponent(botId)}/collab/${encodeURIComponent(peerId)}?limit=${limit}`); return data.messages || []; } const BOT_COMMANDS_TTL_MS = 15_000; interface BotCommandsCacheEntry { commands: SlashCommandItem[]; etag: string; expiresAt: number; } const botCommandsCache = new Map<string, BotCommandsCacheEntry>(); const botCommandsInFlight = new Map<string, Promise<SlashCommandItem[]>>(); export function clearBotCommandsCache(botId?: string): void { if (!botId) { botCommandsCache.clear(); botCommandsInFlight.clear(); return; } botCommandsCache.delete(botId); botCommandsInFlight.delete(botId); }
 export async function fetchBotCommands(
@@ -286,14 +459,8 @@ export async function fetchBotCommands(
   if (!botId) return []; const now = Date.now(); const cached = botCommandsCache.get(botId); if (!opts.force && cached && now < cached.expiresAt) { return cached.commands; } const inflight = !opts.force ? botCommandsInFlight.get(botId) : undefined; if (inflight) { return inflight; }
   const req = (async () => {
     const path = `/api/bots/${encodeURIComponent(botId)}/commands`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (!opts.force && cached?.etag) { headers['If-None-Match'] = cached.etag; }
-    let res: Response;
-    try {
-      res = await fetch(path, { method: 'GET', headers, cache: 'no-store' });
-    } catch (err) {
-      reportApiFailure('GET', path, undefined, err);
-      throw err;
-    }
-    if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304 && cached) { const refreshed: BotCommandsCacheEntry = { commands: cached.commands, etag: responseEtag || cached.etag, expiresAt: Date.now() + BOT_COMMANDS_TTL_MS }; botCommandsCache.set(botId, refreshed); return refreshed.commands; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { const apiErr = buildAPIError(res.status, data); reportApiFailure('GET', path, res.status, undefined, apiErr.message); throw apiErr; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { commands?: SlashCommandItem[]; }) : {};
+    const { res } = await fetchWithUnifiedMiddleware(path, 'GET', () => ({ method: 'GET', headers, cache: 'no-store' }));
+    const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304 && cached) { const refreshed: BotCommandsCacheEntry = { commands: cached.commands, etag: responseEtag || cached.etag, expiresAt: Date.now() + BOT_COMMANDS_TTL_MS }; botCommandsCache.set(botId, refreshed); return refreshed.commands; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { commands?: SlashCommandItem[]; }) : {};
     const commands = Array.isArray(obj.commands) ? obj.commands : []; botCommandsCache.set(botId, { commands, etag: responseEtag, expiresAt: Date.now() + BOT_COMMANDS_TTL_MS }); return commands;
   })().finally(() => { if (botCommandsInFlight.get(botId) === req) { botCommandsInFlight.delete(botId); } });
   botCommandsInFlight.set(botId, req); return req;
@@ -308,8 +475,8 @@ const UPLOAD_META_TIMEOUT_MS = 30_000;
 const UPLOAD_DEFAULT_MAX_ATTEMPTS = 4;
 const UPLOAD_RETRY_BASE_DELAY_MS = 800;
 const UPLOAD_RETRY_MAX_DELAY_MS = 5_000;
-const RETRYABLE_UPLOAD_CODES = new Set(['upload_interrupted', 'upload_timeout', 'tunnel_bad_gateway', 'tunnel_timeout']);
-const RETRYABLE_TUNNEL_CODES = new Set(['tunnel_bad_gateway', 'tunnel_timeout']);
+const RETRYABLE_UPLOAD_CODES = new Set(['upload_interrupted', 'upload_timeout', 'tunnel_bad_gateway', 'tunnel_timeout', ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_PEER_TOKEN_MISMATCH]);
+const RETRYABLE_TUNNEL_CODES = new Set(['tunnel_bad_gateway', 'tunnel_timeout', ERR_CODE_TUNNEL_TRANSIENT, ERR_CODE_PEER_TOKEN_MISMATCH]);
 export interface UploadAttachmentOptions { signal?: AbortSignal; onProgress?: (pct: number) => void; chunkThresholdBytes?: number; skipDedup?: boolean; timeoutMs?: number; maxAttempts?: number; retryBaseDelayMs?: number; forceChunked?: boolean; }
 export type UploadAttachmentResult = { media: MessageMedia; workspacePath?: string; deduplicated?: boolean; };
 export function mediaThumbUrl(rawUrl: string, size = 480): string { if (!rawUrl || !rawUrl.startsWith('/api/media/')) return rawUrl; const sep = rawUrl.includes('?') ? '&' : '?'; return `${rawUrl}${sep}thumb=${size}`; }
@@ -362,7 +529,19 @@ function createAttemptSignal(outerSignal: AbortSignal | undefined, timeoutMs: nu
     cleanup: () => { if (timer !== null) clearTimeout(timer); outerSignal?.removeEventListener('abort', onOuterAbort); },
   };
 }
+async function handleUpload401Response(res: Response): Promise<never> {
+  let data: unknown = undefined;
+  try { data = await res.json(); } catch { data = undefined; }
+  const apiErr = buildAPIError(401, data, res.headers);
+  if (isPeerTokenMismatchError(apiErr) || apiErr.code === ERR_CODE_TUNNEL_TRANSIENT) {
+    await runSilentReconnectOnce();
+    throw apiErr;
+  }
+  unauthorizedHandler?.();
+  throw apiErr;
+}
 async function fetchWithLoopbackAuthRetry(path: string, makeInit: () => RequestInit): Promise<Response> {
+  await waitForSilentReconnectIfNeeded();
   let res = await fetch(path, makeInit());
   if (res.status === 401 && isLoopbackWindowOrigin()) {
     if (await refreshLoopbackSessionCookie()) {
@@ -427,9 +606,9 @@ async function uploadBotAttachmentChunked(
       const attemptSig = createAttemptSignal(opts.signal, metaTimeoutMs);
       try {
         const initRes = await fetchWithLoopbackAuthRetry(base, () => ({ method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }, body: JSON.stringify({ filename: file.name || 'file', size: file.size, sha256: sha256Hex || undefined }), signal: attemptSig.signal }));
-        if (initRes.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
+        if (initRes.status === 401) await handleUpload401Response(initRes);
         const parsed = (await initRes.json().catch(() => ({}))) as { uploadId?: string; chunkSize?: number; error?: string; code?: string; };
-        if (!initRes.ok || !parsed.uploadId) throw buildAPIError(initRes.status, parsed);
+        if (!initRes.ok || !parsed.uploadId) throw buildAPIError(initRes.status, parsed, initRes.headers);
         return parsed as { uploadId: string; chunkSize?: number; };
       } catch (err) {
         if (attemptSig.timedOut()) throw new APIError('upload timed out', 408, 'upload_timeout');
@@ -455,7 +634,7 @@ async function uploadBotAttachmentChunked(
           const attemptSig = createAttemptSignal(opts.signal, chunkTimeoutMs);
           try {
             const putRes = await fetchWithLoopbackAuthRetry(`${base}/${encodeURIComponent(uploadId)}?offset=${offset}`, () => ({ method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }, body: slice, signal: attemptSig.signal }));
-            if (putRes.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
+            if (putRes.status === 401) await handleUpload401Response(putRes);
             if (putRes.status === 409) {
               const errData = (await putRes.json().catch(() => undefined)) as { receivedBytes?: unknown; error?: string; code?: string; } | undefined;
               const serverOff = errData && typeof errData.receivedBytes === 'number' ? errData.receivedBytes : NaN;
@@ -500,9 +679,9 @@ async function uploadBotAttachmentChunked(
           const attemptSig = createAttemptSignal(opts.signal, Math.max(UPLOAD_SINGLE_TIMEOUT_MS, chunkTimeoutMs));
           try {
             const res = await fetchWithLoopbackAuthRetry(`${base}/${encodeURIComponent(uploadId)}/complete`, () => ({ method: 'POST', headers: { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }, signal: attemptSig.signal }));
-            if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
+            if (res.status === 401) await handleUpload401Response(res);
             const compData = await res.json().catch(() => undefined);
-            if (!res.ok) throw buildAPIError(res.status, compData);
+            if (!res.ok) throw buildAPIError(res.status, compData, res.headers);
             return (compData ?? {}) as UploadAttachmentResult;
           } catch (err) {
             if (attemptSig.timedOut()) throw new APIError('upload timed out', 408, 'upload_timeout');
@@ -527,15 +706,29 @@ async function uploadBotAttachmentChunked(
 }
 function uploadBotAttachmentXHRRequest(
   botId: string, file: File, opts: UploadAttachmentOptions
-): Promise<{ unauthorized: true; } | { unauthorized: false; result: UploadAttachmentResult; }> {
+): Promise<{ unauthorized: true; error: APIError; } | { unauthorized: false; result: UploadAttachmentResult; }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest(); const form = new FormData(); form.append('file', file); const onAbort = () => { try { xhr.abort(); } catch {} }; if (opts.signal) { if (opts.signal.aborted) { reject(new DOMException('Upload aborted', 'AbortError')); return; } opts.signal.addEventListener('abort', onAbort, { once: true }); } xhr.open('POST', `/api/bots/${encodeURIComponent(botId)}/attachments`, true); xhr.timeout = opts.timeoutMs ?? UPLOAD_SINGLE_TIMEOUT_MS; xhr.setRequestHeader('X-Pebble-Protocol', String(CLIENT_PROTOCOL)); xhr.setRequestHeader('X-Pebble-Client', 'web'); xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && ev.total > 0) { opts.onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100))); } };
-    xhr.onload = () => { opts.signal?.removeEventListener('abort', onAbort); if (xhr.status === 401) { resolve({ unauthorized: true }); return; } let data: unknown = undefined; try { data = JSON.parse(xhr.responseText); } catch { data = undefined; } if (xhr.status < 200 || xhr.status >= 300) { reject(buildAPIError(xhr.status, data)); return; } opts.onProgress?.(100); resolve({ unauthorized: false, result: (data ?? {}) as UploadAttachmentResult }); }; xhr.ontimeout = () => { opts.signal?.removeEventListener('abort', onAbort); reject(new APIError('upload timed out', 408, 'upload_timeout')); }; xhr.onerror = () => { opts.signal?.removeEventListener('abort', onAbort); reject(new APIError('network error', 0, 'upload_interrupted')); }; xhr.onabort = () => { opts.signal?.removeEventListener('abort', onAbort); reject(new DOMException('Upload aborted', 'AbortError')); }; xhr.send(form);
+    xhr.onload = () => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      let data: unknown = undefined; try { data = JSON.parse(xhr.responseText); } catch { data = undefined; }
+      const xhrHeaders: Record<string, string> = {};
+      if (typeof xhr.getResponseHeader === 'function') {
+        const ec = xhr.getResponseHeader(HEADER_PEBBLE_ERROR_CODE);
+        const pid = xhr.getResponseHeader(HEADER_PEBBLE_PEER_ID);
+        if (ec) xhrHeaders[HEADER_PEBBLE_ERROR_CODE] = ec;
+        if (pid) xhrHeaders[HEADER_PEBBLE_PEER_ID] = pid;
+      }
+      if (xhr.status === 401) { resolve({ unauthorized: true, error: buildAPIError(401, data, xhrHeaders) }); return; }
+      if (xhr.status < 200 || xhr.status >= 300) { reject(buildAPIError(xhr.status, data, xhrHeaders)); return; }
+      opts.onProgress?.(100); resolve({ unauthorized: false, result: (data ?? {}) as UploadAttachmentResult });
+    }; xhr.ontimeout = () => { opts.signal?.removeEventListener('abort', onAbort); reject(new APIError('upload timed out', 408, 'upload_timeout')); }; xhr.onerror = () => { opts.signal?.removeEventListener('abort', onAbort); reject(new APIError('network error', 0, 'upload_interrupted')); }; xhr.onabort = () => { opts.signal?.removeEventListener('abort', onAbort); reject(new DOMException('Upload aborted', 'AbortError')); }; xhr.send(form);
   });
 }
 async function uploadBotAttachmentXHR(
   botId: string, file: File, opts: UploadAttachmentOptions
 ): Promise<UploadAttachmentResult> {
+  await waitForSilentReconnectIfNeeded();
   let res = await uploadBotAttachmentXHRRequest(botId, file, opts);
   if (res.unauthorized && isLoopbackWindowOrigin()) {
     if (await refreshLoopbackSessionCookie()) {
@@ -543,8 +736,12 @@ async function uploadBotAttachmentXHR(
     }
   }
   if (res.unauthorized) {
+    if (isPeerTokenMismatchError(res.error) || res.error.code === ERR_CODE_TUNNEL_TRANSIENT) {
+      await runSilentReconnectOnce();
+      throw res.error;
+    }
     unauthorizedHandler?.();
-    throw new APIError('unauthorized', 401);
+    throw res.error;
   }
   return res.result;
 }
@@ -558,9 +755,9 @@ async function uploadBotAttachmentFetch(
       form.append('file', file);
       return { method: 'POST', headers: { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }, body: form, signal: attemptSig.signal };
     });
-    if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
+    if (res.status === 401) await handleUpload401Response(res);
     let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; }
-    if (!res.ok) throw buildAPIError(res.status, data);
+    if (!res.ok) throw buildAPIError(res.status, data, res.headers);
     opts?.onProgress?.(100);
     return (data ?? {}) as UploadAttachmentResult;
   } catch (err) {
@@ -669,36 +866,22 @@ export async function sendBotMessage(
   if (req.mode) body.mode = req.mode;
   if (req.replyTo && req.replyTo.messageId) body.replyTo = req.replyTo;
   const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
-  const postOnce = async (): Promise<SendBotMessageResponse> => {
-    const attempt = createAttemptSignal(opts.signal, timeoutMs);
-    try {
-      return await api<SendBotMessageResponse>(`/api/bots/${encodeURIComponent(botId)}/message`, {
-        method: 'POST',
-        body,
-        signal: attempt.signal,
-      });
-    } catch (err) {
-      if (attempt.timedOut()) {
-        throw new APIError('Request timed out', 408, 'send_timeout');
-      }
-      throw err;
-    } finally {
-      attempt.cleanup();
-    }
-  };
+  const attempt = createAttemptSignal(opts.signal, timeoutMs);
   try {
-    return await postOnce();
+    return await api<SendBotMessageResponse>(`/api/bots/${encodeURIComponent(botId)}/message`, {
+      method: 'POST',
+      body,
+      idempotencyKey: effectiveClientMsgId,
+      retryDelayMs: opts.retryDelayMs,
+      signal: attempt.signal,
+    });
   } catch (err) {
-    if (!opts.signal?.aborted && isRetryableTunnelError(err)) {
-      if (silentReconnectHandler) {
-        await silentReconnectHandler().catch(() => {});
-      } else {
-        await sleepWithSignal(opts.retryDelayMs ?? 500, opts.signal);
-      }
-      await waitForSilentReconnectIfNeeded();
-      return await postOnce();
+    if (attempt.timedOut()) {
+      throw new APIError('Request timed out', 408, 'send_timeout');
     }
     throw err;
+  } finally {
+    attempt.cleanup();
   }
 }
 export async function sendToTask(
@@ -917,17 +1100,14 @@ export async function transcribeVoiceAudio(
         signal: attemptSig.signal,
       };
     });
-    if (res.status === 401) {
-      unauthorizedHandler?.();
-      throw new APIError('unauthorized', 401);
-    }
+    if (res.status === 401) await handleUpload401Response(res);
     let data: unknown = undefined;
     try {
       data = await res.json();
     } catch {
       data = undefined;
     }
-    if (!res.ok) throw buildAPIError(res.status, data);
+    if (!res.ok) throw buildAPIError(res.status, data, res.headers);
     return (data ?? { text: '' }) as VoiceTranscribeResult;
   } catch (err) {
     if (attemptSig.timedOut()) throw new APIError('transcription timed out', 408, 'voice_asr_timeout');

@@ -835,20 +835,21 @@ func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
 		nowMu.Unlock()
 		remoteTS := time.Now().UTC().Add(2 * time.Minute).Format(state.FixedWidthUTCFormat)
 		zero := 0.0
-		tbMustf(t, tbDrop1(h.store.AppendMessage(state.ChatMessage{
+		tbMustf(t, tbDrop1(h.store.ImportMessages([]state.SyncMessageRow{{
+			MsgUID:                 "msg_remote_turn_2",
 			BotID:                  "agy-xhost",
 			SessionID:              sess.ID,
 			Turn:                   2,
 			Role:                   "assistant",
-			From:                   "bot:agy-xhost",
+			Sender:                 "bot:agy-xhost",
 			Text:                   "remote turn on predator",
 			InputTokens:            32000,
 			ContextTokens:          32000,
 			FirstStepContextTokens: 32000,
-			CacheHitRate:           &zero,
+			CacheHitRate:           zero,
 			OriginHost:             "host-predator-remote",
 			CreatedAt:              remoteTS,
-		})), "append remote turn: %v")
+		}})), "import remote turn: %v")
 		tbMustf(t, tbDrop1(h.store.DB().Exec(`UPDATE sessions SET turn_count = 2 WHERE id = ?`, sess.ID)), "bump turn_count: %v")
 		nextModel := "gemini-4-hydrogen-medium"
 		tbMustf(t, tbDrop1(h.UpdateBot("agy-xhost", BotUpdate{Model: &nextModel})), "UpdateBot: %v")

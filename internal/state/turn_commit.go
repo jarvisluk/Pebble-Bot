@@ -14,6 +14,7 @@ type TurnOutcomeCommit struct {
 	UpdateTurnMetaID             string
 	UpdateTurnMeta               *MessageTurnMeta
 	AppendMessages               []ChatMessage
+	TurnTelemetry                *TurnTelemetryRow
 	CompleteRotationNewSessionID string
 	CompleteRotationActualTokens int
 	InsertRotation               *ContextRotationRecord
@@ -122,6 +123,26 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 					botID = persisted.BotID
 				}
 			}
+		}
+	}
+
+	// (b2) Atomically persist single-source-of-truth turn telemetry.
+	if in.TurnTelemetry != nil {
+		row := *in.TurnTelemetry
+		if strings.TrimSpace(row.SessionID) == "" {
+			row.SessionID = sessionID
+		}
+		if strings.TrimSpace(row.BotID) == "" {
+			row.BotID = botID
+		}
+		if strings.TrimSpace(row.OriginHost) == "" {
+			row.OriginHost = localHost
+		}
+		if strings.TrimSpace(row.CreatedAt) == "" {
+			row.CreatedAt = now
+		}
+		if err := s.upsertTurnTelemetryTx(tx, row); err != nil {
+			return TurnOutcomeResult{}, err
 		}
 	}
 

@@ -254,41 +254,31 @@ func TestFix5_UpdateBotInstructionsEditCancelsTimersAndSetsColdReason(t *testing
 	lane := h.lanes["coder"]
 	h.lanesMu.RUnlock()
 
-	// Arm dummy timers on the lane.
-	lane.preExpiryMu.Lock()
-	lane.preExpiryTimer = &ucFakeTimer{}
-	lane.preExpirySessionID = sess.ID
-	lane.preExpiryMu.Unlock()
-	lane.idleCompactMu.Lock()
-	lane.idleCompactTimer = &ucFakeTimer{}
-	lane.idleCompactSessionID = sess.ID
-	lane.idleCompactMu.Unlock()
+	// Arm dummy idle compact timer on the lane.
+	lane.compact.mu.Lock()
+	lane.compact.idleTimer = &ucFakeTimer{}
+	lane.compact.idleSessionID = sess.ID
+	lane.compact.mu.Unlock()
 
-	// 1. No-op update with identical content must NOT cancel timers or set PendingColdReason.
+	// 1. No-op update with identical content must NOT cancel timer or set PendingColdReason.
 	sameInstr := "Initial instructions"
 	_, err = h.UpdateBot("coder", BotUpdate{Instructions: &sameInstr})
 	tbMust(t, err)
-	lane.preExpiryMu.Lock()
-	stillHasPre := lane.preExpiryTimer != nil
-	lane.preExpiryMu.Unlock()
-	lane.idleCompactMu.Lock()
-	stillHasIdle := lane.idleCompactTimer != nil
-	lane.idleCompactMu.Unlock()
-	tbFailIf(t, !stillHasPre || !stillHasIdle, "unchanged AGENTS.md must not cancel timers")
+	lane.compact.mu.Lock()
+	stillHasIdle := lane.compact.idleTimer != nil
+	lane.compact.mu.Unlock()
+	tbFailIf(t, !stillHasIdle, "unchanged AGENTS.md must not cancel idleCompactTimer")
 	prNoop, _ := h.store.ConsumePendingColdReason("coder", sess.ID)
 	tbFailIf(t, prNoop != state.ColdReasonNone, "unchanged AGENTS.md must not set PendingColdReason, got %q", prNoop)
 
-	// 2. Actual content edit MUST cancel both timers and set PendingColdReason="instructions_updated".
+	// 2. Actual content edit MUST cancel timer and set PendingColdReason="instructions_updated".
 	newInstr := "Updated instructions v2"
 	_, err = h.UpdateBot("coder", BotUpdate{Instructions: &newInstr})
 	tbMust(t, err)
-	lane.preExpiryMu.Lock()
-	hasPreAfter := lane.preExpiryTimer != nil
-	lane.preExpiryMu.Unlock()
-	lane.idleCompactMu.Lock()
-	hasIdleAfter := lane.idleCompactTimer != nil
-	lane.idleCompactMu.Unlock()
-	tbFailIf(t, hasPreAfter || hasIdleAfter, "changed AGENTS.md must cancel both preExpiryWarmTimer and idleCompactTimer")
+	lane.compact.mu.Lock()
+	hasIdleAfter := lane.compact.idleTimer != nil
+	lane.compact.mu.Unlock()
+	tbFailIf(t, hasIdleAfter, "changed AGENTS.md must cancel idleCompactTimer")
 	prChanged, err := h.store.ConsumePendingColdReason("coder", sess.ID)
 	tbMust(t, err)
 	tbFailIf(t, prChanged != state.ColdReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", state.ColdReasonInstructionsUpdated, prChanged)
@@ -320,9 +310,9 @@ func TestFix6_CheckpointSessionDefaultsToAfterTurnAndRespectsExplicitOnCold(t *t
 	h.lanesMu.RLock()
 	lane := h.lanes["coder"]
 	h.lanesMu.RUnlock()
-	lane.rotateMu.Lock()
-	staged := lane.onColdHandoffNote
-	lane.rotateMu.Unlock()
+	lane.compact.mu.Lock()
+	staged := lane.compact.onColdHandoffNote
+	lane.compact.mu.Unlock()
 	tbFailIf(t, !strings.Contains(staged, "Explicit on_cold check"), "expected staged onColdHandoffNote, got %q", staged)
 
 	// Default timing="" while busy defers rotation to end of turn (timing="after_turn").
@@ -334,11 +324,7 @@ func TestFix6_CheckpointSessionDefaultsToAfterTurnAndRespectsExplicitOnCold(t *t
 	lane.busy.Store(false)
 	tbMust(t, err)
 	tbFailIf(t, !busyRes.Deferred || busyRes.Rotated || busyRes.Block.ID == "", "expected default timing='after_turn' while busy (Deferred=true, Rotated=false), got %+v", busyRes)
-	lane.rotateMu.Lock()
-	pending := lane.pendingRotate
-	pendingStatus := lane.pendingRotateStatus
-	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
-	lane.rotateMu.Unlock()
+	pending, _, pendingStatus, _ := lane.compact.takePendingRotate()
 	tbFailIf(t, !pending || pendingStatus != "compacted", "expected pendingRotate=true status='compacted', got pending=%v status=%q", pending, pendingStatus)
 
 	// Default timing="" while idle rotates immediately with status="compacted".
@@ -555,36 +541,26 @@ func TestSetSharedUserMDInvalidatesTimersAndColdReasonOnlyOnChange(t *testing.T)
 	lane := h.lanes["coder"]
 	h.lanesMu.RUnlock()
 
-	lane.preExpiryMu.Lock()
-	lane.preExpiryTimer = &ucFakeTimer{}
-	lane.preExpirySessionID = sess.ID
-	lane.preExpiryMu.Unlock()
-	lane.idleCompactMu.Lock()
-	lane.idleCompactTimer = &ucFakeTimer{}
-	lane.idleCompactSessionID = sess.ID
-	lane.idleCompactMu.Unlock()
+	lane.compact.mu.Lock()
+	lane.compact.idleTimer = &ucFakeTimer{}
+	lane.compact.idleSessionID = sess.ID
+	lane.compact.mu.Unlock()
 
 	// 1. Unchanged content (modulo trailing whitespace) must be a no-op.
 	tbMust(t, h.SetSharedUserMD("Initial user prefs   \n\n"))
-	lane.preExpiryMu.Lock()
-	stillHasPre := lane.preExpiryTimer != nil
-	lane.preExpiryMu.Unlock()
-	lane.idleCompactMu.Lock()
-	stillHasIdle := lane.idleCompactTimer != nil
-	lane.idleCompactMu.Unlock()
-	tbFailIf(t, !stillHasPre || !stillHasIdle, "unchanged USER.md must not cancel timers")
+	lane.compact.mu.Lock()
+	stillHasIdle := lane.compact.idleTimer != nil
+	lane.compact.mu.Unlock()
+	tbFailIf(t, !stillHasIdle, "unchanged USER.md must not cancel idleCompactTimer")
 	prNoop, _ := h.store.ConsumePendingColdReason("coder", sess.ID)
 	tbFailIf(t, prNoop != state.ColdReasonNone, "unchanged USER.md must not set PendingColdReason, got %q", prNoop)
 
-	// 2. Changed content must cancel both timers and mark ColdReasonInstructionsUpdated.
+	// 2. Changed content must cancel timer and mark ColdReasonInstructionsUpdated.
 	tbMust(t, h.SetSharedUserMD("Updated short-chat prefs"))
-	lane.preExpiryMu.Lock()
-	hasPreAfter := lane.preExpiryTimer != nil
-	lane.preExpiryMu.Unlock()
-	lane.idleCompactMu.Lock()
-	hasIdleAfter := lane.idleCompactTimer != nil
-	lane.idleCompactMu.Unlock()
-	tbFailIf(t, hasPreAfter || hasIdleAfter, "changed USER.md must cancel both preExpiryWarmTimer and idleCompactTimer")
+	lane.compact.mu.Lock()
+	hasIdleAfter := lane.compact.idleTimer != nil
+	lane.compact.mu.Unlock()
+	tbFailIf(t, hasIdleAfter, "changed USER.md must cancel idleCompactTimer")
 	prChanged, err := h.store.ConsumePendingColdReason("coder", sess.ID)
 	tbMust(t, err)
 	tbFailIf(t, prChanged != state.ColdReasonInstructionsUpdated, "expected PendingColdReason=%q, got %q", state.ColdReasonInstructionsUpdated, prChanged)

@@ -170,6 +170,8 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 	tbLazyF(t, len(cwResp.Profiles) != 0, "expected 0 profiles after delete, got %+v", func() []any { return []any{cwResp.Profiles} })
 	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-5", BotID: "pub", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", Source: "passive", IdleSec: 90, Hit: true})))
 	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-5", BotID: "other", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", Source: "passive", IdleSec: 90, Hit: false})))
+	tbMust(t, store.UpsertTurnTelemetry(state.TurnTelemetryRow{SessionID: "ses_pub_1", Turn: 2, BotID: "pub", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", CacheHitRate: 0.95, PassiveHit: 1, IdleSec: 90}))
+	tbMust(t, store.UpsertTurnTelemetry(state.TurnTelemetryRow{SessionID: "ses_other_1", Turn: 2, BotID: "other", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", CacheHitRate: 0.0, PassiveHit: 0, IdleSec: 90}))
 	tbMust(t, tbDrop1(store.InsertContextRotation(state.ContextRotationRecord{BotID: "pub", OldSessionID: "ses_old", NewSessionID: "ses_new", PrevContextTokens: 45000, EstSeedTokens: 12000})))
 	tbMust(t, tbDrop1(store.CompleteContextRotationByNewSession("ses_new", 13000)))
 	if badStats := doReq(http.MethodGet, "/api/context-stats?days=abc", ""); badStats.Code != http.StatusBadRequest {

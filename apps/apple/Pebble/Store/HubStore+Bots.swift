@@ -237,7 +237,7 @@ extension HubStore {
             messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }
             if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
         case let .modified(list, etag, isDelta):
-            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: 200) : list; let (rawMerged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds); let merged = reconcileBotOutbox(botId: botId, messages: rawMerged, queuedItems: bot(for: botId)?.queuedItems); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if var live = liveMessageIds[botId], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[botId] = live.isEmpty ? nil : live }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
+            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: 200) : list; let pendingIds = acceptedPendingIds(for: botId); let (rawMerged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds, protectedIds: pendingIds.serverMsgIds, protectedClientMsgIds: pendingIds.clientMsgIds, serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho); let merged = reconcileBotOutbox(botId: botId, messages: rawMerged, queuedItems: nil); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if var live = liveMessageIds[botId], !live.isEmpty { live.formIntersection(Set(merged.map(\.id))); liveMessageIds[botId] = live.isEmpty ? nil : live }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {
                 if last[botId] != m { last[botId] = m }
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }
@@ -345,34 +345,16 @@ extension HubStore {
         if let mode, !mode.isEmpty { body["mode"] = mode }
         if let replyTo, !replyTo.messageId.isEmpty { body["replyTo"] = replyTo.jsonDictionary }
         let path = "/api/bots/\(enc(botId))/message"
-        let d: TextResp
-        do {
-            d = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
-        } catch {
-            if isRetryableTunnelError(error) && (managedMode || activeServer != nil) {
-                ClientDiagnosticsLogger.shared.log(
-                    "warn",
-                    category: "api",
-                    "sendMessage tunnel error, triggering silent reconnect and idempotent retry",
-                    fields: ["botId": botId, "clientMsgId": effectiveClientMsgId, "error": error.localizedDescription]
-                )
-                await reconnect(silent: true)
-                if isConnected && !baseURL.isEmpty {
-                    d = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
-                } else {
-                    throw error
-                }
-            } else {
-                throw error
-            }
-        }
+        let d: TextResp = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
            let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()))) }
         if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d
     }
     func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
+        let deletedCid = bot(for: botId)?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")
+        retireBotOutboxByQueueId(botId: botId, itemId: itemId, clientMsgId: deletedCid)
     }
     func updateBotQueueItem(_ botId: String, itemId: Int64, text: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
@@ -544,7 +526,10 @@ extension HubStore {
         var body: [String: Any] = ["message": message]; if !mediaIds.isEmpty { body["mediaIds"] = mediaIds }; if let mode, !mode.isEmpty { body["mode"] = mode }; if let clientMsgId, !clientMsgId.isEmpty { body["clientMsgId"] = clientMsgId }; let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/send", method: "POST", body: body, timeout: Self.sendRequestTimeout); upsertBotTask(updated); return updated
     }
     @discardableResult func deleteTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE"); upsertBotTask(updated); return updated
+        let deletedCid = tasksById[taskId]?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE"); upsertBotTask(updated)
+        retireTaskOutboxByQueueId(taskId: taskId, itemId: itemId, clientMsgId: deletedCid)
+        return updated
     }
     @discardableResult func updateTaskQueueItem(_ taskId: String, itemId: Int64, text: String) async throws -> BotTask {
         let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text]); upsertBotTask(res.task); return res.task

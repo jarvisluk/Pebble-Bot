@@ -227,8 +227,18 @@ func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) er
 	}
 	cur, err := runGitReadOnly(ctx, dir, "config", "--get", "remote."+name+".url")
 	if err != nil {
-		_, err = runGit(ctx, dir, nil, nil, "remote", "add", name, remoteURL)
-		return err
+		if _, addErr := runGit(ctx, dir, nil, nil, "remote", "add", name, remoteURL); addErr != nil {
+			// Handle concurrent EnsureSyncRemote calls racing on `git remote add`.
+			if cur2, getErr := runGitReadOnly(ctx, dir, "config", "--get", "remote."+name+".url"); getErr == nil {
+				if strings.TrimSpace(cur2) == remoteURL {
+					return nil
+				}
+				_, setErr := runGit(ctx, dir, nil, nil, "remote", "set-url", name, remoteURL)
+				return setErr
+			}
+			return addErr
+		}
+		return nil
 	}
 	if strings.TrimSpace(cur) == remoteURL {
 		return nil

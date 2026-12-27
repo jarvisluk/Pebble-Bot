@@ -51,6 +51,7 @@ enum ChatRoundtripInteractionTests {
         runCaseF_StaleTurnChunkRejection()
         runCaseG_SubBotCardStateAndLazyOverlayGrouping()
         runCaseH_ContextRotationSessionSync()
+        runCaseI_OutboxProjectionDeterministicAnchorAndOver64KB()
         #if canImport(AppKit)
         MainActor.assumeIsolated {
             runCaseE_AppKitHostingViewLayoutGeometryAudit()
@@ -728,4 +729,144 @@ enum ChatRoundtripInteractionTests {
         expect(abs(liveStoppedH - persistedH) < 0.5, "CaseE: live->persisted identical prose body has zero height jump (\(liveStoppedH) vs \(persistedH))")
     }
     #endif
+
+    private static func runCaseI_OutboxProjectionDeterministicAnchorAndOver64KB() {
+        // 1. Unified classifySendResponse predicate
+        let clsQueued = MessageOutboxLogic.classifySendResponse(accepted: true, appliedMode: "queued", queueItemId: 42, messageId: nil)
+        expect(clsQueued.isQueued && !clsQueued.isInstantCommand && clsQueued.queueItemId == 42, "CaseI: queued response classified")
+        let clsFront = MessageOutboxLogic.classifySendResponse(accepted: true, appliedMode: "queued_front", queueItemId: 0, messageId: nil)
+        expect(clsFront.isQueued && !clsFront.isInstantCommand, "CaseI: queued_front classified as queued")
+        let clsByQid = MessageOutboxLogic.classifySendResponse(accepted: true, appliedMode: nil, queueItemId: 7, messageId: nil)
+        expect(clsByQid.isQueued && clsByQid.queueItemId == 7, "CaseI: queueItemId > 0 classified as queued")
+        let clsInstant = MessageOutboxLogic.classifySendResponse(accepted: false, appliedMode: nil, queueItemId: nil, messageId: nil)
+        expect(!clsInstant.isQueued && clsInstant.isInstantCommand, "CaseI: instant slash command classified")
+        let clsDirect = MessageOutboxLogic.classifySendResponse(accepted: true, appliedMode: "started", queueItemId: nil, messageId: "m_srv_1")
+        expect(!clsDirect.isQueued && !clsDirect.isInstantCommand && clsDirect.serverMsgId == "m_srv_1", "CaseI: started direct message classified")
+
+        // 2. Pure projection: zero-bubble disappearance across sending -> acceptedQueued -> tray -> dequeued -> durable
+        let queuedEntry = OutboxEntry(
+            clientMsgId: "cid_q1",
+            scope: "scope_test",
+            targetKind: "bot",
+            targetId: "bot1",
+            botId: "bot1",
+            text: "follow up",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-27T11:00:00Z",
+            queueItemId: 42,
+            serverMsgId: nil
+        )
+        // Before bot_status.queuedItems arrives -> STILL rendered in projected stream!
+        let beforeStatus = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [], outbox: [queuedEntry], serverSupportsClientMsgIDEcho: true)
+        expectEqual(beforeStatus.count, 1, "CaseI: acceptedQueued visible before bot_status arrives")
+        expectEqual(beforeStatus.first?.sendStatus, .acceptedQueued, "CaseI: projected status is acceptedQueued")
+
+        // When QueuedTray owns it -> hidden from stream (no duplicate bubble)
+        let trayItem = QueuedItem(id: 42, text: "follow up", preview: nil, kind: "user", editable: true, mode: "queue", priority: 0, source: nil, fromBotId: nil, createdAt: "2026-12-27T11:00:00Z", mediaCount: nil, replyTo: nil, clientMsgId: "cid_q1")
+        let whileInTray = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [trayItem], outbox: [queuedEntry], serverSupportsClientMsgIDEcho: true)
+        expectEqual(whileInTray.count, 0, "CaseI: hidden from stream while QueuedTray renders it")
+
+        // When dequeued from bot_status BEFORE durable message arrives -> seamlessly falls back to stream!
+        let afterDequeue = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [], outbox: [queuedEntry], serverSupportsClientMsgIDEcho: true)
+        expectEqual(afterDequeue.count, 1, "CaseI: seamlessly falls back into stream after dequeue before durable arrives")
+
+        // Once durable arrives -> only durable message is projected
+        let durableMsg = ChatMessage(id: "m_dur_42", botId: "bot1", sessionId: "s1", turn: 2, role: "user", from: "apple", to: nil, text: "follow up", media: nil, stage: nil, createdAt: "2026-12-27T11:00:05Z", tools: nil, durationMs: nil, costUsd: nil, contextTokens: nil, cacheReadTokens: nil, cacheWriteTokens: nil, cacheHitRate: nil, rotation: nil, clientMsgId: "cid_q1")
+        let afterDurable = MessageOutboxLogic.projectBotMessages(durable: [durableMsg], queuedItems: [], outbox: [queuedEntry], serverSupportsClientMsgIDEcho: true)
+        expectEqual(afterDurable.count, 1, "CaseI: single durable message after retirement")
+        expectEqual(afterDurable.first?.id, "m_dur_42", "CaseI: durable message wins")
+
+        // 3. Disk persistence excludes accepted entries so cold start never turns them into .failed retries
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-outbox-casei-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let outboxStore = MessageOutboxStore(baseDirectory: tmpDir, attachmentsDirectory: tmpDir.appendingPathComponent("att"))
+        _ = outboxStore.upsertEntry(queuedEntry)
+        let loadedAfterRestart = MessageOutboxStore(baseDirectory: tmpDir, attachmentsDirectory: tmpDir.appendingPathComponent("att"))
+            .loadEntries(scope: "scope_test", targetKind: "bot", targetId: "bot1")
+        expectEqual(loadedAfterRestart.count, 0, "CaseI: acceptedQueued is not persisted to disk retry queue")
+
+        // 4. mergeFetchedMessages protects accepted_durable_pending & disables fuzzy fallback under chat.client_msg_id_echo
+        let oldMsg = ChatMessage(id: "m1", botId: "bot1", sessionId: "s1", turn: 1, role: "user", from: nil, to: nil, text: "old", media: nil, stage: nil, createdAt: "2026-12-27T10:00:00Z", tools: nil, durationMs: nil, costUsd: nil, contextTokens: nil, cacheReadTokens: nil, cacheWriteTokens: nil, cacheHitRate: nil, rotation: nil)
+        let pendingSrv = ChatMessage(id: "m_srv_pending", botId: "bot1", sessionId: "s1", turn: 2, role: "user", from: nil, to: nil, text: "just sent", media: nil, stage: nil, createdAt: "2026-12-27T10:00:05Z", tools: nil, durationMs: nil, costUsd: nil, contextTokens: nil, cacheReadTokens: nil, cacheWriteTokens: nil, cacheHitRate: nil, rotation: nil, clientMsgId: "cid_p1")
+        let merged = mergeFetchedMessages(
+            fetched: [oldMsg],
+            current: [oldMsg, pendingSrv],
+            preFetchIds: ["m1", "m_srv_pending"],
+            protectedIds: ["m_srv_pending"],
+            protectedClientMsgIds: ["cid_p1"],
+            serverSupportsClientMsgIDEcho: true
+        )
+        expectEqual(merged.messages.map(\.id), ["m1", "m_srv_pending"], "CaseI: mergeFetchedMessages protects accepted_durable_pending")
+
+        // 5. Sub-bot task outbox pure projection
+        let taskEntry = OutboxEntry(
+            clientMsgId: "tc_1",
+            scope: "scope_test",
+            targetKind: "task",
+            targetId: "tsk_1",
+            botId: "bot1",
+            text: "subbot msg",
+            mediaIds: [],
+            media: [],
+            attachments: [],
+            mode: "queue",
+            replyTo: nil,
+            status: .acceptedQueued,
+            error: nil,
+            createdAt: "2026-12-27T11:02:00Z",
+            queueItemId: 88,
+            serverMsgId: nil
+        )
+        let taskTrayItem = QueuedItem(id: 88, text: "subbot msg", preview: nil, kind: "user", editable: true, mode: "queue", priority: 0, source: nil, fromBotId: nil, createdAt: "2026-12-27T11:02:00Z", mediaCount: nil, replyTo: nil, clientMsgId: "tc_1")
+        expectEqual(MessageOutboxLogic.projectTaskOutboxEntries(events: [], queuedItems: [taskTrayItem], outbox: [taskEntry], serverSupportsClientMsgIDEcho: true).count, 0, "CaseI: task outbox hidden while in QueuedTray")
+        expectEqual(MessageOutboxLogic.projectTaskOutboxEntries(events: [], queuedItems: [], outbox: [taskEntry], serverSupportsClientMsgIDEcho: true).count, 1, "CaseI: task outbox falls back when dequeued before durable event")
+
+        // 6. Deterministic liveTurn anchoring (chat.live_turn_anchor)
+        let u1 = ChatMessage(id: "u1", botId: "bot1", sessionId: "s1", turn: 5, role: "user", from: nil, to: nil, text: "first", media: nil, stage: nil, createdAt: "2026-12-27T10:00:00Z", tools: nil, durationMs: nil, costUsd: nil, contextTokens: nil, cacheReadTokens: nil, cacheWriteTokens: nil, cacheHitRate: nil, rotation: nil)
+        let a1 = ChatMessage(id: "a1", botId: "bot1", sessionId: "s1", turn: 5, role: "assistant", from: nil, to: nil, text: "mid", media: nil, stage: nil, createdAt: "2026-12-27T10:00:02Z", tools: nil, durationMs: nil, costUsd: nil, contextTokens: nil, cacheReadTokens: nil, cacheWriteTokens: nil, cacheHitRate: nil, rotation: nil)
+        let u2 = ChatMessage(id: "u2", botId: "bot1", sessionId: "s1", turn: 5, role: "user", from: nil, to: nil, text: "second", media: nil, stage: nil, createdAt: "2026-12-27T10:00:05Z", tools: nil, durationMs: nil, costUsd: nil, contextTokens: nil, cacheReadTokens: nil, cacheWriteTokens: nil, cacheHitRate: nil, rotation: nil)
+        let list = [u1, a1, u2]
+        let liveWithAnchor = LiveTurn(turnId: "t5", sessionId: "s1", turn: 5, startedAt: fastEpochMs("2026-12-27T10:00:00.500Z"), afterMessageId: "a1")
+        expectEqual(
+            findLiveTurnInsertIndex(count: list.count, messageAt: { list[$0] }, live: liveWithAnchor, isBusy: true, queuedCount: 0, isCompacting: false, deterministicAnchor: true),
+            2,
+            "CaseI: deterministicAnchor anchors immediately after afterMessageId"
+        )
+        let liveEvictedAnchor = LiveTurn(turnId: "t5", sessionId: "s1", turn: 5, startedAt: fastEpochMs("2026-12-27T10:00:00.500Z"), afterMessageId: "m_evicted")
+        expectEqual(
+            findLiveTurnInsertIndex(count: list.count, messageAt: { list[$0] }, live: liveEvictedAnchor, isBusy: true, queuedCount: 1, isCompacting: false, deterministicAnchor: true),
+            list.count,
+            "CaseI: deterministicAnchor falls back safely to tail when afterMessageId slid out of window"
+        )
+        let liveNoAnchor = LiveTurn(turnId: "t5", sessionId: "s1", turn: 5, startedAt: fastEpochMs("2026-12-27T10:00:00.500Z"), afterMessageId: nil)
+        expectEqual(
+            findLiveTurnInsertIndex(count: list.count, messageAt: { list[$0] }, live: liveNoAnchor, isBusy: true, queuedCount: 0, isCompacting: false, deterministicAnchor: true),
+            list.count,
+            "CaseI: deterministicAnchor disables >100ms clock heuristic"
+        )
+
+        // 7. >64KB sliding tail append never freezes
+        let maxLive = 64 * 1024
+        let full = String(repeating: "A", count: maxLive)
+        let next = fastBoundedSuffixAppend(full, chunk: "TAIL_OK", maxChars: maxLive)
+        expect(next.hasSuffix("TAIL_OK") && next.count == maxLive, "CaseI: fastBoundedSuffixAppend slides >64KB tail without freezing")
+
+        // 8. SSEEventDecoder decodes lightweight live_usage event (including sessionId & contextWindowTokens)
+        let usageJSON = Data(#"{"seq":77,"payload":{"botId":"bot1","turnId":"turn_1","sessionId":"sess_9","turn":2,"contextTokens":12345,"contextWindowTokens":200000}}"#.utf8)
+        let decodedUsage = SSEEventDecoder.decode(event: "live_usage", rawData: usageJSON, decoder: JSONDecoder())
+        if case let .liveUsage(p)? = decodedUsage?.event {
+            expectEqual(p.botId, "bot1", "CaseI: live_usage botId decoded")
+            expectEqual(p.sessionId, "sess_9", "CaseI: live_usage sessionId decoded")
+            expectEqual(p.contextTokens, 12345, "CaseI: live_usage contextTokens decoded")
+            expectEqual(p.contextWindowTokens, 200000, "CaseI: live_usage contextWindowTokens decoded")
+        } else {
+            expect(false, "CaseI: live_usage decoded")
+        }
+    }
 }

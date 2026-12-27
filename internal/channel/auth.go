@@ -101,11 +101,23 @@ type deviceTokenEntry struct {
 	rawToken string
 }
 
+const (
+	ErrCodeAuthRevoked       = "auth_revoked"
+	ErrCodePeerTokenMismatch = "peer_token_mismatch"
+	ErrCodeTunnelTransient   = "tunnel_transient"
+
+	HeaderPebbleErrorCode  = "X-Pebble-Error-Code"
+	HeaderPebblePeerID     = "X-Pebble-Peer-Id"
+	HeaderPebbleTargetPeer = "X-Pebble-Target-Peer"
+	HeaderIdempotencyKey   = "Idempotency-Key"
+)
+
 type authTokenIndex struct {
-	apiToken     string
-	hasAuth      bool
-	byHash       map[[32]byte]deviceTokenEntry
-	trustedPeers map[mesh.PeerID]struct{}
+	apiToken      string
+	hasAuth       bool
+	byHash        map[[32]byte]deviceTokenEntry
+	revokedByHash map[[32]byte]struct{}
+	trustedPeers  map[mesh.PeerID]struct{}
 }
 
 func scopesAllowAll(scopes []string) bool {
@@ -125,24 +137,19 @@ func scopesAllowAll(scopes []string) bool {
 // and publishes it atomically. Caller must hold s.cfgMu.Lock() (or be in NewHTTPServer).
 func (s *HTTPServer) rebuildAuthTokenIndexLocked() *authTokenIndex {
 	byHash := make(map[[32]byte]deviceTokenEntry, len(s.cfg.DeviceTokens))
+	revokedByHash := make(map[[32]byte]struct{})
 	trustedPeers := make(map[mesh.PeerID]struct{}, len(s.cfg.DeviceTokens))
 	for _, dt := range s.cfg.DeviceTokens {
+		sum, ok := deviceTokenHashKey(dt)
 		if dt.Revoked {
+			if ok {
+				revokedByHash[sum] = struct{}{}
+			}
 			continue
 		}
 		if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
 			if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
 				trustedPeers[pid] = struct{}{}
-			}
-		}
-		var sum [32]byte
-		var ok bool
-		if dt.Token != "" {
-			sum = sha256.Sum256([]byte(dt.Token))
-			ok = true
-		} else if hashSpec := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(dt.TokenHash), "sha256:")); len(hashSpec) == 64 {
-			if n, err := hex.Decode(sum[:], []byte(hashSpec)); err == nil && n == 32 {
-				ok = true
 			}
 		}
 		if !ok {
@@ -162,10 +169,11 @@ func (s *HTTPServer) rebuildAuthTokenIndexLocked() *authTokenIndex {
 		}
 	}
 	idx := &authTokenIndex{
-		apiToken:     s.cfg.APIToken,
-		hasAuth:      s.cfg.APIToken != "" || len(s.cfg.DeviceTokens) > 0,
-		byHash:       byHash,
-		trustedPeers: trustedPeers,
+		apiToken:      s.cfg.APIToken,
+		hasAuth:       s.cfg.APIToken != "" || len(s.cfg.DeviceTokens) > 0,
+		byHash:        byHash,
+		revokedByHash: revokedByHash,
+		trustedPeers:  trustedPeers,
 	}
 	s.authIdx.Store(idx)
 	return idx
@@ -199,74 +207,36 @@ func makeDeviceTokenEntry(dt config.DeviceTokenConfig, sum [32]byte) deviceToken
 	}
 }
 
-// addDeviceTokenToIndexLocked publishes a newly minted token in O(1) once the
-// base snapshot exceeds 128 entries, avoiding O(N^2) rebuilds under high churn
-// while keeping hot-path reads lock-free. Caller must hold s.cfgMu.Lock().
-func (s *HTTPServer) addDeviceTokenToIndexLocked(dt config.DeviceTokenConfig, sum [32]byte) {
-	if dt.Revoked {
-		return
-	}
-	if len(s.cfg.DeviceTokens) <= 128 && !s.hasDynamicTokens.Load() {
-		s.rebuildAuthTokenIndexLocked()
-		return
-	}
-	entry := makeDeviceTokenEntry(dt, sum)
-	s.dynamicTokens.Store(sum, entry)
-	if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
-		if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
-			s.dynamicTrustedPeers.Store(pid, struct{}{})
-		}
-	}
-	s.hasDynamicTokens.Store(true)
-	if idx := s.authIdx.Load(); idx == nil || !idx.hasAuth {
-		s.rebuildAuthTokenIndexLocked()
-	}
-}
-
-// revokeDeviceTokenInIndexLocked removes a revoked token from the lock-free
-// lookup structures. Caller must hold s.cfgMu.Lock().
-func (s *HTTPServer) revokeDeviceTokenInIndexLocked(dt config.DeviceTokenConfig) {
-	if s.hasDynamicTokens.Load() {
-		if sum, ok := deviceTokenHashKey(dt); ok {
-			s.dynamicTokens.Delete(sum)
-		}
-		if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
-			if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
-				s.dynamicTrustedPeers.Delete(pid)
-			}
-		}
-		if idx := s.authIdx.Load(); idx != nil {
-			if sum, ok := deviceTokenHashKey(dt); ok {
-				if _, inBase := idx.byHash[sum]; !inBase {
-					return
-				}
-			}
-		}
-	}
-	s.rebuildAuthTokenIndexLocked()
-}
-
 // syncAuthDeviceTokensFromHub refreshes HTTPServer's in-memory DeviceTokens and
 // lock-free auth index from Hub's merged config (used after portable peer sync
-// adopts peer-minted hashed device tokens or revocation tombstones).
+// adopts peer-minted hashed device tokens or revocation tombstones, or after
+// local mint/revoke via Hub's single write source). Monotonic generation guards
+// against out-of-order stale snapshots overwriting newer auth state.
 func (s *HTTPServer) syncAuthDeviceTokensFromHub() {
 	if s == nil || s.hub == nil {
 		return
 	}
-	snap := s.hub.DeviceTokensSnapshot()
+	snap, gen := s.hub.DeviceTokensSnapshotWithGen()
 	s.cfgMu.Lock()
-	if !config.DeviceTokensEqual(s.cfg.DeviceTokens, snap) {
-		s.cfg.DeviceTokens = snap
-		s.dynamicTokens.Range(func(k, _ any) bool {
-			s.dynamicTokens.Delete(k)
-			return true
-		})
-		s.dynamicTrustedPeers.Range(func(k, _ any) bool {
-			s.dynamicTrustedPeers.Delete(k)
-			return true
-		})
-		s.hasDynamicTokens.Store(false)
-		s.rebuildAuthTokenIndexLocked()
+	if gen > s.deviceTokensGen {
+		s.deviceTokensGen = gen
+		if !config.DeviceTokensEqual(s.cfg.DeviceTokens, snap) {
+			s.cfg.DeviceTokens = snap
+			s.dynamicTokens.Range(func(k, _ any) bool {
+				s.dynamicTokens.Delete(k)
+				return true
+			})
+			s.dynamicRevokedTokens.Range(func(k, _ any) bool {
+				s.dynamicRevokedTokens.Delete(k)
+				return true
+			})
+			s.dynamicTrustedPeers.Range(func(k, _ any) bool {
+				s.dynamicTrustedPeers.Delete(k)
+				return true
+			})
+			s.hasDynamicTokens.Store(false)
+			s.rebuildAuthTokenIndexLocked()
+		}
 	}
 	s.cfgMu.Unlock()
 }
@@ -293,9 +263,54 @@ func sha256StringZeroAlloc(s string) [32]byte {
 }
 
 type authDenial struct {
-	status int
-	code   string
-	reason string
+	status    int
+	code      string
+	reason    string
+	peerID    string
+	retryable bool
+}
+
+func (s *HTTPServer) selfPeerID() string {
+	if s != nil && s.hub != nil {
+		if mn := s.hub.MeshNode(); mn != nil {
+			if pid := mn.PeerID(); !pid.IsZero() {
+				return pid.String()
+			}
+		}
+	}
+	return ""
+}
+
+func peerIDMatchesTarget(selfPeer, targetPeer string) bool {
+	selfPeer = strings.ToLower(strings.TrimSpace(selfPeer))
+	targetPeer = strings.ToLower(strings.TrimSpace(targetPeer))
+	if selfPeer == "" || targetPeer == "" {
+		return true
+	}
+	if selfPeer == targetPeer {
+		return true
+	}
+	if len(targetPeer) >= 8 && strings.HasPrefix(selfPeer, targetPeer) {
+		return true
+	}
+	if len(selfPeer) >= 8 && strings.HasPrefix(targetPeer, selfPeer) {
+		return true
+	}
+	return false
+}
+
+func (s *HTTPServer) isRevokedDeviceTokenHash(idx *authTokenIndex, sum [32]byte) bool {
+	if idx != nil {
+		if _, ok := idx.revokedByHash[sum]; ok {
+			return true
+		}
+	}
+	if s.hasDynamicTokens.Load() {
+		if _, ok := s.dynamicRevokedTokens.Load(sum); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func writeForbidden(w http.ResponseWriter, code, reason string) {
@@ -388,35 +403,63 @@ func (s *HTTPServer) authenticateRequestDetailed(r *http.Request, tunneled bool)
 			if ok {
 				if entry.rawToken != "" && !constantTimeStringEqual(got, entry.rawToken) {
 					return authPrincipal{}, authDenial{
-						status: http.StatusUnauthorized,
-						code:   "invalid_token",
-						reason: "invalid or revoked authentication token",
+						status:    http.StatusUnauthorized,
+						code:      ErrCodeAuthRevoked,
+						reason:    "invalid or revoked authentication token",
+						peerID:    s.selfPeerID(),
+						retryable: false,
 					}, false
 				}
 				if !entry.allowAll && !deviceTokenAllowsRequest(entry.scopes, r.Method, r.URL.Path) {
 					return authPrincipal{}, authDenial{
-						status: http.StatusUnauthorized,
-						code:   "device_scope_denied",
-						reason: fmt.Sprintf("device token scopes [%s] do not allow %s %s", strings.Join(entry.scopes, ", "), r.Method, cleanAPIPath(r.URL.Path)),
+						status:    http.StatusUnauthorized,
+						code:      "device_scope_denied",
+						reason:    fmt.Sprintf("device token scopes [%s] do not allow %s %s", strings.Join(entry.scopes, ", "), r.Method, cleanAPIPath(r.URL.Path)),
+						peerID:    s.selfPeerID(),
+						retryable: false,
 					}, false
 				}
 				return authPrincipal{Kind: principalDevice, TokenID: entry.tokenID, NodeID: entry.nodeID, Scopes: entry.scopes}, authDenial{}, true
 			}
 		}
 		if hasAuth || tunneled {
+			selfPeer := s.selfPeerID()
+			sum := sha256StringZeroAlloc(got)
+			if s.isRevokedDeviceTokenHash(idx, sum) {
+				return authPrincipal{}, authDenial{
+					status:    http.StatusUnauthorized,
+					code:      ErrCodeAuthRevoked,
+					reason:    "authentication token has been revoked",
+					peerID:    selfPeer,
+					retryable: false,
+				}, false
+			}
+			if targetPeer := strings.TrimSpace(r.Header.Get(HeaderPebbleTargetPeer)); targetPeer != "" && selfPeer != "" && !peerIDMatchesTarget(selfPeer, targetPeer) {
+				return authPrincipal{}, authDenial{
+					status:    http.StatusUnauthorized,
+					code:      ErrCodePeerTokenMismatch,
+					reason:    "authentication token does not belong to this peer",
+					peerID:    selfPeer,
+					retryable: true,
+				}, false
+			}
 			return authPrincipal{}, authDenial{
-				status: http.StatusUnauthorized,
-				code:   "invalid_token",
-				reason: "invalid or revoked authentication token",
+				status:    http.StatusUnauthorized,
+				code:      ErrCodeAuthRevoked,
+				reason:    "invalid or revoked authentication token",
+				peerID:    selfPeer,
+				retryable: false,
 			}, false
 		}
 		return authPrincipal{Kind: principalAdmin}, authDenial{}, true
 	}
 	if hasAuth || tunneled {
 		return authPrincipal{}, authDenial{
-			status: http.StatusUnauthorized,
-			code:   "missing_token",
-			reason: "missing authentication token; pass Authorization: Bearer <token> or sign in",
+			status:    http.StatusUnauthorized,
+			code:      ErrCodeAuthRevoked,
+			reason:    "missing authentication token; pass Authorization: Bearer <token> or sign in",
+			peerID:    s.selfPeerID(),
+			retryable: false,
 		}, false
 	}
 	return authPrincipal{Kind: principalAdmin}, authDenial{}, true

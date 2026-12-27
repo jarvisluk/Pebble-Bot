@@ -113,8 +113,79 @@ internal fun PebbleStore.projectTaskOutboxForActiveScope() {
     }
 }
 
+internal fun PebbleStore.projectBotOutboxForActiveScope() {
+    val scopeKey = currentOutboxScope()
+    val grouped = LinkedHashMap<String, MutableList<OutboxBotEntry>>()
+    for (entry in outboxBotEntries) {
+        if (entry.scope == scopeKey) {
+            grouped.getOrPut(entry.botId) { ArrayList() }.add(entry)
+        }
+    }
+    val staleKeys = botOutbox.keys.filter { it !in grouped }
+    for (k in staleKeys) botOutbox.remove(k)
+    for ((bid, list) in grouped) {
+        if (botOutbox[bid] != list) {
+            botOutbox[bid] = list
+        }
+    }
+}
+
+internal fun PebbleStore.acceptedPendingIds(botId: String): Pair<Set<String>, Set<String>> {
+    val scopeKey = currentOutboxScope()
+    val serverIds = HashSet<String>()
+    val clientIds = HashSet<String>()
+    for (entry in outboxBotEntries) {
+        if (entry.scope == scopeKey && entry.botId == botId && entry.status.isAccepted) {
+            clientIds.add(entry.clientMsgId)
+            entry.serverMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { serverIds.add(it) }
+        }
+    }
+    return serverIds to clientIds
+}
+
+internal fun PebbleStore.retireBotOutboxByQueueId(botId: String, itemId: Long, clientMsgId: String? = null) {
+    if (botId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val cid = clientMsgId?.trim().orEmpty()
+    val removed = ArrayList<OutboxBotEntry>()
+    val it = outboxBotEntries.iterator()
+    while (it.hasNext()) {
+        val e = it.next()
+        if (e.scope == scopeKey && e.botId == botId && ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))) {
+            removed.add(e)
+            it.remove()
+        }
+    }
+    if (removed.isNotEmpty()) {
+        removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        projectBotOutboxForActiveScope()
+        persistOutboxAsync()
+    }
+}
+
+internal fun PebbleStore.retireTaskOutboxByQueueId(taskId: String, itemId: Long, clientMsgId: String? = null) {
+    if (taskId.isBlank()) return
+    val scopeKey = currentOutboxScope()
+    val cid = clientMsgId?.trim().orEmpty()
+    val removed = ArrayList<OutboxTaskEntry>()
+    val it = outboxTaskEntries.iterator()
+    while (it.hasNext()) {
+        val e = it.next()
+        if (e.scope == scopeKey && e.taskId == taskId && ((itemId > 0L && e.queueItemId == itemId) || (cid.isNotEmpty() && e.clientMsgId == cid))) {
+            removed.add(e)
+            it.remove()
+        }
+    }
+    if (removed.isNotEmpty()) {
+        removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        projectTaskOutboxForActiveScope()
+        persistOutboxAsync()
+    }
+}
+
 internal fun PebbleStore.projectOutboxForActiveScope() {
     projectTaskOutboxForActiveScope()
+    projectBotOutboxForActiveScope()
     val scopeKey = currentOutboxScope()
     val botIds = outboxBotEntries.asSequence()
         .filter { it.scope == scopeKey }
@@ -135,15 +206,14 @@ internal fun PebbleStore.reconcileAndApplyBotOutbox(
     candidateMessages: List<ChatMessage>,
 ): List<ChatMessage> {
     val scopeKey = currentOutboxScope()
+    val durableOnly = candidateMessages.filterNot { isSyntheticLocalMessage(it) }
     val matching = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId }
-    val queuedClientIds = botById(botId)?.queuedItems.orEmpty()
-        .mapNotNullTo(HashSet()) { it.clientMsgId?.takeIf(String::isNotBlank) }
-    val hasLocalPlaceholder = candidateMessages.any { isSyntheticLocalMessage(it) }
-    if (matching.isEmpty() && queuedClientIds.isEmpty() && !hasLocalPlaceholder) return candidateMessages
+    if (matching.isEmpty()) return durableOnly
     val res = reconcileBotMessagesWithOutbox(
-        messages = candidateMessages,
+        messages = durableOnly,
         outboxEntries = matching,
-        queuedClientMsgIds = queuedClientIds,
+        queuedClientMsgIds = emptySet(),
+        serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho,
     )
     if (res.resolvedEntries.isNotEmpty()) {
         val resolvedIds = res.resolvedEntries.mapTo(HashSet()) { it.clientMsgId }
@@ -151,9 +221,10 @@ internal fun PebbleStore.reconcileAndApplyBotOutbox(
         for (r in res.resolvedEntries) {
             cleanupOutboxAttachmentsAsync(r.attachments)
         }
+        projectBotOutboxForActiveScope()
         persistOutboxAsync()
     }
-    return res.messages
+    return durableOnly
 }
 
 internal fun PebbleStore.resolveBotOutboxForIncomingMessage(
@@ -162,12 +233,17 @@ internal fun PebbleStore.resolveBotOutboxForIncomingMessage(
     matchedClientMsgId: String? = null,
 ) {
     if (botId.isBlank() || isSyntheticLocalMessage(msg)) return
+    val scopeKey = currentOutboxScope()
     val cids = HashSet<String>()
     msg.clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { cids.add(it) }
     matchedClientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { cids.add(it) }
-    if (cids.isEmpty() && msg.role == "user") {
-        val scopeKey = currentOutboxScope()
-        val matching = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId }
+    val matching = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId }
+    if (msg.id.isNotEmpty()) {
+        for (entry in matching) {
+            if (entry.serverMsgId == msg.id) cids.add(entry.clientMsgId)
+        }
+    }
+    if (cids.isEmpty() && !serverSupportsClientMsgIDEcho && msg.role == "user") {
         val fallback = matching.firstOrNull { it.status != MessageSendStatus.FAILED && isLegacyFallbackMatch(it.toChatMessage(), msg) }
             ?: matching.firstOrNull { it.status == MessageSendStatus.FAILED && isLegacyFallbackMatch(it.toChatMessage(), msg) }
         if (fallback != null) cids.add(fallback.clientMsgId)
@@ -196,6 +272,7 @@ internal fun PebbleStore.resolveBotOutboxByClientMsgId(
     }
     if (removed.isNotEmpty()) {
         removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        projectBotOutboxForActiveScope()
         persistOutboxAsync()
     }
     if (removeLocalPlaceholder) {
@@ -204,13 +281,8 @@ internal fun PebbleStore.resolveBotOutboxByClientMsgId(
 }
 
 internal fun PebbleStore.resolveBotOutboxFromQueuedItems(botId: String, queuedItems: List<QueuedItem>?) {
-    if (botId.isBlank() || queuedItems.isNullOrEmpty()) return
-    for (item in queuedItems) {
-        val cid = item.clientMsgId?.trim().orEmpty()
-        if (cid.isNotEmpty()) {
-            resolveBotOutboxByClientMsgId(botId, cid, removeLocalPlaceholder = true)
-        }
-    }
+    // Durable-only retirement: bot_status.queuedItems NEVER destroys in-memory outbox entries.
+    // Pure view projection reads (msgs[botId], queuedItems, botOutbox[botId]) directly.
 }
 
 internal fun PebbleStore.removeBotOutboxForBot(botId: String) {
@@ -220,6 +292,7 @@ internal fun PebbleStore.removeBotOutboxForBot(botId: String) {
     if (removed.isNotEmpty()) {
         outboxBotEntries.removeAll { it.scope == scopeKey && it.botId == botId }
         removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        projectBotOutboxForActiveScope()
         persistOutboxAsync()
     }
 }
@@ -239,38 +312,17 @@ internal fun PebbleStore.removeOutboxForScope(scopeKey: String) {
     removedBots.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
     removedTasks.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
     projectTaskOutboxForActiveScope()
+    projectBotOutboxForActiveScope()
     persistOutboxAsync()
 }
 
 internal fun PebbleStore.upsertLocalBotMessage(botId: String, localMsg: ChatMessage) {
-    val cur = msgs[botId].orEmpty()
-    val idx = cur.indexOfFirst {
-        it.id == localMsg.id ||
-            (isSyntheticLocalMessage(it) && !localMsg.clientMsgId.isNullOrBlank() && it.clientMsgId == localMsg.clientMsgId)
-    }
-    val next = if (idx >= 0) {
-        ArrayList<ChatMessage>(cur.size).apply {
-            addAll(cur)
-            this[idx] = localMsg
-        }
-    } else {
-        ArrayList<ChatMessage>(cur.size + 1).apply {
-            addAll(cur)
-            insertMessageOrdered(this, localMsg)
-        }
-    }
-    setBotMessagesDirect(botId, next)
+    // Pure projection: msgs[botId] stores durable messages only; update botOutbox state map instead.
+    projectBotOutboxForActiveScope()
 }
 
 internal fun PebbleStore.removeLocalBotMessage(botId: String, clientMsgId: String) {
-    val cur = msgs[botId] ?: return
-    val localId = localMessageIdFor(clientMsgId)
-    val next = cur.filterNot {
-        it.id == localId || (isSyntheticLocalMessage(it) && it.clientMsgId == clientMsgId)
-    }
-    if (next.size != cur.size) {
-        setBotMessagesDirect(botId, next)
-    }
+    projectBotOutboxForActiveScope()
 }
 
 internal fun PebbleStore.submitChatMessageImpl(
@@ -511,12 +563,16 @@ private suspend fun PebbleStore.executeBotOutboxSend(
             )
         }
 
-        // Send succeeded!
+        // Send succeeded! Monotonic durable-only retirement.
         val trimmed = entry.text.trim()
-        val isQueued = isQueuedAppliedMode(resp.appliedMode)
-        val isInstantCommand = resp.accepted != true
+        val cls = classifySendResponse(
+            accepted = resp.accepted,
+            appliedMode = resp.appliedMode,
+            queueItemId = resp.queueItemId,
+            messageId = resp.messageId,
+        )
 
-        if (isInstantCommand) {
+        if (cls.isInstantCommand) {
             if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") ||
                     trimmed.startsWith("/mode ") ||
                     trimmed.startsWith("/project ")) &&
@@ -537,60 +593,70 @@ private suspend fun PebbleStore.executeBotOutboxSend(
             if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) {
                 runCatching { refreshBots() }
             }
+            val removed = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+            outboxBotEntries.removeAll { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+            removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+            projectBotOutboxForActiveScope()
+            persistOutboxAsync()
+            return
         }
 
-        // Remove entry from durable outbox & clean up cached attachment copies
-        val removed = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
-        outboxBotEntries.removeAll { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
-        removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        // Check if durable message already arrived via SSE.
+        val cur = msgs[botId].orEmpty()
+        val localSnapshot = entry.toChatMessage()
+        val alreadyHasRemote = currentOutboxScope() == scopeKey && cur.any { m ->
+            !isSyntheticLocalMessage(m) && (
+                (cls.serverMsgId.isNotEmpty() && m.id == cls.serverMsgId) ||
+                    m.clientMsgId == clientMsgId ||
+                    (!serverSupportsClientMsgIDEcho && isLegacyFallbackMatch(localSnapshot, m))
+                )
+        }
+        if (alreadyHasRemote) {
+            val removed = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+            outboxBotEntries.removeAll { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+            removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+            projectBotOutboxForActiveScope()
+            persistOutboxAsync()
+            return
+        }
+
+        val curIdx = outboxBotEntries.indexOfFirst { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+        if (cls.isQueued) {
+            if (curIdx >= 0) {
+                outboxBotEntries[curIdx] = outboxBotEntries[curIdx].copy(
+                    status = MessageSendStatus.ACCEPTED_QUEUED,
+                    queueItemId = if (cls.queueItemId > 0L) cls.queueItemId else outboxBotEntries[curIdx].queueItemId,
+                    error = null,
+                )
+            }
+            projectBotOutboxForActiveScope()
+            persistOutboxAsync()
+            return
+        }
+
+        if (curIdx >= 0) {
+            outboxBotEntries[curIdx] = outboxBotEntries[curIdx].copy(
+                status = MessageSendStatus.ACCEPTED_DURABLE_PENDING,
+                serverMsgId = cls.serverMsgId.ifEmpty { outboxBotEntries[curIdx].serverMsgId },
+                error = null,
+            )
+        }
+        projectBotOutboxForActiveScope()
         persistOutboxAsync()
 
         if (currentOutboxScope() == scopeKey) {
-            if (isQueued || isInstantCommand) {
-                removeLocalBotMessage(botId, clientMsgId)
-            } else {
-                val cur = msgs[botId].orEmpty()
-                val serverMsgId = resp.messageId?.trim().orEmpty()
-                val localSnapshot = entry.toChatMessage()
-                val alreadyHasRemote = cur.any { m ->
-                    !isSyntheticLocalMessage(m) && (
-                        (serverMsgId.isNotEmpty() && m.id == serverMsgId) ||
-                            m.clientMsgId == clientMsgId ||
-                            isLegacyFallbackMatch(localSnapshot, m)
-                        )
+            if (resp.deduplicated == true) {
+                scope.launch { runCatching { loadMessages(botId, force = true) } }
+            }
+            // Safety reconcile in case SSE message event was missed while reconnecting.
+            scope.launch {
+                delay(1500L)
+                if (currentOutboxScope() != scopeKey || !isConnected) return@launch
+                val stillPending = outboxBotEntries.any {
+                    it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId
                 }
-                if (alreadyHasRemote) {
-                    removeLocalBotMessage(botId, clientMsgId)
-                } else if (serverMsgId.isNotEmpty()) {
-                    val localId = localMessageIdFor(clientMsgId)
-                    val localIdx = cur.indexOfFirst { it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == clientMsgId) }
-                    if (localIdx >= 0) {
-                        val updatedLocal = upgradeLocalMessageOnConfirm(cur[localIdx], serverMsgId, entry)
-                        val next = ArrayList<ChatMessage>(cur.size).apply {
-                            addAll(cur)
-                            this[localIdx] = updatedLocal
-                        }
-                        setBotMessagesDirect(botId, next)
-                        messageEtags.remove(botId)
-                        scheduleBotCachePersist(botId)
-                    }
-                    if (resp.deduplicated == true) {
-                        scope.launch { runCatching { loadMessages(botId, force = true) } }
-                    }
-                } else {
-                    // Ultra-legacy backend returned accepted:true without messageId:
-                    // schedule a safety refresh if SSE does not replace the placeholder shortly.
-                    val localId = localMessageIdFor(clientMsgId)
-                    scope.launch {
-                        delay(1500L)
-                        if (currentOutboxScope() != scopeKey || !isConnected) return@launch
-                        val stillLocal = msgs[botId].orEmpty().any {
-                            it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == clientMsgId)
-                        }
-                        if (stillLocal) {
-                            runCatching { loadMessages(botId, force = true) }
-                        }
-                    }
+                if (stillPending) {
+                    runCatching { loadMessages(botId, force = true) }
                 }
             }
         }
@@ -598,7 +664,7 @@ private suspend fun PebbleStore.executeBotOutboxSend(
         throw ce
     } catch (e: Throwable) {
         val failIdx = outboxBotEntries.indexOfFirst { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
-        if (failIdx >= 0) {
+        if (failIdx >= 0 && !outboxBotEntries[failIdx].status.isAccepted) {
             val errMsg = errText(e, t("msgSendFailed"))
             val failedEntry = outboxBotEntries[failIdx].copy(
                 status = MessageSendStatus.FAILED,
@@ -606,7 +672,7 @@ private suspend fun PebbleStore.executeBotOutboxSend(
             )
             outboxBotEntries[failIdx] = failedEntry
             if (currentOutboxScope() == scopeKey) {
-                upsertLocalBotMessage(botId, failedEntry.toChatMessage())
+                projectBotOutboxForActiveScope()
             }
             persistOutboxAsync()
         }
@@ -642,8 +708,13 @@ internal fun PebbleStore.reconcileTaskOutbox(taskId: String, events: List<BotTas
     val scopeKey = currentOutboxScope()
     val entries = outboxTaskEntries.filter { it.scope == scopeKey && it.taskId == taskId }
     if (entries.isEmpty()) return
-    val queuedIds = queuedItems.orEmpty().mapNotNullTo(HashSet()) { it.clientMsgId?.takeIf(String::isNotBlank) }
-    val res = reconcileTaskOutboxWithEvents(entries, events, queuedIds)
+    // Durable-only retirement: queuedItems never retire task outbox entries.
+    val res = reconcileTaskOutboxWithEvents(
+        outboxEntries = entries,
+        events = events,
+        queuedClientMsgIds = emptySet(),
+        serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho,
+    )
     if (res.resolvedEntries.isNotEmpty()) {
         val resolvedIds = res.resolvedEntries.mapTo(HashSet()) { it.clientMsgId }
         outboxTaskEntries.removeAll { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId in resolvedIds }
@@ -805,20 +876,40 @@ private suspend fun PebbleStore.executeTaskOutboxSend(
             )
         }
 
-        if (!isQueuedAppliedMode(updatedTask.appliedMode)) {
-            val lastSeq = taskFetchedSeq[taskId] ?: 0L
-            runCatching { fetchTaskEvents(taskId, afterSeq = lastSeq) }
+        val cls = classifySendResponse(
+            accepted = true,
+            appliedMode = updatedTask.appliedMode,
+            queueItemId = updatedTask.queueItemId,
+            messageId = null,
+        )
+        val curIdx = outboxTaskEntries.indexOfFirst { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
+        if (cls.isQueued) {
+            if (curIdx >= 0) {
+                outboxTaskEntries[curIdx] = outboxTaskEntries[curIdx].copy(
+                    status = MessageSendStatus.ACCEPTED_QUEUED,
+                    queueItemId = if (cls.queueItemId > 0L) cls.queueItemId else outboxTaskEntries[curIdx].queueItemId,
+                    error = null,
+                )
+            }
+            projectTaskOutboxForActiveScope()
+            persistOutboxAsync()
+            return
         }
-        val removed = outboxTaskEntries.filter { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
-        outboxTaskEntries.removeAll { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
-        removed.forEach { cleanupOutboxAttachmentsAsync(it.attachments) }
+        if (curIdx >= 0) {
+            outboxTaskEntries[curIdx] = outboxTaskEntries[curIdx].copy(
+                status = MessageSendStatus.ACCEPTED_DURABLE_PENDING,
+                error = null,
+            )
+        }
         projectTaskOutboxForActiveScope()
         persistOutboxAsync()
+        val lastSeq = taskFetchedSeq[taskId] ?: 0L
+        runCatching { fetchTaskEvents(taskId, afterSeq = lastSeq) }
     } catch (ce: CancellationException) {
         throw ce
     } catch (e: Throwable) {
         val failIdx = outboxTaskEntries.indexOfFirst { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
-        if (failIdx >= 0) {
+        if (failIdx >= 0 && !outboxTaskEntries[failIdx].status.isAccepted) {
             val errMsg = errText(e, t("taskSendFailed"))
             outboxTaskEntries[failIdx] = outboxTaskEntries[failIdx].copy(
                 status = MessageSendStatus.FAILED,

@@ -1,0 +1,1249 @@
+package config
+
+import (
+	"bot-hub/internal/project"
+	"cmp"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// PortableChangeFlags records which top-level sections of HubConfig are
+// modified by a PortableMergePlan so callers (such as Hub) do not have to
+// snapshot and diff 20+ fields manually.
+type PortableChangeFlags struct {
+	DefaultHarness         bool
+	CustomHarnesses        bool
+	DefaultModels          bool
+	DesktopWorker          bool
+	SubagentWorker         bool
+	SessionContext         bool
+	DefaultPermissionMode  bool
+	DefaultRunningSendMode bool
+	CoordinatorCanApprove  bool
+	Memory                 bool
+	BackgroundModel        bool
+	VoicePolishModel       bool
+	VoiceASR               bool
+	MeshSchedule           bool
+	DeviceTokens           bool
+	VaultSecurity          bool
+	UIMode                 bool
+	Projects               bool
+	PrimaryBot             bool
+	PinnedBots             bool
+	Bots                   bool
+}
+
+// PortableBotMetaDelta describes the portable metadata update for a single bot
+// resulting from a PortableMergePlan.
+type PortableBotMetaDelta struct {
+	BotID            string
+	Deleted          bool
+	Upsert           bool
+	ResurrectLocal   bool
+	UseLocalClock    bool
+	UpdatedAt        string
+	UpdatedBy        string
+	DeletedSchedules []string
+	Bot              BotConfig
+}
+
+// PortableProjectMetaDelta describes the portable metadata update for a single
+// project resulting from a PortableMergePlan.
+type PortableProjectMetaDelta struct {
+	ProjectID string
+	Deleted   bool
+	Upsert    bool
+	UpdatedAt string
+	UpdatedBy string
+	Project   project.ProjectConfig
+}
+
+// PortableMetaDelta captures the exact portableMeta state transitions computed
+// during PlanPortableMerge so Hub can apply them directly without recomputing
+// merge decisions.
+type PortableMetaDelta struct {
+	PrimaryBotID        string
+	PrimaryBotUpdatedAt string
+	Bots                []PortableBotMetaDelta
+	Projects            []PortableProjectMetaDelta
+}
+
+// HasUpdates reports whether the delta contains any metadata transitions.
+func (d PortableMetaDelta) HasUpdates() bool {
+	return d.PrimaryBotID != "" || len(d.Bots) > 0 || len(d.Projects) > 0
+}
+
+type plannedBotOp struct {
+	id          string
+	deleted     bool
+	resolved    BotConfig
+	appliedPB   PortableBotConfig
+	localMeta   PortableBotMeta
+	forceRemote bool
+}
+
+// PortableMergePlan is an immutable, precomputed merge plan produced by
+// PlanPortableMerge without mutating the input HubConfig. It can be applied
+// atomically to in-memory config (ApplyToMemory) and on-disk raw config
+// (ApplyToRaw) without double-running merge logic or rolling back on failure.
+type PortableMergePlan struct {
+	Result    PortableApplyResult
+	Changes   PortableChangeFlags
+	MetaDelta PortableMetaDelta
+
+	nextDefHarness        string
+	nextDefHarnessAt      string
+	nextCustomHarnesses   []CustomHarnessConfig
+	nextCustomHarnessesAt string
+	nextDefModel          string
+	nextDefModels         map[string]string
+	nextDefModelsAt       string
+	nextDeskHarness       string
+	nextDeskModel         string
+	nextDeskWorkerAt      string
+	nextSubHarness        string
+	nextSubModel          string
+	nextSubWorkerAt       string
+	nextSessionCtx        *SessionContextConfig
+	nextDefPerm           string
+	nextDefPermAt         string
+	nextDefRunSend        string
+	nextDefRunSendAt      string
+	nextCoordApprove      *bool
+	nextCoordApproveAt    string
+	nextMem               *MemoryConfig
+	nextBGModel           *BackgroundModelConfig
+	nextVoicePolish       *BackgroundModelConfig
+	nextVoiceASR          *VoiceASRConfig
+	nextMesh              *MeshConfig
+	nextDeviceTokens      []DeviceTokenConfig
+	bundleDeviceTokens    []DeviceTokenConfig
+	nextVaultSecurity     *VaultSecurityConfig
+	nextUIMode            *UIModeConfig
+	nextProjects          []project.ProjectConfig
+	nextPrimary           string
+	nextPinned            []string
+	nextPinnedAt          string
+
+	botsSliceChanged bool
+	nextBots         []BotConfig
+	botOps           []plannedBotOp
+}
+
+// PlanPortableMerge computes a pure merge plan for applying bundle to cfg
+// without mutating cfg.
+func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApplyOptions) (*PortableMergePlan, error) {
+	plan := &PortableMergePlan{}
+	if cfg == nil {
+		return plan, nil
+	}
+
+	remoteHost := strings.TrimSpace(bundle.SourceHost)
+	localHost := strings.TrimSpace(opts.LocalHost)
+	if localHost == "" && cfg.Node != nil {
+		localHost = strings.TrimSpace(cfg.Node.ID)
+	}
+
+	nextDefHarness, nextDefHarnessAt, defHarnessChanged := applyPortableDefaultHarness(
+		cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt,
+		bundle.DefaultHarness, bundle.DefaultHarnessUpdatedAt,
+		remoteHost, localHost,
+	)
+	if defHarnessChanged {
+		plan.Changes.DefaultHarness = true
+		plan.nextDefHarness, plan.nextDefHarnessAt = nextDefHarness, nextDefHarnessAt
+		plan.Result.Changed = true
+	}
+
+	nextCustomHarnesses, nextCustomHarnessesAt, customHarnessesChanged := applyPortableCustomHarnesses(
+		cfg.CustomHarnesses, cfg.CustomHarnessesUpdatedAt,
+		bundle.CustomHarnesses, bundle.CustomHarnessesUpdatedAt,
+		remoteHost, localHost,
+	)
+	if customHarnessesChanged {
+		plan.Changes.CustomHarnesses = true
+		plan.nextCustomHarnesses, plan.nextCustomHarnessesAt = nextCustomHarnesses, nextCustomHarnessesAt
+		plan.Result.Changed = true
+	}
+
+	nextDefModel, nextDefModels, nextDefModelsAt, defModelsChanged := applyPortableDefaultModels(
+		cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt,
+		bundle.DefaultModel, bundle.DefaultModels, bundle.DefaultModelsUpdatedAt,
+		remoteHost, localHost,
+	)
+	if defModelsChanged {
+		plan.Changes.DefaultModels = true
+		plan.nextDefModel, plan.nextDefModels, plan.nextDefModelsAt = nextDefModel, nextDefModels, nextDefModelsAt
+		plan.Result.Changed = true
+	}
+
+	nextDeskHarness, nextDeskModel, nextDeskWorkerAt, deskWorkerChanged := applyPortableDesktopWorker(
+		cfg.DesktopHarness, cfg.DesktopModel, cfg.DesktopWorkerUpdatedAt,
+		bundle.DesktopHarness, bundle.DesktopModel, bundle.DesktopWorkerUpdatedAt,
+		remoteHost, localHost,
+	)
+	if deskWorkerChanged {
+		plan.Changes.DesktopWorker = true
+		plan.nextDeskHarness, plan.nextDeskModel, plan.nextDeskWorkerAt = nextDeskHarness, nextDeskModel, nextDeskWorkerAt
+		plan.Result.Changed = true
+	}
+
+	nextSubHarness, nextSubModel, nextSubWorkerAt, subWorkerChanged := applyPortableSubagentWorker(
+		cfg.SubagentHarness, cfg.SubagentModel, cfg.SubagentWorkerUpdatedAt,
+		bundle.SubagentHarness, bundle.SubagentModel, bundle.SubagentWorkerUpdatedAt,
+		remoteHost, localHost,
+	)
+	if subWorkerChanged {
+		plan.Changes.SubagentWorker = true
+		plan.nextSubHarness, plan.nextSubModel, plan.nextSubWorkerAt = nextSubHarness, nextSubModel, nextSubWorkerAt
+		plan.Result.Changed = true
+	}
+
+	// Build a read-only view of effective defaults for bot inheritance calculations.
+	effCfg := HubConfig{
+		ProjectRoot:    cfg.ProjectRoot,
+		DefaultHarness: cfg.DefaultHarness,
+		DefaultModel:   cfg.DefaultModel,
+		DefaultModels:  cfg.DefaultModels,
+	}
+	if defHarnessChanged {
+		effCfg.DefaultHarness = nextDefHarness
+	}
+	if defModelsChanged {
+		effCfg.DefaultModel = nextDefModel
+		effCfg.DefaultModels = nextDefModels
+	}
+
+	needBotWorkingCopy := defHarnessChanged || defModelsChanged || (!bundle.SettingsOnly && len(bundle.Bots) > 0)
+	var workBots []BotConfig
+	if needBotWorkingCopy {
+		workBots = make([]BotConfig, len(cfg.Bots))
+		copy(workBots, cfg.Bots)
+		if defHarnessChanged || defModelsChanged {
+			effHarness := effCfg.EffectiveDefaultHarness()
+			for i := range workBots {
+				if workBots[i].HarnessInherited {
+					workBots[i].Harness = effHarness
+				}
+				if workBots[i].ModelInherited {
+					workBots[i].Model = effCfg.DefaultModelFor(workBots[i].Harness)
+				}
+			}
+			plan.botsSliceChanged = true
+		}
+	}
+
+	var (
+		skippedBots map[string]bool
+		addedSet    map[string]bool
+		updatedSet  map[string]bool
+	)
+	if !bundle.SettingsOnly && len(bundle.Bots) > 0 {
+		byID := make(map[string]int, len(workBots))
+		for i, b := range workBots {
+			byID[b.ID] = i
+		}
+		defHarness := cmp.Or(strings.TrimSpace(effCfg.DefaultHarness), "opencode")
+		for _, pb := range bundle.Bots {
+			id := strings.TrimSpace(pb.ID)
+			if id == "" || !isBotIDValid(id) {
+				continue
+			}
+			if opts.SkipBots[id] {
+				if skippedBots == nil {
+					skippedBots = make(map[string]bool)
+				}
+				skippedBots[id] = true
+				plan.Result.SkippedBots = append(plan.Result.SkippedBots, id)
+				if idx, ok := byID[id]; ok {
+					plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
+						BotID:          id,
+						ResurrectLocal: true,
+						UpdatedBy:      localHost,
+						Bot:            workBots[idx],
+					})
+				}
+				continue
+			}
+			localMeta, forceRemote, mergeMode := opts.LocalBotMeta[id], opts.ForceRemoteBots[id], opts.MergeBots[id]
+			by := strings.TrimSpace(pb.UpdatedBy)
+			if by == "" {
+				by = remoteHost
+			}
+			if pb.Deleted {
+				if idx, exists := byID[id]; exists {
+					if !forceRemote && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+						if skippedBots == nil {
+							skippedBots = make(map[string]bool)
+						}
+						skippedBots[id] = true
+						plan.Result.SkippedBots = append(plan.Result.SkippedBots, id)
+						continue
+					}
+					workBots = append(workBots[:idx], workBots[idx+1:]...)
+					delete(byID, id)
+					for i, b := range workBots {
+						byID[b.ID] = i
+					}
+					plan.botsSliceChanged = true
+					plan.Changes.Bots = true
+					plan.Result.Changed = true
+					plan.Result.Deleted = append(plan.Result.Deleted, id)
+					plan.Result.Updated = append(plan.Result.Updated, id)
+					plan.Result.NeedsWorkspaceGlue = true
+					plan.botOps = append(plan.botOps, plannedBotOp{id: id, deleted: true})
+					plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
+						BotID:     id,
+						Deleted:   true,
+						UpdatedAt: pb.UpdatedAt,
+						UpdatedBy: by,
+					})
+				} else {
+					plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
+						BotID:     id,
+						Deleted:   true,
+						UpdatedAt: pb.UpdatedAt,
+						UpdatedBy: by,
+					})
+				}
+				continue
+			}
+			name := cmp.Or(strings.TrimSpace(pb.Name), id)
+			projTarget, ptErr := NormalizeProjectTarget(pb.ProjectTarget)
+			zzSet(ptErr != nil, &projTarget, "")
+			remoteAllowed := SanitizePortableAllowedProjects(pb.AllowedProjects)
+			remoteEnvRefs := SanitizePortableEnvRefs(pb.EnvRefs)
+			remoteBins := SanitizePortableBins(pb.RequiresBins)
+			remoteSetupCmd := strings.TrimSpace(pb.SetupCommand)
+			remoteAutoApprove := cloneBoolPtr(pb.AutoApprove)
+			remotePermMode := sanitizePortablePermissionMode(pb.PermissionMode)
+			remoteTimeoutSec := pb.TimeoutSec
+			if remoteTimeoutSec < 0 {
+				remoteTimeoutSec = 0
+			}
+			remoteBrowserMode := sanitizePortableBrowserMode(pb.BrowserMode)
+			remoteCoordApprove := cloneBoolPtr(pb.CoordinatorCanApprove)
+			remoteSessionCtx := ExportPortableSessionContext(pb.SessionContext)
+			if remoteSessionCtx != nil && ValidateSessionContextConfig(remoteSessionCtx) != nil {
+				remoteSessionCtx = nil
+			}
+			if idx, exists := byID[id]; exists {
+				if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
+					if skippedBots == nil {
+						skippedBots = make(map[string]bool)
+					}
+					skippedBots[id] = true
+					plan.Result.SkippedBots = append(plan.Result.SkippedBots, id)
+					continue
+				}
+				cur := workBots[idx]
+				mergedScheds := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote)
+				curAllowed := SanitizePortableAllowedProjects(cur.AllowedProjects)
+				curEnvRefs := SanitizePortableEnvRefs(cur.EnvRefs)
+				curBins := SanitizePortableBins(cur.RequiresBins)
+				curSetupCmd := strings.TrimSpace(cur.SetupCommand)
+				nextName := name
+				curPermMode := sanitizePortablePermissionMode(cur.PermissionMode)
+				curTimeoutSec := portableBotTimeoutSec(cur)
+				curBrowserMode := sanitizePortableBrowserMode(cur.BrowserMode)
+				curSessionCtx := ExportPortableSessionContext(cur.SessionContext)
+				curRawHarness := portableBotHarness(cur)
+				curRawModel := portableBotModel(cur)
+				curModelOpts := SanitizePortableModelOptions(cur.ModelOptions)
+				curHarnessWasInherited := cur.HarnessInherited || strings.TrimSpace(cur.Harness) == ""
+				curModelWasInherited := cur.ModelInherited || strings.TrimSpace(cur.Model) == ""
+				nextHarness, nextHarnessInherited := cur.Harness, cur.HarnessInherited
+				if pb.Harness != nil {
+					if rh := strings.TrimSpace(*pb.Harness); !ContainsEnvRef(rh) {
+						if !mergeMode || curRawHarness == "" {
+							if rh == "" {
+								if !curHarnessWasInherited {
+									nextHarness, nextHarnessInherited = defHarness, true
+								}
+							} else {
+								nextHarness, nextHarnessInherited = rh, false
+							}
+						}
+					}
+				}
+				nextModel, nextModelInherited := cur.Model, cur.ModelInherited
+				if pb.Model != nil {
+					if rm := strings.TrimSpace(*pb.Model); !ContainsEnvRef(rm) && !ContainsEnvRef(cur.Model) {
+						if !mergeMode || curRawModel == "" {
+							if rm == "" {
+								if !curModelWasInherited || nextHarness != cur.Harness {
+									nextModel, nextModelInherited = effCfg.DefaultModelFor(nextHarness), true
+								}
+							} else {
+								nextModel, nextModelInherited = rm, false
+							}
+						}
+					}
+				} else if nextHarness != cur.Harness && curModelWasInherited {
+					nextModel = effCfg.DefaultModelFor(nextHarness)
+				}
+				nextModelOpts := curModelOpts
+				if pb.ModelOptions != nil {
+					remOpts := SanitizePortableModelOptions(*pb.ModelOptions)
+					if mergeMode {
+						nextModelOpts = mergePortableModelOptions(curModelOpts, remOpts)
+					} else {
+						nextModelOpts = remOpts
+					}
+				}
+				curSubHarness, curSubModel := strings.TrimSpace(cur.SubagentHarness), strings.TrimSpace(cur.SubagentModel)
+				nextSubHarness, nextSubModel := curSubHarness, curSubModel
+				if pb.SubagentHarness != nil {
+					if rh := strings.TrimSpace(*pb.SubagentHarness); !ContainsEnvRef(rh) && !ContainsEnvRef(cur.SubagentHarness) {
+						if !mergeMode || curSubHarness == "" {
+							nextSubHarness = rh
+						}
+					}
+				}
+				if pb.SubagentModel != nil {
+					if rm := strings.TrimSpace(*pb.SubagentModel); ValidateModelID(rm) == nil && !ContainsEnvRef(rm) && !ContainsEnvRef(cur.SubagentModel) {
+						if !mergeMode || curSubModel == "" {
+							nextSubModel = rm
+						}
+					}
+				}
+				curDeskTarget, _ := NormalizeDesktopTarget(cur.DesktopTarget)
+				nextDeskTarget := curDeskTarget
+				if pb.DesktopTarget != nil {
+					if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
+						if !mergeMode || curDeskTarget == "" {
+							nextDeskTarget = normDT
+						}
+					}
+				}
+				nextRawHarness := portableBotHarness(BotConfig{Harness: nextHarness, HarnessInherited: nextHarnessInherited})
+				nextRawModel := portableBotModel(BotConfig{Model: nextModel, ModelInherited: nextModelInherited})
+				nextTag, _ := NormalizeBotTag(pb.Tag)
+				nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteBins, remoteSetupCmd
+				nextAutoApprove, nextPermMode, nextTimeoutSec, nextBrowserMode, nextCoordApprove, nextSessionCtx := remoteAutoApprove, remotePermMode, remoteTimeoutSec, remoteBrowserMode, remoteCoordApprove, remoteSessionCtx
+				if mergeMode {
+					zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
+					zzSet(strings.TrimSpace(cur.Tag) != "", &nextTag, cur.Tag)
+					zzSet(strings.TrimSpace(cur.Description) != "", &nextDesc, cur.Description)
+					zzSet(strings.TrimSpace(cur.Avatar) != "", &nextAvatar, cur.Avatar)
+					zzSet(strings.TrimSpace(cur.Color) != "", &nextColor, cur.Color)
+					nextPrivate, nextWorkspaceSandbox = cur.PrivateSessions || pb.PrivateSessions, cur.WorkspaceSandbox || pb.WorkspaceSandbox
+					zzSet(strings.TrimSpace(cur.ProjectTarget) != "", &nextProjTarget, cur.ProjectTarget)
+					nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
+					nextEnvRefs = mergePortableEnvRefs(curEnvRefs, remoteEnvRefs)
+					nextBins = mergePortableBins(curBins, remoteBins)
+					zzSet(curSetupCmd != "", &nextSetupCmd, curSetupCmd)
+					if cur.AutoApprove != nil {
+						nextAutoApprove = cloneBoolPtr(cur.AutoApprove)
+					}
+					zzSet(curPermMode != "", &nextPermMode, curPermMode)
+					zzSet(curTimeoutSec > 0, &nextTimeoutSec, curTimeoutSec)
+					zzSet(curBrowserMode != "", &nextBrowserMode, curBrowserMode)
+					if cur.CoordinatorCanApprove != nil {
+						nextCoordApprove = cloneBoolPtr(cur.CoordinatorCanApprove)
+					}
+					if curSessionCtx != nil {
+						nextSessionCtx = curSessionCtx
+					}
+				}
+				runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts) || curSubHarness != nextSubHarness || curSubModel != nextSubModel || curDeskTarget != nextDeskTarget
+				if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !sessionContextEqual(curSessionCtx, nextSessionCtx) || !schedulesEqual(cur.Schedules, mergedScheds) {
+					if cur.Harness != nextHarness {
+						plan.Result.NeedsWorkspaceGlue = true
+					}
+					cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.DesktopTarget, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextDeskTarget, nextProjTarget
+					cur.Harness, cur.HarnessInherited = nextHarness, nextHarnessInherited
+					cur.Model, cur.ModelInherited = nextModel, nextModelInherited
+					cur.ModelOptions = CloneModelOptions(nextModelOpts)
+					cur.SubagentHarness, cur.SubagentModel = nextSubHarness, nextSubModel
+					cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
+					cur.EnvRefs = CloneEnvRefs(nextEnvRefs)
+					cur.RequiresBins = CloneStringSlice(nextBins)
+					cur.SetupCommand = nextSetupCmd
+					cur.AutoApprove = cloneBoolPtr(nextAutoApprove)
+					cur.PermissionMode = nextPermMode
+					if nextTimeoutSec > 0 {
+						cur.TimeoutSec, cur.TimeoutInherited = nextTimeoutSec, false
+					} else {
+						cur.TimeoutSec, cur.TimeoutInherited = DefaultBotTimeoutSec, true
+					}
+					cur.BrowserMode = nextBrowserMode
+					cur.CoordinatorCanApprove = cloneBoolPtr(nextCoordApprove)
+					cur.SessionContext = ExportPortableSessionContext(nextSessionCtx)
+					cur.Schedules = mergedScheds
+					workBots[idx] = cur
+					if updatedSet == nil {
+						updatedSet = make(map[string]bool)
+					}
+					updatedSet[id] = true
+					plan.botsSliceChanged = true
+					plan.Changes.Bots = true
+					plan.Result.Changed = true
+					plan.Result.Updated = append(plan.Result.Updated, id)
+					plan.botOps = append(plan.botOps, plannedBotOp{
+						id:          id,
+						resolved:    cur,
+						appliedPB:   pb,
+						localMeta:   localMeta,
+						forceRemote: forceRemote,
+					})
+					plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
+						BotID:            id,
+						Upsert:           true,
+						UseLocalClock:    mergeMode,
+						UpdatedAt:        pb.UpdatedAt,
+						UpdatedBy:        by,
+						DeletedSchedules: CloneStringSlice(pb.DeletedSchedules),
+						Bot:              cur,
+					})
+				} else if len(pb.DeletedSchedules) > 0 {
+					plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
+						BotID:            id,
+						UpdatedAt:        pb.UpdatedAt,
+						UpdatedBy:        by,
+						DeletedSchedules: CloneStringSlice(pb.DeletedSchedules),
+					})
+				}
+				continue
+			}
+			if !forceRemote && localMeta.Deleted && !isRemoteStrictlyNewer(localMeta.UpdatedAt, pb.UpdatedAt) {
+				if skippedBots == nil {
+					skippedBots = make(map[string]bool)
+				}
+				skippedBots[id] = true
+				plan.Result.SkippedBots = append(plan.Result.SkippedBots, id)
+				continue
+			}
+			scheds, ws := mergeSchedulesWithTombstones(nil, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), "./workspaces/"+id
+			zzSet(effCfg.ProjectRoot != "", &ws, filepath.Join(effCfg.ProjectRoot, "workspaces", id))
+			nbHarness, nbHarnessInherited := defHarness, true
+			if pb.Harness != nil {
+				if rh := strings.TrimSpace(*pb.Harness); rh != "" && !ContainsEnvRef(rh) {
+					nbHarness, nbHarnessInherited = rh, false
+				}
+			}
+			nbModel, nbModelInherited := effCfg.DefaultModelFor(nbHarness), true
+			if pb.Model != nil {
+				if rm := strings.TrimSpace(*pb.Model); rm != "" && !ContainsEnvRef(rm) {
+					nbModel, nbModelInherited = rm, false
+				}
+			}
+			var nbModelOpts map[string]string
+			if pb.ModelOptions != nil {
+				nbModelOpts = SanitizePortableModelOptions(*pb.ModelOptions)
+			}
+			nbDeskTarget := ""
+			if pb.DesktopTarget != nil {
+				if normDT, dtErr := NormalizeDesktopTarget(*pb.DesktopTarget); dtErr == nil {
+					nbDeskTarget = normDT
+				}
+			}
+			nbTag, _ := NormalizeBotTag(pb.Tag)
+			nbTimeout, nbTimeoutInherited := remoteTimeoutSec, remoteTimeoutSec <= 0
+			if nbTimeoutInherited {
+				nbTimeout = DefaultBotTimeoutSec
+			}
+			var nbSubHarness, nbSubModel string
+			if pb.SubagentHarness != nil {
+				if rh := strings.TrimSpace(*pb.SubagentHarness); !ContainsEnvRef(rh) {
+					nbSubHarness = rh
+				}
+			}
+			if pb.SubagentModel != nil {
+				if rm := strings.TrimSpace(*pb.SubagentModel); ValidateModelID(rm) == nil && !ContainsEnvRef(rm) {
+					nbSubModel = rm
+				}
+			}
+			nb := BotConfig{
+				ID:                    id,
+				Name:                  name,
+				Tag:                   nbTag,
+				Description:           pb.Description,
+				Avatar:                pb.Avatar,
+				Color:                 pb.Color,
+				Workspace:             ws,
+				Harness:               nbHarness,
+				HarnessInherited:      nbHarnessInherited,
+				Model:                 nbModel,
+				ModelInherited:        nbModelInherited,
+				ModelOptions:          nbModelOpts,
+				SubagentHarness:       nbSubHarness,
+				SubagentModel:         nbSubModel,
+				PrivateSessions:       pb.PrivateSessions,
+				WorkspaceSandbox:      pb.WorkspaceSandbox,
+				DesktopTarget:         nbDeskTarget,
+				ProjectTarget:         projTarget,
+				AllowedProjects:       CloneAllowedProjects(remoteAllowed),
+				EnvRefs:               CloneEnvRefs(remoteEnvRefs),
+				RequiresBins:          CloneStringSlice(remoteBins),
+				SetupCommand:          remoteSetupCmd,
+				AutoApprove:           cloneBoolPtr(remoteAutoApprove),
+				PermissionMode:        remotePermMode,
+				TimeoutSec:            nbTimeout,
+				TimeoutInherited:      nbTimeoutInherited,
+				BrowserMode:           remoteBrowserMode,
+				CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove),
+				SessionContext:        ExportPortableSessionContext(remoteSessionCtx),
+				Schedules:             scheds,
+			}
+			byID[id] = len(workBots)
+			workBots = append(workBots, nb)
+			if addedSet == nil {
+				addedSet = make(map[string]bool)
+			}
+			addedSet[id] = true
+			plan.botsSliceChanged = true
+			plan.Changes.Bots = true
+			plan.Result.Changed = true
+			plan.Result.NeedsWorkspaceGlue = true
+			plan.Result.Added = append(plan.Result.Added, id)
+			plan.botOps = append(plan.botOps, plannedBotOp{
+				id:          id,
+				resolved:    nb,
+				appliedPB:   pb,
+				localMeta:   localMeta,
+				forceRemote: forceRemote,
+			})
+			plan.MetaDelta.Bots = append(plan.MetaDelta.Bots, PortableBotMetaDelta{
+				BotID:            id,
+				Upsert:           true,
+				UseLocalClock:    mergeMode,
+				UpdatedAt:        pb.UpdatedAt,
+				UpdatedBy:        by,
+				DeletedSchedules: CloneStringSlice(pb.DeletedSchedules),
+				Bot:              nb,
+			})
+		}
+	}
+	if plan.botsSliceChanged {
+		plan.nextBots = workBots
+	}
+
+	activeBots := cfg.Bots
+	if plan.botsSliceChanged {
+		activeBots = plan.nextBots
+	}
+
+	if bundle.SessionContext != nil {
+		if nextSC, scChanged := applyPortableSessionContext(cfg.SessionContext, bundle.SessionContext, remoteHost, localHost); scChanged {
+			plan.Changes.SessionContext = true
+			plan.nextSessionCtx = nextSC
+			plan.Result.Changed = true
+		}
+	}
+
+	nextDefPerm, nextDefPermAt, defPermChanged := applyPortableDefaultPermissionMode(
+		cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt,
+		bundle.DefaultPermissionMode, bundle.DefaultPermissionModeUpdatedAt,
+		remoteHost, localHost,
+	)
+	if defPermChanged {
+		plan.Changes.DefaultPermissionMode = true
+		plan.nextDefPerm, plan.nextDefPermAt = nextDefPerm, nextDefPermAt
+		plan.Result.Changed = true
+	}
+
+	nextDefRunSend, nextDefRunSendAt, defRunSendChanged := applyPortableDefaultRunningSendMode(
+		cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt,
+		bundle.DefaultRunningSendMode, bundle.DefaultRunningSendModeUpdatedAt,
+		remoteHost, localHost,
+	)
+	if defRunSendChanged {
+		plan.Changes.DefaultRunningSendMode = true
+		plan.nextDefRunSend, plan.nextDefRunSendAt = nextDefRunSend, nextDefRunSendAt
+		plan.Result.Changed = true
+	}
+
+	nextCoordApprove, nextCoordApproveAt, coordApproveChanged := applyPortableCoordinatorCanApprove(
+		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt,
+		bundle.CoordinatorCanApprove, bundle.CoordinatorCanApproveUpdatedAt,
+		remoteHost, localHost,
+	)
+	if coordApproveChanged {
+		plan.Changes.CoordinatorCanApprove = true
+		plan.nextCoordApprove, plan.nextCoordApproveAt = nextCoordApprove, nextCoordApproveAt
+		plan.Result.Changed = true
+	}
+
+	if bundle.Memory != nil {
+		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory, remoteHost, localHost); memChanged {
+			plan.Changes.Memory = true
+			plan.nextMem = nextMem
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.BackgroundModel != nil {
+		if nextBG, bgChanged := applyPortableBackgroundModel(cfg.BackgroundModel, bundle.BackgroundModel, remoteHost, localHost); bgChanged {
+			plan.Changes.BackgroundModel = true
+			plan.nextBGModel = nextBG
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.VoicePolishModel != nil {
+		if nextVP, vpChanged := applyPortableBackgroundModel(cfg.VoicePolishModel, bundle.VoicePolishModel, remoteHost, localHost); vpChanged {
+			plan.Changes.VoicePolishModel = true
+			plan.nextVoicePolish = nextVP
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.VoiceASR != nil {
+		if nextASR, asrChanged := applyPortableVoiceASR(cfg.VoiceASR, bundle.VoiceASR, remoteHost, localHost); asrChanged {
+			plan.Changes.VoiceASR = true
+			plan.nextVoiceASR = nextASR
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.MeshSchedule != nil {
+		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
+			plan.Changes.MeshSchedule = true
+			plan.nextMesh = nextMesh
+			plan.Result.Changed = true
+		}
+	}
+	if len(bundle.DeviceTokens) > 0 {
+		if nextTokens, tokensChanged := MergePortableDeviceTokens(cfg.HTTP.DeviceTokens, bundle.DeviceTokens); tokensChanged {
+			plan.Changes.DeviceTokens = true
+			plan.nextDeviceTokens = nextTokens
+			plan.bundleDeviceTokens = append([]DeviceTokenConfig(nil), bundle.DeviceTokens...)
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.VaultSecurity != nil {
+		if nextVS, vsChanged := applyPortableVaultSecurity(cfg.VaultSecurity, bundle.VaultSecurity, remoteHost, localHost); vsChanged {
+			plan.Changes.VaultSecurity = true
+			plan.nextVaultSecurity = nextVS
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.UIMode != nil {
+		if nextUM, umChanged := applyPortableUIMode(cfg.UIMode, bundle.UIMode, remoteHost, localHost); umChanged {
+			plan.Changes.UIMode = true
+			plan.nextUIMode = nextUM
+			plan.Result.Changed = true
+		}
+	}
+
+	if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
+		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(
+			cfg.Projects, bundle.Projects, bundle.DeletedProjects,
+			opts.LocalProjectMeta, opts.SkipProjects,
+		)
+		plan.Result.ProjectCollisions = collisions
+		if projChanged {
+			plan.Changes.Projects = true
+			plan.nextProjects = nextProjs
+			plan.Result.Changed = true
+			projByID := make(map[string]project.ProjectConfig, len(nextProjs))
+			for _, p := range nextProjs {
+				projByID[strings.TrimSpace(p.ID)] = p
+			}
+			for _, rp := range bundle.Projects {
+				pid := strings.TrimSpace(rp.ID)
+				if pid == "" || opts.SkipProjects[pid] {
+					continue
+				}
+				if curProj, ok := projByID[pid]; ok {
+					by := cmp.Or(remoteHost, localHost)
+					plan.MetaDelta.Projects = append(plan.MetaDelta.Projects, PortableProjectMetaDelta{
+						ProjectID: pid,
+						Upsert:    true,
+						UpdatedAt: curProj.UpdatedAt,
+						UpdatedBy: by,
+						Project:   curProj,
+					})
+				}
+			}
+			for _, dp := range bundle.DeletedProjects {
+				pid := strings.TrimSpace(dp.ID)
+				if pid == "" || opts.SkipProjects[pid] {
+					continue
+				}
+				if _, stillActive := projByID[pid]; stillActive {
+					continue
+				}
+				by := strings.TrimSpace(dp.UpdatedBy)
+				if by == "" {
+					by = remoteHost
+				}
+				plan.MetaDelta.Projects = append(plan.MetaDelta.Projects, PortableProjectMetaDelta{
+					ProjectID: pid,
+					Deleted:   true,
+					UpdatedAt: dp.DeletedAt,
+					UpdatedBy: by,
+				})
+			}
+		}
+	}
+
+	nextPrimary, primaryChanged := applyPortablePrimaryBot(
+		cfg.PrimaryBotID, opts.LocalPrimaryBotUpdatedAt,
+		bundle.PrimaryBotID, bundle.PrimaryBotUpdatedAt,
+		activeBots, remoteHost, localHost,
+	)
+	if primaryChanged {
+		plan.Changes.PrimaryBot = true
+		plan.nextPrimary = nextPrimary
+		plan.Result.Changed = true
+		if nextPrimary != "" {
+			plan.MetaDelta.PrimaryBotID = nextPrimary
+			plan.MetaDelta.PrimaryBotUpdatedAt = bundle.PrimaryBotUpdatedAt
+		}
+	}
+
+	nextPinned, nextPinnedAt, pinnedChanged := applyPortablePinnedBots(
+		cfg.PinnedBots, cfg.PinnedBotsUpdatedAt,
+		bundle.PinnedBots, bundle.PinnedBotsUpdatedAt,
+		activeBots, remoteHost, localHost,
+	)
+	if pinnedChanged {
+		plan.Changes.PinnedBots = true
+		plan.nextPinned, plan.nextPinnedAt = nextPinned, nextPinnedAt
+		plan.Result.Changed = true
+	}
+
+	return plan, nil
+}
+
+// ApplyToMemory applies the precomputed plan directly to an in-memory HubConfig.
+// It performs no I/O and cannot fail.
+func (p *PortableMergePlan) ApplyToMemory(cfg *HubConfig) {
+	if p == nil || cfg == nil || !p.Result.Changed {
+		return
+	}
+	if p.Changes.DefaultHarness {
+		cfg.DefaultHarness, cfg.DefaultHarnessUpdatedAt = p.nextDefHarness, p.nextDefHarnessAt
+	}
+	if p.Changes.CustomHarnesses {
+		cfg.CustomHarnesses, cfg.CustomHarnessesUpdatedAt = CloneCustomHarnesses(p.nextCustomHarnesses), p.nextCustomHarnessesAt
+	}
+	if p.Changes.DefaultModels {
+		cfg.DefaultModel, cfg.DefaultModels, cfg.DefaultModelsUpdatedAt = p.nextDefModel, maps.Clone(p.nextDefModels), p.nextDefModelsAt
+	}
+	if p.Changes.DesktopWorker {
+		cfg.DesktopHarness, cfg.DesktopModel, cfg.DesktopWorkerUpdatedAt = p.nextDeskHarness, p.nextDeskModel, p.nextDeskWorkerAt
+	}
+	if p.Changes.SubagentWorker {
+		cfg.SubagentHarness, cfg.SubagentModel, cfg.SubagentWorkerUpdatedAt = p.nextSubHarness, p.nextSubModel, p.nextSubWorkerAt
+	}
+	if p.botsSliceChanged {
+		cfg.Bots = p.nextBots
+	}
+	if p.Changes.SessionContext {
+		cfg.SessionContext = ExportPortableSessionContext(p.nextSessionCtx)
+	}
+	if p.Changes.DefaultPermissionMode {
+		cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt = p.nextDefPerm, p.nextDefPermAt
+	}
+	if p.Changes.DefaultRunningSendMode {
+		cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt = p.nextDefRunSend, p.nextDefRunSendAt
+	}
+	if p.Changes.CoordinatorCanApprove {
+		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(p.nextCoordApprove), p.nextCoordApproveAt
+	}
+	if p.Changes.Memory {
+		cfg.Memory = cloneMemoryConfigPlan(p.nextMem)
+	}
+	if p.Changes.BackgroundModel {
+		cfg.BackgroundModel = CloneBackgroundModelConfig(p.nextBGModel)
+	}
+	if p.Changes.VoicePolishModel {
+		cfg.VoicePolishModel = CloneBackgroundModelConfig(p.nextVoicePolish)
+	}
+	if p.Changes.VoiceASR {
+		cfg.VoiceASR = CloneVoiceASRConfig(p.nextVoiceASR)
+	}
+	if p.Changes.MeshSchedule {
+		cfg.Mesh = CloneMeshConfig(p.nextMesh)
+	}
+	if p.Changes.DeviceTokens {
+		cfg.HTTP.DeviceTokens = append([]DeviceTokenConfig(nil), p.nextDeviceTokens...)
+	}
+	if p.Changes.VaultSecurity {
+		cfg.VaultSecurity = CloneVaultSecurityConfig(p.nextVaultSecurity)
+	}
+	if p.Changes.UIMode {
+		cfg.UIMode = CloneUIModeConfig(p.nextUIMode)
+	}
+	if p.Changes.Projects {
+		cfg.Projects = CloneProjects(p.nextProjects)
+	}
+	if p.Changes.PrimaryBot {
+		cfg.PrimaryBotID = p.nextPrimary
+	}
+	if p.Changes.PinnedBots {
+		if len(p.nextPinned) > 0 {
+			cfg.PinnedBots = append([]string(nil), p.nextPinned...)
+		} else {
+			cfg.PinnedBots = nil
+		}
+		cfg.PinnedBotsUpdatedAt = p.nextPinnedAt
+	}
+}
+
+// ApplyToRaw applies the precomputed plan to an unexpanded on-disk HubConfig
+// (inside config.UpdateRaw), strictly preserving all ${ENV_VAR} placeholders,
+// local-only secrets (API keys, webhook secrets, relay tokens), and inherited
+// empty-string conventions so plaintext secrets never leak to disk.
+func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
+	if p == nil || raw == nil || !p.Result.Changed {
+		return nil
+	}
+	if p.Changes.PrimaryBot {
+		raw.PrimaryBotID = p.nextPrimary
+	}
+	if p.Changes.PinnedBots {
+		if len(p.nextPinned) > 0 {
+			raw.PinnedBots = append([]string(nil), p.nextPinned...)
+		} else {
+			raw.PinnedBots = nil
+		}
+		raw.PinnedBotsUpdatedAt = p.nextPinnedAt
+	}
+	if p.Changes.SessionContext {
+		raw.SessionContext = ExportPortableSessionContext(p.nextSessionCtx)
+	}
+	if p.Changes.DefaultPermissionMode {
+		raw.DefaultPermissionMode, raw.DefaultPermissionModeUpdatedAt = p.nextDefPerm, p.nextDefPermAt
+	}
+	if p.Changes.DefaultHarness {
+		if !ContainsEnvRef(raw.DefaultHarness) {
+			raw.DefaultHarness = p.nextDefHarness
+		}
+		raw.DefaultHarnessUpdatedAt = p.nextDefHarnessAt
+	}
+	if p.Changes.CustomHarnesses {
+		raw.CustomHarnesses = applyCustomHarnessesPlanToRaw(raw.CustomHarnesses, p.nextCustomHarnesses)
+		raw.CustomHarnessesUpdatedAt = p.nextCustomHarnessesAt
+	}
+	if p.Changes.DefaultModels {
+		if !ContainsEnvRef(raw.DefaultModel) {
+			raw.DefaultModel = p.nextDefModel
+		}
+		if len(p.nextDefModels) == 0 {
+			var keptEnv map[string]string
+			for k, v := range raw.DefaultModels {
+				if ContainsEnvRef(v) {
+					if keptEnv == nil {
+						keptEnv = make(map[string]string)
+					}
+					keptEnv[k] = v
+				}
+			}
+			raw.DefaultModels = keptEnv
+		} else {
+			merged := make(map[string]string, len(p.nextDefModels))
+			for k, v := range p.nextDefModels {
+				merged[k] = v
+			}
+			for k, v := range raw.DefaultModels {
+				if ContainsEnvRef(v) {
+					merged[k] = v
+				}
+			}
+			raw.DefaultModels = merged
+		}
+		raw.DefaultModelsUpdatedAt = p.nextDefModelsAt
+	}
+	if p.Changes.DesktopWorker {
+		if !ContainsEnvRef(raw.DesktopHarness) {
+			raw.DesktopHarness = p.nextDeskHarness
+		}
+		if !ContainsEnvRef(raw.DesktopModel) {
+			raw.DesktopModel = p.nextDeskModel
+		}
+		raw.DesktopWorkerUpdatedAt = p.nextDeskWorkerAt
+	}
+	if p.Changes.SubagentWorker {
+		if !ContainsEnvRef(raw.SubagentHarness) {
+			raw.SubagentHarness = p.nextSubHarness
+		}
+		if !ContainsEnvRef(raw.SubagentModel) {
+			raw.SubagentModel = p.nextSubModel
+		}
+		raw.SubagentWorkerUpdatedAt = p.nextSubWorkerAt
+	}
+	if p.Changes.DefaultRunningSendMode {
+		raw.DefaultRunningSendMode, raw.DefaultRunningSendModeUpdatedAt = p.nextDefRunSend, p.nextDefRunSendAt
+	}
+	if p.Changes.CoordinatorCanApprove {
+		raw.CoordinatorCanApprove, raw.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(p.nextCoordApprove), p.nextCoordApproveAt
+	}
+	if p.Changes.Memory && p.nextMem != nil {
+		raw.Memory = applyMemoryPlanToRaw(raw.Memory, p.nextMem)
+	}
+	if p.Changes.BackgroundModel && p.nextBGModel != nil {
+		raw.BackgroundModel = applyBackgroundModelPlanToRaw(raw.BackgroundModel, p.nextBGModel)
+	}
+	if p.Changes.VoicePolishModel && p.nextVoicePolish != nil {
+		raw.VoicePolishModel = applyBackgroundModelPlanToRaw(raw.VoicePolishModel, p.nextVoicePolish)
+	}
+	if p.Changes.VoiceASR && p.nextVoiceASR != nil {
+		raw.VoiceASR = applyVoiceASRPlanToRaw(raw.VoiceASR, p.nextVoiceASR)
+	}
+	if p.Changes.MeshSchedule && p.nextMesh != nil {
+		raw.Mesh = applyMeshSchedulePlanToRaw(raw.Mesh, p.nextMesh)
+	}
+	if p.Changes.DeviceTokens && len(p.bundleDeviceTokens) > 0 {
+		if nextTokens, tokensChanged := MergePortableDeviceTokens(raw.HTTP.DeviceTokens, p.bundleDeviceTokens); tokensChanged {
+			raw.HTTP.DeviceTokens = nextTokens
+		}
+	}
+	if p.Changes.VaultSecurity {
+		raw.VaultSecurity = CloneVaultSecurityConfig(p.nextVaultSecurity)
+	}
+	if p.Changes.UIMode {
+		raw.UIMode = CloneUIModeConfig(p.nextUIMode)
+	}
+	if p.Changes.Projects {
+		raw.Projects = applyProjectsPlanToRaw(raw.Projects, p.nextProjects)
+	}
+	if len(p.botOps) > 0 {
+		rawIdx := make(map[string]int, len(raw.Bots))
+		for i, b := range raw.Bots {
+			rawIdx[b.ID] = i
+		}
+		for _, op := range p.botOps {
+			if op.deleted {
+				if idx, ok := rawIdx[op.id]; ok {
+					raw.Bots = append(raw.Bots[:idx], raw.Bots[idx+1:]...)
+					delete(rawIdx, op.id)
+					for i, b := range raw.Bots {
+						rawIdx[b.ID] = i
+					}
+				}
+				continue
+			}
+			resolved, appliedPB := op.resolved, op.appliedPB
+			if idx, ok := rawIdx[op.id]; ok {
+				cur := raw.Bots[idx]
+				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = resolved.Name, resolved.Tag, resolved.Description, resolved.Avatar, resolved.Color, resolved.PrivateSessions, resolved.WorkspaceSandbox, resolved.ProjectTarget
+				if appliedPB.Harness != nil && !ContainsEnvRef(cur.Harness) {
+					cur.Harness = portableBotHarness(resolved)
+				}
+				if appliedPB.Model != nil && !ContainsEnvRef(cur.Model) {
+					cur.Model = portableBotModel(resolved)
+				}
+				if appliedPB.ModelOptions != nil {
+					cur.ModelOptions = CloneModelOptions(resolved.ModelOptions)
+				}
+				if appliedPB.SubagentHarness != nil && !ContainsEnvRef(cur.SubagentHarness) {
+					cur.SubagentHarness = strings.TrimSpace(resolved.SubagentHarness)
+				}
+				if appliedPB.SubagentModel != nil && !ContainsEnvRef(cur.SubagentModel) {
+					cur.SubagentModel = strings.TrimSpace(resolved.SubagentModel)
+				}
+				if appliedPB.DesktopTarget != nil {
+					cur.DesktopTarget = resolved.DesktopTarget
+				}
+				cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
+				cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
+				cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
+				cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
+				cur.AutoApprove = cloneBoolPtr(resolved.AutoApprove)
+				cur.PermissionMode = resolved.PermissionMode
+				cur.TimeoutSec = portableBotTimeoutSec(resolved)
+				cur.BrowserMode = resolved.BrowserMode
+				cur.CoordinatorCanApprove = cloneBoolPtr(resolved.CoordinatorCanApprove)
+				cur.SessionContext = ExportPortableSessionContext(resolved.SessionContext)
+				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, op.localMeta, appliedPB.UpdatedAt, op.forceRemote)
+				raw.Bots[idx] = cur
+			} else {
+				rawIdx[op.id] = len(raw.Bots)
+				raw.Bots = append(raw.Bots, BotConfig{
+					ID:                    op.id,
+					Name:                  resolved.Name,
+					Tag:                   resolved.Tag,
+					Description:           resolved.Description,
+					Avatar:                resolved.Avatar,
+					Color:                 resolved.Color,
+					Workspace:             "./workspaces/" + op.id,
+					Harness:               portableBotHarness(resolved),
+					Model:                 portableBotModel(resolved),
+					ModelOptions:          CloneModelOptions(resolved.ModelOptions),
+					SubagentHarness:       strings.TrimSpace(resolved.SubagentHarness),
+					SubagentModel:         strings.TrimSpace(resolved.SubagentModel),
+					PrivateSessions:       resolved.PrivateSessions,
+					WorkspaceSandbox:      resolved.WorkspaceSandbox,
+					DesktopTarget:         resolved.DesktopTarget,
+					ProjectTarget:         resolved.ProjectTarget,
+					AllowedProjects:       CloneAllowedProjects(resolved.AllowedProjects),
+					EnvRefs:               CloneEnvRefs(resolved.EnvRefs),
+					RequiresBins:          CloneStringSlice(resolved.RequiresBins),
+					SetupCommand:          strings.TrimSpace(resolved.SetupCommand),
+					AutoApprove:           cloneBoolPtr(resolved.AutoApprove),
+					PermissionMode:        resolved.PermissionMode,
+					TimeoutSec:            portableBotTimeoutSec(resolved),
+					BrowserMode:           resolved.BrowserMode,
+					CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove),
+					SessionContext:        ExportPortableSessionContext(resolved.SessionContext),
+					Schedules:             mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, op.localMeta, appliedPB.UpdatedAt, op.forceRemote),
+				})
+			}
+		}
+	}
+	return nil
+}
+
+func cloneMemoryConfigPlan(m *MemoryConfig) *MemoryConfig {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.Enabled = cloneBoolPtr(m.Enabled)
+	cp.DisableClaudeAutoMemory = cloneBoolPtr(m.DisableClaudeAutoMemory)
+	if m.Dream != nil {
+		d := *m.Dream
+		d.Enabled = cloneBoolPtr(m.Dream.Enabled)
+		cp.Dream = &d
+	}
+	if m.Embedding != nil {
+		e := *m.Embedding
+		cp.Embedding = &e
+	}
+	return &cp
+}
+
+func applyBackgroundModelPlanToRaw(raw, planned *BackgroundModelConfig) *BackgroundModelConfig {
+	next := CloneBackgroundModelConfig(planned)
+	if next == nil {
+		return raw
+	}
+	if raw != nil {
+		next.APIKey = raw.APIKey
+		if ContainsEnvRef(raw.BaseURL) {
+			next.BaseURL = raw.BaseURL
+		}
+		if ContainsEnvRef(raw.Model) {
+			next.Model = raw.Model
+		}
+	} else {
+		next.APIKey = ""
+	}
+	return next
+}
+
+func applyVoiceASRPlanToRaw(raw, planned *VoiceASRConfig) *VoiceASRConfig {
+	next := CloneVoiceASRConfig(planned)
+	if next == nil {
+		return raw
+	}
+	if raw != nil {
+		next.APIKey = raw.APIKey
+		if ContainsEnvRef(raw.BaseURL) {
+			next.BaseURL = raw.BaseURL
+		}
+		if ContainsEnvRef(raw.Model) {
+			next.Model = raw.Model
+		}
+	} else {
+		next.APIKey = ""
+	}
+	return next
+}
+
+func applyMemoryPlanToRaw(raw, planned *MemoryConfig) *MemoryConfig {
+	next := cloneMemoryConfigPlan(planned)
+	if next == nil {
+		return raw
+	}
+	if raw != nil {
+		if raw.Dream != nil && ContainsEnvRef(raw.Dream.Model) && next.Dream != nil {
+			next.Dream.Model = raw.Dream.Model
+		}
+		if next.Embedding != nil {
+			if raw.Embedding != nil {
+				next.Embedding.APIKey = raw.Embedding.APIKey
+				next.Embedding.IdleTimeoutSec = raw.Embedding.IdleTimeoutSec
+				next.Embedding.MirrorURL = raw.Embedding.MirrorURL
+				if ContainsEnvRef(raw.Embedding.BaseURL) {
+					next.Embedding.BaseURL = raw.Embedding.BaseURL
+				}
+				if ContainsEnvRef(raw.Embedding.Model) {
+					next.Embedding.Model = raw.Embedding.Model
+				}
+			} else {
+				next.Embedding.APIKey = ""
+			}
+		}
+	} else if next.Embedding != nil {
+		next.Embedding.APIKey = ""
+	}
+	return next
+}
+
+func applyMeshSchedulePlanToRaw(raw, planned *MeshConfig) *MeshConfig {
+	var next *MeshConfig
+	if raw != nil {
+		next = CloneMeshConfig(raw)
+	} else {
+		next = &MeshConfig{}
+	}
+	next.DeviceOrder = CloneStringSlice(planned.DeviceOrder)
+	next.OnDemandDevices = CloneStringSlice(planned.OnDemandDevices)
+	next.DeviceOrderUpdatedAt = planned.DeviceOrderUpdatedAt
+	return next
+}
+
+func applyProjectsPlanToRaw(raw, planned []project.ProjectConfig) []project.ProjectConfig {
+	next := CloneProjects(planned)
+	if len(raw) == 0 {
+		return next
+	}
+	rawByID := make(map[string]project.ProjectConfig, len(raw))
+	for _, p := range raw {
+		rawByID[strings.TrimSpace(p.ID)] = p
+	}
+	for i := range next {
+		cur, ok := rawByID[strings.TrimSpace(next[i].ID)]
+		if !ok {
+			continue
+		}
+		if ContainsEnvRef(cur.Relay.URL) {
+			next[i].Relay.URL = cur.Relay.URL
+		}
+		if cur.Upstream != nil && ContainsEnvRef(cur.Upstream.URL) {
+			if next[i].Upstream == nil {
+				u := *cur.Upstream
+				next[i].Upstream = &u
+			} else {
+				next[i].Upstream.URL = cur.Upstream.URL
+			}
+		}
+	}
+	return next
+}
+
+func applyCustomHarnessesPlanToRaw(raw, planned []CustomHarnessConfig) []CustomHarnessConfig {
+	next := CloneCustomHarnesses(planned)
+	if len(raw) == 0 {
+		return next
+	}
+	rawByID := make(map[string]CustomHarnessConfig, len(raw))
+	for _, h := range raw {
+		rawByID[strings.TrimSpace(h.ID)] = h
+	}
+	for i := range next {
+		cur, ok := rawByID[strings.TrimSpace(next[i].ID)]
+		if !ok {
+			continue
+		}
+		if ContainsEnvRef(cur.Command) {
+			next[i].Command = cur.Command
+		}
+		if ContainsEnvRef(cur.ConfigDir) {
+			next[i].ConfigDir = cur.ConfigDir
+		}
+		for k, v := range cur.Env {
+			if ContainsEnvRef(v) {
+				if next[i].Env == nil {
+					next[i].Env = make(map[string]string)
+				}
+				next[i].Env[k] = v
+			}
+		}
+	}
+	return next
+}

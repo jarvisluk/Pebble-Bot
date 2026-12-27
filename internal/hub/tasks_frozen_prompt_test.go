@@ -50,14 +50,12 @@ func TestFrozenTaskSysPromptRestoresSubagentContractFlag(t *testing.T) {
 	)
 
 	h.tasksMu.Lock()
-	h.taskFrozenSysPrompts = map[string]frozenTaskSysPrompt{
-		taskID: {
-			harness:                  harnessID,
-			runtimeSessionID:         "",
-			sysPromptAppend:          sysPrompt,
-			subagentContractIncluded: true,
-		},
-	}
+	h.setTaskFrozenSysPromptLocked(taskID, frozenTaskSysPrompt{
+		harness:                  harnessID,
+		runtimeSessionID:         "",
+		sysPromptAppend:          sysPrompt,
+		subagentContractIncluded: true,
+	})
 	h.tasksMu.Unlock()
 
 	var (
@@ -66,16 +64,21 @@ func TestFrozenTaskSysPromptRestoresSubagentContractFlag(t *testing.T) {
 		subagentContractIncluded bool
 	)
 	h.tasksMu.Lock()
-	if frozen, ok := h.taskFrozenSysPrompts[taskID]; ok && frozen.harness == harnessID && sessID != "" && (frozen.runtimeSessionID == "" || frozen.runtimeSessionID == sessID) {
-		if frozen.runtimeSessionID == "" {
-			frozen.runtimeSessionID = sessID
-			h.taskFrozenSysPrompts[taskID] = frozen
+	if st := h.getTaskStateLocked(taskID); st != nil && st.frozenSysPrompt != nil {
+		frozen := st.frozenSysPrompt
+		if frozen.harness == harnessID && sessID != "" && (frozen.runtimeSessionID == "" || frozen.runtimeSessionID == sessID) {
+			if frozen.runtimeSessionID == "" {
+				frozen.runtimeSessionID = sessID
+			}
+			gotPrompt = frozen.sysPromptAppend
+			subagentContractIncluded = frozen.subagentContractIncluded
+			reusedFrozen = true
 		}
-		gotPrompt = frozen.sysPromptAppend
-		subagentContractIncluded = frozen.subagentContractIncluded
-		reusedFrozen = true
 	}
-	stored := h.taskFrozenSysPrompts[taskID]
+	var stored frozenTaskSysPrompt
+	if st := h.getTaskStateLocked(taskID); st != nil && st.frozenSysPrompt != nil {
+		stored = *st.frozenSysPrompt
+	}
 	h.tasksMu.Unlock()
 
 	if !reusedFrozen {
@@ -113,23 +116,20 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 
 	seedFrozen := func(taskID string) {
 		h.tasksMu.Lock()
-		if h.taskFrozenSysPrompts == nil {
-			h.taskFrozenSysPrompts = make(map[string]frozenTaskSysPrompt)
-		}
-		h.taskFrozenSysPrompts[taskID] = frozenTaskSysPrompt{
+		h.setTaskFrozenSysPromptLocked(taskID, frozenTaskSysPrompt{
 			harness:                  "fake",
 			runtimeSessionID:         "sess-" + taskID,
 			sysPromptAppend:          "prompt-" + taskID,
 			subagentContractIncluded: true,
-		}
+		})
 		h.tasksMu.Unlock()
 	}
 
 	hasFrozen := func(taskID string) bool {
 		h.tasksMu.Lock()
 		defer h.tasksMu.Unlock()
-		_, ok := h.taskFrozenSysPrompts[taskID]
-		return ok
+		st := h.getTaskStateLocked(taskID)
+		return st != nil && st.frozenSysPrompt != nil
 	}
 
 	// Completed, Waiting, and PausedQuota must retain frozen prompt so follow-up
@@ -139,13 +139,11 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 		seedFrozen(task.ID)
 		run := &activeTaskRun{done: make(chan struct{})}
 		h.tasksMu.Lock()
-		h.taskRuns[task.ID] = run
+		h.taskStateLocked(task.ID).run = run
 		h.tasksMu.Unlock()
 
 		h.tasksMu.Lock()
-		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
-			delete(h.taskRuns, task.ID)
-		}
+		h.clearTaskRunLocked(task.ID, run)
 		h.tasksMu.Unlock()
 		cancelled := false
 		if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
@@ -153,7 +151,7 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 		}
 		if cancelled {
 			h.tasksMu.Lock()
-			if _, active := h.taskRuns[task.ID]; !active {
+			if h.activeTaskRunLocked(task.ID) == nil {
 				h.deleteTaskFrozenSysPromptLocked(task.ID)
 			}
 			h.tasksMu.Unlock()
@@ -178,20 +176,20 @@ func TestTaskFrozenSysPromptRetainedOnNonTerminalAndEvictedOnTerminal(t *testing
 	seedFrozen(activeTask.ID)
 	activeRun := &activeTaskRun{done: make(chan struct{})}
 	h.tasksMu.Lock()
-	h.taskRuns[activeTask.ID] = activeRun
+	h.taskStateLocked(activeTask.ID).run = activeRun
 	h.tasksMu.Unlock()
 	if _, err := h.cancelTask(activeTask.ID, true); err != nil {
 		t.Fatalf("cancelTask(active): %v", err)
 	}
 	if !hasFrozen(activeTask.ID) {
-		t.Fatal("expected active entry in h.taskRuns to protect frozen prompt during cancelTask")
+		t.Fatal("expected active entry in h.tasks to protect frozen prompt during cancelTask")
 	}
 
 	// Once active run is removed and task is terminal, eviction removes it.
 	h.tasksMu.Lock()
-	delete(h.taskRuns, activeTask.ID)
+	h.clearTaskRunLocked(activeTask.ID, activeRun)
 	if cur, ok, _ := h.store.GetBotTask(activeTask.ID); ok && state.IsTaskTerminalStatus(cur.Status) {
-		if _, active := h.taskRuns[activeTask.ID]; !active {
+		if h.activeTaskRunLocked(activeTask.ID) == nil {
 			h.deleteTaskFrozenSysPromptLocked(activeTask.ID)
 		}
 	}
@@ -205,32 +203,35 @@ func TestTaskFrozenSysPromptEvictionBounded(t *testing.T) {
 	h := newFrozenPromptTestHub(t)
 
 	h.tasksMu.Lock()
-	h.taskFrozenSysPrompts = make(map[string]frozenTaskSysPrompt, maxTaskFrozenSysPrompts+12)
 	const activeID = "task-active-protected"
-	h.taskRuns[activeID] = &activeTaskRun{done: make(chan struct{})}
-	h.taskFrozenSysPrompts[activeID] = frozenTaskSysPrompt{
+	h.taskStateLocked(activeID).run = &activeTaskRun{done: make(chan struct{})}
+	h.setTaskFrozenSysPromptLocked(activeID, frozenTaskSysPrompt{
 		harness:                  "fake",
 		runtimeSessionID:         "sess-active",
 		sysPromptAppend:          "active-prompt",
 		subagentContractIncluded: true,
-	}
+	})
 	for i := 0; i < maxTaskFrozenSysPrompts+10; i++ {
 		id := fmt.Sprintf("orphan-%d", i)
-		h.taskFrozenSysPrompts[id] = frozenTaskSysPrompt{
+		st := h.taskStateLocked(id)
+		cp := frozenTaskSysPrompt{
 			harness:         "fake",
 			sysPromptAppend: "orphan-prompt",
 		}
+		st.frozenSysPrompt = &cp
+		h.frozenSysPromptCount++
 	}
 	const keepID = "task-new-insert"
 	h.pruneTaskFrozenSysPromptsLocked(keepID)
-	gotLen := len(h.taskFrozenSysPrompts)
-	_, activeRetained := h.taskFrozenSysPrompts[activeID]
+	gotLen := h.frozenSysPromptCount
+	activeSt := h.getTaskStateLocked(activeID)
+	activeRetained := activeSt != nil && activeSt.frozenSysPrompt != nil
 	h.tasksMu.Unlock()
 
 	if gotLen >= maxTaskFrozenSysPrompts {
-		t.Fatalf("expected pruned map length < %d, got %d", maxTaskFrozenSysPrompts, gotLen)
+		t.Fatalf("expected pruned frozenSysPromptCount < %d, got %d", maxTaskFrozenSysPrompts, gotLen)
 	}
 	if !activeRetained {
-		t.Fatal("expected active task entry in h.taskRuns to be retained during pruning")
+		t.Fatal("expected active task entry in h.tasks to be retained during pruning")
 	}
 }

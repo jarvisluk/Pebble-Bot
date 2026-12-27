@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,7 @@ type LiveTurnStatus struct {
 	ContextTokens                                                                    int               `json:"contextTokens,omitempty"`
 	ContextWindowTokens                                                              int               `json:"contextWindowTokens,omitempty"`
 	lastUsageEmit                                                                    time.Time
+	lastFullUsageStatusEmit                                                          time.Time
 	nextSeq                                                                          int64
 	nextOrder                                                                        int64
 	toolOrder                                                                        []string
@@ -633,11 +635,42 @@ func formatLiveTurnID(sessionID string, turnNum int, startedAtMs int64) string {
 	b = strconv.AppendInt(b, startedAtMs, 10)
 	return string(b)
 }
+func (h *Hub) latestBotMessageID(botID string) string {
+	if h == nil || botID == "" {
+		return ""
+	}
+	if h.store != nil {
+		if msgs, err := h.store.ListMessages(botID, 1); err == nil && len(msgs) > 0 {
+			return strings.TrimSpace(msgs[len(msgs)-1].ID)
+		}
+	}
+	if h.messages != nil {
+		if msgs, err := h.messages.List(botID, 1); err == nil && len(msgs) > 0 {
+			return strings.TrimSpace(msgs[len(msgs)-1].ID)
+		}
+	}
+	return ""
+}
+func (h *Hub) SetLiveTurnAfterMessageID(lane *botLane, afterMessageID string) {
+	if lane == nil {
+		return
+	}
+	aid := strings.TrimSpace(afterMessageID)
+	if aid == "" {
+		return
+	}
+	lane.liveMu.Lock()
+	if lane.live != nil {
+		lane.live.AfterMessageID = aid
+	}
+	lane.liveMu.Unlock()
+}
 func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, startedAt time.Time) {
 	startedMs := startedAt.UnixMilli()
 	turnID := formatLiveTurnID(sessionID, turnNum, startedMs)
+	afterMsgID := h.latestBotMessageID(lane.bot.ID)
 	lane.liveMu.Lock()
-	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs}
+	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs, AfterMessageID: afterMsgID}
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {
@@ -655,9 +688,16 @@ func (h *Hub) ensureLiveTurn(lane *botLane, sessionID string, turnNum int, start
 		lane.liveMu.Unlock()
 		return false
 	}
+	lane.liveMu.Unlock()
+	afterMsgID := h.latestBotMessageID(lane.bot.ID)
+	lane.liveMu.Lock()
+	if lane.live != nil {
+		lane.liveMu.Unlock()
+		return false
+	}
 	startedMs := startedAt.UnixMilli()
 	turnID := formatLiveTurnID(sessionID, turnNum, startedMs)
-	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs}
+	lane.live = &LiveTurnStatus{TurnID: turnID, SessionID: sessionID, Turn: turnNum, StartedAt: startedMs, AfterMessageID: afterMsgID}
 	if cap(lane.liveChunk) <= 4096 {
 		lane.liveChunk = lane.liveChunk[:0]
 	} else {
@@ -979,7 +1019,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 				lt.textBuf.WriteString(visibleChunk)
 				lt.proseDirty = true
 			} else {
-				// Buffer cap boundary reached: materialize separate builders before truncating.
+				// Buffer cap boundary reached: materialize separate builders and slide tail window.
 				lt.materializeActiveProseLocked()
 				if !lt.activeProseFullDiverged {
 					lt.materializeActiveProseFullLocked()
@@ -988,50 +1028,14 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 					}
 					lt.activeProseFullBuf.WriteString(unheldChunk)
 				}
-				if remText > 0 {
-					toWrite := visibleChunk
-					if len(toWrite) > remText {
-						toWrite = truncateUTF8(toWrite, remText)
-					}
-					if lt.textBuf.Cap() == 0 {
-						lt.textBuf.Grow(max(liveTextInitialCap, len(toWrite)))
-					}
-					lt.textBuf.WriteString(toWrite)
-				}
-				if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
-					toWrite := visibleChunk
-					if len(toWrite) > rem {
-						toWrite = truncateUTF8(toWrite, rem)
-					}
-					if lt.activeProseBuf.Cap() == 0 {
-						lt.activeProseBuf.Grow(max(512, len(toWrite)))
-					}
-					lt.activeProseBuf.WriteString(toWrite)
-					lt.proseDirty = true
-				}
-			}
-		} else {
-			if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
-				toWrite := visibleChunk
-				if len(toWrite) > rem {
-					toWrite = truncateUTF8(toWrite, rem)
-				}
-				if lt.textBuf.Cap() == 0 {
-					lt.textBuf.Grow(max(liveTextInitialCap, len(toWrite)))
-				}
-				lt.textBuf.WriteString(toWrite)
-			}
-			if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
-				toWrite := visibleChunk
-				if len(toWrite) > rem {
-					toWrite = truncateUTF8(toWrite, rem)
-				}
-				if lt.activeProseBuf.Cap() == 0 {
-					lt.activeProseBuf.Grow(max(512, len(toWrite)))
-				}
-				lt.activeProseBuf.WriteString(toWrite)
+				appendTailUTF8Builder(&lt.textBuf, visibleChunk, liveTextMaxBytes, liveTextInitialCap)
+				appendTailUTF8Builder(&lt.activeProseBuf, visibleChunk, liveProseMaxBytes, 512)
 				lt.proseDirty = true
 			}
+		} else {
+			appendTailUTF8Builder(&lt.textBuf, visibleChunk, liveTextMaxBytes, liveTextInitialCap)
+			appendTailUTF8Builder(&lt.activeProseBuf, visibleChunk, liveProseMaxBytes, 512)
+			lt.proseDirty = true
 		}
 		if cap(lane.liveChunk) == 0 {
 			lane.liveChunk = make([]byte, 0, max(liveChunkFlushBytes, len(visibleChunk)))
@@ -1206,6 +1210,17 @@ func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 	lane.liveMu.Unlock()
 	h.broadcast(evt)
 }
+type liveUsagePayload struct {
+	BotID               string `json:"botId"`
+	TurnID              string `json:"turnId,omitempty"`
+	SessionID           string `json:"sessionId,omitempty"`
+	Turn                int    `json:"turn,omitempty"`
+	ContextTokens       int    `json:"contextTokens"`
+	ContextWindowTokens int    `json:"contextWindowTokens,omitempty"`
+}
+
+const liveUsageFullStatusInterval = 10 * time.Second
+
 func (h *Hub) emitLiveUsage(lane *botLane, sessionID string, usedTokens, windowTokens int) {
 	if lane == nil || usedTokens <= 0 {
 		return
@@ -1221,6 +1236,7 @@ func (h *Hub) emitLiveUsage(lane *botLane, sessionID string, usedTokens, windowT
 		lane.liveMu.Unlock()
 		return
 	}
+	hadSeed := lane.inFlightSeedSessionID != "" || lane.inFlightSeedTokens > 0
 	lt.ContextTokens = usedTokens
 	if windowTokens > 0 {
 		lt.ContextWindowTokens = windowTokens
@@ -1233,8 +1249,23 @@ func (h *Hub) emitLiveUsage(lane *botLane, sessionID string, usedTokens, windowT
 		return
 	}
 	lt.lastUsageEmit = now
+	emitFullStatus := hadSeed || lt.lastFullUsageStatusEmit.IsZero() || now.Sub(lt.lastFullUsageStatusEmit) >= liveUsageFullStatusInterval
+	if emitFullStatus {
+		lt.lastFullUsageStatusEmit = now
+	}
+	usagePayload := liveUsagePayload{
+		BotID:               lane.bot.ID,
+		TurnID:              lt.TurnID,
+		SessionID:           lt.SessionID,
+		Turn:                lt.Turn,
+		ContextTokens:       lt.ContextTokens,
+		ContextWindowTokens: lt.ContextWindowTokens,
+	}
 	lane.liveMu.Unlock()
-	h.emitStatus(lane)
+	h.broadcast(Event{Type: "live_usage", BotID: lane.bot.ID, Payload: usagePayload})
+	if emitFullStatus {
+		h.emitStatus(lane)
+	}
 }
 func (h *Hub) flushLiveChunk(lane *botLane) {
 	if lane == nil {
@@ -1425,6 +1456,388 @@ func truncateUTF8(s string, max int) string {
 		cut--
 	}
 	return s[:cut]
+}
+func truncateTailUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+func appendTailUTF8String(existing, chunk string, maxBytes int) string {
+	if chunk == "" || maxBytes <= 0 {
+		return existing
+	}
+	if len(chunk) >= maxBytes {
+		return truncateTailUTF8(chunk, maxBytes)
+	}
+	if len(existing)+len(chunk) <= maxBytes {
+		return existing + chunk
+	}
+	keepStart := len(existing) + len(chunk) - maxBytes
+	for keepStart < len(existing) && !utf8.RuneStart(existing[keepStart]) {
+		keepStart++
+	}
+	return existing[keepStart:] + chunk
+}
+func appendTailUTF8Builder(b *strings.Builder, chunk string, maxBytes, initCap int) {
+	if chunk == "" || maxBytes <= 0 {
+		return
+	}
+	if b.Len()+len(chunk) <= maxBytes {
+		if b.Cap() == 0 {
+			b.Grow(max(initCap, len(chunk)))
+		}
+		b.WriteString(chunk)
+		return
+	}
+	next := appendTailUTF8String(b.String(), chunk, maxBytes)
+	b.Reset()
+	b.Grow(max(initCap, len(next)))
+	b.WriteString(next)
+}
+
+type LiveToolUseDelta struct {
+	BotID          string            `json:"botId"`
+	Tool           string            `json:"tool"`
+	TurnID         string            `json:"turnId"`
+	SessionID      string            `json:"sessionId"`
+	Turn           int               `json:"turn"`
+	Seq            int64             `json:"seq"`
+	Order          int64             `json:"order"`
+	CreatedAt      int64             `json:"createdAt"`
+	StartedAt      int64             `json:"startedAt"`
+	AfterMessageID string            `json:"afterMessageId"`
+	Tools          []string          `json:"tools"`
+	ToolCount      int               `json:"toolCount"`
+	SegmentSeq     int64             `json:"segmentSeq"`
+	InterimOrder   int64             `json:"interimOrder"`
+	InterimKind    string            `json:"interimKind"`
+	InterimText    string            `json:"interimText"`
+	Segments       []LiveTurnSegment `json:"segments"`
+	Plan           *LiveTurnPlan     `json:"plan"`
+}
+
+type LiveTurnChunkDelta struct {
+	BotID          string            `json:"botId"`
+	TurnID         string            `json:"turnId"`
+	SessionID      string            `json:"sessionId"`
+	Turn           int               `json:"turn"`
+	Chunk          string            `json:"chunk"`
+	StartedAt      int64             `json:"startedAt"`
+	AfterMessageID string            `json:"afterMessageId"`
+	SegmentSeq     int64             `json:"segmentSeq"`
+	InterimOrder   int64             `json:"interimOrder"`
+	InterimKind    string            `json:"interimKind"`
+	InterimText    string            `json:"interimText"`
+	Segments       []LiveTurnSegment `json:"segments"`
+}
+
+type LiveTurnPlanDelta struct {
+	BotID          string        `json:"botId"`
+	TurnID         string        `json:"turnId"`
+	SessionID      string        `json:"sessionId"`
+	Turn           int           `json:"turn"`
+	StartedAt      int64         `json:"startedAt"`
+	AfterMessageID string        `json:"afterMessageId"`
+	Plan           *LiveTurnPlan `json:"plan"`
+}
+
+func MergeLiveSegments(existing, incoming []LiveTurnSegment) []LiveTurnSegment {
+	if len(incoming) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		cp := append([]LiveTurnSegment(nil), incoming...)
+		if len(cp) > liveSegmentsMax {
+			cp = cp[len(cp)-liveSegmentsMax:]
+		}
+		return cp
+	}
+	bySeq := make(map[int64]LiveTurnSegment, len(existing)+len(incoming))
+	for _, s := range existing {
+		bySeq[s.Seq] = s
+	}
+	for _, s := range incoming {
+		if prev, ok := bySeq[s.Seq]; ok {
+			if s.Order <= 0 && prev.Order > 0 {
+				s.Order = prev.Order
+			}
+			if s.CreatedAt <= 0 && prev.CreatedAt > 0 {
+				s.CreatedAt = prev.CreatedAt
+			}
+		}
+		bySeq[s.Seq] = s
+	}
+	merged := make([]LiveTurnSegment, 0, len(bySeq))
+	for _, s := range bySeq {
+		merged = append(merged, s)
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Seq < merged[j].Seq })
+	if len(merged) > liveSegmentsMax {
+		merged = merged[len(merged)-liveSegmentsMax:]
+	}
+	return merged
+}
+
+func mergeLiveStepsMonotonic(existing, incoming []LiveTurnStep) []LiveTurnStep {
+	if len(incoming) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		cp := append([]LiveTurnStep(nil), incoming...)
+		if len(cp) > liveStepsMax {
+			cp = cp[len(cp)-liveStepsMax:]
+		}
+		return cp
+	}
+	bySeq := make(map[int64]LiveTurnStep, len(existing)+len(incoming))
+	for _, s := range existing {
+		bySeq[s.Seq] = s
+	}
+	for _, s := range incoming {
+		if prev, ok := bySeq[s.Seq]; ok {
+			if s.Order <= 0 && prev.Order > 0 {
+				s.Order = prev.Order
+			}
+			if s.CreatedAt <= 0 && prev.CreatedAt > 0 {
+				s.CreatedAt = prev.CreatedAt
+			}
+		}
+		bySeq[s.Seq] = s
+	}
+	merged := make([]LiveTurnStep, 0, len(bySeq))
+	for _, s := range bySeq {
+		merged = append(merged, s)
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Seq < merged[j].Seq })
+	if len(merged) > liveStepsMax {
+		merged = merged[len(merged)-liveStepsMax:]
+	}
+	return merged
+}
+
+func (l *LiveTurnStatus) ApplyToolUseDelta(p LiveToolUseDelta, nowMs int64) (resetInterimBuf bool) {
+	if l == nil {
+		return false
+	}
+	if p.Tool != "" {
+		l.LastTool = p.Tool
+		stepSeq := p.Seq
+		if stepSeq <= 0 {
+			stepSeq = int64(len(l.Steps) + 1)
+		}
+		createdAt := p.CreatedAt
+		if createdAt <= 0 {
+			createdAt = nowMs
+		}
+		dupIdx := -1
+		if n := len(l.Steps); n > 0 && l.Steps[n-1].Seq == stepSeq && l.Steps[n-1].Tool == p.Tool {
+			dupIdx = n - 1
+		}
+		if dupIdx >= 0 {
+			if p.Order > 0 && l.Steps[dupIdx].Order <= 0 {
+				l.Steps[dupIdx].Order = p.Order
+			}
+		} else {
+			l.Steps = append(l.Steps, LiveTurnStep{Seq: stepSeq, Order: p.Order, Kind: "tool", Tool: p.Tool, CreatedAt: createdAt})
+			if len(l.Steps) > liveStepsMax {
+				l.Steps = l.Steps[len(l.Steps)-liveStepsMax:]
+			}
+		}
+	}
+	if len(p.Tools) > 0 {
+		l.Tools = append([]string(nil), p.Tools...)
+	}
+	if p.ToolCount > l.ToolCount {
+		l.ToolCount = p.ToolCount
+	}
+	if p.SegmentSeq > l.SegmentSeq {
+		l.SegmentSeq = p.SegmentSeq
+		if p.InterimOrder > 0 {
+			l.InterimOrder = p.InterimOrder
+		}
+		if p.InterimKind != "" {
+			l.InterimKind = p.InterimKind
+		}
+		if p.InterimText != "" {
+			l.InterimText = p.InterimText
+			resetInterimBuf = true
+		}
+	} else if p.SegmentSeq == l.SegmentSeq {
+		if p.InterimOrder > l.InterimOrder {
+			l.InterimOrder = p.InterimOrder
+		}
+		if p.InterimText != "" {
+			if p.InterimKind != "" {
+				l.InterimKind = p.InterimKind
+			}
+			l.InterimText = p.InterimText
+			resetInterimBuf = true
+		}
+	}
+	if len(p.Segments) > 0 {
+		l.Segments = MergeLiveSegments(l.Segments, p.Segments)
+	}
+	if p.Plan != nil && p.Plan.Total > 0 {
+		planCopy := *p.Plan
+		l.Plan = &planCopy
+	}
+	return resetInterimBuf
+}
+
+// ApplyTurnChunkDelta applies a turn_chunk delta directly to LiveTurnStatus.
+// Callers that buffer text/interimText externally (e.g. remoteLiveBotEntry) can use
+// applyTurnChunkDeltaWithHooks to avoid extra string allocations on hot paths.
+func (l *LiveTurnStatus) ApplyTurnChunkDelta(p LiveTurnChunkDelta) {
+	l.applyTurnChunkDeltaWithHooks(
+		p,
+		func(chunk string) { l.Text = appendTailUTF8String(l.Text, chunk, liveTextMaxBytes) },
+		func(chunk string) { l.InterimText = appendTailUTF8String(l.InterimText, chunk, liveProseMaxBytes) },
+		nil,
+	)
+}
+
+func (l *LiveTurnStatus) applyTurnChunkDeltaWithHooks(
+	p LiveTurnChunkDelta,
+	appendText func(chunk string),
+	appendInterim func(chunk string),
+	clearInterimBuf func(),
+) {
+	if l == nil {
+		return
+	}
+	if p.Chunk != "" && appendText != nil {
+		appendText(p.Chunk)
+	}
+	if p.SegmentSeq > l.SegmentSeq {
+		l.SegmentSeq = p.SegmentSeq
+		if p.InterimOrder > 0 {
+			l.InterimOrder = p.InterimOrder
+		}
+		if p.InterimKind != "" {
+			l.InterimKind = p.InterimKind
+		}
+		if p.InterimText != "" {
+			l.InterimText = p.InterimText
+			if clearInterimBuf != nil {
+				clearInterimBuf()
+			}
+		} else if l.InterimKind == "prose" && p.Chunk != "" {
+			l.InterimText = truncateTailUTF8(strings.TrimLeft(p.Chunk, " \t\r\n"), liveProseMaxBytes)
+			if clearInterimBuf != nil {
+				clearInterimBuf()
+			}
+		}
+	} else if p.SegmentSeq == l.SegmentSeq && p.SegmentSeq > 0 {
+		if p.InterimOrder > l.InterimOrder {
+			l.InterimOrder = p.InterimOrder
+		}
+		if p.InterimKind != "" && l.InterimKind == "" {
+			l.InterimKind = p.InterimKind
+		}
+		if p.InterimText != "" {
+			l.InterimText = p.InterimText
+			if clearInterimBuf != nil {
+				clearInterimBuf()
+			}
+		} else if l.InterimKind == "prose" && p.Chunk != "" && appendInterim != nil {
+			appendInterim(p.Chunk)
+		}
+	} else if l.SegmentSeq == 0 && (p.InterimText != "" || p.Chunk != "") {
+		l.SegmentSeq = 1
+		if p.InterimOrder > 0 {
+			l.InterimOrder = p.InterimOrder
+		}
+		if p.InterimKind != "" {
+			l.InterimKind = p.InterimKind
+		} else {
+			l.InterimKind = "prose"
+		}
+		if p.InterimText != "" {
+			l.InterimText = p.InterimText
+			if clearInterimBuf != nil {
+				clearInterimBuf()
+			}
+		} else {
+			l.InterimText = truncateTailUTF8(strings.TrimLeft(p.Chunk, " \t\r\n"), liveProseMaxBytes)
+			if clearInterimBuf != nil {
+				clearInterimBuf()
+			}
+		}
+	}
+	if len(p.Segments) > 0 {
+		l.Segments = MergeLiveSegments(l.Segments, p.Segments)
+	}
+}
+
+func (l *LiveTurnStatus) ApplyTurnPlanDelta(p LiveTurnPlanDelta) {
+	if l == nil || p.Plan == nil || p.Plan.Total <= 0 {
+		return
+	}
+	planCopy := *p.Plan
+	l.Plan = &planCopy
+}
+
+func (l *LiveTurnStatus) MergeMonotonicFrom(prev *LiveTurnStatus) {
+	if l == nil || prev == nil {
+		return
+	}
+	if len(prev.Steps) > 0 {
+		if len(l.Steps) < len(prev.Steps) {
+			l.Steps = mergeLiveStepsMonotonic(prev.Steps, l.Steps)
+		} else {
+			// Preserve any missing Order fields from prev on matching step seqs.
+			l.Steps = mergeLiveStepsMonotonic(prev.Steps, l.Steps)
+		}
+	}
+	if l.ToolCount < prev.ToolCount {
+		l.ToolCount = prev.ToolCount
+		if len(prev.Tools) > len(l.Tools) {
+			l.Tools = append([]string(nil), prev.Tools...)
+		}
+		if l.LastTool == "" {
+			l.LastTool = prev.LastTool
+		}
+	}
+	if len(l.Text) < len(prev.Text) {
+		l.Text = prev.Text
+	}
+	if len(prev.Segments) > 0 {
+		l.Segments = MergeLiveSegments(prev.Segments, l.Segments)
+	}
+	if l.SegmentSeq < prev.SegmentSeq {
+		l.SegmentSeq = prev.SegmentSeq
+		l.InterimOrder = prev.InterimOrder
+		l.InterimKind = prev.InterimKind
+		l.InterimText = prev.InterimText
+	} else if l.SegmentSeq == prev.SegmentSeq {
+		if l.InterimOrder < prev.InterimOrder {
+			l.InterimOrder = prev.InterimOrder
+		}
+		if l.InterimKind == "" {
+			l.InterimKind = prev.InterimKind
+		}
+		if len(l.InterimText) < len(prev.InterimText) {
+			l.InterimText = prev.InterimText
+		}
+	}
+	if l.Plan == nil && prev.Plan != nil {
+		p := *prev.Plan
+		l.Plan = &p
+	}
+	if l.ContextTokens == 0 && prev.ContextTokens > 0 {
+		l.ContextTokens = prev.ContextTokens
+	}
+	if l.ContextWindowTokens == 0 && prev.ContextWindowTokens > 0 {
+		l.ContextWindowTokens = prev.ContextWindowTokens
+	}
+	if l.AfterMessageID == "" && prev.AfterMessageID != "" {
+		l.AfterMessageID = prev.AfterMessageID
+	}
 }
 func (h *Hub) emitLiveToolStepByBot(botID, tool string) {
 	var lane *botLane

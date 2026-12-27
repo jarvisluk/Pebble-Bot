@@ -187,11 +187,6 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 			lane.bot.Harness = b.Harness
 			if lane.bot.Model = b.Model; b.Harness != prevHarness || b.Model != prevModel {
 				if b.Harness != prevHarness || !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
-					reason := "model_changed"
-					if b.Harness != prevHarness {
-						reason = "harness_changed"
-					}
-					h.cancelPreExpiryWarmTimer(lane, reason)
 					lane.sessionGen.Add(1)
 					invalidateBotIDs = append(invalidateBotIDs, b.ID)
 				}
@@ -413,7 +408,6 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 			if lane := h.lanes[b.ID]; lane != nil {
 				if lane.bot.Model = b.Model; b.Model != prevModel {
 					if !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
-						h.cancelPreExpiryWarmTimer(lane, "model_changed")
 						lane.sessionGen.Add(1)
 						invalidateBotIDs = append(invalidateBotIDs, b.ID)
 					}
@@ -609,7 +603,6 @@ func (h *Hub) SetSharedUserMD(content string) error {
 	}
 	h.lanesMu.RUnlock()
 	for _, entry := range lanes {
-		h.cancelPreExpiryWarmTimer(entry.lane, "instructions_updated")
 		h.cancelIdleCompactTimer(entry.lane, "instructions_updated")
 		if h.store != nil {
 			if sess, ok := h.store.Get(entry.botID); ok && sess.ID != "" {
@@ -754,30 +747,13 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	merged := h.cfg.SessionContext.Merge(&patchWithTS)
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	mergedSnap := cloneSessionContextConfig(merged)
-	prevSCByID := make(map[string]*config.SessionContextConfig, len(h.order))
-	for _, id := range h.order {
-		if lane := h.lanes[id]; lane != nil {
-			prevSCByID[id] = lane.bot.EffectiveSessionContext(h.cfg)
-		}
-	}
 	h.cfg.SessionContext = merged
 	hasSubs := h.hasActiveSubscribers()
 	var snaps []botLaneSnapshot
 	if hasSubs {
 		snaps = make([]botLaneSnapshot, 0, len(h.order))
-	}
-	type laneCancel struct {
-		lane   *botLane
-		reason string
-	}
-	var cancelLanes []laneCancel
-	for _, id := range h.order {
-		if lane := h.lanes[id]; lane != nil {
-			nextSC := lane.bot.EffectiveSessionContext(h.cfg)
-			if reason := preExpiryWarmSettingsCancelReason(prevSCByID[id], nextSC, lane.bot.Harness); reason != "" {
-				cancelLanes = append(cancelLanes, laneCancel{lane: lane, reason: reason})
-			}
-			if hasSubs {
+		for _, id := range h.order {
+			if lane := h.lanes[id]; lane != nil {
 				snaps = append(snaps, h.snapshotLaneLocked(lane))
 			}
 		}
@@ -790,9 +766,6 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 		})
 	}
 	h.InvalidateAppliedPortableHashes()
-	for _, item := range cancelLanes {
-		h.cancelPreExpiryWarmTimer(item.lane, item.reason)
-	}
 	h.broadcast(Event{Type: "settings_changed"})
 	h.notifyLocalSettingsSync()
 	for _, snap := range snaps {

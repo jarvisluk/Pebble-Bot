@@ -261,6 +261,12 @@ struct NextStepCard: Codable, Hashable {
 enum MessageSendStatus: String, Codable, Hashable, Sendable {
     case sending
     case failed
+    case acceptedQueued = "accepted_queued"
+    case acceptedDurablePending = "accepted_durable_pending"
+
+    var isAccepted: Bool {
+        self == .acceptedQueued || self == .acceptedDurablePending
+    }
 }
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
@@ -758,6 +764,8 @@ struct BootstrapResp: Decodable {
     var directMeshLink: String? = nil
     var meshEntryLinks: [String]? = nil
     var canUpgradeDeviceToken: Bool? = nil
+    var eventSeq: UInt64? = nil
+    var eventCursor: String? = nil
 }
 struct UpgradeDeviceTokenResp: Decodable {
     var ok: Bool?

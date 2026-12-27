@@ -488,10 +488,10 @@ type poolColdReasonTestHarness struct {
 	res  []*harness.TurnResult
 }
 
-func (p *poolColdReasonTestHarness) Kind() string                                         { return p.kind }
-func (p *poolColdReasonTestHarness) Label() string                                        { return p.kind }
-func (p *poolColdReasonTestHarness) Models(context.Context) ([]string, error)             { return nil, nil }
-func (p *poolColdReasonTestHarness) Close()                                               {}
+func (p *poolColdReasonTestHarness) Kind() string                             { return p.kind }
+func (p *poolColdReasonTestHarness) Label() string                            { return p.kind }
+func (p *poolColdReasonTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (p *poolColdReasonTestHarness) Close()                                   {}
 func (p *poolColdReasonTestHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -709,7 +709,13 @@ func TestFix8_PreExpiryWarmAndAutoRotateFallbackToBinding(t *testing.T) {
 		h.lanesMu.RLock()
 		lane := h.lanes["coder"]
 		h.lanesMu.RUnlock()
-		res, err := h.executeTurn(context.Background(), lane, lane.bot, "/compact", nil, SendOptions{Source: "auto_compact", autoCompact: true}, "", sess.ID, 1, "claude", 60000, turnRecoveryMeta{
+		res, err := h.runAutoCompactTurn(context.Background(), lane, lane.bot, turnJob{
+			prompt:                  "/compact",
+			opts:                    SendOptions{Source: "auto_compact", autoCompact: true},
+			queuedSessionID:         sess.ID,
+			queuedTurn:              1,
+			queuedHarness:           "claude",
+			autoCompactBeforeTokens: 60000,
 			autoCompactDeadline:     clock.Add(60 * time.Second),
 			autoCompactExpectedTurn: 1,
 		})
@@ -848,12 +854,12 @@ func TestPendingColdReasonRestoredOnTurnFailure(t *testing.T) {
 }
 
 // TestReattachUsesRestoredTurnStartForIdleAndUnknownStartGuard verifies Bug 1:
-// - serializeBotInFlightRun persists TurnStartAt.
-// - enqueueBotRecoveryJob parses TurnStartAt (falling back to row.CreatedAt when empty).
-// - executeTurn with restoredTurnStart records the true idleSec (not reattach wall-clock gap)
-//   and uses res.DurationMs for harnessMs when attached.
-// - executeTurn with attachMode=true and zero restoredTurnStart skips passive recording
-//   with passiveSkipReason="reattached_unknown_start".
+//   - serializeBotInFlightRun persists TurnStartAt.
+//   - enqueueBotRecoveryJob parses TurnStartAt (falling back to row.CreatedAt when empty).
+//   - executeTurn with restoredTurnStart records the true idleSec (not reattach wall-clock gap)
+//     and uses res.DurationMs for harnessMs when attached.
+//   - executeTurn with attachMode=true and zero restoredTurnStart skips passive recording
+//     with passiveSkipReason="reattached_unknown_start".
 func TestReattachUsesRestoredTurnStartForIdleAndUnknownStartGuard(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
@@ -1002,7 +1008,7 @@ func TestReattachUsesRestoredTurnStartForIdleAndUnknownStartGuard(t *testing.T) 
 			Options:     runnerd.SerializableRunOptions{Bot: botCfg, Prompt: "hi", SessionID: "rt-idle-1"},
 		}, runnerd.RunCallbacks{})
 		tbMust(t, sErr)
-		_, eErr := h2.executeTurn(ctx, lane2, botCfg, "hi", nil, SendOptions{Source: "web"}, "", sess2.ID, 2, rh.Kind(), 0, turnRecoveryMeta{
+		_, eErr := h2.executeTurn(ctx, lane2, botCfg, "hi", nil, SendOptions{Source: "web"}, "", sess2.ID, 2, turnRecoveryMeta{
 			attachRunID:       runID,
 			restoredTurnStart: restoredStart,
 		})

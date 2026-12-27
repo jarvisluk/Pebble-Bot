@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingQuestion, PendingSecretRequest, PermissionMode, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment } from '../lib/api'; import { buildOutboxAttachments, chatOutboxStore, generateClientMsgId, localOutboxMessageId, mergeOutboxIntoMessages, outboxAttachmentsToMedia, outboxItemToChatMessage, type BotOutboxItem } from '../lib/chatOutbox'; import { isLegacyFallbackMatch, isLocalPlaceholderForClientMsgId, isSyntheticLocalMessage, removeLocalPlaceholderByClientMsgId } from '../lib/hubSync';
+import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingQuestion, PendingSecretRequest, PermissionMode, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment } from '../lib/api'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
 export interface UseHubActionsOpts {
   t: (k: string, vars?: Record<string, string | number>) => string; showToast: (msg: string) => void; activeBotId: string | null; bots?: BotStatus[]; activeBotIdRef: React.MutableRefObject<string | null>; deskOpenRef: React.MutableRefObject<boolean>; viewRef: React.MutableRefObject<'chat' | 'settings'>; settingsDirtyRef: React.MutableRefObject<boolean>; botInfoOpenRef: React.MutableRefObject<boolean>; botInfoDirtyRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; inputRef: React.RefObject<HTMLTextAreaElement | null>; closeAllOverlays: () => void; confirmLeaveSettingsThen: (proceed: () => void, isTabSwitch?: boolean) => void; confirmLeaveBotInfoThen: (proceed: () => void) => void; loadMessages: (id: string, initial?: boolean, opts?: { force?: boolean; }) => Promise<void>; loadBotTasks: (id: string) => Promise<void>; loadBotRipples: (id: string) => Promise<void>; loadBots: () => Promise<void>; loadSettings?: () => Promise<unknown>; refreshApprovals: () => Promise<void>; refreshQuestions: () => Promise<void>; refreshSecrets: () => Promise<void>; setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'settings'>>; setBotInfoOpen: React.Dispatch<React.SetStateAction<boolean>>; setPanelDetail: React.Dispatch<React.SetStateAction<BotDetail | null>>; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>; setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>; setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>; setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
@@ -6,23 +6,6 @@ export interface UseHubActionsOpts {
 const EMPTY_BOTS: BotStatus[] = [];
 export function useHubActions(opts: UseHubActionsOpts) {
   const { t, showToast, bots = EMPTY_BOTS, activeBotIdRef, deskOpenRef, viewRef, settingsDirtyRef, botInfoOpenRef, botInfoDirtyRef, panelDetailRef, inputRef, closeAllOverlays, confirmLeaveSettingsThen, confirmLeaveBotInfoThen, loadMessages, loadBotTasks, loadBotRipples, loadBots, loadSettings, refreshApprovals, refreshQuestions, refreshSecrets, setActiveBotId, setUnreadMap, setView, setBotInfoOpen, setPanelDetail, setPanelOpen, setTakeovers, setApprovals, setBots, setQuestions, setSecrets, setMsgsMap } = opts; const panelLoadSeqRef = useRef(0); const localMsgSeqRef = useRef(0); const sendingClientMsgIdsRef = useRef<Set<string>>(new Set()); const botsRef = useRef(bots); botsRef.current = bots;
-  useEffect(() => {
-    return chatOutboxStore.subscribe('previews', () => {
-      setMsgsMap((prev) => {
-        let next: Record<string, ChatMessage[]> | null = null;
-        for (const botId of chatOutboxStore.listBotIdsWithItems()) {
-          const cur = prev[botId];
-          if (!cur || cur.length === 0) continue;
-          const merged = mergeOutboxIntoMessages(cur, chatOutboxStore.getBotItems(botId));
-          if (merged !== cur) {
-            if (!next) next = { ...prev };
-            next[botId] = merged;
-          }
-        }
-        return next ?? prev;
-      });
-    });
-  }, [setMsgsMap]);
   const selectBot = useCallback(async (id: string) => { const go = async () => { setActiveBotId(id); setUnreadMap((prev) => (prev[id] ? { ...prev, [id]: 0 } : prev)); try { localStorage.setItem('bothub.active', id); } catch {} closeAllOverlays(); setBotInfoOpen(false); if (viewRef.current === 'settings') setView('chat'); await Promise.all([loadMessages(id, true), loadBotTasks(id), loadBotRipples(id)]); if (!deskOpenRef.current && activeBotIdRef.current === id && matchMedia('(min-width: 821px)').matches) { inputRef.current?.focus(); } }; if (viewRef.current === 'settings' && settingsDirtyRef.current) { confirmLeaveSettingsThen(() => void go(), false); return; } if (botInfoOpenRef.current && botInfoDirtyRef.current) { confirmLeaveBotInfoThen(() => void go()); return; } await go(); }, [activeBotIdRef, botInfoDirtyRef, botInfoOpenRef, closeAllOverlays, confirmLeaveBotInfoThen, confirmLeaveSettingsThen, deskOpenRef, inputRef, loadBotRipples, loadBotTasks, loadMessages, setActiveBotId, setBotInfoOpen, setUnreadMap, setView, settingsDirtyRef, viewRef]);
   const fetchBotDetail = useCallback(async (targetId: string) => { const seq = ++panelLoadSeqRef.current; if (panelDetailRef.current?.id !== targetId) { const cached = botsRef.current.find((b) => b.id === targetId); if (cached) { setPanelDetail({ ...cached, instructions: '' } as BotDetail); } } try { const d = await api<BotDetail>(`/api/bots/${encodeURIComponent(targetId)}`); if (panelLoadSeqRef.current !== seq) return; setPanelDetail(d); } catch (e) { if (panelLoadSeqRef.current !== seq) return; if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message); } }, [panelDetailRef, setPanelDetail, showToast]);
   const openPanel = useCallback(async (botId?: string) => { const targetId = botId || activeBotIdRef.current; if (!targetId) return; setPanelOpen(true); await fetchBotDetail(targetId); }, [activeBotIdRef, fetchBotDetail, setPanelOpen]);
@@ -32,28 +15,6 @@ export function useHubActions(opts: UseHubActionsOpts) {
   const handleSelectNextStep = useCallback(async (messageId: string, optionId: string): Promise<boolean> => { try { const res = await api<{ message?: ChatMessage; }>(`/api/messages/${encodeURIComponent(messageId)}/next-step`, { method: 'POST', body: { optionId, source: 'web' } }); if (res.message?.botId) { const updated = res.message; setMsgsMap((prev) => { const list = prev[updated.botId]; if (!list) return prev; return { ...prev, [updated.botId]: list.map((m) => (m.id === updated.id ? updated : m)) }; }); } return true; } catch (e) { if (e instanceof Error && e.message !== 'unauthorized') { const targetBotId = activeBotIdRef.current; if (targetBotId) { const seq = ++localMsgSeqRef.current; const msg: ChatMessage = { id: `error_${Date.now()}_${seq}`, botId: targetBotId, role: 'system', from: 'error', text: e.message, createdAt: new Date().toISOString() }; setMsgsMap((prev) => ({ ...prev, [targetBotId]: [...(prev[targetBotId] || []), msg] })); } else { showToast(e.message); } } return false; } }, [activeBotIdRef, setMsgsMap, showToast]);
   const handleUpdateBotRuntime = useCallback(async (botId: string, patch: { harness?: string; model?: string; modelOptions?: Record<string, string>; permissionMode?: PermissionMode; workspaceSandbox?: boolean; harnessAutoRotate?: Record<string, boolean>; }): Promise<boolean> => { try { const { harnessAutoRotate, ...botPatch } = patch; if (Object.keys(botPatch).length > 0) { const st = await api<BotStatus>(`/api/bots/${encodeURIComponent(botId)}`, { method: 'PATCH', body: botPatch }); setBots((prev) => prev.map((b) => (b.id === st.id ? { ...b, ...st } : b))); if (panelDetailRef.current?.id === st.id) { setPanelDetail((prev) => (prev ? { ...prev, ...st } : prev)); } } if (harnessAutoRotate !== undefined) { await api('/api/settings', { method: 'PUT', body: { sessionContext: { harnessAutoRotate } } }); await loadSettings?.(); } return true; } catch (e) { if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message); return false; } }, [loadSettings, panelDetailRef, setBots, setPanelDetail, showToast]); const handleChangePermissionMode = useCallback(async (botId: string, mode: PermissionMode) => { await handleUpdateBotRuntime(botId, { permissionMode: mode }); }, [handleUpdateBotRuntime]);
   const handleReplyQuestion = useCallback(async (id: string, answers: Record<string, unknown>, cancelled: boolean) => { setQuestions((prev) => prev.filter((item) => item.id !== id)); try { const res = await api<{ items?: PendingQuestion[]; }>(`/api/questions/${encodeURIComponent(id)}/reply`, { method: 'POST', body: { answers, cancelled } }); setQuestions(res.items || []); } catch (e) { if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message); await refreshQuestions(); } }, [refreshQuestions, setQuestions, showToast]); const handleRespondSecret = useCallback(async (id: string, payload: SecretRespondPayload) => { if (payload.action === 'decline' || payload.action === 'takeover') { setSecrets((prev) => prev.filter((item) => item.id !== id)); } try { const res = await api<{ items?: PendingSecretRequest[]; }>(`/api/secrets/${encodeURIComponent(id)}/respond`, { method: 'POST', body: payload }); setSecrets(res.items || []); } catch (e) { await refreshSecrets(); throw e; } }, [refreshSecrets, setSecrets]);
-  const upsertLocalMsg = useCallback(
-    (botId: string, localMsg: ChatMessage) => {
-      const cmsgId = localMsg.clientMsgId || '';
-      setMsgsMap((prev) => {
-        const list = prev[botId] || [];
-        let idx = -1;
-        for (let i = list.length - 1; i >= 0; i -= 1) {
-          if (list[i].id === localMsg.id || (cmsgId && isLocalPlaceholderForClientMsgId(list[i], cmsgId))) {
-            idx = i;
-            break;
-          }
-        }
-        if (idx >= 0) {
-          const copy = list.slice();
-          copy[idx] = localMsg;
-          return { ...prev, [botId]: copy };
-        }
-        return { ...prev, [botId]: [...list, localMsg] };
-      });
-    },
-    [setMsgsMap]
-  );
   const executeBotOutboxItem = useCallback(
     async (item: BotOutboxItem): Promise<boolean> => {
       const { botId, clientMsgId } = item;
@@ -70,7 +31,6 @@ export function useHubActions(opts: UseHubActionsOpts) {
         sendStatus: 'sending' as const,
         sendError: undefined,
       };
-      upsertLocalMsg(botId, outboxItemToChatMessage(latestItem));
       try {
         const data = await chatOutboxStore.sendWithAttachmentRetry({
           botId,
@@ -96,107 +56,53 @@ export function useHubActions(opts: UseHubActionsOpts) {
               mediaIds: newMediaIds,
               attachments: newAttachments,
             });
-            if (updated) {
-              latestItem = updated;
-              upsertLocalMsg(botId, outboxItemToChatMessage(updated));
-            } else {
-              latestItem = { ...latestItem, mediaIds: newMediaIds, attachments: newAttachments };
-            }
+            latestItem = updated || { ...latestItem, mediaIds: newMediaIds, attachments: newAttachments };
           },
         });
         if (data.appliedMode === 'queued_front') {
           showToast(t('queueDegradedHint'));
         }
-        const isQueued = data.appliedMode === 'queued' || data.appliedMode === 'queued_front';
-        const isInstantSlash = !data.accepted && !data.appliedMode && !data.messageId;
-        chatOutboxStore.removeBotItem(botId, clientMsgId);
-        if (isQueued || isInstantSlash) {
-          setMsgsMap((prev) => {
-            const list = prev[botId];
-            if (!list) return prev;
-            const next = removeLocalPlaceholderByClientMsgId(list, clientMsgId);
-            return next === list ? prev : { ...prev, [botId]: next };
-          });
-          if (isInstantSlash) {
-            if ((/^\/(bots|status|reset|mode|project)$/.test(latestItem.text) || /^\/(mode|project)\s+/.test(latestItem.text)) && data.text) {
-              pushLocal('command', data.text);
-            }
-            if (latestItem.text === '/reset' || latestItem.text === '/mode' || /^\/mode\s+/.test(latestItem.text) || latestItem.text === '/project' || /^\/project\s+/.test(latestItem.text)) {
-              void loadBots();
-            }
+        const { isQueued, isInstantCommand, queueItemId, serverMsgId } = classifySendResponse(data);
+        if (isInstantCommand) {
+          chatOutboxStore.removeBotItem(botId, clientMsgId);
+          if ((/^\/(bots|status|reset|mode|project)$/.test(latestItem.text) || /^\/(mode|project)\s+/.test(latestItem.text)) && data.text) {
+            pushLocal('command', data.text);
           }
-        } else if (data.messageId) {
-          const confirmedId = data.messageId;
-          const serverMedia = outboxAttachmentsToMedia(latestItem.attachments, { preferServerUrl: true });
-          const localSnapshot = outboxItemToChatMessage(latestItem);
-          setMsgsMap((prev) => {
-            const list = prev[botId];
-            if (!list) return prev;
-            const alreadyConfirmed = list.some(
-              (m) =>
-                !isSyntheticLocalMessage(m) &&
-                (m.id === confirmedId || m.clientMsgId === clientMsgId || isLegacyFallbackMatch(localSnapshot, m))
-            );
-            if (alreadyConfirmed) {
-              const next = removeLocalPlaceholderByClientMsgId(list, clientMsgId);
-              return next === list ? prev : { ...prev, [botId]: next };
-            }
-            let changed = false;
-            const next = list.map((m) => {
-              if (!isLocalPlaceholderForClientMsgId(m, clientMsgId)) return m;
-              changed = true;
-              const upgraded: ChatMessage = { ...m, id: confirmedId, media: serverMedia ?? m.media };
-              delete upgraded.sendStatus;
-              delete upgraded.sendError;
-              delete upgraded.localRetryPayload;
-              return upgraded;
-            });
-            return changed ? { ...prev, [botId]: next } : prev;
-          });
-        } else {
-          // Ultra-legacy server response with accepted:true and no messageId: remove if already matched,
-          // otherwise trigger a safety refresh so the real server message replaces the local placeholder.
-          const localSnapshot = outboxItemToChatMessage(latestItem);
-          let needsRefresh = false;
-          setMsgsMap((prev) => {
-            const list = prev[botId];
-            if (!list) return prev;
-            const alreadyConfirmed = list.some(
-              (m) =>
-                !isSyntheticLocalMessage(m) &&
-                (m.clientMsgId === clientMsgId || isLegacyFallbackMatch(localSnapshot, m))
-            );
-            if (alreadyConfirmed) {
-              const next = removeLocalPlaceholderByClientMsgId(list, clientMsgId);
-              return next === list ? prev : { ...prev, [botId]: next };
-            }
-            needsRefresh = list.some((m) => isLocalPlaceholderForClientMsgId(m, clientMsgId));
-            return prev;
-          });
-          if (needsRefresh) {
-            window.setTimeout(() => {
+          if (latestItem.text === '/reset' || latestItem.text === '/mode' || /^\/mode\s+/.test(latestItem.text) || latestItem.text === '/project' || /^\/project\s+/.test(latestItem.text)) {
+            void loadBots();
+          }
+          return true;
+        }
+        // Durable-Only Retirement: NEVER destroy the in-memory outbox entry on HTTP 202.
+        // Advance monotonically to accepted_queued or accepted_durable_pending and wait for
+        // the durable server message to arrive and retire it.
+        if (isQueued) {
+          chatOutboxStore.markBotItemAcceptedQueued(botId, clientMsgId, queueItemId);
+          return true;
+        }
+        chatOutboxStore.markBotItemAcceptedDurablePending(botId, clientMsgId, serverMsgId);
+        if (data.deduplicated || !serverMsgId) {
+          window.setTimeout(() => {
+            if (chatOutboxStore.getBotItem(botId, clientMsgId)) {
               void loadMessages(botId, false, { force: true }).catch(() => {});
-            }, 1500);
-          }
+            }
+          }, data.deduplicated ? 200 : 1500);
         }
         return true;
       } catch (e) {
-        // If SSE or history sync already confirmed and cleared this outbox item while HTTP was in flight,
-        // do NOT resurrect a duplicate failed bubble.
-        if (!chatOutboxStore.getBotItem(botId, clientMsgId)) {
+        const cur = chatOutboxStore.getBotItem(botId, clientMsgId);
+        // If durable message already retired this entry or it was already accepted, never resurrect as failed.
+        if (!cur || isAcceptedOutboxStatus(cur.sendStatus)) {
           return true;
         }
         const errMsg = e instanceof Error && e.message && e.message !== 'unauthorized' ? e.message : t('msgSendFailed');
-        const failedItem = chatOutboxStore.updateBotItem(botId, clientMsgId, { sendStatus: 'failed', sendError: errMsg });
-        if (failedItem) {
-          upsertLocalMsg(botId, outboxItemToChatMessage(failedItem));
-        }
+        chatOutboxStore.updateBotItem(botId, clientMsgId, { sendStatus: 'failed', sendError: errMsg });
         return false;
       } finally {
         sendingClientMsgIdsRef.current.delete(clientMsgId);
       }
     },
-    [loadBots, loadMessages, setMsgsMap, showToast, t, upsertLocalMsg]
+    [loadBots, loadMessages, setMsgsMap, showToast, t]
   );
   const handleSendMessage = useCallback(
     async (
@@ -219,10 +125,9 @@ export function useHubActions(opts: UseHubActionsOpts) {
         sendStatus: 'sending',
       };
       chatOutboxStore.upsertBotItem(item, filesByBlobKey, inFlightUploads);
-      upsertLocalMsg(targetBotId, outboxItemToChatMessage(item));
       return executeBotOutboxItem(item);
     },
-    [activeBotIdRef, executeBotOutboxItem, upsertLocalMsg]
+    [activeBotIdRef, executeBotOutboxItem]
   );
   const handleRetryFailedMessage = useCallback(
     (msg: ChatMessage) => {
@@ -257,12 +162,6 @@ export function useHubActions(opts: UseHubActionsOpts) {
       const clientMsgId = msg.clientMsgId || msg.localRetryPayload?.clientMsgId || '';
       if (clientMsgId) {
         chatOutboxStore.removeBotItem(botId, clientMsgId);
-        setMsgsMap((prev) => {
-          const list = prev[botId];
-          if (!list) return prev;
-          const next = removeLocalPlaceholderByClientMsgId(list, clientMsgId);
-          return next === list ? prev : { ...prev, [botId]: next };
-        });
         return;
       }
       if (msg.id) {

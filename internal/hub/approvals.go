@@ -57,7 +57,7 @@ func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID strin
 		return "", "", ""
 	}
 	h.tasksMu.Lock()
-	run := h.taskRuns[taskID]
+	run := h.activeTaskRunLocked(taskID)
 	h.tasksMu.Unlock()
 	if run != nil {
 		return run.alias, run.title, run.rippleID
@@ -78,16 +78,17 @@ type pendingApprovalEntry struct {
 }
 
 func isUserDirectSource(opts SendOptions) bool {
-	if opts.autoCompact || opts.FromBotID != "" {
+	if isSyntheticCompactSource(opts) || opts.FromBotID != "" {
 		return false
 	}
-	if src := strings.TrimSpace(opts.Source); src == "webhook" || src == "auto_compact" || src == "routine" || strings.HasPrefix(src, "routine:") || src == "schedule" || strings.HasPrefix(src, "schedule:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "task" || strings.HasPrefix(src, "task:") || src == "ripple" || strings.HasPrefix(src, "ripple:") {
+	if src := strings.TrimSpace(opts.Source); src == "webhook" || src == "auto_compact" || src == "pebble_compact" || src == "routine" || strings.HasPrefix(src, "routine:") || src == "schedule" || strings.HasPrefix(src, "schedule:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "task" || strings.HasPrefix(src, "task:") || src == "ripple" || strings.HasPrefix(src, "ripple:") {
 		return false
 	}
 	return true
 }
 func isInteractiveQuestionSource(opts SendOptions) bool {
-	return !opts.autoCompact && strings.TrimSpace(opts.Source) != "auto_compact"
+	src := strings.TrimSpace(opts.Source)
+	return !isSyntheticCompactSource(opts) && src != "auto_compact" && src != "pebble_compact"
 }
 func newQuestionID() string {
 	b := make([]byte, 8)

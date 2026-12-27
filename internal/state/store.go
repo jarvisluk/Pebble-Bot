@@ -177,6 +177,9 @@ type Store struct {
 	stmtImportRoutineRunCheckSlot                 *sql.Stmt
 	stmtImportRoutineRunInsert                    *sql.Stmt
 	stmtImportRoutineErrorAckUpsert               *sql.Stmt
+	stmtUpsertTurnTelemetry                       *sql.Stmt
+	stmtImportTurnTelemetry                       *sql.Stmt
+	stmtProjectTurnTelemetryIgnore                *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -345,6 +348,9 @@ func NewStore(filePath string) (*Store, error) {
 	s.stmtImportRoutineRunCheckSlot, _ = db.Prepare(importRoutineRunCheckSlotSQL)
 	s.stmtImportRoutineRunInsert, _ = db.Prepare(importRoutineRunInsertSQL)
 	s.stmtImportRoutineErrorAckUpsert, _ = db.Prepare(importRoutineErrorAckUpsertSQL)
+	s.stmtUpsertTurnTelemetry, _ = db.Prepare(upsertTurnTelemetrySQL)
+	s.stmtImportTurnTelemetry, _ = db.Prepare(importTurnTelemetrySQL)
+	s.stmtProjectTurnTelemetryIgnore, _ = db.Prepare(projectTurnTelemetryIgnoreSQL)
 	s.stmtRecentContextMessages, _ = s.reader().Prepare(`
 		SELECT ` + messageSelectCols + `
 		FROM messages
@@ -459,6 +465,9 @@ func (s *Store) Close() error {
 		s.stmtImportRoutineRunCheckSlot,
 		s.stmtImportRoutineRunInsert,
 		s.stmtImportRoutineErrorAckUpsert,
+		s.stmtUpsertTurnTelemetry,
+		s.stmtImportTurnTelemetry,
+		s.stmtProjectTurnTelemetryIgnore,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -479,6 +488,9 @@ func (s *Store) Close() error {
 	s.stmtImportRoutineRunCheckSlot = nil
 	s.stmtImportRoutineRunInsert = nil
 	s.stmtImportRoutineErrorAckUpsert = nil
+	s.stmtUpsertTurnTelemetry = nil
+	s.stmtImportTurnTelemetry = nil
+	s.stmtProjectTurnTelemetryIgnore = nil
 	s.stmtMu.Lock()
 	for _, stmt := range s.openedLazyStmts {
 		if stmt != nil {

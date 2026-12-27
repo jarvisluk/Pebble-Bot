@@ -127,7 +127,11 @@ internal fun isLegacyFallbackMatch(local: ChatMessage, remote: ChatMessage): Boo
     return local.sendStatus != MessageSendStatus.FAILED
 }
 
-internal fun findMatchingLocalPlaceholderIndex(existing: List<ChatMessage>, incoming: ChatMessage): Int {
+internal fun findMatchingLocalPlaceholderIndex(
+    existing: List<ChatMessage>,
+    incoming: ChatMessage,
+    serverSupportsClientMsgIDEcho: Boolean = false,
+): Int {
     if (isSyntheticLocalMessage(incoming)) return -1
     val cid = incoming.clientMsgId?.trim().orEmpty()
     if (cid.isNotEmpty()) {
@@ -136,7 +140,11 @@ internal fun findMatchingLocalPlaceholderIndex(existing: List<ChatMessage>, inco
             it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == cid)
         }
     }
-    if (incoming.role != "user") return -1
+    if (incoming.id.isNotEmpty()) {
+        val byServerId = existing.indexOfFirst { isSyntheticLocalMessage(it) && it.id == incoming.id }
+        if (byServerId >= 0) return byServerId
+    }
+    if (serverSupportsClientMsgIDEcho || incoming.role != "user") return -1
     val sendingIdx = existing.indexOfFirst {
         isSyntheticLocalMessage(it) && it.sendStatus != MessageSendStatus.FAILED && isLegacyFallbackMatch(it, incoming)
     }
@@ -205,6 +213,31 @@ internal fun isQueuedAppliedMode(appliedMode: String?): Boolean {
     return norm == "queued" || norm == "queued_front"
 }
 
+internal data class SendResponseClassification(
+    val isQueued: Boolean,
+    val isInstantCommand: Boolean,
+    val queueItemId: Long,
+    val serverMsgId: String,
+)
+
+internal fun classifySendResponse(
+    accepted: Boolean?,
+    appliedMode: String?,
+    queueItemId: Long?,
+    messageId: String?,
+): SendResponseClassification {
+    val qid = if (queueItemId != null && queueItemId > 0L) queueItemId else 0L
+    val sid = messageId?.trim().orEmpty()
+    val isQueued = isQueuedAppliedMode(appliedMode) || qid > 0L
+    val isInstantCommand = accepted != true && !isQueued && sid.isEmpty()
+    return SendResponseClassification(
+        isQueued = isQueued,
+        isInstantCommand = isInstantCommand,
+        queueItemId = qid,
+        serverMsgId = sid,
+    )
+}
+
 @Immutable
 @Serializable
 data class OutboxAttachment(
@@ -271,20 +304,23 @@ data class OutboxBotEntry(
     val createdAt: String,
     val status: MessageSendStatus = MessageSendStatus.SENDING,
     val error: String? = null,
+    val queueItemId: Long? = null,
+    val serverMsgId: String? = null,
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 
     fun toChatMessage(): ChatMessage = ChatMessage(
-        id = localMessageId,
+        id = if (status.isAccepted && !serverMsgId.isNullOrBlank()) serverMsgId else localMessageId,
         botId = botId,
         role = "user",
         text = text,
         media = attachments.takeIf { it.isNotEmpty() }?.map { it.toMessageMedia() },
         replyTo = replyTo,
         createdAt = createdAt,
+        steered = if (mode == "steer") true else null,
         clientMsgId = clientMsgId,
         sendStatus = status,
-        sendError = error,
+        sendError = if (status.isAccepted) null else error,
     )
 }
 
@@ -301,6 +337,7 @@ data class OutboxTaskEntry(
     val createdAt: String,
     val status: MessageSendStatus = MessageSendStatus.SENDING,
     val error: String? = null,
+    val queueItemId: Long? = null,
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 }
@@ -331,14 +368,17 @@ internal fun reconcileBotMessagesWithOutbox(
     messages: List<ChatMessage>,
     outboxEntries: List<OutboxBotEntry>,
     queuedClientMsgIds: Set<String> = emptySet(),
+    serverSupportsClientMsgIDEcho: Boolean = false,
 ): BotOutboxReconcileResult {
     val remoteClientIds = HashSet<String>(queuedClientMsgIds.size + 8)
     for (q in queuedClientMsgIds) {
         if (q.isNotBlank()) remoteClientIds.add(q)
     }
+    val durableMsgIds = HashSet<String>(messages.size)
     val legacyServerUsers = ArrayList<ChatMessage>()
     for (m in messages) {
         if (!isSyntheticLocalMessage(m)) {
+            if (m.id.isNotEmpty()) durableMsgIds.add(m.id)
             val cid = m.clientMsgId?.trim().orEmpty()
             if (cid.isNotEmpty()) {
                 remoteClientIds.add(cid)
@@ -351,12 +391,15 @@ internal fun reconcileBotMessagesWithOutbox(
     val unmatchedOutbox = ArrayList<Pair<Int, OutboxBotEntry>>()
     for (i in outboxEntries.indices) {
         val entry = outboxEntries[i]
-        if (entry.clientMsgId !in remoteClientIds) {
+        val matchedServerId = !entry.serverMsgId.isNullOrBlank() && entry.serverMsgId in durableMsgIds
+        if (entry.clientMsgId !in remoteClientIds && !matchedServerId) {
             unmatchedOutbox.add(i to entry)
+        } else {
+            remoteClientIds.add(entry.clientMsgId)
         }
     }
     val fallbackMatchedOutboxIdx = HashSet<Int>()
-    if (legacyServerUsers.isNotEmpty() && unmatchedOutbox.isNotEmpty()) {
+    if (!serverSupportsClientMsgIDEcho && legacyServerUsers.isNotEmpty() && unmatchedOutbox.isNotEmpty()) {
         val matchedLocalPos = findFallbackMatchedLocalIndices(
             candidates = unmatchedOutbox.map { it.second.toChatMessage() },
             serverMessages = legacyServerUsers,
@@ -381,7 +424,7 @@ internal fun reconcileBotMessagesWithOutbox(
         }
     }
 
-    val fallbackMatchedInMessages = if (legacyServerUsers.isEmpty()) {
+    val fallbackMatchedInMessages = if (serverSupportsClientMsgIDEcho || legacyServerUsers.isEmpty()) {
         emptySet()
     } else {
         findFallbackMatchedLocalIndices(
@@ -408,7 +451,7 @@ internal fun reconcileBotMessagesWithOutbox(
                     }
                     continue
                 }
-                if (m.sendStatus == MessageSendStatus.FAILED) {
+                if (m.sendStatus != null) {
                     continue
                 }
             }
@@ -425,6 +468,76 @@ internal fun reconcileBotMessagesWithOutbox(
         remainingOutbox = remaining,
         resolvedEntries = resolved,
     )
+}
+
+internal fun projectBotMessages(
+    durable: List<ChatMessage>,
+    queuedItems: List<QueuedItem>,
+    outboxEntries: List<OutboxBotEntry>,
+    serverSupportsClientMsgIDEcho: Boolean = false,
+): List<ChatMessage> {
+    if (outboxEntries.isEmpty()) return durable
+    val durableCheck = reconcileBotMessagesWithOutbox(
+        messages = durable,
+        outboxEntries = outboxEntries,
+        queuedClientMsgIds = emptySet(),
+        serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho,
+    )
+    val activeOutbox = durableCheck.remainingOutbox
+    if (activeOutbox.isEmpty()) return durable
+
+    val trayClientIds = HashSet<String>()
+    val trayQueueIds = HashSet<Long>()
+    for (q in queuedItems) {
+        if (!q.isUserItem) continue
+        q.clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { trayClientIds.add(it) }
+        if (q.id > 0L) trayQueueIds.add(q.id)
+    }
+    val visibleOutbox = activeOutbox.filter { entry ->
+        if (entry.clientMsgId in trayClientIds) return@filter false
+        val qid = entry.queueItemId
+        if (qid != null && qid > 0L && qid in trayQueueIds) return@filter false
+        true
+    }
+    if (visibleOutbox.isEmpty()) return durable
+
+    val projected = ArrayList<ChatMessage>(durable.size + visibleOutbox.size)
+    projected.addAll(durable)
+    for (entry in visibleOutbox) {
+        insertMessageOrdered(projected, entry.toChatMessage())
+    }
+    return projected
+}
+
+internal fun projectTaskOutboxEntries(
+    events: List<BotTaskEvent>,
+    queuedItems: List<QueuedItem>,
+    outboxEntries: List<OutboxTaskEntry>,
+    serverSupportsClientMsgIDEcho: Boolean = false,
+): List<OutboxTaskEntry> {
+    if (outboxEntries.isEmpty()) return emptyList()
+    val durableCheck = reconcileTaskOutboxWithEvents(
+        outboxEntries = outboxEntries,
+        events = events,
+        queuedClientMsgIds = emptySet(),
+        serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho,
+    )
+    val activeOutbox = durableCheck.remainingOutbox
+    if (activeOutbox.isEmpty()) return emptyList()
+
+    val trayClientIds = HashSet<String>()
+    val trayQueueIds = HashSet<Long>()
+    for (q in queuedItems) {
+        if (!q.isUserItem) continue
+        q.clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { trayClientIds.add(it) }
+        if (q.id > 0L) trayQueueIds.add(q.id)
+    }
+    return activeOutbox.filter { entry ->
+        if (entry.clientMsgId in trayClientIds) return@filter false
+        val qid = entry.queueItemId
+        if (qid != null && qid > 0L && qid in trayQueueIds) return@filter false
+        true
+    }
 }
 
 internal fun extractTaskEventClientMsgIds(events: List<BotTaskEvent>): Set<String> {
@@ -447,6 +560,7 @@ internal fun reconcileTaskOutboxWithEvents(
     outboxEntries: List<OutboxTaskEntry>,
     events: List<BotTaskEvent>,
     queuedClientMsgIds: Set<String> = emptySet(),
+    serverSupportsClientMsgIDEcho: Boolean = false,
 ): TaskOutboxReconcileResult {
     if (outboxEntries.isEmpty()) {
         return TaskOutboxReconcileResult(emptyList(), emptyList())
@@ -458,16 +572,18 @@ internal fun reconcileTaskOutboxWithEvents(
     remoteIds.addAll(extractTaskEventClientMsgIds(events))
     data class LegacyTaskUserEvent(val text: String, val mediaCount: Int, val createdAt: String?)
     val legacyUserEvents = ArrayList<LegacyTaskUserEvent>()
-    for (ev in events) {
-        if (ev.eventType != "message") continue
-        val obj = ev.payload as? JsonObject ?: continue
-        val cid = obj["clientMsgId"]?.asDisplayString()?.trim().orEmpty()
-        if (cid.isNotEmpty()) continue
-        val role = obj["role"]?.asDisplayString()?.trim().orEmpty()
-        if (role != "user") continue
-        val text = obj["text"]?.asDisplayString()?.trim().orEmpty()
-        val mediaCount = (obj["media"] as? JsonArray)?.size ?: 0
-        legacyUserEvents.add(LegacyTaskUserEvent(text, mediaCount, ev.createdAt))
+    if (!serverSupportsClientMsgIDEcho) {
+        for (ev in events) {
+            if (ev.eventType != "message") continue
+            val obj = ev.payload as? JsonObject ?: continue
+            val cid = obj["clientMsgId"]?.asDisplayString()?.trim().orEmpty()
+            if (cid.isNotEmpty()) continue
+            val role = obj["role"]?.asDisplayString()?.trim().orEmpty()
+            if (role != "user") continue
+            val text = obj["text"]?.asDisplayString()?.trim().orEmpty()
+            val mediaCount = (obj["media"] as? JsonArray)?.size ?: 0
+            legacyUserEvents.add(LegacyTaskUserEvent(text, mediaCount, ev.createdAt))
+        }
     }
     if (remoteIds.isEmpty() && legacyUserEvents.isEmpty()) {
         return TaskOutboxReconcileResult(outboxEntries, emptyList())
@@ -478,6 +594,10 @@ internal fun reconcileTaskOutboxWithEvents(
     for (entry in outboxEntries) {
         if (entry.clientMsgId in remoteIds) {
             resolved.add(entry)
+            continue
+        }
+        if (serverSupportsClientMsgIDEcho) {
+            remaining.add(entry)
             continue
         }
         val entryText = entry.text.trim()
@@ -524,11 +644,12 @@ internal data class IncomingLocalReconcileResult(
 internal fun reconcileIncomingMessageWithLocal(
     existing: List<ChatMessage>,
     incoming: ChatMessage,
+    serverSupportsClientMsgIDEcho: Boolean = false,
 ): IncomingLocalReconcileResult {
     if (isSyntheticLocalMessage(incoming)) {
         return IncomingLocalReconcileResult(existing, replaced = false, matchedClientMsgId = null)
     }
-    val localIdx = findMatchingLocalPlaceholderIndex(existing, incoming)
+    val localIdx = findMatchingLocalPlaceholderIndex(existing, incoming, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
     if (localIdx < 0) {
         return IncomingLocalReconcileResult(existing, replaced = false, matchedClientMsgId = incoming.clientMsgId?.takeIf { it.isNotBlank() })
     }
@@ -628,8 +749,10 @@ internal class MessageOutboxStore(
     }
 
     fun saveSnapshot(bots: List<OutboxBotEntry>, tasks: List<OutboxTaskEntry>) = synchronized(ioLock) {
-        val durableBots = bots.filterNot { it.scope.startsWith("ephemeral") }
-        val durableTasks = tasks.filterNot { it.scope.startsWith("ephemeral") }
+        // Persist only sending/failed entries so cold reload never turns already-accepted
+        // (ACCEPTED_QUEUED / ACCEPTED_DURABLE_PENDING) entries into bogus failed retries.
+        val durableBots = bots.filter { !it.scope.startsWith("ephemeral") && !it.status.isAccepted }
+        val durableTasks = tasks.filter { !it.scope.startsWith("ephemeral") && !it.status.isAccepted }
         writeSnapshotLocked(
             PersistedOutboxSnapshot(
                 version = OUTBOX_SCHEMA_VERSION,

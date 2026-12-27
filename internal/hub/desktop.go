@@ -1220,7 +1220,7 @@ func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {
 		}
 		h.waitTaskRunStopped(taskID, wait)
 		h.tasksMu.Lock()
-		stillRunning := h.taskRuns[taskID]
+		stillRunning := h.activeTaskRunLocked(taskID)
 		h.tasksMu.Unlock()
 		if stillRunning != nil {
 			doneCh := stillRunning.done

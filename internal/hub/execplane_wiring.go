@@ -366,8 +366,8 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	}
 	activeLocal := 0
 	h.tasksMu.Lock()
-	for _, run := range h.taskRuns {
-		if run != nil && !isRemoteAgentTask(run.kind, run.deviceID) {
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && !isRemoteAgentTask(st.run.kind, st.run.deviceID) {
 			activeLocal++
 		}
 	}
@@ -391,7 +391,8 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 		installedBins = h.detectInstalledBinsCached(st)
 	}
 	clusterFP, manifestEpoch := h.ClusterManifestInfo()
-	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.LocalDesktopStatusEngine() != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins, ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
+	_, localPerms, localPermsKnown := h.localMeshNodePermissions()
+	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.LocalDesktopStatusEngine() != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins, Permissions: localPerms, PermsKnown: localPermsKnown, ClusterFingerprint: clusterFP, ManifestEpoch: manifestEpoch}
 }
 
 type execPlanePeersCtxKey struct{}

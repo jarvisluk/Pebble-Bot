@@ -3,7 +3,6 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -186,6 +185,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts)}
+	ap.allowUnadvertisedModelSet = true
 	ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()
@@ -201,61 +201,6 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 	return ap, nil
-}
-func sameACPModelID(applied, requested string) bool {
-	applied, requested = strings.TrimSpace(applied), strings.TrimSpace(requested)
-	if applied == "" || requested == "" {
-		return false
-	}
-	if strings.EqualFold(applied, requested) {
-		return true
-	}
-	_, appliedBare := splitProviderModel(applied)
-	_, reqBare := splitProviderModel(requested)
-	return appliedBare != "" && reqBare != "" && strings.EqualFold(appliedBare, reqBare)
-}
-func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
-	if modelID = strings.TrimSpace(modelID); modelID == "" || strings.EqualFold(modelID, "default") {
-		return nil
-	}
-	res := p.resolveRequestedModel(modelID)
-	if res.keepSessionDefault {
-		return nil
-	}
-	modelID = res.modelID
-	if sameACPModelID(p.appliedModel, modelID) {
-		return nil
-	}
-	timeout := p.effectiveControlRPCTimeout()
-	mCtx, mCancel := context.WithTimeout(ctx, timeout)
-	_, mErr := p.call(mCtx, "session/set_model", map[string]any{"sessionId": p.sessionID, "modelId": modelID}, nil)
-	mCancel()
-	if mErr != nil {
-		if errors.Is(mErr, context.DeadlineExceeded) && ctx.Err() == nil {
-			return formatACPTimeoutError(p.logPrefix, "session/set_model", timeout, p.stderrDetail(), mErr)
-		}
-		if ctx.Err() != nil || !p.alive() {
-			return mErr
-		}
-		cfgID := cmp.Or(p.modelConfigID, "model")
-		cErr := p.applyModelConfigOption(ctx, timeout, cfgID, res)
-		if cErr != nil {
-			if ctx.Err() != nil || !p.alive() {
-				return cErr
-			}
-			mUnsupported := isACPMethodUnsupported(mErr)
-			if cUnsupported := isACPMethodUnsupported(cErr); !cUnsupported {
-				return cErr
-			}
-			if !mUnsupported {
-				return mErr
-			}
-			return nil
-		}
-		return nil
-	}
-	p.appliedModel = modelID
-	return nil
 }
 func agyTargetACPMode(available map[string]bool, permMode string) string {
 	switch permMode {

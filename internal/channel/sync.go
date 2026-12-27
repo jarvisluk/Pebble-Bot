@@ -1391,18 +1391,26 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 	}
 	rawQ := r.URL.RawQuery
 	var (
-		afterMsgID      int64
-		afterRunAt      string
-		afterAckAt      string
-		afterSessionAt  string
-		hasSessionParam bool
-		excludeOrigin   string
+		afterMsgID        int64
+		afterRunAt        string
+		afterAckAt        string
+		afterSessionAt    string
+		hasSessionParam   bool
+		afterTelemetryAt  string
+		hasTelemetryParam bool
+		excludeOrigin     string
+		skipMessages      bool
 	)
 	limit := 1000
 	if rawQ != "" {
-		if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
-			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-				afterMsgID = n
+		if raw := strings.TrimSpace(queryParamFast(rawQ, "skipMessages")); raw == "1" || strings.EqualFold(raw, "true") {
+			skipMessages = true
+		}
+		if !skipMessages {
+			if raw := strings.TrimSpace(queryParamFast(rawQ, "afterMsgId")); raw != "" {
+				if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+					afterMsgID = n
+				}
 			}
 		}
 		afterRunAt = strings.TrimSpace(queryParamFast(rawQ, "afterRunAt"))
@@ -1410,6 +1418,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		var rawSessionAt string
 		rawSessionAt, hasSessionParam = queryParamFastOK(rawQ, "afterSessionAt")
 		afterSessionAt = strings.TrimSpace(rawSessionAt)
+		var rawTelemetryAt string
+		rawTelemetryAt, hasTelemetryParam = queryParamFastOK(rawQ, "afterTelemetryAt")
+		afterTelemetryAt = strings.TrimSpace(rawTelemetryAt)
 		excludeOrigin = strings.TrimSpace(queryParamFast(rawQ, "excludeOrigin"))
 		if rawLim := strings.TrimSpace(queryParamFast(rawQ, "limit")); rawLim != "" {
 			if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
@@ -1418,10 +1429,17 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	store := s.hub.Store()
-	msgs, nextMsg, err := store.ExportMessagesSinceExcludingOrigin(afterMsgID, limit, excludeOrigin)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+	var (
+		msgs    []state.SyncMessageRow
+		nextMsg int64
+		err     error
+	)
+	if !skipMessages {
+		msgs, nextMsg, err = store.ExportMessagesSinceExcludingOrigin(afterMsgID, limit, excludeOrigin)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	runs, nextRun, err := store.ExportRoutineRunsSince(afterRunAt, limit)
 	if err != nil {
@@ -1463,7 +1481,28 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, state.SyncDelta{Messages: msgs, NextMsgCursor: nextMsg, RoutineRuns: runs, NextRunCursor: nextRun, RoutineErrorAcks: acks, NextAckCursor: nextAck, Sessions: sessions, NextSessionCursor: nextSession})
+	var (
+		turnTelemetry []state.TurnTelemetryRow
+		nextTelemetry string
+	)
+	if hasTelemetryParam {
+		if turnTelemetry, nextTelemetry, err = store.ExportTurnTelemetrySinceExcludingOrigin(afterTelemetryAt, limit, excludeOrigin); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, state.SyncDelta{
+		Messages:            msgs,
+		NextMsgCursor:       nextMsg,
+		RoutineRuns:         runs,
+		NextRunCursor:       nextRun,
+		RoutineErrorAcks:    acks,
+		NextAckCursor:       nextAck,
+		Sessions:            sessions,
+		NextSessionCursor:   nextSession,
+		TurnTelemetry:       turnTelemetry,
+		NextTelemetryCursor: nextTelemetry,
+	})
 }
 func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
@@ -1524,7 +1563,7 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns, "turnTelemetrySynced": deltaRes.TurnTelemetrySynced})
 }
 func (s *HTTPServer) handleSyncPeerPull(w http.ResponseWriter, r *http.Request) {
 	s.handleSyncPeer(w, r, true)
@@ -1627,6 +1666,7 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		cli.Transport = stripAuthTransport{base: cli.Transport}
 	}
 	var meshSyncRes MeshSyncPeerResult
+	meshSynced := false
 	if rawMeshLink != "" && s.hub.MeshSync() != nil {
 		cleanLink, _ := tunnel.ExtractTokenFromLink(rawMeshLink)
 		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
@@ -1636,8 +1676,13 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 			}
 			if mres, merr := s.syncPeerViaMesh(r.Context(), "mesh-peer", *pid); merr == nil {
 				meshSyncRes = mres
+				meshSynced = true
 			}
 		}
+	}
+	httpOpts := syncer.SyncOptions{
+		SkipMedia:    meshSynced,
+		SkipMessages: meshSynced,
 	}
 	svc := s.syncService()
 	var (
@@ -1645,12 +1690,12 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		err     error
 	)
 	if pull {
-		summary, err = svc.PullFromPeer(r.Context(), cli, peerURL, peerToken)
+		summary, err = svc.PullFromPeerWithOptions(r.Context(), cli, peerURL, peerToken, httpOpts)
 		if err == nil && summary.FilesSynced > 0 {
 			_ = s.hub.SyncMemoryFromDisk(r.Context())
 		}
 	} else {
-		summary, err = svc.PushToPeer(r.Context(), cli, peerURL, peerToken)
+		summary, err = svc.PushToPeerWithOptions(r.Context(), cli, peerURL, peerToken, httpOpts)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})

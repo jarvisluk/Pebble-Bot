@@ -82,14 +82,16 @@ func CompareRoutineRunCursor(a, b string) int {
 }
 
 type SyncDelta struct {
-	Messages          []SyncMessageRow  `json:"messages,omitempty"`
-	NextMsgCursor     int64             `json:"nextMsgCursor"`
-	RoutineRuns       []RoutineRun      `json:"routineRuns,omitempty"`
-	NextRunCursor     string            `json:"nextRunCursor,omitempty"`
-	RoutineErrorAcks  []RoutineErrorAck `json:"routineErrorAcks,omitempty"`
-	NextAckCursor     string            `json:"nextAckCursor,omitempty"`
-	Sessions          []SyncSessionRow  `json:"sessions,omitempty"`
-	NextSessionCursor string            `json:"nextSessionCursor,omitempty"`
+	Messages            []SyncMessageRow   `json:"messages,omitempty"`
+	NextMsgCursor       int64              `json:"nextMsgCursor"`
+	RoutineRuns         []RoutineRun       `json:"routineRuns,omitempty"`
+	NextRunCursor       string             `json:"nextRunCursor,omitempty"`
+	RoutineErrorAcks    []RoutineErrorAck  `json:"routineErrorAcks,omitempty"`
+	NextAckCursor       string             `json:"nextAckCursor,omitempty"`
+	Sessions            []SyncSessionRow   `json:"sessions,omitempty"`
+	NextSessionCursor   string             `json:"nextSessionCursor,omitempty"`
+	TurnTelemetry       []TurnTelemetryRow `json:"turnTelemetry,omitempty"`
+	NextTelemetryCursor string             `json:"nextTelemetryCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -677,6 +679,12 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 			return out.Inserted[i].CreatedAt < out.Inserted[j].CreatedAt
 		})
 	}
+	// Transition compatibility: project telemetry-bearing messages synced from
+	// older peers into turn_telemetry via INSERT OR IGNORE so stats are not lost
+	// during mixed-version rollouts while never overwriting authoritative rows.
+	if err := s.projectMessagesToTurnTelemetryTx(tx, rows); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]RoutineRun, string, error) {
@@ -1043,19 +1051,20 @@ func (s *Store) importRoutineErrorAcksTx(tx *sql.Tx, acks []RoutineErrorAck) (in
 type ImportSyncDeltaResult struct {
 	SessionsSynced      int
 	Messages            ImportMessagesResult
+	TurnTelemetrySynced int
 	RoutineRunsInserted int
 	RoutineAcksSynced   int
 }
 
-// ImportSyncDelta applies sessions, messages, routine runs, and routine error
-// acks from a SyncDelta inside a single atomic SQLite transaction, skipping
-// empty slices with zero SQL work and preserving exact per-table semantics.
+// ImportSyncDelta applies sessions, messages, turn telemetry, routine runs, and
+// routine error acks from a SyncDelta inside a single atomic SQLite transaction,
+// skipping empty slices with zero SQL work and preserving exact per-table semantics.
 func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) {
 	var out ImportSyncDeltaResult
 	if s == nil || s.db == nil {
 		return out, nil
 	}
-	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 {
+	if len(delta.Sessions) == 0 && len(delta.Messages) == 0 && len(delta.TurnTelemetry) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 {
 		return out, nil
 	}
 	tx, err := s.db.Begin()
@@ -1065,6 +1074,12 @@ func (s *Store) ImportSyncDelta(delta SyncDelta) (ImportSyncDeltaResult, error) 
 	defer func() { _ = tx.Rollback() }()
 	if len(delta.Sessions) > 0 {
 		out.SessionsSynced, err = s.importSessionsTx(tx, delta.Sessions)
+		if err != nil {
+			return ImportSyncDeltaResult{}, err
+		}
+	}
+	if len(delta.TurnTelemetry) > 0 {
+		out.TurnTelemetrySynced, err = s.importTurnTelemetryTx(tx, delta.TurnTelemetry)
 		if err != nil {
 			return ImportSyncDeltaResult{}, err
 		}

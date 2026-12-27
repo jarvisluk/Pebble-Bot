@@ -75,28 +75,11 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
         base = url,
         token = tok,
         onStatus = { ok -> if (seq != connSeq) return@start; if (!ok) { sseGen += 1; invalidateSyncedMessages() }; online = ok },
-        onUnauthorized = {
+        onUnauthorized = { err ->
             if (seq != connSeq) return@start
             sseGen += 1
             invalidateSyncedMessages()
-            if (authToken.isNotBlank() && tok != authToken) {
-                startStream(url, authToken)
-                return@start
-            }
-            val activeCur = activeServer
-            if (!isEphemeralSession && activeCur != null) {
-                online = false
-                stream.stop()
-                ClientDiagnosticsLogger.log("warn", "conn", "sse 401 on paired profile, triggering silent reconnect to verify primary")
-                scope.launch {
-                    if (seq != connSeq) return@launch
-                    connectProfileImpl(activeCur, silent = true)
-                }
-                return@start
-            }
-            connState = ConnState.UNAUTHORIZED
-            connError = L.t("needsToken")
-            clearActiveNotificationsAndService()
+            handleRuntimeUnauthorized(seq = seq, usedToken = tok, error = err)
         },
         onResyncNeeded = { if (seq != connSeq) return@start; requestResyncSnapshot(url, tok, seq) },
         onConsecutiveFailure = { failures ->
@@ -284,23 +267,116 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 val matchesLive = prevLive != null &&
                     (prevLive.turn == null || prevLive.turn <= 0 || m.turn == null || m.turn <= 0 || m.turn == prevLive.turn) &&
                     (prevLive.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
-                if (matchesLive) { val prevKey = prevLive?.turnId?.takeIf { it.isNotEmpty() } ?: "live_$bid"; if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }; clearLiveTurn(bid); tools.remove(bid) }
+                if (matchesLive) { liveTurnHandoffJobs.remove(bid)?.cancel(); val prevKey = prevLive.turnId.takeIf { it.isNotEmpty() } ?: "live_$bid"; if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }; clearLiveTurn(bid); tools.remove(bid) }
             } else if (m.role == "assistant") {
                 val isTurnFinal = (m.durationMs ?: 0.0) > 0.0 ||
                     (m.costUsd ?: 0.0) > 0.0 ||
                     (m.contextTokens ?: 0) > 0 ||
                     !m.tools.isNullOrEmpty()
-                val prevLive = liveTurns[bid]; if (isTurnFinal && prevLive != null && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn && (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)) { clearLiveTurn(bid) }
+                val prevLive = liveTurns[bid]
+                val sameTurn = prevLive != null && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn && (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
+                val inHandoffGrace = liveTurnHandoffJobs[bid]?.isActive == true
+                if (prevLive != null && ((isTurnFinal && sameTurn) || inHandoffGrace)) {
+                    liveTurnHandoffJobs.remove(bid)?.cancel()
+                    clearLiveTurn(bid)
+                    tools.remove(bid)
+                }
             }
             pushIncoming(bid, m)
         }
         "message_updated" -> { val bid = p["botId"]?.asDisplayString() ?: return; val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return; updateIncoming(bid, m) }
+        "live_usage" -> {
+            val bid = p["botId"]?.asDisplayString().orEmpty()
+            if (bid.isNotEmpty()) {
+                val idx = botIndexOf(bid)
+                if (idx >= 0) {
+                    val existing = bots[idx]
+                    val sessObj = p["session"] as? JsonObject
+                    val parsedSess = sessObj?.let { runCatching { HubJson.decodeFromJsonElement<SessionRecord>(it) }.getOrNull() }
+                    val ctxTokens = p.numField("contextTokens", 0L).toInt()
+                    val ctxWindow = p.numField("contextWindowTokens", 0L).toInt()
+                    val payloadSid = p["sessionId"]?.asDisplayString()?.trim().orEmpty()
+                    val nextSess = when {
+                        parsedSess != null -> parsedSess
+                        ctxTokens > 0 || ctxWindow > 0 -> {
+                            val curSess = existing.session
+                            val curId = curSess?.id?.trim().orEmpty()
+                            val curSessionId = curSess?.sessionId?.trim().orEmpty()
+                            val hasCurSid = curId.isNotEmpty() || curSessionId.isNotEmpty()
+                            val sessionMismatch = payloadSid.isNotEmpty() && hasCurSid && curId != payloadSid && curSessionId != payloadSid
+                            if (sessionMismatch) {
+                                null
+                            } else {
+                                val base = curSess ?: SessionRecord(
+                                    id = payloadSid.ifEmpty { null },
+                                    sessionId = payloadSid.ifEmpty { null },
+                                )
+                                base.copy(
+                                    lastContextTokens = if (ctxTokens > 0) ctxTokens else base.lastContextTokens,
+                                    lastContextWindowTokens = if (ctxWindow > 0) ctxWindow else base.lastContextWindowTokens,
+                                    contextWindowTokens = if (ctxWindow > 0) ctxWindow else base.contextWindowTokens,
+                                )
+                            }
+                        }
+                        else -> null
+                    }
+                    if (nextSess != null && existing.session != nextSess) {
+                        bots = bots.toMutableList().apply { this[idx] = existing.copy(session = nextSess) }
+                    }
+                }
+            }
+        }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); resolveBotOutboxFromQueuedItems(st.id, st.queuedItems); wakeups[wakeupKey("bot", st.id)] = if (st.pendingWakeups.isEmpty()) emptyList() else st.pendingWakeups.filter { it.status.isBlank() || it.status == "pending" }
-            if (st.isBusy && !st.compacting) { activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); if (st.liveTurn != null) { mergeLiveTurnFromStatus(st.id, st.liveTurn) } else if (liveTurns[st.id]?.turnId?.isNotEmpty() == true) { clearLiveTurn(st.id) }; if (!wasBusy) botSteps[st.id] = 0; syncBotActivityNotification(st.id) } else if (!st.isBusy) { if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.remove(st.id); cloneActivity.setMainBusy(st.id, false); val steps = botSteps.remove(st.id) ?: 0; syncBotActivityNotification(st.id, completedSteps = steps) } else { if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); syncBotActivityNotification(st.id) }
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); wakeups[wakeupKey("bot", st.id)] = if (st.pendingWakeups.isEmpty()) emptyList() else st.pendingWakeups.filter { it.status.isBlank() || it.status == "pending" }
+            if (st.isBusy && !st.compacting) {
+                liveTurnHandoffJobs.remove(st.id)?.cancel()
+                activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true)
+                if (st.liveTurn != null) { mergeLiveTurnFromStatus(st.id, st.liveTurn) } else if (liveTurns[st.id]?.turnId?.isNotEmpty() == true) { clearLiveTurn(st.id) }
+                if (!wasBusy) botSteps[st.id] = 0; syncBotActivityNotification(st.id)
+            } else if (!st.isBusy) {
+                if (tools.containsKey(st.id)) tools.remove(st.id)
+                val curLive = liveTurns[st.id]
+                val liveHasOut = curLive != null && (
+                    !curLive.text.isNullOrBlank() ||
+                        !curLive.interimText.isNullOrBlank() ||
+                        !curLive.steps.isNullOrEmpty() ||
+                        !curLive.segments.isNullOrEmpty()
+                    )
+                val hasDurableReply = curLive != null && msgs[st.id].orEmpty().any { m ->
+                    (m.role == "assistant" || m.role == "agent_reply") &&
+                        (curLive.turn != null && curLive.turn > 0 && m.turn == curLive.turn) &&
+                        (curLive.sessionId.isNullOrEmpty() || m.sessionId == curLive.sessionId)
+                }
+                if (liveHasOut && !hasDurableReply) {
+                    if (liveTurnHandoffJobs[st.id]?.isActive != true) {
+                        val holdTurnId = curLive.turnId
+                        val bid = st.id
+                        liveTurnHandoffJobs[bid] = scope.launch {
+                            delay(1200L)
+                            liveTurnHandoffJobs.remove(bid)
+                            if (seq != connSeq) return@launch
+                            val stillCur = liveTurns[bid]
+                            if (stillCur != null && stillCur.turnId == holdTurnId) {
+                                stillCur.turnId.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+                                expandedReplyKeys.remove("live_$bid")
+                                clearLiveTurn(bid)
+                            }
+                        }
+                    }
+                } else {
+                    liveTurnHandoffJobs.remove(st.id)?.cancel()
+                    curLive?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+                    expandedReplyKeys.remove("live_${st.id}")
+                    clearLiveTurn(st.id)
+                }
+                activeBusyBots.remove(st.id); cloneActivity.setMainBusy(st.id, false); val steps = botSteps.remove(st.id) ?: 0; syncBotActivityNotification(st.id, completedSteps = steps)
+            } else {
+                liveTurnHandoffJobs.remove(st.id)?.cancel()
+                if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); syncBotActivityNotification(st.id)
+            }
             syncBackgroundService()
         }
-        "tool_use" -> { val bid = p["botId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); if (tools[bid] != tool) tools[bid] = tool; applyToolUseEvent(bid, p); if (tool.isNotBlank()) { activeBusyBots.add(bid); cloneActivity.setMainBusy(bid, true); val steps = (botSteps[bid] ?: 0) + 1; botSteps[bid] = steps; syncBotActivityNotification(bid, immediate = false) } }
+        "tool_use" -> { val bid = p["botId"]?.asDisplayString() ?: return; liveTurnHandoffJobs.remove(bid)?.cancel(); val tool = p["tool"]?.asDisplayString().orEmpty(); if (tools[bid] != tool) tools[bid] = tool; applyToolUseEvent(bid, p); if (tool.isNotBlank()) { activeBusyBots.add(bid); cloneActivity.setMainBusy(bid, true); val steps = (botSteps[bid] ?: 0) + 1; botSteps[bid] = steps; syncBotActivityNotification(bid, immediate = false) } }
         "bot_created" -> { val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; if (botIndexOf(st.id) < 0) bots = bots + st }
         "bot_deleted" -> { val bid = p["id"]?.asDisplayString() ?: p["botId"]?.asDisplayString() ?: return; removeBotState(bid) }
         "bot_trash_updated" -> { scope.launch { if (seq == connSeq) { runCatching { loadTrashedBots() } } } }
@@ -359,7 +435,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
         }
         "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = appendCappedTail(taskStreamText[taskId].orEmpty(), chunk, MAX_LIVE_TEXT_CHARS) } }
-        "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnChunkEvent(bid, p) }
+        "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; liveTurnHandoffJobs.remove(bid)?.cancel(); applyTurnChunkEvent(bid, p) }
         "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }
         "task_tool_use" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); taskTools[taskId] = tool; taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1; appendTaskToolStep(taskId, p); val botId = cloneActivity.onTaskToolUse(taskId = taskId, botIdHint = p["botId"]?.asDisplayString(), tool = tool); if (botId != null) { syncBotActivityNotification(botId, preferredCloneTaskId = taskId, immediate = false); syncBackgroundService() } }
         "ripple_created", "ripple_updated" -> { val ripple = runCatching { HubJson.decodeFromJsonElement<Ripple>(p) }.getOrNull() ?: return; upsertRipple(ripple); rippleEventSeq[ripple.id] = (rippleEventSeq[ripple.id] ?: 0) + 1 }

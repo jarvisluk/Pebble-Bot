@@ -1,10 +1,10 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, beginSilentReconnectGate, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isLandConflictError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, beginSilentReconnectGate, buildAPIError, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
 test('workspaceFileRawURL encodes botId, path, ticket, and optional download flag', () => { assert.equal(workspaceFileRawURL('bot/alpha', 'dir/a b.txt', 'tk+1', false), '/api/bots/bot%2Falpha/files/raw?path=dir%2Fa+b.txt&ticket=tk%2B1'); assert.equal(workspaceFileRawURL('assistant', 'report.pdf', 'tk2', true), '/api/bots/assistant/files/raw?path=report.pdf&ticket=tk2&download=1'); }); test('api attaches protocol headers, JSON-encodes bodies, and returns parsed responses', async (t) => { const calls = []; mockFetch(t, async (path, init) => { calls.push({ path, init }); return jsonResponse({ ok: true }); }); const getRes = await api('/api/status'); assert.deepEqual(getRes, { ok: true }); assert.equal(calls[0].path, '/api/status'); assert.equal(calls[0].init.headers['X-Pebble-Protocol'], String(CLIENT_PROTOCOL)); assert.equal(calls[0].init.headers['X-Pebble-Client'], 'web'); assert.equal('Content-Type' in calls[0].init.headers, false); assert.equal(calls[0].init.body, undefined); await api('/api/bots', { method: 'POST', body: { id: 'coder' } }); assert.equal(calls[1].init.method, 'POST'); assert.equal(calls[1].init.headers['Content-Type'], 'application/json'); assert.equal(calls[1].init.body, JSON.stringify({ id: 'coder' })); });
 test('api triggers unauthorizedHandler on 401 except for /api/login and surfaces structured errors', async (t) => {
-  let unauthorizedCount = 0; setUnauthorizedHandler(() => { unauthorizedCount += 1; }); mockFetch(t, async (path) => { if (path === '/api/protected') { return jsonResponse({ error: 'expired' }, 401); } if (path === '/api/login') { return jsonResponse({ error: 'invalid token', code: 'bad_token' }, 401); } if (path === '/api/structured') { return jsonResponse({ error: 'upgrade required', code: 'capability_unsupported', requiredCapability: 'remote_tasks', minProtocol: 4 }, 426); } return new Response('plain gateway error', { status: 502 }); }); await assert.rejects(() => api('/api/protected'), (err) => err instanceof APIError && err.status === 401 && err.message === 'unauthorized'); assert.equal(unauthorizedCount, 1); await assert.rejects(() => api('/api/login', { method: 'POST', body: { token: 'wrong' } }), (err) => err instanceof APIError && err.status === 401 && err.message === 'invalid token' && err.code === 'bad_token'); assert.equal(unauthorizedCount, 1, '/api/login 401 should not invoke unauthorizedHandler'); await assert.rejects(() => api('/api/structured'), (err) => err instanceof APIError && err.status === 426 && err.message === 'upgrade required' && err.code === 'capability_unsupported' && err.requiredCapability === 'remote_tasks' && err.minProtocol === 4); await assert.rejects(() => api('/api/non-json'), (err) => err instanceof APIError && err.status === 502 && err.message === 'HTTP 502');
+  let unauthorizedCount = 0; setUnauthorizedHandler(() => { unauthorizedCount += 1; }); mockFetch(t, async (path) => { if (path === '/api/protected') { return jsonResponse({ error: 'expired' }, 401); } if (path === '/api/login') { return jsonResponse({ error: 'invalid token', code: 'bad_token' }, 401); } if (path === '/api/structured') { return jsonResponse({ error: 'upgrade required', code: 'capability_unsupported', requiredCapability: 'remote_tasks', minProtocol: 4 }, 426); } return new Response('plain gateway error', { status: 502 }); }); await assert.rejects(() => api('/api/protected'), (err) => err instanceof APIError && err.status === 401 && err.message === 'expired'); assert.equal(unauthorizedCount, 1); await assert.rejects(() => api('/api/login', { method: 'POST', body: { token: 'wrong' } }), (err) => err instanceof APIError && err.status === 401 && err.message === 'invalid token' && err.code === 'bad_token'); assert.equal(unauthorizedCount, 1, '/api/login 401 should not invoke unauthorizedHandler'); await assert.rejects(() => api('/api/structured'), (err) => err instanceof APIError && err.status === 426 && err.message === 'upgrade required' && err.code === 'capability_unsupported' && err.requiredCapability === 'remote_tasks' && err.minProtocol === 4); await assert.rejects(() => api('/api/non-json', { retryDelayMs: 0 }), (err) => err instanceof APIError && err.status === 502 && err.message === 'HTTP 502');
 });
 test('endpoint helpers build encoded paths, query strings, and fallback arrays accurately', async (t) => {
   const seen = []; mockFetch(t, async (path, init) => { seen.push({ path, init }); return jsonResponse({}); }); await fetchWorkspaceFiles('my bot'); await fetchWorkspaceFiles('my bot', 'src/lib', true); assert.equal(seen[0].path, '/api/bots/my%20bot/files'); assert.equal(seen[1].path, '/api/bots/my%20bot/files?path=src%2Flib&showHidden=1'); const tasks = await fetchBotTasks('bot#1', { kind: 'worker', status: 'running', limit: 20 }); assert.deepEqual(tasks, []); assert.equal(seen[2].path, '/api/bots/bot%231/tasks?kind=worker&status=running&limit=20'); await fetchBotTasks('bot#1', { limit: 0 }); assert.equal(seen[3].path, '/api/bots/bot%231/tasks'); const events = await fetchTaskEvents('tsk/9', { afterSeq: 12, limit: 50 }); assert.deepEqual(events, []); assert.equal(seen[4].path, '/api/tasks/tsk%2F9/events?afterSeq=12&limit=50'); await fetchTaskEvents('tsk/9', { afterSeq: 0, limit: -1 }); assert.equal(seen[5].path, '/api/tasks/tsk%2F9/events'); await fetchContextStats({ botId: 'assistant', days: 7, limit: 100 }); assert.equal(seen[6].path, '/api/context-stats?botId=assistant&days=7&limit=100'); await fetchContextStats({ days: 0, limit: 0 }); assert.equal(seen[7].path, '/api/context-stats');
@@ -384,4 +384,106 @@ test('api waits on silent reconnect gate before issuing non-probe requests', asy
   } finally {
     endSilentReconnectGate();
   }
+});
+
+test('structured 401 auth_revoked logs out immediately without silent reconnect', async (t) => {
+  let logoutCalls = 0;
+  let reconnectCalls = 0;
+  setUnauthorizedHandler(() => { logoutCalls += 1; });
+  setSilentReconnectHandler(async () => { reconnectCalls += 1; });
+  mockFetch(t, async () => new Response(JSON.stringify({ error: 'token revoked', code: 'auth_revoked', peerId: 'peerA', retryable: false }), {
+    status: 401,
+    headers: { 'Content-Type': 'application/json', 'X-Pebble-Error-Code': 'auth_revoked', 'X-Pebble-Peer-Id': 'peerA' },
+  }));
+  await assert.rejects(() => api('/api/bots'), (err) => {
+    assert.equal(err instanceof APIError, true);
+    assert.equal(err.code, 'auth_revoked');
+    assert.equal(err.peerId, 'peerA');
+    assert.equal(isAuthRevokedError(err), true);
+    return true;
+  });
+  assert.equal(logoutCalls, 1);
+  assert.equal(reconnectCalls, 0);
+});
+
+test('sibling peer_token_mismatch triggers single-flight silent reconnect and retries idempotent GET without logout', async (t) => {
+  let logoutCalls = 0;
+  let reconnectCalls = 0;
+  let callsA = 0;
+  let callsB = 0;
+  setUnauthorizedHandler(() => { logoutCalls += 1; });
+  setSilentReconnectHandler(async () => {
+    reconnectCalls += 1;
+    await new Promise((r) => setTimeout(r, 15));
+  });
+  mockFetch(t, async (path) => {
+    if (String(path).includes('/messages')) {
+      callsA += 1;
+      if (callsA === 1) {
+        return new Response(JSON.stringify({ error: 'peer mismatch', code: 'peer_token_mismatch', peerId: 'peerB', retryable: true }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json', 'X-Pebble-Error-Code': 'peer_token_mismatch', 'X-Pebble-Peer-Id': 'peerB' },
+        });
+      }
+      return jsonResponse({ messages: [] }, 200);
+    }
+    callsB += 1;
+    if (callsB === 1) {
+      return new Response(JSON.stringify({ error: 'peer mismatch', code: 'peer_token_mismatch', peerId: 'peerB', retryable: true }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json', 'X-Pebble-Error-Code': 'peer_token_mismatch', 'X-Pebble-Peer-Id': 'peerB' },
+      });
+    }
+    return jsonResponse({ commands: [] }, 200);
+  });
+  const [msgsRes, cmdsRes] = await Promise.all([
+    fetchBotMessages('slate'),
+    fetchBotCommands('slate', { force: true }),
+  ]);
+  assert.equal(msgsRes.notModified, false);
+  assert.deepEqual(cmdsRes, []);
+  assert.equal(logoutCalls, 0);
+  assert.equal(reconnectCalls, 1);
+  assert.equal(callsA, 2);
+  assert.equal(callsB, 2);
+});
+
+test('non-idempotent POST without Idempotency-Key/clientMsgId is never auto-retried', async (t) => {
+  let postCalls = 0;
+  let reconnectCalls = 0;
+  setSilentReconnectHandler(async () => { reconnectCalls += 1; });
+  mockFetch(t, async () => {
+    postCalls += 1;
+    return jsonResponse({ error: 'tunnel dropped', code: 'tunnel_transient', retryable: true }, 502);
+  });
+  await assert.rejects(() => api('/api/bots/slate/reset', { method: 'POST', body: {} }), (err) => {
+    assert.equal(err instanceof APIError, true);
+    assert.equal(err.code, 'tunnel_transient');
+    return true;
+  });
+  assert.equal(postCalls, 1);
+  assert.equal(reconnectCalls, 0);
+  assert.equal(isIdempotentRequest('GET'), true);
+  assert.equal(isIdempotentRequest('PUT'), true);
+  assert.equal(isIdempotentRequest('DELETE'), true);
+  assert.equal(isIdempotentRequest('POST', { body: {} }), false);
+  assert.equal(isIdempotentRequest('POST', { idempotencyKey: 'k1' }), true);
+  assert.equal(isIdempotentRequest('POST', { body: { clientMsgId: 'c1' } }), true);
+});
+
+test('checkAuthStatus returns reconnect on peer_token_mismatch without calling unauthorizedHandler', async (t) => {
+  let logoutCalls = 0;
+  let reconnectCalls = 0;
+  setUnauthorizedHandler(() => { logoutCalls += 1; });
+  setSilentReconnectHandler(async () => { reconnectCalls += 1; });
+  mockFetch(t, async () => new Response(JSON.stringify({ error: 'mismatch', code: 'peer_token_mismatch' }), {
+    status: 401,
+    headers: { 'Content-Type': 'application/json', 'X-Pebble-Error-Code': 'peer_token_mismatch' },
+  }));
+  const status = await checkAuthStatus();
+  assert.equal(status, 'reconnect');
+  assert.equal(logoutCalls, 0);
+  assert.equal(reconnectCalls, 1);
+  const parsed = buildAPIError(502, { code: 'peer_unauthorized' });
+  assert.equal(isPeerTokenMismatchError(parsed), true);
 });

@@ -113,16 +113,12 @@ struct StageTaskView: View {
     private var visibleTaskOutboxEntries: [OutboxEntry] {
         let entries = hub.taskOutbox[taskId] ?? []
         guard !entries.isEmpty else { return [] }
-        let events = hub.taskLiveChannel(taskId).events
-        if events.isEmpty { return entries }
-        var confirmed = Set<String>()
-        for ev in events {
-            if let cid = MessageOutboxLogic.extractTaskEventClientMsgId(ev) {
-                confirmed.insert(cid)
-            }
-        }
-        guard !confirmed.isEmpty else { return entries }
-        return entries.filter { !confirmed.contains($0.clientMsgId) }
+        return MessageOutboxLogic.projectTaskOutboxEntries(
+            events: hub.taskLiveChannel(taskId).events,
+            queuedItems: task?.queuedItems ?? [],
+            outbox: entries,
+            serverSupportsClientMsgIDEcho: hub.serverSupportsClientMsgIDEcho
+        )
     }
     @ViewBuilder private func taskOutboxRow(_ entry: OutboxEntry) -> some View {
         let userImages = entry.media.filter(\.isImage)

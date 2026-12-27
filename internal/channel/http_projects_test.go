@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -337,8 +338,22 @@ func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
 		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/log?ref=refs/nodes/hub-local/heads/main", nil)
 		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/diff?from=a&to=b", nil)
 		assertForbiddenProject(tc.label, tc.tok, http.MethodPost, "/api/projects/beta/sync", map[string]any{"direction": "fetch"})
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/beta/context", nil)
+		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/context?path="+url.QueryEscape(betaRepo), nil)
 		assertForbiddenProject(tc.label, tc.tok, http.MethodGet, "/api/projects/does-not-exist", nil)
 	}
+	var betaWSID string
+	for _, ws := range h.Config().Node.Workspaces {
+		if ws.ProjectID == "beta" {
+			betaWSID = ws.ID
+			break
+		}
+	}
+	if betaWSID != "" {
+		assertForbiddenProject("qa-bot-ctx-wsid", qaBotTok, http.MethodGet, "/api/projects/context?workspaceId="+url.QueryEscape(betaWSID), nil)
+		assertForbiddenProject("qa-subbot-ctx-wsid", qaSubTok, http.MethodGet, "/api/projects/context?workspaceId="+url.QueryEscape(betaWSID), nil)
+	}
+	assertForbiddenProject("qa-bot-attach-beta", qaBotTok, http.MethodPost, "/api/projects/beta/attach", map[string]any{"nodeId": "local", "path": betaRepo})
 	for _, tc := range []struct {
 		label, tok string
 	}{{"admin", "master-secret"}, {"unrestricted-bot", unrestrictedTok}} {
@@ -469,7 +484,7 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 	r, b = doProjectReq(t, ts, http.MethodGet, "/api/bots/coder/project-focus", restrictedTok, nil)
 	tbFailIf(t, r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"activeScope":"session"`), "coordinator self get focus failed: %d (%s)", r.StatusCode, string(b))
 	r, b = doProjectReq(t, ts, http.MethodPost, "/api/bots/coder/project-focus", restrictedTok, map[string]any{"target": "repo-alpha", "scope": "session"})
-	tbFailIf(t, r.StatusCode != http.StatusForbidden, "expected 403 focusing disallowed project, got %d (%s)", r.StatusCode, string(b))
+	tbFailIf(t, r.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "project_forbidden"), "expected 403 project_forbidden focusing disallowed project, got %d (%s)", r.StatusCode, string(b))
 	r, b = doProjectReq(t, ts, http.MethodPost, "/api/bots/other-bot/project-focus", coordTok, map[string]any{"target": "repo-alpha", "scope": "session"})
 	tbFailIf(t, r.StatusCode != http.StatusForbidden, "expected 403 focusing another bot, got %d (%s)", r.StatusCode, string(b))
 	subBotTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder", TaskID: "tsk_sub_1"})

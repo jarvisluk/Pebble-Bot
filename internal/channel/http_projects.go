@@ -69,31 +69,36 @@ func validateScopedProjectCreate(w http.ResponseWriter, req hub.ProjectCreateReq
 	}
 	return true
 }
-func (s *HTTPServer) requireProjectAccess(w http.ResponseWriter, r *http.Request, projectID string) bool {
-	if p := authPrincipalFromRequest(r); !p.canAccessProject(projectID) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot is not permitted to access this project", "code": "project_forbidden"})
-		return false
+func (s *HTTPServer) projectRequestContext(r *http.Request) context.Context {
+	ctx := scopedCallerContext(r)
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped {
+		ctx = hub.WithProjectAccessPolicy(ctx, hub.ProjectAccessPolicy{
+			CallerBotID:  p.BotID,
+			AllowProject: p.canAccessProject,
+			AllowOp: func(op hub.ProjectOp) bool {
+				switch op {
+				case hub.ProjectOpUpdate, hub.ProjectOpDelete, hub.ProjectOpCheckout:
+					return false
+				case hub.ProjectOpCreate, hub.ProjectOpAttach:
+					return p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use")
+				default:
+					return true
+				}
+			},
+		})
 	}
-	return true
+	return ctx
 }
 func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	list, err := s.hub.ListProjects(r.Context())
+	list, err := s.hub.ListProjects(s.projectRequestContext(r))
 	if err != nil {
 		writeHubErr(w, err)
 		return
-	}
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && len(p.AllowedProjects) > 0 {
-		filtered := make([]hub.ProjectView, 0, len(list))
-		for _, item := range list {
-			if p.canAccessProject(item.Config.ID) {
-				filtered = append(filtered, item)
-			}
-		}
-		list = filtered
 	}
 	if list == nil {
 		list = []hub.ProjectView{}
@@ -198,7 +203,7 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	ctx := r.Context()
+	ctx := s.projectRequestContext(r)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !validateScopedProjectCreate(w, req) {
 			return
@@ -206,7 +211,6 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		if strings.TrimSpace(req.Sync.AutoFastForward) == "" {
 			req.Sync.AutoFastForward = project.AutoFFNonCurrent
 		}
-		ctx = hub.WithProjectAccessFilter(ctx, p.canAccessProject)
 	}
 	view, err := s.hub.AddProject(ctx, req)
 	if err != nil {
@@ -225,10 +229,7 @@ func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !s.requireProjectAccess(w, r, id) {
-		return
-	}
-	view, err := s.hub.GetProject(r.Context(), id)
+	view, err := s.hub.GetProject(s.projectRequestContext(r), id)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -249,7 +250,7 @@ func (s *HTTPServer) handleUpdateProject(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	view, err := s.hub.UpdateProject(r.Context(), id, req)
+	view, err := s.hub.UpdateProject(s.projectRequestContext(r), id, req)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -266,7 +267,7 @@ func (s *HTTPServer) handleDeleteProject(w http.ResponseWriter, r *http.Request)
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	deleteMirror := queryBool(r, "deleteMirror")
-	if err := s.hub.RemoveProject(r.Context(), id, deleteMirror); err != nil {
+	if err := s.hub.RemoveProject(s.projectRequestContext(r), id, deleteMirror); err != nil {
 		writeHubErr(w, err)
 		return
 	}
@@ -281,9 +282,6 @@ func (s *HTTPServer) handleAttachProject(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !s.requireProjectAccess(w, r, id) {
-		return
-	}
 	var req hub.ProjectAttachRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -293,7 +291,7 @@ func (s *HTTPServer) handleAttachProject(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot enable clean_current auto fast-forward", "code": "forbidden"})
 		return
 	}
-	view, err := s.hub.AttachProject(r.Context(), id, req)
+	view, err := s.hub.AttachProject(s.projectRequestContext(r), id, req)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -314,7 +312,7 @@ func (s *HTTPServer) handleCheckoutProject(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	res, err := s.hub.CheckoutProject(r.Context(), id, req)
+	res, err := s.hub.CheckoutProject(s.projectRequestContext(r), id, req)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -327,9 +325,6 @@ func (s *HTTPServer) handleSyncProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !s.requireProjectAccess(w, r, id) {
-		return
-	}
 	var req hub.ProjectSyncRequest
 	if r.Body != nil {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -337,7 +332,7 @@ func (s *HTTPServer) handleSyncProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := s.hub.SyncProject(r.Context(), id, req)
+	res, err := s.hub.SyncProject(s.projectRequestContext(r), id, req)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -350,10 +345,7 @@ func (s *HTTPServer) handleProjectStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !s.requireProjectAccess(w, r, id) {
-		return
-	}
-	st, err := s.hub.GetProjectStatus(r.Context(), id)
+	st, err := s.hub.GetProjectStatus(s.projectRequestContext(r), id)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -366,9 +358,6 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !s.requireProjectAccess(w, r, id) {
-		return
-	}
 	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
 	limit := project.DefaultLogLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
@@ -379,7 +368,7 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	commits, resolvedRef, err := s.hub.GetProjectLog(r.Context(), id, ref, limit)
+	commits, resolvedRef, err := s.hub.GetProjectLog(s.projectRequestContext(r), id, ref, limit)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -395,9 +384,6 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if !s.requireProjectAccess(w, r, id) {
-		return
-	}
 	fromRef := strings.TrimSpace(r.URL.Query().Get("from"))
 	toRef := strings.TrimSpace(r.URL.Query().Get("to"))
 	if fromRef == "" || toRef == "" {
@@ -413,7 +399,7 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 		}
 		maxBytes = n
 	}
-	diff, err := s.hub.GetProjectDiff(r.Context(), id, fromRef, toRef, maxBytes)
+	diff, err := s.hub.GetProjectDiff(s.projectRequestContext(r), id, fromRef, toRef, maxBytes)
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -430,9 +416,6 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 	if projectID == "" {
 		projectID = strings.TrimSpace(q.Get("projectId"))
 	}
-	if projectID != "" && !s.requireProjectAccess(w, r, projectID) {
-		return
-	}
 	maxChars := 0
 	if raw := strings.TrimSpace(q.Get("maxChars")); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -442,12 +425,9 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 		}
 		maxChars = n
 	}
-	pctx, err := s.hub.GetProjectContext(scopedCallerContext(r), hub.ProjectContextRequest{ProjectID: projectID, NodeID: strings.TrimSpace(q.Get("node")), WorkspaceID: strings.TrimSpace(q.Get("workspaceId")), Path: strings.TrimSpace(q.Get("path")), Ref: strings.TrimSpace(q.Get("ref")), MaxChars: maxChars})
+	pctx, err := s.hub.GetProjectContext(s.projectRequestContext(r), hub.ProjectContextRequest{ProjectID: projectID, NodeID: strings.TrimSpace(q.Get("node")), WorkspaceID: strings.TrimSpace(q.Get("workspaceId")), Path: strings.TrimSpace(q.Get("path")), Ref: strings.TrimSpace(q.Get("ref")), MaxChars: maxChars})
 	if err != nil {
 		writeHubErr(w, err)
-		return
-	}
-	if pctx != nil && strings.TrimSpace(pctx.ProjectID) != "" && !s.requireProjectAccess(w, r, pctx.ProjectID) {
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(q.Get("format")), "markdown") {
@@ -490,14 +470,7 @@ func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if rawTarget := strings.TrimSpace(req.Target); rawTarget != "" && !strings.EqualFold(rawTarget, "off") && !strings.EqualFold(rawTarget, "clear") && !strings.EqualFold(rawTarget, "none") {
-		if norm, nErr := config.NormalizeProjectTarget(rawTarget); nErr == nil {
-			if projID, _ := config.ParseProjectTarget(norm); projID != "" && !s.requireProjectAccess(w, r, projID) {
-				return
-			}
-		}
-	}
-	focus, err := s.hub.SetBotProjectFocus(scopedCallerContext(r), botID, req)
+	focus, err := s.hub.SetBotProjectFocus(s.projectRequestContext(r), botID, req)
 	if err != nil {
 		writeHubErr(w, err)
 		return

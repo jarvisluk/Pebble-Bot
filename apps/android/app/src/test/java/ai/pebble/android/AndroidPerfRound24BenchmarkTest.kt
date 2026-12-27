@@ -80,11 +80,20 @@ class AndroidPerfRound24BenchmarkTest {
         }
         val next = reduceTurnChunkEvent(existing, payload, nowMs = 2000L)!!
         assertEquals(MAX_LIVE_TEXT_CHARS, next.interimText!!.length)
-        assertEquals((nearCap + "1234567890").take(MAX_LIVE_TEXT_CHARS), next.interimText)
+        assertEquals((nearCap + "1234567890").takeLast(MAX_LIVE_TEXT_CHARS), next.interimText)
 
-        // Second chunk when already at cap must keep interimText identical.
-        val afterCap = reduceTurnChunkEvent(next, payload, nowMs = 2001L)!!
-        assertEquals(next.interimText, afterCap.interimText)
+        // Second chunk when already at cap must keep sliding the tail (never freeze >64KB streaming).
+        val tailPayload = buildJsonObject {
+            put("turnId", JsonPrimitive("t1"))
+            put("sessionId", JsonPrimitive("s1"))
+            put("turn", JsonPrimitive(1))
+            put("segmentSeq", JsonPrimitive(2L))
+            put("interimKind", JsonPrimitive("prose"))
+            put("chunk", JsonPrimitive("TAIL_LIVE"))
+        }
+        val afterCap = reduceTurnChunkEvent(next, tailPayload, nowMs = 2001L)!!
+        assertEquals(MAX_LIVE_TEXT_CHARS, afterCap.interimText!!.length)
+        assertEquals((next.interimText + "TAIL_LIVE").takeLast(MAX_LIVE_TEXT_CHARS), afterCap.interimText)
     }
 
     @Test

@@ -2,17 +2,34 @@ package ai.pebble.android.data
 import android.content.Context; import bothub.tunnel.BothubTunnelModule; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import kotlinx.serialization.encodeToString; import java.io.File
 data class TunnelEndpoint(val url: String, val token: String, val matchedLink: String = "")
 object PebbleTunnel {
-    internal fun tunnelError(message: String): HubException {
+    internal fun tunnelError(message: String): HubException = tunnelError(TunnelStartResp(error = message))
+    internal fun tunnelError(resp: TunnelStartResp): HubException {
+        val message = resp.error.orEmpty().trim()
+        val code = HubException.normalizeCode(resp.errorCode.orEmpty())
+        val peerId = resp.peerId?.trim()?.takeIf { it.isNotEmpty() }
+        val httpStatus = resp.httpStatus ?: 0
+        if (code.isNotEmpty()) {
+            val unauth = httpStatus == 401 || httpStatus == 403 || code == HubException.CODE_AUTH_REVOKED || code == HubException.CODE_PEER_TOKEN_MISMATCH
+            return HubException(
+                message = message.ifEmpty { "tunnel error" },
+                unauthorized = unauth,
+                status = if (httpStatus > 0) httpStatus else if (unauth) 401 else 0,
+                code = code,
+                peerId = peerId,
+                retryable = resp.retryable,
+            )
+        }
+        // legacy-compat: older libbothub FFI without structured errorCode
         val lower = message.lowercase()
         val is401 = lower.contains("race health probe unauthorized status 401")
         val is403 = lower.contains("race health probe unauthorized status 403")
         return if (is401 || is403) {
-            HubException(message, unauthorized = true, status = if (is401) 401 else 403)
+            HubException(message, unauthorized = true, status = if (is401) 401 else 403, peerId = peerId)
         } else {
-            HubException(message)
+            HubException(message, peerId = peerId, retryable = resp.retryable)
         }
     }
-    suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw tunnelError(err) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }
+    suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw tunnelError(parsed) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }
     suspend fun startRace(candidates: List<TunnelRaceCandidate>, defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Boolean = false, onCellular: Boolean = false, probePath: String = "", primaryPeerId: String = ""): TunnelEndpoint = withContext(Dispatchers.IO) {
         val spec = HubJson.encodeToString(TunnelRaceSpec(candidates = candidates, directTimeoutMs = directTimeoutMs, staggerMs = staggerMs, directOnly = directOnly, onCellular = onCellular, probePath = probePath, primaryPeerId = primaryPeerId))
         start(spec, defaultToken)

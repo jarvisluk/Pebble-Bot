@@ -250,8 +250,15 @@ export function shouldDisplayAgentReplyEntry(
   return true;
 }
 export function findLiveTurnInsertIndex(
-  entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[]; }>, sessionId?: string, turn?: number, queuedCount = 0, liveStartedAtMs = 0, afterMessageId?: string
+  entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[]; }>,
+  sessionId?: string,
+  turn?: number,
+  queuedCount = 0,
+  liveStartedAtMs = 0,
+  afterMessageId?: string,
+  opts?: { deterministicAnchor?: boolean },
 ): number {
+  const deterministicAnchor = Boolean(opts?.deterministicAnchor);
   const hasTurn = typeof turn === 'number' && turn > 0;
   let remainingQueued = Math.max(0, Math.floor(queuedCount || 0));
   const targetAfterId = (afterMessageId || '').trim();
@@ -268,18 +275,25 @@ export function findLiveTurnInsertIndex(
         break;
       }
     }
+    // New protocol (chat.live_turn_anchor): afterMessageId is a deterministic anchor.
+    // Anchor directly after afterBoundaryIdx when found, or safely fall back to the tail
+    // when afterMessageId slid out of the 200-message window.
+    if (deterministicAnchor) {
+      return afterBoundaryIdx >= 0 ? afterBoundaryIdx + 1 : entries.length;
+    }
   }
   if (!hasTurn && remainingQueued === 0 && (!liveStartedAtMs || liveStartedAtMs <= 0) && afterBoundaryIdx < 0) { return entries.length; }
   const targetSession = sessionId ?? '';
   const matchesSession = (msg: ChatMessage): boolean => !targetSession || (msg.sessionId ?? '') === targetSession;
   const matchesSessionOrEmpty = (msg: ChatMessage): boolean => !targetSession || !msg.sessionId || msg.sessionId === targetSession;
   const isAfterLiveStart = (msg: ChatMessage): boolean => {
+    if (deterministicAnchor) return false;
     if (!liveStartedAtMs || liveStartedAtMs <= 0 || !msg.createdAt) return false;
     const msgMs = parseIsoMs(msg.createdAt);
     return Number.isFinite(msgMs) && msgMs - liveStartedAtMs > 100;
   };
   const isAtOrBeforeLiveStart = (msg: ChatMessage): boolean => {
-    if (afterBoundaryIdx >= 0) return false;
+    if (afterBoundaryIdx >= 0 || deterministicAnchor) return false;
     if (!liveStartedAtMs || liveStartedAtMs <= 0 || !msg.createdAt) return false;
     const msgMs = parseIsoMs(msg.createdAt);
     return Number.isFinite(msgMs) && msgMs <= liveStartedAtMs;

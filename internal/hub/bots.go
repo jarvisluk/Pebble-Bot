@@ -134,13 +134,14 @@ func (h *Hub) activeTaskCountForBot(botID string) int {
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
 	count := 0
-	for _, run := range h.taskRuns {
-		if run != nil && run.botID == botID {
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && st.run.botID == botID {
 			count++
 		}
 	}
 	return count
 }
+
 var activeTaskCountsPool = sync.Pool{
 	New: func() any { return make(map[string]int, 16) },
 }
@@ -150,14 +151,17 @@ func (h *Hub) borrowActiveTaskCountsByBot() map[string]int {
 		return nil
 	}
 	h.tasksMu.Lock()
-	if len(h.taskRuns) == 0 {
+	if len(h.tasks) == 0 {
 		h.tasksMu.Unlock()
 		return nil
 	}
-	counts := activeTaskCountsPool.Get().(map[string]int)
-	for _, run := range h.taskRuns {
-		if run != nil && run.botID != "" {
-			counts[run.botID]++
+	var counts map[string]int
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && st.run.botID != "" {
+			if counts == nil {
+				counts = activeTaskCountsPool.Get().(map[string]int)
+			}
+			counts[st.run.botID]++
 		}
 	}
 	h.tasksMu.Unlock()
@@ -177,14 +181,17 @@ func (h *Hub) activeTaskCountsByBot() map[string]int {
 		return nil
 	}
 	h.tasksMu.Lock()
-	if len(h.taskRuns) == 0 {
+	if len(h.tasks) == 0 {
 		h.tasksMu.Unlock()
 		return nil
 	}
-	counts := make(map[string]int, len(h.taskRuns))
-	for _, run := range h.taskRuns {
-		if run != nil && run.botID != "" {
-			counts[run.botID]++
+	var counts map[string]int
+	for _, st := range h.tasks {
+		if st != nil && st.run != nil && st.run.botID != "" {
+			if counts == nil {
+				counts = make(map[string]int, len(h.tasks))
+			}
+			counts[st.run.botID]++
 		}
 	}
 	h.tasksMu.Unlock()
@@ -245,6 +252,7 @@ func buildEnabledRoutines(schedules []config.ScheduleConfig) []botRoutineRef {
 	}
 	return out
 }
+
 type botStatusStats struct {
 	hasSession                       bool
 	session                          state.SessionRecord
@@ -1267,7 +1275,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	bot := lane.bot
-	prevHarness, harnessChanged, prevPermMode, prevModel, prevEffectiveSC := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model), bot.EffectiveSessionContext(h.cfg)
+	prevHarness, harnessChanged, prevPermMode, prevModel := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model)
 	prevModelOptions := config.CloneModelOptions(bot.ModelOptions)
 	if upd.Name != nil {
 		bot.Name = strings.TrimSpace(*upd.Name)
@@ -1487,7 +1495,6 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	h.InvalidateBotCommandsCache(botID)
 	var st BotStatus
 	if harnessChanged {
-		h.cancelPreExpiryWarmTimer(lane, "harness_changed")
 		if bot.Harness == "claude" {
 			_ = config.EnsureWorkspaceSkill(&bot)
 		}
@@ -1504,7 +1511,6 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		}
 		st, _ = h.statusOne(botID)
 	} else if modelChanged {
-		h.cancelPreExpiryWarmTimer(lane, "model_changed")
 		h.cancelIdleCompactTimer(lane, "model_changed")
 		lane.sessionGen.Add(1)
 		if h.store != nil {
@@ -1516,17 +1522,11 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		st = h.buildBotStatus(snap)
 	} else {
 		if instructionsChanged {
-			h.cancelPreExpiryWarmTimer(lane, "instructions_updated")
 			h.cancelIdleCompactTimer(lane, "instructions_updated")
 			if h.store != nil {
 				if sess, ok := h.store.Get(botID); ok && sess.ID != "" {
 					_ = h.store.SetPendingColdReason(botID, sess.ID, state.ColdReasonInstructionsUpdated)
 				}
-			}
-		}
-		if upd.SessionContext != nil || upd.ClearSessionContext {
-			if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSC, snap.effectiveSC, bot.Harness); reason != "" {
-				h.cancelPreExpiryWarmTimer(lane, reason)
 			}
 		}
 		st = h.buildBotStatus(snap)

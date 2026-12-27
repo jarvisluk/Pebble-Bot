@@ -272,6 +272,7 @@ type Hub struct {
 	lanesMu                                                      sync.RWMutex
 	lanes                                                        map[string]*botLane
 	order                                                        []string
+	deviceTokensGen                                              uint64
 	laneWG                                                       sync.WaitGroup
 	reloadMu                                                     sync.Mutex
 	pendingReload                                                map[string]bool
@@ -308,10 +309,10 @@ type Hub struct {
 	remoteLiveBots                                               map[string]*remoteLiveBotEntry
 	remoteLiveBotCount                                           atomic.Int32
 	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry
-	remoteLiveSecrets                                            map[string]*remoteLiveSecretsEntry
-	remoteLiveQuestions                                          map[string]*remoteLiveQuestionsEntry
-	remoteLiveApprovals                                          map[string]*remoteLiveApprovalsEntry
-	remoteLiveTakeovers                                          map[string]*remoteLiveTakeoversEntry
+	remoteLiveSecrets                                            remotePendingStore[PendingSecretRequest]
+	remoteLiveQuestions                                          remotePendingStore[PendingQuestion]
+	remoteLiveApprovals                                          remotePendingStore[PendingApproval]
+	remoteLiveTakeovers                                          remotePendingStore[desktop.TakeoverRequest]
 	subsMu                                                       sync.Mutex
 	subs                                                         map[uint64]chan Event
 	subList                                                      []chan Event
@@ -327,16 +328,8 @@ type Hub struct {
 	taskBaseCancel                                               context.CancelFunc
 	taskWg                                                       sync.WaitGroup
 	tasksMu                                                      sync.Mutex
-	taskRuns                                                     map[string]*activeTaskRun
-	taskFrozenSysPrompts                                         map[string]frozenTaskSysPrompt
-	taskOutboundSent                                             map[string]int
-	taskQueueHeld                                                map[string]bool
-	taskWaiters                                                  map[string][]chan struct{}
-	remoteTasks                                                  map[string]*remoteTaskBridge
-	rollingBackTasks                                             map[string]chan struct{}
-	taskOps                                                      map[string]string
-	taskOpDone                                                   map[string]chan struct{}
-	taskClientMsgInFlight                                        map[string]chan struct{}
+	tasks                                                        map[string]*taskRuntimeState
+	frozenSysPromptCount                                         int
 	inFlightWorktreeDirs                                         map[string]int
 	startupGCDone                                                chan struct{}
 	repoLocksMu                                                  sync.Mutex
@@ -537,8 +530,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
 		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskCfg: deskCfg, bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
-		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), taskRuns: make(map[string]*activeTaskRun), taskOutboundSent: make(map[string]int), taskQueueHeld: make(map[string]bool), taskWaiters: make(map[string][]chan struct{}), remoteTasks: make(map[string]*remoteTaskBridge), rollingBackTasks: make(map[string]chan struct{}),
-		taskOps: make(map[string]string), taskOpDone: make(map[string]chan struct{}), inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
+		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), tasks: make(map[string]*taskRuntimeState),
+		inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), taskSecrets: make(map[string]map[string]struct{}), secretTasks: make(map[string]string), recentSecretReqs: make(map[string]time.Time), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
 		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16),
@@ -602,7 +595,6 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.initDurableRuntime()
 	h.recomputeAllCacheWindowProfiles()
 	h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
-	h.restorePreExpiryWarmTimers()
 	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 		if err := h.StartMesh(); err != nil {
 			log.Printf("[mesh] startup failed: %v", err)
@@ -753,7 +745,6 @@ func (h *Hub) Close() {
 	}
 	h.lanesMu.RUnlock()
 	for _, lane := range lanes {
-		h.cancelPreExpiryWarmTimer(lane, "hub_shutdown")
 		lane.beginStop(errTurnHubShutdown)
 	}
 	h.cancelAllIsolated()
@@ -1016,6 +1007,20 @@ func materializeMissedSSE(epoch string, entries []eventRingEntry) []SSEFrame {
 		missed = append(missed, SSEFrame{Seq: entry.evt.Seq, Wire: wire})
 	}
 	return missed
+}
+func (h *Hub) CurrentSSECursor() (epoch string, seq uint64, cursor string) {
+	if h == nil {
+		return "", 0, ""
+	}
+	h.subsMu.Lock()
+	epoch, seq = h.hubEpoch, h.eventSeq
+	h.subsMu.Unlock()
+	if epoch != "" {
+		cursor = FormatSSEEventID(epoch, seq)
+	} else if seq > 0 {
+		cursor = strconv.FormatUint(seq, 10)
+	}
+	return epoch, seq, cursor
 }
 func (h *Hub) ResyncFrameNow(reason string) []byte {
 	if h == nil {

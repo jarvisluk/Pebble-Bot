@@ -394,11 +394,13 @@ func (t *remoteDesktopAuthTransport) RoundTrip(req *http.Request) (*http.Respons
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	_ = resp.Body.Close()
 	payload, _ := json.Marshal(map[string]any{
-		"error": "local remote-desktop authentication failed",
-		"code":  ErrCodePeerUnauthorized,
+		"error":     "local remote-desktop authentication failed",
+		"code":      ErrCodePeerTokenMismatch,
+		"retryable": true,
 	})
 	hdr := make(http.Header)
 	hdr.Set("Content-Type", "application/json")
+	hdr.Set(HeaderPebbleErrorCode, ErrCodePeerTokenMismatch)
 	hdr.Set("Content-Length", strconv.Itoa(len(payload)))
 	return &http.Response{
 		StatusCode:    http.StatusBadGateway,

@@ -42,7 +42,7 @@ internal fun shouldDisplayAgentReply(ordered: List<ChatMessage>, index: Int): Bo
     }
     return true
 }
-internal fun findLiveTurnInsertIndex(entries: List<TimelineEntry>, sessionId: String?, turn: Int?, queuedCount: Int = 0, liveStartedAtMs: Long = 0L, afterMessageId: String? = null): Int {
+internal fun findLiveTurnInsertIndex(entries: List<TimelineEntry>, sessionId: String?, turn: Int?, queuedCount: Int = 0, liveStartedAtMs: Long = 0L, afterMessageId: String? = null, deterministicAnchor: Boolean = false): Int {
     if (entries.isEmpty()) return 0; val targetSession = sessionId.orEmpty(); val hasTurn = turn != null && turn > 0; var remainingQueued = queuedCount.coerceAtLeast(0)
     val targetAfterId = afterMessageId?.trim().orEmpty()
     var afterBoundaryIdx = -1
@@ -54,10 +54,15 @@ internal fun findLiveTurnInsertIndex(entries: List<TimelineEntry>, sessionId: St
             }
         }
     }
+    if (deterministicAnchor && targetAfterId.isNotEmpty()) {
+        // New protocol (chat.live_turn_anchor): anchor directly after afterMessageId when present,
+        // or safely fall back to tail if afterMessageId slid out of the 200-message window.
+        return if (afterBoundaryIdx >= 0) afterBoundaryIdx + 1 else entries.size
+    }
     if (!hasTurn && remainingQueued == 0 && liveStartedAtMs <= 0L && afterBoundaryIdx < 0) return entries.size; fun sameSessionStrict(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.orEmpty() == targetSession
 fun sameSession(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sessionId.isNullOrEmpty() || msg.sessionId == targetSession
-    fun isAfterLiveStart(msg: ChatMessage): Boolean { if (liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() - liveStartedAtMs > 100L }
-    fun isAtOrBeforeLiveStart(msg: ChatMessage): Boolean { if (afterBoundaryIdx >= 0) return false; if (liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() <= liveStartedAtMs }
+    fun isAfterLiveStart(msg: ChatMessage): Boolean { if (deterministicAnchor || liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() - liveStartedAtMs > 100L }
+    fun isAtOrBeforeLiveStart(msg: ChatMessage): Boolean { if (afterBoundaryIdx >= 0 || deterministicAnchor) return false; if (liveStartedAtMs <= 0L) return false; val inst = parseIsoInstant(msg.createdAt) ?: return false; return inst.toEpochMilli() <= liveStartedAtMs }
     fun hasEarlierCurrentTurnEntry(beforeExclusive: Int): Boolean { for (i in (beforeExclusive - 1) downTo 0) { if (afterBoundaryIdx >= 0 && i <= afterBoundaryIdx) return true; when (val prev = entries[i]) { is TimelineEntry.Collab -> { val first = prev.items.firstOrNull() ?: continue; return hasTurn && sameSessionStrict(first) && (first.turn ?: 0) == turn }; is TimelineEntry.Message -> { val m = prev.msg; if (m.role != "user" && m.role != "assistant" && m.role != "stage" && m.role != "card") { return false }; if (!sameSession(m)) return false; if (!hasTurn) { return m.role == "user" }; val mTurn = m.turn ?: 0; if (mTurn == turn) return true; if (m.role == "user" && (mTurn > turn!! || mTurn == 0)) continue; return false } } }; return false }
     var idx = entries.size
     while (idx > 0) {
@@ -71,7 +76,9 @@ fun sameSession(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sess
     val createdAt: String?
     val showStamp: Boolean; val stampText: String; val switchedSide: Boolean
     @Immutable data class Message(val msg: ChatMessage, override val showStamp: Boolean = false, override val stampText: String = "", override val switchedSide: Boolean = false) : TimelineEntry {
-        override val id: String get() = msg.id; override val createdAt: String? get() = msg.createdAt
+        override val id: String
+            get() = if (msg.role == "user" && !msg.clientMsgId.isNullOrBlank()) msg.clientMsgId else msg.id
+        override val createdAt: String? get() = msg.createdAt
     }
     @Immutable data class Collab(override val id: String, val peerId: String, val items: List<ChatMessage>, override val createdAt: String?, override val showStamp: Boolean = false, override val stampText: String = "", override val switchedSide: Boolean = false) : TimelineEntry
 }
@@ -362,9 +369,9 @@ private fun CollabEntryPill(
     val readUserMsgIds = remember(timelineEntries, liveReadState) {
         computeReadUserMessageIds(timelineEntries, liveReadState)
     }
-    val liveInsertIdx = remember(timelineEntries, hasInlineLive, liveAnchor, userQueuedCount) {
+    val liveInsertIdx = remember(timelineEntries, hasInlineLive, liveAnchor, userQueuedCount, store.serverSupportsLiveTurnAnchor) {
         if (hasInlineLive) {
-            findLiveTurnInsertIndex(entries = timelineEntries, sessionId = liveAnchor!!.sessionId, turn = liveAnchor!!.turn, queuedCount = userQueuedCount, liveStartedAtMs = liveAnchor!!.startedAt, afterMessageId = liveAnchor!!.afterMessageId)
+            findLiveTurnInsertIndex(entries = timelineEntries, sessionId = liveAnchor!!.sessionId, turn = liveAnchor!!.turn, queuedCount = userQueuedCount, liveStartedAtMs = liveAnchor!!.startedAt, afterMessageId = liveAnchor!!.afterMessageId, deterministicAnchor = store.serverSupportsLiveTurnAnchor)
         } else {
             timelineEntries.size
         }

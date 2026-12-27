@@ -81,10 +81,12 @@ func (h *Hub) resolveBackgroundTargetLocked(override *config.BackgroundModelConf
 		if prov := bg.EffectiveProvider(); prov == config.BackgroundModelProviderOpenAI {
 			return resolvedBackgroundTarget{provider: prov, model: strings.TrimSpace(bg.Model), baseURL: strings.TrimSpace(bg.BaseURL), apiKey: strings.TrimSpace(bg.APIKey), configured: true}
 		}
-		hk, m := strings.TrimSpace(bg.Harness), strings.TrimSpace(bg.Model)
-		zzIf(hk == "", func() { hk = h.defaultHarnessLocked() })
-		zzIf(m == "" && h.cfg != nil, func() { m = strings.TrimSpace(h.cfg.DefaultModelFor(hk)) })
-		return resolvedBackgroundTarget{provider: config.BackgroundModelProviderHarness, harness: hk, model: m, configured: true}
+		resolved := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+			RequestedHarness: bg.Harness,
+			RequestedModel:   bg.Model,
+			FallbackHarness:  h.defaultHarnessLocked(),
+		})
+		return resolvedBackgroundTarget{provider: config.BackgroundModelProviderHarness, harness: resolved.Harness, model: resolved.Model, configured: true}
 	}
 	if override == nil && h.cfg != nil && h.cfg.Memory != nil {
 		if legacy := h.cfg.Memory.EffectiveDreamModel(); legacy != "" {
@@ -423,8 +425,12 @@ func (h *Hub) runBackgroundHarnessTurn(ctx context.Context, target resolvedBackg
 			}
 		}
 	}
-	zzIf(targetHarness == "", func() { targetHarness = h.defaultHarnessLocked() })
-	zzIf(targetModel == "" && h.cfg != nil, func() { targetModel = strings.TrimSpace(h.cfg.DefaultModelFor(targetHarness)) })
+	resolved := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
+		RequestedHarness: targetHarness,
+		RequestedModel:   targetModel,
+		FallbackHarness:  h.defaultHarnessLocked(),
+	})
+	targetHarness, targetModel = resolved.Harness, resolved.Model
 	disableClaudeAutoMem := h.cfg == nil || h.cfg.Memory.ShouldDisableClaudeAutoMemory()
 	h.lanesMu.RUnlock()
 	runner, err := h.registry.Get(targetHarness)

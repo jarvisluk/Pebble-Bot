@@ -84,6 +84,8 @@ type PeerCapability struct {
 	EmbeddingModels []string       `json:"embeddingModels,omitempty"`
 	EmbeddingWarm   bool           `json:"embeddingWarm,omitempty"`
 	InstalledBins   []string       `json:"installedBins,omitempty"`
+	Permissions     []string       `json:"permissions,omitempty"`
+	PermsKnown      bool           `json:"permsKnown,omitempty"`
 }
 
 func (p PeerCapability) EffectiveTier() string { return protocol.EffectivePriorityTier(p.PriorityTier) }

@@ -359,71 +359,6 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	ap.needsInstructions = !info.Resumed
 	return ap, nil
 }
-func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error {
-	if modelID = strings.TrimSpace(modelID); modelID == "" || strings.EqualFold(modelID, "default") {
-		return nil
-	}
-	if !p.advertisesModels && p.modelConfigID == "" {
-		return nil
-	}
-	res := p.resolveRequestedModel(modelID)
-	if res.keepSessionDefault {
-		return nil
-	}
-	modelID = res.modelID
-	if sameACPModelID(p.appliedModel, modelID) {
-		return nil
-	}
-	timeout := p.effectiveControlRPCTimeout()
-	if p.advertisesModels {
-		mCtx, mCancel := context.WithTimeout(ctx, timeout)
-		_, mErr := p.call(mCtx, "session/set_model", map[string]any{"sessionId": p.sessionID, "modelId": modelID}, nil)
-		mCancel()
-		if mErr == nil {
-			p.appliedModel = modelID
-			return nil
-		}
-		if ctx.Err() != nil || !p.alive() {
-			return mErr
-		}
-		if p.modelConfigID != "" || isACPMethodUnsupported(mErr) {
-			cfgID := cmp.Or(p.modelConfigID, "model")
-			cErr := p.applyModelConfigOption(ctx, timeout, cfgID, res)
-			if cErr == nil {
-				return nil
-			}
-			if ctx.Err() != nil || !p.alive() {
-				return cErr
-			}
-			mUnsupported := isACPMethodUnsupported(mErr)
-			if cUnsupported := isACPMethodUnsupported(cErr); !cUnsupported {
-				return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
-			}
-			if !mUnsupported {
-				return fmt.Errorf("switch model to %q failed: %w", modelID, mErr)
-			}
-			log.Printf("[%s] model switch RPC unsupported for %q (set_model=%v, set_config_option=%v); keeping server default", p.logPrefix, modelID, mErr, cErr)
-			return nil
-		}
-		if !isACPMethodUnsupported(mErr) {
-			return fmt.Errorf("switch model to %q failed: %w", modelID, mErr)
-		}
-		log.Printf("[%s] session/set_model unsupported for %q (%v); keeping server default", p.logPrefix, modelID, mErr)
-		return nil
-	}
-	cErr := p.applyModelConfigOption(ctx, timeout, p.modelConfigID, res)
-	if cErr == nil {
-		return nil
-	}
-	if ctx.Err() != nil || !p.alive() {
-		return cErr
-	}
-	if !isACPMethodUnsupported(cErr) {
-		return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
-	}
-	log.Printf("[%s] session/set_config_option(%s=%q) unsupported (%v); keeping server default", p.logPrefix, p.modelConfigID, modelID, cErr)
-	return nil
-}
 func (p *acpProc) setAgentBestEffort(ctx context.Context, agent string) error {
 	if agent = strings.TrimSpace(agent); agent == "" || p.agentConfigID == "" || strings.EqualFold(p.appliedAgent, agent) {
 		return nil
@@ -522,7 +457,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			return nil, fmt.Errorf("%s set mode %q: %w", h.opts.Kind, targetMode, err)
 		}
 	}
-	if err := p.setModelBestEffort(ctx, bot.Model); err != nil {
+	if err := p.setModel(ctx, bot.Model); err != nil {
 		dropProc()
 		return nil, fmt.Errorf("%s set model %q: %w", h.opts.Kind, strings.TrimSpace(bot.Model), err)
 	}

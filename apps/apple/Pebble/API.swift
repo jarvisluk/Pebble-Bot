@@ -6,10 +6,34 @@ import PebbleTunnelC
 import Darwin
 #endif
 struct HubError: LocalizedError, Equatable {
-    var message: String; var unauthorized = false; var status = 0; var code = ""; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
+    static let codeAuthRevoked = "auth_revoked"
+    static let codePeerTokenMismatch = "peer_token_mismatch"
+    static let codeTunnelTransient = "tunnel_transient"
+
+    var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
     var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var errorDescription: String? { message }
-    static func fromHTTPResponse(status: Int, data: Data) -> HubError {
-        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]; let rawMessage = (obj?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let rawCode = (obj?["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    var isPeerTokenMismatch: Bool { code == Self.codePeerTokenMismatch || code == "peer_unauthorized" }
+    var isTunnelTransient: Bool { code == Self.codeTunnelTransient || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504 }
+    var isAuthRevoked: Bool {
+        if code == Self.codeAuthRevoked { return true }
+        if isPeerTokenMismatch || code == Self.codeTunnelTransient { return false }
+        // legacy-compat: older backends return 401 with no structured code or legacy invalid_token/missing_token
+        return (unauthorized || status == 401) && (code.isEmpty || code == "unauthorized" || code == "invalid_token" || code == "missing_token")
+    }
+    static func normalizeCode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "peer_unauthorized" { return Self.codePeerTokenMismatch }
+        return trimmed
+    }
+    static func fromHTTPResponse(status: Int, data: Data, response: HTTPURLResponse? = nil, defaultUnauthorizedMessage: String? = nil) -> HubError {
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]; let rawMessage = (obj?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let headerCode = Self.normalizeCode(response?.value(forHTTPHeaderField: "X-Pebble-Error-Code") ?? "")
+        let bodyCode = Self.normalizeCode((obj?["code"] as? String) ?? "")
+        let rawCode = !headerCode.isEmpty ? headerCode : bodyCode
+        let headerPeerId = (response?.value(forHTTPHeaderField: "X-Pebble-Peer-Id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let bodyPeerId = ((obj?["peerId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPeerId = !headerPeerId.isEmpty ? headerPeerId : (bodyPeerId.isEmpty ? nil : bodyPeerId)
+        let bodyRetryable = obj?["retryable"] as? Bool
         let conflicts = (obj?["conflicts"] as? [Any])?
             .compactMap { $0 as? String }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -24,15 +48,34 @@ struct HubError: LocalizedError, Equatable {
             .filter { !$0.isEmpty }
         let rawBranch = (obj?["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let branch = (rawBranch?.isEmpty == false) ? rawBranch : nil; let rawOwnerId = (obj?["ownerClientId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let ownerClientId = (rawOwnerId?.isEmpty == false) ? rawOwnerId : nil; let rawOwnerName = (obj?["ownerClientName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines); let ownerClientName = (rawOwnerName?.isEmpty == false) ? rawOwnerName : nil
         let effectiveCode: String = { if !rawCode.isEmpty { return rawCode }; if status == 409, let conflicts, !conflicts.isEmpty { return "land_conflict" }; if status == 410 { return "attachment_expired" }; return "" }()
-        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : "HTTP \(status)", status: status, code: effectiveCode, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil)
+        let resolvedRetryable: Bool? = bodyRetryable ?? {
+            if effectiveCode == Self.codePeerTokenMismatch || effectiveCode == Self.codeTunnelTransient || effectiveCode == "tunnel_timeout" || effectiveCode == "tunnel_bad_gateway" { return true }
+            if effectiveCode == Self.codeAuthRevoked { return false }
+            return nil
+        }()
+        let fallbackMsg = (status == 401 && defaultUnauthorizedMessage != nil) ? defaultUnauthorizedMessage! : "HTTP \(status)"
+        return HubError(message: (rawMessage?.isEmpty == false) ? rawMessage! : fallbackMsg, unauthorized: status == 401, status: status, code: effectiveCode, peerId: resolvedPeerId, retryable: resolvedRetryable, conflicts: (conflicts?.isEmpty == false) ? conflicts : nil, files: (files?.isEmpty == false) ? files : nil, branch: branch, ownerClientId: ownerClientId, ownerClientName: ownerClientName, missingMediaIds: (missingMediaIds?.isEmpty == false) ? missingMediaIds : nil)
     }
+}
+func isIdempotentHTTPRequest(method: String, headers: [String: String]? = nil, body: [String: Any]? = nil) -> Bool {
+    let upper = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    if upper.isEmpty || upper == "GET" || upper == "HEAD" || upper == "PUT" || upper == "DELETE" { return true }
+    if upper == "POST" {
+        if let headers, let idem = headers.first(where: { $0.key.caseInsensitiveCompare("Idempotency-Key") == .orderedSame })?.value.trimmingCharacters(in: .whitespacesAndNewlines), !idem.isEmpty {
+            return true
+        }
+        if let cid = (body?["clientMsgId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            return true
+        }
+    }
+    return false
 }
 func isCancellationError(_ error: Error) -> Bool { if error is CancellationError { return true }; if let u = error as? URLError, u.code == .cancelled { return true }; let ns = error as NSError; return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled }
 func isRetryableUploadError(_ error: Error) -> Bool {
     if isCancellationError(error) { return false }
     if let e = error as? HubError {
-        if e.unauthorized { return false }
-        if e.code == "upload_interrupted" || e.code == "upload_timeout" || e.code == "tunnel_bad_gateway" || e.code == "tunnel_timeout" { return true }
+        if e.isAuthRevoked { return false }
+        if e.isPeerTokenMismatch || e.code == HubError.codeTunnelTransient || e.code == "upload_interrupted" || e.code == "upload_timeout" || e.code == "tunnel_bad_gateway" || e.code == "tunnel_timeout" { return true }
         if e.status == 0 || e.status == 408 || e.status == 429 || (500..<600).contains(e.status) { return true }
         return false
     }
@@ -51,9 +94,9 @@ func isRetryableUploadError(_ error: Error) -> Bool {
 func isRetryableTunnelError(_ error: Error) -> Bool {
     if isCancellationError(error) { return false }
     if let e = error as? HubError {
-        if e.unauthorized { return false }
-        if e.code == "tunnel_timeout" || e.code == "tunnel_bad_gateway" { return true }
-        return e.status == 502 || e.status == 504
+        if e.isAuthRevoked { return false }
+        if e.isPeerTokenMismatch || e.isTunnelTransient { return true }
+        return false
     }
     if let u = error as? URLError {
         switch u.code {
@@ -158,8 +201,8 @@ struct APIClient {
     private static let protocolHeaderValue: String = "\(ClientProtocol.current)"
     static func attachClientHeaders(_ req: inout URLRequest) { req.setValue(protocolHeaderValue, forHTTPHeaderField: "X-Pebble-Protocol"); req.setValue("apple", forHTTPHeaderField: "X-Pebble-Client"); req.setValue("pebble", forHTTPHeaderField: "X-Pebble-App"); req.setValue(appVersion, forHTTPHeaderField: "X-Pebble-Version"); req.setValue(platformDesktopClientName, forHTTPHeaderField: "X-Pebble-Client-Platform"); if platformCanHostLocalDesktop { let ident = PlatformDesktopIdentityStore.shared.snapshot(); if !ident.hostId.isEmpty { req.setValue(ident.hostId, forHTTPHeaderField: "X-Pebble-Client-Host-Id") }; if !ident.nodeId.isEmpty { req.setValue(ident.nodeId, forHTTPHeaderField: "X-Pebble-Client-Node-Id") } } }
     func resolveRequestTarget(_ path: String, requireSameOrigin: Bool = false) throws -> ResolvedAPIRequestTarget { switch resolveAPIRequestTarget(base: base, path: path, requireSameOrigin: requireSameOrigin) { case .success(let target): return target; case .failure(.crossOriginRejected): throw HubError(message: "Cross-origin URL rejected", status: 403, code: "cross_origin_rejected"); case .failure(.invalidAddress): throw HubError(message: L.t("enterValidAddr")) } }
-    func buildRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) throws -> URLRequest { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); if let headers { for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) } }; if let body { req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONSerialization.data(withJSONObject: body) }; if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; return req }
-    func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let req = try buildRequest(path, method: method, body: body, headers: headers, timeout: timeout, requireSameOrigin: requireSameOrigin); let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
+    func buildRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) throws -> URLRequest { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); if let headers { for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) } }; if let body { req.setValue("application/json", forHTTPHeaderField: "Content-Type"); if req.value(forHTTPHeaderField: "Idempotency-Key") == nil, let cid = (body["clientMsgId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty { req.setValue(cid, forHTTPHeaderField: "Idempotency-Key") }; req.httpBody = try JSONSerialization.data(withJSONObject: body) }; if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; return req }
+    func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let req = try buildRequest(path, method: method, body: body, headers: headers, timeout: timeout, requireSameOrigin: requireSameOrigin); let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; return data }
     private static let emptyJSONObjectData = Data("{}".utf8)
     func call<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await raw(path, method: method, body: body, headers: headers, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     enum MessagesFetchResult {
@@ -189,10 +232,10 @@ struct APIClient {
         let (data, resp) = try await hubAPISession.data(for: req)
         let httpResp = resp as? HTTPURLResponse
         let code = httpResp?.statusCode ?? 0
-        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        if code == 401 { throw HubError.fromHTTPResponse(status: 401, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }
         let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
         if code == 304 { return .notModified(etag: responseEtag.isEmpty ? ifNoneMatch : responseEtag) }
-        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }
+        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp) }
         let decoded = try SharedJSONCodec.decode(BootstrapResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data)
         return .modified(bootstrap: decoded, etag: responseEtag)
     }
@@ -205,7 +248,7 @@ struct APIClient {
     }
     func fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = "") async throws -> MessagesFetchResult {
         let afterParam = (!afterId.isEmpty && !etag.isEmpty) ? "&afterId=\(enc(afterId))" : ""
-        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; let decoded = try SharedJSONCodec.decode(MessagesResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
+        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError.fromHTTPResponse(status: 401, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp) }; let decoded = try SharedJSONCodec.decode(MessagesResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
     }
     func deleteStagedAttachment(botId: String, attachmentId: String) async { guard !botId.isEmpty, !attachmentId.isEmpty else { return }; let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15) }
     private static let uploadChunkThresholdBytes = 2 * 1024 * 1024
@@ -284,9 +327,9 @@ struct APIClient {
                     if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
                     req.httpBody = try JSONSerialization.data(withJSONObject: ["filename": filename, "size": data.count, "sha256": sha256Hex])
                     let (respData, resp) = try await hubUploadSession.data(for: req)
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
-                    if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+                    let httpResp = resp as? HTTPURLResponse
+                    let code = httpResp?.statusCode ?? 0
+                    if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }
                     initSessOpt = try SharedJSONCodec.decode(ChunkedUploadSessionResponse.self, from: respData)
                     break
                 } catch {
@@ -321,8 +364,9 @@ struct APIClient {
                             if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
                             req.httpBody = Data(slice)
                             let (respData, resp) = try await hubUploadSession.data(for: req)
-                            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                            if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+                            let httpResp = resp as? HTTPURLResponse
+                            let code = httpResp?.statusCode ?? 0
+                            if code == 401 { throw HubError.fromHTTPResponse(status: 401, data: respData, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }
                             if code == 409, let serverOff = parseUploadReceivedBytes(respData), (0...data.count).contains(serverOff), serverOff != offset {
                                 offset = serverOff
                                 let pct = min(99.0, Double(offset) * 100.0 / Double(data.count))
@@ -335,7 +379,7 @@ struct APIClient {
                                 restartSession = true
                                 break
                             }
-                            if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+                            if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData, response: httpResp) }
                             if let serverOff = parseUploadReceivedBytes(respData), serverOff >= end, serverOff <= data.count {
                                 offset = serverOff
                             } else {
@@ -399,7 +443,7 @@ struct APIClient {
     func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String, forceCloseConnection: Bool = false) async throws -> InboundAttachmentResponse {
         let target = try resolveRequestTarget(path, requireSameOrigin: true); let boundary = "Boundary-\(UUID().uuidString)"; var req = URLRequest(url: target.url); req.httpMethod = "POST"; req.timeoutInterval = 120; Self.attachClientHeaders(&req); req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type"); if forceCloseConnection { req.setValue("close", forHTTPHeaderField: "Connection") }; if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let safeFilename = filename.replacingOccurrences(of: "\"", with: "_")
         let body = await Task.detached(priority: .userInitiated) { var buf = Data(); buf.reserveCapacity(data.count + 256); buf.append("--\(boundary)\r\n".data(using: .utf8)!); buf.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!); buf.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!); buf.append(data); buf.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!); return buf }.value
-        req.httpBody = body; let (respData, resp) = try await hubUploadSession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
+        req.httpBody = body; let (respData, resp) = try await hubUploadSession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
     }
     func transcribeVoice(audio: Data, filename: String, mimeType: String, language: String, hotwords: [String]) async throws -> VoiceTranscribeResult {
         let target = try resolveRequestTarget("/api/voice/transcribe", requireSameOrigin: true)
@@ -440,9 +484,9 @@ struct APIClient {
         }.value
         req.httpBody = body
         let (respData, resp) = try await hubUploadSession.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
-        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }
+        let httpResp = resp as? HTTPURLResponse
+        let code = httpResp?.statusCode ?? 0
+        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }
         return try SharedJSONCodec.decode(VoiceTranscribeResult.self, from: respData)
     }
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult { var comps = [String](); if !path.isEmpty { comps.append("path=\(enc(path))") }; if showHidden { comps.append("showHidden=1") }; let qs = comps.isEmpty ? "" : "?" + comps.joined(separator: "&"); return try await call("/api/bots/\(enc(botId))/files\(qs)") }
@@ -485,7 +529,7 @@ struct APIClient {
         if trimmed.isEmpty || String(decoding: trimmed, as: UTF8.self) == "null" { return nil }
         return try SharedJSONCodec.decode(ContextReceipt.self, from: data)
     }
-    func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try SharedJSONCodec.encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
+    func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try SharedJSONCodec.encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }; return data }
     func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     func listProjectsConditional(ifNoneMatch: String = "") async throws -> ProjectsFetchResult {
         var req = try buildRequest("/api/projects")
@@ -494,10 +538,10 @@ struct APIClient {
         let (data, resp) = try await hubAPISession.data(for: req)
         let httpResp = resp as? HTTPURLResponse
         let code = httpResp?.statusCode ?? 0
-        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        if code == 401 { throw HubError.fromHTTPResponse(status: 401, data: data, response: httpResp, defaultUnauthorizedMessage: L.t("invalidTokenErr")) }
         let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
         if code == 304 { return .notModified(etag: responseEtag.isEmpty ? ifNoneMatch : responseEtag) }
-        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }
+        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data, response: httpResp) }
         let decoded = try SharedJSONCodec.decode(ProjectsListResponse.self, from: data.isEmpty ? Self.emptyJSONObjectData : data)
         return .modified(projects: decoded.projects ?? [], etag: responseEtag)
     }
@@ -590,7 +634,7 @@ struct APIClient {
 }
 private final class SSEChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     enum Event: Sendable {
-        case response(Int)
+        case response(Int, errorCode: String, peerId: String)
         case chunk(Data)
     }
     private let continuation: AsyncThrowingStream<Event, Error>.Continuation
@@ -602,8 +646,11 @@ private final class SSEChunkStreamDelegate: NSObject, URLSessionDataDelegate, @u
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        continuation.yield(.response(code))
+        let httpResp = response as? HTTPURLResponse
+        let code = httpResp?.statusCode ?? 0
+        let errCode = HubError.normalizeCode(httpResp?.value(forHTTPHeaderField: "X-Pebble-Error-Code") ?? "")
+        let peerId = (httpResp?.value(forHTTPHeaderField: "X-Pebble-Peer-Id") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        continuation.yield(.response(code, errorCode: errCode, peerId: peerId))
         if code == 200 {
             completionHandler(.allow)
         } else {
@@ -641,16 +688,26 @@ final class EventStream {
     func isStale(threshold: TimeInterval = 35, now: Date = Date()) -> Bool { guard let age = secondsSinceLastActivity(now: now) else { return true }; return age >= threshold }
     private func initialCursor(for base: String) -> SSECursorTracker { cursorLock.lock(); defer { cursorLock.unlock() }; if storedBase != base { storedBase = base; storedCursor = SSECursorTracker() }; return storedCursor }
     private func persistCursor(_ cursor: SSECursorTracker, for base: String) { cursorLock.lock(); if storedBase == base { storedCursor = cursor }; cursorLock.unlock() }
-    func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor () -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
+    func seedBootstrapCursor(base: String, eventCursor: String?, eventSeq: UInt64?) {
+        guard !(eventCursor ?? "").isEmpty || (eventSeq ?? 0) > 0 else { return }
+        cursorLock.lock()
+        if storedBase != base {
+            storedBase = base
+            storedCursor = SSECursorTracker()
+        }
+        storedCursor.seedFromBootstrap(eventCursor: eventCursor, eventSeq: eventSeq)
+        cursorLock.unlock()
+    }
+    func start(base: String, token: String, onStatus: @escaping @MainActor (Bool) -> Void, onUnauthorized: @escaping @MainActor (HubError?) -> Void, onResyncNeeded: (@MainActor () -> Void)? = nil, onConsecutiveFailure: (@MainActor (Int) -> Void)? = nil, onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop(); let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in
             var delay = EventStreamReconnectPolicy.initialDelaySeconds; var openedCount = 0; var consecutiveFailures = 0; var cursor = seedCursor; let decoder = JSONDecoder()
             let idleTimeoutSec: TimeInterval = 38
             while !Task.isCancelled {
-                var unauthorized = false
+                var unauthorizedErr: HubError? = nil
                 do {
                     let lastEventId = cursor.lastEventId; let eventPath = lastEventId.isEmpty ? "/api/events" : "/api/events?since=\(enc(lastEventId))"; guard let url = URL(string: base + eventPath) else { return }; var req = URLRequest(url: url); req.timeoutInterval = idleTimeoutSec; APIClient.attachClientHeaders(&req); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); if !lastEventId.isEmpty { req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID") }; if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-                    let readerTask = Task { () throws -> (SSECursorTracker, Int, Bool) in
+                    let readerTask = Task { () throws -> (SSECursorTracker, Int, HubError?) in
                         var localCursor = cursor; var localOpened = openedCount
                         let chunkStream = AsyncThrowingStream<SSEChunkStreamDelegate.Event, Error> { cont in
                             let del = SSEChunkStreamDelegate(continuation: cont)
@@ -673,9 +730,14 @@ final class EventStream {
                         for try await item in chunkStream {
                             if Task.isCancelled { break }
                             switch item {
-                            case let .response(code):
-                                if code == 401 { return (localCursor, localOpened, true) }
-                                if code != 200 { throw HubError(message: "HTTP \(code)") }
+                            case let .response(code, errCode, peerId):
+                                if code == 401 {
+                                    let resolvedPeer = peerId.isEmpty ? nil : peerId
+                                    let retryable: Bool? = errCode == HubError.codePeerTokenMismatch || errCode == HubError.codeTunnelTransient ? true : (errCode == HubError.codeAuthRevoked ? false : nil)
+                                    let err = HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401, code: errCode, peerId: resolvedPeer, retryable: retryable)
+                                    return (localCursor, localOpened, err)
+                                }
+                                if code != 200 { throw HubError(message: "HTTP \(code)", status: code, code: errCode, peerId: peerId.isEmpty ? nil : peerId) }
                                 self?.touchActivity()
                             case let .chunk(chunk):
                                 self?.touchActivity()
@@ -760,14 +822,14 @@ final class EventStream {
                                 }
                             }
                         }
-                        return (localCursor, localOpened, false)
+                        return (localCursor, localOpened, nil)
                     }
                     let watchdog = Task { while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000_000); if Task.isCancelled { return }; if let age = self?.secondsSinceLastActivity(), age >= idleTimeoutSec { readerTask.cancel(); return } } }
-                    defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = EventStreamReconnectPolicy.initialDelaySeconds; consecutiveFailures = 0 }; openedCount = nextOpened
-                    unauthorized = got401
+                    defer { watchdog.cancel(); readerTask.cancel() }; self?.touchActivity(); let (nextCursor, nextOpened, got401Err) = try await readerTask.value; cursor = nextCursor; if nextOpened > openedCount { delay = EventStreamReconnectPolicy.initialDelaySeconds; consecutiveFailures = 0 }; openedCount = nextOpened
+                    unauthorizedErr = got401Err
                 } catch { if Task.isCancelled { return } }
                 if Task.isCancelled { return }
-                if unauthorized { await onStatus(false); if Task.isCancelled { return }; await onUnauthorized(); return }
+                if let unauthorizedErr { await onStatus(false); if Task.isCancelled { return }; await onUnauthorized(unauthorizedErr); return }
                 consecutiveFailures += 1
                 await onStatus(false)
                 if Task.isCancelled { return }
@@ -796,16 +858,33 @@ enum Tunnel {
             _ = try? await URLSession.shared.data(for: probe)
         }
     }
-    private static func tunnelError(_ message: String) -> HubError {
+    private static func tunnelError(from obj: [String: Any], fallbackMessage: String) -> HubError {
+        let message = ((obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackMessage
+        let code = HubError.normalizeCode((obj["errorCode"] as? String) ?? (obj["code"] as? String) ?? "")
+        let peerId = ((obj["peerId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let retryable = obj["retryable"] as? Bool
+        let httpStatus = (obj["httpStatus"] as? Int) ?? (obj["httpStatus"] as? NSNumber)?.intValue ?? 0
+        if !code.isEmpty {
+            let unauth = httpStatus == 401 || httpStatus == 403 || code == HubError.codeAuthRevoked || code == HubError.codePeerTokenMismatch
+            return HubError(
+                message: message,
+                unauthorized: unauth,
+                status: httpStatus > 0 ? httpStatus : (unauth ? 401 : 0),
+                code: code,
+                peerId: peerId,
+                retryable: retryable
+            )
+        }
+        // legacy-compat: older libbothub FFI without structured errorCode
         let lower = message.lowercased()
         let is401 = lower.contains("race health probe unauthorized status 401")
         let is403 = lower.contains("race health probe unauthorized status 403")
         if is401 || is403 {
-            return HubError(message: message, unauthorized: true, status: is401 ? 401 : 403)
+            return HubError(message: message, unauthorized: true, status: is401 ? 401 : 403, peerId: peerId)
         }
-        return HubError(message: message)
+        return HubError(message: message, peerId: peerId, retryable: retryable)
     }
-    static func start(link: String, token: String) async throws -> (url: String, token: String) { ensureNetworkRoamMonitorStarted(); triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
+    static func start(link: String, token: String) async throws -> (url: String, token: String) { ensureNetworkRoamMonitorStarted(); triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(from: obj, fallbackMessage: err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
     static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Bool = false, onCellular: Bool = false, probePath: String? = nil, primaryPeerID: String? = nil) async throws -> (url: String, token: String, matchedLink: String) {
         ensureNetworkRoamMonitorStarted()
         triggerCellularProbeOnce()
@@ -847,7 +926,7 @@ enum Tunnel {
             return String(cString: r)
         }.value
         let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]
-        if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(err) }
+        if let err = obj["error"] as? String, !err.isEmpty { throw tunnelError(from: obj, fallbackMessage: err) }
         guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }
         return (url, (obj["token"] as? String) ?? "", (obj["matchedLink"] as? String) ?? "")
     }

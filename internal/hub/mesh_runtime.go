@@ -298,6 +298,7 @@ func (h *Hub) UpsertDeviceToken(dt config.DeviceTokenConfig) error {
 	if !replaced {
 		h.cfg.HTTP.DeviceTokens = append(h.cfg.HTTP.DeviceTokens, dt)
 	}
+	h.deviceTokensGen++
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.lanesMu.Unlock()
 
@@ -358,6 +359,7 @@ func (h *Hub) RevokeDeviceToken(id string) (config.DeviceTokenConfig, bool, erro
 		return config.DeviceTokenConfig{}, false, nil
 	}
 	h.cfg.HTTP.DeviceTokens[idx].Revoked = true
+	h.deviceTokensGen++
 	revoked := h.cfg.HTTP.DeviceTokens[idx]
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.lanesMu.Unlock()
@@ -1202,15 +1204,24 @@ func (h *Hub) ConvergeLegacyMeshID(peerMeshID string, peerExplicit bool) (string
 
 // DeviceTokensSnapshot returns a copy of the hub's configured device tokens.
 func (h *Hub) DeviceTokensSnapshot() []config.DeviceTokenConfig {
+	snap, _ := h.DeviceTokensSnapshotWithGen()
+	return snap
+}
+
+// DeviceTokensSnapshotWithGen returns a copy of the hub's configured device
+// tokens paired with a monotonically increasing generation (>= 1 when h != nil)
+// so callers can ignore stale out-of-order snapshots under concurrent updates.
+func (h *Hub) DeviceTokensSnapshotWithGen() ([]config.DeviceTokenConfig, uint64) {
 	if h == nil {
-		return nil
+		return nil, 0
 	}
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
+	gen := h.deviceTokensGen + 1
 	if h.cfg == nil || len(h.cfg.HTTP.DeviceTokens) == 0 {
-		return nil
+		return nil, gen
 	}
-	return append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+	return append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...), gen
 }
 
 // ClearGenesisMeshID clears the persisted genesis meshId (used on leave so a

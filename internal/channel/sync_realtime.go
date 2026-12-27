@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/state"
+	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
@@ -564,7 +565,8 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 	}
 
 	peerHashKey := ""
-	needPortablePush := (task.doPortable || task.doSettingsOnly || len(task.botIDs) > 0) && len(task.portableRaw) > 0
+	wantPortable := task.doPortable || task.doSettingsOnly || len(task.botIDs) > 0
+	needPortablePush := wantPortable && len(task.portableRaw) > 0
 	if needPortablePush && task.portableHash != "" {
 		peerHashKey = strings.ToLower(strings.TrimSpace(peer.ID)) + "|" + task.portableKind
 		if s.hasSentPortableHash(peerHashKey, task.portableHash) {
@@ -580,7 +582,13 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 	}
 	defer cleanup()
 	if task.doFiles {
-		_, err = svc.PushToPeer(pctx, cli, base, tok)
+		pushOpts := syncer.SyncOptions{
+			SkipPortable: !wantPortable,
+			SkipMedia:    meshSynced,
+			SkipMessages: meshSynced,
+			SkipDelta:    !task.doMessages && !task.doEventLog,
+		}
+		_, err = svc.PushToPeerWithOptions(pctx, cli, base, tok, pushOpts)
 		return err
 	}
 	var pushErr error
@@ -693,9 +701,12 @@ func (s *HTTPServer) triggerPeerReconnectSync(peer config.SyncPeerConfig) {
 		}()
 		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
+		meshSynced := false
 		if s.hub.MeshSync() != nil {
 			if pid, ok := s.resolveKnownPeerMeshID(peer); ok {
-				_, _ = s.syncPeerViaMesh(pctx, peer.ID, pid)
+				if _, merr := s.syncPeerViaMesh(pctx, peer.ID, pid); merr == nil {
+					meshSynced = true
+				}
 			}
 		}
 		cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, peer, 10*time.Second)
@@ -705,6 +716,9 @@ func (s *HTTPServer) triggerPeerReconnectSync(peer config.SyncPeerConfig) {
 		defer cleanup()
 		svc := s.syncService()
 		_, _ = svc.PushPortableToPeer(pctx, cli, base, tok)
-		_, _ = svc.PullFromPeer(pctx, cli, base, tok)
+		_, _ = svc.PullFromPeerWithOptions(pctx, cli, base, tok, syncer.SyncOptions{
+			SkipMedia:    meshSynced,
+			SkipMessages: meshSynced,
+		})
 	}()
 }

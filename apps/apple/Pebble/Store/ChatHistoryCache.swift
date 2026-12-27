@@ -78,7 +78,15 @@ internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessa
     }
     list.append(msg)
 }
-func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFetchIds: Set<String>, updatedIds: Set<String> = []) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) {
+func mergeFetchedMessages(
+    fetched: [ChatMessage],
+    current: [ChatMessage],
+    preFetchIds: Set<String>,
+    updatedIds: Set<String> = [],
+    protectedIds: Set<String> = [],
+    protectedClientMsgIds: Set<String> = [],
+    serverSupportsClientMsgIDEcho: Bool = false
+) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) {
     guard !current.isEmpty else { return (fetched, false) }
     var fetchedIds = Set<String>(minimumCapacity: fetched.count)
     var fetchedClientMsgIds = Set<String>()
@@ -103,23 +111,27 @@ func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFet
     } else {
         result = fetched
     }
-    let fallbackMatchedCurrent = MessageOutboxLogic.findFallbackMatchedLocalIndices(
-        candidates: current,
-        againstServerMessages: result,
-        preExistingServerIds: preFetchIds
-    )
+    let fallbackMatchedCurrent: Set<Int> = serverSupportsClientMsgIDEcho
+        ? []
+        : MessageOutboxLogic.findFallbackMatchedLocalIndices(
+            candidates: current,
+            againstServerMessages: result,
+            preExistingServerIds: preFetchIds
+        )
     for (idx, m) in current.enumerated() {
         guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }
         let isSynthetic = isSyntheticLocalMessage(m)
+        let cid = MessageOutboxLogic.normalizedClientMsgId(of: m) ?? ""
         if isSynthetic {
-            if let cid = MessageOutboxLogic.normalizedClientMsgId(of: m), !cid.isEmpty, fetchedClientMsgIds.contains(cid) {
+            if !cid.isEmpty && fetchedClientMsgIds.contains(cid) {
                 continue
             }
             if fallbackMatchedCurrent.contains(idx) {
                 continue
             }
         }
-        if !preFetchIds.contains(m.id) || isSynthetic {
+        let isProtected = protectedIds.contains(m.id) || (!cid.isEmpty && protectedClientMsgIds.contains(cid))
+        if !preFetchIds.contains(m.id) || isSynthetic || isProtected {
             insertMessageOrdered(&result, m)
             if !isSynthetic { hasConcurrentDurableChange = true }
         }
@@ -170,6 +182,9 @@ func resolveBootstrapActiveMessagesMerge(
     current: [ChatMessage],
     preFetchIds: Set<String>,
     updatedIds: Set<String> = [],
+    protectedIds: Set<String> = [],
+    protectedClientMsgIds: Set<String> = [],
+    serverSupportsClientMsgIDEcho: Bool = false,
     combineDelta: ([ChatMessage], [ChatMessage]) -> [ChatMessage]
 ) -> BootstrapActiveMessagesMergeResult {
     let base = isDelta ? combineDelta(current, fetched) : fetched
@@ -177,7 +192,10 @@ func resolveBootstrapActiveMessagesMerge(
         fetched: base,
         current: current,
         preFetchIds: preFetchIds,
-        updatedIds: updatedIds
+        updatedIds: updatedIds,
+        protectedIds: protectedIds,
+        protectedClientMsgIds: protectedClientMsgIds,
+        serverSupportsClientMsgIDEcho: serverSupportsClientMsgIDEcho
     )
     var hasConcurrent = mergedHasConcurrent
     if isDelta && !hasConcurrent && !current.isEmpty {
