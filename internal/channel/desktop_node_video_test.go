@@ -90,7 +90,8 @@ func TestRemoteNodeDesktopV2VideoTunnelE2EAndFastInput(t *testing.T) {
 	defer vConn.CloseNow()
 	ready, cfgHdr, _, idrHdr := readUntilConfigAndIDR(t, ctx, vConn)
 	tbFailIf(t, ready.Codec != "hevc", "remote node video codec = %q, want hevc", ready.Codec)
-	tbFailIf(t, ready.Preset != "high", "remote node cellular preset = %q, want high", ready.Preset)
+	wantCellPreset, _, _, _ := desktop.InitialAutoProfile(desktop.TransportCellular, 1920)
+	tbFailIf(t, ready.Preset != wantCellPreset, "remote node cellular preset = %q, want %s", ready.Preset, wantCellPreset)
 	tbFailIf(t, ready.TransportClass != string(desktop.TransportCellular), "remote node transportClass = %q, want cellular", ready.TransportClass)
 	if !strings.HasPrefix(ready.Backend, "node/") {
 		t.Fatalf("remote node backend = %q, want node/ prefix", ready.Backend)

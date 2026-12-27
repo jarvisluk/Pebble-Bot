@@ -808,18 +808,27 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	if trace == nil {
 		trace = newDesktopConnectTrace("", target, transportClass)
 	}
-	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
+	writeTimeout := s.v2VideoWriteDeadline()
+	if transportClass != desktop.TransportLAN && (s.v2LocalHooks == nil || s.v2LocalHooks.writeTimeout <= 0) && writeTimeout < 10*time.Second {
+		writeTimeout = 10 * time.Second
+	}
+	pw := newPriorityWSWriter(conn, writeTimeout)
 	defer pw.Close()
-	_ = trace.emitStage(parentCtx, pw, V2ConnectStageMeshResolving, connectStageOpts{Detail: "resolving mesh peer route"})
+	_ = trace.emitStage(parentCtx, pw, V2ConnectStageMeshResolving, connectStageOpts{
+		Detail: "resolving mesh peer route",
+		Route:  effectiveConnectRoute(transportClass, ""),
+	})
 	bridge, mn, _, remotePeer, ok := s.resolvePeerDesktopMeshTarget(parentCtx, spec.HostID)
 	if !ok {
 		return false
 	}
-	route, peerAddr := classifyMeshPeerRoute(nil, mn, remotePeer)
+	peerRoute, peerAddr := classifyMeshPeerRoute(nil, mn, remotePeer)
+	route := effectiveConnectRoute(transportClass, peerRoute)
 	s.logDesktopConnectEvent("info", "desktop_mesh_route_select", trace.traceID, map[string]string{
 		"target":    target,
 		"peerId":    remotePeer.String(),
 		"route":     route,
+		"peerRoute": peerRoute,
 		"peerAddr":  peerAddr,
 		"transport": string(transportClass),
 		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
@@ -827,7 +836,11 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	if s.tryServePeerDesktopV2VideoOverStream(parentCtx, conn, bridge, mn, remotePeer, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace) {
 		return true
 	}
-	route, peerAddr = classifyMeshPeerRoute(nil, mn, remotePeer)
+	peerRoute, peerAddr = classifyMeshPeerRoute(nil, mn, remotePeer)
+	if peerAddr == "" {
+		peerRoute = ""
+	}
+	route = effectiveConnectRoute(transportClass, peerRoute)
 	s.logDesktopConnectEvent("warn", "desktop_mesh_fallback", trace.traceID, map[string]string{
 		"target":    target,
 		"peerId":    remotePeer.String(),
@@ -835,6 +848,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		"to":        "quic-datagram",
 		"reason":    "stream_unavailable",
 		"route":     route,
+		"peerRoute": peerRoute,
+		"transport": string(transportClass),
 		"peerAddr":  peerAddr,
 		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
 	})
@@ -897,6 +912,10 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	}
 	displaySlot := startResp.DisplaySlot
 	sessionID := startResp.SessionID
+	if refreshedPeerRoute, refreshedPeerAddr := classifyMeshPeerRoute(nil, mn, remotePeer); refreshedPeerAddr != "" {
+		peerRoute, peerAddr = refreshedPeerRoute, refreshedPeerAddr
+		route = effectiveConnectRoute(transportClass, peerRoute)
+	}
 	if displaySlot != preSlot {
 		unsub()
 		framesCh, unsub = bridge.SubscribeVideoFrames(remotePeer, displaySlot)
@@ -985,6 +1004,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		"sessionId":   sessionID,
 		"displaySlot": strconv.Itoa(int(displaySlot)),
 		"route":       route,
+		"peerRoute":   peerRoute,
+		"transport":   string(transportClass),
 		"peerAddr":    peerAddr,
 		"elapsedMs":   strconv.FormatInt(trace.elapsedMs(), 10),
 	})
@@ -1029,6 +1050,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 				"sessionId":   sessionID,
 				"displaySlot": strconv.Itoa(int(displaySlot)),
 				"route":       route,
+				"peerRoute":   peerRoute,
+				"transport":   string(transportClass),
 				"peerAddr":    peerAddr,
 				"elapsedMs":   strconv.FormatInt(trace.elapsedMs(), 10),
 			})
@@ -1038,6 +1061,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 				return false
 			}
 			if len(fr.Payload) == 0 {
+				continue
+			}
+			if _, isIdle, _ := classifyWireVideoFrame(fr.Payload); isIdle {
 				continue
 			}
 			firstFrame = fr
@@ -1079,22 +1105,36 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	}); err != nil {
 		return true
 	}
-	_ = trace.emitStage(ctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
-		Detail:   "first datagram video frame proxied",
-		Route:    route,
-		PeerAddr: peerAddr,
-	})
+	var firstFrameProxied bool
+	emitFirstFrameProxied := func(payload []byte) {
+		if firstFrameProxied {
+			return
+		}
+		isActive, _, _ := classifyWireVideoFrame(payload)
+		if !isActive {
+			return
+		}
+		firstFrameProxied = true
+		_ = trace.emitStage(ctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
+			Detail:   "first datagram video frame proxied",
+			Route:    route,
+			PeerAddr: peerAddr,
+		})
+		s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+			"target":    target,
+			"backend":   "mesh/quic-datagram",
+			"route":     route,
+			"peerRoute": peerRoute,
+			"transport": string(transportClass),
+			"peerAddr":  peerAddr,
+			"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+		})
+	}
 	if _, werr := pw.WriteBinary(ctx, firstFrame.Payload); werr != nil {
 		return true
 	}
 	recordDgramFrame(firstFrame.Payload)
-	s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
-		"target":    target,
-		"backend":   "mesh/quic-datagram",
-		"route":     route,
-		"peerAddr":  peerAddr,
-		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
-	})
+	emitFirstFrameProxied(firstFrame.Payload)
 	var paused atomic.Bool
 	qosCh := make(chan V2VideoClientMsg, 1)
 	var lastReasmDropped uint64
@@ -1201,6 +1241,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 				return true
 			}
 			recordDgramFrame(fr.Payload)
+			emitFirstFrameProxied(fr.Payload)
 		}
 	}
 }

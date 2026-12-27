@@ -141,6 +141,10 @@ public struct PebbleConnectDiagnostics: Equatable, Sendable {
         let clean = route.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch clean {
         case "lan-direct", "lan": return "LAN"
+        case "wan-direct", "wan": return "WAN"
+        case "cellular": return "Cellular"
+        case "tailscale": return "Tailscale"
+        case "tailcat": return "Mesh"
         case "relay": return "Relay"
         case "local": return "Local"
         case "ws": return "WS"

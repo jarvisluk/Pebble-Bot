@@ -374,16 +374,45 @@ type connectStageOpts struct {
 	ErrorCode string
 }
 
+// effectiveConnectRoute merges the client->Hub first-hop transportClass with the
+// Hub->Target second-hop peerRoute using "slowest / external hop wins" semantics.
+// When the first hop is an external/non-LAN transport (cellular, tailcat,
+// tailscale, wan), it never reports "lan-direct" or "local" to the client:
+// a second-hop "relay" is preserved, otherwise the external first hop is reported.
+func effectiveConnectRoute(clientTransport desktop.TransportClass, peerRoute string) string {
+	pr := strings.ToLower(strings.TrimSpace(peerRoute))
+	if pr == "relay" {
+		return "relay"
+	}
+	switch desktop.TransportClass(strings.ToLower(strings.TrimSpace(string(clientTransport)))) {
+	case desktop.TransportCellular:
+		return "cellular"
+	case desktop.TransportTailcat:
+		return "tailcat"
+	case desktop.TransportTailscale:
+		return "tailscale"
+	case desktop.TransportWAN:
+		return "wan-direct"
+	default:
+		return pr
+	}
+}
+
 func (t *desktopConnectTrace) stageMsg(stage string, opts connectStageOpts) V2ConnectStageMsg {
 	var traceID, transport string
 	var elapsedMs int64
+	var clientTransport desktop.TransportClass
 	if t != nil {
 		traceID = t.traceID
+		clientTransport = t.transport
 		transport = string(t.transport)
 		elapsedMs = t.elapsedMs()
 	}
 	if opts.Transport != "" {
 		transport = opts.Transport
+		if parsed, ok := desktop.ParseTransportClass(opts.Transport); ok {
+			clientTransport = parsed
+		}
 	}
 	return V2ConnectStageMsg{
 		Type:      "connect_stage",
@@ -391,7 +420,7 @@ func (t *desktopConnectTrace) stageMsg(stage string, opts connectStageOpts) V2Co
 		Stage:     stage,
 		Detail:    opts.Detail,
 		Transport: transport,
-		Route:     opts.Route,
+		Route:     effectiveConnectRoute(clientTransport, opts.Route),
 		PeerAddr:  opts.PeerAddr,
 		ElapsedMs: elapsedMs,
 		Attempt:   opts.Attempt,

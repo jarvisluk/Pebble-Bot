@@ -239,26 +239,29 @@ public enum DesktopTelemetryDetailFormat {
         if rt.contains("relay") || tc.contains("relay") || be.contains("relay") {
             return .relay
         }
-        if rt.contains("tailscale") || tc.contains("tailscale") || tc.contains("tailcat") {
+        if rt.contains("tailscale") || rt.contains("tailcat") || tc.contains("tailscale") || tc.contains("tailcat") {
             return .tailscale
         }
         if be.contains("quic-datagram") || be.contains("quic-stream") || be.contains("mesh/quic") {
+            if tc == "tailscale" || tc == "tailcat" {
+                return .tailscale
+            }
+            if tc == "wan" || tc == "cellular" || rt.contains("wan") || rt.contains("cellular") {
+                return .wanDirect
+            }
             if tc == "lan" || rt.contains("lan") {
                 return .lanQUIC
             }
-            if tc == "wan" || tc == "cellular" || rt.contains("wan") {
-                return .wanDirect
-            }
             return .lanQUIC
         }
-        if tc == "lan" || rt == "lan" {
+        if tc == "wan" || tc == "cellular" || rt.contains("wan") || rt.contains("cellular") {
+            return .wanDirect
+        }
+        if tc == "lan" || rt == "lan" || rt == "lan-direct" {
             return .lanUDP
         }
         if tc == "local" || rt == "local" {
             return .local
-        }
-        if tc == "wan" || tc == "cellular" || rt == "wan" {
-            return .wanDirect
         }
         return .unknown
     }

@@ -84,6 +84,42 @@ final class DesktopStageCoordinator {
         }
         refreshConnectDiagnostics()
     }
+    static func resolveInferredRoute(
+        serverRoute: String,
+        isCellular: Bool,
+        isTailcat: Bool,
+        isTailscale: Bool,
+        isRemoteTunnel: Bool,
+        isSameHostLocalTarget: Bool
+    ) -> String {
+        let clean = serverRoute.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if clean == "relay" {
+            return "relay"
+        }
+        let isLocalOrLAN = clean.isEmpty || clean == "local" || clean == "lan" || clean == "lan-direct"
+        if isCellular {
+            if isLocalOrLAN || clean == "ws" || clean == "wan-direct" || clean == "wan" {
+                return "cellular"
+            }
+            return clean
+        }
+        if isTailcat {
+            return isLocalOrLAN ? "tailcat" : clean
+        }
+        if isTailscale {
+            return isLocalOrLAN ? "tailscale" : clean
+        }
+        if isRemoteTunnel {
+            if clean.isEmpty || clean == "local" {
+                return "ws"
+            }
+            return clean
+        }
+        if !clean.isEmpty {
+            return clean
+        }
+        return isSameHostLocalTarget ? "local" : "ws"
+    }
     private func refreshConnectDiagnostics() {
         let state = fsm.state
         guard state == .connecting || state == .waitingFirstFrame || (state == .degradedPolling && fallbackImage == nil) else {
@@ -92,16 +128,43 @@ final class DesktopStageCoordinator {
         }
         let snap = hub?.desktopStream.controller.connectTelemetrySnapshot()
         let elapsedSec = attemptStartedAt > 0 ? max(0, CFAbsoluteTimeGetCurrent() - attemptStartedAt) : Double(snap?.elapsedMs ?? 0) / 1000.0
-        let inferredRoute: String
+        let rawServerRoute: String
         if let r = snap?.route, !r.isEmpty {
-            inferredRoute = r
+            rawServerRoute = r
         } else if let evRoute = lastConnectStageEvent?.route, !evRoute.isEmpty {
-            inferredRoute = evRoute
-        } else if let hub, hub.isLocalDesktopTarget(activeTarget) {
-            inferredRoute = "local"
+            rawServerRoute = evRoute
         } else {
-            inferredRoute = "ws"
+            rawServerRoute = ""
         }
+        let isRemoteTunnel: Bool = {
+            guard let hub else { return false }
+            if hub.isTailcat || hub.isTailscale || (hub.managedMode && hub.managedIsRemote) {
+                return true
+            }
+            if let server = hub.activeServer {
+                let rawAddr = hub.usingStandby ? (server.standbyAddress ?? server.address) : server.address
+                let norm = normalizeAddress(rawAddr)
+                if norm.isMesh || norm.isTailcat || norm.isTailscale {
+                    return true
+                }
+            }
+            return false
+        }()
+        let isSameHostLocalTarget: Bool = {
+            guard let hub, hub.isLocalDesktopTarget(activeTarget), !isRemoteTunnel else { return false }
+            if let sameHost = hub.effectiveClientSameHost {
+                return sameHost
+            }
+            return hub.managedMode ? !hub.managedIsRemote : DesktopTargetResolver.isLoopbackURL(hub.baseURL)
+        }()
+        let inferredRoute = Self.resolveInferredRoute(
+            serverRoute: rawServerRoute,
+            isCellular: hub?.isCellularNetwork ?? false,
+            isTailcat: hub?.isTailcat ?? false,
+            isTailscale: hub?.isTailscale ?? false,
+            isRemoteTunnel: isRemoteTunnel,
+            isSameHostLocalTarget: isSameHostLocalTarget
+        )
         let wsOpen = snap?.wsOpen ?? (state == .waitingFirstFrame)
         let videoReady = snap?.videoReady ?? false
         let codecConfigReady = snap?.codecConfigReady ?? false

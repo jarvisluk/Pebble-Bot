@@ -137,6 +137,10 @@ data class PebbleConnectDiagnostics(
     val routeDisplay: String
         get() = when (val clean = route.trim().lowercase(Locale.US)) {
             "lan-direct", "lan" -> "LAN"
+            "wan-direct", "wan" -> "WAN"
+            "cellular" -> "Cellular"
+            "tailscale" -> "Tailscale"
+            "tailcat" -> "Mesh"
             "relay" -> "Relay"
             "local" -> "Local"
             "ws" -> "WS"

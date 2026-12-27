@@ -325,6 +325,32 @@ func (mw *meshStreamWriter) writeBinary(ctx context.Context, payload []byte) (ti
 	return time.Since(t0), err
 }
 
+// capMeshStreamPresetForViewport caps auto-selected presets on non-LAN links so
+// the host encoder respects the viewer's viewport cap (req.MaxW/req.MaxH) and
+// does not encode oversized 2560x1440 keyframes over cellular/WAN/tunnel hops.
+func capMeshStreamPresetForViewport(preset string, transport desktop.TransportClass, isAuto bool, maxViewportDim int) string {
+	if !isAuto || transport == desktop.TransportLAN || transport == "" {
+		return preset
+	}
+	capPreset := ""
+	switch {
+	case maxViewportDim > 0 && maxViewportDim <= 640:
+		capPreset = "preview"
+	case maxViewportDim > 0 && maxViewportDim <= 1280:
+		capPreset = "low"
+	case maxViewportDim > 0 && maxViewportDim <= 1920:
+		capPreset = "medium"
+	case maxViewportDim == 0 && (transport == desktop.TransportCellular || transport == desktop.TransportTailcat):
+		capPreset = "medium"
+	default:
+		return preset
+	}
+	if desktop.PresetRank(preset) > desktop.PresetRank(capPreset) {
+		return capPreset
+	}
+	return preset
+}
+
 func desktopTransportFromMeshStream(stream io.ReadWriteCloser, node *mesh.Node, peer mesh.PeerID) desktop.TransportClass {
 	var remoteAddr net.Addr
 	if nc, ok := stream.(net.Conn); ok && nc != nil {
@@ -448,8 +474,10 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	var readyMs, firstPktMs, ttffMs, maxGapMs, lastActiveAtNs atomic.Int64
 	var sessionOpenLogged atomic.Bool
 	var summaryMu sync.Mutex
+	curMaxViewportDim := max(req.MaxW, req.MaxH)
+	initialPreset := capMeshStreamPresetForViewport(qos.CurrentPreset(), effTransport, qos.IsAuto(), curMaxViewportDim)
 	lastCodec := reqCodec
-	lastPreset := qos.CurrentPreset()
+	lastPreset := initialPreset
 	closeReason := "closed"
 	closeErrCode := ""
 	defer func() {
@@ -494,7 +522,27 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	var reconfigure, paused bool
 	var wireEpoch uint16
 	var lastFPS = 60
+	activePreset := initialPreset
 	resumeCh := make(chan struct{}, 1)
+
+	effectivePreset := func() string {
+		mu.Lock()
+		md := curMaxViewportDim
+		mu.Unlock()
+		return capMeshStreamPresetForViewport(qos.CurrentPreset(), effTransport, qos.IsAuto(), md)
+	}
+	effectiveBitrate := func(preset string, rawKbps int) int {
+		if rawKbps <= 0 {
+			return rawKbps
+		}
+		if preset != qos.CurrentPreset() {
+			_, _, ceilKbps := desktop.PresetBitrateBoundsForTransport(preset, effTransport)
+			if ceilKbps > 0 && rawKbps > ceilKbps {
+				return ceilKbps
+			}
+		}
+		return rawKbps
+	}
 
 	emitQoS := func(epoch uint16, preset string, fps, kbps int) {
 		if epoch == 0 {
@@ -559,7 +607,15 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				}
 			case "profile":
 				maxDim := max(msg.MaxWidth, msg.MaxHeight)
-				if action := qos.SetProfile(msg.Preset, maxDim); action.PresetChanged {
+				mu.Lock()
+				if maxDim > 0 {
+					curMaxViewportDim = maxDim
+				}
+				prevPreset := activePreset
+				mu.Unlock()
+				action := qos.SetProfile(msg.Preset, maxDim)
+				nextPreset := effectivePreset()
+				if (action.PresetChanged && nextPreset != prevPreset) || (prevPreset != "" && nextPreset != prevPreset) {
 					qosMoves.Add(1)
 					b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
 					var cancelFn context.CancelFunc
@@ -572,16 +628,22 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				} else if action.BitrateChanged {
 					qosMoves.Add(1)
 					b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
+					kbps := effectiveBitrate(nextPreset, action.NewBitrateKbps)
 					mu.Lock()
 					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
 					mu.Unlock()
 					if ctrl != nil {
-						ctrl.SetBitrate(action.NewBitrateKbps)
+						ctrl.SetBitrate(kbps)
 					}
-					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+					emitQoS(ep, nextPreset, fps, kbps)
 				}
 			case "qos_feedback":
-				if action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth}); action.PresetChanged {
+				action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth})
+				nextPreset := effectivePreset()
+				mu.Lock()
+				prevPreset := activePreset
+				mu.Unlock()
+				if action.PresetChanged && nextPreset != prevPreset {
 					qosMoves.Add(1)
 					b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
 					var cancelFn context.CancelFunc
@@ -591,16 +653,17 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 					if cancelFn != nil {
 						cancelFn()
 					}
-				} else if action.BitrateChanged {
+				} else if action.BitrateChanged || action.PresetChanged {
 					qosMoves.Add(1)
 					b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
+					kbps := effectiveBitrate(nextPreset, action.NewBitrateKbps)
 					mu.Lock()
 					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
 					mu.Unlock()
-					if ctrl != nil {
-						ctrl.SetBitrate(action.NewBitrateKbps)
+					if ctrl != nil && kbps > 0 {
+						ctrl.SetBitrate(kbps)
 					}
-					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+					emitQoS(ep, nextPreset, fps, kbps)
 				}
 			}
 		}
@@ -626,13 +689,13 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				continue
 			}
 		}
-		preset := qos.CurrentPreset()
+		preset := effectivePreset()
 		_, presetCfg := desktop.ResolveVideoPreset(preset)
 		subStart := time.Now()
 		var firstCaptureFrameLogged bool
 		sctx, scancel := context.WithCancel(ctx)
 		mu.Lock()
-		streamCancel, streamCtrl, reconfigure, lastFPS = scancel, nil, false, presetCfg.FPS
+		streamCancel, streamCtrl, reconfigure, lastFPS, activePreset = scancel, nil, false, presetCfg.FPS, preset
 		mu.Unlock()
 
 		var subEpochMapped bool
@@ -685,7 +748,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				CodecMode:      v2wire.NormalizeCodecMode(c),
 				Preset:         preset,
 				FPS:            fps,
-				BitrateKbps:    qos.CurrentBitrateKbps(),
+				BitrateKbps:    effectiveBitrate(preset, qos.CurrentBitrateKbps()),
 				Backend:        "mesh/quic-stream",
 				CaptureBackend: capBackend,
 				HWEncode:       hwEnc,
@@ -708,7 +771,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				streamCtrl = ctrl
 				mu.Unlock()
 				if ctrl != nil {
-					if kbps := qos.CurrentBitrateKbps(); kbps > 0 {
+					if kbps := effectiveBitrate(preset, qos.CurrentBitrateKbps()); kbps > 0 {
 						ctrl.SetBitrate(kbps)
 					}
 				}
@@ -811,24 +874,28 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 						b.srv.logDesktopWSWriteSlowTrace(traceID, writeDur.Milliseconds(), 0, droppedFrames.Load(), keyframeRequests.Load(), qos.CurrentBitrateKbps(), fps, V2CodecName(pkt.Codec))
 					}
 					if action.PresetChanged {
-						qosMoves.Add(1)
-						b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
-						mu.Lock()
-						reconfigure = true
-						mu.Unlock()
-						scancel()
-						return nil
+						nextPreset := effectivePreset()
+						if nextPreset != preset {
+							qosMoves.Add(1)
+							b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
+							mu.Lock()
+							reconfigure = true
+							mu.Unlock()
+							scancel()
+							return nil
+						}
 					}
 					if action.BitrateChanged {
 						qosMoves.Add(1)
 						b.srv.logDesktopQoSAdaptTrace(traceID, target, effTransport, action)
+						kbps := effectiveBitrate(preset, action.NewBitrateKbps)
 						mu.Lock()
 						ctrl, fps := streamCtrl, lastFPS
 						mu.Unlock()
-						if ctrl != nil {
-							ctrl.SetBitrate(action.NewBitrateKbps)
+						if ctrl != nil && kbps > 0 {
+							ctrl.SetBitrate(kbps)
 						}
-						emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+						emitQoS(ep, preset, fps, kbps)
 					}
 				}
 				return nil
@@ -869,6 +936,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		trace = newDesktopConnectTrace("", spec.Raw, transportClass)
 	}
 	writeTimeout := s.v2VideoWriteDeadline()
+	if transportClass != desktop.TransportLAN && (s.v2LocalHooks == nil || s.v2LocalHooks.writeTimeout <= 0) && writeTimeout < 10*time.Second {
+		writeTimeout = 10 * time.Second
+	}
 	stageWriter := newPriorityWSWriter(conn, writeTimeout)
 	startReq := peerDesktopMeshStartReq{
 		PeerID:         mn.PeerID().String(),
@@ -885,10 +955,14 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	var reader *bufio.Reader
 	var firstKind byte
 	var firstData []byte
-	var streamRoute, streamPeerAddr string
+	var streamRoute, streamPeerRoute, streamPeerAddr string
 	for attempt := 0; attempt < 2; attempt++ {
 		attemptNum := attempt + 1
-		route, peerAddr := classifyMeshPeerRoute(nil, mn, remotePeer)
+		peerRoute, peerAddr := classifyMeshPeerRoute(nil, mn, remotePeer)
+		if peerAddr == "" {
+			peerRoute = ""
+		}
+		route := effectiveConnectRoute(transportClass, peerRoute)
 		_ = trace.emitStage(parentCtx, stageWriter, V2ConnectStageMeshDialing, connectStageOpts{
 			Detail:   "opening QUIC video stream",
 			Route:    route,
@@ -904,6 +978,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 				"peerId":    remotePeer.String(),
 				"attempt":   strconv.Itoa(attemptNum),
 				"route":     route,
+				"peerRoute": peerRoute,
+				"transport": string(transportClass),
 				"peerAddr":  peerAddr,
 				"status":    "error",
 				"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
@@ -920,12 +996,15 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		if nc, ok := st.(net.Conn); ok && nc != nil {
 			stRemote = nc.RemoteAddr()
 		}
-		route, peerAddr = classifyMeshPeerRoute(stRemote, mn, remotePeer)
+		peerRoute, peerAddr = classifyMeshPeerRoute(stRemote, mn, remotePeer)
+		route = effectiveConnectRoute(transportClass, peerRoute)
 		s.logDesktopConnectEvent("info", "desktop_quic_stream_open", trace.traceID, map[string]string{
 			"target":    trace.target,
 			"peerId":    remotePeer.String(),
 			"attempt":   strconv.Itoa(attemptNum),
 			"route":     route,
+			"peerRoute": peerRoute,
+			"transport": string(transportClass),
 			"peerAddr":  peerAddr,
 			"status":    "ok",
 			"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
@@ -944,6 +1023,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 				"peerId":    remotePeer.String(),
 				"attempt":   strconv.Itoa(attemptNum),
 				"route":     route,
+				"peerRoute": peerRoute,
+				"transport": string(transportClass),
 				"peerAddr":  peerAddr,
 				"status":    "error",
 				"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
@@ -966,6 +1047,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 				"peerId":    remotePeer.String(),
 				"attempt":   strconv.Itoa(attemptNum),
 				"route":     route,
+				"peerRoute": peerRoute,
+				"transport": string(transportClass),
 				"peerAddr":  peerAddr,
 				"status":    "error",
 				"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
@@ -983,11 +1066,13 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			"peerId":    remotePeer.String(),
 			"attempt":   strconv.Itoa(attemptNum),
 			"route":     route,
+			"peerRoute": peerRoute,
+			"transport": string(transportClass),
 			"peerAddr":  peerAddr,
 			"status":    "ok",
 			"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
 		})
-		stream, mw, reader, firstKind, firstData, streamRoute, streamPeerAddr = st, writer, r, fk, fd, route, peerAddr
+		stream, mw, reader, firstKind, firstData, streamRoute, streamPeerRoute, streamPeerAddr = st, writer, r, fk, fd, route, peerRoute, peerAddr
 		break
 	}
 	if stream == nil {
@@ -1117,44 +1202,41 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 					}
 					break
 				}
-				isFirstVideoFrame := false
-				if !firstFrameProxied && f.typ == websocket.MessageBinary {
-					if hdr, herr := DecodeV2FrameHeader(f.data); herr == nil && (hdr.MsgType == V2MsgVideoFrame || hdr.MsgType == V2MsgStillJPEG) {
-						isFirstVideoFrame = true
-						firstFrameProxied = true
-						if stageBytes, merr := json.Marshal(trace.stageMsg(V2ConnectStageFirstFrameProxied, connectStageOpts{
-							Detail:   "first QUIC stream video frame proxied",
-							Route:    streamRoute,
-							PeerAddr: streamPeerAddr,
-						})); merr == nil {
-							swctx, swcancel := context.WithTimeout(sctx, writeTimeout)
-							_ = conn.Write(swctx, websocket.MessageText, stageBytes)
-							swcancel()
-						}
-					}
-				}
 				wStart := time.Now()
 				wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
 				werr := conn.Write(wctx, f.typ, f.data)
 				wcancel()
+				wDur := time.Since(wStart)
 				if werr != nil {
 					resCh <- pumpResult{err: werr}
 					return
-				}
-				if isFirstVideoFrame {
-					s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
-						"target":    trace.target,
-						"backend":   "mesh/quic-stream",
-						"route":     streamRoute,
-						"peerAddr":  streamPeerAddr,
-						"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
-					})
 				}
 				if f.typ == websocket.MessageBinary {
 					isActive, isIdle, isKey := classifyWireVideoFrame(f.data)
 					if isIdle {
 						pxyIdleFrames.Add(1)
 					} else if isActive {
+						if !firstFrameProxied {
+							firstFrameProxied = true
+							if stageBytes, merr := json.Marshal(trace.stageMsg(V2ConnectStageFirstFrameProxied, connectStageOpts{
+								Detail:   "first QUIC stream video frame proxied",
+								Route:    streamRoute,
+								PeerAddr: streamPeerAddr,
+							})); merr == nil {
+								swctx, swcancel := context.WithTimeout(sctx, writeTimeout)
+								_ = conn.Write(swctx, websocket.MessageText, stageBytes)
+								swcancel()
+							}
+							s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+								"target":    trace.target,
+								"backend":   "mesh/quic-stream",
+								"route":     streamRoute,
+								"peerRoute": streamPeerRoute,
+								"transport": string(transportClass),
+								"peerAddr":  streamPeerAddr,
+								"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+							})
+						}
 						pxyActiveFrames.Add(1)
 						pxyBytes.Add(uint64(len(f.data)))
 						if isKey {
@@ -1177,7 +1259,6 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 							}
 						}
 					}
-					wDur := time.Since(wStart)
 					now := time.Now()
 					if wDur >= 800*time.Millisecond {
 						slowWrites = 0

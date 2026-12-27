@@ -312,6 +312,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 	if trace == nil {
 		trace = newDesktopConnectTrace("", target, transportClass)
 	}
+	localRoute := effectiveConnectRoute(transportClass, "local")
 	sessionStart := time.Now()
 	eng, err := s.localDeskPool().ForSlot(slot)
 	if err != nil {
@@ -327,7 +328,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			Side:       "server",
 			TraceID:    trace.traceID,
 			Target:     target,
-			Route:      "local",
+			Route:      localRoute,
 			Transport:  string(transportClass),
 			Codec:      v2wire.NormalizeCodecMode(rawCodec),
 			Preset:     reqPreset,
@@ -338,7 +339,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 		_ = pw.WriteJSON(parentCtx, NewV2ErrorMsg(code, err.Error()))
 		_ = trace.emitStage(parentCtx, pw, V2ConnectStageFatalError, connectStageOpts{
 			Detail:    err.Error(),
-			Route:     "local",
+			Route:     localRoute,
 			ErrorCode: code,
 		})
 		_ = conn.Close(websocket.StatusUnsupportedData, code)
@@ -418,14 +419,14 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			if info.First {
 				_ = writeJSON(trace.stageMsg(V2ConnectStageCaptureStarting, connectStageOpts{
 					Detail: "local screen capture started",
-					Route:  "local",
+					Route:  localRoute,
 				}))
 			}
 		},
 		OnFirstVideoFrame: func(_ context.Context, writeJSON func(any) error, _ desktopv2.FirstVideoFrameInfo) {
 			_ = writeJSON(trace.stageMsg(V2ConnectStageFirstFrameProxied, connectStageOpts{
 				Detail: "first local video frame ready",
-				Route:  "local",
+				Route:  localRoute,
 			}))
 		},
 		OnVideoError: func(_ context.Context, writeJSON func(any) error, code string, verr error) {
@@ -435,7 +436,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			}
 			_ = writeJSON(trace.stageMsg(V2ConnectStageFatalError, connectStageOpts{
 				Detail:    detail,
-				Route:     "local",
+				Route:     localRoute,
 				ErrorCode: code,
 			}))
 		},
@@ -491,7 +492,9 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 					s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", tid, map[string]string{
 						"target":    target,
 						"backend":   fields["backend"],
-						"route":     "local",
+						"route":     localRoute,
+						"peerRoute": "local",
+						"transport": string(transportClass),
 						"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
 					})
 				}
@@ -620,17 +623,21 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 		return
 	}
 	pwStage := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
+	wsRoute := effectiveConnectRoute(transportClass, "ws")
 	s.logDesktopConnectEvent("warn", "desktop_mesh_fallback", trace.traceID, map[string]string{
 		"target":    target,
 		"hostId":    spec.HostID,
 		"from":      "mesh",
 		"to":        "ws",
 		"reason":    "mesh_unavailable_or_timeout",
+		"route":     wsRoute,
+		"peerRoute": "ws",
+		"transport": string(transportClass),
 		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
 	})
 	_ = trace.emitStage(parentCtx, pwStage, V2ConnectStageMeshFallbackWS, connectStageOpts{
 		Detail: "falling back to WebSocket video proxy",
-		Route:  "ws",
+		Route:  wsRoute,
 	})
 	q := url.Values{}
 	if spec.VirtualSlot != "" {
@@ -726,7 +733,7 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 		_ = writeJSONMsg(NewV2ErrorMsg(code, detail))
 		_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
 			Detail:    detail,
-			Route:     "ws",
+			Route:     wsRoute,
 			ErrorCode: code,
 		})
 		_ = conn.Close(websocket.StatusPolicyViolation, code)
@@ -756,7 +763,7 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeTargetOffline, err.Error()))
 	_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
 		Detail:    err.Error(),
-		Route:     "ws",
+		Route:     wsRoute,
 		ErrorCode: ErrCodeTargetOffline,
 	})
 	_ = conn.Close(websocket.StatusGoingAway, ErrCodeTargetOffline)
