@@ -555,8 +555,8 @@ func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMes
 	where := `WHERE session_id = ? AND msg_uid != ? AND role IN ('user', 'bot_in') AND sender NOT LIKE 'routine:%' AND sender NOT LIKE 'task:%' AND TRIM(text) != ''`
 	args := []any{sessionID, beforeMsgUID}
 	if beforeRowID > 0 {
-		where += ` AND (created_at < ? OR (created_at = ? AND id < ?))`
-		args = append(args, beforeCreatedAt, beforeCreatedAt, beforeRowID)
+		where += ` AND (created_at, id) < (?, ?)`
+		args = append(args, beforeCreatedAt, beforeRowID)
 	}
 	row := s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages `+where+` ORDER BY created_at ASC, id ASC LIMIT 1`, args...)
 	m, err := scanMessageRow(row)

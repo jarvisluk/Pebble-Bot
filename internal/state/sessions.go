@@ -941,8 +941,8 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 				rows, err = s.reader().Query(`
 					SELECT `+cols+`
 					FROM sessions
-					WHERE MAX(created_at, last_active_at, ended_at) > ?
-					   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
+					WHERE MAX(created_at, last_active_at, ended_at) >= ?
+					  AND (MAX(created_at, last_active_at, ended_at), id) > (?, ?)
 					ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
 					LIMIT ?
 				`, afterTS, afterTS, afterID, limit)

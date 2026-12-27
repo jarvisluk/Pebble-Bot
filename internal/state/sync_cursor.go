@@ -784,15 +784,15 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 		}
 	case hasID:
 		if st := s.getLazyStmt(lazyStmtExportRoutineRunsSinceTSID); st != nil {
-			rows, err = st.Query(afterTS, afterTS, afterID, limit)
+			rows, err = st.Query(afterTS, afterID, limit)
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT `+routineRunSelectCols+`
 				FROM routine_runs
-				WHERE started_at > ? OR (started_at = ? AND id > ?)
+				WHERE (started_at, id) > (?, ?)
 				ORDER BY started_at ASC, id ASC
 				LIMIT ?
-			`, afterTS, afterTS, afterID, limit)
+			`, afterTS, afterID, limit)
 		}
 	default:
 		if st := s.getLazyStmt(lazyStmtExportRoutineRunsSinceTS); st != nil {

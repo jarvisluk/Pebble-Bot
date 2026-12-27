@@ -1148,7 +1148,7 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	var err error
 	if beforeRowID > 0 {
 		if st := s.getLazyStmt(lazyStmtRecentContextMessagesBefore); st != nil {
-			rows, err = st.Query(botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
+			rows, err = st.Query(botID, beforeCreatedAt, beforeRowID, limit)
 		} else {
 			rows, err = s.reader().Query(
 				`
@@ -1172,11 +1172,11 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			        AND TRIM(m2.text) != ''
 			    )
 			  )
-			  AND (created_at < ? OR (created_at = ? AND id < ?))
+			  AND (created_at, id) < (?, ?)
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		`,
-				botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit,
+				botID, beforeCreatedAt, beforeRowID, limit,
 			)
 		}
 	} else {

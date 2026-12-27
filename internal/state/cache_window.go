@@ -278,9 +278,9 @@ func (s *Store) appendCacheWindowObservationWithCount(obs CacheWindowObservation
 			`
 			DELETE FROM cache_window_observations
 			WHERE profile_key = ?
-			  AND (created_at < ? OR (created_at = ? AND id <= ?))
+			  AND (created_at, id) <= (?, ?)
 		`,
-			obs.ProfileKey, cutCreatedAt, cutCreatedAt, cutID,
+			obs.ProfileKey, cutCreatedAt, cutID,
 		); delErr != nil {
 			return obs, delErr
 		}

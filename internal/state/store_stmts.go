@@ -261,7 +261,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtExportRoutineRunsSinceTSID: {query: `
 		SELECT ` + routineRunSelectCols + `
 		FROM routine_runs
-		WHERE started_at > ? OR (started_at = ? AND id > ?)
+		WHERE (started_at, id) > (?, ?)
 		ORDER BY started_at ASC, id ASC
 		LIMIT ?
 	`, isRead: true},
@@ -303,8 +303,8 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 	lazyStmtExportSessionsSinceTSID: {query: `
 		SELECT ` + syncSessionExportCols + `
 		FROM sessions
-		WHERE MAX(created_at, last_active_at, ended_at) > ?
-		   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
+		WHERE MAX(created_at, last_active_at, ended_at) >= ?
+		  AND (MAX(created_at, last_active_at, ended_at), id) > (?, ?)
 		ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
 		LIMIT ?
 	`, isRead: true},
@@ -542,7 +542,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		        AND TRIM(m2.text) != ''
 		    )
 		  )
-		  AND (created_at < ? OR (created_at = ? AND id < ?))
+		  AND (created_at, id) < (?, ?)
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, isRead: true},
