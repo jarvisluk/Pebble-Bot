@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.121] - 2026-12-27
+
+### Features
+- **mesh**: add macOS IPv6 TUN diagnostics and surface IPv6 optimization hints across Web, Apple, and Android (`efd97e681`)
+- **conn**: add structured auth/tunnel error contract and Idempotency-Key mapping (`b7d3489bd`)
+
+### Bug Fixes
+- **apple**: remove invalid BotStatus.sessionId fallback in liveUsage handler (`9ed9f5965`)
+- **ui**: prevent quota action pill wrapping and align button heights across Apple, Android, and Web (`1395bb2e6`)
+- **hub**: wire SetLiveTurnAfterMessageID in turn_pipeline invokeHarness (`bc39c6713`)
+- **channel**: prevent shutdown drain hang, block reusing draining host, and honor mesh direct cooldown (`f607efe6a`)
+- **desktop**: preserve connect route, emit first_frame_proxied after write, and sync pebble-kit e288753 (`189a2f0e2`)
+- **conn**: address w4-conn review findings across Apple, Android, and tunnel FFI (`88af0c0c6`)
+- **apple**: use AppKit click bridge on CodeCard header to avoid stuck SwiftUI gesture recognizer (`ee417fcad`)
+- **harness**: normalize ACP/dsh models against live catalog and reset model on task harness fallback (`3ea1da57f`)
+- **hub**: harden mesh workdir auth, validate harness cmd.Dir, and suppress busy wake failure bubble (`b02d73bac`)
+- **chat**: show optimistic sending state for image and file messages across Web, Apple, and Android (`ff1b97382`)
+- **apple**: invalidate Equatable chat rows and dock on dark mode switch (`272427150`)
+- **apple**: restore generated PebbleStageChromeLayout.swift to match pebble-kit 8496719 (`76aee49d7`)
+- **harness**: retry transient ETXTBSY in binary probes and process starts (`c4cd37e33`)
+
+### Performance
+- **buildtest**: replace sandbox polling forks and parallelize mirror stress setup (`a064b92a7`)
+- **android**: intrinsic tag reverse scan, overlay min-ts fast path, and Compose key/modifier stability (`3698146c6`)
+- **apple**: eliminate O(n^2) unmatched paren and multi-backtick rescans in MarkdownInline (`b1ff732f5`)
+- **web**: eliminate O(n^2) agent_reply visibility scan, zero-alloc fence check, and tilde highlight fix (`3a0d9e878`)
+- **syncer**: slice absTarget in symlink walk, trim merge plan allocs, and close non-conn mesh streams (`bd9e53e50`)
+- **state**: rewrite OR cursor predicates to row-value/bounded index seeks (20261228b) (`b43bb3427`)
+- **core**: fast-path SSE replay encoding and zero-split harness model parsers (20261228b) (`5848ee426`)
+- **buildtest**: deduplicate static-check caches and merge sandbox python spawns (`efa81469e`)
+- **android**: bound anchor href quote scan, eliminate O(n^2) unmatched paren rescan, and use indexOf intrinsic in indexOfTagIgnoreCase (`00fcbb41c`)
+- **apple**: add in-place bounded stream appends, detach CoW dicts, and trim view/search allocs (`5e63afc6b`)
+- **web**: index timeline overlays, fallback sync matching, and fence closing checks (`5e7907ccf`)
+- **syncer**: add XML escape fast path, pre-size join merge plan maps, and avoid url.Values allocs (`f4dbdbed3`)
+- **state**: add ASC routine_runs indexes, rewrite routine latest/error queries, and match partial harness_bindings index (`f0c8bfdcc`)
+- **core**: eliminate hot-path allocations in memory, hub, execplane, and harness (20261228a) (`601d639ec`)
+- **checks**: parallelize i18n ref scan, cache stripped source, add regex prechecks (`5266d1f1e`)
+- **android**: break early on unclosed unsafe tag without '>', track missing backtick runs, and add ASCII fast path to findMatchRanges (`d3b196456`)
+- **apple**: eliminate table link scan, task-id string allocs, ForEach copies, and out-of-order insert CoW (`98bab54fc`)
+- **web**: cache tool chip labels, drop redundant plan dep and render-path allocations (`6ffe9954d`)
+- **syncer**: stream WebDAV PROPFIND XML via buffer pool and add fast paths for escapeWebDAVPath and sanitizeHostTag (`25907c0e9`)
+- **state**: index messages(session_id, id DESC), routine_error_acks cursor, and ripples ASC tiebreakers (`87c0dacfe`)
+- **core**: eliminate split/join/lower allocations in harness and hub hot paths (20261227e) (`f78da21ec`)
+- **hub**: eliminate path/key allocations in clean card payload URL validation (`bad7a80a6`)
+
+### Refactoring
+- **clients**: unify structured 401 silent-reconnect gate and ProfileRouteHints v2 (`d16fea3e7`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 5185d0c (`24d7414fd`)
+- **apple**: align MessageOutboxXCTests pushIncoming assertions with pure outbox projection (`278ad41f8`)
+- **rpl_1798368010866_762275ed**: land @w8-stats - @w8-stats (`1b12b4405`)
+- **deps**: bump pebble-kit to 37a532c (`850eb695b`)
+- **rpl_1798368010866_762275ed**: land @w6-outbox - @w6-outbox (`e9bde19e6`)
+- **rpl_1798368010866_762275ed**: land @w7-projects - @w7-projects (`0104fe6b0`)
+- **rpl_1798368010866_762275ed**: land @w1-turn - @w1-turn (`eb8600b36`)
+- **rpl_1798368010866_762275ed**: land @w2-sync - @w2-sync (`ad6147bac`)
+- **rpl_1798368010866_762275ed**: land @w5-harness - @w5-harness (`316a402bc`)
+- **rpl_1798368010866_762275ed**: land @w3-tasks - @w3-tasks (`10ad9e40e`)
+- **android**: deflake wall-clock speedup assertions in R25/R26 perf benchmarks (`50933ced9`)
+- **deps**: bump pebble-kit to 8496719 (`a3c7cf819`)
+
 ## [v0.3.111] - 2026-12-27
 
 ### Features
