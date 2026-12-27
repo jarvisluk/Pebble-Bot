@@ -146,15 +146,18 @@ private fun firstNonWhitespaceToken(src: String, start: Int, end: Int): String {
     return if (s < e) src.substring(s, e) else ""
 }
 private fun findCharRun(src: String, from: Int, limit: Int, ch: Char, count: Int): Int {
-    var i = from
     val maxStart = limit - count
-    while (i <= maxStart) {
-        if (src[i] == ch) {
-            var ok = true
-            for (k in 1 until count) { if (src[i + k] != ch) { ok = false; break } }
-            if (ok) return i
-        }
-        i += 1
+    if (from > maxStart) return -1
+    if (count == 1) {
+        val idx = src.indexOf(ch, from)
+        return if (idx >= 0 && idx <= maxStart) idx else -1
+    }
+    var i = src.indexOf(ch, from)
+    while (i >= 0 && i <= maxStart) {
+        var ok = true
+        for (k in 1 until count) { if (src[i + k] != ch) { ok = false; break } }
+        if (ok) return i
+        i = src.indexOf(ch, i + 1)
     }
     return -1
 }
@@ -431,12 +434,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             val c1Lower = if (c1 in 'A'..'Z') (c1.code + 32).toChar() else c1
             if (c1Lower in 'a'..'z') {
                 val gtLimit = minOf(end, i + 514)
-                var gtIdx = -1
-                var g = i + 2
-                while (g < gtLimit) {
-                    if (cleaned[g] == '>') { gtIdx = g; break }
-                    g += 1
-                }
+                val rawGt = cleaned.indexOf('>', i + 2)
+                val gtIdx = if (rawGt in 0 until gtLimit) rawGt else -1
                 if (gtIdx in 0 until end) {
                     if (c1Lower == 'b' && (cleaned[i + 2] == 'r' || cleaned[i + 2] == 'R')) {
                         if (matchBrTagEnd(cleaned, i, gtIdx)) { plainBuf.append('\n'); i = gtIdx + 1; continue }

@@ -1286,8 +1286,9 @@ class EventStream {
     }
     private suspend fun readSseLoop(source: BufferedSource, cursor: SseCursorTracker, isStillActive: () -> Boolean, onReady: suspend () -> Unit, onResyncNeeded: suspend () -> Unit, onEvent: suspend (String, JsonObject) -> Unit) {
         var event = "message"; var eventId = ""
+        var singleData: String? = null
         val dataBuilder = StringBuilder(256)
-        var hasData = false
+        var hasMultiData = false
         while (isStillActive()) {
             val rawLine = source.readUtf8Line() ?: break
             val line = if (rawLine.endsWith('\r')) rawLine.substring(0, rawLine.length - 1) else rawLine
@@ -1295,8 +1296,8 @@ class EventStream {
                 line.isEmpty() -> {
                     if (event == "ready") {
                         onReady()
-                    } else if (hasData) {
-                        val rawJson = dataBuilder.toString()
+                    } else if (hasMultiData || singleData != null) {
+                        val rawJson = if (hasMultiData) dataBuilder.toString() else singleData!!
                         val obj = runCatching { HubJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
                         if (obj != null) {
                             val payload = (obj["payload"] as? JsonObject) ?: obj
@@ -1308,7 +1309,7 @@ class EventStream {
                             if (needsResync) { onResyncNeeded() }
                         }
                     }
-                    event = "message"; eventId = ""; dataBuilder.setLength(0); hasData = false
+                    event = "message"; eventId = ""; singleData = null; hasMultiData = false; dataBuilder.setLength(0)
                 }
                 line.startsWith(":") -> Unit
                 line.startsWith("id:") -> {
@@ -1329,9 +1330,17 @@ class EventStream {
                     var s = 5
                     val e = line.length
                     while (s < e && line[s] <= ' ') s++
-                    if (hasData) dataBuilder.append('\n')
-                    dataBuilder.append(line, s, e)
-                    hasData = true
+                    if (!hasMultiData && singleData == null) {
+                        singleData = line.substring(s, e)
+                    } else {
+                        if (!hasMultiData) {
+                            dataBuilder.append(singleData)
+                            singleData = null
+                            hasMultiData = true
+                        }
+                        dataBuilder.append('\n')
+                        dataBuilder.append(line, s, e)
+                    }
                 }
             }
         }

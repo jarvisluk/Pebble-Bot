@@ -177,10 +177,10 @@ object MarkdownParser {
     }
     private fun hasCrLfFrom(s: String, from: Int): Boolean {
         val last = s.length - 1
-        var i = from
-        while (i < last) {
-            if (s[i] == '\r' && s[i + 1] == '\n') return true
-            i += 1
+        var i = s.indexOf('\r', from)
+        while (i >= 0 && i < last) {
+            if (s[i + 1] == '\n') return true
+            i = s.indexOf('\r', i + 1)
         }
         return false
     }
@@ -499,7 +499,7 @@ object MarkdownParser {
                                 bodyText = (rawBlock.substring(0, sumOpen) + rawBlock.substring(sumClose + 10)).trim()
                             }
                         }
-                        val innerBlocks = if (bodyText.isEmpty()) emptyList() else parse(bodyText, useCache = useCache)
+                        val innerBlocks = if (bodyText.isEmpty()) emptyList() else if (useCache) parse(bodyText, useCache = true) else parseUncached(bodyText, useCache = false)
                         out.add(MarkdownBlock.Details(summary, isOpen, innerBlocks))
                         pos = closeNextPos
                         continue

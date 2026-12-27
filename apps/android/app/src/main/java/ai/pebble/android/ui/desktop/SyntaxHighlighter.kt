@@ -500,6 +500,10 @@ object SyntaxHighlighter {
     }
 
     private fun indexOfChar(cs: CharSequence, start: Int, end: Int, target: Char): Int {
+        if (cs is String) {
+            val idx = cs.indexOf(target, start)
+            return if (idx in start until end) idx else -1
+        }
         for (i in start until end) if (cs[i] == target) return i
         return -1
     }
