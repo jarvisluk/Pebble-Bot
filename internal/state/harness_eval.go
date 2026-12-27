@@ -74,136 +74,156 @@ func healthSeverityRank(h string) int {
 		return 3
 	}
 }
-type contextSessionTurnKey struct {
-	sessionID string
-	turn      int
-}
 
 type harnessEvalRotSample struct {
 	harnessName, newSessID string
 	actual                 int
 }
 
-type harnessEvalObsBucket struct {
-	cnt, hits int
+type harnessEvalAccum struct {
+	firstTokens                 []int
+	firstDurSum                 int64
+	firstDurCount               int
+	baseSamples                 []int
+	warmCount                   int
+	warmHitRateSum              float64
+	cacheReadSum, cacheWriteSum int64
+	passiveCount, passiveHitSum int
 }
 
-type harnessEvalTurnRow struct {
-	id              int64
-	harnessName     string
-	sessionID       string
-	turn            int
-	ctxTokens       int
-	firstStepTokens int
-	hasTools        bool
-	cacheRead       int64
-	cacheWrite      int64
-	effHitRate      float64
-	coldReason      string
-	durMs           int64
-	rankBits        uint8
+// harnessEvalAggregator accumulates per-harness startup and cache metrics in a
+// single streaming pass over turn_telemetry rows.
+type harnessEvalAggregator struct {
+	rotFirstBySession     map[string]int
+	seenFirstTurnSessions map[string]bool
+	byHarness             map[string]*harnessEvalAccum
 }
 
-func buildHarnessCacheEvaluations(
-	rotFirstBySession map[string]int,
-	rotSamples []harnessEvalRotSample,
-	baseByHarness map[string][]int,
-	bestByTurn map[contextSessionTurnKey]harnessEvalTurnRow,
-	obsByHarness map[string]harnessEvalObsBucket,
-) []HarnessCacheEval {
-	type accum struct {
-		firstTokens                 []int
-		firstDurSum                 int64
-		firstDurCount               int
-		baseSamples                 []int
-		warmCount                   int
-		warmHitRateSum              float64
-		cacheReadSum, cacheWriteSum int64
-		passiveCount, passiveHitSum int
-	}
-	byHarness := map[string]*accum{}
-	ensure := func(raw string) *accum {
-		k := strings.ToLower(strings.TrimSpace(raw))
-		if k == "" {
-			return nil
-		}
-		if a, ok := byHarness[k]; ok {
-			return a
-		}
-		a := &accum{}
-		byHarness[k] = a
-		return a
+func newHarnessEvalAggregator(rotFirstBySession map[string]int, baseByHarness map[string][]int) *harnessEvalAggregator {
+	agg := &harnessEvalAggregator{
+		rotFirstBySession:     rotFirstBySession,
+		seenFirstTurnSessions: make(map[string]bool, 16),
+		byHarness:             make(map[string]*harnessEvalAccum, 8),
 	}
 	for hName, samples := range baseByHarness {
-		if acc := ensure(hName); acc != nil && len(samples) > 0 {
-			acc.baseSamples = samples
+		if acc := agg.ensure(hName); acc != nil && len(samples) > 0 {
+			acc.baseSamples = append(acc.baseSamples, samples...)
 		}
 	}
-	seenFirstTurnSessions := map[string]bool{}
-	for _, m := range bestByTurn {
-		acc := ensure(m.harnessName)
-		if acc == nil {
-			continue
+	return agg
+}
+
+func (a *harnessEvalAggregator) ensure(raw string) *harnessEvalAccum {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	if k == "" {
+		return nil
+	}
+	if acc, ok := a.byHarness[k]; ok {
+		return acc
+	}
+	acc := &harnessEvalAccum{}
+	a.byHarness[k] = acc
+	return acc
+}
+
+// addTurn ingests one turn_telemetry row and returns whether the row counted
+// as a warm cache evaluation along with its clamped [0, 1] hit rate.
+func (a *harnessEvalAggregator) addTurn(r TurnTelemetryRow) (warmEvaluated bool, warmRate float64) {
+	acc := a.ensure(r.Harness)
+	if r.PassiveHit >= 0 && acc != nil {
+		acc.passiveCount++
+		if r.PassiveHit != 0 {
+			acc.passiveHitSum++
 		}
-		resumedFailedFirstTurn := m.turn == 1 && (m.coldReason == string(ColdReasonProviderTTLExpired) || m.coldReason == string(ColdReasonImplicitCacheMiss))
-		if m.turn == 1 && !resumedFailedFirstTurn {
-			startTokens := m.firstStepTokens
-			if startTokens <= 0 && m.sessionID != "" {
-				startTokens = rotFirstBySession[m.sessionID]
+	}
+	if r.Turn <= 0 {
+		return false, 0
+	}
+	resumedFailedFirstTurn := r.Turn == 1 && (r.ColdReason == ColdReasonProviderTTLExpired || r.ColdReason == ColdReasonImplicitCacheMiss)
+	if r.Turn == 1 && !resumedFailedFirstTurn {
+		if acc != nil {
+			startTokens := r.FirstStepContextTokens
+			if startTokens <= 0 && r.SessionID != "" {
+				startTokens = a.rotFirstBySession[r.SessionID]
 			}
-			if startTokens <= 0 && !m.hasTools {
-				startTokens = m.ctxTokens
+			if startTokens <= 0 && !r.HasTools {
+				startTokens = r.ContextTokens
 			}
 			if startTokens > 0 {
-				if acc.firstTokens = append(acc.firstTokens, startTokens); m.sessionID != "" {
-					seenFirstTurnSessions[m.sessionID] = true
+				acc.firstTokens = append(acc.firstTokens, startTokens)
+				if r.SessionID != "" {
+					a.seenFirstTurnSessions[r.SessionID] = true
 				}
-				if m.durMs > 0 {
-					acc.firstDurSum += m.durMs
+				if r.DurationMs > 0 {
+					acc.firstDurSum += r.DurationMs
 					acc.firstDurCount++
 				}
 			}
-			continue
 		}
-		expectedColdFresh := ColdReason(m.coldReason).IsExpectedFreshColdStart()
-		if m.effHitRate >= 0 {
-			acc.cacheReadSum += m.cacheRead
-			acc.cacheWriteSum += m.cacheWrite
-			if m.effHitRate > 0 || !expectedColdFresh {
-				rate := min(max(m.effHitRate, 0), 1)
+		return false, 0
+	}
+
+	expectedColdFresh := NormalizeColdReason(string(r.ColdReason)).IsExpectedFreshColdStart()
+	hasEvalTelemetry := r.CacheHitRate > 0 || r.ContextTokens > 0 || r.FirstStepContextTokens > 0 || r.CacheReadTokens > 0 || r.CacheWriteTokens > 0
+	effHitRate := -1.0
+	if r.CacheHitRate >= 0 && hasEvalTelemetry {
+		effHitRate = r.CacheHitRate
+	}
+	if effHitRate >= 0 {
+		if acc != nil {
+			acc.cacheReadSum += r.CacheReadTokens
+			acc.cacheWriteSum += r.CacheWriteTokens
+		}
+		if effHitRate > 0 || !expectedColdFresh {
+			rate := min(max(effHitRate, 0), 1)
+			if acc != nil {
 				acc.warmCount++
 				acc.warmHitRateSum += rate
 			}
-		} else if m.cacheRead > 0 || m.cacheWrite > 0 {
-			acc.cacheReadSum += m.cacheRead
-			acc.cacheWriteSum += m.cacheWrite
-			if !m.hasTools && m.ctxTokens > 0 && !expectedColdFresh {
-				rate := min(max(float64(m.cacheRead)/float64(m.ctxTokens), 0), 1)
+			return true, rate
+		}
+		return false, 0
+	}
+	if r.CacheReadTokens > 0 || r.CacheWriteTokens > 0 {
+		if acc != nil {
+			acc.cacheReadSum += r.CacheReadTokens
+			acc.cacheWriteSum += r.CacheWriteTokens
+		}
+		if !r.HasTools && r.ContextTokens > 0 && !expectedColdFresh {
+			rate := min(max(float64(r.CacheReadTokens)/float64(r.ContextTokens), 0), 1)
+			if acc != nil {
 				acc.warmCount++
 				acc.warmHitRateSum += rate
 			}
+			return true, rate
 		}
 	}
+	return false, 0
+}
+
+func (a *harnessEvalAggregator) finalize(rotSamples []harnessEvalRotSample) []HarnessCacheEval {
 	for _, rs := range rotSamples {
-		acc := ensure(rs.harnessName)
+		acc := a.ensure(rs.harnessName)
 		if acc == nil || rs.actual <= 0 {
 			continue
 		}
-		if rs.newSessID == "" || !seenFirstTurnSessions[rs.newSessID] {
-			if acc.firstTokens = append(acc.firstTokens, rs.actual); rs.newSessID != "" {
-				seenFirstTurnSessions[rs.newSessID] = true
+		if rs.newSessID == "" || !a.seenFirstTurnSessions[rs.newSessID] {
+			acc.firstTokens = append(acc.firstTokens, rs.actual)
+			if rs.newSessID != "" {
+				a.seenFirstTurnSessions[rs.newSessID] = true
 			}
 		}
 	}
-	for hName, b := range obsByHarness {
-		if acc := ensure(hName); acc != nil {
-			acc.passiveCount += b.cnt
-			acc.passiveHitSum += b.hits
+	out := make([]HarnessCacheEval, 0, len(a.byHarness))
+	for harnessName, acc := range a.byHarness {
+		ev := HarnessCacheEval{
+			Harness:               harnessName,
+			FirstTurnCount:        len(acc.firstTokens),
+			WarmTurnCount:         acc.warmCount,
+			PassiveEvalCount:      acc.passiveCount,
+			TotalCacheReadTokens:  acc.cacheReadSum,
+			TotalCacheWriteTokens: acc.cacheWriteSum,
 		}
-	}
-	out := make([]HarnessCacheEval, 0, len(byHarness))
-	for harnessName, acc := range byHarness {
-		ev := HarnessCacheEval{Harness: harnessName, FirstTurnCount: len(acc.firstTokens), WarmTurnCount: acc.warmCount, PassiveEvalCount: acc.passiveCount, TotalCacheReadTokens: acc.cacheReadSum, TotalCacheWriteTokens: acc.cacheWriteSum}
 		if len(acc.firstTokens) > 0 {
 			sort.Ints(acc.firstTokens)
 			var sum int64
@@ -229,7 +249,8 @@ func buildHarnessCacheEvaluations(
 		if acc.passiveCount > 0 {
 			ev.PassiveHitRate = math.Round(float64(acc.passiveHitSum)/float64(acc.passiveCount)*10000) / 10000
 		}
-		if ev.StartupHealth = ClassifyStartupHealth(ev.FirstTurnCount, ev.AvgFirstTurnTokens); ev.WarmTurnCount > 0 {
+		ev.StartupHealth = ClassifyStartupHealth(ev.FirstTurnCount, ev.AvgFirstTurnTokens)
+		if ev.WarmTurnCount > 0 {
 			ev.CacheHealth = ClassifyCacheHealth(ev.WarmTurnCount, ev.AvgCacheHitRate)
 		} else {
 			ev.CacheHealth = ClassifyCacheHealth(ev.PassiveEvalCount, ev.PassiveHitRate)
@@ -249,195 +270,4 @@ func buildHarnessCacheEvaluations(
 		return out[i].Harness < out[j].Harness
 	})
 	return out
-}
-
-func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCacheEval, error) {
-	rotFirstBySession := map[string]int{}
-	var rotSamples []harnessEvalRotSample
-	baseByHarness := map[string][]int{}
-	rotWhere, rotArgs := `created_at >= ? AND completed_at != '' AND actual_first_turn_context_tokens > 0 AND reason != 'auto_compact' AND harness != ''`, []any{cutoff}
-	if botID != "" {
-		rotWhere += ` AND bot_id = ?`
-		rotArgs = append(rotArgs, botID)
-	}
-	rotRows, err := s.reader().Query(`
-		SELECT LOWER(harness), new_session_id, actual_first_turn_context_tokens, seed_chars, memory_snapshot_chars
-		FROM context_rotations
-		WHERE `+rotWhere, rotArgs...)
-	if err != nil {
-		return nil, err
-	}
-	for rotRows.Next() {
-		var harnessName, newSessID string
-		var actual, seedChars, memChars int
-		if err := rotRows.Scan(&harnessName, &newSessID, &actual, &seedChars, &memChars); err != nil {
-			rotRows.Close()
-			return nil, err
-		}
-		k := strings.ToLower(strings.TrimSpace(harnessName))
-		if k == "" || actual <= 0 {
-			continue
-		}
-		if newSessID != "" {
-			rotFirstBySession[newSessID] = actual
-		}
-		rotSamples = append(rotSamples, harnessEvalRotSample{harnessName: k, newSessID: newSessID, actual: actual})
-		varEst := (seedChars + memChars) / 3
-		base := actual - varEst
-		if base < 1000 {
-			base = actual / 2
-		}
-		if base > 0 {
-			baseByHarness[k] = append(baseByHarness[k], base)
-		}
-	}
-	if err := rotRows.Err(); err != nil {
-		rotRows.Close()
-		return nil, err
-	}
-	rotRows.Close()
-	msgWhere, msgArgs := `created_at >= ?`, []any{cutoff}
-	if botID != "" {
-		msgWhere = `bot_id = ? AND created_at >= ?`
-		msgArgs = []any{botID, cutoff}
-	}
-	rows, err := s.reader().Query(
-		`
-		SELECT
-			id,
-			session_id,
-			turn,
-			context_tokens,
-			first_step_context_tokens,
-			CASE WHEN TRIM(tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END,
-			cache_read_tokens,
-			cache_write_tokens,
-			cache_hit_rate,
-			cold_reason,
-			CASE WHEN TRIM(origin_host) != '' THEN 1 ELSE 0 END,
-			duration_ms
-		FROM messages
-		WHERE `+msgWhere+`
-		  AND turn > 0
-		  AND role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
-	`,
-		msgArgs...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	bestByTurn := make(map[contextSessionTurnKey]harnessEvalTurnRow, 64)
-	seenSessionIDs := make(map[string]struct{}, 16)
-	sessionIDs := make([]string, 0, 16)
-	var rawColdReason []byte
-	for rows.Next() {
-		var id int64
-		var sessionID string
-		var hasToolsInt, hasOriginInt int
-		var turn, ctxTokens, firstStepTokens int
-		var cacheRead, cacheWrite, durMs int64
-		var rawHitRate float64
-		if err := rows.Scan(&id, &sessionID, &turn, &ctxTokens, &firstStepTokens, &hasToolsInt, &cacheRead, &cacheWrite, &rawHitRate, &rawColdReason, &hasOriginInt, &durMs); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		hasTelemetry := rawHitRate > 0 || ctxTokens > 0 || firstStepTokens > 0 || cacheRead > 0 || cacheWrite > 0
-		var rankBits uint8
-		if hasTelemetry {
-			rankBits |= 4
-		}
-		if hasOriginInt != 0 {
-			rankBits |= 2
-		}
-		if rawHitRate >= 0 {
-			rankBits |= 1
-		}
-		key := contextSessionTurnKey{sessionID: sessionID, turn: turn}
-		if prev, exists := bestByTurn[key]; exists {
-			if rankBits < prev.rankBits || (rankBits == prev.rankBits && id <= prev.id) {
-				continue
-			}
-		} else if sessionID != "" {
-			if _, ok := seenSessionIDs[sessionID]; !ok {
-				seenSessionIDs[sessionID] = struct{}{}
-				sessionIDs = append(sessionIDs, sessionID)
-			}
-		}
-		effHitRate := -1.0
-		if rawHitRate >= 0 && hasTelemetry {
-			effHitRate = rawHitRate
-		}
-		bestByTurn[key] = harnessEvalTurnRow{
-			id:              id,
-			sessionID:       sessionID,
-			turn:            turn,
-			ctxTokens:       ctxTokens,
-			firstStepTokens: firstStepTokens,
-			hasTools:        hasToolsInt != 0,
-			cacheRead:       cacheRead,
-			cacheWrite:      cacheWrite,
-			effHitRate:      effHitRate,
-			coldReason:      strings.TrimSpace(string(rawColdReason)),
-			durMs:           durMs,
-			rankBits:        rankBits,
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	sessionMeta, err := s.loadSessionEvalMetaBatch(sessionIDs)
-	if err != nil {
-		return nil, err
-	}
-	for key, ev := range bestByTurn {
-		meta := sessionMeta[key.sessionID]
-		if meta.harness == "" {
-			delete(bestByTurn, key)
-			continue
-		}
-		ev.harnessName = meta.harness
-		bestByTurn[key] = ev
-	}
-	obsWhere, obsArgs := `source = 'passive' AND created_at >= ? AND harness != ''`, []any{cutoff}
-	if botID != "" {
-		obsWhere += ` AND bot_id = ?`
-		obsArgs = append(obsArgs, botID)
-	}
-	obsRows, err := s.reader().Query(
-		`
-		SELECT LOWER(harness), COUNT(*), COALESCE(SUM(CASE WHEN hit != 0 THEN 1 ELSE 0 END), 0)
-		FROM cache_window_observations
-		WHERE `+obsWhere+`
-		GROUP BY LOWER(harness)
-	`,
-		obsArgs...,
-	)
-	if err != nil {
-		return nil, err
-	}
-	obsByHarness := make(map[string]harnessEvalObsBucket, 8)
-	for obsRows.Next() {
-		var harnessName string
-		var cnt, hits int
-		if err := obsRows.Scan(&harnessName, &cnt, &hits); err != nil {
-			obsRows.Close()
-			return nil, err
-		}
-		k := strings.ToLower(strings.TrimSpace(harnessName))
-		if k == "" {
-			continue
-		}
-		b := obsByHarness[k]
-		b.cnt += cnt
-		b.hits += hits
-		obsByHarness[k] = b
-	}
-	if err := obsRows.Err(); err != nil {
-		obsRows.Close()
-		return nil, err
-	}
-	obsRows.Close()
-	return buildHarnessCacheEvaluations(rotFirstBySession, rotSamples, baseByHarness, bestByTurn, obsByHarness), nil
 }

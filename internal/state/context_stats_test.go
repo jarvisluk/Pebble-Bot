@@ -62,7 +62,9 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 		hit   bool
 	}{{"coder", true}, {"coder", true}, {"helper", true}, {"helper", false}}
 	for i, sp := range obsSpecs {
-		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-5", BotID: sp.botID, Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", Source: "passive", IdleSec: 60 * (i + 1), Hit: sp.hit, CreatedAt: now.Add(-time.Duration(i) * time.Minute).Format(time.RFC3339Nano)})))
+		ts := now.Add(-time.Duration(i) * time.Minute).Format(FixedWidthUTCFormat)
+		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-5", BotID: sp.botID, Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", Source: "passive", IdleSec: 60 * (i + 1), Hit: sp.hit, CreatedAt: ts})))
+		tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{SessionID: "ses_obs_" + sp.botID, Turn: i + 2, BotID: sp.botID, Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", CacheHitRate: -1, PassiveHit: zzPick(sp.hit, 1, 0), IdleSec: 60 * (i + 1), CreatedAt: ts}))
 	}
 	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-5", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", Source: "probe", IdleSec: 600, Hit: false, CreatedAt: now.Format(time.RFC3339Nano)})))
 	allStats := tbVal(store.GetContextStats("", 30, 10))(t)
@@ -103,7 +105,9 @@ func TestContextStatsEffectivenessDiagnostics(t *testing.T) {
 	tbMust(t, store.MarkRecentRotationRecalled("coder", "s2"))
 	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{ProfileKey: "claude::anthropic::claude-sonnet-4-6", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-6", Status: "probed", LowerBoundSec: 600, UpperBoundSec: 900, EstimatedTTLSec: 600}))
 	for i := 0; i < 2; i++ {
-		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-6", BotID: "coder", SessionID: "s1", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-6", Source: "passive", IdleSec: 700, Hit: false, ContextTokens: 60000, CacheWriteTokens: 60000, CreatedAt: now.Add(-time.Duration(i+1) * time.Minute).Format(time.RFC3339Nano)})))
+		ts := now.Add(-time.Duration(i+1) * time.Minute).Format(FixedWidthUTCFormat)
+		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{ProfileKey: "claude::anthropic::claude-sonnet-4-6", BotID: "coder", SessionID: "s1", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-6", Source: "passive", IdleSec: 700, Hit: false, ContextTokens: 60000, CacheWriteTokens: 60000, CreatedAt: ts})))
+		tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{SessionID: "s1", Turn: i + 2, BotID: "coder", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-6", ContextTokens: 60000, CacheWriteTokens: 60000, CacheHitRate: 0.0, PassiveHit: 0, IdleSec: 700, CreatedAt: ts}))
 	}
 	stats := tbVal(store.GetContextStats("coder", 7, 10))(t)
 	tbFailIf(t, stats.WarmActionCount != 2 || stats.WarmTooLateCount != 1 || stats.WarmHitRate != 0.5, "unexpected warm stats: actions=%d tooLate=%d hitRate=%v", stats.WarmActionCount, stats.WarmTooLateCount, stats.WarmHitRate)
@@ -127,7 +131,6 @@ func TestContextStatsMissedColdTurnsRespectsProfileLowerBound(t *testing.T) {
 	now := time.Now().UTC()
 	neonKey := "agy::google::gemini-4-neon-medium"
 	hydroKey := "agy::google::gemini-4-hydrogen-medium"
-	codexKey := "codex::openai::gpt-5.4"
 
 	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{
 		ProfileKey:      neonKey,
@@ -149,25 +152,25 @@ func TestContextStatsMissedColdTurnsRespectsProfileLowerBound(t *testing.T) {
 	}))
 
 	// 1. idle_sec (68) < lower_bound_sec (296): excluded from MissedColdTurns / MissedColdTokens.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: neonKey, BotID: "bot-hot-miss", SessionID: "s1", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-		Source: "passive", IdleSec: 68, Hit: false, ContextTokens: 60000, CreatedAt: now.Add(-4 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "s1", Turn: 2, BotID: "bot-hot-miss", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		IdleSec: 68, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 60000, CreatedAt: now.Add(-4 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 	// 2. idle_sec (300) >= lower_bound_sec (296): counted.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: neonKey, BotID: "bot-mixed", SessionID: "s2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-		Source: "passive", IdleSec: 300, Hit: false, ContextTokens: 50000, CreatedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "s2", Turn: 2, BotID: "bot-mixed", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		IdleSec: 300, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 50000, CreatedAt: now.Add(-3 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 	// 3. No profile row (p.lower_bound_sec IS NULL): counted.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: codexKey, BotID: "bot-mixed", SessionID: "s3", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
-		Source: "passive", IdleSec: 120, Hit: false, ContextTokens: 40000, CreatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "s3", Turn: 2, BotID: "bot-mixed", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
+		IdleSec: 120, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 40000, CreatedAt: now.Add(-2 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 	// 4. Profile with lower_bound_sec <= 0: counted.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: hydroKey, BotID: "bot-mixed", SessionID: "s4", Harness: "agy", Provider: "google", Model: "gemini-4-hydrogen-medium",
-		Source: "passive", IdleSec: 100, Hit: false, ContextTokens: 30000, CreatedAt: now.Add(-1 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "s4", Turn: 2, BotID: "bot-mixed", Harness: "agy", Provider: "google", Model: "gemini-4-hydrogen-medium",
+		IdleSec: 100, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 30000, CreatedAt: now.Add(-1 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	hotOnly := tbVal(store.GetContextStats("bot-hot-miss", 7, 10))(t)
 	tbFailIf(t, hotOnly.CacheEvalCount != 1 || hotOnly.MissedColdTurns != 0 || hotOnly.MissedColdTokens != 0,
@@ -189,27 +192,22 @@ func TestContextStatsFallbackWhenObservationsEmptyOrPartial(t *testing.T) {
 	now := time.Now().UTC()
 	sess, err := store.EnsureActiveSession("remote-bot", "agy", "gemini-4-neon-medium")
 	tbMust(t, err)
-	r100, r0 := 1.0, 0.0
-	// 1 warm hit + 4 warm misses in synced messages (true avg = 0.20), only 1 local passive hit (1.0).
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "remote-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:remote-bot", Text: "local hit", ContextTokens: 30000, CacheReadTokens: 29000, CacheHitRate: &r100, OriginHost: "host-local", CreatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339Nano)})))
+	// 1 warm hit + 4 warm misses (e.g. synced from legacy peer without passive_hit -> passive_hit=-1).
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{SessionID: sess.ID, Turn: 2, BotID: "remote-bot", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium", ContextTokens: 30000, CacheReadTokens: 29000, CacheHitRate: 1.0, PassiveHit: -1, IdleSec: -1, OriginHost: "host-local", CreatedAt: now.Add(-5 * time.Minute).Format(FixedWidthUTCFormat)}))
 	for turn := 3; turn <= 6; turn++ {
-		tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "remote-bot", SessionID: sess.ID, Turn: turn, Role: "assistant", From: "bot:remote-bot", Text: "remote miss", ContextTokens: 30000, CacheWriteTokens: 30000, CacheHitRate: &r0, OriginHost: "host-remote", CreatedAt: now.Add(-time.Duration(7-turn) * time.Minute).Format(time.RFC3339Nano)})))
+		tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{SessionID: sess.ID, Turn: turn, BotID: "remote-bot", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium", ContextTokens: 30000, CacheWriteTokens: 30000, CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1, OriginHost: "host-remote", CreatedAt: now.Add(-time.Duration(7-turn) * time.Minute).Format(FixedWidthUTCFormat)}))
 	}
 
-	// Case 1: 0 local observations -> falls back to messages warm turns (0.20).
+	// Case 1: no passive_hit populated -> falls back to warm turns in turn_telemetry (0.20).
 	statsEmpty := tbVal(store.GetContextStats("remote-bot", 7, 10))(t)
 	tbFailIf(t, statsEmpty.CacheEvalCount != 5 || statsEmpty.TotalCacheHitRate != 0.2,
 		"expected fallback to 5 warm turns @ 0.20 hit rate, got %+v", statsEmpty)
 
-	// Case 2: 1 local passive hit (would be bogus 1.0 without cross-check) -> reconciled to 0.20 across 5 turns.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: "agy::google::gemini-4-neon-medium", BotID: "remote-bot", SessionID: sess.ID,
-		Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-		Source: "passive", IdleSec: 60, Hit: true, ContextTokens: 30000, CreatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	// Case 2: turn 2 has passive_hit=1 while turns 3..6 remain remote warm misses (passive_hit=-1) -> still 0.20 across 5 turns.
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{SessionID: sess.ID, Turn: 2, BotID: "remote-bot", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium", ContextTokens: 30000, CacheReadTokens: 29000, CacheHitRate: 1.0, PassiveHit: 1, IdleSec: 60, OriginHost: "host-local", CreatedAt: now.Add(-5 * time.Minute).Format(FixedWidthUTCFormat)}))
 	statsPartial := tbVal(store.GetContextStats("remote-bot", 7, 10))(t)
 	tbFailIf(t, statsPartial.CacheEvalCount != 5 || statsPartial.TotalCacheHitRate != 0.2,
-		"expected partial local obs reconciled to 0.20 (not bogus 1.0), got %+v", statsPartial)
+		"expected partial passive_hit evaluated consistently at 0.20 across 5 turns, got %+v", statsPartial)
 }
 
 func TestContextStatsCanonicalProfileKeyPrematureRotation(t *testing.T) {
@@ -465,23 +463,23 @@ func TestContextStatsCostBreakdownAndMissAttributionIntegration(t *testing.T) {
 	s1, err := store.EnsureActiveSession("cost-bot", "claude", "claude-haiku-5.5")
 	tbMust(t, err)
 	// Turn 1: initial cold turn (not a miss), standard tier.
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
-		Text: "t1", InputTokens: 20_000, OutputTokens: 10_000, CacheWriteTokens: 50_000, ContextTokens: 70_000,
-		CacheHitRate: &r0, CreatedAt: base.Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: s1.ID, Turn: 1, Harness: "claude", Model: "claude-haiku-5.5",
+		InputTokens: 20_000, OutputTokens: 10_000, CacheWriteTokens: 50_000, ContextTokens: 70_000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Format(FixedWidthUTCFormat),
+	}))
 	// Turn 2: prefix_drift (45s later, same model, within 300s TTL, 0% hit rate), long context (>100K).
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: s1.ID, Turn: 2, Role: "assistant", From: "bot:cost-bot",
-		Text: "t2", InputTokens: 20_000, OutputTokens: 10_000, CacheWriteTokens: 100_000, ContextTokens: 120_000,
-		CacheHitRate: &r0, CreatedAt: base.Add(45 * time.Second).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: s1.ID, Turn: 2, Harness: "claude", Model: "claude-haiku-5.5",
+		InputTokens: 20_000, OutputTokens: 10_000, CacheWriteTokens: 100_000, ContextTokens: 120_000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(45 * time.Second).Format(FixedWidthUTCFormat),
+	}))
 	// Turn 3: ttl_expired (10 min later, >300s TTL).
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: s1.ID, Turn: 3, Role: "assistant", From: "bot:cost-bot",
-		Text: "t3", InputTokens: 10_000, OutputTokens: 5_000, CacheWriteTokens: 40_000, ContextTokens: 50_000,
-		CacheHitRate: &r0, CreatedAt: base.Add(11 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: s1.ID, Turn: 3, Harness: "claude", Model: "claude-haiku-5.5",
+		InputTokens: 10_000, OutputTokens: 5_000, CacheWriteTokens: 40_000, ContextTokens: 50_000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(11 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	// Session 2: model switch to claude-sonnet-5.5.
 	_, _, err = store.ArchiveActive("cost-bot", "archived", "", "")
@@ -489,17 +487,17 @@ func TestContextStatsCostBreakdownAndMissAttributionIntegration(t *testing.T) {
 	s2, err := store.EnsureActiveSession("cost-bot", "claude", "claude-sonnet-5.5")
 	tbMust(t, err)
 	// Turn 1: model_switch (prev model was haiku, new is sonnet).
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
-		Text: "t4", InputTokens: 10_000, OutputTokens: 5_000, CacheWriteTokens: 50_000, ContextTokens: 60_000,
-		CacheHitRate: &r0, CreatedAt: base.Add(12 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: s2.ID, Turn: 1, Harness: "claude", Model: "claude-sonnet-5.5",
+		InputTokens: 10_000, OutputTokens: 5_000, CacheWriteTokens: 50_000, ContextTokens: 60_000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(12 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 	// Turn 2: warm cache hit (produces savings).
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: s2.ID, Turn: 2, Role: "assistant", From: "bot:cost-bot",
-		Text: "t5", InputTokens: 5_000, OutputTokens: 5_000, CacheReadTokens: 100_000, ContextTokens: 105_000,
-		CacheHitRate: &r90, CreatedAt: base.Add(13 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: s2.ID, Turn: 2, Harness: "claude", Model: "claude-sonnet-5.5",
+		InputTokens: 5_000, OutputTokens: 5_000, CacheReadTokens: 100_000, ContextTokens: 105_000,
+		CacheHitRate: r90, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(13 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	// Session 3: compaction / rotation target.
 	_, _, err = store.ArchiveActive("cost-bot", "archived", "", "")
@@ -510,24 +508,24 @@ func TestContextStatsCostBreakdownAndMissAttributionIntegration(t *testing.T) {
 		BotID: "cost-bot", OldSessionID: s2.ID, NewSessionID: s3.ID,
 		Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-5.5",
 		Reason: "auto_compact", PrevContextTokens: 105_000,
-		CreatedAt: base.Add(14 * time.Minute).Format(time.RFC3339Nano),
+		CreatedAt: base.Add(14 * time.Minute).Format(FixedWidthUTCFormat),
 	})))
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: s3.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
-		Text: "t6", InputTokens: 5_000, OutputTokens: 2_000, CacheWriteTokens: 20_000, ContextTokens: 25_000,
-		CacheHitRate: &r0, CreatedAt: base.Add(15 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: s3.ID, Turn: 1, Harness: "claude", Model: "claude-sonnet-5.5",
+		InputTokens: 5_000, OutputTokens: 2_000, CacheWriteTokens: 20_000, ContextTokens: 25_000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(15 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	// Legacy turn with unknown model should safely contribute zero without panicking.
 	_, _, err = store.ArchiveActive("cost-bot", "archived", "", "")
 	tbMust(t, err)
 	sLegacy, err := store.EnsureActiveSession("cost-bot", "custom", "unknown-legacy-model")
 	tbMust(t, err)
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "cost-bot", SessionID: sLegacy.ID, Turn: 1, Role: "assistant", From: "bot:cost-bot",
-		Text: "legacy", InputTokens: 5_000, OutputTokens: 1_000, ContextTokens: 6_000,
-		CreatedAt: base.Add(16 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "cost-bot", SessionID: sLegacy.ID, Turn: 1, Harness: "custom", Model: "unknown-legacy-model",
+		InputTokens: 5_000, OutputTokens: 1_000, ContextTokens: 6_000,
+		CacheHitRate: -1, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(16 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	stats := tbVal(store.GetContextStats("cost-bot", 7, 10))(t)
 	tbFailIf(t, stats.TotalUSD <= 0, "expected positive TotalUSD, got %+v", stats)
@@ -576,17 +574,15 @@ func TestContextStatsTurnDedupPreservesRankBits(t *testing.T) {
 	sess, err := store.EnsureActiveSession("rank-bot", "claude", "claude-sonnet-5.5")
 	tbMust(t, err)
 
-	// Real telemetry turn with explicit cold_reason and cache hit rate = 0.0.
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "rank-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:rank-bot",
-		Text: "real chat turn", InputTokens: 10_000, OutputTokens: 5_000,
+	// Real telemetry turn with explicit cold_reason and cache hit rate = 0.0,
+	// plus a non-telemetry routine message sharing (session_id, turn).
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "rank-bot", SessionID: sess.ID, Turn: 2, Harness: "claude", Model: "claude-sonnet-5.5",
+		InputTokens: 10_000, OutputTokens: 5_000,
 		CacheReadTokens: 100_000, CacheWriteTokens: 50_000, ContextTokens: 150_000,
-		CacheHitRate: &r0, ColdReason: ColdReasonModelSwitched,
-		CreatedAt: base.Format(time.RFC3339Nano),
-	})))
-
-	// Later routine/non-telemetry message sharing (session_id, turn) with higher id,
-	// cache_hit_rate=-1 (nil), empty cold_reason, and zero token counts.
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonModelSwitched,
+		CreatedAt: base.Format(FixedWidthUTCFormat),
+	}))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
 		BotID: "rank-bot", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "routine:daily",
 		Text: "routine delivery", CreatedAt: base.Add(1 * time.Second).Format(time.RFC3339Nano),
@@ -627,13 +623,13 @@ func TestContextStatsInPlaceModelSwitchNotCompaction(t *testing.T) {
 	})))
 
 	// First turn visible in the query window is turn 5 (> 1) with model_switched cold_reason.
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "switch-bot", SessionID: sess.ID, Turn: 5, Role: "assistant", From: "bot:switch-bot",
-		Text: "post-switch turn", InputTokens: 5_000, OutputTokens: 2_000,
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "switch-bot", SessionID: sess.ID, Turn: 5, Harness: "claude", Provider: "anthropic", Model: "claude-opus-5.5",
+		InputTokens: 5_000, OutputTokens: 2_000,
 		CacheWriteTokens: 40_000, ContextTokens: 45_000,
-		CacheHitRate: &r0, ColdReason: ColdReasonModelSwitched,
-		CreatedAt: base.Add(1 * time.Minute).Format(time.RFC3339Nano),
-	})))
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonModelSwitched,
+		CreatedAt: base.Add(1 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	stats := tbVal(store.GetContextStats("switch-bot", 7, 10))(t)
 	tbFailIf(t, stats.CacheMissAttribution == nil, "expected non-nil CacheMissAttribution")
@@ -674,36 +670,36 @@ func TestClassifyCacheMissNewSessionAfterPriorSession(t *testing.T) {
 
 	s1, err := store.EnsureActiveSession("pebble", "agy", "gemini-helium-high")
 	tbMust(t, err)
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "pebble", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:pebble",
-		Text: "s1 t1", InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
-		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Format(time.RFC3339Nano),
-	})))
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "pebble", SessionID: s1.ID, Turn: 2, Role: "assistant", From: "bot:pebble",
-		Text: "s1 t2", InputTokens: 1000, CacheReadTokens: 19000, ContextTokens: 20000,
-		CacheHitRate: &r90, CreatedAt: base.Add(30 * time.Second).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "pebble", SessionID: s1.ID, Turn: 1, Harness: "agy", Model: "gemini-helium-high",
+		InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonNewSession, CreatedAt: base.Format(FixedWidthUTCFormat),
+	}))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "pebble", SessionID: s1.ID, Turn: 2, Harness: "agy", Model: "gemini-helium-high",
+		InputTokens: 1000, CacheReadTokens: 19000, ContextTokens: 20000,
+		CacheHitRate: r90, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(30 * time.Second).Format(FixedWidthUTCFormat),
+	}))
 
 	_, _, err = store.ArchiveActive("pebble", "reset", "", "")
 	tbMust(t, err)
 	s2, err := store.EnsureActiveSession("pebble", "agy", "gemini-helium-high")
 	tbMust(t, err)
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "pebble", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:pebble",
-		Text: "s2 t1 after /reset", InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
-		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(188 * time.Second).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "pebble", SessionID: s2.ID, Turn: 1, Harness: "agy", Model: "gemini-helium-high",
+		InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(188 * time.Second).Format(FixedWidthUTCFormat),
+	}))
 
 	_, _, err = store.ArchiveActive("pebble", "archived", "", "")
 	tbMust(t, err)
 	s3, err := store.EnsureActiveSession("pebble", "agy", "claude-sonnet-4-6")
 	tbMust(t, err)
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "pebble", SessionID: s3.ID, Turn: 1, Role: "assistant", From: "bot:pebble",
-		Text: "s3 t1 model switch", InputTokens: 2000, CacheWriteTokens: 22000, ContextTokens: 24000,
-		CacheHitRate: &r0, CreatedAt: base.Add(220 * time.Second).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "pebble", SessionID: s3.ID, Turn: 1, Harness: "agy", Model: "claude-sonnet-4-6",
+		InputTokens: 2000, CacheWriteTokens: 22000, ContextTokens: 24000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, CreatedAt: base.Add(220 * time.Second).Format(FixedWidthUTCFormat),
+	}))
 
 	stats := tbVal(store.GetContextStats("pebble", 7, 10))(t)
 	tbFailIf(t, stats.CacheMissAttribution == nil, "expected non-nil CacheMissAttribution")
@@ -722,11 +718,11 @@ func TestContextStatsManualResetAndNonCompactionRotationsExcluded(t *testing.T) 
 
 	s1, err := store.EnsureActiveSession("manual-bot", "agy", "gemini-helium-medium")
 	tbMust(t, err)
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "manual-bot", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:manual-bot",
-		Text: "s1 t1", InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
-		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "manual-bot", SessionID: s1.ID, Turn: 1, Harness: "agy", Model: "gemini-helium-medium",
+		InputTokens: 2000, CacheWriteTokens: 18000, ContextTokens: 20000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonNewSession, CreatedAt: base.Format(FixedWidthUTCFormat),
+	}))
 
 	// Manual /reset creates a rotation with empty new_session_id and a divider message.
 	_, _, err = store.ArchiveActive("manual-bot", "reset", "", "")
@@ -750,11 +746,11 @@ func TestContextStatsManualResetAndNonCompactionRotationsExcluded(t *testing.T) 
 	_, ok, err := store.BackfillPendingManualRotationAndDivider("manual-bot", s2.ID, 15000)
 	tbFailIf(t, err != nil || !ok, "BackfillPendingManualRotationAndDivider: ok=%v err=%v", ok, err)
 
-	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-		BotID: "manual-bot", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:manual-bot",
-		Text: "s2 t1 after manual reset", InputTokens: 2000, CacheWriteTokens: 13000, ContextTokens: 15000,
-		CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(2 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		BotID: "manual-bot", SessionID: s2.ID, Turn: 1, Harness: "agy", Model: "gemini-helium-medium",
+		InputTokens: 2000, CacheWriteTokens: 13000, ContextTokens: 15000,
+		CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(2 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	// Also verify cross_host_superseded and instructions_updated rotations do not trigger compaction attribution.
 	for i, reason := range []string{"cross_host_superseded", "instructions_updated"} {
@@ -769,11 +765,11 @@ func TestContextStatsManualResetAndNonCompactionRotationsExcluded(t *testing.T) 
 			CreatedAt:         base.Add(time.Duration(3+i*2) * time.Minute).Format(time.RFC3339Nano),
 		})
 		tbMust(t, err)
-		tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{
-			BotID: "manual-bot", SessionID: sn.ID, Turn: 1, Role: "assistant", From: "bot:manual-bot",
-			Text: "after " + reason, InputTokens: 2000, CacheWriteTokens: 13000, ContextTokens: 15000,
-			CacheHitRate: &r0, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(time.Duration(4+i*2) * time.Minute).Format(time.RFC3339Nano),
-		})))
+		tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+			BotID: "manual-bot", SessionID: sn.ID, Turn: 1, Harness: "agy", Model: "gemini-helium-medium",
+			InputTokens: 2000, CacheWriteTokens: 13000, ContextTokens: 15000,
+			CacheHitRate: r0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonNewSession, CreatedAt: base.Add(time.Duration(4+i*2) * time.Minute).Format(FixedWidthUTCFormat),
+		}))
 	}
 
 	stats := tbVal(store.GetContextStats("manual-bot", 7, 10))(t)
@@ -900,17 +896,17 @@ func TestContextStatsMissedColdTurnsUsesEmpiricalRotatableFloor(t *testing.T) {
 	})))
 
 	// 1. Unrotatable cold miss at 28271 (< 29440): counted in CacheEvalCount, excluded from MissedColdTurns/Tokens.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: agyKey, BotID: "forge", SessionID: "f2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-		Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 28271,
-		CreatedAt: now.Add(-10 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "f2", Turn: 2, BotID: "forge", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		IdleSec: 900, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 28271,
+		CreatedAt: now.Add(-10 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 	// 2. Warm hit to verify CacheHitCount stays intact.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: agyKey, BotID: "forge", SessionID: "f2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-		Source: "passive", IdleSec: 60, Hit: true, ContextTokens: 29000,
-		CreatedAt: now.Add(-9 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "f2", Turn: 3, BotID: "forge", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		IdleSec: 60, PassiveHit: 1, CacheHitRate: 0.95, ContextTokens: 29000,
+		CreatedAt: now.Add(-9 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	forgeBefore := tbVal(store.GetContextStats("forge", 7, 10))(t)
 	tbFailIf(t, forgeBefore.CacheEvalCount != 2 || forgeBefore.CacheHitCount != 1,
@@ -919,11 +915,11 @@ func TestContextStatsMissedColdTurnsUsesEmpiricalRotatableFloor(t *testing.T) {
 		"expected unrotatable cold miss (28271 < 29440) excluded, got turns=%d tokens=%d", forgeBefore.MissedColdTurns, forgeBefore.MissedColdTokens)
 
 	// 3. Genuinely bloated cold miss at 59800 (>= 29440): counted in MissedColdTurns/Tokens.
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: agyKey, BotID: "forge", SessionID: "f2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-		Source: "passive", IdleSec: 1200, Hit: false, ContextTokens: 59800,
-		CreatedAt: now.Add(-5 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "f2", Turn: 4, BotID: "forge", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		IdleSec: 1200, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 59800,
+		CreatedAt: now.Add(-5 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 
 	forgeAfter := tbVal(store.GetContextStats("forge", 7, 10))(t)
 	tbFailIf(t, forgeAfter.CacheEvalCount != 3 || forgeAfter.CacheHitCount != 1,
@@ -932,17 +928,16 @@ func TestContextStatsMissedColdTurnsUsesEmpiricalRotatableFloor(t *testing.T) {
 		"expected 1 bloated cold miss of 59800 tokens, got turns=%d tokens=%d", forgeAfter.MissedColdTurns, forgeAfter.MissedColdTokens)
 
 	// 4. Bot with no empirical cold-start history on a separate harness preserves the 24000 default floor.
-	codexKey := "codex::openai::gpt-5.4"
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: codexKey, BotID: "fresh-bot", SessionID: "c1", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
-		Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 23999,
-		CreatedAt: now.Add(-4 * time.Minute).Format(time.RFC3339Nano),
-	})))
-	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-		ProfileKey: codexKey, BotID: "fresh-bot", SessionID: "c1", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
-		Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 24000,
-		CreatedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano),
-	})))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "c1", Turn: 2, BotID: "fresh-bot", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
+		IdleSec: 900, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 23999,
+		CreatedAt: now.Add(-4 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
+	tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "c1", Turn: 3, BotID: "fresh-bot", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
+		IdleSec: 900, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 24000,
+		CreatedAt: now.Add(-3 * time.Minute).Format(FixedWidthUTCFormat),
+	}))
 	freshStats := tbVal(store.GetContextStats("fresh-bot", 7, 10))(t)
 	tbFailIf(t, freshStats.CacheEvalCount != 2 || freshStats.MissedColdTurns != 1 || freshStats.MissedColdTokens != 24000,
 		"expected default 24000 floor for bot without empirical history, got %+v", freshStats)
@@ -1111,11 +1106,17 @@ func TestContextStatsMissedColdTurnsExcludesIntentionalSkipDecisions(t *testing.
 		"skip:active_session",
 	}
 	for i, dec := range intentionalSkips {
+		ts := now.Add(-time.Duration(30-i) * time.Minute).Format(FixedWidthUTCFormat)
 		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
 			ProfileKey: profileKey, BotID: "echo", SessionID: "e2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
 			Source: "passive", IdleSec: 900, Hit: false, ContextTokens: 35000 + i*100, RotateDecision: dec,
-			CreatedAt: now.Add(-time.Duration(30-i) * time.Minute).Format(time.RFC3339Nano),
+			CreatedAt: ts,
 		})))
+		tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+			SessionID: "e2", Turn: i + 2, BotID: "echo", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+			IdleSec: 900, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: 35000 + i*100, RotateDecision: dec,
+			CreatedAt: ts,
+		}))
 	}
 
 	// Verify RotateDecision round-trip through ListCacheWindowObservations.
@@ -1151,11 +1152,12 @@ func TestContextStatsMissedColdTurnsExcludesIntentionalSkipDecisions(t *testing.
 	}
 	wantMissedTurns, wantMissedTokens := 0, 0
 	for i, tc := range evalDecisions {
-		tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
-			ProfileKey: profileKey, BotID: "echo", SessionID: "e2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
-			Source: "passive", IdleSec: 300, Hit: false, ContextTokens: tc.tokens, RotateDecision: tc.decision,
-			CreatedAt: now.Add(-time.Duration(10-i) * time.Minute).Format(time.RFC3339Nano),
-		})))
+		ts := now.Add(-time.Duration(10-i) * time.Minute).Format(FixedWidthUTCFormat)
+		tbMust(t, store.UpsertTurnTelemetry(TurnTelemetryRow{
+			SessionID: "e2", Turn: len(intentionalSkips) + i + 2, BotID: "echo", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+			IdleSec: 300, PassiveHit: 0, CacheHitRate: 0.0, ContextTokens: tc.tokens, RotateDecision: tc.decision,
+			CreatedAt: ts,
+		}))
 		if tc.wantHit {
 			wantMissedTurns++
 			wantMissedTokens += tc.tokens

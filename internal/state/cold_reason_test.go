@@ -48,56 +48,57 @@ func TestColdReasonAutoCompactedExpectedFreshAndCommit(t *testing.T) {
 		t.Fatalf("expected pending cold reason consumed once, got %q", got2)
 	}
 
-	// Verify getHarnessCacheEvaluations excludes 0% hit-rate ColdReasonAutoCompacted turns from AvgCacheHitRate.
+	// Verify GetContextStats excludes 0% hit-rate ColdReasonAutoCompacted turns from AvgCacheHitRate.
 	zero := 0.0
 	warm := 0.90
-	cutoff := time.Now().UTC().Add(-time.Hour).Format(FixedWidthUTCFormat)
+	now := time.Now().UTC()
 	_, err = st.CommitTurnOutcome(TurnOutcomeCommit{
 		BotID:     "coder",
 		SessionID: sess.ID,
-		AppendMessages: []ChatMessage{
-			{
-				BotID:            "coder",
-				SessionID:        sess.ID,
-				Turn:             2,
-				Role:             "assistant",
-				From:             "bot:coder",
-				Text:             "rebuilt after compact",
-				CacheWriteTokens: 20000,
-				ContextTokens:    20000,
-				CacheHitRate:     &zero,
-				ColdReason:       ColdReasonAutoCompacted,
-			},
-			{
-				BotID:           "coder",
-				SessionID:       sess.ID,
-				Turn:            3,
-				Role:            "assistant",
-				From:            "bot:coder",
-				Text:            "warm hit",
-				CacheReadTokens: 18000,
-				ContextTokens:   20000,
-				CacheHitRate:    &warm,
-			},
+		AppendMessages: []ChatMessage{{
+			BotID: "coder", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:coder",
+			Text: "rebuilt after compact", CacheWriteTokens: 20000, ContextTokens: 20000,
+			CacheHitRate: &zero, ColdReason: ColdReasonAutoCompacted,
+		}},
+		TurnTelemetry: &TurnTelemetryRow{
+			SessionID: sess.ID, Turn: 2, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-5",
+			CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1,
+			ColdReason: ColdReasonAutoCompacted, CreatedAt: formatFixedUTC(now.Add(-2 * time.Minute)),
 		},
 	})
 	if err != nil {
-		t.Fatalf("CommitTurnOutcome messages: %v", err)
+		t.Fatalf("CommitTurnOutcome turn 2: %v", err)
+	}
+	_, err = st.CommitTurnOutcome(TurnOutcomeCommit{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		AppendMessages: []ChatMessage{{
+			BotID: "coder", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:coder",
+			Text: "warm hit", CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: &warm,
+		}},
+		TurnTelemetry: &TurnTelemetryRow{
+			SessionID: sess.ID, Turn: 3, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-5",
+			CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: 0.90, PassiveHit: -1, IdleSec: -1,
+			CreatedAt: formatFixedUTC(now.Add(-1 * time.Minute)),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitTurnOutcome turn 3: %v", err)
 	}
 
-	stats, err := st.getHarnessCacheEvaluations("coder", cutoff)
+	summary, err := st.GetContextStats("coder", 7, 10)
 	if err != nil {
-		t.Fatalf("getHarnessCacheEvaluations: %v", err)
+		t.Fatalf("GetContextStats: %v", err)
 	}
 	var claudeStat *HarnessCacheEval
-	for i := range stats {
-		if stats[i].Harness == "claude" {
-			claudeStat = &stats[i]
+	for i := range summary.HarnessEvaluations {
+		if summary.HarnessEvaluations[i].Harness == "claude" {
+			claudeStat = &summary.HarnessEvaluations[i]
 			break
 		}
 	}
 	if claudeStat == nil {
-		t.Fatalf("expected claude stats row, got %+v", stats)
+		t.Fatalf("expected claude stats row, got %+v", summary.HarnessEvaluations)
 	}
 	if claudeStat.WarmTurnCount != 1 {
 		t.Fatalf("WarmTurnCount = %d, want 1 (auto_compacted 0%% turn must be excluded)", claudeStat.WarmTurnCount)
@@ -126,24 +127,22 @@ func TestColdReasonResumeFailuresCountAsZeroPercentHits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureActiveSession: %v", err)
 	}
-	zero, warm := 0.0, 0.90
-	cutoff := time.Now().UTC().Add(-time.Hour).Format(FixedWidthUTCFormat)
-	_, err = st.CommitTurnOutcome(TurnOutcomeCommit{
-		BotID:     "coder",
-		SessionID: sess.ID,
-		AppendMessages: []ChatMessage{
-			{BotID: "coder", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "resume failed", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: &zero, ColdReason: ColdReasonResumeFailedFallback},
-			{BotID: "coder", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:coder", Text: "missing runtime", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: &zero, ColdReason: ColdReasonMissingRuntimeSession},
-			{BotID: "coder", SessionID: sess.ID, Turn: 4, Role: "assistant", From: "bot:coder", Text: "warm hit", CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: &warm},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CommitTurnOutcome: %v", err)
+	now := time.Now().UTC()
+	turns := []TurnTelemetryRow{
+		{SessionID: sess.ID, Turn: 2, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-6", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonResumeFailedFallback, CreatedAt: formatFixedUTC(now.Add(-3 * time.Minute))},
+		{SessionID: sess.ID, Turn: 3, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-6", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonMissingRuntimeSession, CreatedAt: formatFixedUTC(now.Add(-2 * time.Minute))},
+		{SessionID: sess.ID, Turn: 4, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-6", CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: 0.90, PassiveHit: -1, IdleSec: -1, CreatedAt: formatFixedUTC(now.Add(-1 * time.Minute))},
 	}
-	stats, err := st.getHarnessCacheEvaluations("coder", cutoff)
-	if err != nil || len(stats) != 1 {
-		t.Fatalf("getHarnessCacheEvaluations = %+v err=%v", stats, err)
+	for i := range turns {
+		if _, err := st.CommitTurnOutcome(TurnOutcomeCommit{BotID: "coder", SessionID: sess.ID, TurnTelemetry: &turns[i]}); err != nil {
+			t.Fatalf("CommitTurnOutcome turn %d: %v", turns[i].Turn, err)
+		}
 	}
+	summary, err := st.GetContextStats("coder", 7, 10)
+	if err != nil || len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("GetContextStats = %+v err=%v", summary, err)
+	}
+	stats := summary.HarnessEvaluations
 	if stats[0].WarmTurnCount != 3 {
 		t.Fatalf("WarmTurnCount = %d, want 3 (resume failures must count as 0%% hits)", stats[0].WarmTurnCount)
 	}
@@ -171,23 +170,21 @@ func TestColdReasonInstructionsUpdatedExpectedFresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureActiveSession: %v", err)
 	}
-	zero, warm := 0.0, 0.90
-	cutoff := time.Now().UTC().Add(-time.Hour).Format(FixedWidthUTCFormat)
-	_, err = st.CommitTurnOutcome(TurnOutcomeCommit{
-		BotID:     "coder",
-		SessionID: sess.ID,
-		AppendMessages: []ChatMessage{
-			{BotID: "coder", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "rebuilt after AGENTS.md edit", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: &zero, ColdReason: ColdReasonInstructionsUpdated},
-			{BotID: "coder", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:coder", Text: "warm hit", CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: &warm},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CommitTurnOutcome: %v", err)
+	now := time.Now().UTC()
+	turns := []TurnTelemetryRow{
+		{SessionID: sess.ID, Turn: 2, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-6", CacheWriteTokens: 20000, ContextTokens: 20000, CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1, ColdReason: ColdReasonInstructionsUpdated, CreatedAt: formatFixedUTC(now.Add(-2 * time.Minute))},
+		{SessionID: sess.ID, Turn: 3, BotID: "coder", Harness: "claude", Model: "claude-sonnet-4-6", CacheReadTokens: 18000, ContextTokens: 20000, CacheHitRate: 0.90, PassiveHit: -1, IdleSec: -1, CreatedAt: formatFixedUTC(now.Add(-1 * time.Minute))},
 	}
-	stats, err := st.getHarnessCacheEvaluations("coder", cutoff)
-	if err != nil || len(stats) != 1 {
-		t.Fatalf("getHarnessCacheEvaluations = %+v err=%v", stats, err)
+	for i := range turns {
+		if _, err := st.CommitTurnOutcome(TurnOutcomeCommit{BotID: "coder", SessionID: sess.ID, TurnTelemetry: &turns[i]}); err != nil {
+			t.Fatalf("CommitTurnOutcome turn %d: %v", turns[i].Turn, err)
+		}
 	}
+	summary, err := st.GetContextStats("coder", 7, 10)
+	if err != nil || len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("GetContextStats = %+v err=%v", summary, err)
+	}
+	stats := summary.HarnessEvaluations
 	if stats[0].WarmTurnCount != 1 {
 		t.Fatalf("WarmTurnCount = %d, want 1 (instructions_updated 0%% turn must be excluded)", stats[0].WarmTurnCount)
 	}

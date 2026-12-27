@@ -17,6 +17,7 @@ const (
 	defaultRoutineRunsMaxAge            = 30 * 24 * time.Hour
 	defaultMaxTaskEventRows             = 50000
 	defaultTaskEventsMaxAge             = 30 * 24 * time.Hour
+	defaultTurnTelemetryMaxAge          = 90 * 24 * time.Hour
 	defaultWALTruncateThresholdBytes    = 8 * 1024 * 1024 // 8 MiB
 	defaultIncrementalVacuumPages       = 200
 )
@@ -30,6 +31,7 @@ type StorageMaintenanceOptions struct {
 	RoutineRunsMaxAge         time.Duration
 	MaxTaskEventRows          int
 	TaskEventsMaxAge          time.Duration
+	TurnTelemetryMaxAge       time.Duration
 	WALTruncateThresholdBytes int64
 	IncrementalVacuumPages    int
 	SkipWALCheckpoint         bool
@@ -42,6 +44,7 @@ type StorageMaintenanceReport struct {
 	TurnOutboxPruned    int64
 	RoutineRunsPruned   int64
 	TaskEventsPruned    int64
+	TurnTelemetryPruned int64
 	WALBytesBefore      int64
 	WALBytesAfter       int64
 	WALCheckpointMode   string
@@ -71,6 +74,9 @@ func (o StorageMaintenanceOptions) withDefaults() StorageMaintenanceOptions {
 	}
 	if o.TaskEventsMaxAge <= 0 {
 		o.TaskEventsMaxAge = defaultTaskEventsMaxAge
+	}
+	if o.TurnTelemetryMaxAge <= 0 {
+		o.TurnTelemetryMaxAge = defaultTurnTelemetryMaxAge
 	}
 	if o.WALTruncateThresholdBytes <= 0 {
 		o.WALTruncateThresholdBytes = defaultWALTruncateThresholdBytes
@@ -189,6 +195,14 @@ func (s *Store) RunStorageMaintenance(ctx context.Context, opts StorageMaintenan
 		return rep, fmt.Errorf("prune bot_task_events by count: %w", err)
 	} else if n, _ := res.RowsAffected(); n > 0 {
 		rep.TaskEventsPruned += n
+	}
+
+	// 3b. Prune turn_telemetry rows older than TurnTelemetryMaxAge (default 90 days).
+	telemetryCutoff := formatFixedUTC(opts.Now.Add(-opts.TurnTelemetryMaxAge))
+	if res, err := tx.ExecContext(ctx, `DELETE FROM turn_telemetry WHERE created_at < ?`, telemetryCutoff); err != nil {
+		return rep, fmt.Errorf("prune turn_telemetry by age: %w", err)
+	} else if n, _ := res.RowsAffected(); n > 0 {
+		rep.TurnTelemetryPruned += n
 	}
 
 	if err := tx.Commit(); err != nil {

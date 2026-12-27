@@ -789,6 +789,37 @@ CREATE TABLE IF NOT EXISTS quota_alert_state (
   updated_at            TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account_key, bucket_id)
 );
+CREATE TABLE IF NOT EXISTS turn_telemetry (
+  session_id                TEXT NOT NULL,
+  turn                      INTEGER NOT NULL,
+  bot_id                    TEXT NOT NULL,
+  harness                   TEXT NOT NULL DEFAULT '',
+  provider                  TEXT NOT NULL DEFAULT '',
+  model                     TEXT NOT NULL DEFAULT '',
+  input_tokens              INTEGER NOT NULL DEFAULT 0,
+  output_tokens             INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens         INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens        INTEGER NOT NULL DEFAULT 0,
+  cache_write_1h_tokens     INTEGER NOT NULL DEFAULT 0,
+  context_tokens            INTEGER NOT NULL DEFAULT 0,
+  first_step_context_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_hit_rate            REAL NOT NULL DEFAULT -1,
+  passive_hit               INTEGER NOT NULL DEFAULT -1,
+  idle_sec                  INTEGER NOT NULL DEFAULT -1,
+  effective_ttl_sec         INTEGER NOT NULL DEFAULT 0,
+  rotate_decision           TEXT NOT NULL DEFAULT '',
+  cold_reason               TEXT NOT NULL DEFAULT '',
+  has_tools                 INTEGER NOT NULL DEFAULT 0,
+  duration_ms               INTEGER NOT NULL DEFAULT 0,
+  prompt_var_est_tokens     INTEGER NOT NULL DEFAULT 0,
+  prompt_noisy              INTEGER NOT NULL DEFAULT 0,
+  origin_host               TEXT NOT NULL DEFAULT '',
+  created_at                TEXT NOT NULL,
+  PRIMARY KEY (session_id, turn)
+);
+CREATE INDEX IF NOT EXISTS idx_turn_telemetry_created ON turn_telemetry(created_at ASC, session_id ASC, turn ASC);
+CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_id, created_at ASC, session_id ASC, turn ASC);
+CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0;
 `
 
 func (s *Store) DB() *sql.DB {
@@ -1063,6 +1094,11 @@ func getTestSchemaTemplate() ([]byte, error) {
 			testSchemaTemplateErr = err
 			return
 		}
+		if err := backfillTurnTelemetryFromLegacy(db); err != nil {
+			_ = db.Close()
+			testSchemaTemplateErr = err
+			return
+		}
 		if err := db.Close(); err != nil {
 			testSchemaTemplateErr = err
 			return
@@ -1167,6 +1203,10 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 	if err := reconcileDuplicateActiveSessions(db); err != nil {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("reconcile duplicate active sessions: %w", err)
+	}
+	if err := backfillTurnTelemetryFromLegacy(db); err != nil {
+		_ = db.Close()
+		return nil, false, fmt.Errorf("backfill turn telemetry: %w", err)
 	}
 	return db, false, nil
 }
@@ -1545,6 +1585,33 @@ var schemaMigrations = []struct {
 	{table: "memory_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model ON memory_embeddings(model, chunk_id)`}},
 	{table: "session_turn_embeddings", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_session_turn_embed_model_created ON session_turn_embeddings(model, created_at DESC)`}},
 	{table: "pending_task_wakes", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_pending_task_wakes_enqueued ON pending_task_wakes(enqueued_at ASC, bot_id ASC, task_id ASC)`}},
+	{table: "turn_telemetry", cols: []schemaColSpec{
+		{"harness", "TEXT NOT NULL DEFAULT ''"},
+		{"provider", "TEXT NOT NULL DEFAULT ''"},
+		{"model", "TEXT NOT NULL DEFAULT ''"},
+		{"input_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"output_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_write_1h_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"context_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_hit_rate", "REAL NOT NULL DEFAULT -1"},
+		{"passive_hit", "INTEGER NOT NULL DEFAULT -1"},
+		{"idle_sec", "INTEGER NOT NULL DEFAULT -1"},
+		{"effective_ttl_sec", "INTEGER NOT NULL DEFAULT 0"},
+		{"rotate_decision", "TEXT NOT NULL DEFAULT ''"},
+		{"cold_reason", "TEXT NOT NULL DEFAULT ''"},
+		{"has_tools", "INTEGER NOT NULL DEFAULT 0"},
+		{"duration_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"prompt_var_est_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"prompt_noisy", "INTEGER NOT NULL DEFAULT 0"},
+		{"origin_host", "TEXT NOT NULL DEFAULT ''"},
+	}, indexes: []string{
+		`CREATE INDEX IF NOT EXISTS idx_turn_telemetry_created ON turn_telemetry(created_at ASC, session_id ASC, turn ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_turn_telemetry_bot_created ON turn_telemetry(bot_id, created_at ASC, session_id ASC, turn ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_turn_telemetry_cold_base ON turn_telemetry(harness, bot_id, created_at DESC) WHERE turn = 1 AND first_step_context_tokens > 0`,
+	}},
 }
 
 func ensureSchemaMigrations(db *sql.DB) error {

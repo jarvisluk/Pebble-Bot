@@ -101,6 +101,10 @@ type preparedTurn struct {
 	rotDecRan                  bool
 	rotProfTTL                 int
 	localHost                  string
+	restoredTurnStartUnknown   bool
+	turn1RotSeedChars          int
+	turn1PromptVarEstTokens    int
+	turn1PromptNoisy           bool
 }
 
 type turnInvocation struct {
@@ -139,6 +143,10 @@ type committedTurn struct {
 	rotateStatus           string
 	pendingRotateBeforeTok int
 	boundRuntimeID         string
+	passiveHit             int
+	passiveIdleSec         int
+	passiveSkipReason      string
+	rotateDecision         string
 }
 
 // buildTurnRuntimeEnv prepares the shared harness runner, MCP environment, vault secrets,
@@ -252,8 +260,11 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	}
 	pt.execStart = h.now()
 	pt.turnStart = pt.execStart
-	if rec.attachRunID != "" && attempt == 0 && !rec.restoredTurnStart.IsZero() {
-		pt.turnStart = rec.restoredTurnStart
+	if rec.attachRunID != "" && attempt == 0 {
+		pt.restoredTurnStartUnknown = rec.restoredTurnStart.IsZero()
+		if !rec.restoredTurnStart.IsZero() {
+			pt.turnStart = rec.restoredTurnStart
+		}
 	}
 	var (
 		sessionDbDur           time.Duration
@@ -592,6 +603,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 					CreatedAt:           pt.turnStart.UTC().Format(time.RFC3339Nano),
 				}
 				h.rotationLedger().RecordPreTurnRotation(rotRec, newSess.ID, 0, retryState.userMsgID, pt.turnStart)
+				pt.turn1RotSeedChars = seedChars
 				lane.setInFlightSeedContext(newSess.ID, estSeedTokens)
 				h.emitStatus(lane)
 			}
@@ -894,6 +906,20 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	attT0 := h.now()
 	pt.turnAttachments, pt.readOnlyPaths = h.MaterializeAttachmentsForBot(bot.ID, attachments)
 	attachDur += h.now().Sub(attT0)
+
+	if pt.turnNum == 1 && !pt.isSlashCmd {
+		mediaCount := max(len(attachments), len(pt.turnAttachments))
+		promptRunes := utf8.RuneCountInString(pt.prompt)
+		pt.turn1PromptNoisy = mediaCount > 0 || promptRunes > state.ColdStartNoisyPromptMaxRunes
+		varEst := state.EstimateMixedTextTokens(pt.prompt) + state.EstimateMixedTextTokens(strings.TrimSpace(pt.memSnapshot))
+		if pt.turn1RotSeedChars > 0 {
+			varEst += pt.turn1RotSeedChars / 3
+		}
+		if pt.turn1PromptNoisy {
+			varEst += mediaCount * state.ColdStartMediaTokenEstimate
+		}
+		pt.turn1PromptVarEstTokens = varEst
+	}
 
 	pt.attachMode = rec.attachRunID != ""
 	pt.trackInFlight = !pt.isSlashCmd && h.store != nil
@@ -1874,6 +1900,63 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		nextInjectedProjectsDigest = projectsContextDigest(pt.currentProjCtx)
 	}
 
+	rotateDecision := "none"
+	if pt.rotDecRan {
+		if pt.rotDec.ShouldRotate {
+			rotateDecision = "rotated:" + pt.rotDec.Reason
+		} else {
+			rotateDecision = "skip:" + pt.rotDec.Reason
+		}
+	}
+	passiveHit := -1
+	passiveIdleSec := turnIdleSec
+	passiveSkipReason := ""
+	switch {
+	case h.store == nil:
+		passiveSkipReason = "no_store"
+	case isCompactTurn:
+		passiveSkipReason = "compact_turn"
+	case !firstExact:
+		passiveSkipReason = "not_first_exact"
+	case pt.prevTurnCount < 1:
+		passiveSkipReason = "first_turn"
+	case coldFreshRuntime:
+		passiveSkipReason = "cold_fresh_runtime"
+	case pt.attachMode && pt.attempt == 0 && pt.restoredTurnStartUnknown:
+		passiveSkipReason = "reattached_unknown_start"
+	case pt.pendingColdReason != state.ColdReasonNone:
+		passiveSkipReason = "pending_cold_reason"
+	case coldReason == state.ColdReasonInstructionsUpdated:
+		passiveSkipReason = "instructions_updated"
+	case !sameTarget:
+		passiveSkipReason = "target_changed"
+	case pt.prevContextTokens < cachewindow.MinClassifyContextTokens:
+		passiveSkipReason = "low_context"
+	case pt.prevCacheTouchAt == "":
+		passiveSkipReason = "no_prev_touch"
+	default:
+		lastTouch, ok := parseTimestamp(pt.prevCacheTouchAt)
+		if !ok {
+			passiveSkipReason = "no_prev_touch"
+		} else if idleSec := int(pt.turnStart.Sub(lastTouch).Seconds()); idleSec < 0 {
+			passiveSkipReason = "no_prev_touch"
+		} else if usable, hit, _ := cachewindow.ClassifyHitWithPrior(cachewindow.LookupPrior(target), pt.prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
+			shortMissFloor := cachewindow.ImplicitShortMissFloorSec(target)
+			if hit || shortMissFloor <= 0 || idleSec >= shortMissFloor {
+				if hit {
+					passiveHit = 1
+				} else {
+					passiveHit = 0
+				}
+				passiveIdleSec = idleSec
+			} else {
+				passiveSkipReason = "implicit_short_idle_miss"
+			}
+		} else {
+			passiveSkipReason = "unusable_classify"
+		}
+	}
+
 	var commitRes state.TurnOutcomeResult
 	if h.store != nil {
 		commitIn := state.TurnOutcomeCommit{
@@ -1888,6 +1971,47 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		}
 		if pt.sess.ID != "" {
 			commitIn.TurnUpdate = &turnUpd
+			if pt.turnNum > 0 {
+				effTTLSec := resolveCurrentTTL().TTLSec
+				if effTTLSec <= 0 {
+					effTTLSec = bindingCacheTTLSec
+				}
+				hitRateVal := -1.0
+				if cacheHitRate != nil {
+					hitRateVal = *cacheHitRate
+				}
+				telIdleSec := turnIdleSec
+				if passiveHit >= 0 {
+					telIdleSec = passiveIdleSec
+				}
+				commitIn.TurnTelemetry = &state.TurnTelemetryRow{
+					SessionID:              pt.sess.ID,
+					Turn:                   pt.turnNum,
+					BotID:                  bot.ID,
+					Harness:                strings.ToLower(strings.TrimSpace(bot.Harness)),
+					Provider:               target.Provider,
+					Model:                  modelToSave,
+					InputTokens:            res.Usage.InputTokens,
+					OutputTokens:           res.Usage.OutputTokens,
+					CacheReadTokens:        int64(res.Usage.CacheReadTokens),
+					CacheWriteTokens:       int64(res.Usage.CacheWriteTokens),
+					CacheWrite1hTokens:     int64(res.Usage.EffectiveCacheWrite1hTokens()),
+					ContextTokens:          actualContextTokens,
+					FirstStepContextTokens: firstStepContextTokens,
+					CacheHitRate:           hitRateVal,
+					PassiveHit:             passiveHit,
+					IdleSec:                telIdleSec,
+					EffectiveTTLSec:        effTTLSec,
+					RotateDecision:         rotateDecision,
+					ColdReason:             coldReason,
+					HasTools:               len(tools) > 0,
+					DurationMs:             res.DurationMs,
+					PromptVarEstTokens:     pt.turn1PromptVarEstTokens,
+					PromptNoisy:            pt.turn1PromptNoisy,
+					OriginHost:             pt.localHost,
+					CreatedAt:              touchAtTime.Format(state.FixedWidthUTCFormat),
+				}
+			}
 		}
 		if isCompactTurn && !willArchive && pt.sess.ID != "" {
 			commitIn.SetPendingColdReason = state.ColdReasonAutoCompacted
@@ -2009,6 +2133,10 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		rotateStatus:           rotateStatus,
 		pendingRotateBeforeTok: pendingRotateBeforeTok,
 		boundRuntimeID:         boundRuntimeID,
+		passiveHit:             passiveHit,
+		passiveIdleSec:         passiveIdleSec,
+		passiveSkipReason:      passiveSkipReason,
+		rotateDecision:         rotateDecision,
 	}, nil
 }
 
@@ -2046,56 +2174,12 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 
 	h.rotationLedger().BackfillOnTurn(lane, bot.ID, pt.sess.ID, bot.Harness, ct.isCompactTurn, pt.isSlashCmd, ct.commitRes.CompletedRotation, ct.firstStepContextTokens, ct.actualContextTokens)
 
-	rotateDecision := "none"
-	if pt.rotDecRan {
-		if pt.rotDec.ShouldRotate {
-			rotateDecision = "rotated:" + pt.rotDec.Reason
-		} else {
-			rotateDecision = "skip:" + pt.rotDec.Reason
-		}
-	}
+	rotateDecision := ct.rotateDecision
 	passiveRecorded := false
-	passiveSkipReason := ""
-	switch {
-	case h.store == nil:
-		passiveSkipReason = "no_store"
-	case ct.isCompactTurn:
-		passiveSkipReason = "compact_turn"
-	case !ct.firstExact:
-		passiveSkipReason = "not_first_exact"
-	case pt.prevTurnCount < 1:
-		passiveSkipReason = "first_turn"
-	case ct.coldFreshRuntime:
-		passiveSkipReason = "cold_fresh_runtime"
-	case pt.attachMode && pt.attempt == 0 && rec.restoredTurnStart.IsZero():
-		passiveSkipReason = "reattached_unknown_start"
-	case pt.pendingColdReason != state.ColdReasonNone:
-		passiveSkipReason = "pending_cold_reason"
-	case ct.coldReason == state.ColdReasonInstructionsUpdated:
-		passiveSkipReason = "instructions_updated"
-	case !ct.sameTarget:
-		passiveSkipReason = "target_changed"
-	case pt.prevContextTokens < cachewindow.MinClassifyContextTokens:
-		passiveSkipReason = "low_context"
-	case pt.prevCacheTouchAt == "":
-		passiveSkipReason = "no_prev_touch"
-	default:
-		lastTouch, ok := parseTimestamp(pt.prevCacheTouchAt)
-		if !ok {
-			passiveSkipReason = "no_prev_touch"
-		} else if idleSec := int(pt.turnStart.Sub(lastTouch).Seconds()); idleSec < 0 {
-			passiveSkipReason = "no_prev_touch"
-		} else if usable, hit, _ := cachewindow.ClassifyHitWithPrior(cachewindow.LookupPrior(ct.target), pt.prevContextTokens, ct.firstTotal, ct.firstCacheRead, ct.firstCacheWrite, ct.telemetryPresent); usable {
-			shortMissFloor := cachewindow.ImplicitShortMissFloorSec(ct.target)
-			if hit || shortMissFloor <= 0 || idleSec >= shortMissFloor {
-				h.recordPassiveCacheObservation(bot.ID, pt.sess.ID, ct.target, idleSec, hit, ct.firstTotal, ct.firstCacheRead, ct.firstCacheWrite, rotateDecision)
-				passiveRecorded = true
-			} else {
-				passiveSkipReason = "implicit_short_idle_miss"
-			}
-		} else {
-			passiveSkipReason = "unusable_classify"
-		}
+	passiveSkipReason := ct.passiveSkipReason
+	if ct.passiveHit >= 0 && h.store != nil {
+		h.recordPassiveCacheObservation(bot.ID, pt.sess.ID, ct.target, ct.passiveIdleSec, ct.passiveHit != 0, ct.firstTotal, ct.firstCacheRead, ct.firstCacheWrite, rotateDecision)
+		passiveRecorded = true
 	}
 	if !pt.isSlashCmd && pt.sess.ID != "" && h.store != nil {
 		var prefixHash string

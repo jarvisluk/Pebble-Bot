@@ -276,39 +276,28 @@ func TestParityEmpiricalColdStartBaseTokensCJKAndNoisyPrompt(t *testing.T) {
 	base := time.Now().UTC().Add(-1 * time.Hour)
 	ts := func(m int) string { return formatFixedUTC(base.Add(time.Duration(m) * time.Minute)) }
 
-	// Clean CJK rotation: seed=1000 chars of CJK -> ~800 tokens (not 333).
-	_, _ = st.AppendMessage(ChatMessage{
-		BotID: "cjk-bot", SessionID: "cjk_new_1", Turn: 1, Role: "user", From: "user",
-		Text: strings.Repeat("你好", 50), // 100 CJK runes -> ~80 tokens
-	})
-	_, err = st.InsertContextRotation(ContextRotationRecord{
-		BotID: "cjk-bot", OldSessionID: "cjk_old_1", NewSessionID: "cjk_new_1", Harness: "claude",
-		Reason: "cache_expired", SeedChars: 1000, MemorySnapshotChars: 0,
-		ActualFirstTurnContextTokens: 12880,
-		CreatedAt: ts(1), CompletedAt: ts(2),
-	})
-	if err != nil {
-		t.Fatalf("InsertContextRotation clean CJK: %v", err)
+	// Clean CJK turn-1 telemetry: promptVarEst = 800 (CJK seed) + 80 (CJK prompt) = 880.
+	if err := st.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "cjk_new_1", Turn: 1, BotID: "cjk-bot", Harness: "claude",
+		FirstStepContextTokens: 12880, ContextTokens: 12880,
+		CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1,
+		PromptVarEstTokens: 880, PromptNoisy: false, CreatedAt: ts(2),
+	}); err != nil {
+		t.Fatalf("UpsertTurnTelemetry clean CJK: %v", err)
 	}
 
-	// Newer noisy rotation with huge turn-1 prompt (>6000 runes) + media should be skipped in favor of clean sample.
-	_, _ = st.AppendMessage(ChatMessage{
-		BotID: "cjk-bot", SessionID: "cjk_new_2", Turn: 1, Role: "user", From: "user",
-		Text:  strings.Repeat("a", 7000),
-		Media: []MessageMedia{{ID: "med1", URL: "https://example.com/img.png", MimeType: "image/png"}},
-	})
-	_, err = st.InsertContextRotation(ContextRotationRecord{
-		BotID: "cjk-bot", OldSessionID: "cjk_old_2", NewSessionID: "cjk_new_2", Harness: "claude",
-		Reason: "cache_expired", SeedChars: 0, MemorySnapshotChars: 0,
-		ActualFirstTurnContextTokens: 45000,
-		CreatedAt: ts(5), CompletedAt: ts(6),
-	})
-	if err != nil {
-		t.Fatalf("InsertContextRotation noisy: %v", err)
+	// Newer noisy turn-1 telemetry (huge prompt + media) must be skipped in favor of clean sample.
+	if err := st.UpsertTurnTelemetry(TurnTelemetryRow{
+		SessionID: "cjk_new_2", Turn: 1, BotID: "cjk-bot", Harness: "claude",
+		FirstStepContextTokens: 45000, ContextTokens: 45000,
+		CacheHitRate: 0.0, PassiveHit: -1, IdleSec: -1,
+		PromptVarEstTokens: 2944, PromptNoisy: true, CreatedAt: ts(6),
+	}); err != nil {
+		t.Fatalf("UpsertTurnTelemetry noisy: %v", err)
 	}
 
 	got := st.EmpiricalColdStartBaseTokens("cjk-bot", "claude")
-	// 12880 - 800 (CJK seed) - 80 (CJK prompt) = 12000
+	// 12880 - 880 = 12000
 	if got != 12000 {
 		t.Fatalf("EmpiricalColdStartBaseTokens(cjk-bot) = %d, want 12000", got)
 	}
