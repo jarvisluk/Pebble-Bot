@@ -49,10 +49,10 @@ object MarkdownParser {
         if (end - start < nLen) return -1
         val limit = end - nLen
         val c0 = needle[0]
-        var i = start
-        while (i <= limit) {
-            if (s[i] == c0 && s.regionMatches(i, needle, 0, nLen, ignoreCase = true)) return i
-            i += 1
+        var i = s.indexOf(c0, start)
+        while (i >= 0 && i <= limit) {
+            if (s.regionMatches(i, needle, 0, nLen, ignoreCase = true)) return i
+            i = s.indexOf(c0, i + 1)
         }
         return -1
     }

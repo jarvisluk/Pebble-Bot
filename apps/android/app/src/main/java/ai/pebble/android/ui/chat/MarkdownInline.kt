@@ -15,8 +15,9 @@ internal fun extractSafeAnchorHref(s: String, start: Int, gtIdx: Int): String? {
                 if (q < gtIdx && (s[q] == '"' || s[q] == '\'')) {
                     val quote = s[q]
                     val valStart = q + 1
-                    val valEnd = s.indexOf(quote, valStart)
-                    if (valEnd in (valStart + 1) until gtIdx) {
+                    var valEnd = valStart
+                    while (valEnd < gtIdx && s[valEnd] != quote) valEnd += 1
+                    if (valEnd > valStart && valEnd < gtIdx) {
                         return s.substring(valStart, valEnd).trim()
                     }
                 }
@@ -187,6 +188,28 @@ private fun findMatchingParen(src: String, openIdx: Int, limit: Int): Int {
     }
     return if (sawClose) -1 else -(limit + 1)
 }
+private fun computeUnmatchedParens(src: String, start: Int, stopExclusive: Int): java.util.BitSet {
+    val len = stopExclusive - start
+    val unmatched = java.util.BitSet(len)
+    var stack = IntArray(minOf(len, 256))
+    var sp = 0
+    var i = start
+    while (i < stopExclusive) {
+        val c = src[i]
+        if (c == '\\' && i + 1 < stopExclusive) { i += 2; continue }
+        if (c == '(') {
+            if (sp == stack.size) stack = stack.copyOf(stack.size * 2)
+            stack[sp++] = i
+        } else if (c == ')') {
+            if (sp > 0) sp -= 1
+        }
+        i += 1
+    }
+    for (k in 0 until sp) {
+        unmatched.set(stack[k] - start)
+    }
+    return unmatched
+}
 private fun findClosingDelim(src: String, from: Int, limit: Int, delim: Char, count: Int, checkWord: Boolean): Int {
     var i = from
     val maxStart = limit - count
@@ -306,6 +329,28 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var noCloseBracketBefore = -1
     var noCloseParenBefore = -1
     var noCloseDollarBefore = -1
+    var unmatchedParenBase = -1
+    var unmatchedParenLimit = -1
+    var unmatchedParens: java.util.BitSet? = null
+    fun matchParen(openP: Int): Int {
+        val cache = unmatchedParens
+        if (cache != null && openP in unmatchedParenBase until unmatchedParenLimit && cache.get(openP - unmatchedParenBase)) {
+            return -1
+        }
+        val closeP = findMatchingParen(cleaned, openP, end)
+        if (closeP == -1) {
+            val nlIdx = cleaned.indexOf('\n', openP)
+            val stop = if (nlIdx in 0 until end) nlIdx else end
+            if (stop - openP >= 32) {
+                unmatchedParenBase = openP
+                unmatchedParenLimit = stop
+                unmatchedParens = computeUnmatchedParens(cleaned, openP, stop)
+            }
+        } else if (closeP < -1) {
+            noCloseParenBefore = -(closeP + 1)
+        }
+        return closeP
+    }
     val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
     var cachedMathPadSpan: SpanStyle? = null
     fun mathPadSpan(): SpanStyle = cachedMathPadSpan ?: SpanStyle(background = p.s1).also { cachedMathPadSpan = it }
@@ -479,7 +524,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 if (closeB >= 0) {
                     val openP = closeB + 1
                     if (openP < end && cleaned[openP] == '(' && (noCloseParenBefore < 0 || openP >= noCloseParenBefore)) {
-                        val closeP = findMatchingParen(cleaned, openP, end)
+                        val closeP = matchParen(openP)
                         if (closeP >= 0) {
                             val alt = cleaned.substring(afterB, closeB).trim()
                             val urlStr = firstNonWhitespaceToken(cleaned, closeB + 2, closeP)
@@ -492,8 +537,6 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             }
                             i = closeP + 1
                             continue
-                        } else if (closeP < -1) {
-                            noCloseParenBefore = -(closeP + 1)
                         }
                     }
                 } else {
@@ -530,7 +573,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 if (closeB >= 0) {
                     val openP = closeB + 1
                     if (openP < end && cleaned[openP] == '(' && (noCloseParenBefore < 0 || openP >= noCloseParenBefore)) {
-                        val closeP = findMatchingParen(cleaned, openP, end)
+                        val closeP = matchParen(openP)
                         if (closeP >= 0) {
                             val urlStr = WorkspaceLinkResolver.parseLinkTarget(cleaned.substring(closeB + 2, closeP))
                             if (isSafeUrl(urlStr)) {
@@ -541,8 +584,6 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                                 i = closeP + 1
                                 continue
                             }
-                        } else if (closeP < -1) {
-                            noCloseParenBefore = -(closeP + 1)
                         }
                     }
                 } else {
