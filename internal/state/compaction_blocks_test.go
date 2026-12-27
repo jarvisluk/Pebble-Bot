@@ -980,3 +980,169 @@ func TestListCompactionBlocksSince(t *testing.T) {
 		t.Fatalf("expected [b3 b4] after t2 RFC3339, got %+v", fromRFC3339)
 	}
 }
+
+func TestDistillCompactionBlocksAtomicSuccess(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "distill_success.db")
+	store, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	base := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	b1, err := store.CreateCompactionBlock(CompactionBlock{
+		BotID: "dev", SessionID: "ses_1", Tier: 1, Topic: "Step 1", Summary: "First step",
+		CreatedAt: base.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b1: %v", err)
+	}
+	b2, err := store.CreateCompactionBlock(CompactionBlock{
+		BotID: "dev", SessionID: "ses_2", Tier: 1, Topic: "Step 2", Summary: "Second step",
+		CreatedAt: base.Add(time.Minute).Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b2: %v", err)
+	}
+
+	t2, err := store.DistillCompactionBlocks(CompactionBlock{
+		BotID:         "dev",
+		SessionID:     "ses_2",
+		Tier:          2,
+		Topic:         "Distilled milestone",
+		Summary:       "Combined step 1 and step 2.",
+		ChildBlockIDs: []string{b1.ID, b2.ID},
+		CreatedAt:     base.Add(2 * time.Minute).Format(time.RFC3339Nano),
+	}, []string{b1.ID, b2.ID, "", b1.ID})
+	if err != nil {
+		t.Fatalf("DistillCompactionBlocks: %v", err)
+	}
+	if t2.ID == "" || t2.Tier != 2 {
+		t.Fatalf("unexpected distilled parent: %+v", t2)
+	}
+
+	// Verify in-memory cache state.
+	active, err := store.ListCompactionBlocks("dev", true, 10)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocks active: %v", err)
+	}
+	if len(active) != 1 || active[0].ID != t2.ID {
+		t.Fatalf("expected only %s active in cache, got %+v", t2.ID, active)
+	}
+	for _, id := range []string{b1.ID, b2.ID} {
+		got, ok := store.GetCompactionBlock(id)
+		if !ok || got.SupersededBy != t2.ID {
+			t.Fatalf("cache: expected %s.SupersededBy=%q, got %+v (ok=%v)", id, t2.ID, got, ok)
+		}
+	}
+
+	if err := store.Close(); err != nil {
+		t.Fatalf("store.Close: %v", err)
+	}
+
+	// Verify on fresh DB reopen.
+	reopened, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	activeReopened, err := reopened.ListCompactionBlocks("dev", true, 10)
+	if err != nil {
+		t.Fatalf("reopened ListCompactionBlocks active: %v", err)
+	}
+	if len(activeReopened) != 1 || activeReopened[0].ID != t2.ID {
+		t.Fatalf("expected only %s active after reopen, got %+v", t2.ID, activeReopened)
+	}
+	for _, id := range []string{b1.ID, b2.ID} {
+		got, ok := reopened.GetCompactionBlock(id)
+		if !ok || got.SupersededBy != t2.ID {
+			t.Fatalf("reopened: expected %s.SupersededBy=%q, got %+v (ok=%v)", id, t2.ID, got, ok)
+		}
+	}
+}
+
+func TestDistillCompactionBlocksRollbackLeavesChildrenActive(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "distill_rollback.db")
+	store, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	base := time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC)
+	dup, err := store.CreateCompactionBlock(CompactionBlock{
+		ID: "cmp_existing_pk", BotID: "dev", SessionID: "ses_0", Tier: 1, Topic: "Existing", Summary: "Already exists",
+		CreatedAt: base.Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create dup: %v", err)
+	}
+	b1, err := store.CreateCompactionBlock(CompactionBlock{
+		BotID: "dev", SessionID: "ses_1", Tier: 1, Topic: "Child 1", Summary: "First child",
+		CreatedAt: base.Add(time.Minute).Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b1: %v", err)
+	}
+	b2, err := store.CreateCompactionBlock(CompactionBlock{
+		BotID: "dev", SessionID: "ses_2", Tier: 1, Topic: "Child 2", Summary: "Second child",
+		CreatedAt: base.Add(2 * time.Minute).Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("create b2: %v", err)
+	}
+
+	_, err = store.DistillCompactionBlocks(CompactionBlock{
+		ID:            dup.ID,
+		BotID:         "dev",
+		SessionID:     "ses_2",
+		Tier:          2,
+		Topic:         "Conflicting T2",
+		Summary:       "Should fail on duplicate primary key.",
+		ChildBlockIDs: []string{b1.ID, b2.ID},
+		CreatedAt:     base.Add(3 * time.Minute).Format(time.RFC3339Nano),
+	}, []string{b1.ID, b2.ID})
+	if err == nil {
+		t.Fatalf("expected error from duplicate primary key insert, got nil")
+	}
+
+	// Verify zero partial T2 block and both children remain active in cache.
+	allCache, err := store.ListCompactionBlocks("dev", false, 10)
+	if err != nil {
+		t.Fatalf("ListCompactionBlocks all: %v", err)
+	}
+	if len(allCache) != 3 {
+		t.Fatalf("expected exactly 3 blocks (no partial T2) in cache, got %d: %+v", len(allCache), allCache)
+	}
+	for _, b := range allCache {
+		if b.Tier == 2 {
+			t.Fatalf("unexpected T2 block in cache after rollback: %+v", b)
+		}
+	}
+	for _, id := range []string{b1.ID, b2.ID} {
+		got, ok := store.GetCompactionBlock(id)
+		if !ok || got.SupersededBy != "" {
+			t.Fatalf("cache: expected %s to remain active (SupersededBy==\"\"), got %+v (ok=%v)", id, got, ok)
+		}
+	}
+
+	// Verify directly in SQLite as well.
+	var t2Count int
+	if err := store.ReadDB().QueryRow(`SELECT COUNT(*) FROM compaction_blocks WHERE tier = 2`).Scan(&t2Count); err != nil {
+		t.Fatalf("query t2 count: %v", err)
+	}
+	if t2Count != 0 {
+		t.Fatalf("expected 0 T2 rows in sqlite after rollback, got %d", t2Count)
+	}
+	for _, id := range []string{b1.ID, b2.ID} {
+		var supersededBy string
+		if err := store.ReadDB().QueryRow(`SELECT superseded_by FROM compaction_blocks WHERE id = ?`, id).Scan(&supersededBy); err != nil {
+			t.Fatalf("query superseded_by for %s: %v", id, err)
+		}
+		if supersededBy != "" {
+			t.Fatalf("sqlite: expected %s.superseded_by==\"\", got %q", id, supersededBy)
+		}
+	}
+}

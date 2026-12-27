@@ -1593,13 +1593,9 @@ func (h *Hub) maybeDistillCompactionBlocks(botID string) {
 		ChildBlockIDs:      childIDs,
 		CreatedAt:          h.now().UTC().Format(state.FixedWidthUTCFormat),
 	}
-	created, err := h.store.CreateCompactionBlock(t2)
-	if err != nil {
-		log.Printf("hub: failed to create T2 distilled compaction block for bot %s: %v", botID, err)
+	if _, err := h.store.DistillCompactionBlocks(t2, childIDs); err != nil {
+		log.Printf("hub: failed to distill T1 blocks %v into T2 block for bot %s: %v", childIDs, botID, err)
 		return
-	}
-	if err := h.store.SupersedeCompactionBlocks(childIDs, created.ID); err != nil {
-		log.Printf("hub: failed to supersede T1 blocks %v with %s: %v", childIDs, created.ID, err)
 	}
 }
 
