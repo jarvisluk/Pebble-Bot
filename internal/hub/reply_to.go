@@ -82,24 +82,38 @@ func (h *Hub) formatPromptWithReplyTo(botID, prompt string, replyTo *state.Messa
 		}
 	}
 	var b strings.Builder
+	growCap := len(header) + len(prompt) + 8
+	if body != "" {
+		growCap += len(label) + len(body) + 16
+		if truncated {
+			growCap += 68
+		}
+	}
+	b.Grow(growCap)
 	b.WriteString(header)
 	if body != "" {
-		b.WriteString("\n")
+		b.WriteByte('\n')
 		b.WriteString(label)
-		b.WriteString("\n")
-		for _, line := range strings.Split(body, "\n") {
+		b.WriteByte('\n')
+		rest := body
+		for {
+			line, after, hasNL := strings.Cut(rest, "\n")
+			rest = after
 			b.WriteString("> ")
 			b.WriteString(line)
-			b.WriteString("\n")
+			b.WriteByte('\n')
+			if !hasNL {
+				break
+			}
 		}
 		if truncated {
 			b.WriteString("... (truncated; search chat history if full message text is needed)\n")
 		}
 	} else {
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
 	if strings.TrimSpace(prompt) != "" {
-		b.WriteString("\n")
+		b.WriteByte('\n')
 		b.WriteString(prompt)
 	}
 	return b.String()

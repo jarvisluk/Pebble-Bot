@@ -1797,13 +1797,20 @@ func compactRoutineTextForContext(s string) string {
 	if s == "" {
 		return ""
 	}
-	lines := strings.Split(s, "\n")
 	truncated := false
-	if len(lines) > routineContextMaxLines {
-		lines = lines[:routineContextMaxLines]
-		truncated = true
+	lineCount := 1
+	end := len(s)
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			if lineCount >= routineContextMaxLines {
+				end = i
+				truncated = true
+				break
+			}
+			lineCount++
+		}
 	}
-	out := strings.Join(lines, "\n")
+	out := s[:end]
 	if len(out) > routineContextMaxRunes && utf8.RuneCountInString(out) > routineContextMaxRunes {
 		out = sliceFirstRunes(out, routineContextMaxRunes)
 		truncated = true

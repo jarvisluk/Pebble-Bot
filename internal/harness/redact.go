@@ -6,12 +6,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -70,15 +70,73 @@ func needsJSONEscape(s string) bool {
 	return false
 }
 
+const redactHex = "0123456789abcdef"
+
 func jsonEscapeInner(s string) string {
 	if !needsJSONEscape(s) {
 		return s
 	}
-	b, err := json.Marshal(s)
-	if err != nil || len(b) < 2 {
-		return s
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	start := 0
+	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			if c >= 0x20 && c != '\\' && c != '"' && c != '<' && c != '>' && c != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				b.WriteString(s[start:i])
+			}
+			switch c {
+			case '\\', '"':
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			case '\b':
+				b.WriteString(`\b`)
+			case '\f':
+				b.WriteString(`\f`)
+			default:
+				b.WriteString(`\u00`)
+				b.WriteByte(redactHex[c>>4])
+				b.WriteByte(redactHex[c&0x0f])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if start < i {
+				b.WriteString(s[start:i])
+			}
+			b.WriteRune(utf8.RuneError)
+			i += size
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			if start < i {
+				b.WriteString(s[start:i])
+			}
+			b.WriteString(`\u202`)
+			b.WriteByte(redactHex[r&0x0f])
+			i += size
+			start = i
+			continue
+		}
+		i += size
 	}
-	return string(b[1 : len(b)-1])
+	if start < len(s) {
+		b.WriteString(s[start:])
+	}
+	return b.String()
 }
 
 func appendEncodedVariants(out *[]string, seen map[string]struct{}, raw string) {

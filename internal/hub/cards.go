@@ -161,20 +161,74 @@ func sanitizeCardPromptInline(s string) string {
 }
 
 func sanitizeCardPromptBlock(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	s = strings.ReplaceAll(s, "<", "‹")
-	s = strings.ReplaceAll(s, ">", "›")
-	rawLines := strings.Split(s, "\n")
-	out := make([]string, 0, len(rawLines))
-	for _, line := range rawLines {
-		if roleHeaderLineRe.MatchString(line) {
-			out = append(out, "[quoted] "+strings.TrimSpace(line))
-		} else {
-			out = append(out, line)
+	if s == "" {
+		return ""
+	}
+	needsNorm := strings.IndexAny(s, "\r<>") >= 0
+	if !needsNorm {
+		hasRoleLine := false
+		rest := s
+		for {
+			line, after, hasNL := strings.Cut(rest, "\n")
+			rest = after
+			if roleHeaderLineRe.MatchString(line) {
+				hasRoleLine = true
+				break
+			}
+			if !hasNL {
+				break
+			}
+		}
+		if !hasRoleLine {
+			return strings.TrimSpace(s)
 		}
 	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	lineStart := 0
+	writeLine := func(raw string, addNL bool) {
+		var line string
+		if strings.IndexAny(raw, "<>") >= 0 {
+			var lb strings.Builder
+			lb.Grow(len(raw) + 4)
+			for j := 0; j < len(raw); j++ {
+				switch raw[j] {
+				case '<':
+					lb.WriteString("‹")
+				case '>':
+					lb.WriteString("›")
+				default:
+					lb.WriteByte(raw[j])
+				}
+			}
+			line = lb.String()
+		} else {
+			line = raw
+		}
+		if roleHeaderLineRe.MatchString(line) {
+			b.WriteString("[quoted] ")
+			b.WriteString(strings.TrimSpace(line))
+		} else {
+			b.WriteString(line)
+		}
+		if addNL {
+			b.WriteByte('\n')
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' {
+			writeLine(s[lineStart:i], true)
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+			lineStart = i + 1
+		} else if s[i] == '\n' {
+			writeLine(s[lineStart:i], true)
+			lineStart = i + 1
+		}
+	}
+	writeLine(s[lineStart:], false)
+	return strings.TrimSpace(b.String())
 }
 
 type ChatCardCreateRequest struct {

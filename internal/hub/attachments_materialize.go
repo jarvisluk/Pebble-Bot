@@ -299,10 +299,12 @@ func (h *Hub) ResolveMediaThumbnail(mediaID string, requestedSize int) (string, 
 	if bucket == 0 {
 		return filePath, mimeType, nil
 	}
-	if _, isImg := imageExtForMIME(strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))); !isImg {
+	rawBaseMIME, _, _ := strings.Cut(mimeType, ";")
+	baseMIME := strings.TrimSpace(rawBaseMIME)
+	if _, isImg := imageExtForMIME(strings.ToLower(baseMIME)); !isImg {
 		return filePath, mimeType, nil
 	}
-	if strings.EqualFold(strings.TrimSpace(strings.Split(mimeType, ";")[0]), "image/webp") {
+	if strings.EqualFold(baseMIME, "image/webp") {
 		return filePath, mimeType, nil
 	}
 	thumbDir := h.mediaThumbsDir()

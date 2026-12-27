@@ -105,7 +105,8 @@ func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.Atta
 		}
 		return meta
 	}
-	ext, baseMIME := strings.ToLower(filepath.Ext(filename)), strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	rawBaseMIME, _, _ := strings.Cut(mimeType, ";")
+	ext, baseMIME := strings.ToLower(filepath.Ext(filename)), strings.ToLower(strings.TrimSpace(rawBaseMIME))
 	if baseMIME == "application/pdf" || ext == ".pdf" {
 		if pages := estimatePDFPages(filePath); pages > 0 {
 			meta.PageCount, meta.Summary = pages, fmt.Sprintf("%d pages", pages)

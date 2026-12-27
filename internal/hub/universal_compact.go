@@ -1185,33 +1185,36 @@ func formatAnchoredSummaryText(p parsedCompactionSummary) string {
 
 func parseAnchoredSummarySections(summary string) (goal string, decisions, activeErrors []string) {
 	section := ""
-	for _, rawLine := range strings.Split(summary, "\n") {
+	rest := summary
+	for {
+		rawLine, after, hasNL := strings.Cut(rest, "\n")
+		rest = after
 		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
+		if line != "" {
+			switch {
+			case strings.HasPrefix(line, "Goal:"):
+				section = ""
+				if g := strings.TrimSpace(strings.TrimPrefix(line, "Goal:")); g != "" && goal == "" {
+					goal = g
+				}
+			case line == "Confirmed decisions:":
+				section = "decisions"
+			case line == "Active errors:":
+				section = "errors"
+			case strings.HasPrefix(line, "- "):
+				if item := strings.TrimSpace(strings.TrimPrefix(line, "- ")); item != "" {
+					if section == "decisions" {
+						decisions = append(decisions, item)
+					} else if section == "errors" {
+						activeErrors = append(activeErrors, item)
+					}
+				}
+			default:
+				section = ""
+			}
 		}
-		switch {
-		case strings.HasPrefix(line, "Goal:"):
-			section = ""
-			if g := strings.TrimSpace(strings.TrimPrefix(line, "Goal:")); g != "" && goal == "" {
-				goal = g
-			}
-		case line == "Confirmed decisions:":
-			section = "decisions"
-		case line == "Active errors:":
-			section = "errors"
-		case strings.HasPrefix(line, "- "):
-			item := strings.TrimSpace(strings.TrimPrefix(line, "- "))
-			if item == "" {
-				continue
-			}
-			if section == "decisions" {
-				decisions = append(decisions, item)
-			} else if section == "errors" {
-				activeErrors = append(activeErrors, item)
-			}
-		default:
-			section = ""
+		if !hasNL {
+			break
 		}
 	}
 	return goal, decisions, activeErrors
@@ -1283,10 +1286,16 @@ func parsePebbleCompactOutput(raw string) parsedCompactionSummary {
 }
 
 func deriveTopicFromText(text string) string {
-	for _, line := range strings.Split(text, "\n") {
+	rest := text
+	for {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		rest = after
 		clean := strings.TrimSpace(strings.TrimLeft(line, "#*- "))
 		if clean != "" {
 			return truncateRunes(clean, 80)
+		}
+		if !hasNL {
+			break
 		}
 	}
 	return "Session checkpoint"
