@@ -77,59 +77,73 @@ func isURLLikeKey(key string) bool {
 		strings.HasSuffix(k, "href") || strings.HasSuffix(k, "link") || strings.HasSuffix(k, "uri")
 }
 
-func validateCardText(field, val string, maxLen int, strictData bool) error {
+func validateCardTextReason(val string, maxLen int, strictData bool) string {
 	if maxLen > 0 && utf8.RuneCountInString(val) > maxLen {
-		return fmt.Errorf("%s exceeds maximum length of %d characters", field, maxLen)
+		return fmt.Sprintf("exceeds maximum length of %d characters", maxLen)
 	}
 	if isDangerousURLScheme(val, strictData) {
-		return fmt.Errorf("%s contains a disallowed URL scheme", field)
+		return "contains a disallowed URL scheme"
 	}
 	if strings.Contains(val, "](") {
 		for _, m := range markdownLinkTargetRe.FindAllStringSubmatch(val, -1) {
 			if len(m) > 1 && isDangerousURLScheme(m[1], true) {
-				return fmt.Errorf("%s contains a disallowed URL scheme in link", field)
+				return "contains a disallowed URL scheme in link"
 			}
 		}
 	}
 	if strings.IndexByte(val, '=') >= 0 {
 		for _, m := range htmlAttrURLRe.FindAllStringSubmatch(val, -1) {
 			if len(m) > 1 && isDangerousURLScheme(m[1], true) {
-				return fmt.Errorf("%s contains a disallowed URL scheme in attribute", field)
+				return "contains a disallowed URL scheme in attribute"
 			}
 		}
+	}
+	return ""
+}
+
+func validateCardText(field, val string, maxLen int, strictData bool) error {
+	if reason := validateCardTextReason(val, maxLen, strictData); reason != "" {
+		return fmt.Errorf("%s %s", field, reason)
 	}
 	return nil
 }
 
 func validateCardPayloadURLs(field string, v any) error {
+	if pathSuffix, reason := validateCardPayloadURLsRaw(v); reason != "" {
+		return fmt.Errorf("%s%s %s", field, pathSuffix, reason)
+	}
+	return nil
+}
+
+func validateCardPayloadURLsRaw(v any) (string, string) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, sub := range x {
 			if s, ok := sub.(string); ok {
-				if isURLLikeKey(k) && isDangerousURLScheme(s, true) {
-					return fmt.Errorf("%s.%s contains a disallowed URL scheme", field, k)
+				if isDangerousURLScheme(s, true) && isURLLikeKey(k) {
+					return "." + k, "contains a disallowed URL scheme"
 				}
-				if err := validateCardText(field+"."+k, s, 0, false); err != nil {
-					return err
+				if reason := validateCardTextReason(s, 0, false); reason != "" {
+					return "." + k, reason
 				}
 				continue
 			}
-			if err := validateCardPayloadURLs(field+"."+k, sub); err != nil {
-				return err
+			if suffix, reason := validateCardPayloadURLsRaw(sub); reason != "" {
+				return "." + k + suffix, reason
 			}
 		}
 	case []any:
 		for i, sub := range x {
-			if err := validateCardPayloadURLs(fmt.Sprintf("%s[%d]", field, i), sub); err != nil {
-				return err
+			if suffix, reason := validateCardPayloadURLsRaw(sub); reason != "" {
+				return fmt.Sprintf("[%d]%s", i, suffix), reason
 			}
 		}
 	case string:
-		if err := validateCardText(field, x, 0, false); err != nil {
-			return err
+		if reason := validateCardTextReason(x, 0, false); reason != "" {
+			return "", reason
 		}
 	}
-	return nil
+	return "", ""
 }
 
 func sanitizeCardPromptInline(s string) string {

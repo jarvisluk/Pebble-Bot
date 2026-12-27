@@ -293,3 +293,23 @@ func BenchmarkValidateCardText_Clean(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkValidateCardPayloadURLs_Clean(b *testing.B) {
+	payload := map[string]any{
+		"env":     "production",
+		"service": "bot-hub",
+		"version": "v0.3.111",
+		"notes":   "All health checks passed with zero regressions",
+		"items": []any{
+			map[string]any{"label": "API", "status": "ok", "latency": "12ms"},
+			map[string]any{"label": "DB", "status": "ok", "latency": "3ms"},
+			map[string]any{"label": "Mesh", "status": "ok", "latency": "8ms"},
+		},
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if err := validateCardPayloadURLs("payload", payload); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
