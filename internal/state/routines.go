@@ -180,12 +180,20 @@ func (s *Store) LatestRoutineRunsBatch(botIDs []string) map[string]map[string]Ro
 		`
 		SELECT `+routineRunSelectCols+`
 		FROM (
-			SELECT `+routineRunSelectCols+`,
-			       ROW_NUMBER() OVER (PARTITION BY bot_id, routine_id ORDER BY started_at DESC, rowid DESC) AS rn
-			FROM routine_runs
-			WHERE bot_id IN (`+strings.Join(placeholders, ",")+`)
-		)
-		WHERE rn = 1
+			SELECT (
+				SELECT r2.rowid
+				FROM routine_runs r2
+				WHERE r2.bot_id = d.bot_id AND r2.routine_id = d.routine_id
+				ORDER BY r2.started_at DESC, r2.rowid DESC
+				LIMIT 1
+			) AS latest_rowid
+			FROM (
+				SELECT DISTINCT bot_id, routine_id
+				FROM routine_runs
+				WHERE bot_id IN (`+strings.Join(placeholders, ",")+`)
+			) d
+		) x
+		JOIN routine_runs ON routine_runs.rowid = x.latest_rowid
 	`,
 		args...,
 	)
@@ -233,24 +241,31 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		s.routineErrCache.put(cacheKey, cacheVer, 0, 128)
 		return 0
 	}
-	failed, placeholders, args := make(map[string]struct{}, len(uniqRoutines)), make([]string, len(uniqRoutines)), make([]any, 0, len(uniqRoutines)+1)
-	args = append(args, botID)
+	failed := make(map[string]struct{}, len(uniqRoutines))
+	valueTerms := make([]string, len(uniqRoutines))
+	queryArgs := make([]any, 0, len(uniqRoutines)+1)
 	for i, id := range uniqRoutines {
-		placeholders[i], args = "?", append(args, id)
+		valueTerms[i] = "(?)"
+		queryArgs = append(queryArgs, id)
 	}
+	queryArgs = append(queryArgs, botID)
 	acks, _ := s.ListRoutineErrorAcks(botID)
 	if rows, err := s.reader().Query(
 		`
-		SELECT routine_id, id, status
-		FROM (
-			SELECT routine_id, id, status,
-			       ROW_NUMBER() OVER (PARTITION BY routine_id ORDER BY started_at DESC, rowid DESC) AS rn
-			FROM routine_runs
-			WHERE bot_id = ? AND routine_id IN (`+strings.Join(placeholders, ",")+`)
-		)
-		WHERE rn = 1 AND status = 'error'
+		WITH target(rid) AS (VALUES `+strings.Join(valueTerms, ",")+`)
+		SELECT r.routine_id, r.id, r.status
+		FROM target
+		JOIN routine_runs r
+		  ON r.rowid = (
+			SELECT r2.rowid
+			FROM routine_runs r2
+			WHERE r2.bot_id = ? AND r2.routine_id = target.rid
+			ORDER BY r2.started_at DESC, r2.rowid DESC
+			LIMIT 1
+		  )
+		WHERE r.status = 'error'
 	`,
-		args...,
+		queryArgs...,
 	); err == nil {
 		for rows.Next() {
 			var rid, runID, status string

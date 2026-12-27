@@ -455,7 +455,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		WHERE id = (
 			SELECT owner_id
 			FROM harness_bindings
-			WHERE owner_kind = ? AND runtime_session_id = ?
+			WHERE owner_kind = ? AND runtime_session_id = ? AND runtime_session_id != ''
 			ORDER BY updated_at DESC LIMIT 1
 		)
 		LIMIT 1
