@@ -148,7 +148,11 @@ struct DesktopView: View {
             }.ignoresSafeArea(.keyboard).allowsHitTesting(false)
             Group {
                 if standalone {
+                    #if os(iOS)
+                    let standaloneIgnoresSafeArea = desktopFullscreen
+                    #else
                     let standaloneIgnoresSafeArea = DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: desktopFullscreen && windowFsCtrl.currentWindowFullscreen)
+                    #endif
                     NavigationStack {
                         stageBody
                             .frame(maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(standaloneIgnoresSafeArea).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen).hubDesktopChromeHidden(desktopFullscreen)

@@ -312,8 +312,9 @@ struct StageDesktopCanvas: View {
         return target.hasPrefix("host:") ? String(target.dropFirst(5)) : target
     }
     var body: some View {
-        let canvas = VStack(spacing: 0) {
-            if hasTopBanner {
+        let canvas = ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                if hasTopBanner {
                 VStack(spacing: 0) {
                     if hub.activeDesktopTarget.temporary {
                         let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target])).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText)
@@ -365,8 +366,10 @@ struct StageDesktopCanvas: View {
                     if showAccessibilityBanner { accessibilityBanner.padding(.horizontal, 12).padding(.top, 8) }
                 }.padding(.top, fullscreenSafeInsets.top).padding(.leading, fullscreenSafeInsets.leading).padding(.trailing, fullscreenSafeInsets.trailing)
             }
-            stageView
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                stageView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             if showText && !inputReadOnly {
                 desktopTextBar.environment(\.colorScheme, .dark).environment(\.palette, Palette.dark).padding(.leading, 12 + fullscreenSafeInsets.leading).padding(.trailing, 12 + fullscreenSafeInsets.trailing).padding(.top, 8).padding(.bottom, 8 + (draftFocused ? 0 : fullscreenSafeInsets.bottom))
             } else if platformIsTouch && showShortcutBar && !inputReadOnly {
@@ -606,6 +609,7 @@ struct StageDesktopCanvas: View {
                         .padding(.leading, fullscreenSafeInsets.leading)
                         .padding(.trailing, fullscreenSafeInsets.trailing)
                         .padding(.bottom, (state == .reconnecting ? 58 : 0) + (showText ? 0 : fullscreenSafeInsets.bottom))
+                        .zIndex(50)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -878,7 +882,7 @@ struct StageDesktopCanvas: View {
                         if !inputReadOnly {
                             feedbackCount += 1
                             showText.toggle()
-                            if showText { draftFocused = true }
+                            draftFocused = showText
                         }
                     }
                 },
@@ -1494,7 +1498,6 @@ struct StageDesktopCanvas: View {
                 }
             )
             .frame(width: 1, height: 1)
-            .opacity(0.01)
             .allowsHitTesting(false)
         )
     }

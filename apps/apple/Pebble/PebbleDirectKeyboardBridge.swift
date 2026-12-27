@@ -51,11 +51,17 @@ public struct PebbleDirectKeyboardBridge: UIViewRepresentable {
         tf.tintColor = .clear
         tf.textColor = .clear
         tf.backgroundColor = .clear
-        tf.alpha = 0.01
+        // Keep alpha = 1.0 (visually invisible via clear colors inside a 1x1 frame) so UIKit
+        // never treats the hidden responder as non-interactive (alpha < 0.01) and drops focus.
+        tf.alpha = 1.0
         tf.isAccessibilityElement = false
         tf.delegate = context.coordinator
         tf.onEmptyDeleteBackward = { [weak coordinator = context.coordinator] in
             coordinator?.onSpecialKey("Backspace")
+        }
+        tf.onMovedToWindow = { [weak tf, weak coordinator = context.coordinator] in
+            guard let tf, let coordinator else { return }
+            coordinator.syncFocusIfNeeded(on: tf)
         }
         tf.addTarget(
             context.coordinator,
@@ -69,28 +75,16 @@ public struct PebbleDirectKeyboardBridge: UIViewRepresentable {
         context.coordinator.onCommitText = onCommitText
         context.coordinator.onSpecialKey = onSpecialKey
         context.coordinator.onKeyboardDismissed = onKeyboardDismissed
-
-        if isActive {
-            if !uiView.isFirstResponder && uiView.window != nil {
-                DispatchQueue.main.async {
-                    if self.isActive && !uiView.isFirstResponder && uiView.window != nil {
-                        uiView.becomeFirstResponder()
-                    }
-                }
-            }
-        } else if uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                if !self.isActive && uiView.isFirstResponder {
-                    uiView.resignFirstResponder()
-                }
-            }
-        }
+        context.coordinator.desiredActive = isActive
+        context.coordinator.syncFocusIfNeeded(on: uiView)
     }
 
     public final class Coordinator: NSObject, UITextFieldDelegate {
         var onCommitText: (String) -> Void
         var onSpecialKey: (String) -> Void
         var onKeyboardDismissed: (() -> Void)?
+        var desiredActive: Bool = false
+        private var pendingFocusSync = false
         private var isFlushing = false
 
         init(
@@ -101,6 +95,30 @@ public struct PebbleDirectKeyboardBridge: UIViewRepresentable {
             self.onCommitText = onCommitText
             self.onSpecialKey = onSpecialKey
             self.onKeyboardDismissed = onKeyboardDismissed
+        }
+
+        @MainActor
+        func syncFocusIfNeeded(on textField: PebbleDirectInputTextField) {
+            if desiredActive {
+                guard !textField.isFirstResponder, textField.window != nil else { return }
+                guard !pendingFocusSync else { return }
+                pendingFocusSync = true
+                DispatchQueue.main.async { [weak self, weak textField] in
+                    guard let self else { return }
+                    self.pendingFocusSync = false
+                    guard let textField, self.desiredActive, !textField.isFirstResponder, textField.window != nil else { return }
+                    _ = textField.becomeFirstResponder()
+                }
+            } else if textField.isFirstResponder {
+                guard !pendingFocusSync else { return }
+                pendingFocusSync = true
+                DispatchQueue.main.async { [weak self, weak textField] in
+                    guard let self else { return }
+                    self.pendingFocusSync = false
+                    guard let textField, !self.desiredActive, textField.isFirstResponder else { return }
+                    _ = textField.resignFirstResponder()
+                }
+            }
         }
 
         @objc func editingChanged(_ textField: UITextField) {
@@ -128,6 +146,9 @@ public struct PebbleDirectKeyboardBridge: UIViewRepresentable {
 
         public func textFieldDidEndEditing(_ textField: UITextField) {
             textField.text = ""
+            // Ignore transient resigns when SwiftUI briefly detaches the view during layout.
+            guard textField.window != nil, desiredActive else { return }
+            desiredActive = false
             onKeyboardDismissed?()
         }
 
@@ -147,6 +168,14 @@ public struct PebbleDirectKeyboardBridge: UIViewRepresentable {
 
 public final class PebbleDirectInputTextField: UITextField {
     public var onEmptyDeleteBackward: (() -> Void)?
+    public var onMovedToWindow: (() -> Void)?
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onMovedToWindow?()
+        }
+    }
 
     public override func deleteBackward() {
         let isEmptyAndUnmarked = (text ?? "").isEmpty && markedTextRange == nil

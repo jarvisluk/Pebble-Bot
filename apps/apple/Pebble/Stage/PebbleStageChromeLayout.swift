@@ -713,7 +713,7 @@ public struct PebbleStageCompactTopPill: View {
         #if os(macOS)
         return 30
         #else
-        return 36
+        return 40
         #endif
     }
 

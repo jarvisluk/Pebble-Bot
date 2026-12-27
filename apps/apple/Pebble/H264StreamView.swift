@@ -404,7 +404,7 @@ struct DesktopStreamCallbacks {
 }
 #if os(iOS)
 final class SampleBufferCanvasView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }; var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }; override init(frame: CGRect) { super.init(frame: frame); displayLayer.videoGravity = .resizeAspect; backgroundColor = .black }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }; var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }; override init(frame: CGRect) { super.init(frame: frame); displayLayer.videoGravity = .resizeAspect; isOpaque = false; backgroundColor = .clear; displayLayer.backgroundColor = UIColor.clear.cgColor }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 struct H264DisplayView: UIViewRepresentable {
     let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0
