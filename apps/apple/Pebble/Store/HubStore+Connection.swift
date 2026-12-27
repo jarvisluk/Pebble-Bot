@@ -386,6 +386,7 @@ extension HubStore {
 
         var mixedCandidates: [PebbleEndpointRaceCandidate<RacedEndpointWinner>] = []
         var seenHTTP = Set<String>()
+        var privateLanCandidateIDs = Set<String>()
 
         func appendHTTPCandidate(id: String, rawAddr: String, rawToken: String, isStandby: Bool, forceCachedPriority: Bool = false) {
             let norm = normalizeAddress(rawAddr)
@@ -393,6 +394,9 @@ extension HubStore {
             let dedupKey = norm.cleanAddress.lowercased()
             guard seenHTTP.insert(dedupKey).inserted else { return }
             let isLan = isPrivateLANHTTPAddress(norm.cleanAddress)
+            if isLan {
+                privateLanCandidateIDs.insert(id)
+            }
             let priority: PebbleEndpointRacePriority = forceCachedPriority
                 ? .cachedWinner
                 : (isLan ? .lanDirect : .remoteFallback)
@@ -512,7 +516,7 @@ extension HubStore {
                             timeout: 10
                         )
                     } catch let he as HubError where he.unauthorized {
-                        if he.isPeerTokenMismatch { throw he }
+                        if he.isPeerTokenMismatch || he.code == HubError.codeAuthRevoked { throw he }
                         if let matchedPeer = PebbleMeshURL.extractPeerID(matchedNorm.cleanAddress)?.lowercased(),
                            let primaryPID = primaryPeerID?.lowercased(),
                            !matchedPeer.isEmpty, !primaryPID.isEmpty,
@@ -541,9 +545,9 @@ extension HubStore {
         if mixedCandidates.count > 1 || (mixedCandidates.count == 1 && (isTunnelPrimary || !bonjourLANURLs.isEmpty || cachedRoute != nil)) {
             do {
                 let onCellular = DesktopNetworkPathMonitor.shared.isCellularOnly
-                let hasRemoteCandidate = mixedCandidates.contains { $0.priority == .remoteFallback || $0.id == "tunnel-race" }
+                let hasRemoteCandidate = mixedCandidates.contains { !privateLanCandidateIDs.contains($0.id) }
                 let effectiveCandidates = (onCellular && hasRemoteCandidate)
-                    ? mixedCandidates.filter { $0.id == "tunnel-race" || $0.priority == .remoteFallback }
+                    ? mixedCandidates.filter { !privateLanCandidateIDs.contains($0.id) }
                     : mixedCandidates
                 let winner = try await PebbleEndpointRacer.race(
                     candidates: effectiveCandidates,

@@ -88,4 +88,29 @@ func TestProbeRaceOutcomeOnce_StructuredHeadersAndTunnelResp(t *testing.T) {
 			t.Fatalf("unexpected auth_revoked tunnelResp: %+v", resp)
 		}
 	})
+
+	t.Run("legacy_401_symmetric_prefix_match_stays_auth_revoked", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Pebble-Peer-Id", "12d3koow")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		}))
+		defer srv.Close()
+
+		out := raceDialOutcome{
+			dial: func(ctx context.Context) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			},
+			token:        "revoked-tok",
+			matchedLink:  "pebble://mesh/12d3koowprimarypeer@127.0.0.1:4433",
+			targetPeerID: "12d3koowprimarypeer",
+		}
+		err := probeRaceOutcomeOnce(context.Background(), out, "/api/health", 2*time.Second)
+		resp := tunnelRespFromError(sanitizeRaceProbeError(err, 2*time.Second))
+		if resp.ErrorCode != errCodeAuthRevoked || resp.Retryable {
+			t.Fatalf("symmetric prefix match must stay auth_revoked, got %+v", resp)
+		}
+	})
 }

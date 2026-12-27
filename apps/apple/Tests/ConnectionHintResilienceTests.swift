@@ -137,7 +137,10 @@ enum ConnectionHintResilienceTests {
         expectTrue(androidSrc.contains("/api/auth/upgrade-device-token"), "Android supports silent legacy apiToken upgrade to cluster deviceToken")
         expectTrue(storeSrc.contains("guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else"), "Store.performAPI guards empty baseURL")
         expectTrue(storeSrc.contains("waitForSilentReconnectIfNeeded"), "Apple Store.performAPI gates requests during silent reconnect")
-        expectTrue(storeSrc.contains("runSilentReconnectOnce()"), "Apple Store provides single-flight silent reconnect gate")
+        expectTrue(storeSrc.contains("func runSilentReconnectOnce("), "Apple Store provides single-flight silent reconnect gate")
+        expectTrue(storeSrc.contains("ProfileRouteHintsStore.shared.demotePeer("), "Apple runtime silent reconnect demotes offending peer before reconnecting")
+        expectTrue(iosSrc.contains("he.code == HubError.codeAuthRevoked"), "Apple connectProfile preserves explicit auth_revoked without rewriting to peer_token_mismatch")
+        expectTrue(iosSrc.contains("privateLanCandidateIDs"), "Apple cellular filtering preserves cached WAN HTTPS routes")
         expectTrue(iosSrc.contains("beginSilentReconnectGate()"), "Apple reconnect(silent: true) engages silent reconnect gate")
         expectTrue(androidSrc.contains("beginSilentReconnectGate()"), "Android reconnectImpl(silent = true) engages silent reconnect gate")
         if let appleBotsSrc = try? String(contentsOfFile: "\(root)/apps/apple/Pebble/Store/HubStore+Bots.swift", encoding: .utf8) {

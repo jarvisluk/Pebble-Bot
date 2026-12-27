@@ -445,41 +445,37 @@ class PebbleStore(context: Context) {
     }
 
     internal suspend fun runSilentReconnectOnce(error: HubException? = null): Boolean {
-        val existing = synchronized(silentReconnectGateLock) { inFlightSilentReconnect }
-        if (existing != null) return existing.await()
-        val created = CompletableDeferred<Boolean>()
-        val isOwner = synchronized(silentReconnectGateLock) {
-            val cur = inFlightSilentReconnect
-            if (cur != null) {
-                false
+        val (deferred, isOwner) = synchronized(silentReconnectGateLock) {
+            val existing = inFlightSilentReconnect
+            if (existing != null) {
+                existing to false
             } else {
+                val created = CompletableDeferred<Boolean>()
                 inFlightSilentReconnect = created
-                true
+                created to true
             }
         }
-        if (!isOwner) {
-            return synchronized(silentReconnectGateLock) { inFlightSilentReconnect }?.await() ?: false
-        }
+        if (!isOwner) return deferred.await()
         return withContext(Dispatchers.Main) {
             beginSilentReconnectGate()
             try {
                 val activeCur = activeServer
-                if (error != null && activeCur != null && !isEphemeralSession) {
+                if (error != null && (error.isPeerTokenMismatch || error.unauthorized) && activeCur != null && !isEphemeralSession) {
                     extractUnauthorizedPeerShortId(error)?.let { offendingPeer ->
                         ProfileRouteHintsStore.forPrefs(prefs).demotePeer(activeCur.id, offendingPeer)
                     }
                 }
                 reconnect(silent = true)
                 val ok = isConnected && baseURL.isNotEmpty()
-                created.complete(ok)
+                deferred.complete(ok)
                 ok
             } catch (t: Throwable) {
-                created.complete(false)
+                deferred.complete(false)
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 false
             } finally {
                 synchronized(silentReconnectGateLock) {
-                    if (inFlightSilentReconnect === created) {
+                    if (inFlightSilentReconnect === deferred) {
                         inFlightSilentReconnect = null
                     }
                 }

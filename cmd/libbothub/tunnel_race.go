@@ -761,7 +761,10 @@ func probeRaceOutcomeOnce(ctx context.Context, out raceDialOutcome, probePath st
 			peerID = raceOutcomePeerID(out.matchedLink)
 		}
 		if code == "" || code == "unauthorized" || code == "invalid_token" || code == "missing_token" {
-			if out.targetPeerID != "" && peerID != "" && !strings.EqualFold(out.targetPeerID, peerID) && !strings.HasPrefix(strings.ToLower(peerID), strings.ToLower(out.targetPeerID)) {
+			if out.targetPeerID != "" && peerID != "" &&
+				!strings.EqualFold(out.targetPeerID, peerID) &&
+				!strings.HasPrefix(strings.ToLower(peerID), strings.ToLower(out.targetPeerID)) &&
+				!strings.HasPrefix(strings.ToLower(out.targetPeerID), strings.ToLower(peerID)) {
 				code = errCodePeerTokenMismatch
 			} else {
 				code = errCodeAuthRevoked

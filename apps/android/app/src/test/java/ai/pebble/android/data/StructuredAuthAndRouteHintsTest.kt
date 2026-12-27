@@ -142,4 +142,34 @@ class StructuredAuthAndRouteHintsTest {
         // TTL expiry (>24h)
         assertNull(store.load("p2", nowMs = now + ProfileRouteHintsStore.DEFAULT_TTL_MS + 10_000L))
     }
+
+    @Test
+    fun saveDirectMeshHintPreservesExistingMeshLinksAndPromoteClearsDemotionWithin30s() {
+        val prefs = InMemorySharedPreferences()
+        val now = 1_700_000_000_000L
+        val store = ProfileRouteHintsStore(prefs, maxProfiles = 4)
+        val linkA = "pebble://mesh/peera@192.168.1.10:4433"
+        val linkB = "pebble://mesh/peerb@192.168.1.11:4433"
+        val linkDirect = "pebble://mesh/peerc@192.168.1.12:4433"
+
+        store.saveMeshHints("p1", links = listOf(linkA, linkB), directMeshLink = null, nowMs = now)
+        store.demotePeer("p1", "peera", cooldownMs = 120_000L, nowMs = now + 1_000L)
+        assertEquals(linkB, store.orderedMeshLinks("p1", nowMs = now + 2_000L).first())
+
+        // Promote linkA within 30s even though it is already first in stored meshEntryLinks.
+        store.promoteMeshLink("p1", linkA, nowMs = now + 3_000L)
+        val reloaded = ProfileRouteHintsStore(prefs, maxProfiles = 4)
+        assertTrue(reloaded.load("p1", nowMs = now + 4_000L)?.demotedPeers.orEmpty().isEmpty())
+        assertEquals(linkA, reloaded.orderedMeshLinks("p1", nowMs = now + 4_000L).first())
+
+        // saveMeshHints(links = null, directMeshLink = d) preserves existing multi-host meshEntryLinks.
+        reloaded.saveMeshHints("p1", links = null, directMeshLink = linkDirect, nowMs = now + 5_000L)
+        val afterDirect = reloaded.load("p1", nowMs = now + 6_000L)
+        assertEquals(linkDirect, afterDirect?.directMeshLink)
+        assertEquals(listOf(linkA, linkB), afterDirect?.meshEntryLinks)
+
+        // When no meshEntryLinks exist yet, directMeshLink still seeds meshEntryLinks.
+        reloaded.saveMeshHints("p2", links = null, directMeshLink = linkDirect, nowMs = now + 7_000L)
+        assertEquals(listOf(linkDirect), reloaded.load("p2", nowMs = now + 8_000L)?.meshEntryLinks)
+    }
 }

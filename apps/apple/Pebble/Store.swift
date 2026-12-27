@@ -106,7 +106,7 @@ final class HubStore {
         silentReconnectWaiters.removeAll()
         for (_, cont) in waiters { cont.resume() }
     }
-    func runSilentReconnectOnce() async -> Bool {
+    func runSilentReconnectOnce(error: HubError? = nil) async -> Bool {
         if let existing = inFlightSilentReconnectTask {
             return await existing.value
         }
@@ -116,6 +116,11 @@ final class HubStore {
             defer {
                 self.inFlightSilentReconnectTask = nil
                 self.endSilentReconnectGate()
+            }
+            if let error, (error.isPeerTokenMismatch || error.unauthorized),
+               let active = self.activeServer, !self.ephemeralPrefs, !active.id.isEmpty,
+               let offendingPeer = Self.extractUnauthorizedPeerShortID(from: error) {
+                ProfileRouteHintsStore.shared.demotePeer(profileId: active.id, peerId: offendingPeer)
             }
             await self.reconnect(silent: true)
             return self.isConnected && !self.baseURL.isEmpty
@@ -408,7 +413,7 @@ final class HubStore {
                 throw err
             }
             if !bypassGate && (err.isPeerTokenMismatch || err.isTunnelTransient) && (managedMode || activeServer != nil) {
-                let reconnected = await runSilentReconnectOnce()
+                let reconnected = await runSilentReconnectOnce(error: err)
                 if idempotent && reconnected && isConnected && !baseURL.isEmpty {
                     return try await op(api)
                 }
@@ -416,7 +421,7 @@ final class HubStore {
             throw err
         } catch {
             if !bypassGate && idempotent && isRetryableTunnelError(error) && (managedMode || activeServer != nil) {
-                let reconnected = await runSilentReconnectOnce()
+                let reconnected = await runSilentReconnectOnce(error: error as? HubError)
                 if reconnected && isConnected && !baseURL.isEmpty {
                     return try await op(api)
                 }

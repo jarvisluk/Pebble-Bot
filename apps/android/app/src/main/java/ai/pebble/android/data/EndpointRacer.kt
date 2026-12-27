@@ -413,14 +413,16 @@ internal class ProfileRouteHintsStore(
             }
         }
         val cleanedDirect = directMeshLink?.trim()?.takeIf { isMeshLink(it) }?.let { canonicalizeMeshUrl(it) }
-        if (cleanedLinks.isEmpty() && cleanedDirect != null) {
-            cleanedLinks.add(cleanedDirect)
-        }
         if (cleanedLinks.isEmpty() && cleanedDirect == null) return
         synchronized(lock) {
             ensureLoadedLocked()
             val cur = records[pid] ?: ProfileRouteHintRecord(profileId = pid, updatedAtMs = nowMs)
-            val nextLinks = if (cleanedLinks.isEmpty()) cur.meshEntryLinks else cleanedLinks
+            val nextLinks = when {
+                cleanedLinks.isNotEmpty() -> cleanedLinks
+                cur.meshEntryLinks.isNotEmpty() -> cur.meshEntryLinks
+                cleanedDirect != null -> listOf(cleanedDirect)
+                else -> emptyList()
+            }
             val nextDirect = cleanedDirect ?: cur.directMeshLink
             if (cur.meshEntryLinks == nextLinks && cur.directMeshLink == nextDirect && (nowMs - cur.updatedAtMs) < 30_000L) {
                 return

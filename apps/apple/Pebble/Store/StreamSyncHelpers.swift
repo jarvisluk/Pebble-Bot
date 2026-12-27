@@ -478,15 +478,21 @@ final class ProfileRouteHintsStore: @unchecked Sendable {
             guard let d = directMeshLink?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isMeshLink(d) else { return nil }
             return d
         }()
-        if cleanedLinks.isEmpty, let d = cleanedDirect {
-            cleanedLinks.append(d)
-        }
         guard !cleanedLinks.isEmpty || cleanedDirect != nil else { return }
         lock.lock()
         defer { lock.unlock() }
         ensureLoadedLocked()
         var rec = records[pid] ?? ProfileRouteHintRecord(profileId: pid, updatedAt: now)
-        let nextLinks = cleanedLinks.isEmpty ? rec.meshEntryLinks : cleanedLinks
+        let nextLinks: [String]
+        if !cleanedLinks.isEmpty {
+            nextLinks = cleanedLinks
+        } else if !rec.meshEntryLinks.isEmpty {
+            nextLinks = rec.meshEntryLinks
+        } else if let d = cleanedDirect {
+            nextLinks = [d]
+        } else {
+            nextLinks = []
+        }
         let nextDirect = cleanedDirect ?? rec.directMeshLink
         if rec.meshEntryLinks == nextLinks && rec.directMeshLink == nextDirect && (now - rec.updatedAt) < 30 {
             return
@@ -515,15 +521,17 @@ final class ProfileRouteHintsStore: @unchecked Sendable {
         if cur.count > Self.defaultMaxMeshLinks {
             cur = Array(cur.prefix(Self.defaultMaxMeshLinks))
         }
+        var nextDemoted = rec.demotedPeers
         if let matchedPeer = Self.extractPeerID(from: clean) {
-            for k in Array(rec.demotedPeers.keys) where Self.peerMatches(k, target: matchedPeer) {
-                rec.demotedPeers.removeValue(forKey: k)
+            for k in Array(nextDemoted.keys) where Self.peerMatches(k, target: matchedPeer) {
+                nextDemoted.removeValue(forKey: k)
             }
         }
-        if rec.meshEntryLinks == cur && (now - rec.updatedAt) < 30 {
+        if rec.meshEntryLinks == cur && rec.demotedPeers == nextDemoted && (now - rec.updatedAt) < 30 {
             return
         }
         rec.meshEntryLinks = cur
+        rec.demotedPeers = nextDemoted
         rec.updatedAt = now
         records[pid] = rec
         persistLocked()

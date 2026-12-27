@@ -24,8 +24,46 @@ enum ProfileRouteHintsTests {
 
     static func main() {
         testLazyMigrationDemoteInvalidateLRUAndTTL()
+        testPromoteWithin30sClearsDemotionAndSaveDirectPreservesMeshLinks()
         print("ProfileRouteHintsTests: \(passed) passed, \(failed) failed")
         if failed > 0 { exit(1) }
+    }
+
+    private static func testPromoteWithin30sClearsDemotionAndSaveDirectPreservesMeshLinks() {
+        let suiteName = "pebble.test.routeHints.regressions.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            failed += 1
+            fputs("FAIL: could not create UserDefaults suite\n", stderr)
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now: TimeInterval = 1_700_000_000
+        let store = ProfileRouteHintsStore(userDefaults: defaults, maxProfiles: 4)
+        let linkA = "pebble://mesh/peera@192.168.1.10:4433"
+        let linkB = "pebble://mesh/peerb@192.168.1.11:4433"
+        let linkDirect = "pebble://mesh/peerc@192.168.1.12:4433"
+
+        // Seed two mesh links (linkA is already first).
+        store.saveMeshHints(profileId: "p1", links: [linkA, linkB], directMeshLink: nil, now: now)
+        // Demote peera, then immediately promote linkA within 30s even though linkA is already first in meshEntryLinks.
+        store.demotePeer(profileId: "p1", peerId: "peera", cooldownSec: 120, now: now + 1)
+        expectEqual(store.orderedMeshLinks(profileId: "p1", now: now + 2).first, linkB, "demoted first peer moves behind peerb")
+        store.promoteMeshLink(profileId: "p1", matchedLink: linkA, now: now + 3)
+        let reloaded = ProfileRouteHintsStore(userDefaults: defaults, maxProfiles: 4)
+        expectEqual(reloaded.load(profileId: "p1", now: now + 4)?.demotedPeers.isEmpty, true, "promoteMeshLink within 30s persists cleared demotedPeers")
+        expectEqual(reloaded.orderedMeshLinks(profileId: "p1", now: now + 4).first, linkA, "promoted peer returns to front after reload")
+
+        // saveMeshHints(links: nil, directMeshLink: ...) must preserve existing multi-host meshEntryLinks.
+        reloaded.saveMeshHints(profileId: "p1", links: nil, directMeshLink: linkDirect, now: now + 5)
+        let afterDirect = reloaded.load(profileId: "p1", now: now + 6)
+        expectEqual(afterDirect?.directMeshLink, linkDirect, "directMeshLink updated")
+        expectEqual(afterDirect?.meshEntryLinks, [linkA, linkB], "saveMeshHints(links: nil) preserves existing meshEntryLinks")
+
+        // When no meshEntryLinks exist yet, directMeshLink still seeds meshEntryLinks.
+        reloaded.saveMeshHints(profileId: "p2", links: nil, directMeshLink: linkDirect, now: now + 7)
+        let seeded = reloaded.load(profileId: "p2", now: now + 8)
+        expectEqual(seeded?.meshEntryLinks, [linkDirect], "empty meshEntryLinks falls back to [directMeshLink]")
     }
 
     private static func testLazyMigrationDemoteInvalidateLRUAndTTL() {
