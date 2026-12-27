@@ -583,7 +583,37 @@ class PebbleStore(context: Context) {
                 }
             }
             if (set.contains(msg.id)) {
-                if (cached == null || cached.first !== list) msgIdCache[botId] = list to set
+                val existingIdx = list.indexOfLast { it.id == msg.id }
+                if (existingIdx >= 0) {
+                    val merged = mergeMessageUpdate(list[existingIdx], msg)
+                    val dupIdx = findMatchingLocalPlaceholderIndex(list, merged)
+                    val hasDistinctDup = dupIdx >= 0 && dupIdx != existingIdx
+                    val dupCid = if (hasDistinctDup) normalizedLocalClientMsgId(list[dupIdx]) else null
+                    val changed = (merged != list[existingIdx]) || hasDistinctDup
+                    if (changed) {
+                        val next = ArrayList<ChatMessage>(list.size)
+                        for (i in list.indices) {
+                            if (i == existingIdx) next.add(merged)
+                            else if (hasDistinctDup && i == dupIdx) continue
+                            else next.add(list[i])
+                        }
+                        setBotMessagesDirect(botId, next)
+                        messageEtags.remove(botId)
+                        scheduleBotCachePersist(botId)
+                    } else if (cached == null || cached.first !== list) {
+                        msgIdCache[botId] = list to set
+                    }
+                    if (!isSyntheticLocalMessage(merged)) {
+                        if (merged.id.isNotEmpty()) liveMessageIds.getOrPut(botId) { HashSet() }.add(merged.id)
+                        resolveBotOutboxForIncomingMessage(botId, merged, matchedClientMsgId = dupCid)
+                        if (last[botId]?.id == merged.id && last[botId] != merged) {
+                            last[botId] = merged
+                            scheduleBotSnapshotPersist()
+                        }
+                    }
+                } else if (cached == null || cached.first !== list) {
+                    msgIdCache[botId] = list to set
+                }
                 return
             }
             set
@@ -591,9 +621,10 @@ class PebbleStore(context: Context) {
             null
         }
         val inMs = parseIsoInstant(msg.createdAt)?.toEpochMilli()
-        val (replacedList, didReplaceLocal) = replaceOrInsertIncomingWithClientMsgId(list, msg)
+        val reconcileRes = reconcileIncomingMessageWithLocal(list, msg)
+        val didReplaceLocal = reconcileRes.replaced
         val next: List<ChatMessage> = if (didReplaceLocal) {
-            replacedList
+            reconcileRes.messages
         } else {
             val tailMs = parseIsoInstant(list.lastOrNull()?.createdAt)?.toEpochMilli()
             if (inMs != null && tailMs != null && inMs < tailMs) { val mutable = ArrayList<ChatMessage>(list.size + 1).apply { addAll(list) }; var idx = mutable.size; while (idx > 0) { val prevMs = parseIsoInstant(mutable[idx - 1].createdAt)?.toEpochMilli(); if (prevMs != null && prevMs <= inMs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } }
@@ -607,9 +638,7 @@ class PebbleStore(context: Context) {
         if (msg.id.isNotEmpty() && !isSyntheticLocalMessage(msg)) { liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id) }
         msgs[botId] = next
         if (!isSyntheticLocalMessage(msg)) {
-            msg.clientMsgId?.takeIf { it.isNotBlank() }?.let { cid ->
-                resolveBotOutboxByClientMsgId(botId, cid, removeLocalPlaceholder = false)
-            }
+            resolveBotOutboxForIncomingMessage(botId, msg, matchedClientMsgId = reconcileRes.matchedClientMsgId)
             messageEtags.remove(botId); scheduleBotCachePersist(botId)
         }
         if (msg.role == "context_rotation" && msg.rotation != null) {

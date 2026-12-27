@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/state"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -329,10 +330,11 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		w, http.StatusOK,
 		struct {
 			*state.BotTask
+			ClientMsgID  string `json:"clientMsgId,omitempty"`
 			AppliedMode  string `json:"appliedMode,omitempty"`
 			QueueItemID  int64  `json:"queueItemId,omitempty"`
 			Deduplicated bool   `json:"deduplicated,omitempty"`
-		}{BotTask: task, AppliedMode: receipt.AppliedMode, QueueItemID: receipt.QueueItemID, Deduplicated: receipt.Deduplicated},
+		}{BotTask: task, ClientMsgID: cmp.Or(receipt.ClientMsgID, body.ClientMsgID), AppliedMode: receipt.AppliedMode, QueueItemID: receipt.QueueItemID, Deduplicated: receipt.Deduplicated},
 	)
 }
 func (s *HTTPServer) handleTaskQueueDelete(w http.ResponseWriter, r *http.Request) {

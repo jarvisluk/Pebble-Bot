@@ -77,9 +77,176 @@ enum OutboxSendAttemptResult<Response> {
 
 enum MessageOutboxLogic {
     static let maxEntriesPerTarget = 50
+    static let legacyFallbackBackwardSkewSendingMs: Int64 = 15_000
+    static let legacyFallbackBackwardSkewFailedMs: Int64 = 2_000
+    static let legacyFallbackForwardWindowMs: Int64 = 120_000
 
     static func makeClientMsgId() -> String {
         "cmsg_\(UUID().uuidString.lowercased())"
+    }
+
+    static func normalizedClientMsgId(of msg: ChatMessage) -> String? {
+        if let raw = msg.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        if msg.id.hasPrefix("local_") {
+            let tail = String(msg.id.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return tail.isEmpty ? nil : tail
+        }
+        return nil
+    }
+
+    static func mediaMatchesForFallback(_ local: [MessageMedia]?, _ remote: [MessageMedia]?) -> Bool {
+        let a = local ?? []
+        let b = remote ?? []
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        var used = [Bool](repeating: false, count: b.count)
+        for lhs in a {
+            let lhsId = lhs.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lhsName = (lhs.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var matchedIdx: Int? = nil
+            for (j, rhs) in b.enumerated() where !used[j] {
+                let rhsId = rhs.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !lhsId.isEmpty && !rhsId.isEmpty && lhsId == rhsId {
+                    matchedIdx = j
+                    break
+                }
+                if lhs.isImage == rhs.isImage {
+                    let rhsName = (rhs.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !lhsName.isEmpty && !rhsName.isEmpty {
+                        if lhsName == rhsName {
+                            matchedIdx = j
+                            break
+                        }
+                    } else if lhs.size != nil && lhs.size == rhs.size {
+                        matchedIdx = j
+                        break
+                    } else if lhsName.isEmpty && rhsName.isEmpty && lhs.size == nil && rhs.size == nil {
+                        matchedIdx = j
+                        break
+                    }
+                }
+            }
+            guard let idx = matchedIdx else { return false }
+            used[idx] = true
+        }
+        return true
+    }
+
+    /// Safe fallback matching when talking to legacy backends (e.g. v0.3.102) that do not
+    /// persist or echo `clientMsgId` on `ChatMessage`. Never matches when `remote` carries
+    /// a non-empty `clientMsgId` (exact ID matching applies exclusively in that case).
+    static func isLegacyFallbackMatch(local: ChatMessage, remote: ChatMessage) -> Bool {
+        guard !remote.isLocalOutboxPlaceholder,
+              !isSyntheticLocalMessage(remote),
+              remote.role == "user" else { return false }
+        let remoteCid = (remote.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard remoteCid.isEmpty else { return false }
+        guard local.isLocalOutboxPlaceholder, local.role == "user" else { return false }
+
+        let localBot = (local.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteBot = (remote.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !localBot.isEmpty && !remoteBot.isEmpty && localBot != remoteBot { return false }
+
+        let localText = local.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteText = remote.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard localText == remoteText else { return false }
+
+        let localReply = (local.replyTo?.messageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteReply = (remote.replyTo?.messageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard localReply == remoteReply else { return false }
+
+        guard mediaMatchesForFallback(local.media, remote.media) else { return false }
+
+        let localMs = fastEpochMs(local.createdAt)
+        let remoteMs = fastEpochMs(remote.createdAt)
+        if let localMs, let remoteMs {
+            let delta = remoteMs - localMs
+            guard delta <= legacyFallbackForwardWindowMs else { return false }
+            let minDelta = local.sendStatus == .failed
+                ? -legacyFallbackBackwardSkewFailedMs
+                : -legacyFallbackBackwardSkewSendingMs
+            return delta >= minDelta
+        }
+        return local.sendStatus != .failed
+    }
+
+    static func findMatchingLocalPlaceholderIndex(
+        in messages: [ChatMessage],
+        forIncoming remote: ChatMessage
+    ) -> Int? {
+        guard !remote.isLocalOutboxPlaceholder, !isSyntheticLocalMessage(remote) else { return nil }
+        let rawCid = (remote.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawCid.isEmpty {
+            let localId = OutboxEntry.localMessageId(for: rawCid)
+            return messages.firstIndex { m in
+                m.id == localId || (m.isLocalOutboxPlaceholder && normalizedClientMsgId(of: m) == rawCid)
+            }
+        }
+        guard remote.role == "user" else { return nil }
+        // Prefer actively sending local placeholder over a previously failed one.
+        if let sendingIdx = messages.firstIndex(where: { m in
+            m.isLocalOutboxPlaceholder && m.sendStatus != .failed && isLegacyFallbackMatch(local: m, remote: remote)
+        }) {
+            return sendingIdx
+        }
+        return messages.firstIndex(where: { m in
+            m.isLocalOutboxPlaceholder && m.sendStatus == .failed && isLegacyFallbackMatch(local: m, remote: remote)
+        })
+    }
+
+    static func findFallbackMatchedLocalIndices(
+        candidates: [ChatMessage],
+        againstServerMessages serverMessages: [ChatMessage],
+        preExistingServerIds: Set<String> = [],
+        sameListServerOrder: Bool = false
+    ) -> Set<Int> {
+        guard !candidates.isEmpty, !serverMessages.isEmpty else { return [] }
+        var usedServerIndices = Set<Int>()
+        var matchedCandidateIndices = Set<Int>()
+
+        // Pass 1: match .sending placeholders first so in-flight sends claim legacy server echoes first.
+        // Pass 2: match .failed placeholders with stricter guards against pre-existing server messages.
+        for matchFailed in [false, true] {
+            for (cIdx, local) in candidates.enumerated() {
+                guard !matchedCandidateIndices.contains(cIdx),
+                      local.isLocalOutboxPlaceholder,
+                      local.role == "user",
+                      (local.sendStatus == .failed) == matchFailed else { continue }
+                let localMs = fastEpochMs(local.createdAt)
+                var chosenServerIdx: Int? = nil
+                var bestAbsDelta = Int64.max
+                for (sIdx, remote) in serverMessages.enumerated() {
+                    guard !usedServerIndices.contains(sIdx),
+                          isLegacyFallbackMatch(local: local, remote: remote) else { continue }
+                    if matchFailed {
+                        if !remote.id.isEmpty && preExistingServerIds.contains(remote.id) { continue }
+                        if sameListServerOrder && sIdx < cIdx,
+                           let lMs = localMs,
+                           let rMs = fastEpochMs(remote.createdAt),
+                           rMs < lMs {
+                            continue
+                        }
+                    }
+                    let absDelta: Int64 = {
+                        if let lMs = localMs, let rMs = fastEpochMs(remote.createdAt) {
+                            return abs(rMs - lMs)
+                        }
+                        return Int64.max - 1
+                    }()
+                    if absDelta < bestAbsDelta {
+                        bestAbsDelta = absDelta
+                        chosenServerIdx = sIdx
+                    }
+                }
+                if let sIdx = chosenServerIdx {
+                    usedServerIndices.insert(sIdx)
+                    matchedCandidateIndices.insert(cIdx)
+                }
+            }
+        }
+        return matchedCandidateIndices
     }
 
     static func extractTaskEventClientMsgId(_ ev: BotTaskEvent) -> String? {
@@ -107,22 +274,52 @@ enum MessageOutboxLogic {
         queuedClientMsgIds: Set<String> = []
     ) -> (messages: [ChatMessage], remainingOutbox: [OutboxEntry], reconciledClientMsgIds: Set<String>) {
         var confirmedClientMsgIds = queuedClientMsgIds
-        for m in messages where !m.isLocalOutboxPlaceholder {
+        var durableUserMessages: [ChatMessage] = []
+        for m in messages where !m.isLocalOutboxPlaceholder && !isSyntheticLocalMessage(m) {
             if let cid = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
                 confirmedClientMsgIds.insert(cid)
+            } else if m.role == "user" {
+                durableUserMessages.append(m)
             }
         }
 
+        // First match outbox entries against durable server messages (exact clientMsgId, then legacy fallback).
         var reconciled = Set<String>()
         var remainingOutbox: [OutboxEntry] = []
         remainingOutbox.reserveCapacity(outbox.count)
-        for entry in outbox {
+        var unmatchedOutboxCandidates: [(outboxIdx: Int, msg: ChatMessage)] = []
+        for (idx, entry) in outbox.enumerated() {
             if confirmedClientMsgIds.contains(entry.clientMsgId) {
                 reconciled.insert(entry.clientMsgId)
             } else {
+                unmatchedOutboxCandidates.append((idx, entry.toChatMessage()))
+            }
+        }
+        var fallbackMatchedOutboxIdx = Set<Int>()
+        if !durableUserMessages.isEmpty && !unmatchedOutboxCandidates.isEmpty {
+            let matchedLocalPos = findFallbackMatchedLocalIndices(
+                candidates: unmatchedOutboxCandidates.map(\.msg),
+                againstServerMessages: durableUserMessages
+            )
+            for pos in matchedLocalPos {
+                let obIdx = unmatchedOutboxCandidates[pos].outboxIdx
+                fallbackMatchedOutboxIdx.insert(obIdx)
+                reconciled.insert(outbox[obIdx].clientMsgId)
+            }
+        }
+        for (idx, entry) in outbox.enumerated() {
+            if !confirmedClientMsgIds.contains(entry.clientMsgId) && !fallbackMatchedOutboxIdx.contains(idx) {
                 remainingOutbox.append(entry)
             }
         }
+
+        let fallbackMatchedInMessages = durableUserMessages.isEmpty
+            ? Set<Int>()
+            : findFallbackMatchedLocalIndices(
+                candidates: messages,
+                againstServerMessages: messages,
+                sameListServerOrder: true
+            )
 
         var result: [ChatMessage] = []
         result.reserveCapacity(messages.count + remainingOutbox.count)
@@ -130,17 +327,25 @@ enum MessageOutboxLogic {
         var outboxByClientId: [String: OutboxEntry] = [:]
         for entry in remainingOutbox { outboxByClientId[entry.clientMsgId] = entry }
 
-        for m in messages {
-            if m.isLocalOutboxPlaceholder,
-               let cid = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !cid.isEmpty {
-                if confirmedClientMsgIds.contains(cid) {
+        for (idx, m) in messages.enumerated() {
+            if m.isLocalOutboxPlaceholder {
+                let cid = normalizedClientMsgId(of: m) ?? ""
+                if !cid.isEmpty && (confirmedClientMsgIds.contains(cid) || reconciled.contains(cid)) {
                     reconciled.insert(cid)
                     continue
                 }
-                if let entry = outboxByClientId[cid] {
-                    existingLocalClientIds.insert(cid)
-                    result.append(entry.toChatMessage())
+                if fallbackMatchedInMessages.contains(idx) {
+                    if !cid.isEmpty { reconciled.insert(cid) }
+                    continue
+                }
+                if !cid.isEmpty, let entry = outboxByClientId[cid] {
+                    if existingLocalClientIds.insert(cid).inserted {
+                        result.append(entry.toChatMessage())
+                    }
+                    continue
+                }
+                // Drop orphaned failed placeholders that are no longer tracked in outbox.
+                if m.sendStatus == .failed {
                     continue
                 }
             }
@@ -161,17 +366,49 @@ enum MessageOutboxLogic {
     ) -> (remainingOutbox: [OutboxEntry], reconciledClientMsgIds: Set<String>) {
         guard !outbox.isEmpty else { return ([], []) }
         var confirmed = queuedClientMsgIds
+        var legacyUserEvents: [(text: String, mediaCount: Int, createdAt: String?)] = []
         for ev in events {
             if let cid = extractTaskEventClientMsgId(ev) {
                 confirmed.insert(cid)
+            } else if ev.eventType == "message", case let .object(dict) = ev.payload {
+                let role = (dict["role"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if role == "user" {
+                    let txt = (dict["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let mediaCount: Int = {
+                        if case let .array(arr) = dict["media"] { return arr.count }
+                        return 0
+                    }()
+                    legacyUserEvents.append((text: txt, mediaCount: mediaCount, createdAt: ev.createdAt))
+                }
             }
         }
-        guard !confirmed.isEmpty else { return (outbox, []) }
+        guard !confirmed.isEmpty || !legacyUserEvents.isEmpty else { return (outbox, []) }
+        var usedLegacy = Set<Int>()
         var remaining: [OutboxEntry] = []
         var reconciled = Set<String>()
         remaining.reserveCapacity(outbox.count)
         for entry in outbox {
             if confirmed.contains(entry.clientMsgId) {
+                reconciled.insert(entry.clientMsgId)
+                continue
+            }
+            let entryText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let entryMediaCount = max(entry.mediaIds.count, entry.media.count)
+            let localMs = fastEpochMs(entry.createdAt)
+            let minDelta = entry.status == .failed
+                ? -legacyFallbackBackwardSkewFailedMs
+                : -legacyFallbackBackwardSkewSendingMs
+            if let matchIdx = legacyUserEvents.indices.first(where: { idx in
+                guard !usedLegacy.contains(idx) else { return false }
+                let ev = legacyUserEvents[idx]
+                guard ev.text == entryText && ev.mediaCount == entryMediaCount else { return false }
+                if let lMs = localMs, let rMs = fastEpochMs(ev.createdAt) {
+                    let delta = rMs - lMs
+                    return delta >= minDelta && delta <= legacyFallbackForwardWindowMs
+                }
+                return entry.status != .failed
+            }) {
+                usedLegacy.insert(matchIdx)
                 reconciled.insert(entry.clientMsgId)
             } else {
                 remaining.append(entry)

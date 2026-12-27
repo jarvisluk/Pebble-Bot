@@ -362,4 +362,167 @@ class MessageOutboxTest {
         assertTrue(chatScreenKt.contains("store.submitChatMessage("))
         assertTrue(taskViewKt.contains("store.submitTaskMessage("))
     }
+
+    @Test
+    fun legacyBackendWithoutClientMsgIdDeduplicatesAndPreservesRealFailures() {
+        // 0. TextResp decodes echoed clientMsgId
+        val echoed = HubJson.decodeFromString<TextResp>(
+            """{"async":true,"accepted":true,"messageId":"m-echo","clientMsgId":"cid-echo-1","appliedMode":"started"}""",
+        )
+        assertEquals("cid-echo-1", echoed.clientMsgId)
+
+        // 1. SSE arrives BEFORE HTTP response on legacy backend (no clientMsgId on server message)
+        val sendingEntry = botEntry(
+            clientMsgId = "cid-voice-1",
+            text = "why does voice recognition start on release",
+            status = MessageSendStatus.SENDING,
+            error = null,
+            createdAt = "2026-12-27T10:00:00Z",
+        )
+        val localSending = sendingEntry.toChatMessage()
+        val legacyServerMsg = ChatMessage(
+            id = "srv-legacy-1",
+            botId = "alpha",
+            role = "user",
+            text = "why does voice recognition start on release",
+            createdAt = "2026-12-27T10:00:01Z",
+            clientMsgId = null,
+        )
+
+        val incomingRes = reconcileIncomingMessageWithLocal(listOf(localSending), legacyServerMsg)
+        assertTrue(incomingRes.replaced)
+        assertEquals("cid-voice-1", incomingRes.matchedClientMsgId)
+        assertEquals(listOf("srv-legacy-1"), incomingRes.messages.map { it.id })
+        assertNull(incomingRes.messages[0].sendStatus)
+
+        // 2. Reconcile, fetch, cache, and delta all deduplicate legacy server echo without clientMsgId
+        val recLegacy = reconcileBotMessagesWithOutbox(
+            messages = listOf(localSending, legacyServerMsg),
+            outboxEntries = listOf(sendingEntry),
+        )
+        assertEquals(listOf("srv-legacy-1"), recLegacy.messages.map { it.id })
+        assertTrue(recLegacy.remainingOutbox.isEmpty())
+        assertEquals(listOf("cid-voice-1"), recLegacy.resolvedEntries.map { it.clientMsgId })
+
+        val fetchedMerged = mergeFetchedMessages(
+            fetched = listOf(legacyServerMsg),
+            current = listOf(localSending),
+            preFetchIds = setOf(localSending.id),
+        )
+        assertEquals(listOf("srv-legacy-1"), fetchedMerged.messages.map { it.id })
+
+        val cachedMerged = mergeCachedWithInMemory(
+            cached = listOf(legacyServerMsg),
+            inMemory = listOf(localSending),
+        )
+        assertEquals(listOf("srv-legacy-1"), cachedMerged.messages.map { it.id })
+
+        val deltaMerged = combineDeltaMessages(
+            existing = listOf(localSending),
+            delta = listOf(legacyServerMsg),
+        )
+        assertEquals(listOf("srv-legacy-1"), deltaMerged.map { it.id })
+
+        // 3. Orphaned failed placeholder (already removed from outbox) is dropped on reconcile
+        val orphanFailed = botEntry(
+            clientMsgId = "cid-orphan",
+            text = "deleted failed",
+            status = MessageSendStatus.FAILED,
+            error = "Offline",
+            createdAt = "2026-12-27T10:02:00Z",
+        ).toChatMessage()
+        val recOrphan = reconcileBotMessagesWithOutbox(
+            messages = listOf(legacyServerMsg, orphanFailed),
+            outboxEntries = emptyList(),
+        )
+        assertEquals(listOf("srv-legacy-1"), recOrphan.messages.map { it.id })
+
+        // 4. Real failure MUST NOT be falsely swallowed:
+        // 4a. Pre-existing earlier identical message in history before a second send failed
+        val oldPing = ChatMessage(
+            id = "srv-old-ping",
+            botId = "alpha",
+            role = "user",
+            text = "ping",
+            createdAt = "2026-12-27T10:00:00Z",
+            clientMsgId = null,
+        )
+        val secondFailedEntry = botEntry(
+            clientMsgId = "cid-ping-2",
+            text = "ping",
+            status = MessageSendStatus.FAILED,
+            error = "Offline",
+            createdAt = "2026-12-27T10:00:10Z",
+        )
+        val secondFailedMsg = secondFailedEntry.toChatMessage()
+
+        val keepFailedFetch = mergeFetchedMessages(
+            fetched = listOf(oldPing),
+            current = listOf(oldPing, secondFailedMsg),
+            preFetchIds = setOf(oldPing.id, secondFailedMsg.id),
+        )
+        assertEquals(listOf("srv-old-ping", "local_cid-ping-2"), keepFailedFetch.messages.map { it.id })
+
+        val keepFailedOutbox = reconcileBotMessagesWithOutbox(
+            messages = listOf(oldPing, secondFailedMsg),
+            outboxEntries = listOf(secondFailedEntry),
+        )
+        assertEquals(listOf("srv-old-ping", "local_cid-ping-2"), keepFailedOutbox.messages.map { it.id })
+        assertEquals(listOf("cid-ping-2"), keepFailedOutbox.remainingOutbox.map { it.clientMsgId })
+
+        // 4b. Server message with a DIFFERENT non-empty clientMsgId must NOT swallow failed message
+        val diffCidServer = ChatMessage(
+            id = "srv-diff-cid",
+            botId = "alpha",
+            role = "user",
+            text = "ping",
+            createdAt = "2026-12-27T10:00:10.500Z",
+            clientMsgId = "cid-ping-1",
+        )
+        val noCrossMatch = reconcileIncomingMessageWithLocal(listOf(secondFailedMsg), diffCidServer)
+        assertFalse(noCrossMatch.replaced)
+        assertEquals(listOf("local_cid-ping-2"), noCrossMatch.messages.map { it.id })
+
+        // 4c. Different attachment count must NOT match
+        val failedWithAtt = botEntry(
+            clientMsgId = "cid-att-fail",
+            text = "look",
+            status = MessageSendStatus.FAILED,
+            error = "Timeout",
+            createdAt = "2026-12-27T10:05:00Z",
+            attachments = listOf(
+                OutboxAttachment(mediaId = "m-att", name = "a.png", mimeType = "image/png", isImage = true),
+            ),
+        ).toChatMessage()
+        val serverNoAtt = ChatMessage(
+            id = "srv-no-att",
+            botId = "alpha",
+            role = "user",
+            text = "look",
+            createdAt = "2026-12-27T10:05:01Z",
+            clientMsgId = null,
+        )
+        assertFalse(reconcileIncomingMessageWithLocal(listOf(failedWithAtt), serverNoAtt).replaced)
+
+        // 5. Legacy task event without clientMsgId reconciles matching sending task outbox entry
+        val legacyTaskEntry = taskEntry(
+            clientMsgId = "tcid-legacy-1",
+            taskId = "tsk-legacy",
+            text = "continue work",
+            status = MessageSendStatus.SENDING,
+            error = null,
+            createdAt = "2026-12-27T10:10:00Z",
+        )
+        val legacyTaskEvent = BotTaskEvent(
+            seq = 12L,
+            taskId = "tsk-legacy",
+            botId = "alpha",
+            eventType = "message",
+            payload = JsonObject(mapOf("role" to JsonPrimitive("user"), "text" to JsonPrimitive("continue work"))),
+            createdAt = "2026-12-27T10:10:02Z",
+        )
+        val taskRec = reconcileTaskOutboxWithEvents(listOf(legacyTaskEntry), listOf(legacyTaskEvent))
+        assertTrue(taskRec.remainingOutbox.isEmpty())
+        assertEquals(listOf("tcid-legacy-1"), taskRec.resolvedEntries.map { it.clientMsgId })
+    }
 }

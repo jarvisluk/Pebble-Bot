@@ -3291,14 +3291,35 @@ func firstTwoLinesPreview(_ text: String) -> String {
 func combineDeltaMessagesList(existing: [ChatMessage], delta: [ChatMessage], limit: Int = 200) -> [ChatMessage] {
     if delta.isEmpty { return existing }
     var deltaClientMsgIds = Set<String>()
-    for m in delta where !m.isLocalOutboxPlaceholder {
-        if let cid = m.clientMsgId, !cid.isEmpty { deltaClientMsgIds.insert(cid) }
-    }
-    let cleanedExisting: [ChatMessage] = deltaClientMsgIds.isEmpty ? existing : existing.filter { m in
-        if m.isLocalOutboxPlaceholder, let cid = m.clientMsgId, !cid.isEmpty, deltaClientMsgIds.contains(cid) {
-            return false
+    var hasLegacyDeltaUser = false
+    for m in delta where !m.isLocalOutboxPlaceholder && !isSyntheticLocalMessage(m) {
+        if let cid = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+            deltaClientMsgIds.insert(cid)
+        } else if m.role == "user" {
+            hasLegacyDeltaUser = true
         }
-        return true
+    }
+    let fallbackMatchedExisting = hasLegacyDeltaUser
+        ? MessageOutboxLogic.findFallbackMatchedLocalIndices(candidates: existing, againstServerMessages: delta)
+        : Set<Int>()
+    let cleanedExisting: [ChatMessage]
+    if deltaClientMsgIds.isEmpty && fallbackMatchedExisting.isEmpty {
+        cleanedExisting = existing
+    } else {
+        var filtered: [ChatMessage] = []
+        filtered.reserveCapacity(existing.count)
+        for (idx, m) in existing.enumerated() {
+            if m.isLocalOutboxPlaceholder {
+                if let cid = MessageOutboxLogic.normalizedClientMsgId(of: m), !cid.isEmpty, deltaClientMsgIds.contains(cid) {
+                    continue
+                }
+                if fallbackMatchedExisting.contains(idx) {
+                    continue
+                }
+            }
+            filtered.append(m)
+        }
+        cleanedExisting = filtered
     }
     var uniqueDelta: [ChatMessage] = []
     uniqueDelta.reserveCapacity(delta.count)

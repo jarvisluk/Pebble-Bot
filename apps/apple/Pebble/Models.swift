@@ -948,7 +948,7 @@ struct RipplesResp: Decodable { var ripples: [Ripple]? }
 struct RipplePostsResp: Decodable { var posts: [RipplePost]? }
 struct RippleMembersResp: Decodable { var members: [BotTask]? }
 struct ModelsResp: Decodable { var models: [String]?; var modelNames: [String: String]? }
-struct TextResp: Decodable { var text: String?; var accepted: Bool? = nil; var messageId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
+struct TextResp: Decodable { var text: String?; var accepted: Bool? = nil; var messageId: String? = nil; var clientMsgId: String? = nil; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil }
 struct TaskQueueUpdateResp: Decodable { var task: BotTask }
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }

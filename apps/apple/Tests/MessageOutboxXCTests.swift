@@ -389,4 +389,188 @@ final class MessageOutboxXCTests: XCTestCase {
     func testSendTimeoutsConvergedTo20Seconds() {
         XCTAssertEqual(HubStore.sendRequestTimeout, 20, "sendMessage/sendToTask/postRippleBoard must use 20s timeout instead of 3600s")
     }
+
+    func testLegacyBackendWithoutClientMsgIdDeduplicatesAcrossSSEFetchCacheDeltaAndPreservesRealFailures() throws {
+        // 0. TextResp decodes echoed clientMsgId
+        let respJSON = Data(#"{"accepted":true,"messageId":"m_echo","clientMsgId":"cmsg_echo_1","appliedMode":"started"}"#.utf8)
+        let decodedResp = try JSONDecoder().decode(TextResp.self, from: respJSON)
+        XCTAssertEqual(decodedResp.clientMsgId, "cmsg_echo_1")
+
+        // 1. SSE arrives BEFORE HTTP response on legacy backend (no clientMsgId on server ChatMessage)
+        let sendingEntry = makeEntry(
+            clientMsgId: "cmsg_voice_1",
+            text: "why does voice recognition start on release",
+            status: .sending,
+            createdAt: "2026-12-27T10:00:00Z"
+        )
+        let localSending = sendingEntry.toChatMessage()
+        let legacyServerMsg = makeMessage(
+            id: "m_legacy_1",
+            role: "user",
+            text: "why does voice recognition start on release",
+            createdAt: "2026-12-27T10:00:01Z",
+            clientMsgId: nil
+        )
+
+        let matchedIdx = MessageOutboxLogic.findMatchingLocalPlaceholderIndex(
+            in: [localSending],
+            forIncoming: legacyServerMsg
+        )
+        XCTAssertEqual(matchedIdx, 0, "Legacy SSE user message without clientMsgId must match in-flight local placeholder")
+
+        // 2. reconcileBotMessages, mergeFetchedMessages, mergeCachedWithInMemory, combineDeltaMessagesList all drop matched local placeholder
+        let recLegacy = MessageOutboxLogic.reconcileBotMessages(
+            messages: [localSending, legacyServerMsg],
+            outbox: [sendingEntry]
+        )
+        XCTAssertEqual(recLegacy.messages.map(\.id), ["m_legacy_1"])
+        XCTAssertTrue(recLegacy.remainingOutbox.isEmpty)
+        XCTAssertEqual(recLegacy.reconciledClientMsgIds, Set(["cmsg_voice_1"]))
+
+        let (fetchedMerged, _) = mergeFetchedMessages(
+            fetched: [legacyServerMsg],
+            current: [localSending],
+            preFetchIds: Set([localSending.id])
+        )
+        XCTAssertEqual(fetchedMerged.map(\.id), ["m_legacy_1"])
+
+        let (cachedMerged, _) = mergeCachedWithInMemory(
+            cached: [legacyServerMsg],
+            inMemory: [localSending]
+        )
+        XCTAssertEqual(cachedMerged.map(\.id), ["m_legacy_1"])
+
+        let deltaMerged = combineDeltaMessagesList(
+            existing: [localSending],
+            delta: [legacyServerMsg]
+        )
+        XCTAssertEqual(deltaMerged.map(\.id), ["m_legacy_1"])
+
+        // 3. Orphaned failed placeholder (already removed from outbox) is dropped instead of lingering
+        let orphanFailed = makeEntry(
+            clientMsgId: "cmsg_orphan",
+            text: "removed failed",
+            status: .failed,
+            error: "Offline",
+            createdAt: "2026-12-27T10:02:00Z"
+        ).toChatMessage()
+        let recOrphan = MessageOutboxLogic.reconcileBotMessages(
+            messages: [legacyServerMsg, orphanFailed],
+            outbox: []
+        )
+        XCTAssertEqual(recOrphan.messages.map(\.id), ["m_legacy_1"])
+
+        // 4. HubStore pushIncoming: SSE before HTTP (legacy) replaces local bubble and clears outbox;
+        //    HTTP-upgraded message + later SSE merges server metadata in-place without duplicating.
+        let store = HubStore(autoConnect: false, ephemeralPrefs: true, initialLangPref: "en")
+        store.botOutbox["alpha"] = [sendingEntry]
+        store.msgs["alpha"] = [localSending]
+        store.pushIncoming("alpha", legacyServerMsg)
+        XCTAssertEqual(store.msgs["alpha"]?.map(\.id), ["m_legacy_1"])
+        XCTAssertNil(store.msgs["alpha"]?.first?.sendStatus)
+        XCTAssertNil(store.botOutbox["alpha"])
+
+        // HTTP upgraded placeholder (id = m_http_first, sendStatus = nil, no sessionId yet) -> SSE arrives later without clientMsgId
+        let upgradedPlaceholder = ChatMessage(
+            id: "m_http_first",
+            botId: "alpha",
+            sessionId: nil,
+            turn: nil,
+            role: "user",
+            from: nil,
+            to: nil,
+            text: "http first",
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-27T10:03:00Z",
+            tools: nil,
+            durationMs: nil,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil,
+            clientMsgId: "cmsg_http_first",
+            sendStatus: nil,
+            sendError: nil
+        )
+        let sseForUpgraded = makeMessage(
+            id: "m_http_first",
+            role: "user",
+            text: "http first",
+            createdAt: "2026-12-27T10:03:00.500Z",
+            clientMsgId: nil
+        )
+        store.msgs["alpha"] = [upgradedPlaceholder]
+        store.pushIncoming("alpha", sseForUpgraded)
+        XCTAssertEqual(store.msgs["alpha"]?.count, 1)
+        XCTAssertEqual(store.msgs["alpha"]?.first?.id, "m_http_first")
+        XCTAssertEqual(store.msgs["alpha"]?.first?.sessionId, "s1")
+        XCTAssertEqual(store.msgs["alpha"]?.first?.turn, 1)
+
+        // 5. Real failure MUST NOT be falsely swallowed:
+        // 5a. Pre-existing earlier identical message in history before second send failed
+        let oldPing = makeMessage(id: "m_old_ping", role: "user", text: "ping", createdAt: "2026-12-27T10:00:00Z", clientMsgId: nil)
+        let secondFailedEntry = makeEntry(
+            clientMsgId: "cmsg_ping_2",
+            text: "ping",
+            status: .failed,
+            error: "Offline",
+            createdAt: "2026-12-27T10:00:10Z"
+        )
+        let secondFailedMsg = secondFailedEntry.toChatMessage()
+        let (keepFailedFetch, _) = mergeFetchedMessages(
+            fetched: [oldPing],
+            current: [oldPing, secondFailedMsg],
+            preFetchIds: Set([oldPing.id, secondFailedMsg.id])
+        )
+        XCTAssertEqual(keepFailedFetch.map(\.id), ["m_old_ping", "local_cmsg_ping_2"])
+
+        let keepFailedOutbox = MessageOutboxLogic.reconcileBotMessages(
+            messages: [oldPing, secondFailedMsg],
+            outbox: [secondFailedEntry]
+        )
+        XCTAssertEqual(keepFailedOutbox.messages.map(\.id), ["m_old_ping", "local_cmsg_ping_2"])
+        XCTAssertEqual(keepFailedOutbox.remainingOutbox.map(\.clientMsgId), ["cmsg_ping_2"])
+
+        // 5b. Server message with a DIFFERENT non-empty clientMsgId must NOT swallow failed message
+        let diffCidServer = makeMessage(id: "m_diff_cid", role: "user", text: "ping", createdAt: "2026-12-27T10:00:10.500Z", clientMsgId: "cmsg_ping_1")
+        XCTAssertNil(MessageOutboxLogic.findMatchingLocalPlaceholderIndex(in: [secondFailedMsg], forIncoming: diffCidServer))
+
+        // 5c. Different attachment count must NOT match
+        let attMedia = MessageMedia(id: "att_x", kind: "image", url: "/api/media/att_x", mimeType: "image/png", name: "x.png", alt: nil, size: 10)
+        let failedWithAtt = makeEntry(
+            clientMsgId: "cmsg_att_1",
+            text: "look",
+            mediaIds: ["att_x"],
+            media: [attMedia],
+            status: .failed,
+            error: "Timeout",
+            createdAt: "2026-12-27T10:05:00Z"
+        ).toChatMessage()
+        let serverNoAtt = makeMessage(id: "m_no_att", role: "user", text: "look", createdAt: "2026-12-27T10:05:01Z", clientMsgId: nil)
+        XCTAssertNil(MessageOutboxLogic.findMatchingLocalPlaceholderIndex(in: [failedWithAtt], forIncoming: serverNoAtt))
+
+        // 6. Legacy task event without clientMsgId reconciles matching sending task outbox entry
+        let taskEntry = makeEntry(
+            clientMsgId: "cmsg_task_legacy",
+            targetKind: "task",
+            targetId: "tsk_legacy",
+            text: "continue task",
+            status: .sending,
+            createdAt: "2026-12-27T10:10:00Z"
+        )
+        let legacyTaskEv = BotTaskEvent(
+            seq: 12,
+            taskId: "tsk_legacy",
+            botId: "alpha",
+            eventType: "message",
+            payload: .object(["role": .string("user"), "text": .string("continue task")]),
+            createdAt: "2026-12-27T10:10:02Z"
+        )
+        let taskRec = MessageOutboxLogic.reconcileTaskOutbox(outbox: [taskEntry], events: [legacyTaskEv])
+        XCTAssertTrue(taskRec.remainingOutbox.isEmpty)
+        XCTAssertEqual(taskRec.reconciledClientMsgIds, Set(["cmsg_task_legacy"]))
+    }
 }

@@ -9,7 +9,7 @@ import {
   sendBotMessage,
   sendToTask,
 } from './api.ts';
-import { areMessagesEquivalent, prepareMessagesForCache } from './chatCache.ts';
+import { areMessagesEquivalent, mergeCachedWithInMemory, prepareMessagesForCache } from './chatCache.ts';
 import {
   ChatOutboxStore,
   buildOutboxAttachments,
@@ -545,4 +545,173 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
   const rippleSrc = readFileSync(new URL('../components/stage/StageRipplePane.tsx', import.meta.url), 'utf8');
   assert.ok(rippleSrc.includes('ripple-outbox-list'), 'StageRipplePane must render outbox retry/discard list');
   assert.ok(rippleSrc.includes("t('msgRetrySend')") && rippleSrc.includes("t('msgDeleteFailed')"), 'StageRipplePane must offer retry and delete actions');
+});
+
+test('legacy backend without clientMsgId deduplicates SSE-before-HTTP, HTTP-before-SSE, fetch, cache, and task outbox without swallowing real failures', () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store = new ChatOutboxStore({ scope: 'hub:legacy', storage, blobStore });
+
+  // 1. SSE arrives BEFORE HTTP response on legacy backend (server message has NO clientMsgId)
+  const sendingItem = {
+    clientMsgId: 'cmsg_voice_1',
+    id: localOutboxMessageId('cmsg_voice_1'),
+    botId: 'bot-1',
+    text: 'why does voice recognition start on release',
+    createdAt: '2026-12-27T10:00:00.000Z',
+    sendStatus: 'sending',
+  };
+  store.upsertBotItem(sendingItem);
+  const localSending = outboxItemToChatMessage(sendingItem);
+  const legacySseMsg = {
+    id: 'srv_legacy_1',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'why does voice recognition start on release',
+    createdAt: '2026-12-27T10:00:01.000Z',
+    // clientMsgId intentionally omitted (legacy v0.3.102 backend)
+  };
+
+  const matchedStoreCid = store.reconcileIncomingBotMessage('bot-1', legacySseMsg);
+  assert.equal(matchedStoreCid, 'cmsg_voice_1');
+  assert.equal(store.getBotItems('bot-1').length, 0);
+
+  const sseUpsert = upsertIncomingMessage([localSending], legacySseMsg);
+  assert.equal(sseUpsert.replacedPlaceholder, true);
+  assert.equal(sseUpsert.matchedClientMsgId, 'cmsg_voice_1');
+  assert.equal(sseUpsert.list.length, 1);
+  assert.equal(sseUpsert.list[0].id, 'srv_legacy_1');
+  assert.equal(sseUpsert.list[0].sendStatus, undefined);
+
+  // 2. HTTP arrives BEFORE SSE (local upgraded to srv_legacy_2, then SSE without clientMsgId arrives)
+  const upgradedLocal = {
+    id: 'srv_legacy_2',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'http first',
+    clientMsgId: 'cmsg_http_first',
+    createdAt: '2026-12-27T10:01:00.000Z',
+  };
+  const laterSse = {
+    id: 'srv_legacy_2',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'http first',
+    sessionId: 'sess_9',
+    turn: 4,
+    createdAt: '2026-12-27T10:01:00.500Z',
+  };
+  const mergedSse = upsertIncomingMessage([upgradedLocal], laterSse);
+  assert.equal(mergedSse.list.length, 1);
+  assert.equal(mergedSse.list[0].id, 'srv_legacy_2');
+  assert.equal(mergedSse.list[0].sessionId, 'sess_9');
+  assert.equal(mergedSse.list[0].turn, 4);
+
+  // 3. History fetch + cache hydration + mergeOutboxIntoMessages drop legacy-matched sending placeholder
+  const fetchedMerged = mergeFetchedMessages([legacySseMsg], [localSending], new Set([localSending.id]));
+  assert.deepEqual(fetchedMerged.map((m) => m.id), ['srv_legacy_1']);
+
+  const cacheMerged = mergeCachedWithInMemory([legacySseMsg], [localSending]);
+  assert.deepEqual(cacheMerged.messages.map((m) => m.id), ['srv_legacy_1']);
+
+  const outboxMerged = mergeOutboxIntoMessages([localSending, legacySseMsg], []);
+  assert.deepEqual(outboxMerged.map((m) => m.id), ['srv_legacy_1']);
+
+  // 4. Orphaned failed placeholder (already removed from outbox) is dropped on reconcile
+  const orphanedFailed = outboxItemToChatMessage({
+    clientMsgId: 'cmsg_orphan',
+    id: localOutboxMessageId('cmsg_orphan'),
+    botId: 'bot-1',
+    text: 'deleted failed msg',
+    createdAt: '2026-12-27T10:02:00.000Z',
+    sendStatus: 'failed',
+    sendError: 'Network error',
+  });
+  const afterOrphan = mergeOutboxIntoMessages([legacySseMsg, orphanedFailed], []);
+  assert.deepEqual(afterOrphan.map((m) => m.id), ['srv_legacy_1']);
+
+  // 5. Real failure MUST NOT be falsely swallowed:
+  // 5a. Pre-existing earlier identical message already in history before a second send failed
+  const oldServerMsg = {
+    id: 'srv_old_1',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'ping',
+    createdAt: '2026-12-27T10:00:00.000Z',
+  };
+  const secondFailedEntry = {
+    clientMsgId: 'cmsg_ping_2',
+    id: localOutboxMessageId('cmsg_ping_2'),
+    botId: 'bot-1',
+    text: 'ping',
+    createdAt: '2026-12-27T10:00:10.000Z',
+    sendStatus: 'failed',
+    sendError: 'Offline',
+  };
+  const secondFailedMsg = outboxItemToChatMessage(secondFailedEntry);
+  const keepFailedFetch = mergeFetchedMessages(
+    [oldServerMsg],
+    [oldServerMsg, secondFailedMsg],
+    new Set([oldServerMsg.id, secondFailedMsg.id]),
+  );
+  assert.deepEqual(keepFailedFetch.map((m) => m.id), ['srv_old_1', 'local_cmsg_ping_2']);
+  const keepFailedOutbox = mergeOutboxIntoMessages([oldServerMsg, secondFailedMsg], [secondFailedEntry]);
+  assert.deepEqual(keepFailedOutbox.map((m) => m.id), ['srv_old_1', 'local_cmsg_ping_2']);
+  assert.equal(keepFailedOutbox[1].sendStatus, 'failed');
+
+  // 5b. Server message with a DIFFERENT non-empty clientMsgId must NOT swallow failed message
+  const otherClientIdServer = {
+    id: 'srv_other_cid',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'ping',
+    clientMsgId: 'cmsg_ping_1',
+    createdAt: '2026-12-27T10:00:10.500Z',
+  };
+  const noCrossMatch = upsertIncomingMessage([secondFailedMsg], otherClientIdServer);
+  assert.equal(noCrossMatch.replacedPlaceholder, false);
+  assert.equal(noCrossMatch.list.length, 2);
+
+  // 5c. Different attachments must NOT match
+  const failedWithAtt = outboxItemToChatMessage({
+    clientMsgId: 'cmsg_att_fail',
+    id: localOutboxMessageId('cmsg_att_fail'),
+    botId: 'bot-1',
+    text: 'look',
+    attachments: [{ mediaId: 'm1', name: 'a.png', kind: 'image' }],
+    createdAt: '2026-12-27T10:05:00.000Z',
+    sendStatus: 'failed',
+    sendError: 'Timeout',
+  });
+  const serverNoAtt = {
+    id: 'srv_no_att',
+    botId: 'bot-1',
+    role: 'user',
+    text: 'look',
+    createdAt: '2026-12-27T10:05:01.000Z',
+  };
+  const noAttMatch = upsertIncomingMessage([failedWithAtt], serverNoAtt);
+  assert.equal(noAttMatch.replacedPlaceholder, false);
+  assert.equal(noAttMatch.list.length, 2);
+
+  // 6. Legacy task event without clientMsgId reconciles matching sending task outbox item
+  const taskItem = {
+    clientMsgId: 'tc_legacy_1',
+    id: localOutboxMessageId('tc_legacy_1'),
+    taskId: 'task-1',
+    botId: 'bot-1',
+    text: 'continue work',
+    createdAt: '2026-12-27T10:10:00.000Z',
+    sendStatus: 'sending',
+  };
+  const legacyTaskConfirmed = extractConfirmedTaskClientMsgIds(
+    [{ seq: 9, taskId: 'task-1', botId: 'bot-1', eventType: 'message', payload: { role: 'user', text: 'continue work' }, createdAt: '2026-12-27T10:10:02.000Z' }],
+    [],
+    [taskItem],
+  );
+  assert.equal(legacyTaskConfirmed.has('tc_legacy_1'), true);
+
+  // 7. Regression guard: useHubActions catch handler must not resurrect outbox items already confirmed by SSE
+  const actionsSrc = readFileSync(new URL('../hooks/useHubActions.ts', import.meta.url), 'utf8');
+  assert.ok(actionsSrc.includes('!chatOutboxStore.getBotItem(botId, clientMsgId)'), 'useHubActions catch must check outbox before resurrecting failed bubble');
 });

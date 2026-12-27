@@ -1,9 +1,181 @@
 import type { BotTaskEvent, ChatMessage } from '../types'; import { parseIsoMs } from './theme.ts'; const DIGITS_ONLY_RE = /^\d+$/; export const MAX_TASK_CHUNK_CHARS = 131_072; export const MAX_TASK_CHUNK_ENTRIES = 32; export const SSE_RECONNECT_BASE_MS = 3000; export const SSE_RECONNECT_MAX_MS = 30_000; export function nextSseReconnectDelayMs(attempt: number, baseMs = SSE_RECONNECT_BASE_MS, maxMs = SSE_RECONNECT_MAX_MS): number { const clamped = Math.max(0, Math.min(Math.floor(attempt), 10)); return Math.min(maxMs, baseMs * 2 ** clamped); } export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): boolean { if (!m) return false; if (m.sendStatus === 'sending' || m.sendStatus === 'failed') { return true; } if (m.role === 'system' && (m.from === 'command' || m.from === 'error')) { return true; } const id = m.id || ''; return (id.startsWith('local-') || id.startsWith('local_') || id.startsWith('command_') || id.startsWith('error_')); }
 export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage { const merged: ChatMessage = { ...existing, ...incoming }; if (!incoming.text && existing.text) { merged.text = existing.text; } if (!incoming.botReadAt && existing.botReadAt) { merged.botReadAt = existing.botReadAt; } if (!isSyntheticLocalMessage(incoming)) { delete merged.sendStatus; delete merged.sendError; delete merged.localRetryPayload; } return merged; }
+export const LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS = 15_000;
+export const LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS = 2_000;
+export const LEGACY_FALLBACK_FORWARD_WINDOW_MS = 120_000;
+
+export function normalizedLocalClientMsgId(m: ChatMessage | undefined | null): string {
+  if (!m) return '';
+  const raw = typeof m.clientMsgId === 'string' ? m.clientMsgId.trim() : '';
+  if (raw) return raw;
+  const id = m.id || '';
+  if (id.startsWith('local_')) {
+    return id.slice(6).trim();
+  }
+  return '';
+}
+
+function isMediaImage(item: { kind?: string; mimeType?: string }): boolean {
+  if (item.kind === 'image') return true;
+  if (item.kind === 'file') return false;
+  return Boolean(item.mimeType && item.mimeType.startsWith('image/'));
+}
+
+export function mediaMatchesForFallback(
+  localMedia: ChatMessage['media'],
+  remoteMedia: ChatMessage['media'],
+): boolean {
+  const a = Array.isArray(localMedia) ? localMedia : [];
+  const b = Array.isArray(remoteMedia) ? remoteMedia : [];
+  if (a.length !== b.length) return false;
+  if (a.length === 0) return true;
+  const used = new Array<boolean>(b.length).fill(false);
+  for (let i = 0; i < a.length; i += 1) {
+    const lhs = a[i];
+    const lhsId = (lhs.id || '').trim();
+    const lhsName = (lhs.name || '').trim().toLowerCase();
+    const lhsImg = isMediaImage(lhs);
+    let matchedIdx = -1;
+    for (let j = 0; j < b.length; j += 1) {
+      if (used[j]) continue;
+      const rhs = b[j];
+      const rhsId = (rhs.id || '').trim();
+      if (lhsId && rhsId && lhsId === rhsId) {
+        matchedIdx = j;
+        break;
+      }
+      if (lhsImg === isMediaImage(rhs)) {
+        const rhsName = (rhs.name || '').trim().toLowerCase();
+        if (lhsName && rhsName) {
+          if (lhsName === rhsName) {
+            matchedIdx = j;
+            break;
+          }
+        } else if (lhs.size != null && lhs.size === rhs.size) {
+          matchedIdx = j;
+          break;
+        } else if (!lhsName && !rhsName && lhs.size == null && rhs.size == null) {
+          matchedIdx = j;
+          break;
+        }
+      }
+    }
+    if (matchedIdx < 0) return false;
+    used[matchedIdx] = true;
+  }
+  return true;
+}
+
+export function isLegacyFallbackMatch(local: ChatMessage, remote: ChatMessage): boolean {
+  if (!local || !remote) return false;
+  if (isSyntheticLocalMessage(remote) || remote.role !== 'user') return false;
+  const remoteCid = typeof remote.clientMsgId === 'string' ? remote.clientMsgId.trim() : '';
+  if (remoteCid) return false;
+  if (!isSyntheticLocalMessage(local) || local.role !== 'user') return false;
+
+  const localBot = (local.botId || '').trim();
+  const remoteBot = (remote.botId || '').trim();
+  if (localBot && remoteBot && localBot !== remoteBot) return false;
+
+  if ((local.text || '').trim() !== (remote.text || '').trim()) return false;
+  const localReply = (local.replyTo?.messageId || '').trim();
+  const remoteReply = (remote.replyTo?.messageId || '').trim();
+  if (localReply !== remoteReply) return false;
+
+  if (!mediaMatchesForFallback(local.media, remote.media)) return false;
+
+  const localMs = parseIsoMs(local.createdAt);
+  const remoteMs = parseIsoMs(remote.createdAt);
+  if (Number.isFinite(localMs) && Number.isFinite(remoteMs)) {
+    const delta = remoteMs - localMs;
+    if (delta > LEGACY_FALLBACK_FORWARD_WINDOW_MS) return false;
+    const minDelta =
+      local.sendStatus === 'failed'
+        ? -LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS
+        : -LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS;
+    return delta >= minDelta;
+  }
+  return local.sendStatus !== 'failed';
+}
+
+export function findMatchingLocalPlaceholderIndex(
+  list: ChatMessage[],
+  incoming: ChatMessage,
+): number {
+  if (!incoming || isSyntheticLocalMessage(incoming)) return -1;
+  const cmsgId = typeof incoming.clientMsgId === 'string' ? incoming.clientMsgId.trim() : '';
+  if (cmsgId) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (isLocalPlaceholderForClientMsgId(list[i], cmsgId)) return i;
+    }
+    return -1;
+  }
+  if (incoming.role !== 'user') return -1;
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (isSyntheticLocalMessage(item) && item.sendStatus !== 'failed' && isLegacyFallbackMatch(item, incoming)) {
+      return i;
+    }
+  }
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (isSyntheticLocalMessage(item) && item.sendStatus === 'failed' && isLegacyFallbackMatch(item, incoming)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export function findFallbackMatchedLocalIndices(
+  candidates: ChatMessage[],
+  serverMessages: ChatMessage[],
+  opts: { preExistingServerIds?: ReadonlySet<string>; sameListServerOrder?: boolean } = {},
+): Set<number> {
+  const matched = new Set<number>();
+  if (candidates.length === 0 || serverMessages.length === 0) return matched;
+  const usedServer = new Set<number>();
+  const { preExistingServerIds, sameListServerOrder } = opts;
+
+  for (const matchFailed of [false, true]) {
+    for (let cIdx = 0; cIdx < candidates.length; cIdx += 1) {
+      if (matched.has(cIdx)) continue;
+      const local = candidates[cIdx];
+      if (!isSyntheticLocalMessage(local) || local.role !== 'user') continue;
+      if ((local.sendStatus === 'failed') !== matchFailed) continue;
+      const localMs = parseIsoMs(local.createdAt);
+      let chosenServerIdx = -1;
+      let bestAbsDelta = Infinity;
+      for (let sIdx = 0; sIdx < serverMessages.length; sIdx += 1) {
+        if (usedServer.has(sIdx)) continue;
+        const remote = serverMessages[sIdx];
+        if (!isLegacyFallbackMatch(local, remote)) continue;
+        if (matchFailed) {
+          if (remote.id && preExistingServerIds?.has(remote.id)) continue;
+          if (sameListServerOrder && sIdx < cIdx) {
+            const rMs = parseIsoMs(remote.createdAt);
+            if (Number.isFinite(localMs) && Number.isFinite(rMs) && rMs < localMs) continue;
+          }
+        }
+        const rMs = parseIsoMs(remote.createdAt);
+        const absDelta = Number.isFinite(localMs) && Number.isFinite(rMs) ? Math.abs(rMs - localMs) : Number.MAX_SAFE_INTEGER;
+        if (absDelta < bestAbsDelta) {
+          bestAbsDelta = absDelta;
+          chosenServerIdx = sIdx;
+        }
+      }
+      if (chosenServerIdx >= 0) {
+        usedServer.add(chosenServerIdx);
+        matched.add(cIdx);
+      }
+    }
+  }
+  return matched;
+}
+
 export function isLocalPlaceholderForClientMsgId(m: ChatMessage | undefined | null, clientMsgId: string): boolean {
   if (!m || !clientMsgId) return false;
   if (m.id === `local_${clientMsgId}`) return true;
-  return isSyntheticLocalMessage(m) && m.clientMsgId === clientMsgId;
+  return isSyntheticLocalMessage(m) && normalizedLocalClientMsgId(m) === clientMsgId;
 }
 export function removeLocalPlaceholderByClientMsgId(list: ChatMessage[], clientMsgId: string): ChatMessage[] {
   if (!clientMsgId || list.length === 0) return list;
@@ -20,19 +192,18 @@ export function removeLocalPlaceholderByClientMsgId(list: ChatMessage[], clientM
 export function upsertIncomingMessage(
   list: ChatMessage[],
   incoming: ChatMessage,
-): { list: ChatMessage[]; replacedPlaceholder: boolean; changed: boolean } {
+): { list: ChatMessage[]; replacedPlaceholder: boolean; matchedClientMsgId?: string; changed: boolean } {
   const cmsgId = incoming.clientMsgId?.trim() || '';
   let existingIdIdx = -1;
-  let placeholderIdx = -1;
   for (let i = list.length - 1; i >= 0; i -= 1) {
-    const item = list[i];
-    if (incoming.id && item.id === incoming.id && existingIdIdx < 0) {
+    if (incoming.id && list[i].id === incoming.id) {
       existingIdIdx = i;
-    }
-    if (cmsgId && isLocalPlaceholderForClientMsgId(item, cmsgId) && placeholderIdx < 0) {
-      placeholderIdx = i;
+      break;
     }
   }
+  const placeholderIdx = findMatchingLocalPlaceholderIndex(list, incoming);
+  const matchedClientMsgId =
+    placeholderIdx >= 0 ? normalizedLocalClientMsgId(list[placeholderIdx]) || cmsgId : cmsgId;
   if (existingIdIdx >= 0) {
     const existing = list[existingIdIdx];
     const merged = mergeMessageUpdate(existing, incoming);
@@ -45,33 +216,47 @@ export function upsertIncomingMessage(
       existing.sendStatus === merged.sendStatus &&
       existing.sendError === merged.sendError &&
       existing.media === merged.media;
-    if (sameRef && placeholderIdx < 0) {
-      return { list, replacedPlaceholder: false, changed: false };
+    const hasDistinctPlaceholder = placeholderIdx >= 0 && placeholderIdx !== existingIdIdx;
+    if (sameRef && !hasDistinctPlaceholder) {
+      return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
     }
     const next: ChatMessage[] = [];
     for (let i = 0; i < list.length; i += 1) {
       if (i === existingIdIdx) {
         next.push(merged);
-      } else if (cmsgId && isLocalPlaceholderForClientMsgId(list[i], cmsgId)) {
+      } else if (
+        i === placeholderIdx ||
+        (matchedClientMsgId && isLocalPlaceholderForClientMsgId(list[i], matchedClientMsgId))
+      ) {
         continue;
       } else {
         next.push(list[i]);
       }
     }
-    return { list: next, replacedPlaceholder: placeholderIdx >= 0, changed: true };
+    return {
+      list: next,
+      replacedPlaceholder: hasDistinctPlaceholder,
+      matchedClientMsgId: matchedClientMsgId || undefined,
+      changed: true,
+    };
   }
   if (placeholderIdx >= 0) {
     const next: ChatMessage[] = [];
     for (let i = 0; i < list.length; i += 1) {
       if (i === placeholderIdx) {
         next.push(incoming);
-      } else if (cmsgId && isLocalPlaceholderForClientMsgId(list[i], cmsgId)) {
+      } else if (matchedClientMsgId && isLocalPlaceholderForClientMsgId(list[i], matchedClientMsgId)) {
         continue;
       } else {
         next.push(list[i]);
       }
     }
-    return { list: next, replacedPlaceholder: true, changed: true };
+    return {
+      list: next,
+      replacedPlaceholder: true,
+      matchedClientMsgId: matchedClientMsgId || undefined,
+      changed: true,
+    };
   }
   const tail = list[list.length - 1];
   const inMs = parseIsoMs(incoming.createdAt);
@@ -85,9 +270,9 @@ export function upsertIncomingMessage(
     }
     const next = [...list];
     next.splice(idx, 0, incoming);
-    return { list: next, replacedPlaceholder: false, changed: true };
+    return { list: next, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: true };
   }
-  return { list: [...list, incoming], replacedPlaceholder: false, changed: true };
+  return { list: [...list, incoming], replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: true };
 }
 function findTimestampInsertIndex(out: ChatMessage[], mTs: number, isMonotonic: boolean): number {
   const len = out.length;
@@ -165,11 +350,20 @@ export function mergeFetchedMessages(
         return m;
       })
     : fetched;
+  const fallbackMatchedCurrent = findFallbackMatchedLocalIndices(current, mergedFetched, {
+    preExistingServerIds: preFetchIds,
+  });
   const preserved: ChatMessage[] = [];
-  for (const m of current) {
+  for (let i = 0; i < current.length; i += 1) {
+    const m = current[i];
     if (!m.id || fetchedIds.has(m.id)) continue;
-    if (isSyntheticLocalMessage(m) && m.clientMsgId && fetchedClientMsgIds.has(m.clientMsgId)) continue;
-    if (!preFetchIds.has(m.id) || isSyntheticLocalMessage(m)) {
+    const isSynthetic = isSyntheticLocalMessage(m);
+    if (isSynthetic) {
+      const cid = normalizedLocalClientMsgId(m);
+      if (cid && fetchedClientMsgIds.has(cid)) continue;
+      if (fallbackMatchedCurrent.has(i)) continue;
+    }
+    if (!preFetchIds.has(m.id) || isSynthetic) {
       preserved.push(m);
     }
   }

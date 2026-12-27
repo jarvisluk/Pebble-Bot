@@ -571,6 +571,9 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			if receipt.MessageID != "" {
 				payload["messageId"] = receipt.MessageID
 			}
+			if cid := cmp.Or(receipt.ClientMsgID, req.ClientMsgID); cid != "" {
+				payload["clientMsgId"] = cid
+			}
 			if receipt.AppliedMode != "" {
 				payload["appliedMode"] = receipt.AppliedMode
 			}

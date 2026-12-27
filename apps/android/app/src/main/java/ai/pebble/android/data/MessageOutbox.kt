@@ -3,19 +3,169 @@ package ai.pebble.android.data
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import kotlin.math.abs
 
 internal const val LOCAL_MSG_ID_PREFIX = "local_"
 internal const val OUTBOX_MEDIA_SCHEME = "pebble-outbox://"
+internal const val LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS = 15_000L
+internal const val LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS = 2_000L
+internal const val LEGACY_FALLBACK_FORWARD_WINDOW_MS = 120_000L
 private const val OUTBOX_SCHEMA_VERSION = 1
 private const val MAX_OUTBOX_FILE_BYTES = 4L * 1024L * 1024L
 
 internal fun localMessageIdFor(clientMsgId: String): String = "$LOCAL_MSG_ID_PREFIX$clientMsgId"
+
+internal fun normalizedLocalClientMsgId(msg: ChatMessage): String? {
+    val raw = msg.clientMsgId?.trim().orEmpty()
+    if (raw.isNotEmpty()) return raw
+    if (msg.id.startsWith(LOCAL_MSG_ID_PREFIX)) {
+        val tail = msg.id.removePrefix(LOCAL_MSG_ID_PREFIX).trim()
+        if (tail.isNotEmpty()) return tail
+    }
+    return null
+}
+
+internal fun mediaMatchesForFallback(local: List<MessageMedia>?, remote: List<MessageMedia>?): Boolean {
+    val a = local.orEmpty()
+    val b = remote.orEmpty()
+    if (a.size != b.size) return false
+    if (a.isEmpty()) return true
+    val used = BooleanArray(b.size)
+    for (lhs in a) {
+        val lhsId = lhs.id.trim()
+        val lhsName = lhs.name?.trim()?.lowercase().orEmpty()
+        var matchedIdx = -1
+        for (j in b.indices) {
+            if (used[j]) continue
+            val rhs = b[j]
+            val rhsId = rhs.id.trim()
+            if (lhsId.isNotEmpty() && rhsId.isNotEmpty() && lhsId == rhsId) {
+                matchedIdx = j
+                break
+            }
+            if (lhs.isImage == rhs.isImage) {
+                val rhsName = rhs.name?.trim()?.lowercase().orEmpty()
+                if (lhsName.isNotEmpty() && rhsName.isNotEmpty()) {
+                    if (lhsName == rhsName) {
+                        matchedIdx = j
+                        break
+                    }
+                } else if (lhs.size != null && lhs.size == rhs.size) {
+                    matchedIdx = j
+                    break
+                } else if (lhsName.isEmpty() && rhsName.isEmpty() && lhs.size == null && rhs.size == null) {
+                    matchedIdx = j
+                    break
+                }
+            }
+        }
+        if (matchedIdx < 0) return false
+        used[matchedIdx] = true
+    }
+    return true
+}
+
+internal fun isLegacyFallbackMatch(local: ChatMessage, remote: ChatMessage): Boolean {
+    if (isSyntheticLocalMessage(remote) || remote.role != "user") return false
+    if (!remote.clientMsgId.isNullOrBlank()) return false
+    if (!isSyntheticLocalMessage(local) || local.role != "user") return false
+
+    val localBot = local.botId?.trim().orEmpty()
+    val remoteBot = remote.botId?.trim().orEmpty()
+    if (localBot.isNotEmpty() && remoteBot.isNotEmpty() && localBot != remoteBot) return false
+
+    if (local.body.trim() != remote.body.trim()) return false
+    val localReply = local.replyTo?.messageId?.trim().orEmpty()
+    val remoteReply = remote.replyTo?.messageId?.trim().orEmpty()
+    if (localReply != remoteReply) return false
+
+    if (!mediaMatchesForFallback(local.media, remote.media)) return false
+
+    val localMs = parseIsoInstant(local.createdAt)?.toEpochMilli()
+    val remoteMs = parseIsoInstant(remote.createdAt)?.toEpochMilli()
+    if (localMs != null && remoteMs != null) {
+        val delta = remoteMs - localMs
+        if (delta > LEGACY_FALLBACK_FORWARD_WINDOW_MS) return false
+        val minDelta = if (local.sendStatus == MessageSendStatus.FAILED) {
+            -LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS
+        } else {
+            -LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS
+        }
+        return delta >= minDelta
+    }
+    return local.sendStatus != MessageSendStatus.FAILED
+}
+
+internal fun findMatchingLocalPlaceholderIndex(existing: List<ChatMessage>, incoming: ChatMessage): Int {
+    if (isSyntheticLocalMessage(incoming)) return -1
+    val cid = incoming.clientMsgId?.trim().orEmpty()
+    if (cid.isNotEmpty()) {
+        val localId = localMessageIdFor(cid)
+        return existing.indexOfFirst {
+            it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == cid)
+        }
+    }
+    if (incoming.role != "user") return -1
+    val sendingIdx = existing.indexOfFirst {
+        isSyntheticLocalMessage(it) && it.sendStatus != MessageSendStatus.FAILED && isLegacyFallbackMatch(it, incoming)
+    }
+    if (sendingIdx >= 0) return sendingIdx
+    return existing.indexOfFirst {
+        isSyntheticLocalMessage(it) && it.sendStatus == MessageSendStatus.FAILED && isLegacyFallbackMatch(it, incoming)
+    }
+}
+
+internal fun findFallbackMatchedLocalIndices(
+    candidates: List<ChatMessage>,
+    serverMessages: List<ChatMessage>,
+    preExistingServerIds: Set<String> = emptySet(),
+    sameListServerOrder: Boolean = false,
+): Set<Int> {
+    if (candidates.isEmpty() || serverMessages.isEmpty()) return emptySet()
+    val usedServer = HashSet<Int>()
+    val matched = HashSet<Int>()
+    for (matchFailed in booleanArrayOf(false, true)) {
+        for (cIdx in candidates.indices) {
+            if (cIdx in matched) continue
+            val local = candidates[cIdx]
+            if (!isSyntheticLocalMessage(local) || local.role != "user") continue
+            if ((local.sendStatus == MessageSendStatus.FAILED) != matchFailed) continue
+            val localMs = parseIsoInstant(local.createdAt)?.toEpochMilli()
+            var chosenServerIdx = -1
+            var bestAbsDelta = Long.MAX_VALUE
+            for (sIdx in serverMessages.indices) {
+                if (sIdx in usedServer) continue
+                val remote = serverMessages[sIdx]
+                if (!isLegacyFallbackMatch(local, remote)) continue
+                if (matchFailed) {
+                    if (remote.id.isNotEmpty() && remote.id in preExistingServerIds) continue
+                    if (sameListServerOrder && sIdx < cIdx) {
+                        val rMs = parseIsoInstant(remote.createdAt)?.toEpochMilli()
+                        if (localMs != null && rMs != null && rMs < localMs) continue
+                    }
+                }
+                val rMs = parseIsoInstant(remote.createdAt)?.toEpochMilli()
+                val absDelta = if (localMs != null && rMs != null) abs(rMs - localMs) else Long.MAX_VALUE - 1L
+                if (absDelta < bestAbsDelta) {
+                    bestAbsDelta = absDelta
+                    chosenServerIdx = sIdx
+                }
+            }
+            if (chosenServerIdx >= 0) {
+                usedServer.add(chosenServerIdx)
+                matched.add(cIdx)
+            }
+        }
+    }
+    return matched
+}
 
 internal fun isAttachmentExpiredError(error: Throwable): Boolean =
     error is HubException && error.isAttachmentExpired
@@ -134,40 +284,81 @@ internal fun reconcileBotMessagesWithOutbox(
     for (q in queuedClientMsgIds) {
         if (q.isNotBlank()) remoteClientIds.add(q)
     }
+    val legacyServerUsers = ArrayList<ChatMessage>()
     for (m in messages) {
         if (!isSyntheticLocalMessage(m)) {
-            m.clientMsgId?.takeIf { it.isNotBlank() }?.let { remoteClientIds.add(it) }
+            val cid = m.clientMsgId?.trim().orEmpty()
+            if (cid.isNotEmpty()) {
+                remoteClientIds.add(cid)
+            } else if (m.role == "user") {
+                legacyServerUsers.add(m)
+            }
+        }
+    }
+
+    val unmatchedOutbox = ArrayList<Pair<Int, OutboxBotEntry>>()
+    for (i in outboxEntries.indices) {
+        val entry = outboxEntries[i]
+        if (entry.clientMsgId !in remoteClientIds) {
+            unmatchedOutbox.add(i to entry)
+        }
+    }
+    val fallbackMatchedOutboxIdx = HashSet<Int>()
+    if (legacyServerUsers.isNotEmpty() && unmatchedOutbox.isNotEmpty()) {
+        val matchedLocalPos = findFallbackMatchedLocalIndices(
+            candidates = unmatchedOutbox.map { it.second.toChatMessage() },
+            serverMessages = legacyServerUsers,
+        )
+        for (pos in matchedLocalPos) {
+            val (origIdx, entry) = unmatchedOutbox[pos]
+            fallbackMatchedOutboxIdx.add(origIdx)
+            remoteClientIds.add(entry.clientMsgId)
         }
     }
 
     val remaining = ArrayList<OutboxBotEntry>(outboxEntries.size)
     val resolved = ArrayList<OutboxBotEntry>()
     val remainingByLocalId = HashMap<String, OutboxBotEntry>(outboxEntries.size)
-    val remainingClientIds = HashSet<String>(outboxEntries.size)
-    for (entry in outboxEntries) {
-        if (entry.clientMsgId in remoteClientIds) {
+    for (i in outboxEntries.indices) {
+        val entry = outboxEntries[i]
+        if (entry.clientMsgId in remoteClientIds || i in fallbackMatchedOutboxIdx) {
             resolved.add(entry)
         } else {
             remaining.add(entry)
             remainingByLocalId[entry.localMessageId] = entry
-            remainingClientIds.add(entry.clientMsgId)
         }
+    }
+
+    val fallbackMatchedInMessages = if (legacyServerUsers.isEmpty()) {
+        emptySet()
+    } else {
+        findFallbackMatchedLocalIndices(
+            candidates = messages,
+            serverMessages = messages,
+            sameListServerOrder = true,
+        )
     }
 
     val out = ArrayList<ChatMessage>(messages.size + remaining.size)
     val placedClientIds = HashSet<String>(remaining.size)
-    for (m in messages) {
-        val cid = m.clientMsgId?.takeIf { it.isNotBlank() }
-        if (isSyntheticLocalMessage(m) && cid != null) {
-            if (cid in remoteClientIds) {
+    for (i in messages.indices) {
+        val m = messages[i]
+        if (isSyntheticLocalMessage(m)) {
+            val cid = normalizedLocalClientMsgId(m)
+            if ((cid != null && cid in remoteClientIds) || i in fallbackMatchedInMessages) {
                 continue
             }
-            val latest = remainingByLocalId[m.id] ?: remaining.firstOrNull { it.clientMsgId == cid }
-            if (latest != null) {
-                if (placedClientIds.add(cid)) {
-                    out.add(latest.toChatMessage())
+            if (cid != null) {
+                val latest = remainingByLocalId[m.id] ?: remaining.firstOrNull { it.clientMsgId == cid }
+                if (latest != null) {
+                    if (placedClientIds.add(cid)) {
+                        out.add(latest.toChatMessage())
+                    }
+                    continue
                 }
-                continue
+                if (m.sendStatus == MessageSendStatus.FAILED) {
+                    continue
+                }
             }
         }
         out.add(m)
@@ -213,13 +404,57 @@ internal fun reconcileTaskOutboxWithEvents(
         if (q.isNotBlank()) remoteIds.add(q)
     }
     remoteIds.addAll(extractTaskEventClientMsgIds(events))
-    if (remoteIds.isEmpty()) {
+    data class LegacyTaskUserEvent(val text: String, val mediaCount: Int, val createdAt: String?)
+    val legacyUserEvents = ArrayList<LegacyTaskUserEvent>()
+    for (ev in events) {
+        if (ev.eventType != "message") continue
+        val obj = ev.payload as? JsonObject ?: continue
+        val cid = obj["clientMsgId"]?.asDisplayString()?.trim().orEmpty()
+        if (cid.isNotEmpty()) continue
+        val role = obj["role"]?.asDisplayString()?.trim().orEmpty()
+        if (role != "user") continue
+        val text = obj["text"]?.asDisplayString()?.trim().orEmpty()
+        val mediaCount = (obj["media"] as? JsonArray)?.size ?: 0
+        legacyUserEvents.add(LegacyTaskUserEvent(text, mediaCount, ev.createdAt))
+    }
+    if (remoteIds.isEmpty() && legacyUserEvents.isEmpty()) {
         return TaskOutboxReconcileResult(outboxEntries, emptyList())
     }
+    val usedLegacy = HashSet<Int>()
     val remaining = ArrayList<OutboxTaskEntry>(outboxEntries.size)
     val resolved = ArrayList<OutboxTaskEntry>()
     for (entry in outboxEntries) {
         if (entry.clientMsgId in remoteIds) {
+            resolved.add(entry)
+            continue
+        }
+        val entryText = entry.text.trim()
+        val entryMediaCount = entry.attachments.size
+        val localMs = parseIsoInstant(entry.createdAt)?.toEpochMilli()
+        val minDelta = if (entry.status == MessageSendStatus.FAILED) {
+            -LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS
+        } else {
+            -LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS
+        }
+        var matchedLegacyIdx = -1
+        for (j in legacyUserEvents.indices) {
+            if (j in usedLegacy) continue
+            val ev = legacyUserEvents[j]
+            if (ev.text != entryText || ev.mediaCount != entryMediaCount) continue
+            val remoteMs = parseIsoInstant(ev.createdAt)?.toEpochMilli()
+            val timeOk = if (localMs != null && remoteMs != null) {
+                val delta = remoteMs - localMs
+                delta in minDelta..LEGACY_FALLBACK_FORWARD_WINDOW_MS
+            } else {
+                entry.status != MessageSendStatus.FAILED
+            }
+            if (timeOk) {
+                matchedLegacyIdx = j
+                break
+            }
+        }
+        if (matchedLegacyIdx >= 0) {
+            usedLegacy.add(matchedLegacyIdx)
             resolved.add(entry)
         } else {
             remaining.add(entry)
@@ -228,31 +463,43 @@ internal fun reconcileTaskOutboxWithEvents(
     return TaskOutboxReconcileResult(remaining, resolved)
 }
 
+internal data class IncomingLocalReconcileResult(
+    val messages: List<ChatMessage>,
+    val replaced: Boolean,
+    val matchedClientMsgId: String? = null,
+)
+
+internal fun reconcileIncomingMessageWithLocal(
+    existing: List<ChatMessage>,
+    incoming: ChatMessage,
+): IncomingLocalReconcileResult {
+    if (isSyntheticLocalMessage(incoming)) {
+        return IncomingLocalReconcileResult(existing, replaced = false, matchedClientMsgId = null)
+    }
+    val localIdx = findMatchingLocalPlaceholderIndex(existing, incoming)
+    if (localIdx < 0) {
+        return IncomingLocalReconcileResult(existing, replaced = false, matchedClientMsgId = incoming.clientMsgId?.takeIf { it.isNotBlank() })
+    }
+    val matchedCid = normalizedLocalClientMsgId(existing[localIdx]) ?: incoming.clientMsgId?.takeIf { it.isNotBlank() }
+    val next = ArrayList<ChatMessage>(existing.size)
+    for (i in existing.indices) {
+        if (i == localIdx) {
+            next.add(incoming)
+        } else {
+            val item = existing[i]
+            if (matchedCid != null && isSyntheticLocalMessage(item) && normalizedLocalClientMsgId(item) == matchedCid) continue
+            next.add(item)
+        }
+    }
+    return IncomingLocalReconcileResult(next, replaced = true, matchedClientMsgId = matchedCid)
+}
+
 internal fun replaceOrInsertIncomingWithClientMsgId(
     existing: List<ChatMessage>,
     incoming: ChatMessage,
 ): Pair<List<ChatMessage>, Boolean> {
-    val cid = incoming.clientMsgId?.takeIf { it.isNotBlank() }
-    if (cid != null && !isSyntheticLocalMessage(incoming)) {
-        val localId = localMessageIdFor(cid)
-        val localIdx = existing.indexOfFirst {
-            it.id == localId || (isSyntheticLocalMessage(it) && it.clientMsgId == cid)
-        }
-        if (localIdx >= 0) {
-            val next = ArrayList<ChatMessage>(existing.size)
-            for (i in existing.indices) {
-                if (i == localIdx) {
-                    next.add(incoming)
-                } else {
-                    val item = existing[i]
-                    if (isSyntheticLocalMessage(item) && item.clientMsgId == cid) continue
-                    next.add(item)
-                }
-            }
-            return next to true
-        }
-    }
-    return existing to false
+    val res = reconcileIncomingMessageWithLocal(existing, incoming)
+    return res.messages to res.replaced
 }
 
 internal class MessageOutboxStore(

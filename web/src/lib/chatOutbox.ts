@@ -8,7 +8,15 @@ import type {
   PendingAttachment,
   QueuedItem,
 } from '../types';
-import { isSyntheticLocalMessage } from './hubSync.ts';
+import {
+  findFallbackMatchedLocalIndices,
+  isLegacyFallbackMatch,
+  isSyntheticLocalMessage,
+  LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS,
+  LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS,
+  LEGACY_FALLBACK_FORWARD_WINDOW_MS,
+  normalizedLocalClientMsgId,
+} from './hubSync.ts';
 import { parseIsoMs } from './theme.ts';
 
 const STORAGE_PREFIX = 'pebble.chatOutbox.v1.';
@@ -177,18 +185,41 @@ export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
 export function extractConfirmedClientMsgIds(
   messages: ChatMessage[],
   queuedItems?: QueuedItem[],
+  outboxItems?: BotOutboxItem[],
 ): Set<string> {
   const confirmed = new Set<string>();
+  const legacyServerUsers: ChatMessage[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    if (m && !isSyntheticLocalMessage(m) && m.clientMsgId) {
-      confirmed.add(m.clientMsgId);
+    if (m && !isSyntheticLocalMessage(m)) {
+      const cid = typeof m.clientMsgId === 'string' ? m.clientMsgId.trim() : '';
+      if (cid) {
+        confirmed.add(cid);
+      } else if (m.role === 'user') {
+        legacyServerUsers.push(m);
+      }
     }
   }
   if (Array.isArray(queuedItems)) {
     for (let i = 0; i < queuedItems.length; i += 1) {
       const q = queuedItems[i];
       if (q && q.clientMsgId) confirmed.add(q.clientMsgId);
+    }
+  }
+  if (legacyServerUsers.length > 0 && Array.isArray(outboxItems) && outboxItems.length > 0) {
+    const unmatched: BotOutboxItem[] = [];
+    for (let i = 0; i < outboxItems.length; i += 1) {
+      const it = outboxItems[i];
+      if (it && it.clientMsgId && !confirmed.has(it.clientMsgId)) unmatched.push(it);
+    }
+    if (unmatched.length > 0) {
+      const matchedIdx = findFallbackMatchedLocalIndices(
+        unmatched.map((it) => outboxItemToChatMessage(it)),
+        legacyServerUsers,
+      );
+      for (const idx of matchedIdx) {
+        confirmed.add(unmatched[idx].clientMsgId);
+      }
     }
   }
   return confirmed;
@@ -197,20 +228,56 @@ export function extractConfirmedClientMsgIds(
 export function extractConfirmedTaskClientMsgIds(
   events: BotTaskEvent[],
   queuedItems?: QueuedItem[],
+  outboxItems?: TaskOutboxItem[],
 ): Set<string> {
   const confirmed = new Set<string>();
+  const legacyUserEvents: Array<{ text: string; mediaCount: number; createdAt: string }> = [];
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (ev.eventType !== 'message' || !ev.payload || typeof ev.payload !== 'object') continue;
-    const cmsg = (ev.payload as Record<string, unknown>).clientMsgId;
+    const payload = ev.payload as Record<string, unknown>;
+    const cmsg = payload.clientMsgId;
     if (typeof cmsg === 'string' && cmsg.trim()) {
       confirmed.add(cmsg.trim());
+    } else if (String(payload.role || '').trim() === 'user') {
+      const txt = typeof payload.text === 'string' ? payload.text.trim() : '';
+      const mediaCount = Array.isArray(payload.media) ? payload.media.length : 0;
+      legacyUserEvents.push({ text: txt, mediaCount, createdAt: ev.createdAt || '' });
     }
   }
   if (Array.isArray(queuedItems)) {
     for (let i = 0; i < queuedItems.length; i += 1) {
       const q = queuedItems[i];
       if (q && q.clientMsgId) confirmed.add(q.clientMsgId);
+    }
+  }
+  if (legacyUserEvents.length > 0 && Array.isArray(outboxItems) && outboxItems.length > 0) {
+    const usedLegacy = new Set<number>();
+    for (const item of outboxItems) {
+      if (!item.clientMsgId || confirmed.has(item.clientMsgId)) continue;
+      const itemText = (item.text || '').trim();
+      const itemMediaCount = Math.max(item.mediaIds?.length ?? 0, item.attachments?.length ?? 0);
+      const localMs = parseIsoMs(item.createdAt);
+      const minDelta =
+        item.sendStatus === 'failed'
+          ? -LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS
+          : -LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS;
+      for (let j = 0; j < legacyUserEvents.length; j += 1) {
+        if (usedLegacy.has(j)) continue;
+        const ev = legacyUserEvents[j];
+        if (ev.text !== itemText || ev.mediaCount !== itemMediaCount) continue;
+        const remoteMs = parseIsoMs(ev.createdAt);
+        let timeOk = item.sendStatus !== 'failed';
+        if (Number.isFinite(localMs) && Number.isFinite(remoteMs)) {
+          const delta = remoteMs - localMs;
+          timeOk = delta >= minDelta && delta <= LEGACY_FALLBACK_FORWARD_WINDOW_MS;
+        }
+        if (timeOk) {
+          usedLegacy.add(j);
+          confirmed.add(item.clientMsgId);
+          break;
+        }
+      }
     }
   }
   return confirmed;
@@ -221,22 +288,22 @@ export function mergeOutboxIntoMessages(
   outboxItems: BotOutboxItem[],
 ): ChatMessage[] {
   // Fast path: when outbox is empty (99%+ of hydration calls) and no synthetic
-  // local placeholder carries a clientMsgId, return the original list with zero allocations.
+  // local placeholder exists, return the original list with zero allocations.
   if (outboxItems.length === 0) {
-    let hasSyntheticClientMsg = false;
+    let hasSyntheticLocal = false;
     for (let i = 0; i < messages.length; i += 1) {
       const m = messages[i];
-      if (isSyntheticLocalMessage(m) && m.clientMsgId) {
-        hasSyntheticClientMsg = true;
+      if (isSyntheticLocalMessage(m) && (m.clientMsgId || m.id.startsWith('local_'))) {
+        hasSyntheticLocal = true;
         break;
       }
     }
-    if (!hasSyntheticClientMsg) {
+    if (!hasSyntheticLocal) {
       return messages;
     }
   }
 
-  const confirmedIds = extractConfirmedClientMsgIds(messages);
+  const confirmedIds = extractConfirmedClientMsgIds(messages, undefined, outboxItems);
   const activeByClientId = new Map<string, BotOutboxItem>();
   for (let i = 0; i < outboxItems.length; i += 1) {
     const item = outboxItems[i];
@@ -244,19 +311,28 @@ export function mergeOutboxIntoMessages(
     activeByClientId.set(item.clientMsgId, item);
   }
 
+  const fallbackMatchedInMessages = findFallbackMatchedLocalIndices(messages, messages, {
+    sameListServerOrder: true,
+  });
+
   let changed = false;
   const seenClientIds = new Set<string>();
   const out: ChatMessage[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    if (isSyntheticLocalMessage(m) && m.clientMsgId) {
-      if (confirmedIds.has(m.clientMsgId)) {
+    if (isSyntheticLocalMessage(m) && (m.clientMsgId || m.id.startsWith('local_'))) {
+      const cid = normalizedLocalClientMsgId(m);
+      if ((cid && confirmedIds.has(cid)) || fallbackMatchedInMessages.has(i)) {
         changed = true;
         continue;
       }
-      const fromOutbox = activeByClientId.get(m.clientMsgId);
+      const fromOutbox = cid ? activeByClientId.get(cid) : undefined;
       if (fromOutbox) {
-        seenClientIds.add(m.clientMsgId);
+        if (seenClientIds.has(cid)) {
+          changed = true;
+          continue;
+        }
+        seenClientIds.add(cid);
         const nextMsg = outboxItemToChatMessage(fromOutbox);
         if (
           m.sendStatus !== nextMsg.sendStatus ||
@@ -269,6 +345,11 @@ export function mergeOutboxIntoMessages(
         } else {
           out.push(m);
         }
+        continue;
+      }
+      // Drop orphaned failed local placeholders no longer present in outbox.
+      if (m.sendStatus === 'failed') {
+        changed = true;
         continue;
       }
     }
@@ -781,6 +862,28 @@ export class ChatOutboxStore {
     if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
     this.persistScope(scope);
     this.notify(`bot:${botId}`);
+  }
+
+  reconcileIncomingBotMessage(botId: string, msg: ChatMessage, scope = this.activeScope): string | null {
+    if (!botId || !msg || isSyntheticLocalMessage(msg)) return null;
+    const rawCid = typeof msg.clientMsgId === 'string' ? msg.clientMsgId.trim() : '';
+    if (rawCid) {
+      this.removeBotItem(botId, rawCid, scope);
+      return rawCid;
+    }
+    if (msg.role !== 'user') return null;
+    const prev = this.getBotItems(botId, scope);
+    if (prev.length === 0) return null;
+    for (const matchFailed of [false, true]) {
+      for (const it of prev) {
+        if ((it.sendStatus === 'failed') !== matchFailed) continue;
+        if (isLegacyFallbackMatch(outboxItemToChatMessage(it), msg)) {
+          this.removeBotItem(botId, it.clientMsgId, scope);
+          return it.clientMsgId;
+        }
+      }
+    }
+    return null;
   }
 
   reconcileBotItems(

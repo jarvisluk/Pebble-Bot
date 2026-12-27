@@ -1211,7 +1211,7 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 			}
 		}
 		if member, ok := h.findActiveRippleMember(botID, targetID); ok {
-			if _, err := h.SendToTaskWithOptions(h.TurnContext(), member.ID, forwarded, TaskSendOptions{Mode: opts.DeliveryMode}); err != nil {
+			if _, err := h.SendToTaskWithOptions(h.TurnContext(), member.ID, forwarded, TaskSendOptions{Mode: opts.DeliveryMode, ClientMsgID: opts.ClientMsgID}); err != nil {
 				return nil, SendReceipt{}, false, err
 			}
 			rec, _ := h.store.Get(botID)

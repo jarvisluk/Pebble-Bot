@@ -103,11 +103,21 @@ func mergeFetchedMessages(fetched: [ChatMessage], current: [ChatMessage], preFet
     } else {
         result = fetched
     }
-    for m in current {
+    let fallbackMatchedCurrent = MessageOutboxLogic.findFallbackMatchedLocalIndices(
+        candidates: current,
+        againstServerMessages: result,
+        preExistingServerIds: preFetchIds
+    )
+    for (idx, m) in current.enumerated() {
         guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }
         let isSynthetic = isSyntheticLocalMessage(m)
-        if isSynthetic, let cid = m.clientMsgId, !cid.isEmpty, fetchedClientMsgIds.contains(cid) {
-            continue
+        if isSynthetic {
+            if let cid = MessageOutboxLogic.normalizedClientMsgId(of: m), !cid.isEmpty, fetchedClientMsgIds.contains(cid) {
+                continue
+            }
+            if fallbackMatchedCurrent.contains(idx) {
+                continue
+            }
         }
         if !preFetchIds.contains(m.id) || isSynthetic {
             insertMessageOrdered(&result, m)
@@ -208,11 +218,20 @@ func mergeCachedWithInMemory(cached: [ChatMessage], inMemory: [ChatMessage]) -> 
             out.append(m)
         }
     }
-    for m in inMemory {
+    let fallbackMatchedInMemory = MessageOutboxLogic.findFallbackMatchedLocalIndices(
+        candidates: inMemory,
+        againstServerMessages: cached
+    )
+    for (idx, m) in inMemory.enumerated() {
         guard !m.id.isEmpty, !seen.contains(m.id) else { continue }
         let isSynthetic = isSyntheticLocalMessage(m)
-        if isSynthetic, let cid = m.clientMsgId, !cid.isEmpty, cachedClientMsgIds.contains(cid) {
-            continue
+        if isSynthetic {
+            if let cid = MessageOutboxLogic.normalizedClientMsgId(of: m), !cid.isEmpty, cachedClientMsgIds.contains(cid) {
+                continue
+            }
+            if fallbackMatchedInMemory.contains(idx) {
+                continue
+            }
         }
         seen.insert(m.id)
         insertMessageOrdered(&out, m)

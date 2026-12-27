@@ -535,7 +535,7 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Serializable data class RipplePostsResp(val posts: List<RipplePost>? = null)
 @Serializable data class RippleMembersResp(val members: List<BotTask>? = null)
 @Serializable data class ModelsResp(val models: List<String>? = null, val modelNames: Map<String, String>? = null)
-@Serializable data class TextResp(val text: String? = null, val accepted: Boolean? = null, val messageId: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null)
+@Serializable data class TextResp(val text: String? = null, val accepted: Boolean? = null, val messageId: String? = null, val clientMsgId: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null)
 @Serializable data class TaskQueueUpdateResp(val task: BotTask)
 @Serializable data class InterruptResp(val interrupted: Boolean? = null)
 @Serializable data class OkResp(val ok: Boolean? = null, val output: String? = null, val error: String? = null)

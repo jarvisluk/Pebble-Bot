@@ -3,6 +3,7 @@ package ai.pebble.android.data
 import ai.pebble.android.i18n.L
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -96,7 +97,8 @@ internal fun PebbleStore.reconcileAndApplyBotOutbox(
     val matching = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId }
     val queuedClientIds = botById(botId)?.queuedItems.orEmpty()
         .mapNotNullTo(HashSet()) { it.clientMsgId?.takeIf(String::isNotBlank) }
-    if (matching.isEmpty() && queuedClientIds.isEmpty()) return candidateMessages
+    val hasLocalPlaceholder = candidateMessages.any { isSyntheticLocalMessage(it) }
+    if (matching.isEmpty() && queuedClientIds.isEmpty() && !hasLocalPlaceholder) return candidateMessages
     val res = reconcileBotMessagesWithOutbox(
         messages = candidateMessages,
         outboxEntries = matching,
@@ -111,6 +113,27 @@ internal fun PebbleStore.reconcileAndApplyBotOutbox(
         persistOutboxAsync()
     }
     return res.messages
+}
+
+internal fun PebbleStore.resolveBotOutboxForIncomingMessage(
+    botId: String,
+    msg: ChatMessage,
+    matchedClientMsgId: String? = null,
+) {
+    if (botId.isBlank() || isSyntheticLocalMessage(msg)) return
+    val cids = HashSet<String>()
+    msg.clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { cids.add(it) }
+    matchedClientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { cids.add(it) }
+    if (cids.isEmpty() && msg.role == "user") {
+        val scopeKey = currentOutboxScope()
+        val matching = outboxBotEntries.filter { it.scope == scopeKey && it.botId == botId }
+        val fallback = matching.firstOrNull { it.status != MessageSendStatus.FAILED && isLegacyFallbackMatch(it.toChatMessage(), msg) }
+            ?: matching.firstOrNull { it.status == MessageSendStatus.FAILED && isLegacyFallbackMatch(it.toChatMessage(), msg) }
+        if (fallback != null) cids.add(fallback.clientMsgId)
+    }
+    for (cid in cids) {
+        resolveBotOutboxByClientMsgId(botId, cid, removeLocalPlaceholder = false)
+    }
 }
 
 internal fun PebbleStore.resolveBotOutboxByClientMsgId(
@@ -408,24 +431,46 @@ private suspend fun PebbleStore.executeBotOutboxSend(
                 removeLocalBotMessage(botId, clientMsgId)
             } else {
                 val cur = msgs[botId].orEmpty()
+                val serverMsgId = resp.messageId?.trim().orEmpty()
+                val localSnapshot = entry.toChatMessage()
                 val alreadyHasRemote = cur.any { m ->
                     !isSyntheticLocalMessage(m) && (
-                        (!resp.messageId.isNullOrBlank() && m.id == resp.messageId) ||
-                            m.clientMsgId == clientMsgId
+                        (serverMsgId.isNotEmpty() && m.id == serverMsgId) ||
+                            m.clientMsgId == clientMsgId ||
+                            isLegacyFallbackMatch(localSnapshot, m)
                         )
                 }
                 if (alreadyHasRemote) {
                     removeLocalBotMessage(botId, clientMsgId)
-                } else {
+                } else if (serverMsgId.isNotEmpty()) {
                     val localId = localMessageIdFor(clientMsgId)
-                    val localIdx = cur.indexOfFirst { it.id == localId || (isSyntheticLocalMessage(it) && it.clientMsgId == clientMsgId) }
+                    val localIdx = cur.indexOfFirst { it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == clientMsgId) }
                     if (localIdx >= 0) {
-                        val updatedLocal = cur[localIdx].copy(sendStatus = null, sendError = null)
+                        val updatedLocal = cur[localIdx].copy(id = serverMsgId, sendStatus = null, sendError = null)
                         val next = ArrayList<ChatMessage>(cur.size).apply {
                             addAll(cur)
                             this[localIdx] = updatedLocal
                         }
                         setBotMessagesDirect(botId, next)
+                        messageEtags.remove(botId)
+                        scheduleBotCachePersist(botId)
+                    }
+                    if (resp.deduplicated == true) {
+                        scope.launch { runCatching { loadMessages(botId, force = true) } }
+                    }
+                } else {
+                    // Ultra-legacy backend returned accepted:true without messageId:
+                    // schedule a safety refresh if SSE does not replace the placeholder shortly.
+                    val localId = localMessageIdFor(clientMsgId)
+                    scope.launch {
+                        delay(1500L)
+                        if (currentOutboxScope() != scopeKey || !isConnected) return@launch
+                        val stillLocal = msgs[botId].orEmpty().any {
+                            it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == clientMsgId)
+                        }
+                        if (stillLocal) {
+                            runCatching { loadMessages(botId, force = true) }
+                        }
                     }
                 }
             }

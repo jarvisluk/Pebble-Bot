@@ -1290,13 +1290,13 @@ func (h *Hub) findExistingTaskClientMsg(taskID, clientMsgID string) (SendReceipt
 		if d, ok := h.store.FindActiveDeliveryByClientMsgID(state.DeliveryTargetTask, taskID, clientMsgID); ok {
 			p := decodeTaskDeliveryPayload(d.PayloadJSON)
 			if p.EventSeq > 0 {
-				return SendReceipt{AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+				return SendReceipt{ClientMsgID: clientMsgID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
 			}
 			applied := AppliedDeliveryQueued
 			if d.Mode == state.DeliveryModeQueuedFront {
 				applied = AppliedDeliveryQueuedFront
 			}
-			return SendReceipt{AppliedMode: applied, QueueItemID: d.ID, Deduplicated: true}, true
+			return SendReceipt{ClientMsgID: clientMsgID, AppliedMode: applied, QueueItemID: d.ID, Deduplicated: true}, true
 		}
 		if ev, ok := h.store.FindTaskMessageEventByClientMsgID(taskID, clientMsgID); ok {
 			applied := AppliedDeliveryStarted
@@ -1305,7 +1305,7 @@ func (h *Hub) findExistingTaskClientMsg(taskID, clientMsgID string) (SendReceipt
 					applied = AppliedDeliverySteered
 				}
 			}
-			return SendReceipt{AppliedMode: applied, Deduplicated: true}, true
+			return SendReceipt{ClientMsgID: clientMsgID, AppliedMode: applied, Deduplicated: true}, true
 		}
 	}
 	return SendReceipt{}, false
@@ -1439,7 +1439,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 						h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
 						h.broadcast(Event{Type: "turn_steered", BotID: task.BotID, Payload: map[string]any{"botId": task.BotID, "taskId": task.ID, "text": message}})
 						h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
-						return &task, SendReceipt{AppliedMode: AppliedDeliverySteered}, nil
+						return &task, SendReceipt{ClientMsgID: clientMsgID, AppliedMode: AppliedDeliverySteered}, nil
 					}
 					wantsSteer = false
 					continue
@@ -1465,7 +1465,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 				h.tasksMu.Unlock()
 				h.hydrateTaskLiveState(&task)
 				h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
-				return &task, SendReceipt{AppliedMode: appliedMode, QueueItemID: queueItemID}, nil
+				return &task, SendReceipt{ClientMsgID: clientMsgID, AppliedMode: appliedMode, QueueItemID: queueItemID}, nil
 			}
 			waitDone := run.done
 			run.mu.Unlock()
@@ -1551,7 +1551,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		h.hydrateTaskLiveState(&latest)
 		h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
 		go h.runBotTask(run, latest, "", req, true, true, priorCount)
-		return &latest, SendReceipt{AppliedMode: AppliedDeliveryStarted}, nil
+		return &latest, SendReceipt{ClientMsgID: clientMsgID, AppliedMode: AppliedDeliveryStarted}, nil
 	}
 }
 func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, rippleID string, boardSeq int64) error {

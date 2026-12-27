@@ -271,3 +271,161 @@ func TestWarmRouteBotMessageForwardsClientMsgID(t *testing.T) {
 	tbLazyF(t, rec.Code != http.StatusAccepted, "expected 202 from warm forward, got %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
 	tbFailIf(t, gotBody["clientMsgId"] != "warm_cmsg_1", "expected peer to receive clientMsgId=warm_cmsg_1, got %+v", gotBody)
 }
+
+func TestHTTPClientMsgIDPropagatesAcrossHTTPResponseSSEAndHistory(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer st.Close()
+
+	turn1Entered := make(chan struct{}, 2)
+	releaseTurn1 := make(chan struct{})
+	turnDone := make(chan struct{}, 8)
+	th := &taskHTTPHarness{
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.Contains(opts.Prompt, "sse-fast-start") {
+				turn1Entered <- struct{}{}
+				<-releaseTurn1
+			}
+			defer func() { turnDone <- struct{}{} }()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_sse_cmsg", Text: "reply:" + opts.Prompt}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DefaultHarness: th.Kind(),
+		Bots:           []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "alpha"), Harness: th.Kind()}},
+	}
+	h := hub.New(cfg, st, nil, reg)
+	var closeOnce sync.Once
+	release := func() { closeOnce.Do(func() { close(releaseTurn1) }) }
+	defer func() {
+		release()
+		h.Close()
+	}()
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+	handler := srv.srv.Handler
+
+	// Subscribe to Hub SSE frames before sending so we capture exact wire payloads.
+	subID, sseCh, _ := h.SubscribeSSEWithResume("")
+	defer h.Unsubscribe(subID)
+
+	waitForSSEMessageClientID := func(wantClientMsgID string) state.ChatMessage {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case frame := <-sseCh:
+				wire := string(frame.Wire)
+				if !strings.Contains(wire, "event: message\n") {
+					continue
+				}
+				idx := strings.Index(wire, "data: ")
+				if idx < 0 {
+					continue
+				}
+				line := strings.TrimSpace(strings.SplitN(wire[idx+len("data: "):], "\n", 2)[0])
+				var env struct {
+					Payload state.ChatMessage `json:"payload"`
+				}
+				if json.Unmarshal([]byte(line), &env) == nil && env.Payload.ClientMsgID == wantClientMsgID {
+					return env.Payload
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for SSE message event with clientMsgId=%q", wantClientMsgID)
+			}
+		}
+	}
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Fast-start message: HTTP 202 echoes clientMsgId + messageId, and SSE message carries clientMsgId.
+	rec1 := doJSON(http.MethodPost, "/api/bots/alpha/message", map[string]any{
+		"message":     "sse-fast-start",
+		"async":       true,
+		"clientMsgId": "cmsg_sse_1",
+	})
+	tbLazyF(t, rec1.Code != http.StatusAccepted, "send 1 failed: %d %s", func() []any { return []any{rec1.Code, rec1.Body.String()} })
+	var resp1 struct {
+		Accepted    bool   `json:"accepted"`
+		MessageID   string `json:"messageId"`
+		ClientMsgID string `json:"clientMsgId"`
+		AppliedMode string `json:"appliedMode"`
+	}
+	_ = json.Unmarshal(rec1.Body.Bytes(), &resp1)
+	tbFailIf(t, !resp1.Accepted || resp1.MessageID == "" || resp1.ClientMsgID != "cmsg_sse_1", "unexpected HTTP receipt 1: %s", rec1.Body.String())
+
+	sseMsg1 := waitForSSEMessageClientID("cmsg_sse_1")
+	tbFailIf(t, sseMsg1.ID != resp1.MessageID || sseMsg1.Role != "user" || sseMsg1.Text != "sse-fast-start", "unexpected SSE msg 1: %+v", sseMsg1)
+
+	select {
+	case <-turn1Entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to enter")
+	}
+
+	// 2. Queued message while busy: HTTP 202 echoes clientMsgId + queueItemId; once popped, SSE message carries clientMsgId.
+	rec2 := doJSON(http.MethodPost, "/api/bots/alpha/message", map[string]any{
+		"message":     "sse-queued-second",
+		"async":       true,
+		"mode":        "queue",
+		"clientMsgId": "cmsg_sse_2",
+	})
+	tbLazyF(t, rec2.Code != http.StatusAccepted, "send 2 failed: %d %s", func() []any { return []any{rec2.Code, rec2.Body.String()} })
+	var resp2 struct {
+		ClientMsgID string `json:"clientMsgId"`
+		AppliedMode string `json:"appliedMode"`
+		QueueItemID int64  `json:"queueItemId"`
+	}
+	_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
+	tbFailIf(t, resp2.ClientMsgID != "cmsg_sse_2" || resp2.AppliedMode != "queued" || resp2.QueueItemID <= 0, "unexpected HTTP receipt 2: %s", rec2.Body.String())
+
+	release()
+	sseMsg2 := waitForSSEMessageClientID("cmsg_sse_2")
+	tbFailIf(t, sseMsg2.ID == "" || sseMsg2.Role != "user" || sseMsg2.Text != "sse-queued-second", "unexpected SSE msg 2: %+v", sseMsg2)
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-turnDone:
+		case <-time.After(4 * time.Second):
+			t.Fatalf("timed out waiting for turn %d completion", i+1)
+		}
+	}
+
+	// 3. History GET /api/bots/alpha/messages returns both messages with clientMsgId intact.
+	histRec := doJSON(http.MethodGet, "/api/bots/alpha/messages?limit=20", nil)
+	tbFailIf(t, histRec.Code != http.StatusOK, "history GET failed: %d %s", histRec.Code, histRec.Body.String())
+	var hist struct {
+		Messages []state.ChatMessage `json:"messages"`
+	}
+	tbMust(t, json.Unmarshal(histRec.Body.Bytes(), &hist))
+	found1, found2 := false, false
+	for _, m := range hist.Messages {
+		if m.ID == sseMsg1.ID && m.ClientMsgID == "cmsg_sse_1" {
+			found1 = true
+		}
+		if m.ID == sseMsg2.ID && m.ClientMsgID == "cmsg_sse_2" {
+			found2 = true
+		}
+	}
+	tbFailIf(t, !found1 || !found2, "expected both messages with clientMsgId in history, got %+v", hist.Messages)
+}

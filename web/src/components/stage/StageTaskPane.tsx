@@ -54,7 +54,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
   const taskOutboxItems = useSyncExternalStore(subscribeTaskOutbox, getTaskOutboxSnapshot, getTaskOutboxSnapshot);
   useEffect(() => {
     if (!taskId) return;
-    const confirmed = extractConfirmedTaskClientMsgIds(events, task?.queuedItems);
+    const confirmed = extractConfirmedTaskClientMsgIds(events, task?.queuedItems, chatOutboxStore.getTaskItems(taskId));
     if (confirmed.size > 0) {
       chatOutboxStore.reconcileTaskItems(taskId, confirmed);
     }
@@ -83,7 +83,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
     }
     flushSteps(); if (!hasAssistantMessage && (task.output || '').trim()) { const ts = task.finishedAt || task.startedAt || task.createdAt || ''; items.push({ kind: 'assistant', id: `out-${task.id}`, text: task.output!.trim(), time: formatClockTime(ts), createdAt: ts }); }
     if (taskOutboxItems.length > 0) {
-      const confirmedIds = extractConfirmedTaskClientMsgIds(events, task.queuedItems);
+      const confirmedIds = extractConfirmedTaskClientMsgIds(events, task.queuedItems, taskOutboxItems);
       for (const ob of taskOutboxItems) {
         if (!ob.clientMsgId || confirmedIds.has(ob.clientMsgId)) continue;
         items.push({
@@ -144,6 +144,9 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
       }
       return true;
     } catch (ex) {
+      if (!chatOutboxStore.getTaskItem(targetTaskId, clientMsgId)) {
+        return true;
+      }
       const errMsg = ex instanceof Error && ex.message && ex.message !== 'unauthorized' ? ex.message : t('msgSendFailed');
       chatOutboxStore.updateTaskItem(targetTaskId, clientMsgId, { sendStatus: 'failed', sendError: errMsg });
       return false;

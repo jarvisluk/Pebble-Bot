@@ -34,6 +34,7 @@ var (
 
 type SendReceipt struct {
 	MessageID    string `json:"messageId,omitempty"`
+	ClientMsgID  string `json:"clientMsgId,omitempty"`
 	AppliedMode  string `json:"appliedMode"`
 	QueueItemID  int64  `json:"queueItemId,omitempty"`
 	Deduplicated bool   `json:"deduplicated,omitempty"`
@@ -375,11 +376,11 @@ func (h *Hub) findExistingBotClientMsgInLaneLocked(botID string, lane *botLane, 
 	}
 	if h.store != nil {
 		if msgUID, ok := h.store.FindMessageByClientMsgID(botID, clientMsgID); ok {
-			return SendReceipt{MessageID: msgUID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+			return SendReceipt{MessageID: msgUID, ClientMsgID: clientMsgID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
 		}
 	} else if h.messages != nil {
 		if msgUID, ok := h.messages.FindByClientMsgID(botID, clientMsgID); ok {
-			return SendReceipt{MessageID: msgUID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+			return SendReceipt{MessageID: msgUID, ClientMsgID: clientMsgID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
 		}
 	}
 	if lane != nil {
@@ -388,13 +389,13 @@ func (h *Hub) findExistingBotClientMsgInLaneLocked(botID string, lane *botLane, 
 				continue
 			}
 			if q.msgPersisted && q.job.userMsgID != "" {
-				return SendReceipt{MessageID: q.job.userMsgID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
+				return SendReceipt{MessageID: q.job.userMsgID, ClientMsgID: clientMsgID, AppliedMode: AppliedDeliveryStarted, Deduplicated: true}, true
 			}
 			applied := AppliedDeliveryQueued
 			if q.mode == state.DeliveryModeQueuedFront {
 				applied = AppliedDeliveryQueuedFront
 			}
-			return SendReceipt{AppliedMode: applied, QueueItemID: q.id, Deduplicated: true}, true
+			return SendReceipt{ClientMsgID: clientMsgID, AppliedMode: applied, QueueItemID: q.id, Deduplicated: true}, true
 		}
 	}
 	if h.store != nil {
@@ -403,7 +404,7 @@ func (h *Hub) findExistingBotClientMsgInLaneLocked(botID string, lane *botLane, 
 			if d.Mode == state.DeliveryModeQueuedFront {
 				applied = AppliedDeliveryQueuedFront
 			}
-			return SendReceipt{AppliedMode: applied, QueueItemID: d.ID, Deduplicated: true}, true
+			return SendReceipt{ClientMsgID: clientMsgID, AppliedMode: applied, QueueItemID: d.ID, Deduplicated: true}, true
 		}
 	}
 	return SendReceipt{}, false
@@ -512,7 +513,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 					h.emitStatus(lane)
 				}
 				h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: map[string]any{"botId": botID, "messageId": userMsg.ID, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}})
-				return lane, nil, SendReceipt{MessageID: userMsg.ID, AppliedMode: AppliedDeliverySteered}, nil
+				return lane, nil, SendReceipt{MessageID: userMsg.ID, ClientMsgID: opts.ClientMsgID, AppliedMode: AppliedDeliverySteered}, nil
 			}
 		}
 	}
@@ -619,7 +620,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		h.emitStatus(lane)
 	}
 	h.notifyDrainState()
-	receipt := SendReceipt{MessageID: userMsgID, AppliedMode: appliedMode}
+	receipt := SendReceipt{MessageID: userMsgID, ClientMsgID: opts.ClientMsgID, AppliedMode: appliedMode}
 	if !fastStart && itemID != 0 {
 		receipt.QueueItemID = itemID
 	}

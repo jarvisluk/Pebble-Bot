@@ -22,9 +22,28 @@ internal suspend fun PebbleStore.hydrateChatCache(scopeKey: String?, botList: Li
 internal suspend fun PebbleStore.ensureBotHydratedFromCache(botId: String) { val scopeKey = activeCacheScope; if (isEphemeralSession || scopeKey.isNullOrEmpty() || botId.isEmpty()) return; if (botId in hydratedMessageBots || botId in syncedMessageBots) return; val entry = chatCache.readBot(scopeKey, botId); if (activeCacheScope != scopeKey || botId in hydratedMessageBots || botId in syncedMessageBots) return; val inMem = msgs[botId].orEmpty(); if (entry == null) { val withOutbox = reconcileAndApplyBotOutbox(botId, inMem); if (msgs[botId] != withOutbox) { setBotMessagesDirect(botId, withOutbox) }; return }; val hydrated = mergeCachedWithInMemory(entry.messages, inMem); val withOutbox = reconcileAndApplyBotOutbox(botId, hydrated.messages); hydratedMessageBots.add(botId); if (!hydrated.dirty && entry.etag.isNotEmpty()) { messageEtags[botId] = entry.etag } else { messageEtags.remove(botId) }; if (msgs[botId] != withOutbox) { setBotMessagesDirect(botId, withOutbox) }; if (last[botId] == null) { pickLastPreviewMessage(withOutbox)?.let { last[botId] = it } }; if (hydrated.dirty) { persistBotCacheImmediate(botId, hydrated.messages, "") } }
 internal fun combineDeltaMessages(existing: List<ChatMessage>, delta: List<ChatMessage>, limit: Int = 200): List<ChatMessage> {
     if (delta.isEmpty()) return existing
+    val deltaClientIds = HashSet<String>()
+    var hasLegacyDeltaUser = false
+    for (m in delta) {
+        if (!isSyntheticLocalMessage(m)) {
+            val cid = m.clientMsgId?.trim().orEmpty()
+            if (cid.isNotEmpty()) deltaClientIds.add(cid)
+            else if (m.role == "user") hasLegacyDeltaUser = true
+        }
+    }
+    val fallbackMatchedExisting = if (hasLegacyDeltaUser) {
+        findFallbackMatchedLocalIndices(candidates = existing, serverMessages = delta)
+    } else {
+        emptySet()
+    }
     val seen = HashSet<String>(existing.size + delta.size)
     val out = ArrayList<ChatMessage>(existing.size + delta.size)
-    for (m in existing) {
+    for (i in existing.indices) {
+        val m = existing[i]
+        if (isSyntheticLocalMessage(m)) {
+            val cid = normalizedLocalClientMsgId(m)
+            if ((cid != null && cid in deltaClientIds) || i in fallbackMatchedExisting) continue
+        }
         if (m.id.isNotEmpty()) seen.add(m.id)
         out.add(m)
     }

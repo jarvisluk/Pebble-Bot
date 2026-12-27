@@ -164,10 +164,20 @@ internal fun mergeFetchedMessages(fetched: List<ChatMessage>, current: List<Chat
             result.add(m)
         }
     }
-    for (m in current) {
+    val fallbackMatchedCurrent = findFallbackMatchedLocalIndices(
+        candidates = current,
+        serverMessages = result,
+        preExistingServerIds = preFetchIds,
+    )
+    for (i in current.indices) {
+        val m = current[i]
         if (m.id.isEmpty() || m.id in fetchedIds) continue
         val isSynthetic = isSyntheticLocalMessage(m)
-        if (isSynthetic && !m.clientMsgId.isNullOrBlank() && m.clientMsgId in fetchedClientIds) continue
+        if (isSynthetic) {
+            val cid = normalizedLocalClientMsgId(m)
+            if (cid != null && cid in fetchedClientIds) continue
+            if (i in fallbackMatchedCurrent) continue
+        }
         if (m.id !in preFetchIds || isSynthetic) {
             insertMessageOrdered(result, m)
             if (!isSynthetic) { hasConcurrentDurableChange = true }
@@ -267,11 +277,21 @@ internal fun mergeCachedWithInMemory(cached: List<ChatMessage>, inMemory: List<C
             out.add(m)
         }
     }
-    for (m in inMemory) {
+    val fallbackMatchedInMemory = findFallbackMatchedLocalIndices(
+        candidates = inMemory,
+        serverMessages = cached,
+    )
+    for (i in inMemory.indices) {
+        val m = inMemory[i]
         if (m.id.isEmpty() || !seen.add(m.id)) continue
-        if (isSyntheticLocalMessage(m) && !m.clientMsgId.isNullOrBlank() && m.clientMsgId in cachedClientIds) continue
+        val isSynthetic = isSyntheticLocalMessage(m)
+        if (isSynthetic) {
+            val cid = normalizedLocalClientMsgId(m)
+            if (cid != null && cid in cachedClientIds) continue
+            if (i in fallbackMatchedInMemory) continue
+        }
         insertMessageOrdered(out, m)
-        if (!isSyntheticLocalMessage(m)) { dirty = true }
+        if (!isSynthetic) { dirty = true }
     }
     return HydratedMessagesResult(out, dirty = dirty)
 }; internal fun sha256Hex(input: String): String { sha256Cache[input]?.let { return it }; val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8)); val chars = CharArray(digest.size * 2); for (i in digest.indices) { val v = digest[i].toInt() and 0xFF; chars[i * 2] = HEX_CHARS[v ushr 4]; chars[i * 2 + 1] = HEX_CHARS[v and 0x0F] }; val hex = String(chars); if (sha256Cache.size >= MAX_SHA256_CACHE_ENTRIES) { sha256Cache.clear() }; sha256Cache[input] = hex; return hex }

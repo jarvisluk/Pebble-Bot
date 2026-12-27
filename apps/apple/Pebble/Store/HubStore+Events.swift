@@ -248,8 +248,34 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
-        if let existing = msgs[botId], !msg.id.isEmpty {
-            for i in stride(from: existing.count - 1, through: 0, by: -1) where existing[i].id == msg.id { return }
+        if var existing = msgs[botId], !msg.id.isEmpty,
+           let existingIdx = existing.lastIndex(where: { $0.id == msg.id }) {
+            let merged = mergeMessageUpdate(existing: existing[existingIdx], incoming: msg)
+            var mutated = (merged != existing[existingIdx])
+            if mutated { existing[existingIdx] = merged }
+            // Also strip any lingering local placeholder matching this confirmed server message.
+            var extraDupCid: String? = nil
+            if let dupIdx = MessageOutboxLogic.findMatchingLocalPlaceholderIndex(in: existing, forIncoming: merged),
+               dupIdx != existingIdx {
+                extraDupCid = MessageOutboxLogic.normalizedClientMsgId(of: existing[dupIdx])
+                existing.remove(at: dupIdx)
+                mutated = true
+            }
+            cleanupOutboxForConfirmedBotMessage(botId, merged, extraClientMsgId: extraDupCid)
+            if mutated {
+                msgs[botId] = existing
+                markMessageUpdated(merged.id)
+                messageEtags.removeValue(forKey: botId)
+                scheduleBotCachePersist(botId)
+            }
+            if !isSyntheticLocalMessage(merged) {
+                liveMessageIds[botId, default: []].insert(merged.id)
+                if last[botId]?.id == merged.id && last[botId] != merged {
+                    last[botId] = merged
+                    scheduleBotSnapshotPersist()
+                }
+            }
+            return
         }
         let inMs = fastEpochMs(msg.createdAt)
         let replacedPlaceholder = reconcileIncomingBotMessage(botId, msg)

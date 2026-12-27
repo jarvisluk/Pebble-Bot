@@ -1,4 +1,4 @@
-import type { BotStatus, ChatMessage, ServerInfo } from '../types'; import { isSyntheticLocalMessage, mergeMessageUpdate } from './hubSync.ts'; export const MAX_CACHED_MESSAGES = 200; export const MAX_CACHED_BOT_ENTRIES = 200; const DB_NAME = 'pebble-chat-cache'; const DB_VERSION = 1; const STORE_NAME = 'bots'; const SCOPE_INDEX = 'by_scope'; const BOT_SNAPSHOT_STORAGE_PREFIX = 'pebble.botsSnapshot.v1.'; export interface CachedBotSnapshot { version: number; origin: string; updatedAt: number; bots: BotStatus[]; last: Record<string, ChatMessage>; } export function sanitizeCachedBots(bots: BotStatus[]): BotStatus[] { if (!Array.isArray(bots)) return []; return bots .filter((b): b is BotStatus => Boolean(b && typeof b.id === 'string' && b.id)) .map((b) => ({ ...b, busy: false, compacting: false, queued: 0, liveTurn: undefined })); } function resolveSnapshotStorageKey(origin?: string): string { const resolved = origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `${BOT_SNAPSHOT_STORAGE_PREFIX}${resolved}`; }
+import type { BotStatus, ChatMessage, ServerInfo } from '../types'; import { findFallbackMatchedLocalIndices, isSyntheticLocalMessage, mergeMessageUpdate, normalizedLocalClientMsgId } from './hubSync.ts'; export const MAX_CACHED_MESSAGES = 200; export const MAX_CACHED_BOT_ENTRIES = 200; const DB_NAME = 'pebble-chat-cache'; const DB_VERSION = 1; const STORE_NAME = 'bots'; const SCOPE_INDEX = 'by_scope'; const BOT_SNAPSHOT_STORAGE_PREFIX = 'pebble.botsSnapshot.v1.'; export interface CachedBotSnapshot { version: number; origin: string; updatedAt: number; bots: BotStatus[]; last: Record<string, ChatMessage>; } export function sanitizeCachedBots(bots: BotStatus[]): BotStatus[] { if (!Array.isArray(bots)) return []; return bots .filter((b): b is BotStatus => Boolean(b && typeof b.id === 'string' && b.id)) .map((b) => ({ ...b, busy: false, compacting: false, queued: 0, liveTurn: undefined })); } function resolveSnapshotStorageKey(origin?: string): string { const resolved = origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `${BOT_SNAPSHOT_STORAGE_PREFIX}${resolved}`; }
 const lastSnapshotPayloadByStorage = new WeakMap<object, Map<string, string>>();
 const lastSnapshotRefsByStorage = new WeakMap<object, Map<string, { bots: BotStatus[]; last: Record<string, ChatMessage> }>>();
 function getStorageSnapshotMap(store: object): Map<string, string> {
@@ -185,7 +185,7 @@ export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMes
       let tailSafe = true;
       for (let j = cLen; j < iLen; j += 1) {
         const m = inMemory[j];
-        if (!m.id) {
+        if (!m.id || isSyntheticLocalMessage(m)) {
           tailSafe = false;
           break;
         }
@@ -216,9 +216,11 @@ export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMes
   }
   let dirty = false;
   const seen = new Set<string>();
+  const cachedClientIds = new Set<string>();
   const out: ChatMessage[] = [];
   for (const m of cached) {
     if (m.id) seen.add(m.id);
+    if (!isSyntheticLocalMessage(m) && m.clientMsgId) cachedClientIds.add(m.clientMsgId);
     const live = m.id ? liveById.get(m.id) : undefined;
     if (live) {
       const merged = mergeMessageUpdate(m, live);
@@ -230,11 +232,19 @@ export function mergeCachedWithInMemory(cached: ChatMessage[], inMemory: ChatMes
       out.push(m);
     }
   }
-  for (const m of inMemory) {
+  const fallbackMatchedInMemory = findFallbackMatchedLocalIndices(inMemory, cached);
+  for (let i = 0; i < inMemory.length; i += 1) {
+    const m = inMemory[i];
     if (!m.id || seen.has(m.id)) continue;
+    const isSynthetic = isSyntheticLocalMessage(m);
+    if (isSynthetic) {
+      const cid = normalizedLocalClientMsgId(m);
+      if (cid && cachedClientIds.has(cid)) continue;
+      if (fallbackMatchedInMemory.has(i)) continue;
+    }
     seen.add(m.id);
     insertMessageOrdered(out, m);
-    if (!isSyntheticLocalMessage(m)) {
+    if (!isSynthetic) {
       dirty = true;
     }
   }

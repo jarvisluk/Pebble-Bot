@@ -642,6 +642,7 @@ export interface SendBotMessageResponse {
   accepted?: boolean;
   text?: string;
   messageId?: string;
+  clientMsgId?: string;
   appliedMode?: string;
   queueItemId?: number;
   deduplicated?: boolean;
