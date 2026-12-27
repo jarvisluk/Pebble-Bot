@@ -254,6 +254,61 @@ struct RichFilePreviewContent: View {
         }
     }
 
+    static func findMatchingLines(in lines: [String], query q: String) -> [Int] {
+        guard !q.isEmpty, !lines.isEmpty else { return [] }
+        var qLower: [UInt8] = []
+        qLower.reserveCapacity(q.utf8.count)
+        var qIsASCII = true
+        for b in q.utf8 {
+            if b >= 0x80 { qIsASCII = false; break }
+            qLower.append((b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b)
+        }
+        var result: [Int] = []
+        result.reserveCapacity(64)
+        if !qIsASCII {
+            for i in lines.indices where lines[i].localizedCaseInsensitiveContains(q) {
+                result.append(i)
+            }
+            return result
+        }
+        let m = qLower.count
+        let first = qLower[0]
+        func matchesASCII(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+            let n = buf.count
+            guard n >= m, let base = buf.baseAddress else { return false }
+            let limit = n - m
+            var i = 0
+            while i <= limit {
+                var b = base[i]
+                if b >= 0x41 && b <= 0x5A { b &+= 0x20 }
+                if b == first {
+                    var k = 1
+                    while k < m {
+                        var hb = base[i &+ k]
+                        if hb >= 0x41 && hb <= 0x5A { hb &+= 0x20 }
+                        if hb != qLower[k] { break }
+                        k &+= 1
+                    }
+                    if k == m { return true }
+                }
+                i &+= 1
+            }
+            return false
+        }
+        for i in lines.indices {
+            let line = lines[i]
+            guard line.utf8.count >= m else { continue }
+            let hit: Bool
+            if let r = line.utf8.withContiguousStorageIfAvailable(matchesASCII) {
+                hit = r
+            } else {
+                hit = Array(line.utf8).withUnsafeBufferPointer(matchesASCII)
+            }
+            if hit { result.append(i) }
+        }
+        return result
+    }
+
     @MainActor
     private func updateFindMatches() async {
         let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -272,20 +327,11 @@ struct RichFilePreviewContent: View {
         let hits: [Int]
         if lines.count > Self.asyncFindLineThreshold {
             hits = await Task.detached(priority: .userInitiated) {
-                var result: [Int] = []
-                result.reserveCapacity(64)
-                for i in lines.indices where lines[i].localizedCaseInsensitiveContains(q) {
-                    result.append(i)
-                }
-                return result
+                Self.findMatchingLines(in: lines, query: q)
             }.value
             guard !Task.isCancelled else { return }
         } else {
-            var result: [Int] = []
-            for i in lines.indices where lines[i].localizedCaseInsensitiveContains(q) {
-                result.append(i)
-            }
-            hits = result
+            hits = Self.findMatchingLines(in: lines, query: q)
         }
 
         findMatchLines = hits

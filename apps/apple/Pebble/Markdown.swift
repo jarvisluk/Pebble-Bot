@@ -101,6 +101,62 @@ struct MarkdownText: View {
     }
 }
 
+@inline(__always)
+private func scanInteractiveLinkUTF8(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+    let n = buf.count
+    guard n >= 2, let base = buf.baseAddress else { return false }
+    var i = 0
+    while i < n {
+        let b = base[i]
+        if b == 0x5D /* ] */ {
+            if i &+ 1 < n && base[i &+ 1] == 0x28 /* ( */ { return true }
+        } else if b == 0x68 /* h */ {
+            if i &+ 6 < n && base[i &+ 1] == 0x74 && base[i &+ 2] == 0x74 && base[i &+ 3] == 0x70 {
+                let b4 = base[i &+ 4]
+                if b4 == 0x3A /* : */ && base[i &+ 5] == 0x2F && base[i &+ 6] == 0x2F {
+                    return true
+                }
+                if b4 == 0x73 /* s */ && i &+ 7 < n && base[i &+ 5] == 0x3A && base[i &+ 6] == 0x2F && base[i &+ 7] == 0x2F {
+                    return true
+                }
+            }
+        }
+        i &+= 1
+    }
+    return false
+}
+
+internal func markdownContainsInteractiveLink(_ s: String) -> Bool {
+    guard s.utf8.count >= 2 else { return false }
+    if let hit = s.utf8.withContiguousStorageIfAvailable(scanInteractiveLinkUTF8) {
+        return hit
+    }
+    return Array(s.utf8).withUnsafeBufferPointer(scanInteractiveLinkUTF8)
+}
+
+@inline(__always)
+internal func markdownHasHTTPPrefix(_ s: String) -> Bool {
+    func check(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+        let n = buf.count
+        guard n >= 7, let base = buf.baseAddress else { return false }
+        @inline(__always) func lower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b }
+        guard lower(base[0]) == 0x68 && lower(base[1]) == 0x74 && lower(base[2]) == 0x74 && lower(base[3]) == 0x70 else {
+            return false
+        }
+        let b4 = lower(base[4])
+        if b4 == 0x3A /* : */ {
+            return base[5] == 0x2F && base[6] == 0x2F
+        }
+        if b4 == 0x73 /* s */ && n >= 8 {
+            return base[5] == 0x3A && base[6] == 0x2F && base[7] == 0x2F
+        }
+        return false
+    }
+    guard s.utf8.count >= 7 else { return false }
+    if let hit = s.utf8.withContiguousStorageIfAvailable(check) { return hit }
+    return Array(s.utf8).withUnsafeBufferPointer(check)
+}
+
 private struct MarkdownProseSegmentView: View, Equatable {
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -120,7 +176,7 @@ private struct MarkdownProseSegmentView: View, Equatable {
         var hasLinks = false
         func scanLinks(_ s: String) {
             guard !hasLinks else { return }
-            if s.contains("](") || s.contains("http://") || s.contains("https://") {
+            if markdownContainsInteractiveLink(s) {
                 hasLinks = true
             }
         }

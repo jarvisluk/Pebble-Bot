@@ -109,6 +109,22 @@ struct PreviewAndMarkdownInlinePerfTests {
         let unclosedDoubleTick = MarkdownText.buildInlineAttributed("prefix ``unclosed prose", palette: palette, baseColor: palette.text, colorTag: 1, useCache: false)
         expect(String(unclosedDoubleTick.characters) == "prefix ``unclosed prose", "unclosed multi-backtick preserved verbatim")
 
+        // 2c. Shared single-pass UTF-8 interactive link & HTTP prefix detector checks
+        expect(markdownContainsInteractiveLink("[docs](https://example.com)"), "markdown link detected")
+        expect(markdownContainsInteractiveLink("see ]("), "bare ]( detected")
+        expect(markdownContainsInteractiveLink("http://example.com"), "http:// detected")
+        expect(markdownContainsInteractiveLink("https://example.com"), "https:// detected")
+        expect(!markdownContainsInteractiveLink("http:/almost"), "truncated http:/ ignored")
+        expect(!markdownContainsInteractiveLink("https:/almost"), "truncated https:/ ignored")
+        expect(!markdownContainsInteractiveLink("high throughput hash header"), "plain h-heavy prose has no link")
+        expect(!markdownContainsInteractiveLink((String(repeating: "hh", count: 2000) as NSString) as String), "bridged NSString h-run has no link")
+        expect(markdownContainsInteractiveLink((String(repeating: "h", count: 500) + "https://a.co" as NSString) as String), "bridged NSString trailing https link detected")
+        expect(markdownHasHTTPPrefix("http://example.com"), "http prefix")
+        expect(markdownHasHTTPPrefix("HTTPS://EXAMPLE.COM/img.png"), "uppercase https prefix")
+        expect(!markdownHasHTTPPrefix("ftp://example.com"), "ftp rejected")
+        expect(!markdownHasHTTPPrefix("http:/example.com"), "malformed http rejected")
+        expect(!markdownHasHTTPPrefix("file:///tmp/a.png"), "file scheme rejected")
+
         // 3. Benchmark: plainPreviewUncached on clean messages (most common chat row preview path)
         let cleanSamples = [
             "Deployment succeeded on mac-mini and predator without any errors or regressions in the pipeline.",
