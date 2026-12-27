@@ -169,20 +169,23 @@ private fun findSingleCharOrLineStop(src: String, from: Int, limit: Int, target:
     return -(limit + 1)
 }
 private fun findMatchingParen(src: String, openIdx: Int, limit: Int): Int {
-    var depth = 0; var i = openIdx
+    var depth = 0
+    var i = openIdx
+    var sawClose = false
     while (i < limit) {
         val c = src[i]
         if (c == '\\' && i + 1 < limit) { i += 2; continue }
-        if (c == '\n') return -1
+        if (c == '\n') return if (sawClose) -1 else -(i + 2)
         if (c == '(') {
             depth += 1
         } else if (c == ')') {
+            sawClose = true
             depth -= 1
             if (depth == 0) return i
         }
         i += 1
     }
-    return -1
+    return if (sawClose) -1 else -(limit + 1)
 }
 private fun findClosingDelim(src: String, from: Int, limit: Int, delim: Char, count: Int, checkWord: Boolean): Int {
     var i = from
@@ -296,6 +299,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var unclosedMask = 0
     var unclosedHtmlMask = 0
     var noCloseBracketBefore = -1
+    var noCloseParenBefore = -1
     var noCloseDollarBefore = -1
     val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
     var cachedMathPadSpan: SpanStyle? = null
@@ -466,8 +470,9 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             if (noCloseBracketBefore < 0 || afterB >= noCloseBracketBefore) {
                 val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
                 if (closeB >= 0) {
-                    if (closeB + 1 < end && cleaned[closeB + 1] == '(') {
-                        val closeP = findMatchingParen(cleaned, closeB + 1, end)
+                    val openP = closeB + 1
+                    if (openP < end && cleaned[openP] == '(' && (noCloseParenBefore < 0 || openP >= noCloseParenBefore)) {
+                        val closeP = findMatchingParen(cleaned, openP, end)
                         if (closeP >= 0) {
                             val alt = cleaned.substring(afterB, closeB).trim()
                             val urlStr = firstNonWhitespaceToken(cleaned, closeB + 2, closeP)
@@ -480,6 +485,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             }
                             i = closeP + 1
                             continue
+                        } else if (closeP < -1) {
+                            noCloseParenBefore = -(closeP + 1)
                         }
                     }
                 } else {
@@ -514,8 +521,9 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             if (noCloseBracketBefore < 0 || afterB >= noCloseBracketBefore) {
                 val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
                 if (closeB >= 0) {
-                    if (closeB + 1 < end && cleaned[closeB + 1] == '(') {
-                        val closeP = findMatchingParen(cleaned, closeB + 1, end)
+                    val openP = closeB + 1
+                    if (openP < end && cleaned[openP] == '(' && (noCloseParenBefore < 0 || openP >= noCloseParenBefore)) {
+                        val closeP = findMatchingParen(cleaned, openP, end)
                         if (closeP >= 0) {
                             val urlStr = WorkspaceLinkResolver.parseLinkTarget(cleaned.substring(closeB + 2, closeP))
                             if (isSafeUrl(urlStr)) {
@@ -526,6 +534,8 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                                 i = closeP + 1
                                 continue
                             }
+                        } else if (closeP < -1) {
+                            noCloseParenBefore = -(closeP + 1)
                         }
                     }
                 } else {

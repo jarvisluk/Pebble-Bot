@@ -68,6 +68,7 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
     val italicStyle = SpanStyle(fontFamily = FontFamily.Serif, fontSize = baseSizeSp.sp, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = baseColor, background = baseBg)
     val n = expr.length
     var i = 0
+    var noCloseBracket = false
     val buf = StringBuilder()
     fun flush() {
         if (buf.isEmpty()) return
@@ -135,9 +136,14 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
             }
             if (cmd == "sqrt") {
                 var deg: String? = null
-                if (i < n && expr[i] == '[') {
+                if (!noCloseBracket && i < n && expr[i] == '[') {
                     val closeIdx = expr.indexOf(']', i + 1)
-                    if (closeIdx >= 0) { deg = expr.substring(i + 1, closeIdx); i = closeIdx + 1 }
+                    if (closeIdx >= 0) {
+                        deg = expr.substring(i + 1, closeIdx)
+                        i = closeIdx + 1
+                    } else {
+                        noCloseBracket = true
+                    }
                 }
                 val (arg, next) = readLatexArg(expr, i)
                 i = next
