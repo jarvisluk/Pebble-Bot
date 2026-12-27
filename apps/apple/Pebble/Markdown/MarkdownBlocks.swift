@@ -211,7 +211,7 @@ struct CodeCard: View, Equatable {
                     Spacer(minLength: 4)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .hubCollapsibleWidgetTap()
+                .hubCollapsibleWidgetTap(inScrollView: true)
                 if let runCodeBlock, isRunnableShellLang(lang) {
                     if runCodeBlock.targets.count > 1 {
                         Menu {

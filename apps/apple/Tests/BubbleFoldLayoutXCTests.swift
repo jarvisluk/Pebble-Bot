@@ -293,9 +293,14 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         return result
     }
 
+    private var nextSyntheticEventNumber = 100
+
     private func dispatchLeftClick(in window: NSWindow, atWindowPoint point: NSPoint, clickCount: Int = 1, modifiers: NSEvent.ModifierFlags = []) {
         // Drain any stale mouse events before dispatching.
         while NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .leftMouseDragged], until: nil, inMode: .default, dequeue: true) != nil {}
+        let downEventNumber = nextSyntheticEventNumber
+        let upEventNumber = nextSyntheticEventNumber + 1
+        nextSyntheticEventNumber += 2
         let now = ProcessInfo.processInfo.systemUptime
         guard let down = NSEvent.mouseEvent(
             with: .leftMouseDown,
@@ -304,7 +309,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             timestamp: now,
             windowNumber: window.windowNumber,
             context: nil,
-            eventNumber: 100,
+            eventNumber: downEventNumber,
             clickCount: clickCount,
             pressure: 1.0
         ),
@@ -315,7 +320,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             timestamp: now + 0.02,
             windowNumber: window.windowNumber,
             context: nil,
-            eventNumber: 101,
+            eventNumber: upEventNumber,
             clickCount: clickCount,
             pressure: 0.0
         ) else {
