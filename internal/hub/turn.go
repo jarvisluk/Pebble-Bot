@@ -816,6 +816,55 @@ const (
 	seedToolsMaxRunes       = 160
 )
 
+func collapseASCIIWhitespace(s string) string {
+	s = strings.TrimSpace(s)
+	needsCollapse := false
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' {
+			if prevSpace {
+				needsCollapse = true
+				break
+			}
+			prevSpace = true
+		} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c >= 0x80 {
+			// Non-ASCII whitespace requires strings.Fields for exact parity.
+			needsCollapse = true
+			break
+		} else {
+			prevSpace = false
+		}
+	}
+	if needsCollapse {
+		return strings.Join(strings.Fields(s), " ")
+	}
+	return s
+}
+
+func decimalDigitCount(n int) int {
+	if n < 10 {
+		return 1
+	}
+	if n < 100 {
+		return 2
+	}
+	if n < 1000 {
+		return 3
+	}
+	digits := 4
+	for v := n / 10000; v > 0; v /= 10 {
+		digits++
+	}
+	return digits
+}
+
+func writePlusSuffix(out *strings.Builder, n int) {
+	var buf [20]byte
+	out.WriteString(", +")
+	out.Write(strconv.AppendInt(buf[:0], int64(n), 10))
+}
+
 func formatCompactToolSummary(tools []string) string {
 	if len(tools) == 0 {
 		return ""
@@ -823,7 +872,7 @@ func formatCompactToolSummary(tools []string) string {
 	labels := make([]string, 0, len(tools))
 	seen := make(map[string]struct{}, len(tools))
 	for _, raw := range tools {
-		collapsed := strings.Join(strings.Fields(raw), " ")
+		collapsed := collapseASCIIWhitespace(raw)
 		if collapsed == "" {
 			continue
 		}
@@ -849,11 +898,11 @@ func formatCompactToolSummary(tools []string) string {
 		// Reserve space for potential ", +N" suffix if more labels follow.
 		reserve := 0
 		if remainingAfter > 0 {
-			reserve = len(fmt.Sprintf(", +%d", remainingAfter))
+			reserve = 3 + decimalDigitCount(remainingAfter)
 		}
-		need := utf8.RuneCountInString(sep) + utf8.RuneCountInString(label)
+		need := len(sep) + utf8.RuneCountInString(label)
 		if included > 0 && used+need+reserve > seedToolsMaxRunes {
-			fmt.Fprintf(&out, ", +%d", len(labels)-included)
+			writePlusSuffix(&out, len(labels)-included)
 			return out.String()
 		}
 		if included == 0 && need+reserve > seedToolsMaxRunes {
@@ -864,7 +913,7 @@ func formatCompactToolSummary(tools []string) string {
 			out.WriteString(truncateRunes(label, budget))
 			included++
 			if remainingAfter > 0 {
-				fmt.Fprintf(&out, ", +%d", remainingAfter)
+				writePlusSuffix(&out, remainingAfter)
 			}
 			return out.String()
 		}
@@ -1990,32 +2039,7 @@ func formatCancelReason(ctx context.Context, err error) string {
 	return "request canceled"
 }
 func firstLineSummary(s string, max int) string {
-	s = strings.TrimSpace(s)
-	needsCollapse := false
-	prevSpace := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == ' ' {
-			if prevSpace {
-				needsCollapse = true
-				break
-			}
-			prevSpace = true
-		} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c >= 0x80 {
-			if c >= 0x80 {
-				// Non-ASCII whitespace requires strings.Fields for exact parity.
-				needsCollapse = true
-			} else {
-				needsCollapse = true
-			}
-			break
-		} else {
-			prevSpace = false
-		}
-	}
-	if needsCollapse {
-		s = strings.Join(strings.Fields(s), " ")
-	}
+	s = collapseASCIIWhitespace(s)
 	if max <= 0 || len(s) <= max {
 		return s
 	}

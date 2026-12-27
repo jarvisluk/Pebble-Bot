@@ -1241,12 +1241,6 @@ func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 			wire = encoded
 		}
 	}
-	if pooledSuffix != nil {
-		if cap(*pooledSuffix) <= 64*1024 {
-			*pooledSuffix = (*pooledSuffix)[:0]
-			sseSuffixBufPool.Put(pooledSuffix)
-		}
-	}
 	if h.eventRingCap > 0 {
 		entry := eventRingEntry{evt: evt, wire: wire}
 		if len(h.eventRing) < h.eventRingCap {
@@ -1280,6 +1274,10 @@ func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 		}
 	}
 	h.subsMu.Unlock()
+	if pooledSuffix != nil && cap(*pooledSuffix) <= 64*1024 {
+		*pooledSuffix = (*pooledSuffix)[:0]
+		sseSuffixBufPool.Put(pooledSuffix)
+	}
 	if !skipPush {
 		h.notifyLocalLiveEvent(evt)
 		if h.push != nil {

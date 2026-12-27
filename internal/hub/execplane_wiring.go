@@ -610,9 +610,60 @@ func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
 	}
 	_, _ = h.store.AppendBotTaskEvent(tid, botID, TaskEventPlacement, payload)
 }
+func placementMapString(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
+}
+func placementMapBool(m map[string]any, key string) bool {
+	b, _ := m[key].(bool)
+	return b
+}
+func placementMapInt(m map[string]any, key string) int {
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := v.Float64(); err == nil {
+			return int(f)
+		}
+	}
+	return 0
+}
 func parseTaskPlacementEvent(ev state.BotTaskEvent) (taskPlacementRecord, bool) {
 	if ev.EventType != TaskEventPlacement || ev.Payload == nil {
 		return taskPlacementRecord{}, false
+	}
+	if m, ok := ev.Payload.(map[string]any); ok {
+		mode := execplane.PlacementMode(placementMapString(m, "mode"))
+		if mode == "" {
+			return taskPlacementRecord{}, false
+		}
+		return taskPlacementRecord{
+			Decision: execplane.PlacementDecision{
+				Mode:            mode,
+				BrainPeerID:     placementMapString(m, "brainPeerId"),
+				BrainPeerName:   placementMapString(m, "brainPeerName"),
+				BrainIsLocal:    placementMapBool(m, "brainIsLocal"),
+				HandsPeerID:     placementMapString(m, "handsPeerId"),
+				HandsPeerName:   placementMapString(m, "handsPeerName"),
+				HandsIsLocal:    placementMapBool(m, "handsIsLocal"),
+				SelectedHarness: placementMapString(m, "selectedHarness"),
+				HarnessFallback: placementMapBool(m, "harnessFallback"),
+				EffectiveScore:  placementMapInt(m, "effectiveScore"),
+				Reason:          placementMapString(m, "reason"),
+			},
+			ProjectID:         placementMapString(m, "projectId"),
+			TargetDeviceID:    placementMapString(m, "targetDeviceId"),
+			TargetWorkspaceID: placementMapString(m, "targetWorkspaceId"),
+			TargetWorkdir:     placementMapString(m, "targetWorkdir"),
+		}, true
 	}
 	raw, err := json.Marshal(ev.Payload)
 	if err != nil {

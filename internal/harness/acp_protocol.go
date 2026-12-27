@@ -1196,20 +1196,40 @@ func unmarshalACPConfigValue(data []byte) (string, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, acpJSONNullBytes) {
 		return "", nil
 	}
-	var s string
-	if json.Unmarshal(trimmed, &s) == nil {
-		return s, nil
-	}
-	var b bool
-	if json.Unmarshal(trimmed, &b) == nil {
-		if b {
+	switch trimmed[0] {
+	case '"':
+		// Fast path for simple unescaped ASCII JSON strings.
+		if len(trimmed) >= 2 && trimmed[len(trimmed)-1] == '"' {
+			inner := trimmed[1 : len(trimmed)-1]
+			simple := true
+			for i := 0; i < len(inner); i++ {
+				b := inner[i]
+				if b < 0x20 || b == '\\' || b == '"' || b >= 0x80 {
+					simple = false
+					break
+				}
+			}
+			if simple {
+				return string(inner), nil
+			}
+		}
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return s, nil
+		}
+	case 't':
+		if bytes.Equal(trimmed, acpJSONTrueBytes) {
 			return "true", nil
 		}
-		return "false", nil
-	}
-	var num json.Number
-	if json.Unmarshal(trimmed, &num) == nil {
-		return num.String(), nil
+	case 'f':
+		if bytes.Equal(trimmed, acpJSONFalseBytes) {
+			return "false", nil
+		}
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		var num json.Number
+		if json.Unmarshal(trimmed, &num) == nil {
+			return num.String(), nil
+		}
 	}
 	return "", fmt.Errorf("unsupported acp config value: %s", string(trimmed))
 }
