@@ -2,6 +2,7 @@ package i18ncheck
 
 import (
 	"bot-hub/internal/protocol"
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"go/ast"
@@ -371,6 +372,7 @@ func assertSameKeys(t *testing.T, nameA string, a map[string]bool, nameB string,
 	}
 }
 func TestCanonicalI18nSync(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	enScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/en.json"))
 	for _, spec := range allLocaleSpecs[1:] {
@@ -527,6 +529,9 @@ func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool
 		raw, err := readFileCached(path)
 		if err != nil {
 			return err
+		}
+		if !bytes.Contains(raw, []byte("t(")) {
+			return nil
 		}
 		stripped := strings.Join(stripCommentsCached(path, raw, ext), "\n")
 		seen := map[string]bool{}

@@ -36,6 +36,9 @@ func androidUIWalk(t *testing.T, root string) []string {
 	return files
 }
 func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
+	if !strings.Contains(src, "LocalMinimumInteractiveComponentSize") && !strings.Contains(src, ".scale") && !strings.Contains(src, ".dp") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	clean := strings.Join(lines, "\n")
 	var violations []string
@@ -67,6 +70,9 @@ func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
 	return violations
 }
 func checkAndroidNoTinyClickableBox(rel, src string) []string {
+	if !strings.Contains(src, "Modifier") || (!strings.Contains(src, "clickable") && !strings.Contains(src, "selectable")) {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
@@ -116,6 +122,9 @@ func extractModifierChain(lines []string, start int) string {
 	return b.String()
 }
 func checkAndroidNoHardcodedColorLiterals(rel, src string) []string {
+	if !strings.Contains(src, "Color") {
+		return nil
+	}
 	isThemeOrAvatar := rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt" ||
 		rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/BotAvatar.kt" ||
 		rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleDesignTokens.kt"
@@ -234,6 +243,9 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 	return violations
 }
 func checkAndroidIconButtonsRequireLabel(rel, src string) []string {
+	if !strings.Contains(src, "IconButton") && !strings.Contains(src, "FloatingActionButton") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
@@ -272,6 +284,9 @@ func checkAndroidIconButtonsRequireLabel(rel, src string) []string {
 	return violations
 }
 func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
+	if !strings.Contains(src, "LocalClipboardManager") && !strings.Contains(src, "Divider") && !strings.Contains(src, "Scaffold") && !strings.Contains(src, "ModalBottomSheet") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {

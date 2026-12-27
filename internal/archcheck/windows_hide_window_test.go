@@ -196,6 +196,9 @@ func TestWindowsExecUsesProcutilHideWindow(t *testing.T) {
 				return err
 			}
 			if d.IsDir() {
+				if base := d.Name(); base == ".git" || base == "vendor" || base == "testdata" {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			name := d.Name()

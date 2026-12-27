@@ -437,6 +437,19 @@ func callsHarnessClassifyError(body *ast.BlockStmt) bool {
 	return found
 }
 func checkNoHandRolledQuotaMatchers(rel, src string) []string {
+	if !strings.Contains(src, "isRippleQuotaError") {
+		lower := strings.ToLower(src)
+		maybeHit := false
+		for tok := range forbiddenExactQuotaKeywords {
+			if strings.Contains(lower, tok) {
+				maybeHit = true
+				break
+			}
+		}
+		if !maybeHit {
+			return nil
+		}
+	}
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
 	if err != nil {

@@ -137,6 +137,9 @@ func checkAppleBusinessViewIfOS(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) {
 		return nil
 	}
+	if !strings.Contains(src, "os(") && !strings.Contains(src, "os (") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	allowedSyms := allowedBusinessViewOSCapabilitySymbols[rel]
 	var violations []string
@@ -184,6 +187,9 @@ func matchesAnySymbol(body string, syms []string) bool {
 	return false
 }
 func checkAppleNoSidebarListStyle(rel, src string) []string {
+	if !strings.Contains(src, ".sidebar") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
@@ -222,6 +228,9 @@ func braceBlockEnd(lines []string, startLine int) int {
 var allowedLegacySheetNavigationStack = map[string]string{}
 
 func checkAppleSheetAndToolbarPrimitives(rel, src string) []string {
+	if !strings.Contains(src, "SheetToolbar") && !strings.Contains(src, ".sheet") && !strings.Contains(src, ".inspector") && !strings.Contains(src, ".popover") && !strings.Contains(src, ".toolbar") && !strings.Contains(src, "ToolbarItem") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
@@ -286,6 +295,9 @@ func checkAppleHardcodedFontSizes(rel, src string) []string {
 	if appleFontSizeExemptFiles[rel] {
 		return nil
 	}
+	if !strings.Contains(src, "size") && !strings.Contains(src, "ofSize") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
@@ -319,6 +331,9 @@ var androidFontSizeExemptFiles = map[string]bool{"apps/android/app/src/main/java
 
 func checkAndroidHardcodedFontSizes(rel, src string) []string {
 	if androidFontSizeExemptFiles[rel] {
+		return nil
+	}
+	if !strings.Contains(src, "fontSize") && !strings.Contains(src, "TextUnit") {
 		return nil
 	}
 	lines := stripCommentsLineByLine(src)
@@ -431,6 +446,9 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 var reAppleGlobalRepeatForever = regexp.MustCompile(`\bwithAnimation\s*\(.*\.repeatForever\b`)
 
 func checkAppleNoGlobalRepeatForever(rel, src string) []string {
+	if !strings.Contains(src, "repeatForever") {
+		return nil
+	}
 	lines := stripCommentsLineByLine(src)
 	var out []string
 	for idx, line := range lines {
@@ -547,18 +565,17 @@ func TestMacOSBuildNeverAutoBundlesCachedLegacyBotHostAndHoverOmitsButtonsSet(t 
 func TestAppleNoZeroContentAspectRatioGuard(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	appleDir := filepath.Join(root, "apps", "apple", "Pebble")
 	reZeroAspect := regexp.MustCompile(`\.(?:contentAspectRatio|aspectRatio)\s*=\s*(?:\.zero|NSZeroSize|CGSize\.zero|NSSize\.zero)`)
 	var violations []string
-	err := filepath.WalkDir(appleDir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() || filepath.Ext(path) != ".swift" {
-			return walkErr
-		}
-		raw, err := os.ReadFile(path)
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := readFileCached(abs)
 		if err != nil {
-			return err
+			t.Fatalf("read %s: %v", abs, err)
 		}
-		rel, _ := filepath.Rel(root, path)
+		if !strings.Contains(string(raw), "contentAspectRatio") && !strings.Contains(string(raw), "aspectRatio") {
+			continue
+		}
+		rel, _ := filepath.Rel(root, abs)
 		rel = filepath.ToSlash(rel)
 		for i, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -569,10 +586,6 @@ func TestAppleNoZeroContentAspectRatioGuard(t *testing.T) {
 				violations = append(violations, fmt.Sprintf("%s:%d: use DesktopWindowSizing.clearContentAspectRatio(on:) (contentResizeIncrements = 1x1) instead of assigning .zero to contentAspectRatio (triggers NSWindow.m:1086 fullscreen exit freeze)", rel, i+1))
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk appleDir: %v", err)
 	}
 	if len(violations) > 0 {
 		t.Fatalf("Apple NSWindow contentAspectRatio=.zero violations:\n%s", strings.Join(violations, "\n"))
