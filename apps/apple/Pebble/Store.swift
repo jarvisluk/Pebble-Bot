@@ -95,6 +95,7 @@ final class HubStore {
     @ObservationIgnored var onManagedRetry: (() async -> Void)? = nil
     @ObservationIgnored private var silentReconnectDepth: Int = 0
     @ObservationIgnored private var silentReconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    @ObservationIgnored private var inFlightSilentReconnectTask: Task<Bool, Never>? = nil
     func beginSilentReconnectGate() {
         silentReconnectDepth += 1
     }
@@ -104,6 +105,23 @@ final class HubStore {
         let waiters = silentReconnectWaiters
         silentReconnectWaiters.removeAll()
         for (_, cont) in waiters { cont.resume() }
+    }
+    func runSilentReconnectOnce() async -> Bool {
+        if let existing = inFlightSilentReconnectTask {
+            return await existing.value
+        }
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            self.beginSilentReconnectGate()
+            defer {
+                self.inFlightSilentReconnectTask = nil
+                self.endSilentReconnectGate()
+            }
+            await self.reconnect(silent: true)
+            return self.isConnected && !self.baseURL.isEmpty
+        }
+        inFlightSilentReconnectTask = task
+        return await task.value
     }
     func waitForSilentReconnectIfNeeded(timeout: TimeInterval = 7.0) async {
         guard silentReconnectDepth > 0 else { return }
@@ -346,48 +364,70 @@ final class HubStore {
         while s.hasSuffix("/") { s.removeLast() }
         return s
     }
-    func performAPI<T>(_ op: (APIClient) async throws -> T) async throws -> T {
-        await waitForSilentReconnectIfNeeded()
+    func performAPI<T>(idempotent: Bool = false, bypassGate: Bool = false, _ op: (APIClient) async throws -> T) async throws -> T {
+        if !bypassGate {
+            await waitForSilentReconnectIfNeeded()
+        }
         let usedClient = api
         guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CancellationError()
         }
-        do { return try await op(usedClient) } catch let err as HubError where err.unauthorized {
-            if !authToken.isEmpty && usedClient.token != authToken {
-                do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
-                    handleRuntimeUnauthorized(seq: connSeq, usedToken: authToken)
-                    throw retryErr
+        do {
+            return try await op(usedClient)
+        } catch let err as HubError where err.unauthorized || err.isPeerTokenMismatch || err.isTunnelTransient {
+            if err.isAuthRevoked {
+                if !authToken.isEmpty && usedClient.token != authToken {
+                    do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
+                        handleRuntimeUnauthorized(seq: connSeq, usedToken: authToken, error: retryErr)
+                        throw retryErr
+                    }
                 }
-            }
-            #if os(macOS)
-            if !ephemeralPrefs && managedMode {
-                if !DesktopHostManager.shared.ready && DesktopHostManager.shared.isStarting {
-                    _ = await DesktopHostManager.shared.waitUntilReady(maxWaitMs: 3000)
-                }
-                if DesktopHostManager.shared.ready {
-                    await DesktopHostManager.shared.refreshStatus()
-                    let snap = DesktopHostManager.shared.snapshot
-                    let snapURL = normalizeEndpointURL(snap.activeUrl)
-                    if !snapURL.isEmpty, snapURL == baseURL, snap.activeToken != usedClient.token {
-                        if authToken != snap.activeToken {
-                            authToken = snap.activeToken
-                            PushManager.shared.configureConnection(base: baseURL, token: snap.activeToken)
-                            startStream(baseURL, snap.activeToken)
-                        }
-                        do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
-                            online = false; connState = .unauthorized; connError = L.t("needsToken"); stream.stop(); throw retryErr
+                #if os(macOS)
+                if !ephemeralPrefs && managedMode {
+                    if !DesktopHostManager.shared.ready && DesktopHostManager.shared.isStarting {
+                        _ = await DesktopHostManager.shared.waitUntilReady(maxWaitMs: 3000)
+                    }
+                    if DesktopHostManager.shared.ready {
+                        await DesktopHostManager.shared.refreshStatus()
+                        let snap = DesktopHostManager.shared.snapshot
+                        let snapURL = normalizeEndpointURL(snap.activeUrl)
+                        if !snapURL.isEmpty, snapURL == baseURL, snap.activeToken != usedClient.token {
+                            if authToken != snap.activeToken {
+                                authToken = snap.activeToken
+                                PushManager.shared.configureConnection(base: baseURL, token: snap.activeToken)
+                                startStream(baseURL, snap.activeToken)
+                            }
+                            do { return try await op(api) } catch let retryErr as HubError where retryErr.unauthorized {
+                                online = false; connState = .unauthorized; connError = L.t("needsToken"); stream.stop(); throw retryErr
+                            }
                         }
                     }
                 }
+                #endif
+                handleRuntimeUnauthorized(seq: connSeq, usedToken: usedClient.token, error: err)
+                throw err
             }
-            #endif
-            handleRuntimeUnauthorized(seq: connSeq, usedToken: usedClient.token)
+            if !bypassGate && (err.isPeerTokenMismatch || err.isTunnelTransient) && (managedMode || activeServer != nil) {
+                let reconnected = await runSilentReconnectOnce()
+                if idempotent && reconnected && isConnected && !baseURL.isEmpty {
+                    return try await op(api)
+                }
+            }
             throw err
+        } catch {
+            if !bypassGate && idempotent && isRetryableTunnelError(error) && (managedMode || activeServer != nil) {
+                let reconnected = await runSilentReconnectOnce()
+                if reconnected && isConnected && !baseURL.isEmpty {
+                    return try await op(api)
+                }
+            }
+            throw error
         }
     }
     func callAPI<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T {
+        let idempotent = isIdempotentHTTPRequest(method: method, body: body)
         do {
-            return try await performAPI { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) }
+            return try await performAPI(idempotent: idempotent) { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) }
         } catch {
             if !isCancellationError(error) && !path.hasPrefix("/api/debug/logs") {
                 var fields: [String: String] = ["method": method, "path": String(path.prefix(160))]
@@ -400,6 +440,9 @@ final class HubStore {
             throw error
         }
     }
-    func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { try await performAPI { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) } }
+    func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data {
+        let idempotent = isIdempotentHTTPRequest(method: method, body: body)
+        return try await performAPI(idempotent: idempotent) { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) }
+    }
     func persistServers() { guard !ephemeralPrefs else { return }; SecureStore.write("servers", try? SharedJSONCodec.encode(servers)); UserDefaults.standard.set(activeServerId, forKey: "bothub.active") }
 }

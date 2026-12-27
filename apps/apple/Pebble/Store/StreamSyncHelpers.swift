@@ -183,3 +183,419 @@ enum ForegroundFailoverPolicy {
         return true
     }
 }
+
+/// Unified v2 per-profile route hints record (`pebble.routeHints.v2`).
+/// Replaces the 4 legacy route tables (`pebble.lanRouteWinners.v1`, `pebble.directMeshHints.v1`,
+/// `pebble.meshEntryHints.v1`, and runtime `ServerProfile.fallbackHosts` writeback).
+struct ProfileRouteWinner: Codable, Equatable, Sendable {
+    var endpoint: String
+    var isStandby: Bool
+    var isTunnel: Bool
+    var savedAt: TimeInterval
+
+    init(endpoint: String, isStandby: Bool, isTunnel: Bool, savedAt: TimeInterval = Date().timeIntervalSince1970) {
+        self.endpoint = endpoint
+        self.isStandby = isStandby
+        self.isTunnel = isTunnel
+        self.savedAt = savedAt
+    }
+}
+
+struct ProfileRouteHintRecord: Codable, Equatable, Sendable {
+    var profileId: String
+    var winner: ProfileRouteWinner?
+    var directMeshLink: String?
+    var meshEntryLinks: [String]
+    var demotedPeers: [String: TimeInterval]
+    var updatedAt: TimeInterval
+
+    init(
+        profileId: String,
+        winner: ProfileRouteWinner? = nil,
+        directMeshLink: String? = nil,
+        meshEntryLinks: [String] = [],
+        demotedPeers: [String: TimeInterval] = [:],
+        updatedAt: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        self.profileId = profileId
+        self.winner = winner
+        self.directMeshLink = directMeshLink
+        self.meshEntryLinks = meshEntryLinks
+        self.demotedPeers = demotedPeers
+        self.updatedAt = updatedAt
+    }
+}
+
+final class ProfileRouteHintsStore: @unchecked Sendable {
+    static let shared = ProfileRouteHintsStore()
+    static let defaultsKeyV2 = "pebble.routeHints.v2"
+    static let legacyWinnersKeyV1 = "pebble.lanRouteWinners.v1"
+    static let legacyDirectMeshHintsKeyV1 = "pebble.directMeshHints.v1"
+    static let legacyMeshEntryHintsKeyV1 = "pebble.meshEntryHints.v1"
+    static let defaultTTL: TimeInterval = 24 * 3600
+    static let defaultMaxProfiles = 16
+    static let defaultMaxMeshLinks = 8
+    static let defaultDemoteCooldownSec: TimeInterval = 120
+
+    private struct LegacyCachedEndpointRoute: Codable {
+        let endpoint: String
+        let isStandby: Bool
+        let isTunnel: Bool
+        let savedAt: TimeInterval
+    }
+
+    private let lock = NSLock()
+    private let defaultsKey: String
+    private let userDefaults: UserDefaults
+    private let ttl: TimeInterval
+    private let maxProfiles: Int
+    private var loaded = false
+    private var records: [String: ProfileRouteHintRecord] = [:]
+
+    init(
+        defaultsKey: String = ProfileRouteHintsStore.defaultsKeyV2,
+        userDefaults: UserDefaults = .standard,
+        ttl: TimeInterval = ProfileRouteHintsStore.defaultTTL,
+        maxProfiles: Int = ProfileRouteHintsStore.defaultMaxProfiles
+    ) {
+        self.defaultsKey = defaultsKey
+        self.userDefaults = userDefaults
+        self.ttl = ttl
+        self.maxProfiles = max(1, maxProfiles)
+    }
+
+    private static func extractPeerID(from rawLink: String) -> String? {
+        let lower = rawLink.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let prefix: String
+        if lower.hasPrefix("pebble://mesh/") {
+            prefix = "pebble://mesh/"
+        } else if lower.hasPrefix("mesh://") {
+            prefix = "mesh://"
+        } else {
+            return nil
+        }
+        let rest = lower.dropFirst(prefix.count)
+        let end = rest.firstIndex { $0 == "@" || $0 == "?" || $0 == "#" || $0 == "/" } ?? rest.endIndex
+        let pid = String(rest[..<end])
+        return pid.isEmpty ? nil : pid
+    }
+
+    private static func isMeshLink(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("pebble://mesh/") || lower.hasPrefix("mesh://")
+    }
+
+    private static func peerMatches(_ candidatePeer: String, target: String) -> Bool {
+        let a = candidatePeer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let b = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return a == b || a.hasPrefix(b) || b.hasPrefix(a)
+    }
+
+    private func ensureLoadedLocked() {
+        guard !loaded else { return }
+        loaded = true
+        guard let data = userDefaults.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode([String: ProfileRouteHintRecord].self, from: data) else {
+            records = [:]
+            return
+        }
+        records = decoded
+    }
+
+    private func persistLocked() {
+        if records.isEmpty {
+            userDefaults.removeObject(forKey: defaultsKey)
+            return
+        }
+        if records.count > maxProfiles {
+            let sorted = records.sorted { $0.value.updatedAt > $1.value.updatedAt }.map(\.key)
+            for staleKey in sorted.dropFirst(maxProfiles) {
+                records.removeValue(forKey: staleKey)
+            }
+        }
+        if let data = try? JSONEncoder().encode(records) {
+            userDefaults.set(data, forKey: defaultsKey)
+        }
+    }
+
+    private func migrateLegacyLocked(profileId: String, legacyHintKey: String, legacyDirectKey: String, now: TimeInterval) -> ProfileRouteHintRecord? {
+        guard !legacyHintKey.isEmpty || !legacyDirectKey.isEmpty else { return nil }
+        var winner: ProfileRouteWinner? = nil
+        var directLink: String? = nil
+        var meshLinks: [String] = []
+        var latestSavedAt: TimeInterval = 0
+
+        if !legacyHintKey.isEmpty,
+           let wData = userDefaults.data(forKey: Self.legacyWinnersKeyV1),
+           let wMap = try? JSONDecoder().decode([String: LegacyCachedEndpointRoute].self, from: wData),
+           let w = wMap[legacyHintKey],
+           (ttl <= 0 || (now - w.savedAt) <= ttl) {
+            winner = ProfileRouteWinner(endpoint: w.endpoint, isStandby: w.isStandby, isTunnel: w.isTunnel, savedAt: w.savedAt)
+            latestSavedAt = max(latestSavedAt, w.savedAt)
+        }
+
+        if let directMap = userDefaults.dictionary(forKey: Self.legacyDirectMeshHintsKeyV1) {
+            for key in [legacyDirectKey, legacyHintKey] where !key.isEmpty && directLink == nil {
+                guard let entry = directMap[key] else { continue }
+                if let timed = entry as? [String: Any] {
+                    let savedAt = (timed["savedAt"] as? NSNumber)?.doubleValue ?? now
+                    if ttl > 0 && (now - savedAt) > ttl { continue }
+                    if let l = timed["link"] as? String, Self.isMeshLink(l) {
+                        directLink = l
+                        latestSavedAt = max(latestSavedAt, savedAt)
+                    }
+                } else if let legacy = entry as? String, Self.isMeshLink(legacy) {
+                    directLink = legacy
+                    latestSavedAt = max(latestSavedAt, now)
+                }
+            }
+        }
+
+        if !legacyHintKey.isEmpty,
+           let meshMap = userDefaults.dictionary(forKey: Self.legacyMeshEntryHintsKeyV1),
+           let entry = meshMap[legacyHintKey] {
+            if let timed = entry as? [String: Any] {
+                let savedAt = (timed["savedAt"] as? NSNumber)?.doubleValue ?? now
+                if ttl <= 0 || (now - savedAt) <= ttl {
+                    meshLinks = (timed["links"] as? [String] ?? []).filter { Self.isMeshLink($0) }
+                    latestSavedAt = max(latestSavedAt, savedAt)
+                }
+            } else if let legacy = entry as? [String] {
+                meshLinks = legacy.filter { Self.isMeshLink($0) }
+                latestSavedAt = max(latestSavedAt, now)
+            }
+        }
+
+        guard winner != nil || directLink != nil || !meshLinks.isEmpty else { return nil }
+        let rec = ProfileRouteHintRecord(
+            profileId: profileId,
+            winner: winner,
+            directMeshLink: directLink,
+            meshEntryLinks: Array(meshLinks.prefix(Self.defaultMaxMeshLinks)),
+            demotedPeers: [:],
+            updatedAt: latestSavedAt > 0 ? latestSavedAt : now
+        )
+        records[profileId] = rec
+        persistLocked()
+        return rec
+    }
+
+    func load(
+        profileId: String,
+        legacyHintKey: String = "",
+        legacyDirectKey: String = "",
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> ProfileRouteHintRecord? {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        var rec: ProfileRouteHintRecord?
+        if let existing = records[pid] {
+            rec = existing
+        } else {
+            rec = migrateLegacyLocked(profileId: pid, legacyHintKey: legacyHintKey, legacyDirectKey: legacyDirectKey, now: now)
+        }
+        guard var current = rec else { return nil }
+        if ttl > 0, (now - current.updatedAt) > ttl {
+            records.removeValue(forKey: pid)
+            persistLocked()
+            return nil
+        }
+        let prunedDemoted = current.demotedPeers.filter { $0.value > now }
+        if prunedDemoted.count != current.demotedPeers.count {
+            current.demotedPeers = prunedDemoted
+            records[pid] = current
+            persistLocked()
+        }
+        return current
+    }
+
+    func recordWinner(
+        profileId: String,
+        endpoint: String,
+        isStandby: Bool,
+        isTunnel: Bool,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ep = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty, !ep.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        var rec = records[pid] ?? ProfileRouteHintRecord(profileId: pid, updatedAt: now)
+        if let existing = rec.winner,
+           existing.endpoint == ep,
+           existing.isStandby == isStandby,
+           existing.isTunnel == isTunnel,
+           (now - existing.savedAt) < 30 {
+            return
+        }
+        rec.winner = ProfileRouteWinner(endpoint: ep, isStandby: isStandby, isTunnel: isTunnel, savedAt: now)
+        if let winPeer = Self.extractPeerID(from: ep) {
+            for k in Array(rec.demotedPeers.keys) where Self.peerMatches(k, target: winPeer) {
+                rec.demotedPeers.removeValue(forKey: k)
+            }
+        }
+        rec.updatedAt = now
+        records[pid] = rec
+        persistLocked()
+    }
+
+    func invalidateWinner(profileId: String, now: TimeInterval = Date().timeIntervalSince1970) {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        guard var rec = records[pid], rec.winner != nil else { return }
+        rec.winner = nil
+        rec.updatedAt = now
+        records[pid] = rec
+        persistLocked()
+    }
+
+    func saveMeshHints(
+        profileId: String,
+        links: [String]?,
+        directMeshLink: String?,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty else { return }
+        var cleanedLinks: [String] = []
+        for item in (links ?? []) {
+            let s = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isMeshLink(s), !cleanedLinks.contains(s) {
+                cleanedLinks.append(s)
+                if cleanedLinks.count >= Self.defaultMaxMeshLinks { break }
+            }
+        }
+        let cleanedDirect: String? = {
+            guard let d = directMeshLink?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isMeshLink(d) else { return nil }
+            return d
+        }()
+        if cleanedLinks.isEmpty, let d = cleanedDirect {
+            cleanedLinks.append(d)
+        }
+        guard !cleanedLinks.isEmpty || cleanedDirect != nil else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        var rec = records[pid] ?? ProfileRouteHintRecord(profileId: pid, updatedAt: now)
+        let nextLinks = cleanedLinks.isEmpty ? rec.meshEntryLinks : cleanedLinks
+        let nextDirect = cleanedDirect ?? rec.directMeshLink
+        if rec.meshEntryLinks == nextLinks && rec.directMeshLink == nextDirect && (now - rec.updatedAt) < 30 {
+            return
+        }
+        rec.meshEntryLinks = nextLinks
+        rec.directMeshLink = nextDirect
+        rec.updatedAt = now
+        records[pid] = rec
+        persistLocked()
+    }
+
+    func promoteMeshLink(
+        profileId: String,
+        matchedLink: String,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = matchedLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty, Self.isMeshLink(clean) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        var rec = records[pid] ?? ProfileRouteHintRecord(profileId: pid, updatedAt: now)
+        var cur = rec.meshEntryLinks.filter { $0 != clean }
+        cur.insert(clean, at: 0)
+        if cur.count > Self.defaultMaxMeshLinks {
+            cur = Array(cur.prefix(Self.defaultMaxMeshLinks))
+        }
+        if let matchedPeer = Self.extractPeerID(from: clean) {
+            for k in Array(rec.demotedPeers.keys) where Self.peerMatches(k, target: matchedPeer) {
+                rec.demotedPeers.removeValue(forKey: k)
+            }
+        }
+        if rec.meshEntryLinks == cur && (now - rec.updatedAt) < 30 {
+            return
+        }
+        rec.meshEntryLinks = cur
+        rec.updatedAt = now
+        records[pid] = rec
+        persistLocked()
+    }
+
+    func demotePeer(
+        profileId: String,
+        peerId: String,
+        cooldownSec: TimeInterval = ProfileRouteHintsStore.defaultDemoteCooldownSec,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        let pid = profileId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetPeer = peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !pid.isEmpty, !targetPeer.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        ensureLoadedLocked()
+        var rec = records[pid] ?? ProfileRouteHintRecord(profileId: pid, updatedAt: now)
+        rec.demotedPeers[targetPeer] = now + max(1, cooldownSec)
+        if let w = rec.winner, let winPeer = Self.extractPeerID(from: w.endpoint), Self.peerMatches(winPeer, target: targetPeer) {
+            rec.winner = nil
+        }
+        if rec.meshEntryLinks.count > 1 {
+            var kept: [String] = []
+            var demoted: [String] = []
+            for link in rec.meshEntryLinks {
+                if let lp = Self.extractPeerID(from: link), Self.peerMatches(lp, target: targetPeer) {
+                    demoted.append(link)
+                } else {
+                    kept.append(link)
+                }
+            }
+            if !demoted.isEmpty && !kept.isEmpty {
+                rec.meshEntryLinks = kept + demoted
+            }
+        }
+        rec.updatedAt = now
+        records[pid] = rec
+        persistLocked()
+    }
+
+    func orderedMeshLinks(
+        profileId: String,
+        legacyHintKey: String = "",
+        legacyDirectKey: String = "",
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> [String] {
+        guard let rec = load(profileId: profileId, legacyHintKey: legacyHintKey, legacyDirectKey: legacyDirectKey, now: now) else {
+            return []
+        }
+        var active: [String] = []
+        var demoted: [String] = []
+        var seen = Set<String>()
+        func add(_ raw: String?) {
+            guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty, Self.isMeshLink(s), seen.insert(s).inserted else { return }
+            if let lp = Self.extractPeerID(from: s),
+               rec.demotedPeers.contains(where: { Self.peerMatches(lp, target: $0.key) && $0.value > now }) {
+                demoted.append(s)
+            } else {
+                active.append(s)
+            }
+        }
+        for link in rec.meshEntryLinks { add(link) }
+        add(rec.directMeshLink)
+        return active + demoted
+    }
+
+    func clearAll() {
+        lock.lock()
+        defer { lock.unlock() }
+        loaded = true
+        records.removeAll(keepingCapacity: false)
+        userDefaults.removeObject(forKey: defaultsKey)
+    }
+}

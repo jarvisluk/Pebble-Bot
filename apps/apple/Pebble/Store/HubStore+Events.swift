@@ -363,7 +363,7 @@ extension HubStore {
                              self.ensureActiveChatSynced()
                          }
                      },
-                     onUnauthorized: { [weak self] in
+                     onUnauthorized: { [weak self] err in
                          guard let self, self.connSeq == seq else { return }
                          self.sseGen += 1
                          self.invalidateSyncedMessages()
@@ -394,7 +394,7 @@ extension HubStore {
                              return
                          }
                          #endif
-                         self.handleRuntimeUnauthorized(seq: seq, usedToken: tok)
+                         self.handleRuntimeUnauthorized(seq: seq, usedToken: tok, error: err)
                      },
                      onResyncNeeded: { [weak self] in
                          guard let self, self.connSeq == seq else { return }

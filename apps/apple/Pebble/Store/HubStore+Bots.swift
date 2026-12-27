@@ -345,27 +345,7 @@ extension HubStore {
         if let mode, !mode.isEmpty { body["mode"] = mode }
         if let replyTo, !replyTo.messageId.isEmpty { body["replyTo"] = replyTo.jsonDictionary }
         let path = "/api/bots/\(enc(botId))/message"
-        let d: TextResp
-        do {
-            d = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
-        } catch {
-            if isRetryableTunnelError(error) && (managedMode || activeServer != nil) {
-                ClientDiagnosticsLogger.shared.log(
-                    "warn",
-                    category: "api",
-                    "sendMessage tunnel error, triggering silent reconnect and idempotent retry",
-                    fields: ["botId": botId, "clientMsgId": effectiveClientMsgId, "error": error.localizedDescription]
-                )
-                await reconnect(silent: true)
-                if isConnected && !baseURL.isEmpty {
-                    d = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
-                } else {
-                    throw error
-                }
-            } else {
-                throw error
-            }
-        }
+        let d: TextResp = try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
            let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()))) }

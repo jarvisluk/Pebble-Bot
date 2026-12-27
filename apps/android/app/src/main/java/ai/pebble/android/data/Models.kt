@@ -592,7 +592,7 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Serializable data class ActiveTargetResp(val activeTarget: ActiveDesktopTarget? = null)
 @Serializable data class CommandsResp(val commands: List<SlashCommandItem>? = null)
 @Serializable data class MentionsResp(val items: List<MentionCandidate>? = null)
-@Serializable data class TunnelStartResp(val url: String? = null, val token: String? = null, val matchedLink: String? = null, val error: String? = null)
+@Serializable data class TunnelStartResp(val url: String? = null, val token: String? = null, val matchedLink: String? = null, val error: String? = null, val errorCode: String? = null, val peerId: String? = null, val retryable: Boolean? = null, val httpStatus: Int? = null)
 @Serializable data class TunnelRaceCandidate(val link: String, val token: String = "")
 @Serializable data class TunnelRaceSpec(val candidates: List<TunnelRaceCandidate>, val directTimeoutMs: Int = 1000, val staggerMs: Int = 150, val directOnly: Boolean = false, val onCellular: Boolean = false, val probePath: String = "", val primaryPeerId: String = "")
 enum class StageKind(val raw: String) {

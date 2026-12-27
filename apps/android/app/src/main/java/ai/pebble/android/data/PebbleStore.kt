@@ -412,6 +412,7 @@ class PebbleStore(context: Context) {
     private val silentReconnectGateLock = Any()
     private var silentReconnectDepth: Int = 0
     private var silentReconnectDeferred: CompletableDeferred<Unit>? = null
+    private var inFlightSilentReconnect: CompletableDeferred<Boolean>? = null
 
     internal fun beginSilentReconnectGate() {
         synchronized(silentReconnectGateLock) {
@@ -443,6 +444,84 @@ class PebbleStore(context: Context) {
         withTimeoutOrNull(timeoutMs) { deferred.await() }
     }
 
+    internal suspend fun runSilentReconnectOnce(error: HubException? = null): Boolean {
+        val existing = synchronized(silentReconnectGateLock) { inFlightSilentReconnect }
+        if (existing != null) return existing.await()
+        val created = CompletableDeferred<Boolean>()
+        val isOwner = synchronized(silentReconnectGateLock) {
+            val cur = inFlightSilentReconnect
+            if (cur != null) {
+                false
+            } else {
+                inFlightSilentReconnect = created
+                true
+            }
+        }
+        if (!isOwner) {
+            return synchronized(silentReconnectGateLock) { inFlightSilentReconnect }?.await() ?: false
+        }
+        return withContext(Dispatchers.Main) {
+            beginSilentReconnectGate()
+            try {
+                val activeCur = activeServer
+                if (error != null && activeCur != null && !isEphemeralSession) {
+                    extractUnauthorizedPeerShortId(error)?.let { offendingPeer ->
+                        ProfileRouteHintsStore.forPrefs(prefs).demotePeer(activeCur.id, offendingPeer)
+                    }
+                }
+                reconnect(silent = true)
+                val ok = isConnected && baseURL.isNotEmpty()
+                created.complete(ok)
+                ok
+            } catch (t: Throwable) {
+                created.complete(false)
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                false
+            } finally {
+                synchronized(silentReconnectGateLock) {
+                    if (inFlightSilentReconnect === created) {
+                        inFlightSilentReconnect = null
+                    }
+                }
+                endSilentReconnectGate()
+            }
+        }
+    }
+
+    internal fun handleRuntimeUnauthorized(seq: Int, usedToken: String, error: HubException? = null) {
+        if (seq != connSeq) return
+        if (authToken.isNotBlank() && usedToken != authToken) {
+            if (baseURL.isNotEmpty()) {
+                startStream(baseURL, authToken)
+            }
+            return
+        }
+        if (error != null && error.isAuthRevoked) {
+            online = false
+            stream.stop()
+            connState = ConnState.UNAUTHORIZED
+            connError = L.t("needsToken")
+            clearActiveNotificationsAndService()
+            return
+        }
+        val activeCur = activeServer
+        if (!isEphemeralSession && activeCur != null) {
+            online = false
+            stream.stop()
+            ClientDiagnosticsLogger.log("warn", "conn", "runtime peer mismatch / transient 401 on paired profile, triggering single-flight silent reconnect")
+            scope.launch {
+                if (seq != connSeq) return@launch
+                runSilentReconnectOnce(error)
+            }
+            return
+        }
+        online = false
+        stream.stop()
+        connState = ConnState.UNAUTHORIZED
+        connError = L.t("needsToken")
+        clearActiveNotificationsAndService()
+    }
+
     private var cachedApi: ApiClient? = null
     private var cachedApiUrl: String = ""
     private var cachedApiToken: String = ""
@@ -457,6 +536,18 @@ class PebbleStore(context: Context) {
                 token = tok,
                 beforeRequest = { waitForSilentReconnectIfNeeded() },
                 endpointProvider = { baseURL to authToken },
+                onAuthRevoked = { err ->
+                    withContext(Dispatchers.Main) {
+                        handleRuntimeUnauthorized(seq = connSeq, usedToken = tok, error = err)
+                    }
+                },
+                onSilentReconnect = { err ->
+                    if (activeServer != null && !isEphemeralSession) {
+                        runSilentReconnectOnce(err)
+                    } else {
+                        false
+                    }
+                },
             ).also {
                 cachedApi = it
                 cachedApiUrl = url

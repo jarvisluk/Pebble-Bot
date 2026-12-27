@@ -75,28 +75,11 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
         base = url,
         token = tok,
         onStatus = { ok -> if (seq != connSeq) return@start; if (!ok) { sseGen += 1; invalidateSyncedMessages() }; online = ok },
-        onUnauthorized = {
+        onUnauthorized = { err ->
             if (seq != connSeq) return@start
             sseGen += 1
             invalidateSyncedMessages()
-            if (authToken.isNotBlank() && tok != authToken) {
-                startStream(url, authToken)
-                return@start
-            }
-            val activeCur = activeServer
-            if (!isEphemeralSession && activeCur != null) {
-                online = false
-                stream.stop()
-                ClientDiagnosticsLogger.log("warn", "conn", "sse 401 on paired profile, triggering silent reconnect to verify primary")
-                scope.launch {
-                    if (seq != connSeq) return@launch
-                    connectProfileImpl(activeCur, silent = true)
-                }
-                return@start
-            }
-            connState = ConnState.UNAUTHORIZED
-            connError = L.t("needsToken")
-            clearActiveNotificationsAndService()
+            handleRuntimeUnauthorized(seq = seq, usedToken = tok, error = err)
         },
         onResyncNeeded = { if (seq != connSeq) return@start; requestResyncSnapshot(url, tok, seq) },
         onConsecutiveFailure = { failures ->
