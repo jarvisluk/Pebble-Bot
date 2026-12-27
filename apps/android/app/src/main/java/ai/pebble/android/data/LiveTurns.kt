@@ -613,8 +613,11 @@ private val RAW_TIMELINE_TIME_CMP = Comparator<RawTimelineEntry> { a, b ->
 private const val NO_REPLY_WRAPPER_CHARS = " \t\r\n`*_\"'.。!" // i18n:allow-cjk
 
 internal fun isNoReplyMarker(text: String): Boolean {
-    val clean = text.trim { it in NO_REPLY_WRAPPER_CHARS }
-    return clean.equals("NO_REPLY", ignoreCase = true)
+    var s = 0
+    var e = text.length
+    while (s < e && text[s] in NO_REPLY_WRAPPER_CHARS) s += 1
+    while (e > s && text[e - 1] in NO_REPLY_WRAPPER_CHARS) e -= 1
+    return e - s == 8 && text.regionMatches(s, "NO_REPLY", 0, 8, ignoreCase = true)
 }
 
 internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {

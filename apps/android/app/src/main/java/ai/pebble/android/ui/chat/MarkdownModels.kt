@@ -97,12 +97,27 @@ object MarkdownParser {
         val after = p + tagLen
         return if (after >= n || !isWordChar(src[after])) tagLen else 0
     }
+    private fun unsafeTagBit(src: String, p: Int, tagLen: Int): Int = when (tagLen) {
+        5 -> when (if (src[p] in 'A'..'Z') (src[p].code + 32).toChar() else src[p]) {
+            's' -> 1 shl 1 // style
+            'e' -> 1 shl 4 // embed
+            else -> 0
+        }
+        6 -> when (if (src[p] in 'A'..'Z') (src[p].code + 32).toChar() else src[p]) {
+            's' -> 1 shl 0 // script
+            'i' -> 1 shl 2 // iframe
+            'o' -> 1 shl 3 // object
+            else -> 0
+        }
+        else -> 0
+    }
     fun sanitizeHtml(src: String): String {
         val n = src.length
         var i = src.indexOf('<')
         if (i < 0) return src
         var sb: StringBuilder? = null
         var lastCopied = 0
+        var unclosedUnsafeMask = 0
         while (i >= 0 && i < n) {
             var p = i + 1
             val isClosing = p < n && src[p] == '/'
@@ -113,19 +128,27 @@ object MarkdownParser {
                 if (gt >= 0) {
                     var stripEnd = gt + 1
                     if (!isClosing) {
-                        var search = gt + 1
-                        while (search < n) {
-                            val closeLt = src.indexOf("</", search)
-                            if (closeLt < 0) break
-                            val closeNameStart = closeLt + 2
-                            val closeGt = closeNameStart + tagLen
-                            if (closeGt < n && src[closeGt] == '>' &&
-                                src.regionMatches(closeNameStart, src, p, tagLen, ignoreCase = true)
-                            ) {
-                                stripEnd = closeGt + 1
-                                break
+                        val tagBit = unsafeTagBit(src, p, tagLen)
+                        if (tagBit == 0 || (unclosedUnsafeMask and tagBit) == 0) {
+                            var foundClose = false
+                            var search = gt + 1
+                            while (search < n) {
+                                val closeLt = src.indexOf("</", search)
+                                if (closeLt < 0) break
+                                val closeNameStart = closeLt + 2
+                                val closeGt = closeNameStart + tagLen
+                                if (closeGt < n && src[closeGt] == '>' &&
+                                    src.regionMatches(closeNameStart, src, p, tagLen, ignoreCase = true)
+                                ) {
+                                    stripEnd = closeGt + 1
+                                    foundClose = true
+                                    break
+                                }
+                                search = closeLt + 2
                             }
-                            search = closeLt + 2
+                            if (!foundClose && tagBit != 0) {
+                                unclosedUnsafeMask = unclosedUnsafeMask or tagBit
+                            }
                         }
                     }
                     val out = sb ?: StringBuilder(n).also { sb = it }
