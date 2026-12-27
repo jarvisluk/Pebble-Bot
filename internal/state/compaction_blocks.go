@@ -1397,12 +1397,12 @@ func (s *Store) loadCompactionBlockMessagesCold(block CompactionBlock) ([]ChatMe
 		subArgs := []any{sid}
 
 		if fromTS, fromID, ok := s.messageAnchorInSession(sid, leaf.FromMsgID); ok {
-			subConds = append(subConds, "created_at >= ? AND (created_at > ? OR id >= ?)")
-			subArgs = append(subArgs, fromTS, fromTS, fromID)
+			subConds = append(subConds, "(created_at, id) >= (?, ?)")
+			subArgs = append(subArgs, fromTS, fromID)
 		}
 		if toTS, toID, ok := s.messageAnchorInSession(sid, leaf.ToMsgID); ok {
-			subConds = append(subConds, "created_at <= ? AND (created_at < ? OR id <= ?)")
-			subArgs = append(subArgs, toTS, toTS, toID)
+			subConds = append(subConds, "(created_at, id) <= (?, ?)")
+			subArgs = append(subArgs, toTS, toID)
 		}
 
 		if len(subConds) == 1 {

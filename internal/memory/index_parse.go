@@ -91,7 +91,9 @@ func (s *Store) upsertParsedDocLocked(ctx context.Context, doc parsedDoc) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := upsertParsedDocTx(ctx, tx, doc, preserved, true); err != nil {
+	w := newMemoryDocWriter(tx)
+	defer w.close()
+	if err := w.upsert(ctx, doc, preserved, true); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -284,87 +286,6 @@ func (w *memoryDocWriter) upsert(ctx context.Context, doc parsedDoc, preserved m
 	return nil
 }
 
-func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved map[embCacheKey]savedEmbedding, replaceExisting bool) error {
-	var existPath, existScope, existBotID, existProjectID string
-	if qErr := tx.QueryRowContext(ctx, `SELECT path, scope, bot_id, project_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, doc.docID).Scan(&existPath, &existScope, &existBotID, &existProjectID); qErr == nil {
-		if existScope != doc.scope || existBotID != doc.botID || existProjectID != doc.projectID {
-			return fmt.Errorf("%w: %q owned by %s/%s/%s (%s), rejected from %s/%s/%s (%s)", ErrDocIDCollision, doc.docID, existScope, existBotID, existProjectID, existPath, doc.scope, doc.botID, doc.projectID, doc.relPath)
-		}
-	}
-	if replaceExisting {
-		var oldDocID string
-		if tx.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ? AND doc_id != ?`, doc.relPath, doc.docID).Scan(&oldDocID) == nil && oldDocID != "" {
-			if err := deleteDocTx(ctx, tx, oldDocID); err != nil {
-				return err
-			}
-		}
-	}
-	tagsJSON := "[]"
-	if len(doc.tags) > 0 {
-		if raw, err := json.Marshal(doc.tags); err == nil {
-			tagsJSON = string(raw)
-		}
-	}
-	pinInt := zzPick(doc.pin, 1, 0)
-	if _, err := tx.ExecContext(
-		ctx,
-		`
-		INSERT INTO memory_docs(
-			doc_id, path, scope, bot_id, project_id, doc_type, kind, title, body, why, tags_json,
-			status, pin, confidence, valid_from, valid_until, superseded_by,
-			source_session, source_author, created_at, updated_at, mtime_unix, size, sha256
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(doc_id) DO UPDATE SET
-			path = excluded.path, scope = excluded.scope, bot_id = excluded.bot_id,
-			project_id = excluded.project_id,
-			doc_type = excluded.doc_type, kind = excluded.kind, title = excluded.title,
-			body = excluded.body, why = excluded.why, tags_json = excluded.tags_json,
-			status = excluded.status, pin = excluded.pin, confidence = excluded.confidence,
-			valid_from = excluded.valid_from, valid_until = excluded.valid_until,
-			superseded_by = excluded.superseded_by, source_session = excluded.source_session,
-			source_author = excluded.source_author, created_at = excluded.created_at,
-			updated_at = excluded.updated_at, mtime_unix = excluded.mtime_unix,
-			size = excluded.size, sha256 = excluded.sha256
-	`,
-		doc.docID, doc.relPath, doc.scope, doc.botID, doc.projectID, doc.docType, doc.kind, doc.title, doc.body, doc.why, tagsJSON, doc.status, pinInt, doc.confidence, doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession, doc.sourceAuthor, doc.createdAt, doc.updatedAt, doc.mtime, doc.size, doc.sha256,
-	); err != nil {
-		return err
-	}
-	if replaceExisting {
-		for _, delSQL := range []string{`DELETE FROM memory_fts_uni WHERE doc_id = ?`, `DELETE FROM memory_fts_tri WHERE doc_id = ?`, `DELETE FROM memory_chunks WHERE doc_id = ?`} {
-			if _, err := tx.ExecContext(ctx, delSQL, doc.docID); err != nil {
-				return err
-			}
-		}
-	}
-	tagsText := strings.Join(doc.tags, " ")
-	for _, ch := range doc.chunks {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO memory_chunks(chunk_id, doc_id, chunk_index, heading, start_line, end_line, text, sha256)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, ch.chunkID, doc.docID, ch.chunkIndex, ch.heading, ch.startLine, ch.endLine, ch.text, ch.sha256); err != nil {
-			return err
-		}
-		ftsText := ch.text
-		zzIf(ch.heading != "" && !strings.Contains(ftsText, ch.heading), func() { ftsText = ch.heading + "\n" + ftsText })
-		zzIf(doc.why != "" && ch.chunkIndex == 0, func() { ftsText += "\n" + doc.why })
-		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_uni(chunk_id, doc_id, title, tags, text) VALUES (?, ?, ?, ?, ?)`, ch.chunkID, doc.docID, doc.title, tagsText, ftsText); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_tri(chunk_id, doc_id, title, tags, text) VALUES (?, ?, ?, ?, ?)`, ch.chunkID, doc.docID, doc.title, tagsText, ftsText); err != nil {
-			return err
-		}
-		if prevEmb, ok := preserved[embCacheKey{chunkID: ch.chunkID, sha256: ch.sha256}]; ok {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT OR REPLACE INTO memory_embeddings(chunk_id, model, dim, vec, updated_at)
-				VALUES (?, ?, ?, ?, ?)
-			`, ch.chunkID, prevEmb.model, prevEmb.dim, prevEmb.vec, prevEmb.updatedAt); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
 func (s *Store) deleteDocFromIndexLocked(ctx context.Context, docID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

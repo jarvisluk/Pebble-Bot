@@ -110,18 +110,22 @@ func cloneStepResult(r StepResult) StepResult {
 	return r
 }
 
-func (s *SQLiteStepStore) invalidateTaskCacheLocked(taskID string) {
+func (s *SQLiteStepStore) invalidateTaskCacheLocked(taskID string, eventKind EventKind, stepSeq uint64) {
 	if s.stepsCache != nil {
 		delete(s.stepsCache, taskID)
 	}
-	if s.completedCache != nil {
-		delete(s.completedCache, taskID)
+	if eventKind == EventStepCompleted && s.completedCache != nil {
+		if bySeq := s.completedCache[taskID]; bySeq != nil {
+			delete(bySeq, stepSeq)
+		}
 	}
 	if s.taskIDsValid {
 		if _, known := s.knownTaskIDs[taskID]; !known {
-			s.taskIDsValid = false
-			s.taskIDsCache = nil
-			s.knownTaskIDs = nil
+			if s.knownTaskIDs == nil {
+				s.knownTaskIDs = make(map[string]struct{}, 1)
+			}
+			s.knownTaskIDs[taskID] = struct{}{}
+			s.taskIDsCache = append(s.taskIDsCache, taskID)
 		}
 	}
 }
@@ -464,7 +468,7 @@ func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) err
 			record.TaskID, int64(record.StepSeq), string(record.EventKind), record.StepKind, string(record.State), string(record.Status), int64(record.LeaseEpoch), record.OwnerPeer, record.IdempotencyKey, string(record.Payload), record.Error, formatTimeUTC(createdAt),
 		)
 		if err == nil {
-			s.invalidateTaskCacheLocked(record.TaskID)
+			s.invalidateTaskCacheLocked(record.TaskID, record.EventKind, record.StepSeq)
 		}
 		return err
 	})
