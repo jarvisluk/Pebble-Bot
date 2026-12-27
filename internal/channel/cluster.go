@@ -2703,26 +2703,31 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 				localConflicts int
 				peerOK         bool
 			)
-			var peerWG sync.WaitGroup
+			// Run Mesh sync first so HTTP syncer knows whether Mesh already
+			// reconciled messages and media blobs (single division of labor).
+			// When Mesh is unavailable or fails, HTTP falls back to full sync.
+			meshSynced := false
 			if s.hub.MeshSync() != nil {
-				peerWG.Add(1)
-				go func() {
-					defer peerWG.Done()
-					if pid, ok := s.resolvePeerMeshID(pctx, peer); ok {
-						if mres, merr := s.syncPeerViaMesh(pctx, peer.ID, pid); merr == nil {
-							localMu.Lock()
-							peerOK = true
-							localMsgs += mres.ReplayedMessages
-							localFiles += mres.MediaBlobsMaterialized
-							localMu.Unlock()
-						}
+				if pid, ok := s.resolvePeerMeshID(pctx, peer); ok {
+					if mres, merr := s.syncPeerViaMesh(pctx, peer.ID, pid); merr == nil {
+						meshSynced = true
+						localMu.Lock()
+						peerOK = true
+						localMsgs += mres.ReplayedMessages
+						localFiles += mres.MediaBlobsMaterialized
+						localMu.Unlock()
 					}
-				}()
+				}
 			}
+			httpOpts := syncer.SyncOptions{
+				SkipMedia:    meshSynced,
+				SkipMessages: meshSynced,
+			}
+			var peerWG sync.WaitGroup
 			peerWG.Add(1)
 			go func() {
 				defer peerWG.Done()
-				if sums, serr := svc.SyncWithPeer(pctx, cli, base, tok, direction); serr == nil && len(sums) > 0 {
+				if sums, serr := svc.SyncWithPeerWithOptions(pctx, cli, base, tok, direction, httpOpts); serr == nil && len(sums) > 0 {
 					localMu.Lock()
 					peerOK = true
 					for _, sum := range sums {

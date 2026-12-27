@@ -272,6 +272,7 @@ type Hub struct {
 	lanesMu                                                      sync.RWMutex
 	lanes                                                        map[string]*botLane
 	order                                                        []string
+	deviceTokensGen                                              uint64
 	laneWG                                                       sync.WaitGroup
 	reloadMu                                                     sync.Mutex
 	pendingReload                                                map[string]bool

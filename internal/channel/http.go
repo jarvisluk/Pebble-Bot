@@ -52,6 +52,7 @@ type HTTPServer struct {
 	hub                                                 *hub.Hub
 	cfgMu                                               sync.RWMutex
 	cfg                                                 config.HTTPConfig
+	deviceTokensGen                                     uint64
 	authIdx                                             atomic.Pointer[authTokenIndex]
 	hasDynamicTokens                                    atomic.Bool
 	dynamicTokens                                       sync.Map // [32]byte -> deviceTokenEntry

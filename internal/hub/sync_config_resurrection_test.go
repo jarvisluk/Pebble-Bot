@@ -71,17 +71,22 @@ func TestPassiveSyncDoesNotResurrectTombstonedBotInEventLogOrMeta(t *testing.T) 
 	h.RecordBotDeletionTombstone(config.StarterBotID)
 
 	ctx := context.Background()
-	ent, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, config.StarterBotID)
-	if err != nil || !ok || !ent.Deleted {
-		t.Fatalf("expected assistant tombstone in eventlog, got ok=%v deleted=%v err=%v", ok, ent.Deleted, err)
+	// Bot entity streams are no longer dual-written to eventlog.db; tombstones live in portableMeta.
+	if ent, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, config.StarterBotID); err != nil {
+		t.Fatalf("GetEntity: %v", err)
+	} else if ok {
+		t.Fatalf("expected no bot.* entity dual-write in eventlog, got %+v", ent)
+	}
+	metaBefore, err := h.store.LoadPortableMeta()
+	if err != nil {
+		t.Fatalf("LoadPortableMeta: %v", err)
+	}
+	if bm := metaBefore.Bots[config.StarterBotID]; !bm.Deleted {
+		t.Fatalf("expected assistant tombstone in portableMeta, got %+v", bm)
 	}
 
 	h.SyncPortableMetaSnapshot()
 
-	entAfter, okAfter, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, config.StarterBotID)
-	if err != nil || !okAfter || !entAfter.Deleted {
-		t.Fatalf("passive SyncPortableMetaSnapshot resurrected tombstoned bot in eventlog: ok=%v deleted=%v err=%v", okAfter, entAfter.Deleted, err)
-	}
 	meta, err := h.store.LoadPortableMeta()
 	if err != nil {
 		t.Fatalf("LoadPortableMeta: %v", err)
@@ -89,11 +94,19 @@ func TestPassiveSyncDoesNotResurrectTombstonedBotInEventLogOrMeta(t *testing.T) 
 	if bm := meta.Bots[config.StarterBotID]; !bm.Deleted {
 		t.Fatalf("passive SyncPortableMetaSnapshot cleared local portableMeta tombstone: %+v", bm)
 	}
+	if entAfter, okAfter, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, config.StarterBotID); err != nil {
+		t.Fatalf("GetEntity after passive sync: %v", err)
+	} else if okAfter {
+		t.Fatalf("expected no bot.* entity dual-write after passive sync, got %+v", entAfter)
+	}
 
 	h.SyncPortableMetaSnapshotForBot(config.StarterBotID)
-	entExplicit, okExplicit, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, config.StarterBotID)
-	if err != nil || !okExplicit || entExplicit.Deleted {
-		t.Fatalf("explicit SyncPortableMetaSnapshotForBot failed to resurrect bot: ok=%v deleted=%v err=%v", okExplicit, entExplicit.Deleted, err)
+	metaExplicit, err := h.store.LoadPortableMeta()
+	if err != nil {
+		t.Fatalf("LoadPortableMeta after explicit sync: %v", err)
+	}
+	if bm := metaExplicit.Bots[config.StarterBotID]; bm.Deleted {
+		t.Fatalf("explicit SyncPortableMetaSnapshotForBot failed to resurrect bot in portableMeta: %+v", bm)
 	}
 }
 

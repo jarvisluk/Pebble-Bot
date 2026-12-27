@@ -276,12 +276,12 @@ func TestFetchPeerManifestConditional304(t *testing.T) {
 	defer ts.Close()
 
 	svc := New(&config.HubConfig{})
-	m1, err := svc.fetchPeerManifest(context.Background(), ts.Client(), ts.URL, "tok")
+	m1, err := svc.fetchPeerManifest(context.Background(), ts.Client(), ts.URL, "tok", true)
 	tbMust(t, err)
 	if m1.HostID != "peer-1" || len(m1.Files) != 1 {
 		t.Fatalf("unexpected m1: %+v", m1)
 	}
-	m2, err := svc.fetchPeerManifest(context.Background(), ts.Client(), ts.URL, "tok")
+	m2, err := svc.fetchPeerManifest(context.Background(), ts.Client(), ts.URL, "tok", true)
 	tbMust(t, err)
 	if m2.HostID != "peer-1" || len(m2.Files) != 1 {
 		t.Fatalf("unexpected m2 from 304 cache: %+v", m2)

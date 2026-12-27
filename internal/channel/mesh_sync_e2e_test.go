@@ -120,10 +120,12 @@ func TestMeshEventLogNegentropyAndMediaCASSyncE2E(t *testing.T) {
 	gotMediaBytes, err := os.ReadFile(filepath.Join(hostB.MediaDir(), mediaID))
 	tbFailIf(t, err != nil, "expected materialized media on Host B: %v", err)
 	tbFailIf(t, !bytes.Equal(gotMediaBytes, origMediaBytes), "materialized media byte mismatch: got %d bytes want %d", len(gotMediaBytes), len(origMediaBytes))
-	botEnt, ok, err := hostB.EventLog().GetEntity(ctx, eventlog.EntityTypeBot, "assistant")
-	tbLazyF(t, err != nil || !ok || botEnt.Deleted, "expected assistant entity projected on Host B: ok=%v deleted=%v err=%v", func() []any { return []any{ok, botEnt.Deleted, err} })
-	if workerEnt, ok, err := hostB.EventLog().GetEntity(ctx, eventlog.EntityTypeBot, "worker"); err != nil || !ok || !workerEnt.Deleted {
-		t.Fatalf("expected worker deletion tombstone projected on Host B: ok=%v deleted=%v err=%v", ok, workerEnt.Deleted, err)
+	// Bot entity streams are no longer dual-written to eventlog.db; they sync via PortableBundle.
+	if botEnt, ok, err := hostB.EventLog().GetEntity(ctx, eventlog.EntityTypeBot, "assistant"); err != nil || ok {
+		t.Fatalf("expected no bot.* entity dual-write in eventlog on Host B: ok=%v ent=%+v err=%v", ok, botEnt, err)
+	}
+	if workerEnt, ok, err := hostB.EventLog().GetEntity(ctx, eventlog.EntityTypeBot, "worker"); err != nil || ok {
+		t.Fatalf("expected no worker bot.* entity dual-write in eventlog on Host B: ok=%v ent=%+v err=%v", ok, workerEnt, err)
 	}
 	code2, syncRaw2 := doMeshTestAPI(t, tsB.URL, "host-b-tok", http.MethodPost, "/api/mesh/sync", `{"hostId":"host-a"}`)
 	tbFailIf(t, code2 != http.StatusOK, "second POST /api/mesh/sync status=%d body=%s", code2, string(syncRaw2))
