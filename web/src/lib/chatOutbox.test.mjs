@@ -16,8 +16,10 @@ import {
   extractConfirmedClientMsgIds,
   extractConfirmedTaskClientMsgIds,
   getMessageContextMenuActions,
+  isPendingOutboxMediaId,
   localOutboxMessageId,
   mergeOutboxIntoMessages,
+  outboxAttachmentsToMedia,
   outboxItemToChatMessage,
   resolveUserSendStatusView,
 } from './chatOutbox.ts';
@@ -714,4 +716,143 @@ test('legacy backend without clientMsgId deduplicates SSE-before-HTTP, HTTP-befo
   // 7. Regression guard: useHubActions catch handler must not resurrect outbox items already confirmed by SSE
   const actionsSrc = readFileSync(new URL('../hooks/useHubActions.ts', import.meta.url), 'utf8');
   assert.ok(actionsSrc.includes('!chatOutboxStore.getBotItem(botId, clientMsgId)'), 'useHubActions catch must check outbox before resurrecting failed bubble');
+});
+
+test('pending-upload images send optimistically with in-flight handoff, retry on failure, and expose sending visual contracts', async () => {
+  const storage = createMemoryStorage();
+  const blobStore = createMemoryBlobStore();
+  const store = new ChatOutboxStore({ scope: 'hub:pending', storage, blobStore });
+
+  const img1 = new Blob(['png-1'], { type: 'image/png' });
+  const img2 = new Blob(['png-2'], { type: 'image/png' });
+  let resolveInFlight;
+  const inFlightPromise = new Promise((resolve) => {
+    resolveInFlight = resolve;
+  });
+
+  const built = buildOutboxAttachments('cid-img-opt', [], [
+    {
+      id: 'att-1',
+      name: 'first.png',
+      kind: 'image',
+      uploading: true,
+      file: img1,
+      uploadPromise: inFlightPromise,
+    },
+    {
+      id: 'att-2',
+      name: 'second.png',
+      kind: 'image',
+      uploading: true,
+      file: img2,
+    },
+  ]);
+
+  assert.equal(built.attachments.length, 2);
+  assert.equal(built.mediaIds.length, 2);
+  assert.equal(isPendingOutboxMediaId(built.mediaIds[0]), true);
+  assert.equal(isPendingOutboxMediaId(built.mediaIds[1]), true);
+  assert.equal(built.inFlightUploads.size, 1);
+
+  const item = store.upsertBotItem(
+    {
+      clientMsgId: 'cid-img-opt',
+      id: localOutboxMessageId('cid-img-opt'),
+      botId: 'bot-1',
+      text: '',
+      mediaIds: built.mediaIds,
+      attachments: built.attachments,
+      createdAt: '2026-12-27T11:00:00.000Z',
+      sendStatus: 'sending',
+    },
+    built.filesByBlobKey,
+    built.inFlightUploads,
+  );
+
+  // First attempt: in-flight upload 1 succeeds, upload 2 fails -> partial progress preserved, send not called
+  resolveInFlight({
+    media: { id: 'm_srv_1', kind: 'image', url: '/api/media/m_srv_1', name: 'first.png', mimeType: 'image/png', size: 5 },
+  });
+  let sendCalls = [];
+  let uploadCalls = [];
+  let latestItem = item;
+
+  await assert.rejects(
+    () =>
+      store.sendWithAttachmentRetry({
+        botId: 'bot-1',
+        mediaIds: latestItem.mediaIds,
+        attachments: latestItem.attachments,
+        send: async (mediaIds) => {
+          sendCalls.push([...(mediaIds || [])]);
+          return { accepted: true, messageId: 'm-ok' };
+        },
+        upload: async (_botId, file) => {
+          uploadCalls.push(file.name);
+          throw new Error('upload network blip');
+        },
+        onAttachmentsUpdated: (newMediaIds, newAttachments) => {
+          latestItem = store.updateBotItem('bot-1', 'cid-img-opt', { mediaIds: newMediaIds, attachments: newAttachments }) || latestItem;
+        },
+      }),
+    /upload network blip/,
+  );
+
+  assert.deepEqual(sendCalls, []);
+  assert.deepEqual(uploadCalls, ['second.png']);
+  assert.equal(latestItem.mediaIds[0], 'm_srv_1');
+  assert.equal(isPendingOutboxMediaId(latestItem.mediaIds[1]), true);
+
+  // Retry: only second.png uploads, then send receives both server mediaIds
+  uploadCalls = [];
+  const resp = await store.sendWithAttachmentRetry({
+    botId: 'bot-1',
+    mediaIds: latestItem.mediaIds,
+    attachments: latestItem.attachments,
+    send: async (mediaIds) => {
+      sendCalls.push([...(mediaIds || [])]);
+      return { accepted: true, messageId: 'm-ok' };
+    },
+    upload: async (_botId, file) => {
+      uploadCalls.push(file.name);
+      return {
+        media: { id: 'm_srv_2', kind: 'image', url: '/api/media/m_srv_2', name: file.name, mimeType: 'image/png', size: 5 },
+      };
+    },
+    onAttachmentsUpdated: (newMediaIds, newAttachments) => {
+      latestItem = store.updateBotItem('bot-1', 'cid-img-opt', { mediaIds: newMediaIds, attachments: newAttachments }) || latestItem;
+    },
+  });
+
+  assert.equal(resp.messageId, 'm-ok');
+  assert.deepEqual(uploadCalls, ['second.png']);
+  assert.deepEqual(sendCalls, [['m_srv_1', 'm_srv_2']]);
+
+  // preferServerUrl never returns blob: URLs when upgrading confirmed messages
+  const serverMedia = outboxAttachmentsToMedia(latestItem.attachments, {
+    preferServerUrl: true,
+    resolvePreviewUrl: () => 'blob:mock-local-url',
+  });
+  assert.deepEqual(
+    serverMedia.map((m) => m.url),
+    ['/api/media/m_srv_1', '/api/media/m_srv_2'],
+  );
+  const localMedia = outboxAttachmentsToMedia(latestItem.attachments, {
+    resolvePreviewUrl: () => 'blob:mock-local-url',
+  });
+  assert.deepEqual(
+    localMedia.map((m) => m.url),
+    ['blob:mock-local-url', 'blob:mock-local-url'],
+  );
+
+  // Visual sending contracts for image thumbnails & inline spinner
+  const chatCss = readFileSync(new URL('../styles/features/chat.css', import.meta.url), 'utf8');
+  assert.ok(chatCss.includes('.msg.me.is-sending .user-img-thumbs'), 'chat.css must dim user image thumbs while sending');
+  assert.ok(chatCss.includes('.msg-sending-spin'), 'chat.css must style inline sending spinner');
+  const tasksCss = readFileSync(new URL('../styles/features/tasks.css', import.meta.url), 'utf8');
+  assert.ok(tasksCss.includes('.subchat-turn.me.is-sending .user-img-thumbs'), 'tasks.css must dim sub-bot image thumbs while sending');
+  const rowSrc = readFileSync(new URL('../components/chat/MessageRow.tsx', import.meta.url), 'utf8');
+  assert.ok(rowSrc.includes('msg-sending-spin'), 'MessageRow must render inline sending spinner');
+  const taskRowSrc = readFileSync(new URL('../components/stage/StageTaskStreamRow.tsx', import.meta.url), 'utf8');
+  assert.ok(taskRowSrc.includes('msg-sending-spin'), 'StageTaskStreamRow must render inline sending spinner');
 });

@@ -1066,6 +1066,7 @@ struct PendingAttachment: Identifiable {
     var media: MessageMedia?; var imageData: Data?
     var uploadData: Data? = nil; var previewImage: PlatformImage? = nil; var uploading = true; var progress: Double? = nil
     var error: String?
+    var inFlightUploadTask: Task<InboundAttachmentResponse, Error>? = nil
 }
 struct CommandsResp: Decodable { var commands: [SlashCommandItem]? }
 struct MentionsResp: Decodable { var items: [MentionCandidate]? }

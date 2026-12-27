@@ -157,20 +157,20 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = React.memo(({ taskId,
   const handleTaskSendMessage = useCallback(async (msg: string, sentMediaIds?: string[], mode?: 'steer' | 'queue', _replyTo?: MessageReplyTo | null, sentAttachments?: PendingAttachment[]): Promise<boolean> => {
     if (!task) return false;
     const clientMsgId = generateClientMsgId();
-    const { attachments, filesByBlobKey } = buildOutboxAttachments(clientMsgId, sentMediaIds, sentAttachments);
+    const { attachments, mediaIds: resolvedMediaIds, filesByBlobKey, inFlightUploads } = buildOutboxAttachments(clientMsgId, sentMediaIds, sentAttachments);
     const item: TaskOutboxItem = {
       clientMsgId,
       id: localOutboxMessageId(clientMsgId),
       taskId: task.id,
       botId: task.botId,
       text: msg,
-      mediaIds: sentMediaIds && sentMediaIds.length > 0 ? [...sentMediaIds] : undefined,
+      mediaIds: resolvedMediaIds.length > 0 ? resolvedMediaIds : undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
       mode,
       createdAt: new Date().toISOString(),
       sendStatus: 'sending',
     };
-    chatOutboxStore.upsertTaskItem(item, filesByBlobKey);
+    chatOutboxStore.upsertTaskItem(item, filesByBlobKey, inFlightUploads);
     stickToBottomRef.current = true;
     return executeTaskOutboxItem(item);
   }, [executeTaskOutboxItem, task]);

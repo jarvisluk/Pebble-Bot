@@ -162,7 +162,10 @@ struct StageTaskView: View {
                         }
                         Text(hub.t("subBotYou")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
                         if isSending {
-                            Text(hub.t("msgSending")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            HStack(spacing: 4) {
+                                ProgressView().controlSize(platformInlineProgressControlSize)
+                                Text(hub.t("msgSending")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                            }
                         } else if isFailed {
                             Text(hub.t("msgSendFailed")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.danger)
                         }

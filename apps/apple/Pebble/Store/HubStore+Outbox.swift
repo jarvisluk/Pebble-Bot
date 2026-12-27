@@ -22,6 +22,8 @@ extension HubStore {
     func resetInMemoryOutbox() {
         for (_, task) in outboxReconcileTasks { task.cancel() }
         outboxReconcileTasks.removeAll()
+        for (_, task) in inFlightOutboxUploads { task.cancel() }
+        inFlightOutboxUploads.removeAll()
         botOutbox.removeAll()
         taskOutbox.removeAll()
         inFlightOutboxIds.removeAll()
@@ -220,14 +222,20 @@ extension HubStore {
                 let removed = list.filter { clientMsgIds.contains($0.clientMsgId) }
                 list.removeAll { clientMsgIds.contains($0.clientMsgId) }
                 if list.isEmpty { botOutbox.removeValue(forKey: targetId) } else { botOutbox[targetId] = list }
-                for entry in removed { messageOutbox.cleanupAttachments(for: entry) }
+                for entry in removed {
+                    for ref in entry.attachments { inFlightOutboxUploads.removeValue(forKey: ref.mediaId) }
+                    messageOutbox.cleanupAttachments(for: entry)
+                }
             }
         } else if targetKind == "task" {
             if var list = taskOutbox[targetId] {
                 let removed = list.filter { clientMsgIds.contains($0.clientMsgId) }
                 list.removeAll { clientMsgIds.contains($0.clientMsgId) }
                 if list.isEmpty { taskOutbox.removeValue(forKey: targetId) } else { taskOutbox[targetId] = list }
-                for entry in removed { messageOutbox.cleanupAttachments(for: entry) }
+                for entry in removed {
+                    for ref in entry.attachments { inFlightOutboxUploads.removeValue(forKey: ref.mediaId) }
+                    messageOutbox.cleanupAttachments(for: entry)
+                }
             }
         }
         if canPersistOutbox && !scope.isEmpty {
@@ -244,15 +252,37 @@ extension HubStore {
         _ attachments: [PendingAttachment],
         clientMsgId: String
     ) -> (mediaIds: [String], media: [MessageMedia], refs: [OutboxAttachmentRef]) {
-        let ready = attachments.filter { !$0.uploading && $0.error == nil && $0.media != nil }
+        let sendable = attachments.filter { att in
+            guard att.error == nil else { return false }
+            if att.media != nil { return true }
+            if let raw = att.uploadData, !raw.isEmpty { return true }
+            return false
+        }
         var mediaIds: [String] = []
         var mediaList: [MessageMedia] = []
         var refs: [OutboxAttachmentRef] = []
-        mediaIds.reserveCapacity(ready.count)
-        mediaList.reserveCapacity(ready.count)
-        refs.reserveCapacity(ready.count)
-        for (idx, att) in ready.enumerated() {
-            guard let m = att.media else { continue }
+        mediaIds.reserveCapacity(sendable.count)
+        mediaList.reserveCapacity(sendable.count)
+        refs.reserveCapacity(sendable.count)
+        for (idx, att) in sendable.enumerated() {
+            let m: MessageMedia
+            if let readyMedia = att.media {
+                m = readyMedia
+            } else {
+                let pendingId = "\(MessageOutboxLogic.pendingMediaPrefix)\(clientMsgId)_\(idx)"
+                m = MessageMedia(
+                    id: pendingId,
+                    kind: att.isImage ? "image" : "file",
+                    url: "/api/media/\(pendingId)",
+                    mimeType: att.mimeType,
+                    name: att.name,
+                    alt: nil,
+                    size: att.uploadData.map { Int64($0.count) }
+                )
+                if let task = att.inFlightUploadTask {
+                    inFlightOutboxUploads[pendingId] = task
+                }
+            }
             var localFileName: String? = nil
             if let raw = att.uploadData, !raw.isEmpty {
                 localFileName = messageOutbox.saveAttachmentData(
@@ -261,7 +291,7 @@ extension HubStore {
                     index: idx,
                     filename: att.name
                 )
-                seedMediaCacheForOutbox(media: m, data: raw)
+                seedMediaCacheForOutbox(media: m, data: raw, previewImage: att.previewImage)
             }
             mediaIds.append(m.id)
             mediaList.append(m)
@@ -277,12 +307,16 @@ extension HubStore {
         return (mediaIds, mediaList, refs)
     }
 
-    private func seedMediaCacheForOutbox(media: MessageMedia, data: Data) {
+    private func seedMediaCacheForOutbox(media: MessageMedia, data: Data, previewImage: PlatformImage? = nil) {
         let paths = [media.url, media.thumbURL(320), media.thumbURL(480)]
+        let decodedImage: PlatformImage? = media.isImage ? (previewImage ?? decodePlatformImageSync(from: data, maxPixelSize: 1024)) : nil
         for path in paths where !path.isEmpty {
             if let target = try? api.resolveRequestTarget(path, requireSameOrigin: true) {
                 let key = target.url.absoluteString as NSString
                 mediaCache.setObject(data as NSData, forKey: key, cost: data.count)
+            }
+            if let decodedImage {
+                AuthMediaImageCache.insert(decodedImage, forKey: "\(baseURL)|\(path)")
             }
         }
     }
@@ -451,6 +485,14 @@ extension HubStore {
                 self.seedMediaCacheForOutbox(media: res.media, data: data)
                 return res
             },
+            inFlightUpload: { ref in
+                guard let task = self.inFlightOutboxUploads.removeValue(forKey: ref.mediaId) else { return nil }
+                let res = try await task.value
+                if let data = self.messageOutbox.loadAttachmentData(localFileName: ref.localFileName) {
+                    self.seedMediaCacheForOutbox(media: res.media, data: data)
+                }
+                return res
+            },
             onAttachmentsRefreshed: { refreshed in
                 if self.currentOutboxScope == scopeAtStart {
                     if var list = self.botOutbox[botId],
@@ -504,6 +546,7 @@ extension HubStore {
                     if next[i].id == localId || (next[i].isLocalOutboxPlaceholder && MessageOutboxLogic.normalizedClientMsgId(of: next[i]) == cid) {
                         var copy = next[i]
                         copy.id = serverMsgId
+                        if !finalEntry.media.isEmpty { copy.media = finalEntry.media }
                         copy.sendStatus = nil
                         copy.sendError = nil
                         next[i] = copy
@@ -706,6 +749,14 @@ extension HubStore {
             uploadAttachment: { bid, data, filename, mimeType in
                 let res = try await self.uploadAttachment(bid, data: data, filename: filename, mimeType: mimeType)
                 self.seedMediaCacheForOutbox(media: res.media, data: data)
+                return res
+            },
+            inFlightUpload: { ref in
+                guard let task = self.inFlightOutboxUploads.removeValue(forKey: ref.mediaId) else { return nil }
+                let res = try await task.value
+                if let data = self.messageOutbox.loadAttachmentData(localFileName: ref.localFileName) {
+                    self.seedMediaCacheForOutbox(media: res.media, data: data)
+                }
                 return res
             },
             onAttachmentsRefreshed: { refreshed in

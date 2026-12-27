@@ -113,7 +113,12 @@ internal suspend fun PebbleStore.fetchMediaBytesImpl(path: String): ByteArray {
         if (cached != null) return cached
         throw java.io.IOException("Cached attachment unavailable")
     }
-    val client = api; val target = client.resolveRequestTarget(path, requireSameOrigin = true); val key = target.url; synchronized(mediaCache) { mediaCache[key]?.let { return it } }; val bytes = client.rawBytes(target.url, requireSameOrigin = true); val maxEntries = 64; val maxBytes = 32L * 1024L * 1024L; synchronized(mediaCache) { mediaCache.remove(key)?.let { mediaCacheBytes -= it.size }; while (mediaCache.isNotEmpty() && (mediaCache.size >= maxEntries || mediaCacheBytes + bytes.size > maxBytes)) { val it = mediaCache.entries.iterator(); val eldest = it.next(); mediaCacheBytes -= eldest.value.size; it.remove() }; mediaCache[key] = bytes; mediaCacheBytes += bytes.size }; return bytes
+    val client = api; val target = client.resolveRequestTarget(path, requireSameOrigin = true); val key = target.url; synchronized(mediaCache) { mediaCache[key]?.let { return it } }
+    loadOutboxAttachmentBytesByMediaPath(path)?.let { localBytes ->
+        putMediaCacheBytes(key, localBytes)
+        return localBytes
+    }
+    val bytes = client.rawBytes(target.url, requireSameOrigin = true); putMediaCacheBytes(key, bytes); return bytes
 }
 private const val BOT_COMMANDS_CACHE_TTL_MS = 15_000L; private const val BOT_SUBRESOURCE_COALESCE_TTL_MS = 2_500L
 internal suspend fun PebbleStore.fetchCommandsImpl(botId: String, force: Boolean = false): List<SlashCommandItem> { if (botId.isBlank() || baseURL.isEmpty()) return emptyList(); val now = android.os.SystemClock.elapsedRealtime(); if (!force) { commandsCache[botId]?.let { (cachedAt, cachedList) -> if (now - cachedAt < BOT_COMMANDS_CACHE_TTL_MS) { return cachedList } }; commandLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() } }; val job = scope.async { val list = api.call<CommandsResp>("/api/bots/${encodeURIComponent(botId)}/commands").commands.orEmpty(); commandsCache[botId] = android.os.SystemClock.elapsedRealtime() to list; list }; commandLoadJobs[botId] = job; return try { job.await() } finally { if (commandLoadJobs[botId] === job) { commandLoadJobs.remove(botId) } } }

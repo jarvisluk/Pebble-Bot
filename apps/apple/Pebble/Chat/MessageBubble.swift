@@ -298,6 +298,7 @@ struct MessageBubble: View {
                 }
                 if isSending {
                     HStack(spacing: 4) {
+                        ProgressView().controlSize(platformInlineProgressControlSize)
                         Text(hub.t("msgSending"))
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
@@ -731,7 +732,7 @@ struct UserImageThumbStrip: View {
                 if !compactFit && alignment == .trailing { Spacer(minLength: 0) }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(Array(images.enumerated()), id: \.element.id) { idx, img in
+                        ForEach(Array(images.enumerated()), id: \.offset) { idx, img in
                             let label = hub.t("inlineImageRef", ["n": idx + 1])
                             Button { onPreviewMedia?(img) } label: {
                                 ZStack(alignment: .bottomLeading) {

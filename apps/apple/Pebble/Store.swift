@@ -159,6 +159,7 @@ final class HubStore {
     var botOutbox: [String: [OutboxEntry]] = [:]
     var taskOutbox: [String: [OutboxEntry]] = [:]
     @ObservationIgnored var inFlightOutboxIds: Set<String> = []
+    @ObservationIgnored var inFlightOutboxUploads: [String: Task<InboundAttachmentResponse, Error>] = [:]
     @ObservationIgnored var outboxReconcileTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var activeCacheScope: String? = nil
     @ObservationIgnored var hydratedMessageBots: Set<String> = []

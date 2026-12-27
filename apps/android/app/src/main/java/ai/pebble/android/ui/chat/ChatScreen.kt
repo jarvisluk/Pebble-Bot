@@ -99,10 +99,10 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     val mentionQuery = activeMentionRange?.second
     LaunchedEffect(botId, mentionQuery) { if (mentionQuery == null) { mentions = emptyList(); return@LaunchedEffect }; delay(120); mentions = runCatching { store.fetchMentions(botId, mentionQuery) }.getOrDefault(emptyList()) }
     fun submit(mode: String? = null) {
-        if (pendingAttachments.any { it.uploading }) return; val text = textFieldState.text.toString(); val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }; val trimmed = text.trim(); if (trimmed.isEmpty() && readyAttachments.isEmpty()) return; val sentIds = readyAttachments.map { it.id }.toSet(); val sentReply = replyingTo; textFieldState.setTextAndPlaceCursorAtEnd(""); dismissedForText = null; replyingTo = null
+        if (ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments)) return; val text = textFieldState.text.toString(); val toSend = ai.pebble.android.data.sendableAttachments(pendingAttachments); val trimmed = text.trim(); if (trimmed.isEmpty() && toSend.isEmpty()) return; val sentIds = toSend.map { it.id }.toSet(); val sentReply = replyingTo; textFieldState.setTextAndPlaceCursorAtEnd(""); dismissedForText = null; replyingTo = null
         pendingAttachments.removeAll { it.id in sentIds }
         sendErr = ""; userSendSeq += 1
-        store.submitChatMessage(botId = botId, text = trimmed, attachments = readyAttachments, mode = mode, replyTo = sentReply)
+        store.submitChatMessage(botId = botId, text = trimmed, attachments = toSend, mode = mode, replyTo = sentReply)
     }
     fun interrupt() { scope.launch { runCatching { store.interruptBot(botId) }.onFailure { sendErr = errText(it, store.t("stopFailed")) } } }
     fun closeSearch() { searchJumpJob?.cancel(); searchJumpJob = null; searchActive = false; searchQuery = ""; searchRawHits = emptyList(); searchStatus = ChatSearchStatus.Idle; searchCurrent = -1; searchListVisible = true; flashEntryId = null; scope.launch { flashAlpha.snapTo(0f) }; focusManager.clearFocus() }

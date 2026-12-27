@@ -14,11 +14,35 @@ import kotlin.math.abs
 
 internal const val LOCAL_MSG_ID_PREFIX = "local_"
 internal const val OUTBOX_MEDIA_SCHEME = "pebble-outbox://"
+internal const val PENDING_MEDIA_ID_PREFIX = "pending_"
 internal const val LEGACY_FALLBACK_BACKWARD_SKEW_SENDING_MS = 15_000L
 internal const val LEGACY_FALLBACK_BACKWARD_SKEW_FAILED_MS = 2_000L
 internal const val LEGACY_FALLBACK_FORWARD_WINDOW_MS = 120_000L
 private const val OUTBOX_SCHEMA_VERSION = 1
 private const val MAX_OUTBOX_FILE_BYTES = 4L * 1024L * 1024L
+
+internal fun isPendingOutboxMediaId(mediaId: String?): Boolean {
+    val clean = mediaId?.trim().orEmpty()
+    return clean.isEmpty() || clean.startsWith(PENDING_MEDIA_ID_PREFIX)
+}
+
+internal fun extractMediaIdFromPath(path: String): String? {
+    val trimmed = path.trim()
+    val prefix = "/api/media/"
+    val idx = trimmed.indexOf(prefix)
+    if (idx < 0) return null
+    val tail = trimmed.substring(idx + prefix.length)
+    val idPart = tail.substringBefore('?')
+    val decoded = runCatching { java.net.URLDecoder.decode(idPart, "UTF-8") }.getOrDefault(idPart)
+    val clean = decoded.trim()
+    return clean.ifEmpty { null }
+}
+
+internal fun hasBlockingAttachmentLoad(attachments: List<PendingAttachment>): Boolean =
+    attachments.any { it.uploading && it.media == null && it.uploadBytes == null }
+
+internal fun sendableAttachments(attachments: List<PendingAttachment>): List<PendingAttachment> =
+    attachments.filter { it.error == null && (it.media != null || (it.uploadBytes != null && it.uploadBytes.isNotEmpty())) }
 
 internal fun localMessageIdFor(clientMsgId: String): String = "$LOCAL_MSG_ID_PREFIX$clientMsgId"
 
@@ -192,9 +216,8 @@ data class OutboxAttachment(
     val size: Long? = null,
     val localFileName: String? = null,
 ) {
-    fun toMessageMedia(): MessageMedia {
-        val resolvedUrl = localFileName?.takeIf { it.isNotBlank() }?.let { "$OUTBOX_MEDIA_SCHEME$it" }
-            ?: url.ifBlank { "/api/media/$mediaId" }
+    fun toServerMessageMedia(): MessageMedia {
+        val resolvedUrl = url.ifBlank { if (isPendingOutboxMediaId(mediaId)) "" else "/api/media/$mediaId" }
         return MessageMedia(
             id = mediaId,
             kind = if (isImage) "image" else "file",
@@ -204,6 +227,35 @@ data class OutboxAttachment(
             size = size,
         )
     }
+
+    fun toMessageMedia(): MessageMedia {
+        val resolvedUrl = url.ifBlank {
+            localFileName?.takeIf { it.isNotBlank() }?.let { "$OUTBOX_MEDIA_SCHEME$it" }
+                ?: "/api/media/$mediaId"
+        }
+        return MessageMedia(
+            id = mediaId,
+            kind = if (isImage) "image" else "file",
+            url = resolvedUrl,
+            mimeType = mimeType,
+            name = name,
+            size = size,
+        )
+    }
+}
+
+internal fun upgradeLocalMessageOnConfirm(
+    local: ChatMessage,
+    serverMsgId: String,
+    entry: OutboxBotEntry,
+): ChatMessage {
+    val serverMedia = entry.attachments.takeIf { it.isNotEmpty() }?.map { it.toServerMessageMedia() }
+    return local.copy(
+        id = serverMsgId,
+        media = serverMedia ?: local.media,
+        sendStatus = null,
+        sendError = null,
+    )
 }
 
 @Immutable

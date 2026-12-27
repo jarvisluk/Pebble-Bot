@@ -525,4 +525,64 @@ class MessageOutboxTest {
         assertTrue(taskRec.remainingOutbox.isEmpty())
         assertEquals(listOf("tcid-legacy-1"), taskRec.resolvedEntries.map { it.clientMsgId })
     }
+
+    @Test
+    fun pendingUploadAttachmentsAllowOptimisticSendAndUpgradeToServerUrls() {
+        assertTrue(isPendingOutboxMediaId(""))
+        assertTrue(isPendingOutboxMediaId("pending_cid_0"))
+        assertFalse(isPendingOutboxMediaId("med_real_1"))
+        assertEquals("med_real_1", extractMediaIdFromPath("/api/media/med_real_1?thumb=320"))
+        assertEquals("pending_cid_0", extractMediaIdFromPath("/api/media/pending_cid_0"))
+
+        val loadingFromDisk = PendingAttachment(id = "a1", name = "photo.jpg", isImage = true, uploading = true, uploadBytes = null, media = null)
+        val uploadingOverNet = PendingAttachment(id = "a2", name = "photo.jpg", isImage = true, uploading = true, uploadBytes = byteArrayOf(1, 2, 3), media = null)
+        val failedAtt = PendingAttachment(id = "a3", name = "bad.jpg", isImage = true, uploading = false, uploadBytes = byteArrayOf(1), error = "Upload failed")
+
+        assertTrue(hasBlockingAttachmentLoad(listOf(loadingFromDisk)))
+        assertFalse(hasBlockingAttachmentLoad(listOf(uploadingOverNet)))
+        assertEquals(listOf("a2"), sendableAttachments(listOf(loadingFromDisk, uploadingOverNet, failedAtt)).map { it.id })
+
+        // Confirming an image message must upgrade local placeholder URLs to real server /api/media/... URLs (never pebble-outbox://)
+        val entryWithUploadedAtt = botEntry(
+            clientMsgId = "cid-img-1",
+            text = "",
+            status = MessageSendStatus.SENDING,
+            error = null,
+            attachments = listOf(
+                OutboxAttachment(
+                    mediaId = "srv_img_1",
+                    name = "photo.png",
+                    mimeType = "image/png",
+                    isImage = true,
+                    url = "/api/media/srv_img_1",
+                    localFileName = "staged_0_photo.png",
+                ),
+            ),
+        )
+        val localWithOutboxUrl = entryWithUploadedAtt.toChatMessage().copy(
+            media = listOf(
+                MessageMedia(
+                    id = "pending_cid-img-1_0",
+                    kind = "image",
+                    url = "pebble-outbox://staged_0_photo.png",
+                    mimeType = "image/png",
+                    name = "photo.png",
+                ),
+            ),
+        )
+        val confirmed = upgradeLocalMessageOnConfirm(localWithOutboxUrl, "srv_msg_9", entryWithUploadedAtt)
+        assertEquals("srv_msg_9", confirmed.id)
+        assertNull(confirmed.sendStatus)
+        assertNull(confirmed.sendError)
+        assertEquals(listOf("srv_img_1"), confirmed.media?.map { it.id })
+        assertEquals(listOf("/api/media/srv_img_1"), confirmed.media?.map { it.url })
+
+        // UI sending-state contracts for Android bubbles and sub-bot task rows
+        val bubbleKt = File("src/main/java/ai/pebble/android/ui/chat/MessageBubble.kt").readText()
+        val taskKt = File("src/main/java/ai/pebble/android/ui/desktop/StageTaskView.kt").readText()
+        assertTrue(bubbleKt.contains("alpha = if (isSending) 0.78f else 1f"))
+        assertTrue(bubbleKt.contains("CircularProgressIndicator(modifier = Modifier.size(11.dp)"))
+        assertTrue(taskKt.contains("alpha = if (isSending) 0.78f else 1f"))
+        assertTrue(taskKt.contains("CircularProgressIndicator(modifier = Modifier.size(11.dp)"))
+    }
 }

@@ -271,7 +271,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 Modifier
                             },
                         ) {
-                            UserImageThumbStrip(store = store, images = userImages, alignEnd = true, onPreviewMedia = onPreviewMedia)
+                            UserImageThumbStrip(store = store, images = userImages, alignEnd = true, onPreviewMedia = onPreviewMedia, modifier = Modifier.graphicsLayer { alpha = if (isSending) 0.78f else 1f })
                             if (!showBubble && userActionMenuEnabled) {
                                 MessageActionMenu(
                                     expanded = menuOpen,
@@ -294,12 +294,14 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             Surface(
                                 color = if (inSidebar && p.dark) p.s2 else soft,
                                 shape = bubbleShape,
-                                modifier = if (userActionMenuEnabled) {
-                                    Modifier.clip(bubbleShape).combinedClickable(
+                                modifier = Modifier.graphicsLayer { alpha = if (isSending) 0.78f else 1f }.then(
+                                    if (userActionMenuEnabled) {
+                                        Modifier.clip(bubbleShape).combinedClickable(
                                             onClick = {},
                                             onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true },
                                         )
-                                } else { Modifier },
+                                    } else { Modifier }
+                                ),
                             ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = linkColor, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia) } } }
                             if (userActionMenuEnabled) {
                                 MessageActionMenu(
@@ -320,6 +322,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                 when (msg.sendStatus) {
                     ai.pebble.android.data.MessageSendStatus.SENDING -> {
                         Row(modifier = Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp, color = p.mute)
                             Text(text = store.t("msgSending"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, modifier = Modifier.testTag("chat.message.sendingStatus"))
                         }
                     }
@@ -698,9 +701,9 @@ internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String
     }
     return if (allBlank) "" else sb.toString()
 }
-@Composable internal fun UserImageThumbStrip(store: PebbleStore, images: List<MessageMedia>, alignEnd: Boolean, onPreviewMedia: (MessageMedia) -> Unit) {
+@Composable internal fun UserImageThumbStrip(store: PebbleStore, images: List<MessageMedia>, alignEnd: Boolean, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier) {
     if (images.isEmpty()) return; val p = LocalPalette.current
-    Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()), horizontalArrangement = if (alignEnd) Arrangement.spacedBy(6.dp, Alignment.End) else Arrangement.spacedBy(6.dp, Alignment.Start)) {
+    Row(modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = if (alignEnd) Arrangement.spacedBy(6.dp, Alignment.End) else Arrangement.spacedBy(6.dp, Alignment.Start)) {
         images.forEachIndexed { idx, img -> Box(
                 modifier = Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, p.s2, RoundedCornerShape(12.dp))
                     .clickable { onPreviewMedia(img) },

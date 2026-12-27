@@ -77,9 +77,15 @@ enum OutboxSendAttemptResult<Response> {
 
 enum MessageOutboxLogic {
     static let maxEntriesPerTarget = 50
+    static let pendingMediaPrefix = "pending_"
     static let legacyFallbackBackwardSkewSendingMs: Int64 = 15_000
     static let legacyFallbackBackwardSkewFailedMs: Int64 = 2_000
     static let legacyFallbackForwardWindowMs: Int64 = 120_000
+
+    static func isPendingMediaId(_ mediaId: String) -> Bool {
+        let trimmed = mediaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed.hasPrefix(pendingMediaPrefix)
+    }
 
     static func makeClientMsgId() -> String {
         "cmsg_\(UUID().uuidString.lowercased())"
@@ -453,9 +459,41 @@ enum MessageOutboxLogic {
         send: (OutboxEntry) async throws -> Response,
         loadAttachmentData: (OutboxAttachmentRef) -> Data?,
         uploadAttachment: (_ botId: String, _ data: Data, _ filename: String, _ mimeType: String) async throws -> InboundAttachmentResponse,
+        inFlightUpload: ((OutboxAttachmentRef) async throws -> InboundAttachmentResponse?)? = nil,
         onAttachmentsRefreshed: ((OutboxEntry) -> Void)? = nil
     ) async -> OutboxSendAttemptResult<Response> {
         var current = entry
+        let pendingRefs = current.attachments.filter { isPendingMediaId($0.mediaId) }
+        if !pendingRefs.isEmpty {
+            var replacements: [String: MessageMedia] = [:]
+            for ref in pendingRefs {
+                do {
+                    if let res = try await inFlightUpload?(ref) {
+                        replacements[ref.mediaId] = res.media
+                        continue
+                    }
+                    guard let data = loadAttachmentData(ref) else {
+                        if !replacements.isEmpty {
+                            current = applyReuploadedAttachments(to: current, replacements: replacements)
+                            onAttachmentsRefreshed?(current)
+                        }
+                        return .failed(entry: current, error: HubError(message: "Attachment data unavailable: \(ref.filename)"))
+                    }
+                    let res = try await uploadAttachment(current.botId, data, ref.filename, ref.mimeType)
+                    replacements[ref.mediaId] = res.media
+                } catch {
+                    if !replacements.isEmpty {
+                        current = applyReuploadedAttachments(to: current, replacements: replacements)
+                        onAttachmentsRefreshed?(current)
+                    }
+                    return .failed(entry: current, error: error)
+                }
+            }
+            if !replacements.isEmpty {
+                current = applyReuploadedAttachments(to: current, replacements: replacements)
+                onAttachmentsRefreshed?(current)
+            }
+        }
         var hasRecoveredExpired = false
         while true {
             do {

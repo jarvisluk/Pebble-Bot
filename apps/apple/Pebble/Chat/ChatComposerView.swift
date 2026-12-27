@@ -9,7 +9,7 @@ struct ChatComposerView: View {
     var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
-    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
+    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var inFlightUploads: [String: Task<InboundAttachmentResponse, Error>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
@@ -110,7 +110,7 @@ struct ChatComposerView: View {
         activeMentionRange(slashQuery: slashQuery)
     }
     var body: some View {
-        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot); let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = HubComposerAttachmentUploadGate.hasPendingUpload(uploadSnapshots); let hasText = hasNonWhitespaceInput; let hasContent = hasText || !readyMediaIds.isEmpty; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
+        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot); let hasBlockingLoad = HubComposerAttachmentUploadGate.hasBlockingLoad(uploadSnapshots); let sendableCount = HubComposerAttachmentUploadGate.sendableAttachmentCount(uploadSnapshots); let hasText = hasNonWhitespaceInput; let hasContent = hasText || sendableCount > 0; let currentSlashQuery = slashQuery; let matchedCommands = filteredCommands(for: currentSlashQuery); let currentMentionRange = activeMentionRange(slashQuery: currentSlashQuery); let showSlashAC = currentSlashQuery != nil && !matchedCommands.isEmpty; let showMentionAC = currentMentionRange != nil && !mentions.isEmpty
         VStack(spacing: 8) {
             if showSlashAC || showMentionAC {
                 ScrollView {
@@ -226,7 +226,7 @@ struct ChatComposerView: View {
                 onCancel: { Task { await voiceController.cancel() } },
                 onDone: { Task { await commitVoiceDictation() } }
             )
-            composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
+            composerInputBar(hasContent: hasContent, hasUploading: hasBlockingLoad)
         }.onChange(of: replyTo) { _, next in
             if next != nil { focusRequestSeq += 1 }
         }
@@ -700,10 +700,13 @@ struct ChatComposerView: View {
         loadTasks.removeAll()
         for task in uploadTasks.values { task.cancel() }
         uploadTasks.removeAll()
+        for task in inFlightUploads.values { task.cancel() }
+        inFlightUploads.removeAll()
     }
     @MainActor private func removePendingAttachment(_ id: String, imgIdx: Int) {
         if let loadTask = loadTasks.removeValue(forKey: id) { loadTask.cancel() }
         if let task = uploadTasks.removeValue(forKey: id) { task.cancel() }
+        if let inflight = inFlightUploads.removeValue(forKey: id) { inflight.cancel() }
         if let mediaId = pendingAttachments.first(where: { $0.id == id })?.media?.id {
             let targetBot = botId; Task { await hub.deleteStagedAttachment(targetBot, attachmentId: mediaId) }
         }
@@ -723,20 +726,26 @@ struct ChatComposerView: View {
     }
     @MainActor private func startUploadTask(localId: String, data: Data, filename: String, mimeType: String) {
         uploadTasks[localId]?.cancel()
+        inFlightUploads[localId]?.cancel()
         let targetBot = botId
-        let task = Task {
-            do {
-                let res = try await hub.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
-                    Task { @MainActor in
-                        if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
-                            let prev = pendingAttachments[idx].progress ?? -10
-                            if abs(pct - prev) >= 2.0 || pct >= 99.0 { pendingAttachments[idx].progress = pct }
-                        }
+        let uploadTask = Task<InboundAttachmentResponse, Error> {
+            try await hub.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
+                Task { @MainActor in
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        let prev = pendingAttachments[idx].progress ?? -10
+                        if abs(pct - prev) >= 2.0 || pct >= 99.0 { pendingAttachments[idx].progress = pct }
                     }
                 }
+            }
+        }
+        inFlightUploads[localId] = uploadTask
+        let task = Task {
+            do {
+                let res = try await uploadTask.value
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     uploadTasks.removeValue(forKey: localId)
+                    inFlightUploads.removeValue(forKey: localId)
                     if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
                         pendingAttachments[idx].media = res.media
                         pendingAttachments[idx].uploading = false
@@ -749,6 +758,7 @@ struct ChatComposerView: View {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     uploadTasks.removeValue(forKey: localId)
+                    inFlightUploads.removeValue(forKey: localId)
                     if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
                         pendingAttachments[idx].uploading = false
                         pendingAttachments[idx].progress = nil
@@ -804,19 +814,31 @@ struct ChatComposerView: View {
         sendErr = message
     }
     private func submit(mode: String? = nil) {
-        let hasUploading = HubComposerAttachmentUploadGate.hasPendingUpload(pendingAttachments.map(attachmentUploadSnapshot))
-        guard !hasUploading, !sending else { return }
+        let uploadSnapshots = pendingAttachments.map(attachmentUploadSnapshot)
+        let hasBlockingLoad = HubComposerAttachmentUploadGate.hasBlockingLoad(uploadSnapshots)
+        guard !hasBlockingLoad, !sending else { return }
         let text = input
-        let sentAttachments = pendingAttachments
-        let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }
+        var sentIds = Set<String>()
+        var sentAttachments: [PendingAttachment] = []
+        for att in pendingAttachments {
+            guard att.error == nil, att.media != nil || (att.uploadData != nil && !(att.uploadData!.isEmpty)) else { continue }
+            var copy = att
+            if copy.media == nil, let inflight = inFlightUploads.removeValue(forKey: att.id) {
+                uploadTasks.removeValue(forKey: att.id)
+                copy.inFlightUploadTask = inflight
+            }
+            sentAttachments.append(copy)
+            sentIds.insert(att.id)
+        }
+        let readyMediaIds = sentAttachments.compactMap { $0.media?.id }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !readyMediaIds.isEmpty else { return }
+        guard !trimmed.isEmpty || !sentAttachments.isEmpty else { return }
         let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil
         let sentReply = replyTo
         draftSyncTask?.cancel()
         draftSyncTask = nil
         input = ""
-        pendingAttachments = []
+        pendingAttachments.removeAll { sentIds.contains($0.id) }
         replyTo = nil
         sendErr = ""
         if !resolvedDraftKey.isEmpty { hub.setChatDraft("", for: resolvedDraftKey) }

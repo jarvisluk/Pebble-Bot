@@ -25,6 +25,12 @@ const BLOB_DB_NAME = 'pebble-chat-outbox-blobs';
 const BLOB_DB_VERSION = 1;
 const BLOB_STORE_NAME = 'blobs';
 const MAX_OUTBOX_ITEMS_PER_BUCKET = 50;
+const PENDING_MEDIA_PREFIX = 'pending_';
+const PREVIEW_REVOKE_DELAY_MS = 4000;
+
+export function isPendingOutboxMediaId(mediaId?: string): boolean {
+  return !mediaId || mediaId.startsWith(PENDING_MEDIA_PREFIX);
+}
 
 export interface BotOutboxItem {
   clientMsgId: string;
@@ -112,50 +118,81 @@ export function buildOutboxAttachments(
   clientMsgId: string,
   mediaIds?: string[],
   pendingAttachments?: PendingAttachment[],
-): { attachments: OutboxAttachmentMeta[]; filesByBlobKey: Map<string, { blob: Blob; name: string; mimeType: string }> } {
+): {
+  attachments: OutboxAttachmentMeta[];
+  mediaIds: string[];
+  filesByBlobKey: Map<string, { blob: Blob; name: string; mimeType: string }>;
+  inFlightUploads: Map<string, Promise<{ media: MessageMedia }>>;
+} {
   const attachments: OutboxAttachmentMeta[] = [];
+  const resolvedMediaIds: string[] = [];
   const filesByBlobKey = new Map<string, { blob: Blob; name: string; mimeType: string }>();
-  const byMediaId = new Map<string, PendingAttachment>();
-  if (Array.isArray(pendingAttachments)) {
-    for (const a of pendingAttachments) {
-      if (a.media?.id) byMediaId.set(a.media.id, a);
+  const inFlightUploads = new Map<string, Promise<{ media: MessageMedia }>>();
+
+  if (Array.isArray(pendingAttachments) && pendingAttachments.length > 0) {
+    for (let i = 0; i < pendingAttachments.length; i += 1) {
+      const matched = pendingAttachments[i];
+      if (!matched || matched.error) continue;
+      const serverId = matched.media?.id || '';
+      if (!serverId && !matched.file) continue;
+      const mid = serverId || `${PENDING_MEDIA_PREFIX}${clientMsgId}_${i}`;
+      const name = matched.media?.name || matched.name || matched.file?.name || 'file';
+      const kind: 'image' | 'file' = matched.media?.kind === 'image' || matched.kind === 'image' ? 'image' : 'file';
+      const mimeType = matched.media?.mimeType || matched.file?.type || undefined;
+      const size = matched.media?.size ?? matched.file?.size;
+      const url = serverId ? (matched.media?.url || `/api/media/${encodeURIComponent(serverId)}`) : '';
+      let localBlobKey: string | undefined;
+      if (matched.file) {
+        localBlobKey = makeOutboxBlobKey(clientMsgId, mid, i);
+        filesByBlobKey.set(localBlobKey, {
+          blob: matched.file,
+          name,
+          mimeType: mimeType || matched.file.type || 'application/octet-stream',
+        });
+        if (isPendingOutboxMediaId(mid) && matched.uploadPromise) {
+          inFlightUploads.set(localBlobKey, matched.uploadPromise);
+        }
+      }
+      attachments.push({ mediaId: mid, name, kind, mimeType, size, url, localBlobKey });
+      resolvedMediaIds.push(mid);
     }
+    return { attachments, mediaIds: resolvedMediaIds, filesByBlobKey, inFlightUploads };
   }
+
   const ids = Array.isArray(mediaIds) ? mediaIds : [];
   for (let i = 0; i < ids.length; i += 1) {
     const mid = ids[i];
     if (!mid) continue;
-    const matched = byMediaId.get(mid);
-    const name = matched?.media?.name || matched?.name || matched?.file?.name || 'file';
-    const kind: 'image' | 'file' = matched?.media?.kind === 'image' || matched?.kind === 'image' ? 'image' : 'file';
-    const mimeType = matched?.media?.mimeType || matched?.file?.type || undefined;
-    const size = matched?.media?.size ?? matched?.file?.size;
-    const url = matched?.media?.url || `/api/media/${encodeURIComponent(mid)}`;
-    let localBlobKey: string | undefined;
-    if (matched?.file) {
-      localBlobKey = makeOutboxBlobKey(clientMsgId, mid, i);
-      filesByBlobKey.set(localBlobKey, {
-        blob: matched.file,
-        name,
-        mimeType: mimeType || matched.file.type || 'application/octet-stream',
-      });
-    }
-    attachments.push({ mediaId: mid, name, kind, mimeType, size, url, localBlobKey });
+    const url = isPendingOutboxMediaId(mid) ? '' : `/api/media/${encodeURIComponent(mid)}`;
+    attachments.push({ mediaId: mid, name: 'file', kind: 'file', url });
+    resolvedMediaIds.push(mid);
   }
-  return { attachments, filesByBlobKey };
+  return { attachments, mediaIds: resolvedMediaIds, filesByBlobKey, inFlightUploads };
 }
 
-export function outboxAttachmentsToMedia(attachments?: OutboxAttachmentMeta[]): MessageMedia[] | undefined {
+export function outboxAttachmentsToMedia(
+  attachments?: OutboxAttachmentMeta[],
+  opts?: { preferServerUrl?: boolean; resolvePreviewUrl?: (blobKey: string) => string | undefined },
+): MessageMedia[] | undefined {
   if (!attachments || attachments.length === 0) return undefined;
-  return attachments.map((a) => ({
-    id: a.mediaId,
-    kind: a.kind,
-    url: a.url || `/api/media/${encodeURIComponent(a.mediaId)}`,
-    mimeType: a.mimeType,
-    name: a.name,
-    size: a.size,
-  }));
+  const resolvePreview =
+    opts?.resolvePreviewUrl ??
+    ((blobKey: string) => (defaultPreviewResolver ? defaultPreviewResolver(blobKey) : undefined));
+  return attachments.map((a) => {
+    const serverUrl = a.url || (isPendingOutboxMediaId(a.mediaId) ? '' : `/api/media/${encodeURIComponent(a.mediaId)}`);
+    const localPreview = !opts?.preferServerUrl && a.kind === 'image' && a.localBlobKey ? resolvePreview(a.localBlobKey) : undefined;
+    return {
+      id: a.mediaId,
+      kind: a.kind,
+      url: localPreview || serverUrl,
+      mimeType: a.mimeType,
+      name: a.name,
+      size: a.size,
+    };
+  });
 }
+
+let defaultPreviewResolver: ((blobKey: string) => string | undefined) | null = null;
 
 export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
   return {
@@ -334,11 +371,20 @@ export function mergeOutboxIntoMessages(
         }
         seenClientIds.add(cid);
         const nextMsg = outboxItemToChatMessage(fromOutbox);
+        const mediaChanged = (() => {
+          const prevM = m.media || [];
+          const nextM = nextMsg.media || [];
+          if (prevM.length !== nextM.length) return true;
+          for (let k = 0; k < prevM.length; k += 1) {
+            if (prevM[k].id !== nextM[k].id || prevM[k].url !== nextM[k].url) return true;
+          }
+          return false;
+        })();
         if (
           m.sendStatus !== nextMsg.sendStatus ||
           m.sendError !== nextMsg.sendError ||
           m.text !== nextMsg.text ||
-          (m.media?.length ?? 0) !== (nextMsg.media?.length ?? 0)
+          mediaChanged
         ) {
           changed = true;
           out.push(nextMsg);
@@ -553,6 +599,100 @@ export class ChatOutboxStore {
   private scopes = new Map<string, StoredScopeData>();
   private loadedScopes = new Set<string>();
   private listeners = new Map<string, Set<() => void>>();
+  private previewUrls = new Map<string, string>();
+  private pendingRevokeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private inFlightUploads = new Map<string, Promise<{ media: MessageMedia }>>();
+
+  getPreviewUrl(localBlobKey?: string): string | undefined {
+    if (!localBlobKey) return undefined;
+    return this.previewUrls.get(localBlobKey);
+  }
+
+  private registerPreviewBlobs(
+    attachments?: OutboxAttachmentMeta[],
+    filesByBlobKey?: Map<string, { blob: Blob; name: string; mimeType: string }>,
+  ): void {
+    if (!attachments || !filesByBlobKey || filesByBlobKey.size === 0) return;
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    for (const att of attachments) {
+      if (att.kind !== 'image' || !att.localBlobKey) continue;
+      const entry = filesByBlobKey.get(att.localBlobKey);
+      if (!entry) continue;
+      const pendingTimer = this.pendingRevokeTimers.get(att.localBlobKey);
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        this.pendingRevokeTimers.delete(att.localBlobKey);
+      }
+      if (!this.previewUrls.has(att.localBlobKey)) {
+        try {
+          this.previewUrls.set(att.localBlobKey, URL.createObjectURL(entry.blob));
+        } catch {
+          // Ignore environments where createObjectURL rejects non-native Blob mocks
+        }
+      }
+    }
+  }
+
+  private scheduleRevokePreviewUrls(blobKeys: string[]): void {
+    if (blobKeys.length === 0) return;
+    for (const key of blobKeys) {
+      this.inFlightUploads.delete(key);
+      if (!this.previewUrls.has(key)) continue;
+      const existingTimer = this.pendingRevokeTimers.get(key);
+      if (existingTimer !== undefined) clearTimeout(existingTimer);
+      const doRevoke = () => {
+        this.pendingRevokeTimers.delete(key);
+        const url = this.previewUrls.get(key);
+        if (!url) return;
+        this.previewUrls.delete(key);
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {}
+        }
+      };
+      if (typeof setTimeout === 'function') {
+        const timer = setTimeout(doRevoke, PREVIEW_REVOKE_DELAY_MS);
+        if (typeof timer === 'object' && timer !== null && typeof (timer as { unref?: () => void }).unref === 'function') {
+          (timer as { unref: () => void }).unref();
+        }
+        this.pendingRevokeTimers.set(key, timer);
+      } else {
+        doRevoke();
+      }
+    }
+  }
+
+  private hydratePreviewUrlsForBucket(bucketKey: string, attachmentsList: Array<OutboxAttachmentMeta[] | undefined>): void {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+    const keys: string[] = [];
+    for (const list of attachmentsList) {
+      if (!list) continue;
+      for (const att of list) {
+        if (att.kind === 'image' && att.localBlobKey && !this.previewUrls.has(att.localBlobKey)) {
+          keys.push(att.localBlobKey);
+        }
+      }
+    }
+    if (keys.length === 0) return;
+    void Promise.all(
+      keys.map(async (key) => {
+        const entry = await this.blobStore.get(key);
+        if (!entry || this.previewUrls.has(key)) return false;
+        try {
+          this.previewUrls.set(key, URL.createObjectURL(entry.blob));
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    ).then((results) => {
+      if (results.some(Boolean)) {
+        this.notify(bucketKey);
+        this.notify('previews');
+      }
+    });
+  }
 
   constructor(opts: {
     scope?: string;
@@ -690,6 +830,12 @@ export class ChatOutboxStore {
     if (downgraded) {
       this.persistScope(scope);
     }
+    for (const [botId, items] of Object.entries(data.bots)) {
+      this.hydratePreviewUrlsForBucket(`bot:${botId}`, items.map((it) => it.attachments));
+    }
+    for (const [taskId, items] of Object.entries(data.tasks)) {
+      this.hydratePreviewUrlsForBucket(`task:${taskId}`, items.map((it) => it.attachments));
+    }
     return data;
   }
 
@@ -780,6 +926,7 @@ export class ChatOutboxStore {
   upsertBotItem(
     item: BotOutboxItem,
     filesByBlobKey?: Map<string, { blob: Blob; name: string; mimeType: string }>,
+    inFlightUploads?: Map<string, Promise<{ media: MessageMedia }>>,
     scope = this.activeScope,
   ): BotOutboxItem {
     const normalized: BotOutboxItem = {
@@ -789,6 +936,12 @@ export class ChatOutboxStore {
     if (filesByBlobKey && filesByBlobKey.size > 0) {
       for (const [k, v] of filesByBlobKey.entries()) {
         void this.blobStore.put(k, v.blob, v.name, v.mimeType);
+      }
+      this.registerPreviewBlobs(normalized.attachments, filesByBlobKey);
+    }
+    if (inFlightUploads && inFlightUploads.size > 0) {
+      for (const [k, p] of inFlightUploads.entries()) {
+        this.inFlightUploads.set(k, p);
       }
     }
     const data = this.ensureScopeLoaded(scope);
@@ -804,7 +957,10 @@ export class ChatOutboxStore {
         const dropped = next.slice(0, next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
         next = next.slice(next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
         const dropKeys = dropped.flatMap((d) => collectBlobKeysFromAttachments(d.attachments));
-        if (dropKeys.length > 0) void this.blobStore.deleteMany(dropKeys);
+        if (dropKeys.length > 0) {
+          this.scheduleRevokePreviewUrls(dropKeys);
+          void this.blobStore.deleteMany(dropKeys);
+        }
       }
     }
     data.bots[normalized.botId] = next;
@@ -846,7 +1002,10 @@ export class ChatOutboxStore {
     if (next.length === 0) delete data.bots[botId];
     else data.bots[botId] = next;
     const blobKeys = collectBlobKeysFromAttachments(removed.attachments);
-    if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
+    if (blobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(blobKeys);
+      void this.blobStore.deleteMany(blobKeys);
+    }
     this.persistScope(scope);
     this.notify(`bot:${botId}`);
     return true;
@@ -859,7 +1018,10 @@ export class ChatOutboxStore {
     if (!prev || prev.length === 0) return;
     delete data.bots[botId];
     const blobKeys = prev.flatMap((it) => collectBlobKeysFromAttachments(it.attachments));
-    if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
+    if (blobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(blobKeys);
+      void this.blobStore.deleteMany(blobKeys);
+    }
     this.persistScope(scope);
     this.notify(`bot:${botId}`);
   }
@@ -909,7 +1071,10 @@ export class ChatOutboxStore {
     if (!removedAny) return false;
     if (kept.length === 0) delete data.bots[botId];
     else data.bots[botId] = kept;
-    if (removedBlobKeys.length > 0) void this.blobStore.deleteMany(removedBlobKeys);
+    if (removedBlobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(removedBlobKeys);
+      void this.blobStore.deleteMany(removedBlobKeys);
+    }
     this.persistScope(scope);
     this.notify(`bot:${botId}`);
     return true;
@@ -931,6 +1096,7 @@ export class ChatOutboxStore {
   upsertTaskItem(
     item: TaskOutboxItem,
     filesByBlobKey?: Map<string, { blob: Blob; name: string; mimeType: string }>,
+    inFlightUploads?: Map<string, Promise<{ media: MessageMedia }>>,
     scope = this.activeScope,
   ): TaskOutboxItem {
     const normalized: TaskOutboxItem = {
@@ -940,6 +1106,12 @@ export class ChatOutboxStore {
     if (filesByBlobKey && filesByBlobKey.size > 0) {
       for (const [k, v] of filesByBlobKey.entries()) {
         void this.blobStore.put(k, v.blob, v.name, v.mimeType);
+      }
+      this.registerPreviewBlobs(normalized.attachments, filesByBlobKey);
+    }
+    if (inFlightUploads && inFlightUploads.size > 0) {
+      for (const [k, p] of inFlightUploads.entries()) {
+        this.inFlightUploads.set(k, p);
       }
     }
     const data = this.ensureScopeLoaded(scope);
@@ -955,7 +1127,10 @@ export class ChatOutboxStore {
         const dropped = next.slice(0, next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
         next = next.slice(next.length - MAX_OUTBOX_ITEMS_PER_BUCKET);
         const dropKeys = dropped.flatMap((d) => collectBlobKeysFromAttachments(d.attachments));
-        if (dropKeys.length > 0) void this.blobStore.deleteMany(dropKeys);
+        if (dropKeys.length > 0) {
+          this.scheduleRevokePreviewUrls(dropKeys);
+          void this.blobStore.deleteMany(dropKeys);
+        }
       }
     }
     data.tasks[normalized.taskId] = next;
@@ -997,7 +1172,10 @@ export class ChatOutboxStore {
     if (next.length === 0) delete data.tasks[taskId];
     else data.tasks[taskId] = next;
     const blobKeys = collectBlobKeysFromAttachments(removed.attachments);
-    if (blobKeys.length > 0) void this.blobStore.deleteMany(blobKeys);
+    if (blobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(blobKeys);
+      void this.blobStore.deleteMany(blobKeys);
+    }
     this.persistScope(scope);
     this.notify(`task:${taskId}`);
     return true;
@@ -1026,7 +1204,10 @@ export class ChatOutboxStore {
     if (!removedAny) return false;
     if (kept.length === 0) delete data.tasks[taskId];
     else data.tasks[taskId] = kept;
-    if (removedBlobKeys.length > 0) void this.blobStore.deleteMany(removedBlobKeys);
+    if (removedBlobKeys.length > 0) {
+      this.scheduleRevokePreviewUrls(removedBlobKeys);
+      void this.blobStore.deleteMany(removedBlobKeys);
+    }
     this.persistScope(scope);
     this.notify(`task:${taskId}`);
     return true;
@@ -1144,6 +1325,68 @@ export class ChatOutboxStore {
     return { mediaIds: nextMediaIds, attachments: nextAttachments };
   }
 
+  async uploadPendingAttachments(
+    botId: string,
+    attachments: OutboxAttachmentMeta[] | undefined,
+    uploadFn: (botId: string, file: File) => Promise<{ media: MessageMedia }>,
+    onProgress?: (mediaIds: string[], attachments: OutboxAttachmentMeta[]) => void,
+  ): Promise<{ mediaIds: string[]; attachments: OutboxAttachmentMeta[] }> {
+    if (!attachments || attachments.length === 0) {
+      return { mediaIds: [], attachments: [] };
+    }
+    const nextAttachments = attachments.map((a) => ({ ...a }));
+    let anyUpdated = false;
+    for (let i = 0; i < nextAttachments.length; i += 1) {
+      const att = nextAttachments[i];
+      if (!isPendingOutboxMediaId(att.mediaId)) continue;
+      let res: { media: MessageMedia } | null = null;
+      const inFlight = att.localBlobKey ? this.inFlightUploads.get(att.localBlobKey) : undefined;
+      if (inFlight && att.localBlobKey) {
+        this.inFlightUploads.delete(att.localBlobKey);
+        try {
+          res = await inFlight;
+        } catch (err) {
+          if (anyUpdated) {
+            onProgress?.(nextAttachments.map((x) => x.mediaId), nextAttachments);
+          }
+          throw err;
+        }
+      } else {
+        const file = await this.getAttachmentFile(att);
+        if (!file) {
+          if (anyUpdated) {
+            onProgress?.(nextAttachments.map((x) => x.mediaId), nextAttachments);
+          }
+          throw new Error(`Attachment unavailable: ${att.name}`);
+        }
+        try {
+          res = await uploadFn(botId, file);
+        } catch (err) {
+          if (anyUpdated) {
+            onProgress?.(nextAttachments.map((x) => x.mediaId), nextAttachments);
+          }
+          throw err;
+        }
+      }
+      const newId = res.media.id;
+      nextAttachments[i] = {
+        ...att,
+        mediaId: newId,
+        name: res.media.name || att.name,
+        kind: res.media.kind === 'image' ? 'image' : att.kind,
+        url: res.media.url || `/api/media/${encodeURIComponent(newId)}`,
+        mimeType: res.media.mimeType || att.mimeType,
+        size: res.media.size ?? att.size,
+      };
+      anyUpdated = true;
+    }
+    const nextMediaIds = nextAttachments.map((x) => x.mediaId);
+    if (anyUpdated) {
+      onProgress?.(nextMediaIds, nextAttachments);
+    }
+    return { mediaIds: nextMediaIds, attachments: nextAttachments };
+  }
+
   async sendWithAttachmentRetry<T>(opts: {
     botId: string;
     mediaIds?: string[];
@@ -1152,14 +1395,29 @@ export class ChatOutboxStore {
     upload: (botId: string, file: File) => Promise<{ media: MessageMedia }>;
     onAttachmentsUpdated?: (mediaIds: string[], attachments: OutboxAttachmentMeta[]) => void;
   }): Promise<T> {
+    let currentMediaIds = opts.mediaIds;
+    let currentAttachments = opts.attachments;
+    const hasPending = Boolean(
+      currentAttachments && currentAttachments.some((a) => isPendingOutboxMediaId(a.mediaId)),
+    );
+    if (hasPending && currentAttachments) {
+      const uploaded = await this.uploadPendingAttachments(
+        opts.botId,
+        currentAttachments,
+        opts.upload,
+        opts.onAttachmentsUpdated,
+      );
+      currentMediaIds = uploaded.mediaIds;
+      currentAttachments = uploaded.attachments;
+    }
     try {
-      return await opts.send(opts.mediaIds);
+      return await opts.send(currentMediaIds);
     } catch (err) {
       const apiErr = err as { status?: unknown; code?: unknown; missingMediaIds?: unknown } | null;
       const isExpired = Boolean(
         apiErr && (apiErr.status === 410 || apiErr.code === 'attachment_expired'),
       );
-      if (!isExpired || !opts.attachments || opts.attachments.length === 0) {
+      if (!isExpired || !currentAttachments || currentAttachments.length === 0) {
         throw err;
       }
       const missingMediaIds = Array.isArray(apiErr?.missingMediaIds)
@@ -1167,7 +1425,7 @@ export class ChatOutboxStore {
         : undefined;
       const reuploaded = await this.reuploadExpiredAttachments(
         opts.botId,
-        opts.attachments,
+        currentAttachments,
         missingMediaIds,
         opts.upload,
       );
@@ -1233,3 +1491,4 @@ export function resolveUserSendStatusView(msg: Pick<ChatMessage, 'sendStatus'>):
 }
 
 export const chatOutboxStore = new ChatOutboxStore();
+defaultPreviewResolver = (blobKey: string) => chatOutboxStore.getPreviewUrl(blobKey);

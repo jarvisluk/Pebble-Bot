@@ -20,7 +20,11 @@ enum HubComposerAttachmentUploadGate {
     }
     static func isPendingUpload(_ state: HubAttachmentUploadSnapshot) -> Bool { state.uploading && !state.hasMedia }
     static func hasPendingUpload(_ states: [HubAttachmentUploadSnapshot]) -> Bool { states.contains(where: isPendingUpload) }
+    static func isBlockingLoad(_ state: HubAttachmentUploadSnapshot) -> Bool { state.uploading && !state.hasMedia && !state.hasUploadData }
+    static func hasBlockingLoad(_ states: [HubAttachmentUploadSnapshot]) -> Bool { states.contains(where: isBlockingLoad) }
+    static func isSendable(_ state: HubAttachmentUploadSnapshot) -> Bool { !state.hasError && (state.hasMedia || state.hasUploadData) }
+    static func sendableAttachmentCount(_ states: [HubAttachmentUploadSnapshot]) -> Int { states.filter(isSendable).count }
     static func canSend(hasText: Bool, readyMediaCount: Int, states: [HubAttachmentUploadSnapshot], sending: Bool) -> Bool {
-        !sending && !hasPendingUpload(states) && (hasText || readyMediaCount > 0)
+        !sending && !hasBlockingLoad(states) && (hasText || readyMediaCount > 0 || sendableAttachmentCount(states) > 0)
     }
 }

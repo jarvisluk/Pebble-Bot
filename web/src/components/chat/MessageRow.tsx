@@ -203,6 +203,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           )}
           {isSending ? (
             <div className="msg-steer-status is-sending" role="status">
+              <span className="msg-sending-spin" aria-hidden="true" />
               <span>{t('msgSending')}</span>
             </div>
           ) : isFailed ? (

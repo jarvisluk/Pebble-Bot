@@ -43,7 +43,7 @@ const StageTaskStreamRowInner: React.FC<StageTaskStreamRowProps> = ({ item, task
               <div className="subchat-prompt-hd">
                 <span className="subchat-prompt-who">{item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}</span>
                 {isSending ? (
-                  <span className="msg-steer-status is-inline is-sending" role="status"><span>{t('msgSending')}</span></span>
+                  <span className="msg-steer-status is-inline is-sending" role="status"><span className="msg-sending-spin" aria-hidden="true" /><span>{t('msgSending')}</span></span>
                 ) : isFailed ? (
                   failedControls
                 ) : !item.delegated ? (
@@ -60,7 +60,7 @@ const StageTaskStreamRowInner: React.FC<StageTaskStreamRowProps> = ({ item, task
           ) : (
             <div className="subchat-turn-foot">
               <span>{item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}</span>
-              {isSending ? <span className="msg-steer-status is-inline is-sending" role="status"><span>{t('msgSending')}</span></span> : failedControls}
+              {isSending ? <span className="msg-steer-status is-inline is-sending" role="status"><span className="msg-sending-spin" aria-hidden="true" /><span>{t('msgSending')}</span></span> : failedControls}
               {item.time && <span>{item.time}</span>}
             </div>
           )}

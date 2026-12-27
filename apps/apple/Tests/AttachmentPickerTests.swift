@@ -21,9 +21,12 @@ enum AttachmentPickerTests {
         expectEqual(HubComposerAttachmentUploadGate.reconcileRestored(.init(uploading: false, hasMedia: true, hasUploadData: true, hasError: false)), .keepAsIs, "already ready attachment stays as-is")
         expectEqual(HubComposerAttachmentUploadGate.reconcileRestored(.init(uploading: false, hasMedia: false, hasUploadData: true, hasError: true)), .keepAsIs, "failed attachment stays failed for manual retry")
         expectEqual(HubComposerAttachmentUploadGate.hasPendingUpload([.init(uploading: true, hasMedia: true, hasUploadData: true, hasError: false)]), false, "attachment with media never blocks send even if uploading flag lagged")
-        expectEqual(HubComposerAttachmentUploadGate.hasPendingUpload([.init(uploading: true, hasMedia: false, hasUploadData: true, hasError: false)]), true, "in-flight upload without media blocks send")
+        expectEqual(HubComposerAttachmentUploadGate.hasPendingUpload([.init(uploading: true, hasMedia: false, hasUploadData: true, hasError: false)]), true, "in-flight upload without media is tracked as pending upload")
+        expectEqual(HubComposerAttachmentUploadGate.hasBlockingLoad([.init(uploading: true, hasMedia: false, hasUploadData: false, hasError: false)]), true, "local file/photo load without data blocks send")
+        expectEqual(HubComposerAttachmentUploadGate.hasBlockingLoad([.init(uploading: true, hasMedia: false, hasUploadData: true, hasError: false)]), false, "network upload with local data does not block optimistic send")
         expectEqual(HubComposerAttachmentUploadGate.canSend(hasText: true, readyMediaCount: 0, states: [.init(uploading: false, hasMedia: false, hasUploadData: false, hasError: true)], sending: false), true, "text message can send once orphaned placeholder is reconciled to failed")
-        expectEqual(HubComposerAttachmentUploadGate.canSend(hasText: true, readyMediaCount: 0, states: [.init(uploading: true, hasMedia: false, hasUploadData: true, hasError: false)], sending: false), false, "active upload disables send button until completion")
+        expectEqual(HubComposerAttachmentUploadGate.canSend(hasText: true, readyMediaCount: 0, states: [.init(uploading: true, hasMedia: false, hasUploadData: false, hasError: false)], sending: false), false, "active local file load disables send button until bytes are ready")
+        expectEqual(HubComposerAttachmentUploadGate.canSend(hasText: false, readyMediaCount: 0, states: [.init(uploading: true, hasMedia: false, hasUploadData: true, hasError: false)], sending: false), true, "pure image with loaded bytes can send optimistically while upload is in flight")
         if failed > 0 { fputs("AttachmentPickerTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("AttachmentPickerTests: all \(passed) assertions passed")
     }
 }

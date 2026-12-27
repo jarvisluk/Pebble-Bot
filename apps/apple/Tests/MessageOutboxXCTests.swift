@@ -573,4 +573,86 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertTrue(taskRec.remainingOutbox.isEmpty)
         XCTAssertEqual(taskRec.reconciledClientMsgIds, Set(["cmsg_task_legacy"]))
     }
+
+    @MainActor
+    func testPendingUploadAttachmentsUploadBeforeSendAndPreservePartialProgress() async {
+        XCTAssertTrue(MessageOutboxLogic.isPendingMediaId(""))
+        XCTAssertTrue(MessageOutboxLogic.isPendingMediaId("pending_cid_0"))
+        XCTAssertFalse(MessageOutboxLogic.isPendingMediaId("med_real_1"))
+
+        let p1 = MessageMedia(id: "pending_cid_0", kind: "image", url: "/api/media/pending_cid_0", mimeType: "image/png", name: "a.png", alt: nil, size: 4)
+        let p2 = MessageMedia(id: "pending_cid_1", kind: "image", url: "/api/media/pending_cid_1", mimeType: "image/png", name: "b.png", alt: nil, size: 4)
+        let entry = makeEntry(
+            clientMsgId: "cmsg_pending_img",
+            text: "",
+            mediaIds: [p1.id, p2.id],
+            media: [p1, p2],
+            attachments: [
+                OutboxAttachmentRef(mediaId: p1.id, filename: "a.png", mimeType: "image/png", isImage: true, size: 4, localFileName: "a.png"),
+                OutboxAttachmentRef(mediaId: p2.id, filename: "b.png", mimeType: "image/png", isImage: true, size: 4, localFileName: "b.png"),
+            ],
+            status: .sending
+        )
+
+        var sentMediaIds: [[String]] = []
+        var uploadedNames: [String] = []
+        var refreshedEntries: [OutboxEntry] = []
+
+        // Attempt 1: first uses in-flight handoff, second fails upload -> send not called, partial progress saved
+        let firstAttempt: OutboxSendAttemptResult<String> = await MessageOutboxLogic.executeSendWithAttachmentRecovery(
+            entry: entry,
+            send: { cur in
+                sentMediaIds.append(cur.mediaIds)
+                return "ok"
+            },
+            loadAttachmentData: { _ in Data([1, 2, 3, 4]) },
+            uploadAttachment: { _, _, filename, _ in
+                uploadedNames.append(filename)
+                throw HubError(message: "upload failed")
+            },
+            inFlightUpload: { ref in
+                if ref.mediaId == "pending_cid_0" {
+                    return InboundAttachmentResponse(media: MessageMedia(id: "srv_a", kind: "image", url: "/api/media/srv_a", mimeType: "image/png", name: "a.png", alt: nil, size: 4))
+                }
+                return nil
+            },
+            onAttachmentsRefreshed: { updated in
+                refreshedEntries.append(updated)
+            }
+        )
+
+        guard case let .failed(partialEntry, _) = firstAttempt else {
+            return XCTFail("Expected first attempt to fail on second pending upload")
+        }
+        XCTAssertTrue(sentMediaIds.isEmpty)
+        XCTAssertEqual(uploadedNames, ["b.png"])
+        XCTAssertEqual(partialEntry.mediaIds, ["srv_a", "pending_cid_1"])
+        XCTAssertEqual(refreshedEntries.last?.mediaIds, ["srv_a", "pending_cid_1"])
+
+        // Attempt 2 (retry): only b.png uploads, then send receives ["srv_a", "srv_b"]
+        uploadedNames = []
+        let secondAttempt: OutboxSendAttemptResult<String> = await MessageOutboxLogic.executeSendWithAttachmentRecovery(
+            entry: partialEntry,
+            send: { cur in
+                sentMediaIds.append(cur.mediaIds)
+                return "sent-ok"
+            },
+            loadAttachmentData: { _ in Data([1, 2, 3, 4]) },
+            uploadAttachment: { _, _, filename, _ in
+                uploadedNames.append(filename)
+                return InboundAttachmentResponse(media: MessageMedia(id: "srv_b", kind: "image", url: "/api/media/srv_b", mimeType: "image/png", name: filename, alt: nil, size: 4))
+            },
+            onAttachmentsRefreshed: { updated in
+                refreshedEntries.append(updated)
+            }
+        )
+
+        guard case let .succeeded(finalEntry, response) = secondAttempt else {
+            return XCTFail("Expected retry to succeed")
+        }
+        XCTAssertEqual(response, "sent-ok")
+        XCTAssertEqual(uploadedNames, ["b.png"])
+        XCTAssertEqual(sentMediaIds, [["srv_a", "srv_b"]])
+        XCTAssertEqual(finalEntry.media.map(\.url), ["/api/media/srv_a", "/api/media/srv_b"])
+    }
 }

@@ -47,9 +47,50 @@ internal fun PebbleStore.persistOutboxAsync() {
     }
 }
 
+internal fun PebbleStore.putMediaCacheBytes(key: String, bytes: ByteArray) {
+    if (key.isEmpty() || bytes.isEmpty()) return
+    val maxEntries = 64
+    val maxBytes = 32L * 1024L * 1024L
+    synchronized(mediaCache) {
+        mediaCache.remove(key)?.let { mediaCacheBytes -= it.size }
+        while (mediaCache.isNotEmpty() && (mediaCache.size >= maxEntries || mediaCacheBytes + bytes.size > maxBytes)) {
+            val it = mediaCache.entries.iterator()
+            val eldest = it.next()
+            mediaCacheBytes -= eldest.value.size
+            it.remove()
+        }
+        mediaCache[key] = bytes
+        mediaCacheBytes += bytes.size
+    }
+}
+
+internal fun PebbleStore.seedMediaCacheForOutbox(media: MessageMedia, bytes: ByteArray) {
+    if (bytes.isEmpty()) return
+    val client = api
+    val paths = listOf(media.url, media.thumbUrl(320), media.thumbUrl(480))
+    for (p in paths) {
+        if (p.isBlank() || p.startsWith(OUTBOX_MEDIA_SCHEME)) continue
+        val resolved = runCatching { client.resolveRequestTarget(p, requireSameOrigin = true).url }.getOrNull() ?: continue
+        putMediaCacheBytes(resolved, bytes)
+    }
+}
+
+internal suspend fun PebbleStore.loadOutboxAttachmentBytesByMediaPath(path: String): ByteArray? {
+    val mediaId = extractMediaIdFromPath(path) ?: return null
+    val localName = outboxBotEntries.firstNotNullOfOrNull { entry ->
+        entry.attachments.firstOrNull { it.mediaId == mediaId }?.localFileName
+    } ?: outboxTaskEntries.firstNotNullOfOrNull { entry ->
+        entry.attachments.firstOrNull { it.mediaId == mediaId }?.localFileName
+    } ?: return null
+    return withContext(Dispatchers.IO) { outboxStore.readAttachmentBytes(localName) }
+}
+
 internal fun PebbleStore.cleanupOutboxAttachmentsAsync(attachments: List<OutboxAttachment>) {
     if (attachments.isEmpty()) return
     val copy = attachments.toList()
+    for (att in copy) {
+        inFlightAttachmentUploads.remove(att.mediaId)
+    }
     scope.launch(Dispatchers.IO) {
         outboxStore.cleanupAttachmentFiles(copy)
     }
@@ -240,23 +281,35 @@ internal fun PebbleStore.submitChatMessageImpl(
     replyTo: MessageReplyTo? = null,
 ): String? {
     val trimmed = text.trim()
-    val readyAttachments = attachments.filter { !it.uploading && it.error == null && it.media != null }
-    if (trimmed.isEmpty() && readyAttachments.isEmpty()) return null
+    val sendable = sendableAttachments(attachments)
+    if (trimmed.isEmpty() && sendable.isEmpty()) return null
 
     val clientMsgId = UUID.randomUUID().toString()
     val scopeKey = currentOutboxScope()
     val createdAt = Instant.now().toString()
-    val initialOutboxAtts = readyAttachments.map { att ->
-        val media = att.media!!
-        OutboxAttachment(
-            mediaId = media.id,
+    val initialOutboxAtts = sendable.mapIndexed { idx, att ->
+        val readyMedia = att.media
+        val mediaId = readyMedia?.id ?: "${PENDING_MEDIA_ID_PREFIX}${clientMsgId}_$idx"
+        val url = readyMedia?.url?.takeIf { it.isNotBlank() } ?: "/api/media/$mediaId"
+        if (readyMedia == null) {
+            inFlightAttachmentUploads.remove(att.id)?.let { deferred ->
+                inFlightAttachmentUploads[mediaId] = deferred
+            }
+        }
+        val outAtt = OutboxAttachment(
+            mediaId = mediaId,
             name = att.name,
             mimeType = att.mimeType,
             isImage = att.isImage,
-            url = media.url,
-            size = att.uploadBytes?.size?.toLong() ?: media.size,
+            url = url,
+            size = att.uploadBytes?.size?.toLong() ?: readyMedia?.size,
             localFileName = null,
         )
+        val raw = att.uploadBytes ?: att.previewBytes
+        if (raw != null && raw.isNotEmpty()) {
+            seedMediaCacheForOutbox(outAtt.toMessageMedia(), raw)
+        }
+        outAtt
     }
     val entry = OutboxBotEntry(
         scope = scopeKey,
@@ -273,7 +326,7 @@ internal fun PebbleStore.submitChatMessageImpl(
     outboxBotEntries.add(entry)
     upsertLocalBotMessage(botId, entry.toChatMessage())
 
-    val bytePayloads = readyAttachments.mapIndexed { idx, att ->
+    val bytePayloads = sendable.mapIndexed { idx, att ->
         Triple(idx, att.name, att.uploadBytes ?: att.previewBytes)
     }
     scope.launch {
@@ -294,9 +347,6 @@ internal fun PebbleStore.submitChatMessageImpl(
                 }
                 val updatedEntry = curEntry.copy(attachments = updatedAtts)
                 outboxBotEntries[eIdx] = updatedEntry
-                if (currentOutboxScope() == scopeKey) {
-                    upsertLocalBotMessage(botId, updatedEntry.toChatMessage())
-                }
             }
         }
         persistOutboxAsync()
@@ -316,6 +366,55 @@ internal fun PebbleStore.deleteFailedMessageImpl(botId: String, clientMsgId: Str
     resolveBotOutboxByClientMsgId(botId, clientMsgId, removeLocalPlaceholder = true)
 }
 
+internal suspend fun PebbleStore.uploadPendingOutboxAttachments(
+    botId: String,
+    attachments: List<OutboxAttachment>,
+    onProgress: ((List<OutboxAttachment>) -> Unit)? = null,
+): List<OutboxAttachment> {
+    if (attachments.none { isPendingOutboxMediaId(it.mediaId) }) return attachments
+    val next = attachments.toMutableList()
+    var anyUpdated = false
+    for (i in next.indices) {
+        val att = next[i]
+        if (!isPendingOutboxMediaId(att.mediaId)) continue
+        try {
+            val inFlight = inFlightAttachmentUploads.remove(att.mediaId)
+            val res: InboundAttachmentResponse
+            val localBytes = withContext(Dispatchers.IO) {
+                outboxStore.readAttachmentBytes(att.localFileName)
+            }
+            if (inFlight != null) {
+                res = inFlight.await()
+            } else {
+                val bytes = localBytes ?: throw java.io.IOException("Attachment unavailable: ${att.name}")
+                res = uploadAttachment(botId, bytes, att.name, att.mimeType)
+            }
+            if (localBytes != null && localBytes.isNotEmpty()) {
+                seedMediaCacheForOutbox(res.media, localBytes)
+            }
+            next[i] = att.copy(
+                mediaId = res.media.id,
+                name = res.media.name?.takeIf { it.isNotBlank() } ?: att.name,
+                mimeType = res.media.mimeType?.takeIf { it.isNotBlank() } ?: att.mimeType,
+                isImage = res.media.isImage || att.isImage,
+                url = res.media.url.ifBlank { "/api/media/${res.media.id}" },
+                size = res.media.size ?: att.size,
+            )
+            anyUpdated = true
+        } catch (err: Throwable) {
+            if (anyUpdated) {
+                onProgress?.invoke(next.toList())
+            }
+            throw err
+        }
+    }
+    val finalList = next.toList()
+    if (anyUpdated) {
+        onProgress?.invoke(finalList)
+    }
+    return finalList
+}
+
 internal suspend fun PebbleStore.reuploadExpiredAttachments(
     botId: String,
     attachments: List<OutboxAttachment>,
@@ -333,6 +432,7 @@ internal suspend fun PebbleStore.reuploadExpiredAttachments(
             outboxStore.readAttachmentBytes(att.localFileName)
         } ?: throw error
         val res = uploadAttachment(botId, bytes, att.name, att.mimeType)
+        seedMediaCacheForOutbox(res.media, bytes)
         updated.add(
             att.copy(
                 mediaId = res.media.id,
@@ -359,6 +459,25 @@ private suspend fun PebbleStore.executeBotOutboxSend(
             upsertLocalBotMessage(botId, entry.toChatMessage())
         }
         persistOutboxAsync()
+
+        if (entry.attachments.any { isPendingOutboxMediaId(it.mediaId) }) {
+            val uploadedAtts = uploadPendingOutboxAttachments(botId, entry.attachments) { partial ->
+                val idx = outboxBotEntries.indexOfFirst { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+                if (idx >= 0) {
+                    val refreshed = outboxBotEntries[idx].copy(attachments = partial)
+                    outboxBotEntries[idx] = refreshed
+                    entry = refreshed
+                    if (currentOutboxScope() == scopeKey) {
+                        upsertLocalBotMessage(botId, refreshed.toChatMessage())
+                    }
+                    persistOutboxAsync()
+                }
+            }
+            val idxAfterUpload = outboxBotEntries.indexOfFirst { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+            if (idxAfterUpload < 0) return
+            entry = outboxBotEntries[idxAfterUpload].copy(attachments = uploadedAtts)
+            outboxBotEntries[idxAfterUpload] = entry
+        }
 
         val resp: TextResp = try {
             sendMessageRawImpl(
@@ -446,7 +565,7 @@ private suspend fun PebbleStore.executeBotOutboxSend(
                     val localId = localMessageIdFor(clientMsgId)
                     val localIdx = cur.indexOfFirst { it.id == localId || (isSyntheticLocalMessage(it) && normalizedLocalClientMsgId(it) == clientMsgId) }
                     if (localIdx >= 0) {
-                        val updatedLocal = cur[localIdx].copy(id = serverMsgId, sendStatus = null, sendError = null)
+                        val updatedLocal = upgradeLocalMessageOnConfirm(cur[localIdx], serverMsgId, entry)
                         val next = ArrayList<ChatMessage>(cur.size).apply {
                             addAll(cur)
                             this[localIdx] = updatedLocal
@@ -542,23 +661,35 @@ internal fun PebbleStore.submitTaskMessageImpl(
     mode: String? = null,
 ): String? {
     val trimmed = text.trim()
-    val readyAttachments = attachments.filter { !it.uploading && it.error == null && it.media != null }
-    if ((trimmed.isEmpty() && readyAttachments.isEmpty()) || taskId.isBlank()) return null
+    val sendable = sendableAttachments(attachments)
+    if ((trimmed.isEmpty() && sendable.isEmpty()) || taskId.isBlank()) return null
 
     val clientMsgId = UUID.randomUUID().toString()
     val scopeKey = currentOutboxScope()
     val createdAt = Instant.now().toString()
-    val initialOutboxAtts = readyAttachments.map { att ->
-        val media = att.media!!
-        OutboxAttachment(
-            mediaId = media.id,
+    val initialOutboxAtts = sendable.mapIndexed { idx, att ->
+        val readyMedia = att.media
+        val mediaId = readyMedia?.id ?: "${PENDING_MEDIA_ID_PREFIX}${clientMsgId}_$idx"
+        val url = readyMedia?.url?.takeIf { it.isNotBlank() } ?: "/api/media/$mediaId"
+        if (readyMedia == null) {
+            inFlightAttachmentUploads.remove(att.id)?.let { deferred ->
+                inFlightAttachmentUploads[mediaId] = deferred
+            }
+        }
+        val outAtt = OutboxAttachment(
+            mediaId = mediaId,
             name = att.name,
             mimeType = att.mimeType,
             isImage = att.isImage,
-            url = media.url,
-            size = att.uploadBytes?.size?.toLong() ?: media.size,
+            url = url,
+            size = att.uploadBytes?.size?.toLong() ?: readyMedia?.size,
             localFileName = null,
         )
+        val raw = att.uploadBytes ?: att.previewBytes
+        if (raw != null && raw.isNotEmpty()) {
+            seedMediaCacheForOutbox(outAtt.toMessageMedia(), raw)
+        }
+        outAtt
     }
     val entry = OutboxTaskEntry(
         scope = scopeKey,
@@ -575,7 +706,7 @@ internal fun PebbleStore.submitTaskMessageImpl(
     outboxTaskEntries.add(entry)
     projectTaskOutboxForActiveScope()
 
-    val bytePayloads = readyAttachments.mapIndexed { idx, att ->
+    val bytePayloads = sendable.mapIndexed { idx, att ->
         Triple(idx, att.name, att.uploadBytes ?: att.previewBytes)
     }
     scope.launch {
@@ -595,7 +726,6 @@ internal fun PebbleStore.submitTaskMessageImpl(
                     if (localName != null) att.copy(localFileName = localName) else att
                 }
                 outboxTaskEntries[eIdx] = curEntry.copy(attachments = updatedAtts)
-                projectTaskOutboxForActiveScope()
             }
         }
         persistOutboxAsync()
@@ -629,6 +759,23 @@ private suspend fun PebbleStore.executeTaskOutboxSend(
         outboxTaskEntries[startIdx] = entry
         projectTaskOutboxForActiveScope()
         persistOutboxAsync()
+
+        if (entry.attachments.any { isPendingOutboxMediaId(it.mediaId) } && entry.botId.isNotBlank()) {
+            val uploadedAtts = uploadPendingOutboxAttachments(entry.botId, entry.attachments) { partial ->
+                val idx = outboxTaskEntries.indexOfFirst { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
+                if (idx >= 0) {
+                    val refreshed = outboxTaskEntries[idx].copy(attachments = partial)
+                    outboxTaskEntries[idx] = refreshed
+                    entry = refreshed
+                    projectTaskOutboxForActiveScope()
+                    persistOutboxAsync()
+                }
+            }
+            val idxAfterUpload = outboxTaskEntries.indexOfFirst { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
+            if (idxAfterUpload < 0) return
+            entry = outboxTaskEntries[idxAfterUpload].copy(attachments = uploadedAtts)
+            outboxTaskEntries[idxAfterUpload] = entry
+        }
 
         val updatedTask: BotTask = try {
             sendToTaskImpl(
