@@ -69,8 +69,8 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 	}
 	return results, nil
 }
-func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfigured bool, minNew int, force bool) DreamRunResult {
-	res := DreamRunResult{BotID: bot.ID}
+func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfigured bool, minNew int, force bool) (res DreamRunResult) {
+	res = DreamRunResult{BotID: bot.ID}
 	h.dreamMu.Lock()
 	if h.dreamActive[bot.ID] {
 		h.dreamMu.Unlock()
@@ -90,9 +90,14 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	excerpts, maxRowID, lastSessID, sessionIDs, msgCount := h.collectDreamMessages(bot.ID, cur.LastMessageRowID)
 	dailyLogs, latestDaily := h.collectRecentDailyLogs(bot.ID, cur.LastDailyDate)
 	compactionBlocks, latestCompactionAt, blockSessionIDs := h.collectDreamCompactionBlocks(bot.ID, cur.LastCompactionBlockAt)
+	defer func() {
+		if ctx.Err() != nil || h.IsDraining() {
+			return
+		}
+		res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt)
+	}()
 	if !force && msgCount < minNew && len(compactionBlocks) == 0 {
 		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d) and no new compaction blocks", msgCount, minNew)
-		res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt)
 		return res
 	}
 	if len(blockSessionIDs) > 0 {
@@ -160,11 +165,15 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	zzIf(maxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = maxRowID })
 	zzIf(lastSessID != "", func() { nextCur.LastSessionID = lastSessID })
 	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
-	zzIf(latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
+	zzIf(len(compactionBlocks) > 0 && latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
 	nextCur.RunCount++
-	_ = h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur)
+	if err := h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur); err != nil {
+		h.logCacheDiag("error", "memory_dream_cursor_error", map[string]string{
+			"bot":    bot.ID,
+			"reason": "cursor_persist_failed",
+		})
+	}
 	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
-	res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts, compactionBlocks, latestCompactionAt)
 	return res
 }
 
@@ -291,6 +300,13 @@ func (h *Hub) dreamProjectsForBot(bot config.BotConfig) []string {
 					add(pid)
 				}
 			}
+			if err := rows.Err(); err != nil {
+				h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
+					"bot":     bot.ID,
+					"project": "",
+					"reason":  "bot_tasks_rows_err",
+				})
+			}
 		}
 	}
 	if len(out) == 0 && len(bot.AllowedProjects) > 0 {
@@ -380,7 +396,7 @@ func (h *Hub) runProjectDreamPass(
 	projExcerpts, projMaxRowID, projLastSessID, projSessionIDs, projMsgCount := h.collectDreamMessages(bot.ID, lastRowForBot)
 	projDailyLogs, latestDaily := h.collectProjectDailyLogs(projectID, cur.LastDailyDate)
 	hasNewMsgs := projMaxRowID > lastRowForBot && projMsgCount >= minNew
-	hasNewCompaction := latestCompactionAt != "" && latestCompactionAt > cur.LastCompactionBlockAt
+	hasNewCompaction := len(compactionBlocks) > 0 && latestCompactionAt != "" && latestCompactionAt > cur.LastCompactionBlockAt
 	if !force && len(projDailyLogs) == 0 && !hasNewMsgs && !hasNewCompaction {
 		res.Skipped, res.Reason = true, "no new project activity"
 		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
@@ -468,7 +484,7 @@ func (h *Hub) runProjectDreamPass(
 	zzIf(projMaxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = projMaxRowID })
 	zzIf(projLastSessID != "", func() { nextCur.LastSessionID = projLastSessID })
 	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
-	zzIf(latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
+	zzIf(len(compactionBlocks) > 0 && latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
 	nextCur.RunCount++
 	if err := h.setProjectDreamCursor(projectID, nextCur); err != nil {
 		h.logCacheDiag("error", "memory_dream_project_error", map[string]string{
@@ -817,6 +833,12 @@ func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []s
 		}
 		lines = append(lines, fmt.Sprintf("[%s] %s: %s", createdAt, role, truncateRunes(trimmed, 400)))
 	}
+	if err := rows.Err(); err != nil {
+		h.logCacheDiag("error", "memory_dream_error", map[string]string{
+			"bot":    botID,
+			"reason": "messages_rows_err",
+		})
+	}
 	zzIf(len(lines) > 0, func() { excerpts = append(excerpts, strings.Join(lines, "\n")) })
 	return excerpts, maxRowID, lastSessionID, sessionIDs, count
 }
@@ -831,13 +853,13 @@ const (
 
 func (h *Hub) collectDreamCompactionBlocks(botID, sinceUTC string) (blocks []memory.DreamCompactionBlock, latestCreatedAt string, sessionIDs []string) {
 	if h.store == nil {
-		return nil, sinceUTC, nil
+		return nil, "", nil
 	}
 	rawBlocks, err := h.store.ListCompactionBlocksSince(botID, sinceUTC, dreamMaxCompactionBlocks)
 	if err != nil || len(rawBlocks) == 0 {
-		return nil, sinceUTC, nil
+		return nil, "", nil
 	}
-	latestCreatedAt = sinceUTC
+	latestCreatedAt = ""
 	seenSessions := make(map[string]bool)
 	blocks = make([]memory.DreamCompactionBlock, 0, len(rawBlocks))
 	for _, blk := range rawBlocks {
@@ -975,6 +997,12 @@ func (h *Hub) collectDismissedHints(botID string) []string {
 	for rows.Next() {
 		var s string
 		zzIf(rows.Scan(&s) == nil && strings.TrimSpace(s) != "", func() { hints = append(hints, strings.TrimSpace(s)) })
+	}
+	if err := rows.Err(); err != nil {
+		h.logCacheDiag("error", "memory_dream_error", map[string]string{
+			"bot":    botID,
+			"reason": "dismissed_rows_err",
+		})
 	}
 	return hints
 }

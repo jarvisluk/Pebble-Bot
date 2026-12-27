@@ -438,3 +438,145 @@ func TestDreamProjectsForBotHardeningAndDiagnostics(t *testing.T) {
 		)
 	}
 }
+
+func TestCollectDreamCompactionBlocksEmptyReturnsBlankTimestamp(t *testing.T) {
+	t.Parallel()
+	var llmCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	bot := config.BotConfig{ID: "bot-compact", Name: "Compact", ProjectTarget: "proj-compact"}
+	h, _, ms := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{bot})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "proj-compact"}}
+
+	const botSince = "2026-12-25T10:00:00Z"
+	if err := ms.SetDreamCursor(memory.ScopeBot, bot.ID, memory.DreamCursor{LastCompactionBlockAt: botSince}); err != nil {
+		t.Fatalf("SetDreamCursor: %v", err)
+	}
+	blocks, latestAt, sessionIDs := h.collectDreamCompactionBlocks(bot.ID, botSince)
+	if len(blocks) != 0 || latestAt != "" || len(sessionIDs) != 0 {
+		t.Fatalf("expected empty blocks and blank latestCreatedAt, got blocks=%d latestAt=%q sessions=%v", len(blocks), latestAt, sessionIDs)
+	}
+
+	// Nil store guard also returns blank timestamp.
+	nilStoreHub := &Hub{}
+	if b, ts, s := nilStoreHub.collectDreamCompactionBlocks(bot.ID, botSince); len(b) != 0 || ts != "" || len(s) != 0 {
+		t.Fatalf("expected nil store collectDreamCompactionBlocks empty, got b=%d ts=%q s=%v", len(b), ts, s)
+	}
+
+	// runProjectDreamPass must skip with no_new_project_activity and not advance project cursor.
+	projRes := h.runProjectDreamPass(context.Background(), bot, "proj-compact", true, 4, false, 0, "", nil, nil, blocks, latestAt)
+	if !projRes.Skipped || projRes.Reason != "no new project activity" {
+		t.Fatalf("expected project dream skipped (no new project activity), got %+v", projRes)
+	}
+	if cur := h.getProjectDreamCursor("proj-compact"); cur.LastCompactionBlockAt != "" || cur.RunCount != 0 {
+		t.Fatalf("expected project cursor untouched on skip, got %+v", cur)
+	}
+	// Even if a stale non-empty latestCompactionAt is passed with empty blocks, guard blocks false trigger.
+	projResStale := h.runProjectDreamPass(context.Background(), bot, "proj-compact", true, 4, false, 0, "", nil, nil, nil, botSince)
+	if !projResStale.Skipped || projResStale.Reason != "no new project activity" {
+		t.Fatalf("expected stale timestamp with 0 blocks to skip, got %+v", projResStale)
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls, got %d", llmCalls.Load())
+	}
+}
+
+func TestRunDreamForBotRunsProjectDreamsOnBotError(t *testing.T) {
+	t.Parallel()
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			// First call (bot dream): invalid JSON triggers memory.ParseDreamPlan error.
+			_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"not-valid-json"}}]}`))
+			return
+		}
+		// Subsequent calls (project dream): valid empty plan.
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"proj ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	bot := config.BotConfig{ID: "bot-err", Name: "ErrBot", ProjectTarget: "proj-err"}
+	h, st, _ := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{bot})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "proj-err"}}
+	for i := 1; i <= 4; i++ {
+		insertTestDreamMessage(t, st, fmt.Sprintf("err-%d", i), "se-1", bot.ID, "user", fmt.Sprintf("msg %d", i), i)
+	}
+
+	res := h.runDreamForBot(context.Background(), bot, true, 4, false)
+	if res.Error == "" {
+		t.Fatalf("expected bot dream error from invalid JSON, got %+v", res)
+	}
+	if len(res.ProjectResults) != 1 {
+		t.Fatalf("expected 1 project dream result even on bot error, got %+v", res.ProjectResults)
+	}
+	if res.ProjectResults[0].Error != "" || res.ProjectResults[0].Skipped {
+		t.Fatalf("expected project dream to succeed cleanly, got %+v", res.ProjectResults[0])
+	}
+	if got := h.getProjectDreamCursor("proj-err"); got.RunCount != 1 {
+		t.Fatalf("expected proj-err cursor RunCount=1, got %+v", got)
+	}
+
+	// Cancelled ctx must skip the deferred project dream.
+	callsBeforeCancel := reqCount.Load()
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	resCancelled := h.runDreamForBot(cancelCtx, bot, true, 4, false)
+	if len(resCancelled.ProjectResults) != 0 {
+		t.Fatalf("expected cancelled ctx to skip deferred project dream, got %+v", resCancelled.ProjectResults)
+	}
+	if reqCount.Load() != callsBeforeCancel {
+		t.Fatalf("expected 0 LLM calls with cancelled ctx, got %d", reqCount.Load()-callsBeforeCancel)
+	}
+}
+
+func TestRunDreamForBotRunsProjectDreamsOnceOnSkipAndSuccess(t *testing.T) {
+	t.Parallel()
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	bot := config.BotConfig{ID: "bot-once", Name: "OnceBot", ProjectTarget: "proj-once"}
+	h, st, _ := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{bot})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "proj-once"}}
+
+	// Skip path: 0 messages -> bot dream skips, project dream runs exactly once (and skips).
+	resSkip := h.runDreamForBot(context.Background(), bot, true, 4, false)
+	if !resSkip.Skipped {
+		t.Fatalf("expected bot dream skipped, got %+v", resSkip)
+	}
+	if len(resSkip.ProjectResults) != 1 || !resSkip.ProjectResults[0].Skipped {
+		t.Fatalf("expected exactly 1 skipped project dream result on skip path, got %+v", resSkip.ProjectResults)
+	}
+	if reqCount.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls on skip path, got %d", reqCount.Load())
+	}
+
+	// Success path: 4 messages -> bot dream runs once + project dream runs once (2 LLM calls total).
+	for i := 1; i <= 4; i++ {
+		insertTestDreamMessage(t, st, fmt.Sprintf("once-%d", i), "so-1", bot.ID, "user", fmt.Sprintf("msg %d", i), i)
+	}
+	resOk := h.runDreamForBot(context.Background(), bot, true, 4, false)
+	if resOk.Skipped || resOk.Error != "" {
+		t.Fatalf("expected bot dream success, got %+v", resOk)
+	}
+	if len(resOk.ProjectResults) != 1 || resOk.ProjectResults[0].Skipped || resOk.ProjectResults[0].Error != "" {
+		t.Fatalf("expected exactly 1 succeeded project dream result on success path, got %+v", resOk.ProjectResults)
+	}
+	if reqCount.Load() != 2 {
+		t.Fatalf("expected exactly 2 LLM calls (1 bot + 1 project), got %d", reqCount.Load())
+	}
+	if got := h.getProjectDreamCursor("proj-once"); got.RunCount != 1 {
+		t.Fatalf("expected proj-once cursor RunCount=1, got %+v", got)
+	}
+}
