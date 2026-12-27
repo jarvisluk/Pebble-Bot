@@ -1,5 +1,11 @@
 import Foundation
 
+// Minimal stub for standalone compilation alongside MacSingleInstanceGuard.swift.
+@MainActor final class ClientDiagnosticsLogger {
+    static let shared = ClientDiagnosticsLogger()
+    func markCleanExit() {}
+}
+
 @main
 enum MacSingleInstanceGuardTests {
     private static var passed = 0
