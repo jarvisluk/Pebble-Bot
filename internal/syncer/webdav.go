@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/xml"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -216,6 +218,39 @@ func isWebDAVAllowedRel(rel string) bool {
 	}
 	return ShouldSyncPath("workspaces/" + rel)
 }
+func appendWebDAVResponseXML(buf *bytes.Buffer, href string, info os.FileInfo) error {
+	buf.WriteString("  <D:response>\n    <D:href>")
+	if err := xml.EscapeText(buf, []byte(href)); err != nil {
+		return err
+	}
+	buf.WriteString("</D:href>\n    <D:propstat>\n      <D:prop>\n")
+	if name := info.Name(); name != "" {
+		buf.WriteString("        <D:displayname>")
+		if err := xml.EscapeText(buf, []byte(name)); err != nil {
+			return err
+		}
+		buf.WriteString("</D:displayname>\n")
+	}
+	isDir := info.IsDir()
+	if !isDir {
+		if sz := info.Size(); sz != 0 {
+			buf.WriteString("        <D:getcontentlength>")
+			var numBuf [24]byte
+			buf.Write(strconv.AppendInt(numBuf[:0], sz, 10))
+			buf.WriteString("</D:getcontentlength>\n")
+		}
+	}
+	var timeBuf [len(http.TimeFormat)]byte
+	buf.WriteString("        <D:getlastmodified>")
+	buf.Write(info.ModTime().UTC().AppendFormat(timeBuf[:0], http.TimeFormat))
+	buf.WriteString("</D:getlastmodified>\n")
+	if isDir {
+		buf.WriteString("        <D:resourcetype>\n          <D:collection></D:collection>\n        </D:resourcetype>\n")
+	}
+	buf.WriteString("      </D:prop>\n      <D:status>HTTP/1.1 200 OK</D:status>\n    </D:propstat>\n  </D:response>\n")
+	return nil
+}
+
 func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, cleanRel, mountPrefix string) {
 	fi, err := os.Lstat(absTarget)
 	if err != nil {
@@ -227,73 +262,79 @@ func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, c
 		return
 	}
 	depth := cmp.Or(strings.TrimSpace(r.Header.Get("Depth")), "1")
-	type davProp struct {
-		DisplayName   string    `xml:"D:displayname,omitempty"`
-		ContentLength int64     `xml:"D:getcontentlength,omitempty"`
-		LastModified  string    `xml:"D:getlastmodified,omitempty"`
-		IsCollection  *struct{} `xml:"D:resourcetype>D:collection,omitempty"`
-		ResourceType  string    `xml:"-"`
-	}
-	type davPropStat struct {
-		Prop   davProp `xml:"D:prop"`
-		Status string  `xml:"D:status"`
-	}
-	type davResponse struct {
-		Href     string      `xml:"D:href"`
-		PropStat davPropStat `xml:"D:propstat"`
-	}
-	type davMultistatus struct {
-		XMLName   xml.Name      `xml:"D:multistatus"`
-		XmlnsD    string        `xml:"xmlns:D,attr"`
-		Responses []davResponse `xml:"D:response"`
-	}
-	buildResp := func(href string, info os.FileInfo) davResponse {
-		p := davProp{DisplayName: info.Name(), LastModified: info.ModTime().UTC().Format(http.TimeFormat)}
-		if info.IsDir() {
-			p.IsCollection = &struct{}{}
-			zzIf(!strings.HasSuffix(href, "/"), func() { href += "/" })
-		} else {
-			p.ContentLength = info.Size()
-		}
-		return davResponse{Href: href, PropStat: davPropStat{Prop: p, Status: "HTTP/1.1 200 OK"}}
-	}
 	joinHref := func(rel string) string {
 		full := path.Join(mountPrefix, rel)
 		zzIf(mountPrefix != "" && (rel == "" || rel == "/"), func() { full = mountPrefix + "/" })
 		return escapeWebDAVPath(full)
 	}
-	baseHref := joinHref(cleanRel)
-	baseHref = cmp.Or(baseHref, "/")
-	resps := []davResponse{buildResp(baseHref, fi)}
+	baseHref := cmp.Or(joinHref(cleanRel), "/")
+	if fi.IsDir() && !strings.HasSuffix(baseHref, "/") {
+		baseHref += "/"
+	}
+	buf := syncerBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 256<<10 {
+			buf.Reset()
+			syncerBodyBufPool.Put(buf)
+		}
+	}()
+	buf.WriteString(xml.Header)
+	buf.WriteString(`<D:multistatus xmlns:D="DAV:">`)
+	buf.WriteByte('\n')
+	if err := appendWebDAVResponseXML(buf, baseHref, fi); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if fi.IsDir() && depth != "0" {
 		entries, _ := os.ReadDir(absTarget)
 		for _, entry := range entries {
 			if entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			if childRel := strings.TrimPrefix(path.Join(cleanRel, entry.Name()), "/"); !isWebDAVAllowedRel(childRel) {
+			childPath := path.Join(cleanRel, entry.Name())
+			if childRel := strings.TrimPrefix(childPath, "/"); !isWebDAVAllowedRel(childRel) {
 				continue
 			}
 			info, err := entry.Info()
 			if err != nil {
 				continue
 			}
-			childHref := joinHref(path.Join(cleanRel, entry.Name()))
-			resps = append(resps, buildResp(childHref, info))
+			childHref := joinHref(childPath)
+			if info.IsDir() && !strings.HasSuffix(childHref, "/") {
+				childHref += "/"
+			}
+			if err := appendWebDAVResponseXML(buf, childHref, info); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 	}
-	ms := davMultistatus{XmlnsD: "DAV:", Responses: resps}
-	raw, err := xml.MarshalIndent(ms, "", "  ")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+	buf.WriteString("</D:multistatus>")
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(http.StatusMultiStatus)
-	_, _ = w.Write([]byte(xml.Header))
-	_, _ = w.Write(raw)
+	_, _ = w.Write(buf.Bytes())
 }
+
+func isUnreservedWebDAVPathByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '/' || c == '-' || c == '.' || c == '_' || c == '~'
+}
+
 func escapeWebDAVPath(p string) string {
+	needsEscape := false
+	for i := 0; i < len(p); i++ {
+		if !isUnreservedWebDAVPathByte(p[i]) {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		if strings.HasPrefix(p, "/") {
+			return p
+		}
+		return "/" + p
+	}
 	parts := strings.Split(p, "/")
 	for i, seg := range parts {
 		parts[i] = url.PathEscape(seg)

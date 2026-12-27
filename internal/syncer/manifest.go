@@ -2136,11 +2136,26 @@ func conflictRelPath(relPath, hostTag string) string {
 	return dir + "/" + name
 }
 func sanitizeHostTag(host string) string {
-	h := strings.TrimSpace(strings.ToLower(host))
-	if h == "" {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
 		return "peer"
 	}
+	clean := trimmed[0] != '-' && trimmed[len(trimmed)-1] != '-'
+	if clean {
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return trimmed
+		}
+	}
+	h := strings.ToLower(trimmed)
 	var b strings.Builder
+	b.Grow(len(h))
 	for _, r := range h {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
 			b.WriteRune(r)
