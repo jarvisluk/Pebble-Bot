@@ -13,7 +13,7 @@
 
 Schemas are served via `tools/list`. By default (`PEBBLE_MCP_TOOLSET=slim`), 9 direct tools are exposed (`discover_tools`, `call_tool`, `send_message`, `task_spawn`, `recall_memory`, `save_memory`, `recall_session`, `compact_context`, `expand_compact`), while all deferred Pebble and federated host MCP tools remain callable via `discover_tools` + `call_tool`. Set `PEBBLE_MCP_TOOLSET=core` to expose the Core set directly, or `PEBBLE_MCP_TOOLSET=full` for the full toolset:
 
-- Messaging & Coordination: `send_message`, `message_bot`, `task_spawn` (+ `ripple_post`/`ripple_read` in Ripples)
+- Messaging & Coordination: `send_message`, `list_bots`, `message_bot`, `task_spawn` (+ `ripple_post`/`ripple_read` in Ripples)
 - Memory & Session Recall: `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`
 - Attachments: `list_attachments`, `materialize_attachment`
 - Interactive UI & Control: `open_stage`, `send_card`, `desktop_task`, `request_takeover`

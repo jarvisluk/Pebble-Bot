@@ -387,7 +387,7 @@ func TestRecordSlowAPI_LogsSlowNonStreamingOnly(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	slowHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	slowHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bots", nil))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status=%d, want 201", rec.Code)
 	}
@@ -400,7 +400,7 @@ func TestRecordSlowAPI_LogsSlowNonStreamingOnly(t *testing.T) {
 		t.Fatalf("got %d perf entries, want 1: %+v", len(res.Entries), res.Entries)
 	}
 	e := res.Entries[0]
-	if e.Fields["path"] != "/api/status" || e.Fields["status"] != "201" || e.Fields["method"] != "GET" {
+	if e.Fields["path"] != "/api/bots" || e.Fields["status"] != "201" || e.Fields["method"] != "GET" {
 		t.Fatalf("unexpected perf fields: %+v", e.Fields)
 	}
 }

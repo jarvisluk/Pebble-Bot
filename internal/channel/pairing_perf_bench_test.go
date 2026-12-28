@@ -89,7 +89,7 @@ func BenchmarkAuthMiddleware_DeviceToken_Parallel(b *testing.B) {
 
 	reqs := make([]*http.Request, numDevices)
 	for i := 0; i < numDevices; i++ {
-		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		r := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 		r.Header.Set("Authorization", "Bearer "+tokens[i])
 		reqs[i] = r
 		p, _, ok := srv.authenticateRequest(r, false)
@@ -504,7 +504,7 @@ func TestPairingAndAuthHighConcurrencyStress(t *testing.T) {
 					recordErr(fmt.Errorf("newly paired peer %s not trusted", rec.peerID.ShortString()))
 					return
 				}
-				authReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+				authReq := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 				authReq.Header.Set("Authorization", "Bearer "+rec.token)
 				if p, _, ok := srv.authenticateRequest(authReq, false); !ok || p.Kind != principalDevice {
 					recordErr(fmt.Errorf("newly paired token failed auth"))
@@ -537,14 +537,14 @@ func TestPairingAndAuthHighConcurrencyStress(t *testing.T) {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			badReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+			badReq := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 			badReq.Header.Set("Authorization", "Bearer pbd_invalid_token_xyz")
 			for iter := 0; iter < 50; iter++ {
 				pairedMu.RLock()
 				rec := paired[(worker+iter)%len(paired)]
 				pairedMu.RUnlock()
 
-				goodReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+				goodReq := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 				goodReq.Header.Set("Authorization", "Bearer "+rec.token)
 				if p, _, ok := srv.authenticateRequest(goodReq, false); !ok || p.Kind != principalDevice || p.TokenID != rec.deviceID {
 					recordErr(fmt.Errorf("seeded device %s auth failed: ok=%v p=%+v", rec.deviceID, ok, p))

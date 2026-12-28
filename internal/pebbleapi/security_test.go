@@ -195,7 +195,7 @@ func TestStageTerminalAndSudoAdminIsolationVsBotSubprocess(t *testing.T) {
 	t.Setenv("PEBBLE_CONFIG", cfgPath)
 	stageClient := NewClientFromWorkspace(Options{}, ws)
 	tbFailIf(t, stageClient.Policy().ScopedToken || stageClient.SelfBotID() != "" || !stageClient.Policy().CanApproveTasks(), "Stage Terminal client misclassified as scoped bot: policy=%+v botID=%q", stageClient.Policy(), stageClient.SelfBotID())
-	tbMust(t, tbDrop1(stageClient.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)))
+	tbMust(t, tbDrop1(stageClient.DoJSON(context.Background(), http.MethodGet, "/api/bots", nil)))
 	if got, _ := lastAuth.Load().(string); got != "Bearer master-admin-tok" {
 		t.Fatalf("Stage Terminal expected master admin token from bots.json, got %q", got)
 	}
@@ -208,7 +208,7 @@ func TestStageTerminalAndSudoAdminIsolationVsBotSubprocess(t *testing.T) {
 	defer func() { isEffectiveRootFunc = origRoot }()
 	sudoClient := NewClientFromWorkspace(Options{}, ws)
 	tbFailIf(t, sudoClient.Policy().ScopedToken || sudoClient.SelfBotID() != "" || sudoClient.ConfigPath() != filepath.ToSlash(cfgPath) || sudoClient.HubURL() != srv.URL, "sudo client in bot workspace misclassified: policy=%+v bot=%q cfg=%q url=%q", sudoClient.Policy(), sudoClient.SelfBotID(), sudoClient.ConfigPath(), sudoClient.HubURL())
-	tbMust(t, tbDrop1(sudoClient.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)))
+	tbMust(t, tbDrop1(sudoClient.DoJSON(context.Background(), http.MethodGet, "/api/bots", nil)))
 	if got, _ := lastAuth.Load().(string); got != "Bearer master-admin-tok" {
 		t.Fatalf("sudo client expected master admin token from bots.json, got %q", got)
 	}
@@ -227,7 +227,7 @@ func TestStageTerminalAndSudoAdminIsolationVsBotSubprocess(t *testing.T) {
 	t.Setenv("PEBBLE_CONFIG", cfgPath)
 	botClient := NewClientFromWorkspace(Options{}, ws)
 	tbFailIf(t, !botClient.Policy().ScopedToken || botClient.SelfBotID() != "ops", "bot subprocess bypassed scoped token guard: policy=%+v bot=%q", botClient.Policy(), botClient.SelfBotID())
-	tbMust(t, tbDrop1(botClient.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)))
+	tbMust(t, tbDrop1(botClient.DoJSON(context.Background(), http.MethodGet, "/api/bots", nil)))
 	if got, _ := lastAuth.Load().(string); got != "Bearer pbl_s_bot_subprocess" {
 		t.Fatalf("bot subprocess leaked admin token: got %q", got)
 	}

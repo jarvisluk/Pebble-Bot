@@ -23,7 +23,11 @@ func TestCLIBotCommandsAndPartialUpdate(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots":
-			_, _ = w.Write([]byte(`{"bots":[{"id":"assistant","name":"Assistant"}]}`))
+			if r.URL.Query().Get("view") == "roster" {
+				_, _ = w.Write([]byte(`{"bots":[{"id":"assistant","name":"Assistant","tag":"Chief","description":"Helper"}],"count":1}`))
+			} else {
+				_, _ = w.Write([]byte(`{"bots":[{"id":"assistant","name":"Assistant"}]}`))
+			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/assistant":
 			_, _ = w.Write([]byte(`{"id":"assistant","name":"Assistant","instructions":"# Assistant"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots":
@@ -54,6 +58,9 @@ func TestCLIBotCommandsAndPartialUpdate(t *testing.T) {
 	}
 	if out, errOut, code := run("bot", "list"); code != 0 || !strings.Contains(out, "Assistant") {
 		t.Fatalf("bot list failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if out, errOut, code := run("bot", "list", "--roster"); code != 0 || !strings.Contains(out, `"tag": "Chief"`) {
+		t.Fatalf("bot list --roster failed: code=%d out=%s err=%s", code, out, errOut)
 	}
 	if out, errOut, code := run("bot", "get"); code != 0 || !strings.Contains(out, "# Assistant") {
 		t.Fatalf("bot get failed: code=%d out=%s err=%s", code, out, errOut)
@@ -620,7 +627,7 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 			t.Fatalf("expected computer_use to allow %v, got code=%d err=%s", tc, code, errOut)
 		}
 	}
-	blockedCases := [][]string{{"bot", "list"}, {"bot", "get"}, {"bot", "message", "--id", "worker", "--message", "hi"}, {"bot", "send", "--text", "hi"}, {"stage", "open", "--kind", "files"}, {"settings", "get"}, {"settings", "models"}, {"session", "list"}, {"session", "recall"}, {"session", "rotate"}, {"session", "search", "foo"}, {"cache", "list"}, {"cache", "probe", "--harness", "claude"}, {"routine", "list"}, {"routine", "run", "--id", "r1"}, {"task", "list"}, {"task", "spawn", "--prompt", "hi"}, {"task", "approve", "--id", "apr_1", "--decision", "allow_once"}, {"memory", "search", "--query", "foo"}, {"memory", "get", "--id", "mem_1"}, {"memory", "status"}, {"node", "list"}, {"desktop", "targets"}, {"desktop", "focus"}, {"desktop", "task", "--goal", "open Safari"}, {"desktop", "setup", "--node", "local"}, {"desktop", "power", "--action", "wake"}, {"update", "check"}}
+	blockedCases := [][]string{{"bot", "list"}, {"bot", "list", "--roster"}, {"bot", "get"}, {"bot", "message", "--id", "worker", "--message", "hi"}, {"bot", "send", "--text", "hi"}, {"stage", "open", "--kind", "files"}, {"settings", "get"}, {"settings", "models"}, {"session", "list"}, {"session", "recall"}, {"session", "rotate"}, {"session", "search", "foo"}, {"cache", "list"}, {"cache", "probe", "--harness", "claude"}, {"routine", "list"}, {"routine", "run", "--id", "r1"}, {"task", "list"}, {"task", "spawn", "--prompt", "hi"}, {"task", "approve", "--id", "apr_1", "--decision", "allow_once"}, {"memory", "search", "--query", "foo"}, {"memory", "get", "--id", "mem_1"}, {"memory", "status"}, {"node", "list"}, {"desktop", "targets"}, {"desktop", "focus"}, {"desktop", "task", "--goal", "open Safari"}, {"desktop", "setup", "--node", "local"}, {"desktop", "power", "--action", "wake"}, {"update", "check"}}
 	for _, tc := range blockedCases {
 		if _, _, code := runIn(ws, tc...); code == 0 {
 			t.Fatalf("expected computer_use role to block %v", tc)

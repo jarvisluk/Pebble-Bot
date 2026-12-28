@@ -284,14 +284,14 @@ func TestClientTokenFileCachingAnd401Rotation(t *testing.T) {
 
 	c := NewClient(Options{HubURL: api.URL, BotID: "ops"})
 	tbFailIf(t, !c.Policy().ScopedToken, "expected ScopedToken=true when PEBBLE_API_TOKEN_FILE holds pbl_s_* token")
-	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)), "initial request failed: %v")
+	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/bots", nil)), "initial request failed: %v")
 
 	// Rotate token on disk with a different size & mtime; next call picks it up via mtime/size check.
 	activeToken.Store("pbl_s_tok_v2_rotated")
 	tbMust(t, os.WriteFile(tokPath, []byte("pbl_s_tok_v2_rotated\n"), 0o600))
 	future := time.Now().Add(2 * time.Second)
 	tbMust(t, os.Chtimes(tokPath, future, future))
-	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)), "post-rotation request failed: %v")
+	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/bots", nil)), "post-rotation request failed: %v")
 
 	// Simulate same-mtime/same-size rotation so mtime/size cache hits first -> 401 -> force-reload retry succeeds.
 	infoBefore, err := os.Stat(tokPath)
@@ -300,7 +300,7 @@ func TestClientTokenFileCachingAnd401Rotation(t *testing.T) {
 	tbMust(t, os.WriteFile(tokPath, []byte("pbl_s_tok_v3_samelen\n"), 0o600))
 	tbMust(t, os.Chtimes(tokPath, infoBefore.ModTime(), infoBefore.ModTime()))
 	hitsBefore := hits.Load()
-	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)), "401 force-reload retry failed: %v")
+	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/bots", nil)), "401 force-reload retry failed: %v")
 	tbFailIf(t, hits.Load()-hitsBefore != 2, "expected 2 HTTP attempts (401 + retry), got %d", hits.Load()-hitsBefore)
 
 	// Workspace opencode.json PEBBLE_API_TOKEN_FILE discovery respects computer_use & task isolation.

@@ -29,17 +29,45 @@ type statusResponse struct {
 	Server              protocol.ServerInfo `json:"server"`
 	BotPreviewsIncluded bool                `json:"botPreviewsIncluded"`
 }
+type botRosterResponse struct {
+	Bots      []hub.BotRosterEntry `json:"bots"`
+	Count     int                  `json:"count"`
+	SelfBotID string               `json:"selfBotId,omitempty"`
+}
 
-func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
+func redactPrivateBotStatus(st hub.BotStatus) hub.BotStatus {
+	return hub.BotStatus{
+		ID:              st.ID,
+		Name:            st.Name,
+		Tag:             st.Tag,
+		Description:     st.Description,
+		Avatar:          st.Avatar,
+		Color:           st.Color,
+		IsPrimary:       st.IsPrimary,
+		PrivateSessions: st.PrivateSessions,
+	}
+}
+
+func (s *HTTPServer) handleListBots(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("view")), "roster") {
+		bots := s.hub.BotRoster()
+		resp := botRosterResponse{Bots: bots, Count: len(bots)}
+		if p.Kind == principalScoped && p.BotID != "" {
+			resp.SelfBotID = p.BotID
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	sts, err := s.hub.Status("")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+	if p.Kind == principalScoped {
 		for i := range sts {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
-				sts[i].LatestStage, sts[i].LiveTurn, sts[i].LastMessage = nil, nil, nil
+				sts[i] = redactPrivateBotStatus(sts[i])
 			}
 		}
 	}

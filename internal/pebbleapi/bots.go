@@ -38,6 +38,12 @@ func (c *Client) ListBots(ctx context.Context) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/bots", nil)
 }
+func (c *Client) ListBotRoster(ctx context.Context) ([]byte, error) {
+	if err := c.Check(CapBotRead, "bot list"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/bots?view=roster", nil)
+}
 func (c *Client) GetBot(ctx context.Context, botID string) ([]byte, error) {
 	if err := c.Check(CapBotRead, "bot get"); err != nil {
 		return nil, err

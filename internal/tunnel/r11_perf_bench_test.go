@@ -9,7 +9,7 @@ import (
 )
 
 func BenchmarkR11ViaTunnel(b *testing.B) {
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/status", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/bots", nil)
 	req = req.WithContext(WithPeerMeta(req.Context(), PeerMeta{Scheme: "mesh", HostID: "host-1"}))
 	b.ReportAllocs()
 	b.ResetTimer()

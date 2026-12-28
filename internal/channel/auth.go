@@ -897,7 +897,7 @@ func isMCPRoute(method, reqPath string) bool {
 func externalAgentTokenAllowsRequest(method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 	switch cp {
-	case "/api/vault/items", "/api/health", "/api/status":
+	case "/api/vault/items", "/api/health":
 		return method == http.MethodGet
 	case "/api/vault/checkout", "/api/vault/passkey/assert", "/api/vault/otp":
 		return method == http.MethodPost
@@ -1281,7 +1281,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 		return !isWatchProbe
 	}
 	switch cp {
-	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows", "/api/desktop/window/borrowed", "/api/terminals/targets", "/api/questions", "/api/secrets", "/api/models", "/api/harnesses/quota", "/api/cache-windows", "/api/context-stats", "/api/meta", "/api/status", "/api/health", "/api/info", "/api/mesh/peers", "/api/mesh/status", "/api/mesh/upgrade-status":
+	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows", "/api/desktop/window/borrowed", "/api/terminals/targets", "/api/questions", "/api/secrets", "/api/models", "/api/harnesses/quota", "/api/cache-windows", "/api/context-stats", "/api/meta", "/api/health", "/api/info", "/api/mesh/peers", "/api/mesh/status", "/api/mesh/upgrade-status":
 		return method == http.MethodGet
 	case "/api/desktop/task", "/api/desktop/takeover/request", "/api/desktop/window/borrow", "/api/desktop/window/return":
 		return method == http.MethodPost

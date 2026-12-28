@@ -99,7 +99,7 @@ func BenchmarkR10_GzipRequestBody(b *testing.B) {
 func BenchmarkR10_CleanAPIPath_AlreadyClean(b *testing.B) {
 	paths := []string{
 		"/api/bots/bot-01/messages",
-		"/api/status",
+		"/api/bots",
 		"/api/bootstrap",
 		"/api/nodes/ws",
 		"/api/update/self-bundle",

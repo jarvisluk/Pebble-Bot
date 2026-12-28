@@ -65,9 +65,9 @@ func TestScopedBotDetailPrivacyAndTaskOwnership(t *testing.T) {
 	if rec := doReq(http.MethodGet, "/api/bots/secret", "master-tok", ""); rec.Code != http.StatusOK {
 		t.Fatalf("admin GET /api/bots/secret = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
-	stRec := doReq(http.MethodGet, "/api/status", alphaTok, "")
-	tbFailIf(t, stRec.Code != http.StatusOK, "scoped GET /api/status = %d", stRec.Code)
-	tbLazyF(t, strings.Contains(stRec.Body.String(), "secret.txt"), "scoped GET /api/status leaked private bot LatestStage: %s", func() []any { return []any{stRec.Body.String()} })
+	stRec := doReq(http.MethodGet, "/api/bots", alphaTok, "")
+	tbFailIf(t, stRec.Code != http.StatusOK, "scoped GET /api/bots = %d", stRec.Code)
+	tbLazyF(t, strings.Contains(stRec.Body.String(), "secret.txt"), "scoped GET /api/bots leaked private bot LatestStage: %s", func() []any { return []any{stRec.Body.String()} })
 	if rec := doReq(http.MethodPost, "/api/bots/beta/tasks", alphaTok, `{"prompt":"hijack"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("scoped POST /api/bots/beta/tasks = %d (%s), want 403", rec.Code, rec.Body.String())
 	}

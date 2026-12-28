@@ -10,14 +10,14 @@ import (
 
 func BenchmarkStatusGETSteadyState(b *testing.B) {
 	srv, _, _ := newPerfR2TestServer(b, "tok")
-	rec := doPerfReq(srv, http.MethodGet, "/api/status", "tok", "")
+	rec := doPerfReq(srv, http.MethodGet, "/api/bots", "tok", "")
 	if rec.Code != http.StatusOK {
 		b.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		w := doPerfReq(srv, http.MethodGet, "/api/status", "tok", "")
+		w := doPerfReq(srv, http.MethodGet, "/api/bots", "tok", "")
 		if w.Code != http.StatusOK {
 			b.Fatalf("status=%d", w.Code)
 		}

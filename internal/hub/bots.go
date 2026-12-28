@@ -61,6 +61,14 @@ type BotDetail struct {
 	BotStatus
 	Instructions string `json:"instructions"`
 }
+type BotRosterEntry struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Tag             string `json:"tag,omitempty"`
+	Description     string `json:"description,omitempty"`
+	IsPrimary       bool   `json:"isPrimary,omitempty"`
+	PrivateSessions bool   `json:"privateSessions,omitempty"`
+}
 type CreateBotRequest struct {
 	ID                    string            `json:"id"`
 	Name                  string            `json:"name"`
@@ -207,6 +215,23 @@ func (h *Hub) Bots() []config.BotConfig {
 		cp.EnvRefs = config.CloneEnvRefs(cp.EnvRefs)
 		cp.RequiresBins = config.CloneStringSlice(cp.RequiresBins)
 		out = append(out, cp)
+	}
+	return out
+}
+func (h *Hub) BotRoster() []BotRosterEntry {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	out := make([]BotRosterEntry, 0, len(h.order))
+	for _, id := range h.order {
+		b := h.lanes[id].bot
+		out = append(out, BotRosterEntry{
+			ID:              b.ID,
+			Name:            b.Name,
+			Tag:             b.Tag,
+			Description:     b.Description,
+			IsPrimary:       h.isPrimaryBotLocked(b.ID),
+			PrivateSessions: b.PrivateSessions,
+		})
 	}
 	return out
 }

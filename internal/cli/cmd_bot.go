@@ -22,11 +22,20 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 	switch action {
 	case "list":
 		fs := newSubFlagSet("bot list", stderr, &co)
+		roster := fs.Bool("roster", false, "return compact live bot roster (id, name, tag, description)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.ListBots(ctx)
+		var (
+			body []byte
+			err  error
+		)
+		if *roster {
+			body, err = c.ListBotRoster(ctx)
+		} else {
+			body, err = c.ListBots(ctx)
+		}
 		if err != nil {
 			return err
 		}

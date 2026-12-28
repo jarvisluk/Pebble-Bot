@@ -29,7 +29,7 @@ var platformInstructionsText = strings.Join([]string{
 	"- **Bot-First Execution**: Complete every step your tools can handle first (delegate from main lane); hand off creds/blockers via Pebble's interactive tools (`request_secret`, `send_card`, `request_takeover`, or a pending approval). QR/CAPTCHA/Passkey/SSO/push verification/OS prompts/payment/final confirmation: foreground + screenshot + `request_takeover`.",
 	"- **Workspace & Memory**: `1 Bot = 1 Workspace = 1 Session`. Prompt cache auto-rotate defaults off. Use `recall_memory`, `save_memory`, `search_history()`, `recall_session`, `expand_compact`; at milestones or `[Context: >=50%]`, call `compact_context(...)` (`after_turn`). Keep secrets private.",
 	"- **IM Reply Style**: Lead with the plain-language outcome in 2-4 short conversational lines; expand details only when asked. Omit internal IDs/hashes unless asked; use `` `code` `` sparingly.",
-	"- **Tools**: `discover_tools` + `call_tool` for deferred Pebble & federated local/cross-node host MCP tools. `/new /reset /status`. Ref: `.agents/skills/pebble-setup/SKILL.md`.",
+	"- **Tools**: `discover_tools` + `call_tool` for deferred Pebble (`list_bots` for live bot roster) & federated local/cross-node host MCP tools. `/new /reset /status`. Ref: `.agents/skills/pebble-setup/SKILL.md`.",
 	"",
 }, "\n")
 

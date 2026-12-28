@@ -256,7 +256,7 @@ func isExternalAgentTokenEndpoint(method, reqPath string) bool {
 	cleanPath, _, _ := strings.Cut(reqPath, "?")
 	cleanPath = strings.TrimRight(cleanPath, "/")
 	switch cleanPath {
-	case "/api/vault/items", "/api/health", "/api/status":
+	case "/api/vault/items", "/api/health":
 		return method == http.MethodGet
 	case "/api/vault/checkout", "/api/vault/passkey/assert", "/api/vault/otp":
 		return method == http.MethodPost

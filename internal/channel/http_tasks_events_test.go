@@ -115,14 +115,14 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 	defer h.RevokeScopedToken(scopedTok)
 	deadline, sawLive := time.Now().Add(3*time.Second), false
 	for time.Now().Before(deadline) {
-		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 		req.Host = "127.0.0.1:3789"
 		req.Header.Set("Origin", "http://127.0.0.1:3789")
 		req.Header.Set("Authorization", "Bearer "+scopedTok)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("scoped GET /api/status = %d: %s", rec.Code, rec.Body.String())
+			t.Fatalf("scoped GET /api/bots = %d: %s", rec.Code, rec.Body.String())
 		}
 		body := rec.Body.String()
 		tbFailIf(t, strings.Contains(body, "secret-chunk"), "scoped status leaked private liveTurn text: %s", body)
@@ -140,7 +140,7 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 	}
 	close(release)
 	<-sendDone
-	tbFailNowIf(t, sawLive, "liveTurn not stripped for private bot in scoped /api/status")
+	tbFailNowIf(t, sawLive, "liveTurn not stripped for private bot in scoped /api/bots")
 }
 func TestTaskEventsExcludeChunksFiltersInSQLBeforeLimit(t *testing.T) {
 	t.Parallel()

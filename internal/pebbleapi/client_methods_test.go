@@ -167,6 +167,9 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 	if _, err := c.ListBots(ctx); err != nil || lastPath != "/api/bots" {
 		t.Fatalf("ListBots failed: path=%q err=%v", lastPath, err)
 	}
+	if _, err := c.ListBotRoster(ctx); err != nil || lastPath != "/api/bots?view=roster" {
+		t.Fatalf("ListBotRoster failed: path=%q err=%v", lastPath, err)
+	}
 	if _, err := c.GetBot(ctx, ""); err != nil || lastPath != "/api/bots/ops" {
 		t.Fatalf("GetBot failed: path=%q err=%v", lastPath, err)
 	}

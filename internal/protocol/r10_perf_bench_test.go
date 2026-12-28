@@ -21,7 +21,7 @@ func BenchmarkR10_CompareVersionStrings_Prerelease(b *testing.B) {
 }
 
 func BenchmarkR10_ParseClientMeta(b *testing.B) {
-	req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 	req.Header.Set(HeaderProtocol, "2")
 	req.Header.Set(HeaderClient, "web")
 	req.Header.Set(HeaderVersion, "0.2.294")
