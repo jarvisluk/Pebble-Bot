@@ -59,6 +59,14 @@ struct SSETurnPlanPayload: Decodable {
     private enum CodingKeys: String, CodingKey { case botId, turnId, sessionId, turn, startedAt, afterMessageId, plan }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); if let p = try? c.decodeIfPresent(LiveTurnPlan.self, forKey: .plan), p.total > 0 { plan = p } else { plan = nil } }
 }
+struct SSETurnSteeredPayload: Decodable {
+    var botId: String?; var taskId: String?; var messageId: String?; var sessionId: String?; var turn: Int?; var turnId: String?; var afterMessageId: String?; var startedAt: Int64?
+    private enum CodingKeys: String, CodingKey { case botId, taskId, messageId, sessionId, turn, turnId, afterMessageId, startedAt }
+    init(botId: String? = nil, taskId: String? = nil, messageId: String? = nil, sessionId: String? = nil, turn: Int? = nil, turnId: String? = nil, afterMessageId: String? = nil, startedAt: Int64? = nil) {
+        self.botId = botId; self.taskId = taskId; self.messageId = messageId; self.sessionId = sessionId; self.turn = turn; self.turnId = turnId; self.afterMessageId = afterMessageId; self.startedAt = startedAt
+    }
+    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); taskId = try? c.decodeIfPresent(String.self, forKey: .taskId); messageId = try? c.decodeIfPresent(String.self, forKey: .messageId); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); afterMessageId = try? c.decodeIfPresent(String.self, forKey: .afterMessageId); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt) }
+}
 struct SSETaskChunkPayload: Decodable {
     var taskId: String?; var chunk: String?
 }
@@ -91,6 +99,7 @@ enum DecodedSSEEvent {
     case toolUse(SSEToolUsePayload)
     case turnChunk(SSETurnChunkPayload, rawSegmentsData: Data?)
     case turnPlan(SSETurnPlanPayload)
+    case turnSteered(SSETurnSteeredPayload)
     case botCreated(BotStatus)
     case botDeleted(String)
     case botTrashUpdated
@@ -1203,6 +1212,10 @@ enum SSEEventDecoder {
             return decodeFrame(SSETurnPlanPayload.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnPlan(env.payload))
             }
+        case "turn_steered":
+            return decodeFrame(SSETurnSteeredPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnSteered(env.payload))
+            }
         case "bot_created":
             return decodeFrame(BotStatus.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botCreated(env.payload))
@@ -1387,7 +1400,7 @@ enum SSEEventDecoder {
 
     static func decode(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
         switch event {
-        case "message", "message_updated", "bot_status", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "bot_created", "bot_deleted", "bot_trash_updated":
+        case "message", "message_updated", "bot_status", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "turn_steered", "bot_created", "bot_deleted", "bot_trash_updated":
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
         case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
@@ -1645,6 +1658,7 @@ struct SSEFrameParser {
         case 12:
             if bytesEqual(p, 12, "task_updated") { return "task_updated" }
             if bytesEqual(p, 12, "task_created") { return "task_created" }
+            if bytesEqual(p, 12, "turn_steered") { return "turn_steered" }
         case 13:
             if bytesEqual(p, 13, "task_tool_use") { return "task_tool_use" }
         case 14:

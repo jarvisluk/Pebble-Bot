@@ -17,11 +17,15 @@ import (
 	"time"
 )
 
-const defaultPiFirstResponseTimeout = 90 * time.Second
+const (
+	defaultPiFirstResponseTimeout = 90 * time.Second
+	defaultPiSteerTimeout         = 2500 * time.Millisecond
+)
 
 type PiHarness struct {
 	binary, stateDir     string
 	firstResponseTimeout time.Duration
+	steerTimeout         time.Duration
 	mu                   sync.Mutex
 	pool                 procPool[*piProc]
 	commands             map[string][]SlashCommand
@@ -29,6 +33,13 @@ type PiHarness struct {
 	models               []string
 	modelNames           map[string]string
 	modelsMeta           binaryProbeMeta
+}
+
+func (h *PiHarness) effectiveSteerTimeout() time.Duration {
+	if h != nil && h.steerTimeout > 0 {
+		return h.steerTimeout
+	}
+	return defaultPiSteerTimeout
 }
 
 func (h *PiHarness) effectiveFirstResponseTimeout(ctx context.Context) time.Duration {
@@ -1508,17 +1519,67 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	if opts.isTextOnly() {
 		steerCh = nil
 	}
-	pendingSteers := make(map[string]chan error)
-	failPendingSteers := func(err error) {
-		for id, ch := range pendingSteers {
-			if ch != nil {
+	type piPendingSteer struct {
+		ch       chan error
+		deadline time.Time
+	}
+	pendingSteers := make(map[string]piPendingSteer)
+	var (
+		steerTimer *time.Timer
+		steerExpCh <-chan time.Time
+	)
+	stopSteerTimer := func() {
+		if steerTimer != nil {
+			if !steerTimer.Stop() {
 				select {
-				case ch <- err:
+				case <-steerTimer.C:
+				default:
+				}
+			}
+			steerTimer, steerExpCh = nil, nil
+		}
+	}
+	defer stopSteerTimer()
+	refreshSteerTimer := func() {
+		var earliest time.Time
+		for _, ps := range pendingSteers {
+			if earliest.IsZero() || ps.deadline.Before(earliest) {
+				earliest = ps.deadline
+			}
+		}
+		if earliest.IsZero() {
+			stopSteerTimer()
+			return
+		}
+		wait := time.Until(earliest)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		if steerTimer == nil {
+			steerTimer = time.NewTimer(wait)
+			steerExpCh = steerTimer.C
+		} else {
+			if !steerTimer.Stop() {
+				select {
+				case <-steerTimer.C:
+				default:
+				}
+			}
+			steerTimer.Reset(wait)
+			steerExpCh = steerTimer.C
+		}
+	}
+	failPendingSteers := func(err error) {
+		for id, ps := range pendingSteers {
+			if ps.ch != nil {
+				select {
+				case ps.ch <- err:
 				default:
 				}
 			}
 			delete(pendingSteers, id)
 		}
+		stopSteerTimer()
 	}
 	defer failPendingSteers(ErrSteerTurnInactive)
 	var firstRespTimer *time.Timer
@@ -1570,6 +1631,21 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
 			}
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		case <-steerExpCh:
+			steerTimer, steerExpCh = nil, nil
+			now := time.Now()
+			for id, ps := range pendingSteers {
+				if !now.Before(ps.deadline) {
+					delete(pendingSteers, id)
+					if ps.ch != nil {
+						select {
+						case ps.ch <- ErrSteerTurnInactive:
+						default:
+						}
+					}
+				}
+			}
+			refreshSteerTimer()
 		case req, ok := <-steerCh:
 			if !ok {
 				steerCh = nil
@@ -1603,10 +1679,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				continue
 			}
-			if len(texts) > 0 || streamedText {
-				needTextBreak = true
-			}
-			pendingSteers[reqID] = req.ResultCh
+			pendingSteers[reqID] = piPendingSteer{ch: req.ResultCh, deadline: time.Now().Add(h.effectiveSteerTimeout())}
+			refreshSteerTimer()
 		case line, ok := <-p.lines:
 			if !ok {
 				partial.Text = lastNonEmptyText(texts)
@@ -1640,28 +1714,32 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 			switch evt.Type {
 			case "response":
-				if ch, exists := pendingSteers[evt.ID]; exists {
+				if ps, exists := pendingSteers[evt.ID]; exists {
 					delete(pendingSteers, evt.ID)
-					if ch != nil {
-						if evt.Success {
-							var openIDs []string
-							for i := 0; i < openToolCount; i++ {
-								openIDs = append(openIDs, fmt.Sprintf("t%d", i))
-							}
-							steerTracker.begin(openIDs, "")
+					refreshSteerTimer()
+					if evt.Success {
+						if len(texts) > 0 || streamedText {
+							needTextBreak = true
+						}
+						var openIDs []string
+						for i := 0; i < openToolCount; i++ {
+							openIDs = append(openIDs, fmt.Sprintf("t%d", i))
+						}
+						steerTracker.begin(openIDs, "")
+						if ps.ch != nil {
 							select {
-							case ch <- nil:
+							case ps.ch <- nil:
 							default:
 							}
-						} else {
-							msg := strings.TrimSpace(evt.Error)
-							if msg == "" {
-								msg = "steer rejected"
-							}
-							select {
-							case ch <- fmt.Errorf("pi steer rejected: %s", msg):
-							default:
-							}
+						}
+					} else if ps.ch != nil {
+						msg := strings.TrimSpace(evt.Error)
+						if msg == "" {
+							msg = "steer rejected"
+						}
+						select {
+						case ps.ch <- fmt.Errorf("pi steer rejected: %s", msg):
+						default:
 						}
 					}
 				}

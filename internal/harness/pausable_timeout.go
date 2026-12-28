@@ -84,6 +84,15 @@ func (g *TurnTimeoutPauseGroup) pauseAncestors() func() {
 		}
 	}
 }
+func (g *TurnTimeoutPauseGroup) IsPaused() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	paused := g.paused > 0
+	g.mu.Unlock()
+	return paused
+}
 func (g *TurnTimeoutPauseGroup) Pause() func() {
 	if g == nil {
 		return func() {}

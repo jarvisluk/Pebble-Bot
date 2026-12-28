@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const maxBufferedEventsPerRun, completedRunRetentionTTL, upgradeDrainGraceTTL, runnerTextBatchDelay, runnerTextBatchBytes, runnerSteerDeliverTimeout = 16384, 2 * time.Hour, 5 * time.Minute, 16 * time.Millisecond, 512, 7 * time.Second
+const maxBufferedEventsPerRun, completedRunRetentionTTL, upgradeDrainGraceTTL, runnerTextBatchDelay, runnerTextBatchBytes, runnerSteerDeliverTimeout = 16384, 2 * time.Hour, 5 * time.Minute, 16 * time.Millisecond, 512, 3500 * time.Millisecond
 
 type ServerOptions struct {
 	StateDir, Version, Commit, BinaryPath string

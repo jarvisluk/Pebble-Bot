@@ -64,6 +64,13 @@ func (t *steerReadTracker) markPriorPromptCompleted() {
 	t.boundaryReached = true
 }
 
+func (t *steerReadTracker) reset() {
+	t.awaiting = false
+	t.boundaryReached = false
+	t.preOpenTools = nil
+	t.preMsgID = ""
+}
+
 func (t *steerReadTracker) confirmConsumed(cb func()) {
 	if !t.awaiting {
 		return

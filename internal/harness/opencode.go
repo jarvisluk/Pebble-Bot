@@ -34,7 +34,7 @@ type OpenCodeHarness struct {
 	httpClient                                      *http.Client
 	modelsCache                                     ttlCache[[]string]
 	modelRetryDelay                                 time.Duration
-	killGrace, interruptWait                        time.Duration
+	killGrace, interruptWait, steerTimeout          time.Duration
 	startMu, mu                                     sync.Mutex
 	server                                          *ocServer
 	isolated                                        map[*ocServer]struct{}

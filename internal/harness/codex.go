@@ -37,7 +37,16 @@ type CodexHarness struct {
 	appServerSupported        map[string]bool
 	appServerSupportedMeta    map[string]binaryProbeMeta
 	modelsCache               ttlCache[codexModelCatalog]
-	probeTimeout, initTimeout time.Duration
+	probeTimeout, initTimeout, steerTimeout time.Duration
+}
+
+const defaultCodexSteerTimeout = 2500 * time.Millisecond
+
+func (h *CodexHarness) effectiveSteerTimeout() time.Duration {
+	if h != nil && h.steerTimeout > 0 {
+		return h.steerTimeout
+	}
+	return defaultCodexSteerTimeout
 }
 
 func NewCodexHarness() *CodexHarness { return NewCodexHarnessWithStateDir("") }

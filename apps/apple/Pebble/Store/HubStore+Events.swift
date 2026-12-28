@@ -568,9 +568,22 @@ extension HubStore {
         switch ev {
         case let .message(bid, m):
             flushPendingTurnChunks(for: bid)
+            let isBeforeLiveAnchor: (String, String?) -> Bool = { msgId, afterId in
+                guard !msgId.isEmpty, let afterId, !afterId.isEmpty, msgId != afterId,
+                      let list = self.msgs[bid], !list.isEmpty else { return false }
+                var msgIdx = -1
+                var afterIdx = -1
+                for idx in list.indices.reversed() {
+                    let id = list[idx].id
+                    if afterIdx < 0 && id == afterId { afterIdx = idx }
+                    if msgIdx < 0 && id == msgId { msgIdx = idx }
+                    if afterIdx >= 0 && msgIdx >= 0 { break }
+                }
+                return afterIdx >= 0 && msgIdx >= 0 && msgIdx < afterIdx
+            }
             if m.role == "agent_reply" {
                 let matchesLive: Bool = {
-                    guard let cur = liveTurns[bid] else { return false }; let turnMatch = (cur.turn ?? 0) <= 0 || (m.turn ?? 0) <= 0 || m.turn == cur.turn; let sessMatch = (cur.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId
+                    guard let cur = liveTurns[bid] else { return false }; if isBeforeLiveAnchor(m.id, cur.afterMessageId) { return false }; let turnMatch = (cur.turn ?? 0) <= 0 || (m.turn ?? 0) <= 0 || m.turn == cur.turn; let sessMatch = (cur.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId
                     return turnMatch && sessMatch
                 }()
                 if matchesLive {
@@ -582,7 +595,7 @@ extension HubStore {
                 }
             } else if m.role == "assistant" {
                 let isTurnFinal = (m.durationMs ?? 0) > 0 || (m.costUsd ?? 0) > 0 || (m.contextTokens ?? 0) > 0 || !(m.tools ?? []).isEmpty
-                if let cur = liveTurns[bid] {
+                if let cur = liveTurns[bid], !isBeforeLiveAnchor(m.id, cur.afterMessageId) {
                     let sameTurn = (cur.turn ?? 0) > 0 && m.turn == cur.turn && ((cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId)
                     let inHandoffGrace = liveTurnHandoffTasks[bid] != nil
                     if (isTurnFinal && sameTurn) || inHandoffGrace {
@@ -894,6 +907,53 @@ extension HubStore {
             }
         case let .wakeupUpdated(targetKind, targetId, wakeups):
             applyWakeupsUpdate(targetKind: targetKind, targetId: targetId, wakeups: wakeups)
+        case let .turnSteered(payload):
+            guard let bid = payload.botId, !bid.isEmpty, (payload.taskId ?? "").isEmpty else { break }
+            liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel()
+            flushPendingTurnChunks(for: bid)
+            let nextAfterId = [payload.afterMessageId, payload.messageId]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            let nextTurnId = (payload.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard nextAfterId != nil || !nextTurnId.isEmpty else { break }
+            if let cur = liveTurns[bid] {
+                if !nextTurnId.isEmpty && isStaleLiveTurnEvent(current: cur, incomingTurnId: nextTurnId, incomingSessionId: payload.sessionId, incomingTurn: payload.turn) {
+                    break
+                }
+                if nextTurnId.isEmpty || cur.turnId == nextTurnId || cur.turnId.isEmpty {
+                    var updated = cur
+                    if !nextTurnId.isEmpty { updated.turnId = nextTurnId }
+                    if let sid = payload.sessionId, !sid.isEmpty { updated.sessionId = sid }
+                    if let tn = payload.turn, tn > 0 { updated.turn = tn }
+                    if let sa = payload.startedAt, sa > 0, (updated.startedAt ?? 0) <= 0 { updated.startedAt = sa }
+                    if let aid = nextAfterId { updated.afterMessageId = aid }
+                    setLiveTurn(bid, updated)
+                } else {
+                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: cur.turnId))
+                    setBotTool(bid, nil)
+                    let fresh = LiveTurn(
+                        turnId: nextTurnId,
+                        sessionId: payload.sessionId ?? cur.sessionId,
+                        turn: payload.turn ?? cur.turn,
+                        startedAt: payload.startedAt ?? Int64(Date().timeIntervalSince1970 * 1000),
+                        afterMessageId: nextAfterId ?? cur.afterMessageId,
+                        steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: nil,
+                        segmentSeq: nil, interimKind: nil, interimText: nil, interimOrder: nil, segments: nil, plan: nil
+                    )
+                    setLiveTurn(bid, fresh)
+                }
+            } else {
+                let fresh = LiveTurn(
+                    turnId: nextTurnId,
+                    sessionId: payload.sessionId,
+                    turn: payload.turn,
+                    startedAt: payload.startedAt ?? Int64(Date().timeIntervalSince1970 * 1000),
+                    afterMessageId: nextAfterId,
+                    steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: nil,
+                    segmentSeq: nil, interimKind: nil, interimText: nil, interimOrder: nil, segments: nil, plan: nil
+                )
+                setLiveTurn(bid, fresh)
+            }
         case .ignored: break
         }
     }

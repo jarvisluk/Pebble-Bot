@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.PendingApproval; import ai.pebble.android.data.PendingQuestion; import ai.pebble.android.data.PendingSecretRequest; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.isNoReplyMarker; import ai.pebble.android.data.visibleLiveTimelineItems; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.buildTimelineEntries; import ai.pebble.android.ui.chat.effectiveUserQueuedCount; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.findTimelineOverlayInsertIndex; import ai.pebble.android.ui.chat.groupTimelineOverlays; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.chat.shouldDisplayAgentReply; import ai.pebble.android.ui.chat.visibleUserQueuedItems; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.PendingApproval; import ai.pebble.android.data.PendingQuestion; import ai.pebble.android.data.PendingSecretRequest; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.isNoReplyMarker; import ai.pebble.android.data.isStaleLiveTurnEvent; import ai.pebble.android.data.parseTurnSteerEpoch; import ai.pebble.android.data.reduceTurnSteeredEvent; import ai.pebble.android.data.visibleLiveTimelineItems; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.buildTimelineEntries; import ai.pebble.android.ui.chat.effectiveUserQueuedCount; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.findTimelineOverlayInsertIndex; import ai.pebble.android.ui.chat.groupTimelineOverlays; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.chat.shouldDisplayAgentReply; import ai.pebble.android.ui.chat.visibleUserQueuedItems; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class LiveTurnsAndComposerTest {
     private fun jsonObj(raw: String): JsonObject = HubJson.parseToJsonElement(raw).jsonObject
     @Test fun mergeLiveTurnStatusIsMonotonicAndNeverRegressesNewerSseState() {
@@ -435,5 +435,51 @@ class LiveTurnsAndComposerTest {
         ordered = ai.pebble.android.data.upsertBotTaskOrdered(ordered, tOld)
         ordered = ai.pebble.android.data.upsertBotTaskOrdered(ordered, tNewB)
         assertEquals(listOf("tsk_b", "tsk_a", "tsk_1"), ordered.map { it.id })
+    }
+    @Test fun turnSteeredTransitionsAnchorAndRejectsStalePreSteerEpochs() {
+        assertEquals(0, parseTurnSteerEpoch("s1:2:1000"))
+        assertEquals(1, parseTurnSteerEpoch("s1:2:2000:s1"))
+        assertEquals(12, parseTurnSteerEpoch("s1:2:3000:s12"))
+
+        val initial = LiveTurn(turnId = "s1:2:1000", sessionId = "s1", turn = 2, startedAt = 1000L, afterMessageId = "u1", text = "Pre-steer")
+        val steered = reduceTurnSteeredEvent(
+            existing = initial,
+            p = jsonObj("""{"botId":"b1","messageId":"u2","sessionId":"s1","turn":2,"turnId":"s1:2:2000:s1","afterMessageId":"u2","startedAt":2000}"""),
+            nowMs = 2000L,
+        )!!
+        assertEquals("s1:2:2000:s1", steered.turnId)
+        assertEquals("u2", steered.afterMessageId)
+        assertTrue(isStaleLiveTurnEvent(steered, "s1:2:1000", "s1", 2))
+
+        // Delayed pre-steer status/chunk/tool from epoch 0 must not jump back to u1.
+        val afterStaleStatus = mergeLiveTurnStatus(steered, initial)!!
+        assertEquals("s1:2:2000:s1", afterStaleStatus.turnId)
+        assertEquals("u2", afterStaleStatus.afterMessageId)
+
+        val afterStaleChunk = reduceTurnChunkEvent(steered, jsonObj("""{"botId":"b1","turnId":"s1:2:1000","sessionId":"s1","turn":2,"afterMessageId":"u1","chunk":"stale"}"""), nowMs = 2100L)!!
+        assertEquals("s1:2:2000:s1", afterStaleChunk.turnId)
+        assertEquals("u2", afterStaleChunk.afterMessageId)
+
+        val afterStaleTool = reduceToolUseEvent(steered, jsonObj("""{"botId":"b1","turnId":"s1:2:1000","sessionId":"s1","turn":2,"afterMessageId":"u1","tool":"shell","seq":1}"""), nowMs = 2100L)
+        assertEquals("s1:2:2000:s1", afterStaleTool.turnId)
+        assertEquals("u2", afterStaleTool.afterMessageId)
+
+        // Same-epoch turn_steered preserves streamed output without blanking.
+        val streaming = reduceTurnChunkEvent(steered, jsonObj("""{"botId":"b1","turnId":"s1:2:2000:s1","sessionId":"s1","turn":2,"chunk":"Post-steer stream"}"""), nowMs = 2200L)!!
+        val sameEpoch = reduceTurnSteeredEvent(
+            existing = streaming,
+            p = jsonObj("""{"botId":"b1","messageId":"u2","sessionId":"s1","turn":2,"turnId":"s1:2:2000:s1","afterMessageId":"u2"}"""),
+            nowMs = 2200L,
+        )!!
+        assertEquals("Post-steer stream", sameEpoch.text)
+        assertEquals("u2", sameEpoch.afterMessageId)
+
+        // Task steer events must be ignored for bot liveTurn.
+        val taskIgnored = reduceTurnSteeredEvent(
+            existing = streaming,
+            p = jsonObj("""{"botId":"b1","taskId":"tsk_1","messageId":"u9","turnId":"s1:2:9999:s9"}"""),
+            nowMs = 2300L,
+        )
+        assertEquals(streaming, taskIgnored)
     }
 }

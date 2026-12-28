@@ -431,9 +431,23 @@ struct MessageBubble: View {
                 }
             }
         case "agent_reply":
+            let hasTools = (msg.tools ?? []).contains { !fastTrimWhitespace($0).isEmpty }
+            let hasText = !fastTrimWhitespace(msg.body).isEmpty
             if hub.resolvedUIMode.chatFlag("tools") {
                 let actions = makeActionCallbacks()
                 AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
+            } else if !hasTools && hasText {
+                let actions = makeActionCallbacks()
+                let clock = formatClockTime(msg.createdAt)
+                ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        MarkdownText(text: msg.body)
+                            .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
+                        if !clock.isEmpty {
+                            Text(clock).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        }
+                    }.environment(\.messageActionCallbacks, actions)
+                }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
             } else {
                 EmptyView()
             }

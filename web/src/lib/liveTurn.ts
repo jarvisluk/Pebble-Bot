@@ -146,6 +146,17 @@ export interface TurnPlanPayload {
   plan?: LiveTurnFromStatus['plan'];
 }
 
+export interface TurnSteeredPayload {
+  botId?: string;
+  taskId?: string;
+  messageId?: string;
+  sessionId?: string;
+  turn?: number;
+  turnId?: string;
+  afterMessageId?: string;
+  startedAt?: number | string;
+}
+
 export type LiveTurnMap = Record<string, LiveTurnState>;
 
 export const MAX_LIVE_TEXT_CHARS = 65536;
@@ -606,6 +617,27 @@ function stateFromStatus(live: LiveTurnFromStatus, nowMs = Date.now()): LiveTurn
   return state;
 }
 
+export function parseTurnSteerEpoch(turnId?: string): number {
+  if (!turnId) return 0;
+  const idx = turnId.lastIndexOf(':s');
+  if (idx < 0 || idx + 2 >= turnId.length) return 0;
+  let n = 0;
+  for (let i = idx + 2; i < turnId.length; i += 1) {
+    const code = turnId.charCodeAt(i);
+    if (code < 48 || code > 57) return 0;
+    n = n * 10 + (code - 48);
+  }
+  return n;
+}
+
+function turnIdSessionTurnPrefix(turnId: string): string {
+  const first = turnId.indexOf(':');
+  if (first <= 0) return '';
+  const second = turnId.indexOf(':', first + 1);
+  if (second <= first + 1) return '';
+  return turnId.slice(0, second + 1);
+}
+
 export function isStaleLiveTurnEvent(
   existing: LiveTurnState | undefined,
   incomingTurnId: string,
@@ -617,16 +649,86 @@ export function isStaleLiveTurnEvent(
   }
   const curTurn = num(existing.turn, 0);
   const incTurn = num(incomingTurn, 0);
-  if (
-    curTurn > 0 &&
-    incTurn > 0 &&
-    existing.sessionId &&
-    incomingSessionId &&
-    existing.sessionId === incomingSessionId
-  ) {
-    return incTurn < curTurn;
+  const sameSession =
+    !existing.sessionId ||
+    !incomingSessionId ||
+    existing.sessionId === incomingSessionId;
+  if (curTurn > 0 && incTurn > 0 && sameSession) {
+    if (incTurn < curTurn) return true;
+    if (incTurn === curTurn) {
+      return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId);
+    }
+    return false;
+  }
+  if (sameSession) {
+    const curPrefix = turnIdSessionTurnPrefix(existing.turnId);
+    const incPrefix = turnIdSessionTurnPrefix(incomingTurnId);
+    if (curPrefix && curPrefix === incPrefix) {
+      return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId);
+    }
   }
   return false;
+}
+
+export function applyTurnSteeredEvent(
+  map: LiveTurnMap,
+  botId: string,
+  p: TurnSteeredPayload,
+  nowMs = Date.now()
+): LiveTurnMap {
+  if (!botId || p.taskId) return map;
+  const nextAfterId = str(p.afterMessageId) || str(p.messageId) || undefined;
+  const nextTurnId = str(p.turnId);
+  if (!nextAfterId && !nextTurnId) return map;
+  const existing = map[botId];
+  if (existing && nextTurnId && isStaleLiveTurnEvent(existing, nextTurnId, p.sessionId, p.turn)) {
+    return map;
+  }
+  if (existing && (!nextTurnId || existing.turnId === nextTurnId || existing.turnId === '')) {
+    const turnId = nextTurnId || existing.turnId;
+    const sessionId = p.sessionId ?? existing.sessionId;
+    const turn = p.turn ?? existing.turn;
+    const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
+    const afterMessageId = nextAfterId || existing.afterMessageId;
+    if (
+      existing.turnId === turnId &&
+      existing.sessionId === sessionId &&
+      existing.turn === turn &&
+      existing.startedAt === startedAt &&
+      existing.afterMessageId === afterMessageId
+    ) {
+      return map;
+    }
+    return {
+      ...map,
+      [botId]: {
+        ...existing,
+        turnId,
+        sessionId,
+        turn,
+        startedAt,
+        afterMessageId,
+      },
+    };
+  }
+  return {
+    ...map,
+    [botId]: {
+      turnId: nextTurnId,
+      sessionId: p.sessionId ?? existing?.sessionId,
+      turn: p.turn ?? existing?.turn,
+      text: '',
+      steps: [],
+      lastTool: '',
+      toolCount: 0,
+      startedAt: toEpochMs(p.startedAt, nowMs),
+      afterMessageId: nextAfterId || existing?.afterMessageId,
+      segmentSeq: 0,
+      interimKind: '',
+      interimText: '',
+      segments: EMPTY_SEGMENTS,
+    },
+  };
 }
 
 export function mergeLiveTurnFromStatus(

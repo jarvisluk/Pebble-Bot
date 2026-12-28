@@ -120,7 +120,7 @@ func (a *activeSteerHandle) trySteer(ctx context.Context, prompt string, atts []
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, timer := harness.SteerRequest{Prompt: prompt, Attachments: atts, ResultCh: make(chan error, 1)}, time.NewTimer(8*time.Second)
+	req, timer := harness.SteerRequest{Prompt: prompt, Attachments: atts, ResultCh: make(chan error, 1)}, time.NewTimer(4*time.Second)
 	defer timer.Stop()
 	select {
 	case ch <- req:
@@ -516,7 +516,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		h.ClearComposerPrediction(botID)
 	}
 	slash := isSlashPrompt(prompt)
-	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
+	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() {
 		if h.botSupportsSteer(laneBot) {
 			steerPrompt := h.formatPromptWithReplyTo(botID, prompt, opts.ReplyTo)
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
@@ -527,17 +527,33 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				if !internalWakeup && userMsg.ID != "" {
 					lane.addPendingSteerRead(userMsg.ID)
 				}
+				ensured := false
 				if isUserDirectSource(steeredOpts) {
 					lane.turnSteeredByUser.Store(true)
 					lane.turnSentAfterUserSteer.Store(0)
-					ensured := h.ensureLiveTurn(lane, sessID, turnNum, h.now())
-					if checkpointed || ensured {
-						h.emitStatus(lane)
-					}
-				} else if checkpointed {
+					ensured = h.ensureLiveTurn(lane, sessID, turnNum, h.now())
+				}
+				anchored := false
+				if !internalWakeup && userMsg.ID != "" {
+					h.SetLiveTurnAfterMessageID(lane, userMsg.ID)
+					anchored = true
+				}
+				if checkpointed || ensured || anchored {
 					h.emitStatus(lane)
 				}
-				h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: map[string]any{"botId": botID, "messageId": userMsg.ID, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}})
+				steerPayload := map[string]any{"botId": botID, "messageId": userMsg.ID, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}
+				if lt := lane.liveTurnSnapshot(); lt != nil {
+					if lt.TurnID != "" {
+						steerPayload["turnId"] = lt.TurnID
+					}
+					if lt.AfterMessageID != "" {
+						steerPayload["afterMessageId"] = lt.AfterMessageID
+					}
+					if lt.StartedAt > 0 {
+						steerPayload["startedAt"] = lt.StartedAt
+					}
+				}
+				h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: steerPayload})
 				return lane, nil, SendReceipt{MessageID: userMsg.ID, ClientMsgID: opts.ClientMsgID, AppliedMode: AppliedDeliverySteered}, nil
 			}
 		}
@@ -754,7 +770,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		return SendReceipt{}, ErrQueueItemNotFound
 	}
 	slash := isSlashPrompt(target.job.prompt)
-	if canTrySteer := !slash && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && h.botSupportsSteer(laneBot); !canTrySteer {
+	if canTrySteer := !slash && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() && h.botSupportsSteer(laneBot); !canTrySteer {
 		target.priority, target.mode = state.DeliveryPriorityFront, state.DeliveryModeQueuedFront
 		sort.SliceStable(
 			lane.pendingJobs,
@@ -806,8 +822,23 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 			lane.turnSentAfterUserSteer.Store(0)
 			h.ensureLiveTurn(lane, sessID, turnNum, h.now())
 		}
-		h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: map[string]any{"botId": botID, "messageId": userMsg.ID, "queueItemId": target.id, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}})
+		if !internalWakeup && userMsg.ID != "" {
+			h.SetLiveTurnAfterMessageID(lane, userMsg.ID)
+		}
 		h.emitStatus(lane)
+		steerPayload := map[string]any{"botId": botID, "messageId": userMsg.ID, "queueItemId": target.id, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}
+		if lt := lane.liveTurnSnapshot(); lt != nil {
+			if lt.TurnID != "" {
+				steerPayload["turnId"] = lt.TurnID
+			}
+			if lt.AfterMessageID != "" {
+				steerPayload["afterMessageId"] = lt.AfterMessageID
+			}
+			if lt.StartedAt > 0 {
+				steerPayload["startedAt"] = lt.StartedAt
+			}
+		}
+		h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: steerPayload})
 		h.notifyDrainState()
 		return SendReceipt{MessageID: userMsg.ID, AppliedMode: AppliedDeliverySteered}, nil
 	}

@@ -1219,6 +1219,49 @@ func (h *Hub) emitTurnPerf(bot config.BotConfig, pt *preparedTurn, inv *turnInvo
 	h.LogDiag(lvl, "perf", fmt.Sprintf("turn_perf %s (%dms)", status, totalMs), fields)
 }
 
+// resolveTurnErrorPartialMessage determines whether a cancelled/failed turn has
+// partial text to persist and which role to use. When visible prose was already
+// streamed to the user on a user-visible turn (and is neither NO_REPLY, a leaked
+// control tag, nor a duplicate of an outbound message already sent), it is saved
+// as a visible "assistant" message instead of a hidden "internal" record.
+func resolveTurnErrorPartialMessage(opts SendOptions, lane *botLane, inv *turnInvocation) (text string, role string) {
+	userVisibleTurn := opts.FromBotID == "" && (isUserDirectSource(opts) || (lane != nil && lane.turnSteeredByUser.Load()))
+	var resText string
+	if inv != nil && inv.res != nil {
+		resText = strings.TrimSpace(inv.res.Text)
+	}
+	if userVisibleTurn && inv != nil && inv.liveSnap != nil && inv.liveSnap.hasStreamedProse {
+		candidate := strings.TrimSpace(inv.liveSnap.activeProseFull)
+		if candidate == "" {
+			candidate = strings.TrimSpace(inv.liveSnap.lastSubstantiveProseFull)
+		}
+		if candidate == "" && resText != "" {
+			finalText, _ := inv.liveSnap.finalizeTurnTexts(resText)
+			candidate = strings.TrimSpace(finalText)
+		}
+		if candidate != "" && !isNoReplyMarker(candidate) && !IsLeakedControlTagFragment(candidate) {
+			dupOfOutbound := false
+			if lane != nil {
+				lane.turnMu.Lock()
+				for _, st := range lane.turnSentTexts {
+					if st == candidate {
+						dupOfOutbound = true
+						break
+					}
+				}
+				lane.turnMu.Unlock()
+			}
+			if !dupOfOutbound {
+				return candidate, "assistant"
+			}
+		}
+	}
+	if resText != "" {
+		return resText, "internal"
+	}
+	return "", ""
+}
+
 // Stage 3A: handleTurnError classifies runnerd detach/not-found, shutdown recovery,
 // mid-flight reset, user/context cancellation, fatal session retries, transient retries,
 // and terminal failure commits. Returns retry=true to continue the attempt loop.
@@ -1331,8 +1374,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 					commitIn.AdvanceBindingSeq = pt.effectiveRuntimeSessionID == ""
 				}
 			}
-			if res != nil && strings.TrimSpace(res.Text) != "" {
-				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "internal", From: "bot:" + bot.ID, Text: res.Text})
+			if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
+				partialMsg := state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: partialRole, From: "bot:" + bot.ID, Text: partialText}
+				if partialRole == "assistant" {
+					partialMsg.OriginHost = pt.localHost
+					partialMsg.DurationMs = max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds())
+				}
+				commitIn.AppendMessages = append(commitIn.AppendMessages, partialMsg)
 			}
 			if userStopped {
 				var iae *harness.InterruptedAfterError
@@ -1361,8 +1409,12 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				h.ackRunnerRun(pt.runID)
 			}
 		} else {
-			if res != nil && strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
+			if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
+				if partialRole == "assistant" {
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost})
+				} else {
+					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: partialText})
+				}
 			}
 			if userStopped {
 				var iae *harness.InterruptedAfterError
@@ -1497,8 +1549,13 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 		if commitIn.Binding == nil && pt.pendingColdReason != state.ColdReasonNone {
 			commitIn.SetPendingColdReason = pt.pendingColdReason
 		}
-		if res != nil && strings.TrimSpace(res.Text) != "" {
-			commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "internal", From: "bot:" + bot.ID, Text: res.Text})
+		if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
+			partialMsg := state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: partialRole, From: "bot:" + bot.ID, Text: partialText}
+			if partialRole == "assistant" {
+				partialMsg.OriginHost = pt.localHost
+				partialMsg.DurationMs = max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds())
+			}
+			commitIn.AppendMessages = append(commitIn.AppendMessages, partialMsg)
 		}
 		commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err), OriginHost: pt.localHost})
 		if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
@@ -1516,8 +1573,12 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			h.ackRunnerRun(pt.runID)
 		}
 	} else {
-		if res != nil && strings.TrimSpace(res.Text) != "" {
-			h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
+		if partialText, partialRole := resolveTurnErrorPartialMessage(opts, lane, inv); partialText != "" {
+			if partialRole == "assistant" {
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "assistant", From: "bot:" + bot.ID, Text: partialText, DurationMs: max(int64(0), h.now().Sub(pt.harnessStart).Milliseconds()), OriginHost: pt.localHost})
+			} else {
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, From: "bot:" + bot.ID, Text: partialText})
+			}
 		}
 		h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
 		clearCurrentInFlight()

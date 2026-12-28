@@ -91,7 +91,8 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const showThinking = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.thinking ?? true);
   const showSubagents = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
   const showDevChips = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.devChips ?? false);
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && isReplyOpen && Boolean(m.text)) || (m.role === 'user' && Boolean(m.text && m.text.trim()) && !hasUserImages); const hasFencedCode = needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~'))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]);
+  const isLegacyTextOnlyAgentReply = m.role === 'agent_reply' && (!m.tools || !m.tools.some(Boolean)) && hasNonWhitespace(m.text);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && (isReplyOpen || (!showTools && isLegacyTextOnlyAgentReply)) && Boolean(m.text)) || (m.role === 'user' && Boolean(m.text && m.text.trim()) && !hasUserImages); const hasFencedCode = needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~'))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]);
   const metaFoot = useMemo(() => {
     if (m.role !== 'assistant' && m.role !== 'agent_reply') { return { toolCount: 0, durText: '', baseFoot: '', ctxFoot: '', costFoot: '' }; } const toolCount = countToolCalls(m.tools); const durText = formatDurationMs(m.durationMs); const tpsText = formatTokenSpeed(m.outputTokens, m.durationMs, m.generationDurationMs); const clockTime = formatClockTime(m.createdAt); const baseFoot = showUsageMetrics ? [clockTime, toolCount > 0 ? translate(lang, 'msgToolCalls', { count: toolCount }) : '', durText ? translate(lang, 'msgDuration', { dur: durText }) : '', tpsText ? translate(lang, 'msgTps', { tps: tpsText }) : ''] .filter(Boolean) .join(' · ') : clockTime; const ctxParts: string[] = []; if (showContextStats && showContextCache) { if ((m.contextTokens || 0) > 0) { ctxParts.push(translate(lang, 'msgCtxTokens', { tokens: formatTokenCount(m.contextTokens) })); } const hitPct = clampPercent(m.cacheHitRate); if (hitPct !== null) { if (hitPct > 0) { ctxParts.push(translate(lang, 'msgCacheHitPct', { pct: hitPct })); } else { const coldKey = showDevChips ? coldReasonKey(m.coldReason) : null; ctxParts.push(coldKey ? `${translate(lang, 'msgCacheCold')} · ${translate(lang, coldKey)}` : translate(lang, 'msgCacheCold')); } } } const ctxFoot = ctxParts.join(' · '); const costFoot = showUsageMetrics && m.costUsd ? `$${Number(m.costUsd).toFixed(4)}` : '';
     return { toolCount, durText, baseFoot, ctxFoot, costFoot };
@@ -265,7 +266,23 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     );
   }
   if (m.role === 'agent_reply') {
-    if (!showTools) return null;
+    if (!showTools) {
+      if (!isLegacyTextOnlyAgentReply) return null;
+      return (
+        <>
+          {stampEl}
+          <div className={`msg bot${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
+            <div className="msg-bubble-row is-bot">
+              <div className="bubble">
+                <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+              </div>
+              {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
+            </div>
+            {(baseFoot || ctxFoot || costFoot) && (<div className="foot">{baseFoot} {ctxFoot && (<span className="foot-ctx">{baseFoot ? ' · ' : ''} {ctxFoot}</span>)} {costFoot && (<span>{baseFoot || ctxFoot ? ' · ' : ''} {costFoot}</span>)}</div>)}
+          </div>
+        </>
+      );
+    }
     let tools: string[] = EMPTY_TOOLS;
     if (m.tools && m.tools.length > 0) {
       let hasFalsy = false;

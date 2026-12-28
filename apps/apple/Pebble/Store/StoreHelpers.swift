@@ -2229,6 +2229,19 @@ func shouldDisplayAgentReply(at index: Int, in ordered: [ChatMessage]) -> Bool {
     return true
 }
 func findSubBotLiveInsertIndex(count: Int, isUserAt: (Int) -> Bool, isRunContentAt: (Int) -> Bool, isBarrierAt: (Int) -> Bool) -> Int { var idx = count; while idx > 0 && isUserAt(idx - 1) { var hasEarlierInRun = false; var i = idx - 2; while i >= 0 { if isUserAt(i) || isRunContentAt(i) { hasEarlierInRun = true; break }; if isBarrierAt(i) { break }; i -= 1 }; if hasEarlierInRun { idx -= 1 } else { break } }; return idx }
+func parseTurnSteerEpoch(_ turnId: String) -> Int {
+    guard let range = turnId.range(of: ":s", options: .backwards) else { return 0 }
+    let suffix = turnId[range.upperBound...]
+    guard !suffix.isEmpty, let epoch = Int(suffix), epoch >= 0 else { return 0 }
+    return epoch
+}
+private func turnIdSessionTurnPrefix(_ turnId: String) -> Substring? {
+    guard let first = turnId.firstIndex(of: ":") else { return nil }
+    let afterFirst = turnId.index(after: first)
+    guard afterFirst < turnId.endIndex,
+          let second = turnId[afterFirst...].firstIndex(of: ":") else { return nil }
+    return turnId[...second]
+}
 func isStaleLiveTurnEvent(
     current: LiveTurn,
     incomingTurnId: String,
@@ -2237,15 +2250,27 @@ func isStaleLiveTurnEvent(
 ) -> Bool {
     guard !current.turnId.isEmpty,
           !incomingTurnId.isEmpty,
-          current.turnId != incomingTurnId,
-          let curTurn = current.turn, curTurn > 0,
-          let inTurn = incomingTurn, inTurn > 0,
-          inTurn < curTurn else {
+          current.turnId != incomingTurnId else {
         return false
     }
     let curSession = current.sessionId ?? ""
     let inSession = incomingSessionId ?? ""
-    return curSession.isEmpty || inSession.isEmpty || curSession == inSession
+    let sameSession = curSession.isEmpty || inSession.isEmpty || curSession == inSession
+    guard sameSession else { return false }
+    if let curTurn = current.turn, curTurn > 0,
+       let inTurn = incomingTurn, inTurn > 0 {
+        if inTurn < curTurn { return true }
+        if inTurn == curTurn {
+            return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(current.turnId)
+        }
+        return false
+    }
+    if let curPrefix = turnIdSessionTurnPrefix(current.turnId),
+       let inPrefix = turnIdSessionTurnPrefix(incomingTurnId),
+       curPrefix == inPrefix {
+        return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(current.turnId)
+    }
+    return false
 }
 func liveTurnHasOutput(_ live: LiveTurn?) -> Bool {
     guard let live else { return false }

@@ -4,10 +4,13 @@ import {
   applyToolUseEvent,
   applyTurnChunkEvent,
   applyTurnPlanEvent,
+  applyTurnSteeredEvent,
   buildLinearTimeline,
   clearLiveTurn,
   hydrateLiveTurnsFromBots,
+  isStaleLiveTurnEvent,
   mergeLiveTurnFromStatus,
+  parseTurnSteerEpoch,
   visibleLiveTimelineItems,
 } from './liveTurn.ts';
 
@@ -510,4 +513,74 @@ test('buildLinearTimeline suppresses standalone NO_REPLY prose markers', () => {
     interimOrder: 1,
   });
   assert.equal(buildLinearTimeline(normal[BOT]).length, 1);
+});
+
+test('turn_steered transitions anchor smoothly and rejects stale pre-steer epochs', () => {
+  assert.equal(parseTurnSteerEpoch('s1:2:1000'), 0);
+  assert.equal(parseTurnSteerEpoch('s1:2:2000:s1'), 1);
+  assert.equal(parseTurnSteerEpoch('s1:2:3000:s12'), 12);
+
+  let map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 's1:2:1000',
+    sessionId: 's1',
+    turn: 2,
+    startedAt: 1000,
+    afterMessageId: 'u1',
+    text: 'Pre-steer output',
+  });
+
+  // turn_steered advances turnId and anchors under steered user message u2.
+  map = applyTurnSteeredEvent(map, BOT, {
+    botId: BOT,
+    messageId: 'u2',
+    sessionId: 's1',
+    turn: 2,
+    turnId: 's1:2:2000:s1',
+    afterMessageId: 'u2',
+    startedAt: 2000,
+  });
+  assert.equal(map[BOT].turnId, 's1:2:2000:s1');
+  assert.equal(map[BOT].afterMessageId, 'u2');
+
+  // Delayed pre-steer chunk / tool / status from epoch 0 must NOT jump back to u1.
+  assert.equal(isStaleLiveTurnEvent(map[BOT], 's1:2:1000', 's1', 2), true);
+  map = applyTurnChunkEvent(map, BOT, {
+    botId: BOT,
+    turnId: 's1:2:1000',
+    sessionId: 's1',
+    turn: 2,
+    afterMessageId: 'u1',
+    chunk: 'stale chunk',
+  });
+  assert.equal(map[BOT].turnId, 's1:2:2000:s1');
+  assert.equal(map[BOT].afterMessageId, 'u2');
+  assert.equal(map[BOT].text, '');
+
+  // Same-epoch turn_steered preserves accumulated post-steer streaming text.
+  map = applyTurnChunkEvent(map, BOT, {
+    botId: BOT,
+    turnId: 's1:2:2000:s1',
+    sessionId: 's1',
+    turn: 2,
+    chunk: 'Post-steer stream',
+  });
+  map = applyTurnSteeredEvent(map, BOT, {
+    botId: BOT,
+    messageId: 'u2',
+    sessionId: 's1',
+    turn: 2,
+    turnId: 's1:2:2000:s1',
+    afterMessageId: 'u2',
+  });
+  assert.equal(map[BOT].text, 'Post-steer stream');
+  assert.equal(map[BOT].afterMessageId, 'u2');
+
+  // Task steer events must not touch bot liveTurn.
+  const untouched = applyTurnSteeredEvent(map, BOT, {
+    botId: BOT,
+    taskId: 'tsk_1',
+    messageId: 'u9',
+    turnId: 's1:2:9999:s9',
+  });
+  assert.equal(untouched, map);
 });

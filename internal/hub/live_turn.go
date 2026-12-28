@@ -443,7 +443,7 @@ func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, proc
 		return fallback, ""
 	}
 	postToolProse := ""
-	zzSet((l.sawTool || len(l.Segments) > 0) && !l.proseSealed, &postToolProse, strings.TrimSpace(l.activeProseFull))
+	zzSet((l.sawTool || len(l.Segments) > 0 || l.hadSteerCheckpoint) && !l.proseSealed, &postToolProse, strings.TrimSpace(l.activeProseFull))
 	finalText = zzPick(postToolProse != "" && (fallback == "" || strings.HasSuffix(fallback, postToolProse)), postToolProse, fallback)
 	var recoveredSeq int64
 	if isNoReplyMarker(finalText) {
@@ -519,8 +519,12 @@ func (h *Hub) checkpointLiveTurnForBoundary(lane *botLane, botID, sessionID stri
 	lane.stopLiveTimerLocked()
 	snap := lane.live.clone()
 	tools := append([]string(nil), snap.Tools...)
+	prose := strings.TrimSpace(snap.activeProseFull)
+	if isNoReplyMarker(prose) || IsLeakedControlTagFragment(prose) {
+		prose = ""
+	}
 	trace := snap.extractCheckpointTrace()
-	hasContent := len(tools) > 0 || trace != ""
+	hasContent := len(tools) > 0 || trace != "" || prose != ""
 	if !emitAgentReply && !hasContent && boundaryMsgID == "" {
 		lane.liveMu.Unlock()
 		return false
@@ -557,19 +561,72 @@ func (h *Hub) checkpointLiveTurnForBoundary(lane *botLane, botID, sessionID stri
 	lane.liveMu.Unlock()
 	if emitAgentReply && hasContent {
 		// Ensure any pending initial user message in this turn is marked read before
-		// emitting the checkpoint agent_reply so DB/SSE order never shows Sent under a reply.
+		// emitting the checkpoint message so DB/SSE order never shows Sent under a reply.
 		h.markLaneInitialRead(lane)
 		durMs := max(int64(0), nowMs-snap.StartedAt)
-		h.appendMessage(state.ChatMessage{
-			BotID:      botID,
-			SessionID:  effSessID,
-			Turn:       effTurn,
-			Role:       "agent_reply",
-			From:       "bot:" + botID,
-			Text:       trace,
-			Tools:      tools,
-			DurationMs: durMs,
-		})
+		originHost := strings.TrimSpace(h.HostID())
+		if prose != "" {
+			h.appendMessage(state.ChatMessage{
+				BotID:      botID,
+				SessionID:  effSessID,
+				Turn:       effTurn,
+				Role:       "assistant",
+				From:       "bot:" + botID,
+				Text:       prose,
+				Tools:      tools,
+				DurationMs: durMs,
+				OriginHost: originHost,
+			})
+		} else {
+			h.appendMessage(state.ChatMessage{
+				BotID:      botID,
+				SessionID:  effSessID,
+				Turn:       effTurn,
+				Role:       "agent_reply",
+				From:       "bot:" + botID,
+				Text:       trace,
+				Tools:      tools,
+				DurationMs: durMs,
+				OriginHost: originHost,
+			})
+		}
+	}
+	return true
+}
+
+// isStreamingFinalProse reports whether the active live turn is currently streaming
+// visible final prose (InterimKind == "prose", non-empty prose, not sealed by a tool
+// or text break, and no newer tool step or active approval/question pause).
+// When true, incoming mid-turn steers safely degrade to queued_front so the finishing
+// prose completes and persists intact instead of racing or being truncated.
+func (l *botLane) isStreamingFinalProse() bool {
+	if l == nil {
+		return false
+	}
+	l.cancelMu.Lock()
+	pg := l.activePauseGroup
+	l.cancelMu.Unlock()
+	if pg != nil && pg.IsPaused() {
+		return false
+	}
+	l.liveMu.Lock()
+	defer l.liveMu.Unlock()
+	lt := l.live
+	if lt == nil || lt.InterimKind != "prose" || lt.proseSealed {
+		return false
+	}
+	if n := len(lt.Steps); n > 0 {
+		lastOrder := lt.Steps[n-1].Order
+		if lastOrder > 0 && (lt.InterimOrder <= 0 || lastOrder >= lt.InterimOrder) {
+			return false
+		}
+	}
+	prose := strings.TrimSpace(lt.activeProseStringLocked())
+	if prose == "" {
+		prose = strings.TrimSpace(lt.InterimText)
+	}
+	if prose == "" || isNoReplyMarker(prose) || IsLeakedControlTagFragment(prose) {
+		return false
 	}
 	return true
 }

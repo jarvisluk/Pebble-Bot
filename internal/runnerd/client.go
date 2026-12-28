@@ -617,7 +617,7 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 							default:
 								err = harness.ErrSteerTurnInactive
 							}
-						case <-time.After(8 * time.Second):
+						case <-time.After(4 * time.Second):
 							pendingSteerMu.Lock()
 							delete(pendingSteers, reqID)
 							pendingSteerMu.Unlock()

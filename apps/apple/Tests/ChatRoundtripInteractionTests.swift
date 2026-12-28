@@ -868,5 +868,29 @@ enum ChatRoundtripInteractionTests {
         } else {
             expect(false, "CaseI: live_usage decoded")
         }
+
+        // 9. SSEEventDecoder decodes turn_steered & isStaleLiveTurnEvent rejects pre-steer epochs
+        expectEqual(parseTurnSteerEpoch("s1:2:1000"), 0, "CaseI: epoch 0")
+        expectEqual(parseTurnSteerEpoch("s1:2:2000:s1"), 1, "CaseI: epoch 1")
+        let steeredLive = LiveTurn(turnId: "s1:2:2000:s1", sessionId: "s1", turn: 2, startedAt: 2000, afterMessageId: "u2")
+        expectEqual(
+            isStaleLiveTurnEvent(current: steeredLive, incomingTurnId: "s1:2:1000", incomingSessionId: "s1", incomingTurn: 2),
+            true,
+            "CaseI: pre-steer epoch 0 rejected as stale against epoch 1"
+        )
+        expectEqual(
+            isStaleLiveTurnEvent(current: steeredLive, incomingTurnId: "s1:2:3000:s2", incomingSessionId: "s1", incomingTurn: 2),
+            false,
+            "CaseI: newer steer epoch 2 accepted"
+        )
+        let steeredJSON = Data(#"{"seq":78,"payload":{"botId":"bot1","messageId":"u2","sessionId":"s1","turn":2,"turnId":"s1:2:2000:s1","afterMessageId":"u2","startedAt":2000}}"#.utf8)
+        let decodedSteered = SSEEventDecoder.decode(event: "turn_steered", rawData: steeredJSON, decoder: JSONDecoder())
+        if case let .turnSteered(sp)? = decodedSteered?.event {
+            expectEqual(sp.botId, "bot1", "CaseI: turn_steered botId decoded")
+            expectEqual(sp.turnId, "s1:2:2000:s1", "CaseI: turn_steered turnId decoded")
+            expectEqual(sp.afterMessageId, "u2", "CaseI: turn_steered afterMessageId decoded")
+        } else {
+            expect(false, "CaseI: turn_steered decoded")
+        }
     }
 }

@@ -510,7 +510,32 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
             }
         }
-        "agent_reply" -> { if (store.resolvedUIMode.chatFlag("tools")) { AgentReplyBubble(store = store, msg = msg, botId = botId, inSidebar = inSidebar, compact = compact, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }, modifier = modifier.testTag("chat.message.agent_reply")) } }
+        "agent_reply" -> {
+            val hasTools = msg.tools.orEmpty().any { it.isNotBlank() }
+            val hasText = msg.body.isNotBlank()
+            if (store.resolvedUIMode.chatFlag("tools")) {
+                AgentReplyBubble(store = store, msg = msg, botId = botId, inSidebar = inSidebar, compact = compact, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }, modifier = modifier.testTag("chat.message.agent_reply"))
+            } else if (!hasTools && hasText) {
+                val clock = remember(msg.createdAt) { formatClockTime(msg.createdAt) }
+                val msgCtx = remember(msg.role, msg.originHost) { MarkdownMessageContext(role = msg.role, originHost = msg.originHost) }
+                ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) {
+                    Surface(
+                        modifier = Modifier.testTag("chat.message.agent_reply"),
+                        color = p.card,
+                        shape = bubbleShape,
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides msgCtx) {
+                                MarkdownText(text = msg.body, selectable = !hasActionMenu)
+                            }
+                            if (clock.isNotEmpty()) {
+                                Text(text = clock, color = p.mute, fontSize = PebbleFont.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         "bot_out", "bot_in" -> {
             val isOut = msg.role == "bot_out"; val rawPeer = (if (isOut) msg.to else msg.from).orEmpty().removePrefix("bot:"); val senderId = if (isOut) botId.ifEmpty { rawPeer } else rawPeer; val senderIdx = store.botIndexOf(senderId).coerceAtLeast(0); val senderBot = store.bots.getOrNull(senderIdx); val senderPal = p.bot(senderId, senderIdx, senderBot?.color)
             val allPeerMedia = msg.media.orEmpty()

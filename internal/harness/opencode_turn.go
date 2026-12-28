@@ -15,6 +15,15 @@ import (
 	"time"
 )
 
+const defaultOpenCodeSteerTimeout = 3 * time.Second
+
+func (h *OpenCodeHarness) effectiveSteerTimeout() time.Duration {
+	if h != nil && h.steerTimeout > 0 {
+		return h.steerTimeout
+	}
+	return defaultOpenCodeSteerTimeout
+}
+
 type ocDeltaEvent struct {
 	ExecutionID string `json:"executionID"`
 	Delta       string `json:"delta"`
@@ -779,6 +788,10 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return nil, nil, false
 		}
 	}
+	turnLoopCtx, cancelTurnLoop := context.WithCancel(ctx)
+	defer cancelTurnLoop()
+	steerDoneCh := make(chan bool)
+	inFlightSteers := 0
 	steerCh := opts.SteerCh
 	zzSet(isCompact || opts.isTextOnly(), &steerCh, nil)
 	for {
@@ -788,46 +801,64 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				steerCh = nil
 				continue
 			}
-			var sFiles []map[string]any
-			sImgCount := 0
-			for _, att := range req.Attachments {
-				if att.Path != "" {
-					filePath := att.Path
-					if att.Kind == "image" {
-						sImgCount++
-						if sImgCount <= caps.effectiveMaxImages() {
-							filePath = prepareLocalImagePath(att, caps)
+			inFlightSteers++
+			steerTracker.begin(nil, "")
+			markStepBoundary()
+			zzSet(streamedText || len(texts) > 0 || lastStepText != "", &needTextBreak, true)
+			go func(r SteerRequest) {
+				var sFiles []map[string]any
+				sImgCount := 0
+				for _, att := range r.Attachments {
+					if att.Path != "" {
+						filePath := att.Path
+						if att.Kind == "image" {
+							sImgCount++
+							if sImgCount <= caps.effectiveMaxImages() {
+								filePath = prepareLocalImagePath(att, caps)
+							}
 						}
+						sFiles = append(sFiles, map[string]any{"uri": "file://" + filePath, "name": att.Name})
 					}
-					sFiles = append(sFiles, map[string]any{"uri": "file://" + filePath, "name": att.Name})
 				}
-			}
-			steerBody := map[string]any{"text": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps)}
-			applyOpenCodeVariant(steerBody, bot)
-			if len(sFiles) > 0 {
-				steerBody["files"] = sFiles
-			}
-			sctx, scancel := context.WithTimeout(ctx, 10*time.Second)
-			_, _, steerErr := api.doRaw(sctx, http.MethodPost, "/api/session/"+sid+"/prompt", steerBody)
-			scancel()
-			if steerErr == nil {
-				steerTracker.begin(nil, "")
-				markStepBoundary()
-				zzSet(streamedText || len(texts) > 0 || lastStepText != "", &needTextBreak, true)
-			}
-			if req.ResultCh != nil {
+				steerBody := map[string]any{"text": AppendAttachmentContextWithCaps(r.Prompt, r.Attachments, caps)}
+				applyOpenCodeVariant(steerBody, bot)
+				if len(sFiles) > 0 {
+					steerBody["files"] = sFiles
+				}
+				sctx, scancel := context.WithTimeout(ctx, h.effectiveSteerTimeout())
+				_, _, steerErr := api.doRaw(sctx, http.MethodPost, "/api/session/"+sid+"/prompt", steerBody)
+				scancel()
+				resErr := steerErr
+				if resErr != nil && ctx.Err() == nil && (sctx.Err() == context.DeadlineExceeded || turnLoopCtx.Err() != nil) {
+					resErr = ErrSteerTurnInactive
+				}
 				select {
-				case req.ResultCh <- steerErr:
-				default:
+				case steerDoneCh <- (resErr == nil):
+				case <-turnLoopCtx.Done():
 				}
+				if r.ResultCh != nil {
+					select {
+					case r.ResultCh <- resErr:
+					default:
+					}
+				}
+			}(req)
+		case ok := <-steerDoneCh:
+			if inFlightSteers > 0 {
+				inFlightSteers--
+			}
+			if !ok && inFlightSteers == 0 {
+				steerTracker.reset()
 			}
 		case <-srv.down:
+			cancelTurnLoop()
 			cancelAllForms()
 			cancelAllPerms()
 			partial.Text = finalText()
 			timing.applyTo(ctx, partial)
 			return partial, fmt.Errorf("opencode server stopped for bot %q", bot.ID)
 		case <-ctx.Done():
+			cancelTurnLoop()
 			cancelAllForms()
 			cancelAllPerms()
 			partial.Text = finalText()

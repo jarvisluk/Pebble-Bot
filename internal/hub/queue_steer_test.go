@@ -783,3 +783,284 @@ func TestMarkLaneMessagesBotReadNotifiesLocalSync(t *testing.T) {
 		return cnt >= 2
 	})
 }
+
+func TestSteerDuringFinalProseDegradesToQueuedFront(t *testing.T) {
+	t.Parallel()
+	proseStarted := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var turnCount int
+	var mu sync.Mutex
+	var prompts []string
+	var steered []string
+	th := &steerTestHarness{
+		kind:          "steer-final-prose-degrade",
+		supportsSteer: true,
+		customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			turnCount++
+			n := turnCount
+			prompts = append(prompts, opts.Prompt)
+			mu.Unlock()
+			if n == 1 {
+				if opts.OnText != nil {
+					opts.OnText("Streaming the final answer now...")
+				}
+				close(proseStarted)
+			waitT1:
+				for {
+					select {
+					case req := <-opts.SteerCh:
+						mu.Lock()
+						steered = append(steered, req.Prompt)
+						mu.Unlock()
+						if req.ResultCh != nil {
+							req.ResultCh <- nil
+						}
+					case <-releaseTurn1:
+						break waitT1
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				if opts.OnText != nil {
+					opts.OnText(" all done.")
+				}
+				return &harness.TurnResult{Text: "Streaming the final answer now... all done."}, nil
+			}
+			return &harness.TurnResult{Text: "second reply"}, nil
+		},
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+	tbMustf(t, tbDrop1(h.SendAsyncWithReceipt("alpha", "first question", SendOptions{Source: "web"})), "first send: %v")
+	select {
+	case <-proseStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for final prose stream")
+	}
+
+	// Direct steer while final prose is streaming must degrade to queued_front.
+	recSteer, err := h.SendAsyncWithReceipt("alpha", "follow up while streaming", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	tbFailIf(t, err != nil, "follow up send failed: %v", err)
+	tbFailIf(t, recSteer.AppliedMode != AppliedDeliveryQueuedFront || recSteer.QueueItemID == 0, "expected queued_front during final prose streaming, got %+v", recSteer)
+
+	// Explicitly steering a queued item while final prose is streaming also stays queued_front.
+	qRec, err := h.SendAsyncWithReceipt("alpha", "queued item", SendOptions{Source: "web", DeliveryMode: DeliveryModeQueue})
+	tbFailIf(t, err != nil || qRec.AppliedMode != AppliedDeliveryQueued, "queue send failed: %+v err=%v", qRec, err)
+	promoteRec, err := h.SteerBotQueueItem(context.Background(), "alpha", qRec.QueueItemID)
+	tbFailIf(t, err != nil || promoteRec.AppliedMode != AppliedDeliveryQueuedFront, "expected SteerBotQueueItem during final prose to degrade to queued_front, got %+v err=%v", promoteRec, err)
+
+	close(releaseTurn1)
+	waitCondition(t, 10*time.Second, "all turns completed", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(prompts) == 3
+	})
+	mu.Lock()
+	steeredCount := len(steered)
+	mu.Unlock()
+	tbFailIf(t, steeredCount != 0, "expected 0 mid-turn steers during final prose, got %d", steeredCount)
+
+	waitCondition(t, 10*time.Second, "first full assistant reply persisted intact", func() bool {
+		msgs, _ := store.ListMessages("alpha", 20)
+		for _, m := range msgs {
+			if m.Role == "assistant" && m.Text == "Streaming the final answer now... all done." {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func TestSteerCheckpointPersistsStreamedProseAsAssistantAndAnchorsLiveTurn(t *testing.T) {
+	t.Parallel()
+	toolActive := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	th := &steerTestHarness{
+		kind:          "steer-checkpoint-prose-role",
+		supportsSteer: true,
+		customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnText != nil {
+				opts.OnText("Pre-tool visible prose update")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("shell")
+			}
+			close(toolActive)
+			for {
+				select {
+				case req, ok := <-opts.SteerCh:
+					if !ok {
+						opts.SteerCh = nil
+						continue
+					}
+					if req.ResultCh != nil {
+						req.ResultCh <- nil
+					}
+				case <-releaseTurn:
+					if opts.OnText != nil {
+						opts.OnText("Post-steer final reply")
+					}
+					return &harness.TurnResult{Text: "Post-steer final reply"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		},
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	tbMustf(t, tbDrop1(h.SendAsyncWithReceipt("alpha", "initial request", SendOptions{Source: "web"})), "initial send: %v")
+	select {
+	case <-toolActive:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for active tool")
+	}
+
+	// Steer during active tool execution: prose was already streamed before tool, so checkpoint must save it as visible assistant.
+	steerRec, err := h.SendAsyncWithReceipt("alpha", "new direction", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	tbFailIf(t, err != nil || steerRec.AppliedMode != AppliedDeliverySteered || steerRec.MessageID == "", "steer failed: %+v err=%v", steerRec, err)
+
+	stAfter, err := h.Status("alpha")
+	tbFailIf(t, err != nil || len(stAfter) != 1 || stAfter[0].LiveTurn == nil, "missing live turn after steer: %+v err=%v", stAfter, err)
+	tbFailIf(t, stAfter[0].LiveTurn.AfterMessageID != steerRec.MessageID, "liveTurn.AfterMessageID=%q, want %q", stAfter[0].LiveTurn.AfterMessageID, steerRec.MessageID)
+
+	msgsMid, err := store.ListMessages("alpha", 20)
+	tbFailIf(t, err != nil || len(msgsMid) != 3, "expected [user1, assistant checkpoint, user2], got %d err=%v: %+v", len(msgsMid), err, msgsMid)
+	tbFailIf(t, msgsMid[1].Role != "assistant" || msgsMid[1].Text != "Pre-tool visible prose update", "expected pre-steer prose checkpointed as role=assistant, got role=%q text=%q", msgsMid[1].Role, msgsMid[1].Text)
+
+	// Verify turn_steered event carries turnId and afterMessageId.
+	var sawSteeredEvt bool
+	for !sawSteeredEvt {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "turn_steered" && ev.BotID == "alpha" {
+				if payload, ok := ev.Payload.(map[string]any); ok {
+					if payload["afterMessageId"] == steerRec.MessageID && payload["turnId"] == stAfter[0].LiveTurn.TurnID {
+						sawSteeredEvt = true
+					}
+				}
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for turn_steered event with turnId and afterMessageId")
+		}
+	}
+
+	// Also verify SteerBotQueueItem anchors liveTurn.AfterMessageID to the steered user message.
+	qRec, err := h.SendAsyncWithReceipt("alpha", "queued to steer", SendOptions{Source: "web", DeliveryMode: DeliveryModeQueue})
+	tbFailIf(t, err != nil || qRec.AppliedMode != AppliedDeliveryQueued, "queue send failed: %+v err=%v", qRec, err)
+	qSteerRec, err := h.SteerBotQueueItem(context.Background(), "alpha", qRec.QueueItemID)
+	tbFailIf(t, err != nil || qSteerRec.AppliedMode != AppliedDeliverySteered || qSteerRec.MessageID == "", "SteerBotQueueItem failed: %+v err=%v", qSteerRec, err)
+	stAfter2, _ := h.Status("alpha")
+	tbFailIf(t, len(stAfter2) != 1 || stAfter2[0].LiveTurn == nil || stAfter2[0].LiveTurn.AfterMessageID != qSteerRec.MessageID, "expected liveTurn anchored after SteerBotQueueItem msg %q, got %+v", qSteerRec.MessageID, stAfter2)
+
+	close(releaseTurn)
+	waitCondition(t, 10*time.Second, "final assistant message persisted", func() bool {
+		msgs, _ := store.ListMessages("alpha", 20)
+		for _, m := range msgs {
+			if m.Role == "assistant" && m.Text == "Post-steer final reply" {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func TestTurnCancelAndErrorPreserveVisibleStreamedProseAsAssistant(t *testing.T) {
+	t.Parallel()
+	t.Run("user_cancel_preserves_streamed_prose", func(t *testing.T) {
+		t.Parallel()
+		streamed := make(chan struct{})
+		th := &steerTestHarness{
+			kind:          "cancel-prose",
+			supportsSteer: false,
+			customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				if opts.OnText != nil {
+					opts.OnText("Halfway streamed visible answer")
+				}
+				close(streamed)
+				<-ctx.Done()
+				return &harness.TurnResult{Text: "Halfway streamed visible answer"}, ctx.Err()
+			},
+		}
+		h, store := newQueueSteerTestHub(t, th, config.RunningSendModeQueue)
+		tbMustf(t, tbDrop1(h.SendAsyncWithReceipt("alpha", "explain", SendOptions{Source: "web"})), "send: %v")
+		select {
+		case <-streamed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for streamed prose")
+		}
+		interrupted, err := h.Interrupt("alpha")
+		tbFailIf(t, err != nil || !interrupted, "Interrupt failed: interrupted=%v err=%v", interrupted, err)
+		waitCondition(t, 10*time.Second, "partial assistant and Stopped persisted", func() bool {
+			msgs, _ := store.ListMessages("alpha", 20)
+			var sawAssistant, sawStopped bool
+			for _, m := range msgs {
+				if m.Role == "assistant" && m.Text == "Halfway streamed visible answer" {
+					sawAssistant = true
+				}
+				if m.Role == "system" && m.Text == "Stopped" {
+					sawStopped = true
+				}
+			}
+			return sawAssistant && sawStopped
+		})
+	})
+
+	t.Run("terminal_error_preserves_streamed_prose_and_hides_no_reply", func(t *testing.T) {
+		t.Parallel()
+		var call int
+		var mu sync.Mutex
+		th := &steerTestHarness{
+			kind:          "error-prose",
+			supportsSteer: false,
+			customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				mu.Lock()
+				call++
+				n := call
+				mu.Unlock()
+				if n == 1 {
+					if opts.OnText != nil {
+						opts.OnText("Visible progress before backend failure")
+					}
+					return nil, errors.New("synthetic fatal error")
+				}
+				if opts.OnText != nil {
+					opts.OnText("NO_REPLY")
+				}
+				return &harness.TurnResult{Text: "NO_REPLY"}, errors.New("synthetic fatal error 2")
+			},
+		}
+		h, store := newQueueSteerTestHub(t, th, config.RunningSendModeQueue)
+		tbMustf(t, tbDrop1(h.SendAsyncWithReceipt("alpha", "run 1", SendOptions{Source: "web"})), "send 1: %v")
+		waitCondition(t, 10*time.Second, "error 1 persisted visible assistant prose", func() bool {
+			msgs, _ := store.ListMessages("alpha", 20)
+			var sawAssistant, sawErr bool
+			for _, m := range msgs {
+				if m.Role == "assistant" && m.Text == "Visible progress before backend failure" {
+					sawAssistant = true
+				}
+				if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, "synthetic fatal error") {
+					sawErr = true
+				}
+			}
+			return sawAssistant && sawErr
+		})
+
+		tbMustf(t, tbDrop1(h.SendAsyncWithReceipt("alpha", "run 2", SendOptions{Source: "web"})), "send 2: %v")
+		waitCondition(t, 10*time.Second, "error 2 completed", func() bool {
+			msgs, _ := store.ListMessages("alpha", 20)
+			for _, m := range msgs {
+				if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, "synthetic fatal error 2") {
+					return true
+				}
+			}
+			return false
+		})
+		msgs, _ := store.ListMessages("alpha", 20)
+		for _, m := range msgs {
+			tbFailIf(t, m.Role == "assistant" && strings.Contains(m.Text, "NO_REPLY"), "NO_REPLY must never be promoted to assistant: %+v", m)
+		}
+	})
+}

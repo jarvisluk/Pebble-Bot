@@ -274,8 +274,62 @@ internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn {
     )
 }
 
+internal fun parseTurnSteerEpoch(turnId: String?): Int {
+    if (turnId.isNullOrEmpty()) return 0
+    val idx = turnId.lastIndexOf(":s")
+    if (idx < 0 || idx + 2 >= turnId.length) return 0
+    var n = 0
+    for (i in (idx + 2) until turnId.length) {
+        val ch = turnId[i]
+        if (ch < '0' || ch > '9') return 0
+        n = n * 10 + (ch - '0')
+    }
+    return n
+}
+
+private fun turnIdSessionTurnPrefix(turnId: String): String {
+    val first = turnId.indexOf(':')
+    if (first <= 0) return ""
+    val second = turnId.indexOf(':', first + 1)
+    if (second <= first + 1) return ""
+    return turnId.substring(0, second + 1)
+}
+
+internal fun isStaleLiveTurnEvent(
+    existing: LiveTurn?,
+    incomingTurnId: String,
+    incomingSessionId: String?,
+    incomingTurn: Int?,
+): Boolean {
+    if (existing == null || existing.turnId.isEmpty() || incomingTurnId.isEmpty() || existing.turnId == incomingTurnId) {
+        return false
+    }
+    val curSession = existing.sessionId.orEmpty()
+    val inSession = incomingSessionId.orEmpty()
+    val sameSession = curSession.isEmpty() || inSession.isEmpty() || curSession == inSession
+    if (!sameSession) return false
+    val curTurn = existing.turn ?: 0
+    val inTurn = incomingTurn ?: 0
+    if (curTurn > 0 && inTurn > 0) {
+        if (inTurn < curTurn) return true
+        if (inTurn == curTurn) {
+            return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId)
+        }
+        return false
+    }
+    val curPrefix = turnIdSessionTurnPrefix(existing.turnId)
+    val inPrefix = turnIdSessionTurnPrefix(incomingTurnId)
+    if (curPrefix.isNotEmpty() && curPrefix == inPrefix) {
+        return parseTurnSteerEpoch(incomingTurnId) < parseTurnSteerEpoch(existing.turnId)
+    }
+    return false
+}
+
 internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): LiveTurn? {
     if (incoming == null || incoming.turnId.isEmpty()) return null
+    if (isStaleLiveTurnEvent(existing, incoming.turnId, incoming.sessionId, incoming.turn)) {
+        return existing
+    }
     val normalized = liveTurnStateFromStatus(incoming)
     if (existing == null || existing.turnId != normalized.turnId) {
         return normalized
@@ -375,6 +429,11 @@ internal fun reduceToolUseEvent(
 ): LiveTurn {
     val tool = p.strField("tool")
     val turnId = p.strField("turnId")
+    val inSessionId = p.strField("sessionId").ifEmpty { null }
+    val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
+    if (existing != null && isStaleLiveTurnEvent(existing, turnId, inSessionId, inTurn)) {
+        return existing
+    }
     val sameTurn = existing != null && (turnId.isEmpty() || existing.turnId.isEmpty() || turnId == existing.turnId)
     val rawSeq = p.numField("seq", 0L)
     val order = p.numField("order", 0L)
@@ -485,12 +544,8 @@ internal fun reduceTurnChunkEvent(
     val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
     val startedAt = p.positiveNumField("startedAt", nowMs)
     val inAfterMessageId = p.strField("afterMessageId").ifEmpty { null }
-    if (existing != null && existing.turnId.isNotEmpty() && existing.turnId != turnId) {
-        val sameSession = !inSessionId.isNullOrEmpty() && !existing.sessionId.isNullOrEmpty() && inSessionId == existing.sessionId
-        val existingTurn = existing.turn ?: 0
-        if (sameSession && inTurn != null && inTurn > 0 && existingTurn > 0 && inTurn < existingTurn) {
-            return existing
-        }
+    if (isStaleLiveTurnEvent(existing, turnId, inSessionId, inTurn)) {
+        return existing
     }
     return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
         val merged = if (chunk.isNotEmpty()) {
@@ -1183,6 +1238,51 @@ internal fun reconcileLiveTurnsFromBots(
 
 internal fun PebbleStore.syncLiveTurnsFromBots(list: List<BotStatus>) {
     reconcileLiveTurnsFromBots(liveTurns, tools, list)
+}
+
+internal fun reduceTurnSteeredEvent(
+    existing: LiveTurn?,
+    p: JsonObject,
+    nowMs: Long = System.currentTimeMillis(),
+): LiveTurn? {
+    if (p.strField("taskId").isNotEmpty()) return existing
+    val nextAfterId = p.strField("afterMessageId").ifEmpty { p.strField("messageId") }.ifEmpty { null }
+    val nextTurnId = p.strField("turnId")
+    if (nextAfterId == null && nextTurnId.isEmpty()) return existing
+    val inSessionId = p.strField("sessionId").ifEmpty { null }
+    val inTurn = (p["turn"] as? JsonPrimitive)?.longOrNull?.toInt()
+    if (existing != null && nextTurnId.isNotEmpty() && isStaleLiveTurnEvent(existing, nextTurnId, inSessionId, inTurn)) {
+        return existing
+    }
+    val startedAt = p.positiveNumField("startedAt", nowMs)
+    if (existing != null && (nextTurnId.isEmpty() || existing.turnId == nextTurnId || existing.turnId.isEmpty())) {
+        return existing.copy(
+            turnId = nextTurnId.ifEmpty { existing.turnId },
+            sessionId = inSessionId ?: existing.sessionId,
+            turn = inTurn ?: existing.turn,
+            startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            afterMessageId = nextAfterId ?: existing.afterMessageId,
+        )
+    }
+    return LiveTurn(
+        turnId = nextTurnId,
+        sessionId = inSessionId ?: existing?.sessionId,
+        turn = inTurn ?: existing?.turn,
+        startedAt = startedAt,
+        afterMessageId = nextAfterId ?: existing?.afterMessageId,
+    )
+}
+
+internal fun PebbleStore.applyTurnSteeredEvent(botId: String, p: JsonObject) {
+    if (p.strField("taskId").isNotEmpty()) return
+    val prevTurnId = liveTurns[botId]?.turnId.orEmpty()
+    val next = reduceTurnSteeredEvent(liveTurns[botId], p) ?: return
+    if (next != liveTurns[botId]) {
+        liveTurns[botId] = next
+    }
+    if (prevTurnId.isNotEmpty() && next.turnId.isNotEmpty() && prevTurnId != next.turnId) {
+        tools.remove(botId)
+    }
 }
 
 internal fun PebbleStore.applyToolUseEvent(botId: String, p: JsonObject) {

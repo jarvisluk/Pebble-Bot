@@ -262,9 +262,23 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
     when (type) {
         "message" -> {
             val bid = p["botId"]?.asDisplayString() ?: return; val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return
+            fun isBeforeLiveAnchor(msgId: String, afterId: String?): Boolean {
+                if (msgId.isEmpty() || afterId.isNullOrEmpty() || msgId == afterId) return false
+                val list = msgs[bid] ?: return false
+                var msgIdx = -1
+                var afterIdx = -1
+                for (i in list.lastIndex downTo 0) {
+                    val id = list[i].id
+                    if (afterIdx < 0 && id == afterId) afterIdx = i
+                    if (msgIdx < 0 && id == msgId) msgIdx = i
+                    if (afterIdx >= 0 && msgIdx >= 0) break
+                }
+                return afterIdx >= 0 && msgIdx >= 0 && msgIdx < afterIdx
+            }
             if (m.role == "agent_reply") {
                 val prevLive = liveTurns[bid]
                 val matchesLive = prevLive != null &&
+                    !isBeforeLiveAnchor(m.id, prevLive.afterMessageId) &&
                     (prevLive.turn == null || prevLive.turn <= 0 || m.turn == null || m.turn <= 0 || m.turn == prevLive.turn) &&
                     (prevLive.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
                 if (matchesLive) { liveTurnHandoffJobs.remove(bid)?.cancel(); val prevKey = prevLive.turnId.takeIf { it.isNotEmpty() } ?: "live_$bid"; if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }; clearLiveTurn(bid); tools.remove(bid) }
@@ -274,7 +288,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                     (m.contextTokens ?: 0) > 0 ||
                     !m.tools.isNullOrEmpty()
                 val prevLive = liveTurns[bid]
-                val sameTurn = prevLive != null && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn && (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
+                val sameTurn = prevLive != null && !isBeforeLiveAnchor(m.id, prevLive.afterMessageId) && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn && (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
                 val inHandoffGrace = liveTurnHandoffJobs[bid]?.isActive == true
                 if (prevLive != null && ((isTurnFinal && sameTurn) || inHandoffGrace)) {
                     liveTurnHandoffJobs.remove(bid)?.cancel()
@@ -448,6 +462,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = appendCappedTail(taskStreamText[taskId].orEmpty(), chunk, MAX_LIVE_TEXT_CHARS) } }
         "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; liveTurnHandoffJobs.remove(bid)?.cancel(); applyTurnChunkEvent(bid, p) }
         "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }
+        "turn_steered" -> {
+            val bid = p["botId"]?.asDisplayString() ?: return
+            if (p["taskId"]?.asDisplayString().orEmpty().isEmpty()) {
+                liveTurnHandoffJobs.remove(bid)?.cancel()
+                applyTurnSteeredEvent(bid, p)
+            }
+        }
         "task_tool_use" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); taskTools[taskId] = tool; taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1; appendTaskToolStep(taskId, p); val botId = cloneActivity.onTaskToolUse(taskId = taskId, botIdHint = p["botId"]?.asDisplayString(), tool = tool); if (botId != null) { syncBotActivityNotification(botId, preferredCloneTaskId = taskId, immediate = false); syncBackgroundService() } }
         "ripple_created", "ripple_updated" -> { val ripple = runCatching { HubJson.decodeFromJsonElement<Ripple>(p) }.getOrNull() ?: return; upsertRipple(ripple); rippleEventSeq[ripple.id] = (rippleEventSeq[ripple.id] ?: 0) + 1 }
         "ripple_post" -> { val post = runCatching { HubJson.decodeFromJsonElement<RipplePost>(p) }.getOrNull() ?: return; val cur = ripplePosts[post.rippleId]; val next = insertBySeqOrdered(cur, post, replaceOnDuplicate = false) { it.seq }; if (next !== cur) ripplePosts[post.rippleId] = next; rippleEventSeq[post.rippleId] = (rippleEventSeq[post.rippleId] ?: 0) + 1 }

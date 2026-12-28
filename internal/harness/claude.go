@@ -858,6 +858,11 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	defer cancelAllPerms()
 	var planTracker claudePlanTracker
 	var steerTracker steerReadTracker
+	openTools := make(map[string]bool)
+	sawTerminalAssistantNoTool := false
+	hasUnconsumedSteer := false
+	var steerSentMsgID, steerSentText string
+	var accumulatedPriorCost float64
 	sawSidechain := false
 	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
@@ -902,9 +907,24 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				steerCh = nil
 				continue
 			}
+			permMu.Lock()
+			activePermCount := len(activePerms)
+			permMu.Unlock()
+			if sawTerminalAssistantNoTool && len(openTools) == 0 && activePermCount == 0 {
+				if req.ResultCh != nil {
+					select {
+					case req.ResultCh <- ErrSteerTurnInactive:
+					default:
+					}
+				}
+				continue
+			}
 			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments, caps))
 			if sendErr == nil {
 				steerTracker.begin(nil, curStreamMsgID)
+				hasUnconsumedSteer = true
+				steerSentMsgID = curStreamMsgID
+				steerSentText = partialText()
 			}
 			zzSet(sendErr == nil && (len(texts) > 0 || streamedTextBuf.Len() > 0), &needTextBreak, true)
 			if req.ResultCh != nil {
@@ -940,6 +960,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				}
 				if fast.Event.Delta.Type == "text_delta" && fast.Event.Delta.Text != "" {
 					timing.markFirstEvent()
+					if hasUnconsumedSteer && (steerSentMsgID == "" || curStreamMsgID != steerSentMsgID) {
+						hasUnconsumedSteer = false
+					}
 					steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 					if needTextBreak {
 						if needTextBreak = false; opts.OnTextBreak != nil {
@@ -957,6 +980,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					}
 				} else if fast.Event.Delta.Type == "thinking_delta" && fast.Event.Delta.Thinking != "" {
 					timing.markFirstEvent()
+					sawTerminalAssistantNoTool = false
+					if hasUnconsumedSteer && (steerSentMsgID == "" || curStreamMsgID != steerSentMsgID) {
+						hasUnconsumedSteer = false
+					}
 					steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 					if opts.OnThought != nil {
 						opts.OnThought(fast.Event.Delta.Thinking)
@@ -1113,8 +1140,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				se := evt.Event
 				switch se.Type {
 				case "message_start":
+					sawTerminalAssistantNoTool = false
 					if se.Message != nil {
 						nextID := strings.TrimSpace(se.Message.ID)
+						if hasUnconsumedSteer && nextID != "" && nextID != steerSentMsgID {
+							hasUnconsumedSteer = false
+						}
 						steerTracker.onAgentActivity(nextID, opts.OnSteerConsumed)
 						zzSet(nextID != "" && curStreamMsgID != "" && nextID != curStreamMsgID && (len(texts) > 0 || streamedTextBuf.Len() > 0), &needTextBreak, true)
 						curStreamMsgID = nextID
@@ -1123,6 +1154,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					}
 				case "message_stop":
+					if len(openTools) == 0 && (len(texts) > 0 || streamedTextBuf.Len() > 0) {
+						sawTerminalAssistantNoTool = true
+					}
 					steerTracker.markStepBoundary()
 				case "content_block_start":
 					if se.ContentBlock == nil {
@@ -1158,6 +1192,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					case "tool_use":
 						sawToolUse = true
+						sawTerminalAssistantNoTool = false
+						if hasUnconsumedSteer && (steerSentMsgID == "" || curStreamMsgID != steerSentMsgID) {
+							hasUnconsumedSteer = false
+						}
 						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 						name := NormalizeToolDisplayName(se.ContentBlock.Name)
 						if name == "" {
@@ -1165,6 +1203,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 						id := strings.TrimSpace(se.ContentBlock.ID)
 						if id != "" {
+							openTools[id] = true
 							if streamedToolIDs[id] {
 								continue
 							}
@@ -1211,6 +1250,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if evt.Message != nil {
 					for _, c := range evt.Message.Content {
 						if c.Type == "tool_result" {
+							delete(openTools, strings.TrimSpace(c.ToolUseID))
 							timing.onToolEnd(c.ToolUseID)
 						}
 						if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
@@ -1219,6 +1259,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					}
 				}
 				if isUserEcho {
+					hasUnconsumedSteer = false
+					sawTerminalAssistantNoTool = false
 					steerTracker.confirmConsumed(opts.OnSteerConsumed)
 				} else {
 					steerTracker.markStepBoundary()
@@ -1250,7 +1292,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					}
 				}
 				msgID := strings.TrimSpace(evt.Message.ID)
-				alreadyStreamedText, sawAssistantText := streamedTextPending || (msgID != "" && streamedTextMsgIDs[msgID]), false
+				if hasUnconsumedSteer && msgID != "" && msgID != steerSentMsgID {
+					hasUnconsumedSteer = false
+				}
+				alreadyStreamedText, sawAssistantText, sawAssistantToolUse := streamedTextPending || (msgID != "" && streamedTextMsgIDs[msgID]), false, false
 				for _, c := range evt.Message.Content {
 					switch c.Type {
 					case "text":
@@ -1270,6 +1315,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					case "tool_use":
 						sawToolUse = true
+						sawAssistantToolUse = true
+						sawTerminalAssistantNoTool = false
 						name := NormalizeToolDisplayName(c.Name)
 						if name == "" {
 							continue
@@ -1279,6 +1326,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 						id := strings.TrimSpace(c.ID)
 						if id != "" {
+							openTools[id] = true
 							if streamedToolIDs[id] {
 								continue
 							}
@@ -1292,6 +1340,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							opts.OnToolUse(name)
 						}
 					}
+				}
+				if sawAssistantText && !sawAssistantToolUse && len(openTools) == 0 {
+					sawTerminalAssistantNoTool = true
 				}
 				if sawAssistantText {
 					streamedTextBuf.Reset()
@@ -1311,6 +1362,20 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					baseErr := fmt.Errorf("claude failed for bot %q: %s", bot.ID, evt.Result)
 					return partial, wrapClaudeResumeError(opts, acqInfo.Reused, partial.Text != "" || sawToolUse, baseErr, evt.Result)
 				}
+				if hasUnconsumedSteer {
+					resTrimmed := strings.TrimSpace(evt.Result)
+					isPreSteerResult := steerSentMsgID != "" || (resTrimmed != "" && resTrimmed == steerSentText)
+					if isPreSteerResult {
+						accumulatedPriorCost += evt.TotalCost
+						hasUnconsumedSteer = false
+						sawTerminalAssistantNoTool = false
+						steerSentMsgID, steerSentText = "", ""
+						curStreamMsgID = ""
+						needTextBreak = true
+						continue
+					}
+					hasUnconsumedSteer = false
+				}
 				zzSet((strings.TrimSpace(evt.Model)) != "", &runtimeModel, strings.TrimSpace(evt.Model))
 				if runtimeModel == "" && len(evt.ModelUsage) == 1 {
 					for k := range evt.ModelUsage {
@@ -1326,7 +1391,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if text == "" {
 					text = partialText()
 				}
-				usage := Usage{CostUSD: evt.TotalCost}
+				usage := Usage{CostUSD: accumulatedPriorCost + evt.TotalCost}
 				for _, id := range stepOrder {
 					su := stepUsages[id]
 					usage.RecordStepWithCacheTTL(su.InputTokens, su.OutputTokens, su.CacheReadTokens, su.CacheWriteTokens, su.CacheWrite1hTokens)

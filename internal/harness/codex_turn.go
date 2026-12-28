@@ -593,9 +593,13 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				}
 				continue
 			}
-			steerCtx, steerCancel := context.WithTimeout(ctx, 10*time.Second)
+			steerCtx, steerCancel := context.WithTimeout(ctx, h.effectiveSteerTimeout())
 			_, steerErr := p.call(steerCtx, "turn/steer", map[string]any{"threadId": p.threadID, "expectedTurnId": turnID, "input": buildCodexTurnInput(req.Prompt, req.Attachments, caps)}, onNotify)
+			steerTimedOut := steerErr != nil && ctx.Err() == nil && steerCtx.Err() == context.DeadlineExceeded
 			steerCancel()
+			if steerTimedOut {
+				steerErr = ErrSteerTurnInactive
+			}
 			if steerErr == nil {
 				var openIDs []string
 				for id := range openTools {

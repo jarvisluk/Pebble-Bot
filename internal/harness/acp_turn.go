@@ -979,6 +979,16 @@ type acpPromptLoopConfig struct {
 	OnCancelExpiry func(pending []int64)
 }
 
+var acpSteerProbeWindow = 150 * time.Millisecond
+
+type acpPendingSteer struct {
+	reqID        int64
+	prevLatestID int64
+	resultCh     chan error
+	accepted     bool
+	deadline     time.Time
+}
+
 // runACPPromptLoop executes an ACP session/prompt turn with mid-turn steering,
 // silent-settle detection, and cancel-ack / cancelDeadline handling over rpcMux.
 func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptResult, error) {
@@ -989,7 +999,21 @@ func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptRe
 	}
 	pending := map[int64]bool{reqID: true}
 	latestID := reqID
+	steerByID := make(map[int64]*acpPendingSteer)
+	failUnresolvedSteers := func(steerErr error) {
+		for _, ps := range steerByID {
+			if ps == nil || ps.accepted || ps.resultCh == nil {
+				continue
+			}
+			select {
+			case ps.resultCh <- steerErr:
+			default:
+			}
+			ps.resultCh = nil
+		}
+	}
 	defer func() {
+		failUnresolvedSteers(ErrSteerTurnInactive)
 		for id := range pending {
 			cfg.Mux.CancelRequest(id)
 		}
@@ -1104,12 +1128,126 @@ func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptRe
 		return (cfg.Acc != nil && cfg.Acc.v2Settled) || cancelled
 	}
 
+	var (
+		steerProbeTimer *time.Timer
+		steerProbeCh    <-chan time.Time
+	)
+	stopSteerProbe := func() {
+		if steerProbeTimer != nil {
+			if !steerProbeTimer.Stop() {
+				select {
+				case <-steerProbeTimer.C:
+				default:
+				}
+			}
+			steerProbeTimer, steerProbeCh = nil, nil
+		}
+	}
+	defer stopSteerProbe()
+
+	refreshSteerProbe := func() {
+		var earliest time.Time
+		for _, ps := range steerByID {
+			if ps == nil || ps.accepted {
+				continue
+			}
+			if earliest.IsZero() || ps.deadline.Before(earliest) {
+				earliest = ps.deadline
+			}
+		}
+		if earliest.IsZero() {
+			stopSteerProbe()
+			return
+		}
+		wait := time.Until(earliest)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		if steerProbeTimer == nil {
+			steerProbeTimer = time.NewTimer(wait)
+			steerProbeCh = steerProbeTimer.C
+		} else {
+			if !steerProbeTimer.Stop() {
+				select {
+				case <-steerProbeTimer.C:
+				default:
+				}
+			}
+			steerProbeTimer.Reset(wait)
+			steerProbeCh = steerProbeTimer.C
+		}
+	}
+
+	acceptSteer := func(ps *acpPendingSteer) {
+		if ps == nil || ps.accepted {
+			return
+		}
+		ps.accepted = true
+		if pending[ps.reqID] || cfg.IsV2 {
+			latestID = ps.reqID
+		}
+		if cfg.Acc != nil {
+			cfg.Acc.markBoundary()
+			cfg.Acc.beginSteerWait()
+			if cfg.IsV2 {
+				cfg.Acc.v2Settled = false
+			}
+		}
+		stopSettle()
+		if ps.resultCh != nil {
+			select {
+			case ps.resultCh <- nil:
+			default:
+			}
+			ps.resultCh = nil
+		}
+	}
+
+	acceptAllPendingSteers := func() {
+		if len(steerByID) == 0 {
+			return
+		}
+		var ordered []*acpPendingSteer
+		for _, ps := range steerByID {
+			if ps != nil && !ps.accepted {
+				ordered = append(ordered, ps)
+			}
+		}
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].reqID < ordered[j].reqID })
+		for _, ps := range ordered {
+			acceptSteer(ps)
+		}
+		refreshSteerProbe()
+	}
+
+	restoreLatestID := func(rejectedID, prevID int64) {
+		if latestID != rejectedID {
+			return
+		}
+		if pending[prevID] {
+			latestID = prevID
+			return
+		}
+		var maxID int64
+		for id := range pending {
+			if id > maxID {
+				maxID = id
+			}
+		}
+		if maxID > 0 {
+			latestID = maxID
+		}
+	}
+
 	handleResp := func(r rpcResponse) (bool, acpPromptResult, error) {
 		drainUpdates()
 		delete(pending, r.ID)
+		ps, isSteer := steerByID[r.ID]
 		if r.Err != nil {
 			stopSettle()
 			if cancelled {
+				failUnresolvedSteers(ErrSteerTurnInactive)
+				stopSteerProbe()
 				if len(pending) == 0 {
 					if cfg.Mux.proc.alive() {
 						combined.StopReason = "cancelled"
@@ -1118,13 +1256,38 @@ func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptRe
 				}
 				return false, acpPromptResult{}, nil
 			}
+			originalStillRunning := len(pending) > 0 || (cfg.IsV2 && cfg.Acc != nil && !cfg.Acc.v2Settled)
+			if isSteer && originalStillRunning {
+				delete(steerByID, r.ID)
+				if ps != nil {
+					if !ps.accepted && ps.resultCh != nil {
+						select {
+						case ps.resultCh <- r.Err:
+						default:
+						}
+						ps.resultCh = nil
+					}
+					restoreLatestID(r.ID, ps.prevLatestID)
+				}
+				refreshSteerProbe()
+				return false, acpPromptResult{}, nil
+			}
 			if r.ID == latestID || len(pending) == 0 {
+				failUnresolvedSteers(r.Err)
+				stopSteerProbe()
 				return true, acpPromptResult{}, r.Err
 			}
+			acceptAllPendingSteers()
 			if cfg.Acc != nil {
 				cfg.Acc.steerTracker.markPriorPromptCompleted()
 			}
 			return false, acpPromptResult{}, nil
+		}
+		if isSteer {
+			acceptSteer(ps)
+			refreshSteerProbe()
+		} else if len(steerByID) > 0 {
+			acceptAllPendingSteers()
 		}
 		pr := parseACPPromptResult(r.Result)
 		combined.Usage = mergeACPUsage(combined.Usage, pr.Usage)
@@ -1210,6 +1373,22 @@ func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptRe
 			}
 			refreshSettle()
 
+		case <-steerProbeCh:
+			steerProbeTimer = nil
+			steerProbeCh = nil
+			now := time.Now()
+			var ready []*acpPendingSteer
+			for _, ps := range steerByID {
+				if ps != nil && !ps.accepted && !now.Before(ps.deadline) {
+					ready = append(ready, ps)
+				}
+			}
+			sort.Slice(ready, func(i, j int) bool { return ready[i].reqID < ready[j].reqID })
+			for _, ps := range ready {
+				acceptSteer(ps)
+			}
+			refreshSteerProbe()
+
 		case req, ok := <-steerCh:
 			if !ok {
 				steerCh = nil
@@ -1238,15 +1417,19 @@ func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptRe
 					cfg.Mux.CancelRequest(steerID)
 				} else {
 					pending[steerID] = true
-					latestID = steerID
-					if cfg.Acc != nil {
-						cfg.Acc.markBoundary()
-						cfg.Acc.beginSteerWait()
-						if cfg.IsV2 {
-							cfg.Acc.v2Settled = false
-						}
+					ps := &acpPendingSteer{
+						reqID:        steerID,
+						prevLatestID: latestID,
+						resultCh:     req.ResultCh,
+						deadline:     time.Now().Add(acpSteerProbeWindow),
 					}
-					stopSettle()
+					steerByID[steerID] = ps
+					if acpSteerProbeWindow <= 0 {
+						acceptSteer(ps)
+					} else {
+						refreshSteerProbe()
+					}
+					continue
 				}
 			}
 			if req.ResultCh != nil {
