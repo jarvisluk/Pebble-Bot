@@ -253,9 +253,9 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
 	// Fast path: in steady-state polling (no new messages since afterRowID),
 	// check MAX(id) with a prepared query before running the multi-column SELECT.
-	if s.stmtMaxMessageID != nil {
+	if st := s.getLazyStmt(lazyStmtMaxMessageID); st != nil {
 		var fastMaxID int64
-		if err := s.stmtMaxMessageID.QueryRow().Scan(&fastMaxID); err == nil && fastMaxID <= afterRowID {
+		if err := st.QueryRow().Scan(&fastMaxID); err == nil && fastMaxID <= afterRowID {
 			return nil, afterRowID, nil
 		}
 	}
@@ -296,8 +296,8 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	var maxID int64
-	if s.stmtMaxMessageID != nil {
-		err = tx.Stmt(s.stmtMaxMessageID).QueryRow().Scan(&maxID)
+	if st := s.getCachedLazyStmt(lazyStmtMaxMessageID); st != nil {
+		err = tx.Stmt(st).QueryRow().Scan(&maxID)
 	} else {
 		err = tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID)
 	}
@@ -308,8 +308,8 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		return nil, afterRowID, nil
 	}
 	var rows *sql.Rows
-	if s.stmtExportMessagesSinceExclOrigin != nil {
-		rows, err = tx.Stmt(s.stmtExportMessagesSinceExclOrigin).Query(afterRowID, maxID, excludeOrigin, limit)
+	if st := s.getCachedLazyStmt(lazyStmtExportMessagesSinceExclOrigin); st != nil {
+		rows, err = tx.Stmt(st).Query(afterRowID, maxID, excludeOrigin, limit)
 	} else {
 		rows, err = tx.Query(`
 			SELECT `+syncMessageSelectCols+`
@@ -581,19 +581,11 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 			}
 		}
 	}
-	var (
-		stmt *sql.Stmt
-		err  error
-	)
-	if s.stmtImportMessageUpsert != nil {
-		stmt = tx.Stmt(s.stmtImportMessageUpsert)
-	} else {
-		stmt, err = tx.Prepare(importMessageUpsertSQL)
-		if err != nil {
-			return out, err
-		}
-		defer stmt.Close()
+	stmt, err := tx.Prepare(importMessageUpsertSQL)
+	if err != nil {
+		return out, err
 	}
+	defer stmt.Close()
 	touchedBots := make(map[string]struct{})
 	var updatedUIDs []string
 	clientMsgToUID := make(map[string]string)
@@ -924,28 +916,16 @@ func (s *Store) importRoutineRunsTx(tx *sql.Tx, runs []RoutineRun) (int, error) 
 	if len(runs) == 0 {
 		return 0, nil
 	}
-	var (
-		checkSlotStmt, insStmt *sql.Stmt
-		err                    error
-	)
-	if s.stmtImportRoutineRunCheckSlot != nil {
-		checkSlotStmt = tx.Stmt(s.stmtImportRoutineRunCheckSlot)
-	} else {
-		checkSlotStmt, err = tx.Prepare(importRoutineRunCheckSlotSQL)
-		if err != nil {
-			return 0, err
-		}
-		defer checkSlotStmt.Close()
+	checkSlotStmt, err := tx.Prepare(importRoutineRunCheckSlotSQL)
+	if err != nil {
+		return 0, err
 	}
-	if s.stmtImportRoutineRunInsert != nil {
-		insStmt = tx.Stmt(s.stmtImportRoutineRunInsert)
-	} else {
-		insStmt, err = tx.Prepare(importRoutineRunInsertSQL)
-		if err != nil {
-			return 0, err
-		}
-		defer insStmt.Close()
+	defer checkSlotStmt.Close()
+	insStmt, err := tx.Prepare(importRoutineRunInsertSQL)
+	if err != nil {
+		return 0, err
 	}
+	defer insStmt.Close()
 	inserted := 0
 	for _, r := range runs {
 		if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.BotID) == "" {
@@ -1058,19 +1038,11 @@ func (s *Store) importRoutineErrorAcksTx(tx *sql.Tx, acks []RoutineErrorAck) (in
 	if len(acks) == 0 {
 		return 0, nil
 	}
-	var (
-		stmt *sql.Stmt
-		err  error
-	)
-	if s.stmtImportRoutineErrorAckUpsert != nil {
-		stmt = tx.Stmt(s.stmtImportRoutineErrorAckUpsert)
-	} else {
-		stmt, err = tx.Prepare(importRoutineErrorAckUpsertSQL)
-		if err != nil {
-			return 0, err
-		}
-		defer stmt.Close()
+	stmt, err := tx.Prepare(importRoutineErrorAckUpsertSQL)
+	if err != nil {
+		return 0, err
 	}
+	defer stmt.Close()
 	updated := 0
 	for _, ack := range acks {
 		botID := strings.TrimSpace(ack.BotID)

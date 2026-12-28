@@ -227,10 +227,10 @@ func (s *Store) upsertTurnTelemetryTx(tx *sql.Tx, row TurnTelemetryRow) error {
 		return nil
 	}
 	args := turnTelemetryExecArgs(norm)
-	if s != nil && s.stmtUpsertTurnTelemetry != nil {
-		st := tx.Stmt(s.stmtUpsertTurnTelemetry)
-		defer st.Close()
-		_, err := st.Exec(args...)
+	if st := s.getCachedLazyStmt(lazyStmtUpsertTurnTelemetry); st != nil {
+		txSt := tx.Stmt(st)
+		defer txSt.Close()
+		_, err := txSt.Exec(args...)
 		return err
 	}
 	_, err := tx.Exec(upsertTurnTelemetrySQL, args...)
@@ -247,8 +247,8 @@ func (s *Store) UpsertTurnTelemetry(row TurnTelemetryRow) error {
 		return nil
 	}
 	args := turnTelemetryExecArgs(norm)
-	if s.stmtUpsertTurnTelemetry != nil {
-		_, err := s.stmtUpsertTurnTelemetry.Exec(args...)
+	if st := s.getLazyStmt(lazyStmtUpsertTurnTelemetry); st != nil {
+		_, err := st.Exec(args...)
 		return err
 	}
 	_, err := s.db.Exec(upsertTurnTelemetrySQL, args...)
@@ -431,20 +431,11 @@ func (s *Store) importTurnTelemetryTx(tx *sql.Tx, rows []TurnTelemetryRow) (int,
 	if len(rows) == 0 {
 		return 0, nil
 	}
-	var (
-		stmt *sql.Stmt
-		err  error
-	)
-	if s != nil && s.stmtImportTurnTelemetry != nil {
-		stmt = tx.Stmt(s.stmtImportTurnTelemetry)
-		defer stmt.Close()
-	} else {
-		stmt, err = tx.Prepare(importTurnTelemetrySQL)
-		if err != nil {
-			return 0, err
-		}
-		defer stmt.Close()
+	stmt, err := tx.Prepare(importTurnTelemetrySQL)
+	if err != nil {
+		return 0, err
 	}
+	defer stmt.Close()
 	synced := 0
 	for _, r := range rows {
 		if r.Turn <= 0 {
@@ -560,20 +551,11 @@ func (s *Store) projectMessagesToTurnTelemetryTx(tx *sql.Tx, rows []SyncMessageR
 		return m
 	}
 
-	var (
-		stmt *sql.Stmt
-		err  error
-	)
-	if s != nil && s.stmtProjectTurnTelemetryIgnore != nil {
-		stmt = tx.Stmt(s.stmtProjectTurnTelemetryIgnore)
-		defer stmt.Close()
-	} else {
-		stmt, err = tx.Prepare(projectTurnTelemetryIgnoreSQL)
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
+	stmt, err := tx.Prepare(projectTurnTelemetryIgnoreSQL)
+	if err != nil {
+		return err
 	}
+	defer stmt.Close()
 	for k, c := range best {
 		sm := lookupSess(k.sessionID)
 		row, ok := normalizeTurnTelemetryRow(TurnTelemetryRow{

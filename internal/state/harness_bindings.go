@@ -179,12 +179,12 @@ func (s *Store) UpsertHarnessBinding(b HarnessBinding) error {
 		b.HostID = s.HostID()
 	}
 	var err error
-	if s.stmtUpsertHarnessBinding != nil {
+	if st := s.getLazyStmt(lazyStmtUpsertHarnessBinding); st != nil {
 		b, err = normalizeHarnessBinding(b)
 		if err != nil {
 			return err
 		}
-		_, err = s.stmtUpsertHarnessBinding.Exec(
+		_, err = st.Exec(
 			b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID,
 			b.LastSyncedSeq, b.LastProvider, b.LastModel,
 			b.LastContextTokens, b.LastContextWindowTokens,

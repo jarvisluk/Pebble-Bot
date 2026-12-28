@@ -68,8 +68,8 @@ func (s *Store) UpsertInFlightRun(r InFlightRun) error {
 	r.UpdatedAt = now
 	r.PartialText = truncateUTF8Tail(r.PartialText, maxInFlightPartialTextBytes)
 	detached := zzPick(r.RunnerDetached, 1, 0)
-	if s.stmtUpsertInFlightRun != nil {
-		_, err := s.stmtUpsertInFlightRun.Exec(
+	if st := s.getLazyStmt(lazyStmtUpsertInFlightRun); st != nil {
+		_, err := st.Exec(
 			r.RunID, r.OwnerKind, r.OwnerID, r.BotID, r.SessionID, r.RuntimeSessionID, r.Harness, r.Model, r.TurnNum, r.DispatchSeq, r.UserMsgID, r.Prompt, r.DisplayText, r.Source, r.FromBotID, r.Hop, r.AttachmentsJSON, r.StageJSON, r.MetaJSON, detached, r.LastSeq, r.PartialText, toolsJSON, r.RecoveryCount, r.Status, r.Error, r.CreatedAt, r.UpdatedAt,
 		)
 		return err
@@ -213,8 +213,8 @@ func (s *Store) DeleteInFlightRun(runID string) error {
 	if runID = strings.TrimSpace(runID); runID == "" {
 		return nil
 	}
-	if s.stmtDeleteInFlightRun != nil {
-		_, err := s.stmtDeleteInFlightRun.Exec(runID)
+	if st := s.getLazyStmt(lazyStmtDeleteInFlightRun); st != nil {
+		_, err := st.Exec(runID)
 		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM inflight_runs WHERE run_id = ?`, runID)

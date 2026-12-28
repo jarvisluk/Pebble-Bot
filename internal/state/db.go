@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1172,6 +1174,16 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
 	}
+	// Fast path for already-initialized databases matching the exact current
+	// schema + migrations fingerprint: skip re-parsing schemaSQL, 22 PRAGMA
+	// table_info calls, ~50 CREATE INDEX IF NOT EXISTS checks, and all
+	// one-time migration/backfill checks on every cold start / reopen.
+	if dbPath != ":memory:" {
+		var fp string
+		if err := db.QueryRow(`SELECT value FROM meta WHERE key = ? LIMIT 1`, metaKeySchemaFingerprint).Scan(&fp); err == nil && fp == stateSchemaFingerprint() {
+			return db, true, nil
+		}
+	}
 	// Enable incremental auto_vacuum on brand-new empty databases before any
 	// tables are created so periodic maintenance can reclaim free pages
 	// incrementally without blocking VACUUM. Existing databases are left untouched.
@@ -1228,7 +1240,75 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("backfill turn telemetry: %w", err)
 	}
+	if err := ensureCompactionBlocksSchema(db); err != nil {
+		_ = db.Close()
+		return nil, false, fmt.Errorf("init compaction_blocks schema: %w", err)
+	}
+	if err := setMetaValue(db, metaKeySchemaFingerprint, stateSchemaFingerprint()); err != nil {
+		_ = db.Close()
+		return nil, false, fmt.Errorf("stamp schema fingerprint: %w", err)
+	}
 	return db, false, nil
+}
+
+const metaKeySchemaFingerprint = "schema_fingerprint_v1"
+
+var (
+	schemaFingerprintOnce sync.Once
+	schemaFingerprintVal  string
+)
+
+func stateSchemaFingerprint() string {
+	schemaFingerprintOnce.Do(func() {
+		h := sha256.New()
+		h.Write([]byte("v1\n"))
+		h.Write([]byte(schemaSQL))
+		h.Write([]byte("\n"))
+		h.Write([]byte(compactionBlocksSchemaSQL))
+		h.Write([]byte("\n"))
+		for _, col := range compactionBlocksMigrationCols {
+			h.Write([]byte(col.name))
+			h.Write([]byte("="))
+			h.Write([]byte(col.ddl))
+			h.Write([]byte("\n"))
+		}
+		for _, m := range schemaMigrations {
+			h.Write([]byte("T:"))
+			h.Write([]byte(m.table))
+			h.Write([]byte("\n"))
+			for _, col := range m.cols {
+				h.Write([]byte("C:"))
+				h.Write([]byte(col.name))
+				h.Write([]byte("="))
+				h.Write([]byte(col.ddl))
+				h.Write([]byte("\n"))
+			}
+			for _, idx := range m.indexes {
+				h.Write([]byte("I:"))
+				h.Write([]byte(idx))
+				h.Write([]byte("\n"))
+			}
+		}
+		for _, k := range []string{
+			metaKeyMigrationMessagesNormTS,
+			metaKeyMigrationRoutinesNormTS,
+			metaKeyMigrationBackfillReadAt,
+			metaKeyMigrationRepairNonModelCacheHitRate,
+			metaKeyMigrationRepairUnmeasuredCacheHitRate,
+			metaKeyMigrationDedupeClientMsgID,
+		} {
+			h.Write([]byte("M:"))
+			h.Write([]byte(k))
+			h.Write([]byte("\n"))
+		}
+		schemaFingerprintVal = hex.EncodeToString(h.Sum(nil))
+	})
+	return schemaFingerprintVal
+}
+
+func setMetaValue(db *sql.DB, key, value string) error {
+	_, err := db.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }
 
 const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate, metaKeyMigrationRepairUnmeasuredCacheHitRate, metaKeyMigrationDedupeClientMsgID = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1", "migration_repair_unmeasured_zero_cache_hit_rate_v1", "migration_dedupe_client_msg_id_v1"
@@ -2197,8 +2277,8 @@ func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 		now = formatFixedUTC(time.Now())
 	}
 	var err error
-	if s.stmtUpsertBotLatestStage != nil {
-		_, err = s.stmtUpsertBotLatestStage.Exec(botID, stageJSON, now)
+	if st := s.getLazyStmt(lazyStmtUpsertBotLatestStage); st != nil {
+		_, err = st.Exec(botID, stageJSON, now)
 	} else {
 		_, err = s.db.Exec(
 			`

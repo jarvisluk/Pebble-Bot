@@ -97,9 +97,6 @@ func BenchmarkR18_InFlightRunLifecycle_Before(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer st.Close()
-	// Force unprepared fallback path to measure baseline SQL parsing overhead.
-	st.stmtUpsertInFlightRun = nil
-	st.stmtDeleteInFlightRun = nil
 	run := InFlightRun{
 		RunID:     "run-bench",
 		OwnerKind: "bot",

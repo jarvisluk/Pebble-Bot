@@ -35,14 +35,6 @@ func BenchmarkR16_ExportMessagesExclOriginIdle_Before(b *testing.B) {
 	if err != nil {
 		b.Fatalf("seed export: %v", err)
 	}
-	savedMax := st.stmtMaxMessageID
-	savedExcl := st.stmtExportMessagesSinceExclOrigin
-	st.stmtMaxMessageID = nil
-	st.stmtExportMessagesSinceExclOrigin = nil
-	defer func() {
-		st.stmtMaxMessageID = savedMax
-		st.stmtExportMessagesSinceExclOrigin = savedExcl
-	}()
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -101,9 +93,6 @@ func BenchmarkR16_ListSyncFilesCold_Before(b *testing.B) {
 	if err := st.UpsertSyncFilesBatch(recs); err != nil {
 		b.Fatalf("UpsertSyncFilesBatch: %v", err)
 	}
-	saved := st.stmtListSyncFiles
-	st.stmtListSyncFiles = nil
-	defer func() { st.stmtListSyncFiles = saved }()
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -148,9 +137,6 @@ func BenchmarkR16_ListSyncFilesCold_After(b *testing.B) {
 
 func BenchmarkR16_UpsertBotHostAffinity_Before(b *testing.B) {
 	st := newR16BenchStore(b)
-	saved := st.stmtUpsertBotHostAffinity
-	st.stmtUpsertBotHostAffinity = nil
-	defer func() { st.stmtUpsertBotHostAffinity = saved }()
 	rec := BotHostAffinity{
 		BotID:     "ops",
 		HostID:    "mac-mini",
@@ -185,9 +171,6 @@ func BenchmarkR16_UpsertBotHostAffinity_After(b *testing.B) {
 
 func BenchmarkR16_UpsertBotLatestStage_Before(b *testing.B) {
 	st := newR16BenchStore(b)
-	saved := st.stmtUpsertBotLatestStage
-	st.stmtUpsertBotLatestStage = nil
-	defer func() { st.stmtUpsertBotLatestStage = saved }()
 	ref := StageRef{
 		Kind:      "task",
 		Title:     "Build & Verify",

@@ -84,8 +84,8 @@ func (s *Store) UpsertAttachment(rec AttachmentRecord) error {
 	blobHash, sha256Hex := strings.TrimSpace(rec.BlobHash), strings.ToLower(strings.TrimSpace(rec.SHA256))
 	filename, kind, mimeType := strings.TrimSpace(rec.Filename), strings.TrimSpace(rec.Kind), strings.TrimSpace(rec.MimeType)
 	status, originHost, originPeer := strings.TrimSpace(rec.Status), strings.TrimSpace(rec.OriginHost), strings.TrimSpace(rec.OriginPeer)
-	if s.stmtUpsertAttachment != nil {
-		_, err = s.stmtUpsertAttachment.Exec(
+	if st := s.getLazyStmt(lazyStmtUpsertAttachment); st != nil {
+		_, err = st.Exec(
 			id, botID, sessionID, messageUID, blobHash, sha256Hex, filename, kind, mimeType, rec.Size, status, originHost, originPeer, metaJSON, rec.CreatedAt, rec.UpdatedAt, rec.ExpiresAt,
 		)
 	} else {
@@ -179,8 +179,8 @@ func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool,
 		return AttachmentRecord{}, false, nil
 	}
 	var row *sql.Row
-	if s.stmtGetAttachmentBySHA256 != nil {
-		row = s.stmtGetAttachmentBySHA256.QueryRow(h, AttachmentStatusDeleted)
+	if st := s.getLazyStmt(lazyStmtGetAttachmentBySHA256); st != nil {
+		row = st.QueryRow(h, AttachmentStatusDeleted)
 	} else {
 		row = s.reader().QueryRow(
 			`

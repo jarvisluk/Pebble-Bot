@@ -47,8 +47,8 @@ func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 		return SessionRecord{}, false
 	}
 	var row *sql.Row
-	if s.stmtGetSessionByID != nil {
-		row = s.stmtGetSessionByID.QueryRow(sessionID)
+	if st := s.getLazyStmt(lazyStmtGetSessionByID); st != nil {
+		row = st.QueryRow(sessionID)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT `+sessionSelectCols+`
@@ -1155,37 +1155,21 @@ func (s *Store) importSessionsTx(tx *sql.Tx, rows []SyncSessionRow) (int, error)
 	if len(rows) == 0 {
 		return 0, nil
 	}
-	var (
-		selStmt, insStmt, updStmt *sql.Stmt
-		err                       error
-	)
-	if s.stmtImportSessionSelect != nil {
-		selStmt = tx.Stmt(s.stmtImportSessionSelect)
-	} else {
-		selStmt, err = tx.Prepare(importSessionSelectSQL)
-		if err != nil {
-			return 0, err
-		}
-		defer selStmt.Close()
+	selStmt, err := tx.Prepare(importSessionSelectSQL)
+	if err != nil {
+		return 0, err
 	}
-	if s.stmtImportSessionInsert != nil {
-		insStmt = tx.Stmt(s.stmtImportSessionInsert)
-	} else {
-		insStmt, err = tx.Prepare(importSessionInsertSQL)
-		if err != nil {
-			return 0, err
-		}
-		defer insStmt.Close()
+	defer selStmt.Close()
+	insStmt, err := tx.Prepare(importSessionInsertSQL)
+	if err != nil {
+		return 0, err
 	}
-	if s.stmtImportSessionUpdate != nil {
-		updStmt = tx.Stmt(s.stmtImportSessionUpdate)
-	} else {
-		updStmt, err = tx.Prepare(importSessionUpdateSQL)
-		if err != nil {
-			return 0, err
-		}
-		defer updStmt.Close()
+	defer insStmt.Close()
+	updStmt, err := tx.Prepare(importSessionUpdateSQL)
+	if err != nil {
+		return 0, err
 	}
+	defer updStmt.Close()
 	now := formatFixedUTC(time.Now())
 	localHost := ""
 	if cached, ok := s.hostIDCache.Load().(string); ok {

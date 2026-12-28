@@ -108,9 +108,6 @@ func TestR17PreparedStatementsCorrectness(t *testing.T) {
 
 func BenchmarkR17UpsertAttachment_Before(b *testing.B) {
 	st := openR17BenchStore(b)
-	saved := st.stmtUpsertAttachment
-	st.stmtUpsertAttachment = nil
-	defer func() { st.stmtUpsertAttachment = saved }()
 	rec := AttachmentRecord{
 		ID: "att_bench", BotID: "bot-1", SessionID: "sess-1",
 		SHA256: "deadbeef", Filename: "f.txt", Kind: "file",
@@ -147,9 +144,6 @@ func BenchmarkR17GetAttachmentBySHA256_Before(b *testing.B) {
 		ID: "att_sha", BotID: "bot-1", SHA256: "0123456789abcdef",
 		Filename: "a.bin", Status: AttachmentStatusCommitted,
 	})
-	saved := st.stmtGetAttachmentBySHA256
-	st.stmtGetAttachmentBySHA256 = nil
-	defer func() { st.stmtGetAttachmentBySHA256 = saved }()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -184,9 +178,6 @@ func BenchmarkR17RecentContextMessages_Before(b *testing.B) {
 			CreatedAt: formatFixedUTC(time.Now().UTC().Add(time.Duration(i) * time.Second)),
 		})
 	}
-	saved := st.stmtRecentContextMessages
-	st.stmtRecentContextMessages = nil
-	defer func() { st.stmtRecentContextMessages = saved }()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

@@ -86,9 +86,6 @@ func seedR15StateStore(tb testing.TB) (*Store, string) {
 
 func BenchmarkR15_GetSessionByID_Baseline(b *testing.B) {
 	st, sid := seedR15StateStore(b)
-	saved := st.stmtGetSessionByID
-	st.stmtGetSessionByID = nil
-	defer func() { st.stmtGetSessionByID = saved }()
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -112,9 +109,6 @@ func BenchmarkR15_GetSessionByID_Optimized(b *testing.B) {
 
 func BenchmarkR15_UpsertHarnessBinding_Baseline(b *testing.B) {
 	st, sid := seedR15StateStore(b)
-	saved := st.stmtUpsertHarnessBinding
-	st.stmtUpsertHarnessBinding = nil
-	defer func() { st.stmtUpsertHarnessBinding = saved }()
 
 	hb := HarnessBinding{
 		OwnerKind:        HarnessBindingOwnerSession,
@@ -154,9 +148,6 @@ func BenchmarkR15_UpsertHarnessBinding_Optimized(b *testing.B) {
 
 func BenchmarkR15_UpsertCacheWindowProfile_Baseline(b *testing.B) {
 	st, _ := seedR15StateStore(b)
-	saved := st.stmtUpsertCacheWindowProfile
-	st.stmtUpsertCacheWindowProfile = nil
-	defer func() { st.stmtUpsertCacheWindowProfile = saved }()
 
 	p := CacheWindowProfile{
 		ProfileKey:      "codex|openai|gpt-5",

@@ -1,7 +1,6 @@
 package state
 
 import (
-	"database/sql"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -505,33 +504,7 @@ func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
 
 	const iterations = 10
 
-	// Disable R19 pre-prepared import statements on stBefore so it faithfully
-	// measures the pre-R19 baseline (4 sequential txs + per-tx Prepare).
-	savedStmts := []*sql.Stmt{
-		stBefore.stmtImportSessionSelect,
-		stBefore.stmtImportSessionInsert,
-		stBefore.stmtImportSessionUpdate,
-		stBefore.stmtImportMessageUpsert,
-		stBefore.stmtImportRoutineRunCheckSlot,
-		stBefore.stmtImportRoutineRunInsert,
-		stBefore.stmtImportRoutineErrorAckUpsert,
-	}
-	stBefore.stmtImportSessionSelect = nil
-	stBefore.stmtImportSessionInsert = nil
-	stBefore.stmtImportSessionUpdate = nil
-	stBefore.stmtImportMessageUpsert = nil
-	stBefore.stmtImportRoutineRunCheckSlot = nil
-	stBefore.stmtImportRoutineRunInsert = nil
-	stBefore.stmtImportRoutineErrorAckUpsert = nil
-	t.Cleanup(func() {
-		stBefore.stmtImportSessionSelect = savedStmts[0]
-		stBefore.stmtImportSessionInsert = savedStmts[1]
-		stBefore.stmtImportSessionUpdate = savedStmts[2]
-		stBefore.stmtImportMessageUpsert = savedStmts[3]
-		stBefore.stmtImportRoutineRunCheckSlot = savedStmts[4]
-		stBefore.stmtImportRoutineRunInsert = savedStmts[5]
-		stBefore.stmtImportRoutineErrorAckUpsert = savedStmts[6]
-	})
+	// Note: import statements are now prepared per-tx lazily (not eagerly in NewStore).
 
 	// --- Workload 1: 4 sequential Import* txs (BEFORE) vs single-tx ImportSyncDelta (AFTER) ---
 	stopBefore := startContention(stBefore)

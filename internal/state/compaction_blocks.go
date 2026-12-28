@@ -66,6 +66,12 @@ CREATE TRIGGER IF NOT EXISTS compaction_blocks_ad AFTER DELETE ON compaction_blo
 END;
 `
 
+var compactionBlocksMigrationCols = []schemaColSpec{
+	{name: "goal", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{name: "confirmed_decisions_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
+	{name: "active_errors_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
+}
+
 func ensureCompactionBlocksSchema(db *sql.DB) error {
 	if db == nil {
 		return errors.New("nil sqlite db")
@@ -94,11 +100,7 @@ func ensureCompactionBlocksSchema(db *sql.DB) error {
 		return fmt.Errorf("migrate compaction_blocks: %w", err)
 	}
 	_ = rows.Close()
-	for _, col := range []schemaColSpec{
-		{name: "goal", ddl: "TEXT NOT NULL DEFAULT ''"},
-		{name: "confirmed_decisions_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
-		{name: "active_errors_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
-	} {
+	for _, col := range compactionBlocksMigrationCols {
 		if !existing[col.name] {
 			if _, err := db.Exec(`ALTER TABLE compaction_blocks ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
 				return fmt.Errorf("migrate compaction_blocks.%s: %w", col.name, err)

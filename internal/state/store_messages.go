@@ -1257,8 +1257,8 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			)
 		}
 	} else {
-		if s.stmtRecentContextMessages != nil {
-			rows, err = s.stmtRecentContextMessages.Query(botID, limit)
+		if st := s.getLazyStmt(lazyStmtRecentContextMessages); st != nil {
+			rows, err = st.Query(botID, limit)
 		} else {
 			rows, err = s.reader().Query(
 				`

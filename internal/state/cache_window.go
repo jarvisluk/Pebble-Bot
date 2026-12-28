@@ -130,8 +130,8 @@ func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	zzIf(strings.TrimSpace(p.Status) == "", func() { p.Status = "unknown" })
 	zzIf(strings.TrimSpace(p.UpdatedAt) == "", func() { p.UpdatedAt = time.Now().UTC().Format(time.RFC3339) })
 	var err error
-	if s.stmtUpsertCacheWindowProfile != nil {
-		_, err = s.stmtUpsertCacheWindowProfile.Exec(
+	if st := s.getLazyStmt(lazyStmtUpsertCacheWindowProfile); st != nil {
+		_, err = st.Exec(
 			p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status, p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec, p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt,
 		)
 	} else {

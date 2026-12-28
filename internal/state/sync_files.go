@@ -75,8 +75,8 @@ func (s *Store) loadSyncFilesSnapshot() (syncFilesSnapshot, error) {
 			rows *sql.Rows
 			err  error
 		)
-		if s.stmtListSyncFiles != nil {
-			rows, err = s.stmtListSyncFiles.Query()
+		if st := s.getLazyStmt(lazyStmtListSyncFiles); st != nil {
+			rows, err = st.Query()
 		} else {
 			rows, err = s.reader().Query(`
 				SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at

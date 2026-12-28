@@ -84,8 +84,8 @@ func (s *Store) UpsertBotHostAffinity(rec BotHostAffinity) (bool, error) {
 		res sql.Result
 		err error
 	)
-	if s.stmtUpsertBotHostAffinity != nil {
-		res, err = s.stmtUpsertBotHostAffinity.Exec(rec.BotID, rec.HostID, rec.LastRunAt, rec.Source, rec.UpdatedAt)
+	if st := s.getLazyStmt(lazyStmtUpsertBotHostAffinity); st != nil {
+		res, err = st.Exec(rec.BotID, rec.HostID, rec.LastRunAt, rec.Source, rec.UpdatedAt)
 	} else {
 		res, err = s.db.Exec(`
 			INSERT INTO bot_host_affinity(bot_id, host_id, last_run_at, source, updated_at)
