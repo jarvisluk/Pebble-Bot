@@ -20,10 +20,20 @@ type DreamApplyContext struct {
 	DeferIndexRewrite       bool
 	DeferGlobalIndexRewrite bool
 }
+type dreamGlobalEntry struct {
+	id           string
+	title        string
+	normTitle    string
+	normText     string
+	normFull     string
+	fullFeatures map[string]struct{}
+	textFeatures map[string]struct{}
+}
 type dreamDedupIndex struct {
 	activeFPs                       map[string]bool
 	candidateByFP, candidateByTitle map[string]string
 	ambiguousTitles                 map[string]bool
+	globalActive                    []dreamGlobalEntry
 }
 type dreamDocAccess struct {
 	count      int
@@ -239,6 +249,137 @@ func candidateTitleKey(scope, botID, title string) string {
 	}
 	return lowerTrimmedASCIIKey(scope) + "|" + lowerTrimmedASCIIKey(botID) + "|" + norm
 }
+func dedupEffectiveWeight(norm string) int {
+	w := 0
+	for _, r := range norm {
+		if r == ' ' {
+			continue
+		}
+		if r < 0x80 {
+			w++
+		} else {
+			w += 2
+		}
+	}
+	return w
+}
+func extractDedupFeatures(norm string) map[string]struct{} {
+	if norm == "" {
+		return nil
+	}
+	feats := make(map[string]struct{}, 16)
+	runes := []rune(norm)
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		if r == ' ' {
+			i++
+			continue
+		}
+		if r < 0x80 {
+			start := i
+			for i < len(runes) && runes[i] != ' ' && runes[i] < 0x80 {
+				i++
+			}
+			if i-start >= 2 {
+				feats[string(runes[start:i])] = struct{}{}
+			}
+			continue
+		}
+		start := i
+		for i < len(runes) && runes[i] != ' ' && runes[i] >= 0x80 {
+			i++
+		}
+		seg := runes[start:i]
+		if len(seg) == 1 {
+			feats[string(seg)] = struct{}{}
+		} else {
+			for j := 0; j+1 < len(seg); j++ {
+				feats[string(seg[j:j+2])] = struct{}{}
+			}
+		}
+	}
+	return feats
+}
+func isHighOverlapFeatures(a, b map[string]struct{}, minJaccard, minOverlap, minOverlapJaccard float64, minFeat int) bool {
+	minLen := min(len(a), len(b))
+	if minLen < minFeat {
+		return false
+	}
+	small, large := a, b
+	if len(small) > len(large) {
+		small, large = large, small
+	}
+	inter := 0
+	for k := range small {
+		if _, ok := large[k]; ok {
+			inter++
+		}
+	}
+	if inter == 0 {
+		return false
+	}
+	union := len(a) + len(b) - inter
+	jaccard := float64(inter) / float64(union)
+	if jaccard >= minJaccard {
+		return true
+	}
+	overlap := float64(inter) / float64(minLen)
+	return minLen >= minFeat+1 && overlap >= minOverlap && jaccard >= minOverlapJaccard
+}
+func newDreamGlobalEntry(id, title, text string) dreamGlobalEntry {
+	normTitle := normalizeForFingerprint(title)
+	normText := normalizeForFingerprint(text)
+	normFull := normalizeForFingerprint(title + " " + text)
+	return dreamGlobalEntry{
+		id:           id,
+		title:        title,
+		normTitle:    normTitle,
+		normText:     normText,
+		normFull:     normFull,
+		fullFeatures: extractDedupFeatures(normFull),
+		textFeatures: extractDedupFeatures(normText),
+	}
+}
+func (idx *dreamDedupIndex) matchGlobalActive(title, text string) (string, string) {
+	if idx == nil || len(idx.globalActive) == 0 {
+		return "", ""
+	}
+	normTitle := normalizeForFingerprint(title)
+	normText := normalizeForFingerprint(text)
+	normFull := normalizeForFingerprint(title + " " + text)
+	if normFull == "" {
+		return "", ""
+	}
+	titleW := dedupEffectiveWeight(normTitle)
+	textW := dedupEffectiveWeight(normText)
+	fullFeats := extractDedupFeatures(normFull)
+	textFeats := extractDedupFeatures(normText)
+	for _, g := range idx.globalActive {
+		if normFull == g.normFull {
+			return g.id, g.title
+		}
+		if textW >= 8 && normText == g.normText {
+			return g.id, g.title
+		}
+		if titleW >= 8 && normTitle == g.normTitle {
+			return g.id, g.title
+		}
+		gTextW := dedupEffectiveWeight(g.normText)
+		if gTextW >= 16 && (strings.Contains(normFull, g.normText) || strings.Contains(normText, g.normText)) {
+			return g.id, g.title
+		}
+		if textW >= 16 && (strings.Contains(g.normFull, normText) || strings.Contains(g.normText, normText)) {
+			return g.id, g.title
+		}
+		if isHighOverlapFeatures(fullFeats, g.fullFeatures, 0.50, 0.75, 0.35, 4) {
+			return g.id, g.title
+		}
+		if isHighOverlapFeatures(textFeats, g.textFeatures, 0.55, 0.80, 0.40, 4) {
+			return g.id, g.title
+		}
+	}
+	return "", ""
+}
 func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 	idx := &dreamDedupIndex{activeFPs: map[string]bool{}, candidateByFP: map[string]string{}, candidateByTitle: map[string]string{}, ambiguousTitles: map[string]bool{}}
 	if s.db == nil {
@@ -261,6 +402,9 @@ func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 		fp := Fingerprint(sc, bid, title, body)
 		if st == StatusActive {
 			idx.activeFPs[fp] = true
+			if sc == ScopeGlobal {
+				idx.globalActive = append(idx.globalActive, newDreamGlobalEntry(id, title, body))
+			}
 			continue
 		}
 		idx.candidateByFP[fp] = id
@@ -296,6 +440,9 @@ func (idx *dreamDedupIndex) recordAdded(id, scope, botID, status, title, text st
 	if status == StatusActive {
 		idx.activeFPs[fp] = true
 		delete(idx.candidateByFP, fp)
+		if scope == ScopeGlobal {
+			idx.globalActive = append(idx.globalActive, newDreamGlobalEntry(id, title, text))
+		}
 		return
 	}
 	idx.candidateByFP[fp] = id

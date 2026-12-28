@@ -344,6 +344,29 @@ func stringSliceContainsTrimmed(items []string, target string) bool {
 	return false
 }
 
+func matchesStatusFilter(status, rawFilter string) bool {
+	st := strings.ToLower(strings.TrimSpace(rawFilter))
+	if st == "" {
+		st = StatusActive
+	}
+	if st == "all" {
+		return true
+	}
+	if !strings.Contains(st, ",") {
+		return status == NormalizeStatus(st)
+	}
+	matchedAny := false
+	for part := range strings.SplitSeq(st, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			matchedAny = true
+			if status == NormalizeStatus(trimmed) {
+				return true
+			}
+		}
+	}
+	return !matchedAny
+}
+
 func countsFromMetaCache(snap *metaCacheSnapshot, opts SearchOpts) Counts {
 	var c Counts
 	if snap == nil {
@@ -358,6 +381,44 @@ func countsFromMetaCache(snap *metaCacheSnapshot, opts SearchOpts) Counts {
 		allowedProj = toStringSet(opts.AllowedProjects, true)
 	}
 	for _, b := range snap.buckets {
+		if len(opts.ExcludedBotIDs) > 0 && b.scope == ScopeBot {
+			if excluded != nil {
+				if _, skip := excluded[b.botID]; skip {
+					continue
+				}
+			} else if slices.Contains(opts.ExcludedBotIDs, b.botID) {
+				continue
+			}
+		}
+		if opts.ProjectACLRestricted && b.scope == ScopeProject {
+			if allowedProj != nil {
+				if _, ok := allowedProj[b.projectID]; !ok {
+					continue
+				}
+			} else if !stringSliceContainsTrimmed(opts.AllowedProjects, b.projectID) {
+				continue
+			}
+		}
+		// Status-aware scope totals across all accessible scopes so UI scope
+		// tabs keep accurate counts even while viewing a single scope.
+		if b.docType == DocTypeItem && matchesStatusFilter(b.status, opts.Status) {
+			includeInScopeTotals := true
+			if b.scope == ScopeBot && opts.BotID != "" && opts.BotID != "*" && b.botID != opts.BotID {
+				includeInScopeTotals = false
+			}
+			if b.scope == ScopeProject && opts.ProjectID != "" && opts.ProjectID != "*" && b.projectID != opts.ProjectID {
+				includeInScopeTotals = false
+			}
+			if includeInScopeTotals {
+				c.ScopeAll += b.count
+				switch b.scope {
+				case ScopeGlobal:
+					c.ScopeGlobal += b.count
+				case ScopeBot:
+					c.ScopeBot += b.count
+				}
+			}
+		}
 		switch opts.Scope {
 		case ScopeGlobal:
 			if b.scope != ScopeGlobal {
@@ -382,24 +443,6 @@ func countsFromMetaCache(snap *metaCacheSnapshot, opts SearchOpts) Counts {
 				continue
 			}
 			if b.scope == ScopeProject && opts.ProjectID != "" && opts.ProjectID != "*" && b.projectID != opts.ProjectID {
-				continue
-			}
-		}
-		if len(opts.ExcludedBotIDs) > 0 && b.scope == ScopeBot {
-			if excluded != nil {
-				if _, skip := excluded[b.botID]; skip {
-					continue
-				}
-			} else if slices.Contains(opts.ExcludedBotIDs, b.botID) {
-				continue
-			}
-		}
-		if opts.ProjectACLRestricted && b.scope == ScopeProject {
-			if allowedProj != nil {
-				if _, ok := allowedProj[b.projectID]; !ok {
-					continue
-				}
-			} else if !stringSliceContainsTrimmed(opts.AllowedProjects, b.projectID) {
 				continue
 			}
 		}

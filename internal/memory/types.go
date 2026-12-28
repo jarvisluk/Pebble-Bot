@@ -124,16 +124,19 @@ type MagpieStatus struct {
 	InjectedHarnesses []string `json:"injectedHarnesses,omitempty"`
 }
 type Counts struct {
-	Total      int `json:"total"`
-	Active     int `json:"active"`
-	Candidate  int `json:"candidate"`
-	Superseded int `json:"superseded"`
-	Archived   int `json:"archived"`
-	Global     int `json:"global"`
-	Bot        int `json:"bot"`
-	Project    int `json:"project,omitempty"`
-	Daily      int `json:"daily,omitempty"`
-	Dream      int `json:"dream,omitempty"`
+	Total       int `json:"total"`
+	Active      int `json:"active"`
+	Candidate   int `json:"candidate"`
+	Superseded  int `json:"superseded"`
+	Archived    int `json:"archived"`
+	Global      int `json:"global"`
+	Bot         int `json:"bot"`
+	Project     int `json:"project,omitempty"`
+	Daily       int `json:"daily,omitempty"`
+	Dream       int `json:"dream,omitempty"`
+	ScopeAll    int `json:"scopeAll"`
+	ScopeGlobal int `json:"scopeGlobal"`
+	ScopeBot    int `json:"scopeBot"`
 }
 type Item struct {
 	ID               string   `json:"id"`

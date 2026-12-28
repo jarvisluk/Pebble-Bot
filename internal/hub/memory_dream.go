@@ -18,6 +18,7 @@ import (
 )
 
 type DreamRunResult struct {
+	Scope          string                   `json:"scope,omitempty"`
 	BotID          string                   `json:"botId"`
 	Skipped        bool                     `json:"skipped,omitempty"`
 	Reason         string                   `json:"reason,omitempty"`
@@ -39,6 +40,13 @@ type ProjectDreamResult struct {
 	Error     string                   `json:"error,omitempty"`
 }
 
+const (
+	dreamMaxUserMDRunes      = 3000
+	dreamMaxAgentsMDRunes    = 3000
+	dreamMaxRoutineSummaries = 20
+	dreamRoutinePromptRunes  = 180
+)
+
 func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]DreamRunResult, error) {
 	if h.IsDraining() {
 		return nil, ErrHubDraining
@@ -47,6 +55,7 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 		return nil, errors.New("memory store unavailable")
 	}
 	botID = strings.TrimSpace(botID)
+	runGlobalPass := botID == ""
 	var targets []config.BotConfig
 	if botID != "" {
 		b, ok := h.GetBot(botID)
@@ -60,17 +69,25 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 	h.lanesMu.RLock()
 	memCfg, bgConfigured := h.cfg.Memory, h.resolveBackgroundTargetLocked(nil).configured
 	h.lanesMu.RUnlock()
-	minNew, results := memCfg.EffectiveDreamMinNewMessages(), make([]DreamRunResult, 0, len(targets))
+	minNew, results := memCfg.EffectiveDreamMinNewMessages(), make([]DreamRunResult, 0, len(targets)+1)
+	anyPublicBotRan := false
 	for _, bot := range targets {
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		results = append(results, h.runDreamForBot(ctx, bot, bgConfigured, minNew, force))
+		r := h.runDreamForBot(ctx, bot, bgConfigured, minNew, force)
+		if !bot.PrivateSessions && !r.Skipped && r.Error == "" {
+			anyPublicBotRan = true
+		}
+		results = append(results, r)
+	}
+	if runGlobalPass && ctx.Err() == nil {
+		results = append(results, h.runGlobalDream(ctx, targets, bgConfigured, force, anyPublicBotRan))
 	}
 	return results, nil
 }
 func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfigured bool, minNew int, force bool) (res DreamRunResult) {
-	res = DreamRunResult{BotID: bot.ID}
+	res = DreamRunResult{Scope: memory.ScopeBot, BotID: bot.ID}
 	h.dreamMu.Lock()
 	if h.dreamActive[bot.ID] {
 		h.dreamMu.Unlock()
@@ -107,6 +124,10 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, BotID: bot.ID, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
 		existingItems = list.Items
 	}
+	var globalExistingItems []memory.Item
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
+		globalExistingItems = list.Items
+	}
 	var candidateItems []memory.Item
 	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, BotID: bot.ID, Status: memory.StatusCandidate, Limit: 30}); err == nil && list != nil {
 		candidateItems = append(candidateItems, list.Items...)
@@ -116,8 +137,26 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 			candidateItems = append(candidateItems, h.memory.FilterGlobalCandidatesForBotDream(ctx, list.Items, bot.ID)...)
 		}
 	}
+	sharedUserMD := h.readSharedUserMDForDream()
+	botAgentsMD := h.readBotAgentsMDForDream(bot)
+	routineDefs := collectBotRoutineSummaries(bot)
 	dismissed := h.collectDismissedHints(bot.ID)
-	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{Scope: memory.ScopeBot, BotID: bot.ID, ExistingItems: existingItems, CandidateItems: candidateItems, DailyLogs: dailyLogs, SessionExcerpts: excerpts, CompactionBlocks: compactionBlocks, DismissedHints: dismissed, MaxIndexLines: memory.BotIndexMaxLines})
+	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{
+		Scope:               memory.ScopeBot,
+		BotID:               bot.ID,
+		ExistingItems:       existingItems,
+		GlobalExistingItems: globalExistingItems,
+		CandidateItems:      candidateItems,
+		SharedUserMD:        sharedUserMD,
+		BotAgentsMD:         botAgentsMD,
+		RoutineDefinitions:  routineDefs,
+		DailyLogs:           dailyLogs,
+		SessionExcerpts:     excerpts,
+		CompactionBlocks:    compactionBlocks,
+		DismissedHints:      dismissed,
+		PrivateSessions:     bot.PrivateSessions,
+		MaxIndexLines:       memory.BotIndexMaxLines,
+	})
 	prompt += "\n- Scope boundary: do NOT store repository-specific architecture, file paths, or project-only conventions in bot scope; keep those for project-scoped memory.\n"
 	var outputText string
 	if bgConfigured {
@@ -697,6 +736,214 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 		}
 	}
 	return res, nil
+}
+
+func (h *Hub) runGlobalDream(ctx context.Context, bots []config.BotConfig, bgConfigured, force, anyPublicBotRan bool) DreamRunResult {
+	res := DreamRunResult{Scope: memory.ScopeGlobal}
+	const globalDreamKey = "_global"
+	h.dreamMu.Lock()
+	if h.dreamActive[globalDreamKey] {
+		h.dreamMu.Unlock()
+		res.Skipped, res.Reason = true, "global dream already running"
+		return res
+	}
+	h.dreamActive[globalDreamKey] = true
+	h.dreamMu.Unlock()
+	h.notifyDrainState()
+	defer func() {
+		h.dreamMu.Lock()
+		delete(h.dreamActive, globalDreamKey)
+		h.dreamMu.Unlock()
+		h.notifyDrainState()
+	}()
+	if !force && !anyPublicBotRan {
+		res.Skipped, res.Reason = true, "no new public bot dream activity"
+		return res
+	}
+	var privateBots []string
+	var carrierBot *config.BotConfig
+	for i := range bots {
+		if bots[i].PrivateSessions {
+			privateBots = append(privateBots, bots[i].ID)
+			continue
+		}
+		if carrierBot == nil {
+			carrierBot = &bots[i]
+		}
+	}
+	if !bgConfigured && carrierBot == nil {
+		res.Skipped, res.Reason = true, "no public bot or background model available for global dream"
+		return res
+	}
+	var globalExisting []memory.Item
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
+		globalExisting = list.Items
+	}
+	var globalCandidates []memory.Item
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusCandidate, Limit: 50}); err == nil && list != nil {
+		globalCandidates = h.memory.FilterGlobalCandidatesForBotDream(ctx, list.Items, "")
+	}
+	var crossBotItems []memory.Item
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, Status: memory.StatusActive, ExcludedBotIDs: privateBots, Limit: 100}); err == nil && list != nil {
+		crossBotItems = list.Items
+	}
+	if len(crossBotItems) == 0 && len(globalCandidates) == 0 {
+		res.Skipped, res.Reason = true, "no cross-bot memories or global candidates to consolidate"
+		return res
+	}
+	sharedUserMD := h.readSharedUserMDForDream()
+	dismissed := h.collectGlobalDismissedHints()
+	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{
+		Scope:            memory.ScopeGlobal,
+		ExistingItems:    globalExisting,
+		CandidateItems:   globalCandidates,
+		CrossBotMemories: crossBotItems,
+		SharedUserMD:     sharedUserMD,
+		DismissedHints:   dismissed,
+		MaxIndexLines:    memory.GlobalIndexMaxLines,
+	})
+	var outputText string
+	if bgConfigured {
+		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskMemoryDream, Prompt: prompt, TimeoutSec: 180})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		zzIf(bgRes != nil, func() { outputText = bgRes.Text })
+	} else {
+		turnRes, err := h.RunIsolated(ctx, carrierBot.ID, prompt, IsolatedOptions{Source: "memory_dream", PermissionMode: config.PermissionModePlan, TimeoutSec: 180, TextOnly: true})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		zzIf(turnRes != nil, func() { outputText = turnRes.Text })
+	}
+	plan, err := memory.ParseDreamPlan(outputText)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	now := time.Now().UTC()
+	deferGlobalIndex := h.hasAnyWarmBotSession()
+	applied, err := h.memory.ApplyDreamPlanWithContext(ctx, memory.ScopeGlobal, "", plan, now, memory.DreamApplyContext{
+		DeferIndexRewrite:       deferGlobalIndex,
+		DeferGlobalIndexRewrite: deferGlobalIndex,
+	})
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	if applied != nil && applied.IndexDeferred {
+		h.logCacheDiag("info", "memory_dream_index_deferred", map[string]string{
+			"scope": memory.ScopeGlobal,
+		})
+	}
+	cur := h.memory.GetDreamCursor(memory.ScopeGlobal, "")
+	cur.LastRunAt = now.Format(time.RFC3339)
+	cur.RunCount++
+	if err := h.memory.SetDreamCursor(memory.ScopeGlobal, "", cur); err != nil {
+		h.logCacheDiag("error", "memory_dream_cursor_error", map[string]string{
+			"scope":  memory.ScopeGlobal,
+			"reason": "cursor_persist_failed",
+		})
+	}
+	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
+	return res
+}
+
+func (h *Hub) readSharedUserMDForDream() string {
+	txt := strings.TrimSpace(h.SharedUserMD())
+	if txt == "" && h.memory != nil {
+		p := filepath.Join(h.memory.WorkspacesDir(), "_shared", "USER.md")
+		if info, err := os.Lstat(p); err == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			if raw, rerr := os.ReadFile(p); rerr == nil {
+				txt = strings.TrimSpace(string(raw))
+			}
+		}
+	}
+	return truncateRunes(txt, dreamMaxUserMDRunes)
+}
+
+func (h *Hub) readBotAgentsMDForDream(bot config.BotConfig) string {
+	ws := strings.TrimSpace(bot.Workspace)
+	if ws == "" && h.memory != nil {
+		ws = filepath.Join(h.memory.WorkspacesDir(), bot.ID)
+	}
+	if ws == "" {
+		return ""
+	}
+	p := filepath.Join(ws, "AGENTS.md")
+	info, err := os.Lstat(p)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return ""
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	return truncateRunes(strings.TrimSpace(string(raw)), dreamMaxAgentsMDRunes)
+}
+
+func collectBotRoutineSummaries(bot config.BotConfig) []string {
+	if len(bot.Schedules) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(bot.Schedules), dreamMaxRoutineSummaries))
+	for _, sc := range bot.Schedules {
+		if len(out) >= dreamMaxRoutineSummaries {
+			break
+		}
+		name := strings.TrimSpace(sc.Name)
+		if name == "" {
+			name = strings.TrimSpace(sc.ID)
+		}
+		prompt := strings.Join(strings.Fields(strings.TrimSpace(sc.Prompt)), " ")
+		if name == "" && prompt == "" {
+			continue
+		}
+		if prompt != "" {
+			prompt = truncateRunes(prompt, dreamRoutinePromptRunes)
+		}
+		if name != "" && prompt != "" {
+			out = append(out, name+": "+prompt)
+		} else if name != "" {
+			out = append(out, name)
+		} else {
+			out = append(out, prompt)
+		}
+	}
+	return out
+}
+
+func (h *Hub) collectGlobalDismissedHints() []string {
+	if h.store == nil || h.store.DB() == nil {
+		return nil
+	}
+	rows, err := h.store.DB().Query(
+		`
+		SELECT summary
+		FROM memory_dismissed
+		WHERE scope = 'global'
+		ORDER BY dismissed_at DESC
+		LIMIT 50
+	`,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var hints []string
+	for rows.Next() {
+		var s string
+		zzIf(rows.Scan(&s) == nil && strings.TrimSpace(s) != "", func() { hints = append(hints, strings.TrimSpace(s)) })
+	}
+	if err := rows.Err(); err != nil {
+		h.logCacheDiag("error", "memory_dream_error", map[string]string{
+			"scope":  memory.ScopeGlobal,
+			"reason": "dismissed_rows_err",
+		})
+	}
+	return hints
 }
 
 // isBotSessionWarmForMemoryIndex returns true when the bot has an active/busy lane

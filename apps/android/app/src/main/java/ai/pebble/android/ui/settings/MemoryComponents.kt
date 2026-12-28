@@ -6,6 +6,14 @@ import androidx.compose.foundation.text.selection.SelectionContainer; import and
 import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.MemoryIndexDoc; import ai.pebble.android.data.MemoryItem; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleFieldColors; fun countMemoryLines(content: String): Int { val trimmed = content.trimEnd('\n', '\r'); if (trimmed.isEmpty()) return 0; return trimmed.count { it == '\n' } + 1 }
 fun parseMemoryTags(raw: String): List<String> =
     raw.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() } // i18n:allow-cjk
+fun localizedMemoryAuthor(author: String?, store: PebbleStore): String = when (author.orEmpty().trim().lowercase()) {
+    "" -> ""
+    "dream" -> store.t("memAuthorDream")
+    "agent" -> store.t("memAuthorAgent")
+    "user" -> store.t("memAuthorUser")
+    "import", "magpie_import" -> store.t("memAuthorImport")
+    else -> author.orEmpty().trim()
+}
 fun localizedMemoryStatus(status: String, store: PebbleStore, candidateCount: Int = 0): String = when (status) {
     "active" -> store.t("memStatusActive"); "candidate" -> if (candidateCount > 0) { store.t("memStatusCandidateCount", mapOf("n" to candidateCount)) } else { store.t("memStatusCandidate") }; "superseded" -> store.t("memStatusSuperseded"); "archived" -> store.t("memStatusArchived")
     "all" -> store.t("memStatusAll")
@@ -45,9 +53,15 @@ fun MemoryItemCardRow(store: PebbleStore, item: MemoryItem, accent: Color, showT
                     val scopeLabel = when {
                         item.scope == "global" || item.scope == "everywhere" -> store.t("memScopeGlobal")
                         !item.botId.isNullOrBlank() -> "@${item.botId}"
+                        item.scope == "project" -> store.t("memScopeProject")
                         else -> store.t("memScopeBot")
                     }
-                    Text(scopeLabel, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                    TagPill(text = scopeLabel, bg = p.s1, fg = p.text2)
+                }
+                val authorLabel = localizedMemoryAuthor(item.sourceAuthor, store)
+                if (authorLabel.isNotEmpty()) {
+                    val isDream = item.sourceAuthor.orEmpty().trim().equals("dream", ignoreCase = true)
+                    TagPill(text = authorLabel, bg = if (isDream) p.lilac else p.s1, fg = if (isDream) p.lilacInk else p.text2)
                 }
             }
             if (hasMenuActions) {
@@ -65,7 +79,7 @@ fun MemoryItemCardRow(store: PebbleStore, item: MemoryItem, accent: Color, showT
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) { if (!item.title.isNullOrBlank()) { Text(text = item.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }; if (bodyText.isNotBlank()) { Text(text = bodyText, color = p.text, fontSize = PebbleFont.body, maxLines = 2, overflow = TextOverflow.Ellipsis) } }
         } else {
-            if (!item.title.isNullOrBlank()) { Text(text = item.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold) }; if (bodyText.isNotBlank()) { SelectionContainer { Text(bodyText, color = p.text, fontSize = PebbleFont.body) } }; if (!item.why.isNullOrBlank()) { Text(text = store.t("memWhyPrefix", mapOf("why" to item.why)), color = p.text2, fontSize = PebbleFont.secondary) }; val metaParts = buildList { if (!item.validFrom.isNullOrBlank()) add(store.t("memValidFrom", mapOf("date" to item.validFrom))); if (!item.validUntil.isNullOrBlank()) add(store.t("memValidUntil", mapOf("date" to item.validUntil))); if (!item.supersededBy.isNullOrBlank()) add(store.t("memSupersededBy", mapOf("id" to item.supersededBy))); if (!item.sourceAuthor.isNullOrBlank()) add(item.sourceAuthor) }; if (metaParts.isNotEmpty()) { Text(text = metaParts.joinToString(" · "), color = p.mute, fontSize = PebbleFont.caption) }; if (showTags && displayTags.isNotEmpty()) { FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { displayTags.forEach { tag -> Text("#$tag", color = p.mute, fontSize = PebbleFont.caption) } } }
+            if (!item.title.isNullOrBlank()) { Text(text = item.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold) }; if (bodyText.isNotBlank()) { SelectionContainer { Text(bodyText, color = p.text, fontSize = PebbleFont.body) } }; if (!item.why.isNullOrBlank()) { Text(text = store.t("memWhyPrefix", mapOf("why" to item.why)), color = p.text2, fontSize = PebbleFont.secondary) }; val authorMeta = localizedMemoryAuthor(item.sourceAuthor, store); val metaParts = buildList { if (!item.validFrom.isNullOrBlank()) add(store.t("memValidFrom", mapOf("date" to item.validFrom))); if (!item.validUntil.isNullOrBlank()) add(store.t("memValidUntil", mapOf("date" to item.validUntil))); if (!item.supersededBy.isNullOrBlank()) add(store.t("memSupersededBy", mapOf("id" to item.supersededBy))); if (authorMeta.isNotEmpty()) add(authorMeta) }; if (metaParts.isNotEmpty()) { Text(text = metaParts.joinToString(" · "), color = p.mute, fontSize = PebbleFont.caption) }; if (showTags && displayTags.isNotEmpty()) { FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { displayTags.forEach { tag -> Text("#$tag", color = p.mute, fontSize = PebbleFont.caption) } } }
             TextButton(onClick = { expanded = false }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) { Text(store.t("collapse"), color = p.mute, fontSize = PebbleFont.caption) }
         }
         val showPrimaryActions = (statusVal == "candidate" && (onApprove != null || onDismiss != null)) ||

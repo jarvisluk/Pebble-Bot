@@ -40,11 +40,22 @@ type DreamCompactionBlock struct {
 	OpenTasks []string
 	CreatedAt string
 }
+const (
+	dreamPromptMaxUserMDRunes   = 3000
+	dreamPromptMaxAgentsMDRunes = 3000
+)
+
 type DreamPromptInput struct {
 	Scope, BotID                               string
 	ExistingItems, CandidateItems              []Item
+	GlobalExistingItems                        []Item
+	CrossBotMemories                           []Item
+	SharedUserMD                               string
+	BotAgentsMD                                string
+	RoutineDefinitions                         []string
 	DailyLogs, SessionExcerpts, DismissedHints []string
 	CompactionBlocks                           []DreamCompactionBlock
+	PrivateSessions                            bool
 	MaxIndexLines                              int
 }
 type DreamApplyResult struct {
@@ -117,17 +128,63 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 	b.WriteString("- Target scope: " + scope)
 	zzIf(input.BotID != "", func() { b.WriteString(" (botId=" + input.BotID + ")") })
 	b.WriteString(fmt.Sprintf("; keep curated index within %d lines.\n", maxLines))
+	b.WriteString("- STRICT CROSS-LAYER DEDUPLICATION: Any rule, preference, configuration, persona instruction, or fact already covered by Existing Global Active Memories, _shared/USER.md, AGENTS.md, or Routine Definitions MUST be skipped (NOOP). NEVER duplicate them.\n")
+	b.WriteString("- HIGH SIGNAL-TO-NOISE (less is more): Prefer NOOP over noisy additions. ONLY extract genuinely NEW, durable, long-term reusable user preferences, environment facts, hard-won troubleshooting lessons/gotchas, or architectural/workflow decisions.\n")
+	b.WriteString("- EXCLUDE NOISE: Never store transient task activity logs, play-by-play status summaries, one-off debugging steps/commands, static procedures already written in AGENTS.md/USER.md/Routine definitions, or ephemeral chatter.\n")
+	if scope == ScopeBot {
+		if input.PrivateSessions {
+			b.WriteString("- Private sessions enabled: keep ALL operations strictly within scope=\"bot\" (never emit scope=\"global\").\n")
+		} else {
+			b.WriteString("- Global scope distillation: If a genuinely NEW cross-bot user preference, global environment fact, or global rule applies to ALL bots (and is NOT already in Global Active Memories or _shared/USER.md), emit ADD with \"scope\":\"global\" (omit botId). Otherwise use \"scope\":\"bot\" for bot-specific durable knowledge.\n")
+		}
+		b.WriteString("- Deduplicate existing bot memory: If an existing non-[PINNED] Bot Active Memory is already covered by or duplicates an Existing Global Active Memory (or static USER.md/AGENTS.md rule), emit ARCHIVE for that bot item's id with a clear reason.\n")
+		b.WriteString("- UPDATE, SUPERSEDE, and ARCHIVE only target this bot's own memory IDs; Existing Global Active Memories are read-only reference.\n")
+	} else if scope == ScopeGlobal {
+		b.WriteString("- Global consolidation: Review cross-bot memories to promote genuinely universal user preferences, global environment facts, or global rules into scope=\"global\" (deduplicated against Existing Global Active Memories and _shared/USER.md). Do NOT copy bot-specific details into global scope.\n")
+	}
 	b.WriteString("- Exclude plaintext secrets, tokens, API keys, and private keys.\n")
 	b.WriteString("- Treat items marked [PINNED] as read-only, and skip facts already listed under Dismissed Hints.\n")
-	b.WriteString("- Avoid memory bloat: prefer UPDATE or SUPERSEDE to merge related facts, ARCHIVE obsolete/completed items, and skip transient one-off chatter.\n")
+	b.WriteString("- Avoid memory bloat: prefer UPDATE or SUPERSEDE to merge related facts, ARCHIVE obsolete/completed/duplicated items, and skip transient one-off chatter.\n")
 	b.WriteString("- Set explicit=true ONLY when the user explicitly asked to remember a fact/preference or directly corrected behavior; otherwise set explicit=false.\n")
 	b.WriteString("- Global inferred memories and global rules enter status=candidate; re-emit a matching ADD when an existing candidate is confirmed again in new sessions to reinforce/promote it.\n")
 	b.WriteString("- Emit {\"summary\":\"no durable changes\",\"operations\":[{\"action\":\"NOOP\"}]} when nothing durable is new.\n\n")
+	if userMD := truncateRunes(strings.TrimSpace(input.SharedUserMD), dreamPromptMaxUserMDRunes); userMD != "" {
+		b.WriteString("## Shared User Preferences (_shared/USER.md — Read-Only, Do Not Duplicate)\n")
+		b.WriteString(userMD + "\n\n")
+	}
+	if agentsMD := truncateRunes(strings.TrimSpace(input.BotAgentsMD), dreamPromptMaxAgentsMDRunes); agentsMD != "" {
+		b.WriteString("## Bot Role & Static Rules (AGENTS.md — Read-Only, Do Not Duplicate)\n")
+		b.WriteString(agentsMD + "\n\n")
+	}
+	if len(input.RoutineDefinitions) > 0 {
+		b.WriteString("## Bot Routine Definitions (Read-Only, Do Not Duplicate)\n")
+		for _, rd := range input.RoutineDefinitions {
+			zzIf(strings.TrimSpace(rd) != "", func() { b.WriteString("- " + strings.TrimSpace(rd) + "\n") })
+		}
+		b.WriteByte('\n')
+	}
+	if scope == ScopeBot && len(input.GlobalExistingItems) > 0 {
+		b.WriteString("## Existing Global Active Memories (Read-Only Reference — Do Not Duplicate into Bot Scope)\n")
+		for _, it := range input.GlobalExistingItems {
+			pinTag := zzPick(it.Pin, " [PINNED]", "")
+			b.WriteString(fmt.Sprintf("- %s [%s/%s]%s %s: %s\n", it.ID, it.Scope, it.Kind, pinTag, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
+		}
+		b.WriteByte('\n')
+	}
 	if len(input.ExistingItems) > 0 {
 		b.WriteString("## Existing Active Memories\n")
 		for _, it := range input.ExistingItems {
 			pinTag := zzPick(it.Pin, " [PINNED]", "")
 			b.WriteString(fmt.Sprintf("- %s [%s/%s]%s %s: %s\n", it.ID, it.Scope, it.Kind, pinTag, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
+		}
+		b.WriteByte('\n')
+	}
+	if scope == ScopeGlobal && len(input.CrossBotMemories) > 0 {
+		b.WriteString("## Cross-Bot Active Memories (Non-Private Bots — For Global Consolidation)\n")
+		for _, it := range input.CrossBotMemories {
+			botLabel := strings.TrimSpace(it.BotID)
+			zzIf(botLabel == "", func() { botLabel = "bot" })
+			b.WriteString(fmt.Sprintf("- [@%s] [%s] %s: %s\n", botLabel, it.Kind, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
 		}
 		b.WriteByte('\n')
 	}
@@ -309,6 +366,14 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				res.Skipped++
 				continue
 			}
+			if opScope == ScopeBot {
+				if dupID, dupTitle := dedupIdx.matchGlobalActive(title, op.Text); dupID != "" {
+					res.Skipped++
+					res.Warnings = append(res.Warnings, fmt.Sprintf("skipped bot ADD %q: duplicates global active memory %s (%q)", title, dupID, dupTitle))
+					diaryOps = append(diaryOps, fmt.Sprintf("- SKIP `%s` (duplicates global `%s`): %s", opBotID, dupID, title))
+					continue
+				}
+			}
 			if candID := dedupIdx.lookupCandidate(opScope, opBotID, title, op.Text); candID != "" {
 				promoted, reinforced, promoteReason, updatedFM, rErr := s.reinforceOrPromoteCandidate(ctx, candID, op, applyCtx, now)
 				if rErr != nil {
@@ -330,6 +395,14 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				}
 				res.Skipped++
 				continue
+			}
+			if opScope == ScopeGlobal {
+				if dupID, dupTitle := dedupIdx.matchGlobalActive(title, op.Text); dupID != "" {
+					res.Skipped++
+					res.Warnings = append(res.Warnings, fmt.Sprintf("skipped global ADD %q: duplicates global active memory %s (%q)", title, dupID, dupTitle))
+					diaryOps = append(diaryOps, fmt.Sprintf("- SKIP global (duplicates `%s`): %s", dupID, title))
+					continue
+				}
 			}
 			normKind := NormalizeKind(op.Kind)
 			status, conf := dreamNewItemStatus(opScope, normKind, op.Confidence, op.Explicit), op.Confidence

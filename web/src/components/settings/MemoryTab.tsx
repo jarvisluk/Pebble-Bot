@@ -81,7 +81,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const [memLoading, setMemLoading] = useState(false);
   const [memStatus, setMemStatus] = useState('');
   const [memStatusClass, setMemStatusClass] = useState('');
-  const [memScope, setMemScope] = useState<'global' | 'all'>('global');
+  const [memScope, setMemScope] = useState<'all' | 'global' | 'bot'>('all');
   const [memStatusFilter, setMemStatusFilter] = useState<MemoryStatusFilter>('active');
   const [memFilterKind, setMemFilterKind] = useState('');
   const [memQuery, setMemQuery] = useState('');
@@ -163,7 +163,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   }, [saveRef, resetRef, saveAllDirty, resetAll]);
 
   const loadGlobalMemories = useCallback(
-    async (override?: { scope?: 'global' | 'all'; status?: MemoryStatusFilter; kind?: string; query?: string }) => {
+    async (override?: { scope?: 'all' | 'global' | 'bot'; status?: MemoryStatusFilter; kind?: string; query?: string }) => {
       setMemErr('');
       setMemLoading(true);
       setMemStatus(translate(lang, 'loading'));
@@ -225,6 +225,12 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const counts = memData?.counts ?? memStatusData?.counts;
   const candidateCount = counts?.candidate ?? 0;
   const semanticInfo = memData?.semantic ?? memStatusData?.semantic;
+  const hasScopeCounts = memData?.counts?.scopeAll !== undefined;
+  const fallbackScopeCounts = memStatusData?.counts ?? memData?.counts;
+  const scopeAllCount = hasScopeCounts ? memData?.counts?.scopeAll : fallbackScopeCounts?.total;
+  const scopeGlobalCount = hasScopeCounts ? memData?.counts?.scopeGlobal : fallbackScopeCounts?.global;
+  const scopeBotCount = hasScopeCounts ? memData?.counts?.scopeBot : fallbackScopeCounts?.bot;
+  const formatScopeLabel = (key: string, n?: number) => (n !== undefined ? `${t(key)} (${n})` : t(key));
 
   return (
     <div id="sTabMemory" className="tab-pane tab-anim">
@@ -332,17 +338,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
             <div className="mem-scope-seg" role="group" aria-label={t('memScopeAria')}>
               <button
                 type="button"
-                id="sMemScopeGlobal"
-                className={`mp${memScope === 'global' ? ' on' : ''}`}
-                onClick={() => {
-                  setMemScope('global');
-                  void loadGlobalMemories({ scope: 'global' });
-                }}
-              >
-                {t('memScopeGlobal')}
-              </button>
-              <button
-                type="button"
                 id="sMemScopeAll"
                 className={`mp${memScope === 'all' ? ' on' : ''}`}
                 onClick={() => {
@@ -350,7 +345,29 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
                   void loadGlobalMemories({ scope: 'all' });
                 }}
               >
-                {t('memScopeAll')}
+                {formatScopeLabel('memScopeAll', scopeAllCount)}
+              </button>
+              <button
+                type="button"
+                id="sMemScopeGlobal"
+                className={`mp${memScope === 'global' ? ' on' : ''}`}
+                onClick={() => {
+                  setMemScope('global');
+                  void loadGlobalMemories({ scope: 'global' });
+                }}
+              >
+                {formatScopeLabel('memScopeGlobal', scopeGlobalCount)}
+              </button>
+              <button
+                type="button"
+                id="sMemScopeBot"
+                className={`mp${memScope === 'bot' ? ' on' : ''}`}
+                onClick={() => {
+                  setMemScope('bot');
+                  void loadGlobalMemories({ scope: 'bot' });
+                }}
+              >
+                {formatScopeLabel('memScopeBot', scopeBotCount)}
               </button>
             </div>
             <select
@@ -437,7 +454,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
                   key={it.id}
                   item={it}
                   lang={lang}
-                  showScope={memScope === 'all'}
+                  showScope
                   showStatus={memStatusFilter === 'all'}
                   onMutated={refreshAll}
                   onToast={onToast}

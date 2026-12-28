@@ -287,7 +287,7 @@ struct MemoryItem: Codable, Identifiable, Hashable {
     var visibleTags: [String] { (tags ?? []).filter { !$0.isEmpty && !$0.hasPrefix("bot:") } }
 }
 struct MemoryMagpieStatus: Codable, Hashable { var installed: Bool?; var hasLegacyItems: Bool?; var legacyCount: Int?; var injectedHarnesses: [String]? }
-struct MemoryCounts: Codable, Hashable { var active: Int?; var candidate: Int?; var superseded: Int?; var archived: Int? }
+struct MemoryCounts: Codable, Hashable { var total: Int?; var active: Int?; var candidate: Int?; var superseded: Int?; var archived: Int?; var global: Int?; var bot: Int?; var project: Int?; var scopeAll: Int?; var scopeGlobal: Int?; var scopeBot: Int? }
 struct LocalEmbedModelInfo: Codable, Identifiable, Equatable, Hashable {
     var id: String; var name: String?; var filename: String?; var sizeBytes: Int64?; var dims: Int?; var contextLen: Int?; var recommended: Bool?; var installed: Bool?; var active: Bool?
     var displayName: String { let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? id : n }

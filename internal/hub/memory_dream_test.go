@@ -11,9 +11,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -579,4 +581,196 @@ func TestRunDreamForBotRunsProjectDreamsOnceOnSkipAndSuccess(t *testing.T) {
 	if got := h.getProjectDreamCursor("proj-once"); got.RunCount != 1 {
 		t.Fatalf("expected proj-once cursor RunCount=1, got %+v", got)
 	}
+}
+
+func TestHubDreamInjectsGlobalUserAgentsRoutinesAndDedupesAgainstGlobal(t *testing.T) {
+	capH := &memoryCaptureHarness{
+		dreamOut: `{
+			"summary": "dedup check and archive duplicate",
+			"operations": [
+				{"action":"ADD","scope":"bot","kind":"rule","title":"Oracle 东京登录限制","text":"日本东京 Oracle 账号仅限 Acer 专属指纹浏览器登录"},
+				{"action":"ADD","scope":"bot","kind":"fact","title":"Amber Specific Endpoint","text":"Amber monitors copytrade metrics on port 9101."},
+				{"action":"ADD","scope":"global","kind":"preference","title":"Absolute Timestamps","text":"Always display dates as YYYY-MM-DD HH:MM in Asia/Taipei.","explicit":true,"confidence":0.9}
+			]
+		}`,
+	}
+	h, _ := newMemoryTestHub(t, capH, []config.BotConfig{
+		{
+			ID:      "amber",
+			Name:    "Amber",
+			Harness: "memcap",
+			Schedules: []config.ScheduleConfig{
+				{ID: "watch", Name: "Copytrade Watch", Prompt: "Poll copytrade PnL every 15 minutes and alert on drawdown."},
+			},
+		},
+	})
+	tbMust(t, h.SetSharedUserMD("# User Prefs\nDefault language: Simplified Chinese.\nTimezone: Asia/Taipei.\n"))
+	amberBot, _ := h.GetBot("amber")
+	tbMust(t, os.WriteFile(filepath.Join(amberBot.Workspace, "AGENTS.md"), []byte("# Amber Role\nMonitor crypto copytrade positions read-only.\n"), 0o644))
+
+	// Seed a global active memory that the bot dream must see and must NOT duplicate.
+	_, err := h.MemorySave(context.Background(), "", MemorySaveRequest{
+		SaveReq: memory.SaveReq{
+			Scope: memory.ScopeGlobal,
+			Kind:  memory.KindRule,
+			Title: "Oracle 账号登录限制",
+			Text:  "日本东京 Oracle 账号仅限 Acer 专属指纹浏览器登录",
+		},
+	})
+	tbMust(t, err)
+
+	res, err := h.RunMemoryDream(context.Background(), "amber", true)
+	tbFailIf(t, err != nil || len(res) != 1 || res[0].Error != "" || res[0].Applied == nil, "unexpected dream result: %+v err=%v", res, err)
+	tbFailIf(t, res[0].Applied.Added != 2 || res[0].Applied.Skipped != 1, "expected 2 added (1 bot + 1 global) and 1 global-duplicate skipped, got %+v", res[0].Applied)
+
+	// Verify prompt injected USER.md, AGENTS.md, Routine definitions, and Global Active Memories.
+	capH.mu.Lock()
+	var dreamPrompt string
+	for _, c := range capH.calls {
+		if c.Ephemeral && strings.Contains(c.Prompt, "Dream memory consolidation engine") {
+			dreamPrompt = c.Prompt
+		}
+	}
+	capH.mu.Unlock()
+	for _, want := range []string{
+		"Default language: Simplified Chinese.",
+		"Monitor crypto copytrade positions read-only.",
+		"Copytrade Watch: Poll copytrade PnL every 15 minutes",
+		"Existing Global Active Memories",
+		"Oracle 账号登录限制",
+		"STRICT CROSS-LAYER DEDUPLICATION",
+	} {
+		tbFailIf(t, !strings.Contains(dreamPrompt, want), "hub dream prompt missing %q:\n%s", want, dreamPrompt)
+	}
+
+	// Verify bot scope only has the genuinely new bot memory (duplicate was rejected).
+	botList, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeBot, BotID: "amber", Status: memory.StatusActive})
+	tbMust(t, err)
+	tbFailIf(t, len(botList.Items) != 1 || botList.Items[0].Title != "Amber Specific Endpoint", "expected only non-duplicate bot memory saved, got %+v", botList.Items)
+
+	// Verify explicit global preference was promoted into ScopeGlobal.
+	globalList, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusActive})
+	tbMust(t, err)
+	foundNewGlobal := false
+	for _, it := range globalList.Items {
+		if it.Title == "Absolute Timestamps" {
+			foundNewGlobal = true
+		}
+	}
+	tbFailIf(t, !foundNewGlobal, "expected explicit global preference distilled into ScopeGlobal, got %+v", globalList.Items)
+}
+
+func TestHubRunMemoryDreamAllIncludesGlobalConsolidationPassAndIsolatesPrivateBots(t *testing.T) {
+	var mu sync.Mutex
+	var dreamPrompts []string
+	th := &taskTestHarness{
+		kind: "memcap-global",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.Ephemeral && strings.Contains(opts.Prompt, "Dream memory consolidation engine") {
+				mu.Lock()
+				dreamPrompts = append(dreamPrompts, opts.Prompt)
+				mu.Unlock()
+				if strings.Contains(opts.Prompt, "Target scope: global") {
+					return &harness.TurnResult{
+						BotID: opts.Bot.ID,
+						Text: `{
+							"summary": "consolidated cross-bot global preference",
+							"operations": [
+								{"action":"ADD","scope":"global","kind":"preference","title":"Concise Conclusion First","text":"Lead every report with the conclusion before details.","explicit":true,"confidence":0.9}
+							]
+						}`,
+					}, nil
+				}
+				return &harness.TurnResult{
+					BotID: opts.Bot.ID,
+					Text:  `{"summary":"bot dream noop","operations":[{"action":"NOOP"}]}`,
+				}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_glob_1", Text: "ok"}, nil
+		},
+	}
+
+	tmp := t.TempDir()
+	h, _ := newMemoryTestHub(t, &memoryCaptureHarness{}, []config.BotConfig{
+		{ID: "alpha", Name: "Alpha", Harness: "memcap-global", Workspace: filepath.Join(tmp, "workspaces", "alpha")},
+		{ID: "beta", Name: "Beta", Harness: "memcap-global", Workspace: filepath.Join(tmp, "workspaces", "beta")},
+		{ID: "vault", Name: "Vault", Harness: "memcap-global", PrivateSessions: true, Workspace: filepath.Join(tmp, "workspaces", "vault")},
+	})
+	h.registry.Register(th)
+
+	tbMust(t, h.SetSharedUserMD("# User\nShared preference baseline.\n"))
+	// Seed active bot memories in public bots and private bot.
+	_, err := h.MemorySave(context.Background(), "", MemorySaveRequest{
+		SaveReq: memory.SaveReq{Scope: memory.ScopeBot, BotID: "alpha", Kind: memory.KindPreference, Title: "Alpha Conclusion First", Text: "Lead reports with conclusion first."},
+	})
+	tbMust(t, err)
+	_, err = h.MemorySave(context.Background(), "", MemorySaveRequest{
+		SaveReq: memory.SaveReq{Scope: memory.ScopeBot, BotID: "beta", Kind: memory.KindPreference, Title: "Beta Conclusion First", Text: "Always give conclusion first in summaries."},
+	})
+	tbMust(t, err)
+	_, err = h.MemorySave(context.Background(), "", MemorySaveRequest{
+		SaveReq: memory.SaveReq{Scope: memory.ScopeBot, BotID: "vault", Kind: memory.KindFact, Title: "Private Vault Secret", Text: "TOP_SECRET_PRIVATE_BOT_FACT"},
+	})
+	tbMust(t, err)
+
+	// Run system-wide dream (botID == "") with force=true -> 3 bot runs + 1 global consolidation run.
+	results, err := h.RunMemoryDream(context.Background(), "", true)
+	tbFailIf(t, err != nil || len(results) != 4, "expected 4 dream results (3 bots + 1 global), got len=%d err=%v results=%+v", len(results), err, results)
+
+	globalRes := results[len(results)-1]
+	tbFailIf(t, globalRes.Scope != memory.ScopeGlobal || globalRes.BotID != "" || globalRes.Skipped || globalRes.Error != "" || globalRes.Applied == nil || globalRes.Applied.Added != 1,
+		"unexpected global consolidation result: %+v", globalRes)
+
+	mu.Lock()
+	var globalPrompt string
+	for _, p := range dreamPrompts {
+		if strings.Contains(p, "Target scope: global") {
+			globalPrompt = p
+		}
+	}
+	mu.Unlock()
+	tbFailIf(t, globalPrompt == "", "expected a global dream prompt to be executed")
+	tbFailIf(t, !strings.Contains(globalPrompt, "Alpha Conclusion First") || !strings.Contains(globalPrompt, "Beta Conclusion First"),
+		"global dream prompt missing public cross-bot memories:\n%s", globalPrompt)
+	tbFailIf(t, strings.Contains(globalPrompt, "TOP_SECRET_PRIVATE_BOT_FACT") || strings.Contains(globalPrompt, "Private Vault Secret"),
+		"global dream prompt leaked private bot memory:\n%s", globalPrompt)
+
+	globalItems, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusActive})
+	tbMust(t, err)
+	tbFailIf(t, len(globalItems.Items) != 1 || globalItems.Items[0].Title != "Concise Conclusion First",
+		"expected consolidated global memory saved in ScopeGlobal, got %+v", globalItems.Items)
+
+	cur := h.memory.GetDreamCursor(memory.ScopeGlobal, "")
+	tbFailIf(t, cur.RunCount != 1 || cur.LastRunAt == "", "expected global dream cursor updated, got %+v", cur)
+}
+
+func TestHubDreamArchivesDuplicateBotMemory(t *testing.T) {
+	h, _ := newMemoryTestHub(t, &memoryCaptureHarness{}, []config.BotConfig{
+		{ID: "ops", Name: "Ops", Harness: "memcap"},
+	})
+	_, err := h.MemorySave(context.Background(), "", MemorySaveRequest{
+		SaveReq: memory.SaveReq{Scope: memory.ScopeGlobal, Kind: memory.KindRule, Title: "No Main Direct Edit", Text: "Never edit main directly."},
+	})
+	tbMust(t, err)
+	dupBot, err := h.MemorySave(context.Background(), "", MemorySaveRequest{
+		SaveReq: memory.SaveReq{Scope: memory.ScopeBot, BotID: "ops", Kind: memory.KindRule, Title: "Ops No Main Edit", Text: "Never edit main directly on ops."},
+	})
+	tbMust(t, err)
+
+	capH := &memoryCaptureHarness{
+		dreamOut: `{"summary":"archive duplicate bot memory","operations":[{"action":"ARCHIVE","id":"` + dupBot.Item.ID + `","reason":"duplicated by global memory"}]}`,
+	}
+	h.registry.Register(capH)
+
+	res, err := h.RunMemoryDream(context.Background(), "ops", true)
+	tbFailIf(t, err != nil || len(res) != 1 || res[0].Error != "" || res[0].Applied == nil || res[0].Applied.Archived != 1,
+		"expected 1 archived duplicate bot memory, got %+v err=%v", res, err)
+
+	activeBot, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeBot, BotID: "ops", Status: memory.StatusActive})
+	tbMust(t, err)
+	tbFailIf(t, len(activeBot.Items) != 0, "expected archived duplicate removed from active bot memories, got %+v", activeBot.Items)
+
+	archivedBot, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{Scope: memory.ScopeBot, BotID: "ops", Status: memory.StatusArchived})
+	tbMust(t, err)
+	tbFailIf(t, len(archivedBot.Items) != 1 || archivedBot.Items[0].ID != dupBot.Item.ID, "expected duplicate in archived bot memories, got %+v", archivedBot.Items)
 }

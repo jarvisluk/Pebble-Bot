@@ -122,10 +122,14 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 	finished := s.currentTime()
 	var summaries, errMsgs []string
 	for _, r := range results {
+		label := r.BotID
+		if label == "" && r.Scope != "" {
+			label = r.Scope
+		}
 		if r.Error != "" {
-			errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", r.BotID, r.Error))
+			errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", label, r.Error))
 		} else if !r.Skipped && r.Summary != "" {
-			summaries = append(summaries, fmt.Sprintf("%s: %s", r.BotID, r.Summary))
+			summaries = append(summaries, fmt.Sprintf("%s: %s", label, r.Summary))
 		}
 	}
 	status, errStr, recSlotKey := "ok", "", slotKey
