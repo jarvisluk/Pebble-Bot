@@ -4096,12 +4096,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		delete(remoteEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
 		remoteAtts := h.EnsureAttachmentBlobs(ctx, attachments)
-		remoteRes, remoteErr := h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
+		remoteRes, remoteMeta, remoteErr := h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
 		if remoteRes != nil {
 			harness.EnsureUsageCost(firstNonEmptyTrimmed(remoteRes.Model, bot.Model), &remoteRes.Usage)
 		}
 		if !errors.Is(remoteErr, runnerd.ErrRunDetached) && !errors.Is(remoteErr, errTaskShutdownRecoverable) {
-			h.recordTaskContextReceipt(task, bot, hop, effectiveProjectID, len(req.RelatedProjects), "", false, false, false, true, remoteRes)
+			h.recordTaskContextReceipt(task, bot, hop, effectiveProjectID, len(req.RelatedProjects), remoteMeta.sysPromptAppend, remoteMeta.subagentContractIncluded, remoteMeta.projectMemoryInjected, false, true, remoteRes)
 		}
 		return remoteRes, remoteErr
 	}
