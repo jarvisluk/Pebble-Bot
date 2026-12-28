@@ -638,6 +638,7 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 		}
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
+		apnsID := strings.TrimSpace(resp.Header.Get("apns-id"))
 		var apnsErr struct {
 			Reason string `json:"reason"`
 		}
@@ -647,10 +648,17 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 				continue
 			}
 		}
-		if resp.StatusCode == http.StatusGone || apnsErr.Reason == "BadDeviceToken" || apnsErr.Reason == "Unregistered" || apnsErr.Reason == "DeviceTokenNotForTopic" {
-			return fmt.Errorf("%w: status=%d reason=%s", ErrInvalidToken, resp.StatusCode, apnsErr.Reason)
+		idSuffix := ""
+		if apnsID != "" {
+			idSuffix = " apns-id=" + apnsID
 		}
-		return fmt.Errorf("apns error status=%d reason=%s", resp.StatusCode, apnsErr.Reason)
+		if resp.StatusCode == http.StatusGone || apnsErr.Reason == "BadDeviceToken" || apnsErr.Reason == "Unregistered" || apnsErr.Reason == "DeviceTokenNotForTopic" {
+			return fmt.Errorf("%w: status=%d reason=%s%s", ErrInvalidToken, resp.StatusCode, apnsErr.Reason, idSuffix)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 || apnsErr.Reason == "TooManyRequests" || apnsErr.Reason == "InternalServerError" || apnsErr.Reason == "ServiceUnavailable" || apnsErr.Reason == "Shutdown" {
+			return fmt.Errorf("%w: apns error status=%d reason=%s%s", ErrTransient, resp.StatusCode, apnsErr.Reason, idSuffix)
+		}
+		return fmt.Errorf("apns error status=%d reason=%s%s", resp.StatusCode, apnsErr.Reason, idSuffix)
 	}
 	return errors.New("apns request failed after token refresh")
 }

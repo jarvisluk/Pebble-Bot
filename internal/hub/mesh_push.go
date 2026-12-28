@@ -6,12 +6,22 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"time"
 )
 
-const meshPushDevicesStreamID, meshPushDeviceUpsertedKind, meshPushDeviceDeletedKind, meshPushActivityTokenKind, meshPushDedupStreamPrefix, meshPushAlertSentKind = "mesh:push_devices", "push.device.upserted", "push.device.deleted", "push.activity_token.updated", "mesh:push_dedup:", "push.alert.sent"
+const (
+	meshPushDevicesStreamID     = "mesh:push_devices"
+	meshPushDeviceUpsertedKind  = "push.device.upserted"
+	meshPushDeviceDeletedKind   = "push.device.deleted"
+	meshPushActivityTokenKind   = "push.activity_token.updated"
+	meshPushDedupStreamPrefix   = "mesh:push_dedup:"
+	meshPushAlertSentKind       = "push.alert.sent"
+	meshPushAlertReleasedKind   = "push.alert.released"
+	syncedMessagePushMaxAge     = 2 * time.Minute
+)
 
 type meshPushDeviceEvent struct {
 	OriginHost  string            `json:"originHost,omitempty"`
@@ -23,6 +33,7 @@ type meshPushDeviceEvent struct {
 }
 type meshPushDedupEvent struct {
 	OriginHost string `json:"originHost,omitempty"`
+	ClaimID    string `json:"claimId,omitempty"`
 	SentAt     string `json:"sentAt"`
 }
 
@@ -53,10 +64,33 @@ func (h *Hub) claimMeshPushAlert(ctx context.Context, dedupKey string, window ti
 	defer h.meshPushDedupMu.Unlock()
 	streamID, now := meshPushDedupStreamPrefix+key, time.Now().UTC()
 	if events, err := evLog.QueryStream(qCtx, streamID, eventlog.HLC{}, 0); err == nil {
+		var released map[string]struct{}
 		for _, ev := range events {
+			if ev.Kind != meshPushAlertReleasedKind {
+				continue
+			}
+			var rec meshPushDedupEvent
+			if json.Unmarshal(ev.Payload, &rec) == nil {
+				if cid := strings.TrimSpace(rec.ClaimID); cid != "" {
+					if released == nil {
+						released = make(map[string]struct{}, 2)
+					}
+					released[cid] = struct{}{}
+				}
+			}
+		}
+		for _, ev := range events {
+			if ev.Kind != "" && ev.Kind != meshPushAlertSentKind {
+				continue
+			}
 			var rec meshPushDedupEvent
 			if json.Unmarshal(ev.Payload, &rec) != nil {
 				continue
+			}
+			if cid := strings.TrimSpace(rec.ClaimID); cid != "" {
+				if _, isRel := released[cid]; isRel {
+					continue
+				}
 			}
 			if ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.SentAt)); err == nil && now.Sub(ts) <= window {
 				return false
@@ -65,16 +99,83 @@ func (h *Hub) claimMeshPushAlert(ctx context.Context, dedupKey string, window ti
 	} else {
 		log.Printf("[mesh-push] query dedup stream failed key=%s: %v", key, err)
 	}
-	raw, err := json.Marshal(meshPushDedupEvent{OriginHost: h.selfCanonicalScheduleID(), SentAt: now.Format(time.RFC3339Nano)})
+	selfHost := h.selfCanonicalScheduleID()
+	h.meshPushClaimSeq++
+	claimID := fmt.Sprintf("%s:%d:%d", selfHost, now.UnixNano(), h.meshPushClaimSeq)
+	raw, err := json.Marshal(meshPushDedupEvent{OriginHost: selfHost, ClaimID: claimID, SentAt: now.Format(time.RFC3339Nano)})
 	if err != nil {
 		return true
 	}
 	if _, err := evLog.AppendLocal(qCtx, streamID, meshPushAlertSentKind, raw); err != nil {
 		log.Printf("[mesh-push] append dedup event failed key=%s: %v", key, err)
 	} else {
+		if h.meshPushLastClaim == nil {
+			h.meshPushLastClaim = make(map[string]string, 16)
+		}
+		h.meshPushLastClaim[key] = claimID
 		h.notifyLocalSyncChange("eventlog", "")
 	}
 	return true
+}
+func (h *Hub) releaseMeshPushAlert(ctx context.Context, dedupKey string) {
+	if h == nil {
+		return
+	}
+	key := strings.TrimSpace(dedupKey)
+	if key == "" {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	h.meshPushDedupMu.Lock()
+	defer h.meshPushDedupMu.Unlock()
+	claimID := strings.TrimSpace(h.meshPushLastClaim[key])
+	if claimID == "" {
+		return
+	}
+	delete(h.meshPushLastClaim, key)
+	now := time.Now().UTC()
+	raw, err := json.Marshal(meshPushDedupEvent{OriginHost: h.selfCanonicalScheduleID(), ClaimID: claimID, SentAt: now.Format(time.RFC3339Nano)})
+	if err != nil {
+		return
+	}
+	if _, err := evLog.AppendLocal(qCtx, meshPushDedupStreamPrefix+key, meshPushAlertReleasedKind, raw); err != nil {
+		log.Printf("[mesh-push] append dedup release event failed key=%s: %v", key, err)
+	} else {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
+}
+func (h *Hub) NotifySyncedMessagePush(msg state.ChatMessage) {
+	if h == nil || h.push == nil || !h.push.IsConfigured() {
+		return
+	}
+	if strings.TrimSpace(msg.ID) == "" || strings.TrimSpace(msg.BotID) == "" || !strings.EqualFold(msg.Role, "assistant") {
+		return
+	}
+	if origin := strings.TrimSpace(msg.OriginHost); origin != "" && strings.EqualFold(origin, strings.TrimSpace(h.HostID())) {
+		return
+	}
+	tsStr := strings.TrimSpace(msg.CreatedAt)
+	if tsStr == "" {
+		return
+	}
+	ts, err := time.Parse(time.RFC3339Nano, tsStr)
+	if err != nil {
+		ts, err = time.Parse(time.RFC3339, tsStr)
+	}
+	if err != nil {
+		return
+	}
+	age := h.now().Sub(ts)
+	if age > syncedMessagePushMaxAge || age < -syncedMessagePushMaxAge {
+		return
+	}
+	h.push.EnqueueSyncedMessage(msg.BotID, msg)
 }
 func (h *Hub) publishMeshPushDeviceUpsert(d state.PushDevice) {
 	if h == nil {

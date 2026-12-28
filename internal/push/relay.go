@@ -86,5 +86,8 @@ func (s *RelaySender) Send(ctx context.Context, req SendRequest) error {
 	if resp.StatusCode == http.StatusGone || strings.Contains(string(respBody), "BadDeviceToken") || strings.Contains(string(respBody), "Unregistered") {
 		return fmt.Errorf("%w: relay status=%d", ErrInvalidToken, resp.StatusCode)
 	}
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		return fmt.Errorf("%w: push relay status=%d: %s", ErrTransient, resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
 	return fmt.Errorf("push relay status=%d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 }

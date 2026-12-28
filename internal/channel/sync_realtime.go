@@ -106,12 +106,18 @@ func (s *HTTPServer) broadcastSyncedMessages(inserted, updated []state.ChatMessa
 				continue
 			}
 			s.hub.BroadcastLocalSSE("message", m.BotID, m)
+			if m.Role == "assistant" {
+				s.hub.NotifySyncedMessagePush(m)
+			}
 		}
 		for _, m := range updated {
 			if m.ID == "" || m.BotID == "" || m.Role == "internal" {
 				continue
 			}
 			s.hub.BroadcastLocalSSE("message_updated", m.BotID, m)
+			if m.Role == "assistant" {
+				s.hub.NotifySyncedMessagePush(m)
+			}
 		}
 		return true
 	}

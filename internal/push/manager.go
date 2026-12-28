@@ -66,7 +66,14 @@ func normalizeBotAvatarForPush(raw string) string {
 	return zzPick(err != nil || av == "", "blob", av)
 }
 
-const toolThrottleInterval, alertMinRunDuration, dismissAfterSeconds, eventQueueSize = 3 * time.Second, 5 * time.Second, 300, 256
+const (
+	toolThrottleInterval        = 3 * time.Second
+	alertMinRunDuration         = 5 * time.Second
+	dismissAfterSeconds         = 300
+	eventQueueSize              = 256
+	defaultSyncedPushGraceDelay = 1500 * time.Millisecond
+	syncedMessagePushMaxAge     = 2 * time.Minute
+)
 
 type botRunState struct {
 	BotID, BotName                                               string
@@ -114,12 +121,21 @@ type activeCloneInfo struct {
 }
 type DispatchGuardFunc func(ctx context.Context) bool
 type AlertDedupFunc func(ctx context.Context, dedupKey string, window time.Duration) bool
+type AlertDedupReleaseFunc func(ctx context.Context, dedupKey string)
+
+type syncedPushTimerEntry struct {
+	gen   uint64
+	timer *time.Timer
+}
+
 type Manager struct {
 	store                                                                              *state.Store
 	sender                                                                             Sender
 	mu                                                                                 sync.Mutex
 	dispatchGuard                                                                      DispatchGuardFunc
 	alertDedup                                                                         AlertDedupFunc
+	alertDedupRelease                                                                  AlertDedupReleaseFunc
+	diagLog                                                                            DiagLogFunc
 	categories                                                                         config.PushCategoriesConfig
 	beforeDispatch                                                                     func(ctx context.Context)
 	botRuns                                                                            map[string]*botRunState
@@ -129,38 +145,44 @@ type Manager struct {
 	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots, mainApprovalBots map[string]bool
 	approvalSummary, botNames                                                          map[string]string
 	taskApprovals                                                                      map[string]map[string]string
-	recentTaskDoneAt                                                 map[string]time.Time
-	nowFunc                                                          func() time.Time
-	botProfiles                                                      map[string]BotProfile
-	botLookup                                                        BotLookupFunc
-	botActivityAlive                                                 bool
-	lastBotPushAt                                                    time.Time
-	lastStartSentAt                                                  map[string]time.Time
-	deviceDeliveredSeq                                               map[string]uint64
-	botStateSeq                                                      uint64
-	lastAPNsTimestamp                                                int64
-	startDebounceDelay, idleEndDelay, toolThrottleDelay              time.Duration
-	startTimer                                                       *time.Timer
-	startTimerGen                                                    uint64
-	pendingStart                                                     bool
-	toolFlushTimer                                                   *time.Timer
-	toolFlushTimerGen                                                uint64
-	pendingToolFlush                                                 bool
-	endTimer                                                         *time.Timer
-	endTimerGen                                                      uint64
-	pendingCompleted                                                 *LiveActivityContentState
-	pendingCompletedAttrs                                            *LiveActivityAttributes
-	eventCh                                                          chan rawEvent
-	timerCh                                                          chan func()
-	stopCh                                                           chan struct{}
-	stopOnce                                                         sync.Once
-	ctx                                                              context.Context
-	cancel                                                           context.CancelFunc
-	wg                                                               sync.WaitGroup
+	recentTaskDoneAt                                                                   map[string]time.Time
+	nowFunc                                                                            func() time.Time
+	botProfiles                                                                        map[string]BotProfile
+	botLookup                                                                          BotLookupFunc
+	botActivityAlive                                                                   bool
+	lastBotPushAt                                                                      time.Time
+	lastStartSentAt                                                                    map[string]time.Time
+	deviceDeliveredSeq                                                                 map[string]uint64
+	botStateSeq                                                                        uint64
+	lastAPNsTimestamp                                                                  int64
+	startDebounceDelay, idleEndDelay, toolThrottleDelay                                time.Duration
+	alertSendTimeout, alertRetryBaseDelay, syncedPushGraceDelay                        time.Duration
+	alertMaxAttempts                                                                   int
+	startTimer                                                                         *time.Timer
+	startTimerGen                                                                      uint64
+	pendingStart                                                                       bool
+	toolFlushTimer                                                                     *time.Timer
+	toolFlushTimerGen                                                                  uint64
+	pendingToolFlush                                                                   bool
+	endTimer                                                                           *time.Timer
+	endTimerGen                                                                        uint64
+	syncedTimers                                                                       map[string]*syncedPushTimerEntry
+	syncedTimerSeq                                                                     uint64
+	pendingCompleted                                                                   *LiveActivityContentState
+	pendingCompletedAttrs                                                              *LiveActivityAttributes
+	eventCh                                                                            chan rawEvent
+	timerCh                                                                            chan func()
+	stopCh                                                                             chan struct{}
+	stopOnce                                                                           sync.Once
+	ctx                                                                                context.Context
+	cancel                                                                             context.CancelFunc
+	wg                                                                                 sync.WaitGroup
 }
 type rawEvent struct {
 	Type, BotID string
 	Payload     any
+	ForceAlert  bool
+	Synced      bool
 }
 
 func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
@@ -234,6 +256,36 @@ func (m *Manager) SetAlertDedup(fn AlertDedupFunc) {
 	m.alertDedup = fn
 	m.mu.Unlock()
 }
+func (m *Manager) SetAlertDedupRelease(fn AlertDedupReleaseFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.alertDedupRelease = fn
+	m.mu.Unlock()
+}
+func (m *Manager) SetDiagLogger(fn DiagLogFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.diagLog = fn
+	m.mu.Unlock()
+}
+func (m *Manager) emitDiag(level, category, msg string, fields map[string]string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	fn := m.diagLog
+	m.mu.Unlock()
+	if fn != nil {
+		fn(level, category, msg, fields)
+	}
+}
+func (m *Manager) IsConfigured() bool {
+	return m != nil && m.sender != nil
+}
 func (m *Manager) SetCategories(cats config.PushCategoriesConfig) {
 	if m == nil {
 		return
@@ -286,6 +338,17 @@ func (m *Manager) claimAlertDedup(ctx context.Context, key string, window time.D
 	}
 	return fn(ctx, key, window)
 }
+func (m *Manager) releaseAlertDedup(ctx context.Context, key string) {
+	if m == nil || strings.TrimSpace(key) == "" {
+		return
+	}
+	m.mu.Lock()
+	fn := m.alertDedupRelease
+	m.mu.Unlock()
+	if fn != nil {
+		fn(ctx, key)
+	}
+}
 func (m *Manager) resolveBotProfile(botID, fallbackName string) BotProfile {
 	cleanID := strings.TrimSpace(botID)
 	if cleanID == "" {
@@ -335,6 +398,7 @@ func (m *Manager) Close() {
 		m.cancelStartTimerLocked()
 		m.cancelToolFlushLocked()
 		m.cancelEndTimerLocked()
+		m.cancelSyncedTimersLocked()
 		m.mu.Unlock()
 		if m.cancel != nil {
 			m.cancel()
@@ -344,6 +408,14 @@ func (m *Manager) Close() {
 		}
 	})
 	m.wg.Wait()
+}
+func (m *Manager) cancelSyncedTimersLocked() {
+	for k, ent := range m.syncedTimers {
+		if ent != nil && ent.timer != nil {
+			ent.timer.Stop()
+		}
+		delete(m.syncedTimers, k)
+	}
 }
 func (m *Manager) Status() Status {
 	mode, configured := "disabled", false
@@ -367,14 +439,38 @@ func isPushRelevantEvent(evtType string) bool {
 		return false
 	}
 }
-func (m *Manager) EnqueueEvent(evtType, botID string, payload any) {
-	if m == nil || m.sender == nil || !isPushRelevantEvent(evtType) {
+func isAlertBearingEvent(evtType string) bool {
+	switch evtType {
+	case "message", "takeover", "questions", "approvals", "secret_requests", "routine_run", "project_diverged", "project_sync_failed", "task_paused_quota", "mesh_join_request", "task_completed":
+		return true
+	default:
+		return false
+	}
+}
+func (m *Manager) enqueueRawEvent(evt rawEvent) {
+	if m == nil || m.sender == nil || !isPushRelevantEvent(evt.Type) {
 		return
 	}
 	select {
-	case m.eventCh <- rawEvent{Type: evtType, BotID: botID, Payload: payload}:
+	case m.eventCh <- evt:
 	default:
+		if isAlertBearingEvent(evt.Type) {
+			log.Printf("[push] event queue full; dropped alert event type=%s bot=%s", evt.Type, evt.BotID)
+			m.emitDiag("warn", "push", "push_event_dropped", map[string]string{
+				"type":  evt.Type,
+				"botId": evt.BotID,
+			})
+		}
 	}
+}
+func (m *Manager) EnqueueEvent(evtType, botID string, payload any) {
+	m.enqueueRawEvent(rawEvent{Type: evtType, BotID: botID, Payload: payload})
+}
+func (m *Manager) EnqueueMessage(botID string, payload any, forceAlert bool) {
+	m.enqueueRawEvent(rawEvent{Type: "message", BotID: botID, Payload: payload, ForceAlert: forceAlert})
+}
+func (m *Manager) EnqueueSyncedMessage(botID string, payload any) {
+	m.enqueueRawEvent(rawEvent{Type: "message", BotID: botID, Payload: payload, Synced: true})
 }
 func (m *Manager) worker() {
 	defer m.wg.Done()
@@ -420,7 +516,7 @@ func (m *Manager) processEvent(evt rawEvent) {
 	case "task_tool_use":
 		m.handleTaskToolUse(evt.BotID, evt.Payload)
 	case "message":
-		m.handleMessage(evt.BotID, evt.Payload)
+		m.handleMessage(evt.BotID, evt.Payload, evt.ForceAlert, evt.Synced)
 	case "takeover":
 		m.handleTakeover(evt.Payload)
 	case "questions":
@@ -963,19 +1059,114 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	m.mu.Unlock()
 	m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 }
-func (m *Manager) handleMessage(botID string, payload any) {
-	var msg struct {
-		BotID string `json:"botId"`
-		Role  string `json:"role"`
-		From  string `json:"from"`
-		Text  string `json:"text"`
+type pushMessagePayload struct {
+	ID         string          `json:"id"`
+	BotID      string          `json:"botId"`
+	Role       string          `json:"role"`
+	From       string          `json:"from"`
+	Text       string          `json:"text"`
+	DurationMs int64           `json:"durationMs"`
+	Tools      []string        `json:"tools"`
+	Stage      *state.StageRef `json:"stage"`
+	CreatedAt  string          `json:"createdAt"`
+}
+
+func hasSendMessageTool(tools []string) bool {
+	for _, raw := range tools {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if idx := strings.LastIndex(s, "×"); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+		if s == "send_message" ||
+			strings.HasSuffix(s, " send_message") ||
+			strings.HasSuffix(s, ":send_message") ||
+			strings.HasSuffix(s, "__send_message") ||
+			strings.HasSuffix(s, "/send_message") ||
+			strings.HasSuffix(s, ".send_message") {
+			return true
+		}
 	}
+	return false
+}
+
+func (m *Manager) effectiveSyncedPushGraceDelay() time.Duration {
+	if m == nil {
+		return 0
+	}
+	if m.syncedPushGraceDelay < 0 {
+		return 0
+	}
+	if m.syncedPushGraceDelay > 0 {
+		return m.syncedPushGraceDelay
+	}
+	return defaultSyncedPushGraceDelay
+}
+
+func (m *Manager) handleMessage(botID string, payload any, forceAlert, synced bool) {
+	var msg pushMessagePayload
 	if !decodePayload(payload, &msg) {
 		return
 	}
 	if botID = cmp.Or(botID, msg.BotID); botID == "" || !strings.EqualFold(msg.Role, "assistant") {
 		return
 	}
+	if synced {
+		if tsStr := strings.TrimSpace(msg.CreatedAt); tsStr != "" {
+			ts, err := time.Parse(time.RFC3339Nano, tsStr)
+			if err != nil {
+				ts, err = time.Parse(time.RFC3339, tsStr)
+			}
+			if err == nil {
+				age := m.now().Sub(ts)
+				if age > syncedMessagePushMaxAge || age < -syncedMessagePushMaxAge {
+					return
+				}
+			}
+		}
+		if delay := m.effectiveSyncedPushGraceDelay(); delay > 0 {
+			m.scheduleSyncedMessageAlert(botID, msg, forceAlert, delay)
+			return
+		}
+	}
+	m.deliverMessageAlert(botID, msg, forceAlert)
+}
+
+func (m *Manager) scheduleSyncedMessageAlert(botID string, msg pushMessagePayload, forceAlert bool, delay time.Duration) {
+	key := cmp.Or(strings.TrimSpace(msg.ID), botID+":"+compactPreview(msg.Text, 64))
+	m.mu.Lock()
+	if m.ctx != nil && m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	if m.syncedTimers == nil {
+		m.syncedTimers = make(map[string]*syncedPushTimerEntry)
+	}
+	if prev := m.syncedTimers[key]; prev != nil && prev.timer != nil {
+		prev.timer.Stop()
+	}
+	m.syncedTimerSeq++
+	gen := m.syncedTimerSeq
+	var ent *syncedPushTimerEntry
+	ent = &syncedPushTimerEntry{
+		gen: gen,
+		timer: time.AfterFunc(delay, func() {
+			m.enqueueTimerAction(func() {
+				m.mu.Lock()
+				if cur := m.syncedTimers[key]; cur == nil || cur.gen != gen {
+					m.mu.Unlock()
+					return
+				}
+				delete(m.syncedTimers, key)
+				m.mu.Unlock()
+				m.deliverMessageAlert(botID, msg, forceAlert)
+			})
+		}),
+	}
+	m.syncedTimers[key] = ent
+	m.mu.Unlock()
+}
+
+func (m *Manager) deliverMessageAlert(botID string, msg pushMessagePayload, forceAlert bool) {
 	now, preview := m.now(), compactPreview(msg.Text, 120)
 	m.mu.Lock()
 	run := m.botRuns[botID]
@@ -985,20 +1176,33 @@ func (m *Manager) handleMessage(botID string, payload any) {
 			run.LastReplyPreview = compactPreview(preview, 90)
 		}
 	}
+	if dur <= 0 && msg.DurationMs > 0 {
+		dur = time.Duration(msg.DurationMs) * time.Millisecond
+	}
 	recentTaskWake := false
 	if doneAt, ok := m.recentTaskDoneAt[botID]; ok {
 		if now.Sub(doneAt) <= 60*time.Second {
 			recentTaskWake = true
+		} else {
+			delete(m.recentTaskDoneAt, botID)
 		}
-		delete(m.recentTaskDoneAt, botID)
 	}
 	m.mu.Unlock()
 	name, from := m.resolveBotProfile(botID, "").Name, strings.ToLower(strings.TrimSpace(msg.From))
-	if isAutomatedReceipt := strings.HasPrefix(from, "routine:") || strings.HasPrefix(from, "task:") || strings.HasPrefix(from, "schedule") || strings.HasPrefix(from, "webhook"); dur < alertMinRunDuration && !isAutomatedReceipt && !recentTaskWake {
+	isAutomatedReceipt := strings.HasPrefix(from, "routine:") || strings.HasPrefix(from, "task:") || strings.HasPrefix(from, "schedule") || strings.HasPrefix(from, "webhook")
+	isTaskStage := msg.Stage != nil && strings.EqualFold(strings.TrimSpace(msg.Stage.Kind), "task")
+	isExplicitSend := forceAlert || hasSendMessageTool(msg.Tools)
+	if dur < alertMinRunDuration && !isAutomatedReceipt && !recentTaskWake && !isTaskStage && !isExplicitSend {
 		return
 	}
 	preview = cmp.Or(preview, "New reply")
-	m.pushAlert(APSAlert{Title: name, Body: preview}, "active", "bot-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "bot_message")
+	dedupKey := ""
+	dedupWindow := alertDedupWindow
+	if cleanID := strings.TrimSpace(msg.ID); cleanID != "" {
+		dedupKey = "bot_message:" + cleanID
+		dedupWindow = botMessageDedupWindow
+	}
+	m.pushAlertWithOptions(APSAlert{Title: name, Body: preview}, "active", "bot-"+botID, "pebble://bot/"+url.PathEscape(botID), botID, "", "bot_message", dedupKey, dedupWindow)
 }
 func (m *Manager) handleRoutineRun(botID string, payload any) {
 	var run struct {

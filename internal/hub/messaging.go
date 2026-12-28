@@ -319,6 +319,9 @@ func (h *Hub) currentMessageTurnContext(botID string) (string, int) {
 	return sessID, turn
 }
 func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
+	return h.appendMessageWithPushAlert(msg, false)
+}
+func (h *Hub) appendMessageWithPushAlert(msg state.ChatMessage, forcePushAlert bool) state.ChatMessage {
 	if strings.TrimSpace(msg.OriginHost) == "" {
 		msg.OriginHost = h.HostID()
 	}
@@ -342,7 +345,11 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		return msg
 	}
 	if saved.Role != "internal" {
-		h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
+		mode := pushModeNormal
+		if forcePushAlert {
+			mode = pushModeForceAlert
+		}
+		h.broadcastInternalWithMode(Event{Type: "message", BotID: saved.BotID, Payload: saved}, mode)
 		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID())) {
 			h.notifyLocalSyncChange("messages", saved.ID)
 		}
@@ -828,7 +835,11 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 			sessID, turn = sess.ID, sess.TurnCount
 		}
 	}
-	saved := h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "bot:" + botID, Text: text, Media: media})
+	outboundMsg := state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "bot:" + botID, Text: text, Media: media}
+	if taskID != "" {
+		outboundMsg.Tools = []string{"send_message"}
+	}
+	saved := h.appendBoundaryMessageAndCheckpointWithPushAlert(botID, outboundMsg, true)
 	if taskID == "" {
 		lane.turnMu.Lock()
 		lane.turnLastMsgID = saved.ID

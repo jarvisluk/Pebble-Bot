@@ -523,6 +523,8 @@ type Hub struct {
 	meshSync                                                     *eventlog.MeshSync
 	meshPushSyncMu                                               sync.Mutex
 	meshPushDedupMu                                              sync.Mutex
+	meshPushClaimSeq                                             uint64
+	meshPushLastClaim                                            map[string]string
 	meshPushSyncCursor                                           eventlog.HLC
 	peerQuotaFetcherMu                                           sync.RWMutex
 	peerQuotaFetcher                                             func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error)
@@ -633,6 +635,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		})
 		h.push.SetDispatchGuard(h.shouldDispatchPush)
 		h.push.SetAlertDedup(h.claimMeshPushAlert)
+		h.push.SetAlertDedupRelease(h.releaseMeshPushAlert)
+		h.push.SetDiagLogger(h.LogDiag)
 		h.push.SetBeforeDispatch(h.SyncMeshPushDevices)
 	}
 	h.probeRunner = newHubProbeRunner(h)
@@ -1356,8 +1360,23 @@ func (h *Hub) notifyMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStat
 		fn(peer, stats)
 	}
 }
-func (h *Hub) broadcast(evt Event) { h.broadcastInternal(evt, false) }
+type broadcastPushMode uint8
+
+const (
+	pushModeNormal broadcastPushMode = iota
+	pushModeSkip
+	pushModeForceAlert
+)
+
+func (h *Hub) broadcast(evt Event) { h.broadcastInternalWithMode(evt, pushModeNormal) }
 func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
+	mode := pushModeNormal
+	if skipPush {
+		mode = pushModeSkip
+	}
+	h.broadcastInternalWithMode(evt, mode)
+}
+func (h *Hub) broadcastInternalWithMode(evt Event, pushMode broadcastPushMode) {
 	h.enrichBroadcastEvent(&evt)
 	var bodySuffix []byte
 	var pooledSuffix *[]byte
@@ -1413,10 +1432,14 @@ func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 		*pooledSuffix = (*pooledSuffix)[:0]
 		sseSuffixBufPool.Put(pooledSuffix)
 	}
-	if !skipPush {
+	if pushMode != pushModeSkip {
 		h.notifyLocalLiveEvent(evt)
 		if h.push != nil {
-			h.push.EnqueueEvent(evt.Type, evt.BotID, evt.Payload)
+			if pushMode == pushModeForceAlert && evt.Type == "message" {
+				h.push.EnqueueMessage(evt.BotID, evt.Payload, true)
+			} else {
+				h.push.EnqueueEvent(evt.Type, evt.BotID, evt.Payload)
+			}
 		}
 	}
 	if evt.Type == "task_updated" || evt.Type == "task_completed" {
@@ -1450,7 +1473,7 @@ func (h *Hub) BroadcastLocalSSE(eventType, botID string, payload any) {
 	if h == nil || eventType == "" {
 		return
 	}
-	h.broadcastInternal(Event{Type: eventType, BotID: botID, Payload: payload}, true)
+	h.broadcastInternalWithMode(Event{Type: eventType, BotID: botID, Payload: payload}, pushModeSkip)
 }
 func (h *Hub) BroadcastUpdateStatus(payload any) {
 	h.broadcast(Event{Type: "update_status", Payload: payload})

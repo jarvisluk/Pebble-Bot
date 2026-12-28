@@ -8,16 +8,23 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	alertDedupWindow           = 30 * time.Second
+	botMessageDedupWindow      = 10 * time.Minute
 	projectDivergedDedupWindow = 24 * time.Hour
 	systemAlertDedupWindow     = time.Hour
+	defaultAlertSendTimeout    = 10 * time.Second
+	defaultAlertMaxAttempts    = 3
+	defaultAlertRetryBaseDelay = 500 * time.Millisecond
 )
 
 func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) string {
@@ -552,9 +559,135 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 	m.pushAlertWithOptions(alert, level, collapseID, deepLink, botID, target, kind, "", alertDedupWindow)
 }
 
+func (m *Manager) effectiveAlertSendTimeout() time.Duration {
+	if m != nil && m.alertSendTimeout > 0 {
+		return m.alertSendTimeout
+	}
+	return defaultAlertSendTimeout
+}
+
+func (m *Manager) effectiveAlertMaxAttempts() int {
+	if m != nil && m.alertMaxAttempts > 0 {
+		return m.alertMaxAttempts
+	}
+	return defaultAlertMaxAttempts
+}
+
+func (m *Manager) effectiveAlertRetryBaseDelay() time.Duration {
+	if m != nil && m.alertRetryBaseDelay > 0 {
+		return m.alertRetryBaseDelay
+	}
+	return defaultAlertRetryBaseDelay
+}
+
+func (m *Manager) sendAlertToDevice(parentCtx context.Context, d state.PushDevice, collapseID string, payload APNSPayload, kind, botID string) bool {
+	maxAttempts := m.effectiveAlertMaxAttempts()
+	sendTimeout := m.effectiveAlertSendTimeout()
+	baseDelay := m.effectiveAlertRetryBaseDelay()
+	start := time.Now()
+	var lastErr error
+	attempts := 0
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if parentCtx.Err() != nil {
+			return false
+		}
+		attempts = attempt
+		ctx, cancel := context.WithTimeout(parentCtx, sendTimeout)
+		err := m.sender.Send(ctx, SendRequest{
+			Platform:   d.Platform,
+			Env:        d.Env,
+			BundleID:   d.BundleID,
+			PushType:   PushTypeAlert,
+			Token:      d.PushToken,
+			Priority:   10,
+			CollapseID: collapseID,
+			Payload:    payload,
+		})
+		cancel()
+		if err == nil {
+			durMs := time.Since(start).Milliseconds()
+			m.emitDiag("info", "push", "push_alert_sent", map[string]string{
+				"kind":       kind,
+				"botId":      botID,
+				"deviceId":   d.DeviceID,
+				"platform":   d.Platform,
+				"env":        d.Env,
+				"attempts":   strconv.Itoa(attempts),
+				"durationMs": strconv.FormatInt(durMs, 10),
+			})
+			if attempts > 1 {
+				log.Printf("[push] alert delivered after retry kind=%s bot=%s device=%s platform=%s attempts=%d durationMs=%d", kind, botID, d.DeviceID, d.Platform, attempts, durMs)
+			}
+			return true
+		}
+		lastErr = err
+		if errors.Is(err, ErrInvalidToken) {
+			if parentCtx.Err() == nil {
+				_ = m.store.ClearInvalidPushToken(d.DeviceID, "push", "", d.PushToken)
+			}
+			log.Printf("[push] alert invalid token cleared kind=%s bot=%s device=%s platform=%s err=%v", kind, botID, d.DeviceID, d.Platform, err)
+			m.emitDiag("warn", "push", "push_alert_invalid_token", map[string]string{
+				"kind":     kind,
+				"botId":    botID,
+				"deviceId": d.DeviceID,
+				"platform": d.Platform,
+				"env":      d.Env,
+				"error":    err.Error(),
+			})
+			return false
+		}
+		if attempt >= maxAttempts || parentCtx.Err() != nil || !isRetryablePushError(err) {
+			break
+		}
+		backoff := baseDelay << (attempt - 1)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-parentCtx.Done():
+			timer.Stop()
+			return false
+		}
+	}
+	if lastErr != nil && parentCtx.Err() == nil {
+		durMs := time.Since(start).Milliseconds()
+		log.Printf("[push] alert delivery failed kind=%s bot=%s device=%s platform=%s env=%s attempts=%d durationMs=%d err=%v", kind, botID, d.DeviceID, d.Platform, d.Env, attempts, durMs, lastErr)
+		m.emitDiag("warn", "push", "push_alert_failed", map[string]string{
+			"kind":       kind,
+			"botId":      botID,
+			"deviceId":   d.DeviceID,
+			"platform":   d.Platform,
+			"env":        d.Env,
+			"attempts":   strconv.Itoa(attempts),
+			"durationMs": strconv.FormatInt(durMs, 10),
+			"error":      lastErr.Error(),
+		})
+	}
+	return false
+}
+
 func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLink, botID, target, kind, explicitDedupKey string, dedupWindow time.Duration) bool {
 	parentCtx := m.parentContext()
 	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.isKindEnabled(kind) || !m.shouldDispatch(parentCtx) {
+		return false
+	}
+	devices, err := m.store.ListPushDevices()
+	if err != nil {
+		log.Printf("[push] list push devices failed kind=%s bot=%s err=%v", kind, botID, err)
+		m.emitDiag("warn", "push", "push_devices_list_failed", map[string]string{
+			"kind":  kind,
+			"botId": botID,
+			"error": err.Error(),
+		})
+		return false
+	}
+	eligible := make([]state.PushDevice, 0, len(devices))
+	for _, d := range devices {
+		if !d.Enabled || d.PushToken == "" || !senderSupportsPlatform(m.sender, d.Platform) {
+			continue
+		}
+		eligible = append(eligible, d)
+	}
+	if len(eligible) == 0 {
 		return false
 	}
 	dedupKey := strings.TrimSpace(explicitDedupKey)
@@ -567,57 +700,49 @@ func (m *Manager) pushAlertWithOptions(alert APSAlert, level, collapseID, deepLi
 	if !m.claimAlertDedup(parentCtx, dedupKey, dedupWindow) {
 		return false
 	}
-	devices, err := m.store.ListPushDevices()
-	if err != nil {
-		return false
-	}
 	defaultBadge := 1
 	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &defaultBadge, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, Target: target, Kind: kind}
 	if cleanBotID := strings.TrimSpace(botID); cleanBotID != "" {
 		prof := m.resolveBotProfile(cleanBotID, "")
 		payload.APS.ThreadID, payload.BotID, payload.BotName, payload.BotAvatar, payload.BotColor = "bot-"+cleanBotID, cleanBotID, prof.Name, prof.Avatar, prof.Color
 	}
-	eligible := make([]state.PushDevice, 0, len(devices))
-	for _, d := range devices {
-		if !d.Enabled || d.PushToken == "" || !senderSupportsPlatform(m.sender, d.Platform) {
-			continue
-		}
-		eligible = append(eligible, d)
-	}
+	var succeeded atomic.Int32
 	sendOne := func(d state.PushDevice) {
-		if parentCtx.Err() != nil {
-			return
+		if m.sendAlertToDevice(parentCtx, d, collapseID, payload, kind, botID) {
+			succeeded.Add(1)
 		}
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeAlert, Token: d.PushToken, Priority: 10, CollapseID: collapseID, Payload: payload})
-		cancel()
-		zzIf(errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, "push", "", d.PushToken) })
 	}
 	if len(eligible) <= 1 {
 		for _, d := range eligible {
 			sendOne(d)
 		}
-		return len(eligible) > 0
-	}
-	const maxPushConcurrency = 8
-	sem := make(chan struct{}, min(len(eligible), maxPushConcurrency))
-	var wg sync.WaitGroup
-	for _, d := range eligible {
-		if parentCtx.Err() != nil {
-			break
+	} else {
+		const maxPushConcurrency = 8
+		sem := make(chan struct{}, min(len(eligible), maxPushConcurrency))
+		var wg sync.WaitGroup
+		for _, d := range eligible {
+			if parentCtx.Err() != nil {
+				break
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(dev state.PushDevice) {
+				defer func() {
+					<-sem
+					wg.Done()
+				}()
+				sendOne(dev)
+			}(d)
 		}
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(dev state.PushDevice) {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			sendOne(dev)
-		}(d)
+		wg.Wait()
 	}
-	wg.Wait()
-	return len(eligible) > 0
+	if succeeded.Load() == 0 {
+		if parentCtx.Err() == nil {
+			m.releaseAlertDedup(parentCtx, dedupKey)
+		}
+		return false
+	}
+	return true
 }
 func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, stateVal LiveActivityContentState) {
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{Kind: "desktop", BotID: botID, Target: target}, event, stateVal)
@@ -629,10 +754,26 @@ func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.Push
 	aps := APSBody{Event: sendEvent, ContentState: &stateVal, Timestamp: nowUnix}
 	zzIf(sendEvent == "start", func() { aps.AttributesType, aps.Attributes = "PebbleActivityAttributes", &attrs })
 	zzIf(sendEvent == "end" && dismissDate > 0, func() { aps.DismissalDate = dismissDate })
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, m.effectiveAlertSendTimeout())
 	err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeLiveActivity, Token: token, Priority: 10, Payload: APNSPayload{APS: aps, BotID: attrs.BotID, Target: attrs.Target, Kind: attrs.Kind}})
 	cancel()
-	zzIf(errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token) })
+	if err != nil {
+		if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
+			_ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token)
+		}
+		if parentCtx.Err() == nil && !errors.Is(err, context.Canceled) {
+			log.Printf("[push] live activity send failed event=%s activity=%s bot=%s device=%s err=%v", sendEvent, activityKey, attrs.BotID, d.DeviceID, err)
+			m.emitDiag("warn", "push", "push_live_activity_failed", map[string]string{
+				"event":       sendEvent,
+				"activityKey": activityKey,
+				"botId":       attrs.BotID,
+				"deviceId":    d.DeviceID,
+				"platform":    d.Platform,
+				"env":         d.Env,
+				"error":       err.Error(),
+			})
+		}
+	}
 	return err
 }
 func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttributes, event string, stateVal LiveActivityContentState) {

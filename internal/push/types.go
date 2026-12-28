@@ -3,9 +3,40 @@ package push
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/url"
 )
 
-var ErrInvalidToken, ErrNotConfigured, ErrUnsupportedPlatform = errors.New("push token invalid or unregistered"), errors.New("push sender not configured"), errors.New("push platform unsupported by sender")
+var (
+	ErrInvalidToken        = errors.New("push token invalid or unregistered")
+	ErrNotConfigured       = errors.New("push sender not configured")
+	ErrUnsupportedPlatform = errors.New("push platform unsupported by sender")
+	ErrTransient           = errors.New("transient push delivery error")
+)
+
+func isRetryablePushError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrInvalidToken) || errors.Is(err, ErrNotConfigured) || errors.Is(err, ErrUnsupportedPlatform) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, ErrTransient) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return isRetryablePushError(urlErr.Err)
+	}
+	return false
+}
+
+type DiagLogFunc func(level, category, msg string, fields map[string]string)
 
 type PushType string
 

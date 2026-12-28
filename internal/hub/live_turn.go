@@ -631,7 +631,10 @@ func (l *botLane) isStreamingFinalProse() bool {
 	return true
 }
 func (h *Hub) appendBoundaryMessageAndCheckpoint(botID string, msg state.ChatMessage) state.ChatMessage {
-	saved := h.appendMessage(msg)
+	return h.appendBoundaryMessageAndCheckpointWithPushAlert(botID, msg, false)
+}
+func (h *Hub) appendBoundaryMessageAndCheckpointWithPushAlert(botID string, msg state.ChatMessage, forcePushAlert bool) state.ChatMessage {
+	saved := h.appendMessageWithPushAlert(msg, forcePushAlert)
 	var boundaryMsgMs int64
 	if ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(saved.CreatedAt)); err == nil {
 		boundaryMsgMs = ts.UnixMilli()
