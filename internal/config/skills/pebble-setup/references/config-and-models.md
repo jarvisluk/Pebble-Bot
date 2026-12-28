@@ -7,7 +7,7 @@
 1. **Read IDs First**: Run `pebble bot get` and `pebble settings models [--harness <h>]` and copy model IDs verbatim.
 2. **Minimum Scope**: For "your model", update only `bot.model`. Touch hub defaults (`defaults.*`) only when requested.
 3. **Preview & Rollback (Admin CLI)**: Run `--dry-run` before changing global defaults or a bot's `harness`. Use `--force` only for explicit custom/unlisted model IDs. Note old/new value and rollback command.
-4. **Propose via Card**: For admin settings (including notification categories, quota burn-rate/daily cap alerts, and Voice Input settings such as voice polish agent, custom vocabulary, and custom OpenAI-compatible ASR API), choices, or confirmations, propose via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
+4. **Propose via Card**: For admin settings (including cluster `defaultTimezone`, notification categories, quota burn-rate/daily cap alerts, composer predictions, and Voice Input settings such as voice polish agent, custom vocabulary, and custom OpenAI-compatible ASR API), choices, or confirmations, propose via `send_card(kind="settings"|"choice"|"confirm")` after checking `pebble settings models`.
 5. **Config Snapshots & Rollback**: Inspect sanitized Git config history via `pebble settings snapshots [--limit N]`, record a manual snapshot via `pebble settings snapshot [--note "..."]`, inspect changes via `pebble settings diff <rev>`, and restore via `pebble settings rollback <rev> [--dry-run] [--bot <id>]` (also available in Settings UI).
 
 ## Model & Harness Timing
@@ -16,7 +16,7 @@
 - **Precedence**: **bot `model` > `defaultModels[harness]` > `defaultModel` > CLI default**.
 - **Switch behavior**: Model switches apply next turn without reset on `opencode`/`claude`/`pi`/`dsh`/`agy`/`codex`; harness switches keep sessions via incremental handoff.
 - **Workspace sandbox**: `workspaceSandbox` (`--workspace-sandbox`) is opt-in on `codex`/`claude`.
-- **Shared user profile (`_shared/USER.md`)**: read, merge, and write back intact.
+- **Shared user profile (`_shared/USER.md`)**: read, merge, and write back intact; injected in full across all harnesses and subtasks (keep concise within the 4,000-char recommended soft limit).
 
 ## Compaction, Cache Probes & Safety
 
