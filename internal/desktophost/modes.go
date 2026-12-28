@@ -93,6 +93,166 @@ func (h *Host) startLocked(p Prefs) (string, bool) {
 	zzIf(prefsChanged, func() { h.Save() })
 	return modeURL, true
 }
+var (
+	localDrainRetryTimeout   = 40 * time.Second
+	localOtherPebbleGrace    = 3 * time.Second
+	localAddrInUsePollPeriod = 150 * time.Millisecond
+	localStartReadyTimeout   = 15 * time.Second
+	localReusedMonitorPeriod = 2 * time.Second
+)
+
+type localMetaProbe struct {
+	status   int
+	pid      string
+	draining bool
+	info     protocol.ServerInfo
+	err      error
+}
+
+func isUpgradeVersionMismatch(info protocol.ServerInfo) bool {
+	if v := strings.TrimSpace(info.Version); v != "" && protocol.AppVersion != "" && v != protocol.AppVersion {
+		return true
+	}
+	if c := strings.TrimSpace(info.Commit); c != "" && protocol.BuildCommit != "" && c != protocol.BuildCommit {
+		return true
+	}
+	return false
+}
+
+func probeLocalMeta(ctx context.Context, client *http.Client, base, token string) localMetaProbe {
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/meta", nil)
+	if err != nil {
+		return localMetaProbe{err: err}
+	}
+	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	r, err := client.Do(req)
+	if err != nil {
+		return localMetaProbe{err: err}
+	}
+	defer r.Body.Close()
+	out := localMetaProbe{
+		status:   r.StatusCode,
+		pid:      strings.TrimSpace(r.Header.Get("X-Pebble-PID")),
+		draining: strings.TrimSpace(r.Header.Get("X-Pebble-Draining")) == "1",
+	}
+	if r.StatusCode == http.StatusOK {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&out.info)
+		if out.info.Draining {
+			out.draining = true
+		}
+	}
+	return out
+}
+
+func (h *Host) isSameOriginProbe(probe localMetaProbe) bool {
+	expectedHostID := strings.TrimSpace(h.localHostID())
+	actualHostID := strings.TrimSpace(probe.info.HostID)
+	if expectedHostID != "" && actualHostID != "" && actualHostID != expectedHostID {
+		return false
+	}
+	return true
+}
+
+func (h *Host) waitForPortReleaseOnAddrInUse(ctx context.Context, client *http.Client, base, token, myPID string, retryStarted time.Time) bool {
+	sawDrainingOrUpgrade := false
+	var lastLogAt time.Time
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		probe := probeLocalMeta(ctx, client, base, token)
+		if probe.err != nil {
+			// Port may have just been released between ListenAndServe and this probe.
+			budget := localOtherPebbleGrace
+			if sawDrainingOrUpgrade {
+				budget = localDrainRetryTimeout
+			}
+			if time.Since(retryStarted) >= budget {
+				return false
+			}
+			timer := time.NewTimer(localAddrInUsePollPeriod)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false
+			case <-timer.C:
+				return true
+			}
+		}
+		isPebble := probe.status == http.StatusOK && (probe.pid != "" || probe.info.ProtocolVersion > 0 || strings.TrimSpace(probe.info.HostID) != "")
+		if !isPebble || (probe.pid == myPID && !probe.draining) || !h.isSameOriginProbe(probe) {
+			return false
+		}
+		if probe.draining || isUpgradeVersionMismatch(probe.info) {
+			sawDrainingOrUpgrade = true
+		}
+		budget := localOtherPebbleGrace
+		if sawDrainingOrUpgrade {
+			budget = localDrainRetryTimeout
+		}
+		if lastLogAt.IsZero() || time.Since(lastLogAt) >= 5*time.Second {
+			log.Printf("[desktophost] waiting for local Pebble instance (pid=%s draining=%v version=%s) to release %s (budget=%s)", probe.pid, probe.draining, strings.TrimSpace(probe.info.Version), base, budget)
+			lastLogAt = time.Now()
+		}
+		if time.Since(retryStarted) >= budget {
+			return false
+		}
+		timer := time.NewTimer(localAddrInUsePollPeriod)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
+func (h *Host) watchReusedLocalService(ctx context.Context, p Prefs, base, token, reusedPID string, done chan struct{}) {
+	defer close(done)
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 1500 * time.Millisecond, Transport: tr}
+	interval := localReusedMonitorPeriod
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	consecutiveFails := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		probe := probeLocalMeta(ctx, client, base, token)
+		if ctx.Err() != nil {
+			return
+		}
+		if probe.err != nil || probe.status != http.StatusOK {
+			consecutiveFails++
+			if consecutiveFails >= 2 {
+				log.Printf("[desktophost] reused local Pebble service (pid=%s) stopped responding; starting embedded Hub on %s", reusedPID, base)
+				if ctx.Err() == nil {
+					go h.Start(p)
+				}
+				return
+			}
+			continue
+		}
+		if probe.draining || isUpgradeVersionMismatch(probe.info) {
+			log.Printf("[desktophost] reused local Pebble service (pid=%s draining=%v version=%s) is shutting down; taking over %s", reusedPID, probe.draining, strings.TrimSpace(probe.info.Version), base)
+			if ctx.Err() == nil {
+				go h.Start(p)
+			}
+			return
+		}
+		consecutiveFails = 0
+	}
+}
+
 func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (string, string, error) {
 	if h.hooks.ServeLocal == nil {
 		close(done)
@@ -117,8 +277,7 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 			return nil
 		})
 	}
-	base, errc := cfg.HTTP.BaseURL(), make(chan error, 1)
-	go func() { errc <- h.hooks.ServeLocal(ctx, h.dir); close(done) }()
+	base := cfg.HTTP.BaseURL()
 	warmClient := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	warmSettingsAsync := func() {
 		// Warm /api/settings asynchronously so cold start never stalls activeURL broadcast.
@@ -133,52 +292,99 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 			}
 		}(base, cfg.HTTP.APIToken)
 	}
-	handleServeExit := func(serveErr error) (string, string, error) {
-		if isAddrInUseError(serveErr) {
-			if pid, hostID, ok := h.probeReusableLocalService(ctx, warmClient, base, cfg.HTTP.APIToken); ok {
-				log.Printf("[desktophost] local port already served by healthy Pebble instance (pid=%s hostId=%s); reusing %s", pid, hostID, base)
-				warmSettingsAsync()
-				return base + "/", cfg.HTTP.APIToken, nil
+	myPID := strconv.Itoa(os.Getpid())
+	retryStarted := time.Now()
+	maxHandoverDeadline := retryStarted.Add(localDrainRetryTimeout + localStartReadyTimeout)
+	for {
+		attemptDone := make(chan struct{})
+		errc := make(chan error, 1)
+		go func() { errc <- h.hooks.ServeLocal(ctx, h.dir); close(attemptDone) }()
+		startedAt := time.Now()
+		readyDeadline := startedAt.Add(localStartReadyTimeout)
+		retryAddrInUse := false
+		handleServeExit := func(serveErr error) (string, string, error, bool) {
+			if isAddrInUseError(serveErr) {
+				if h.waitForPortReleaseOnAddrInUse(ctx, warmClient, base, cfg.HTTP.APIToken, myPID, retryStarted) {
+					return "", "", nil, true
+				}
+				if pid, hostID, ok := h.probeReusableLocalService(ctx, warmClient, base, cfg.HTTP.APIToken); ok {
+					log.Printf("[desktophost] local port already served by healthy Pebble instance (pid=%s hostId=%s); reusing %s", pid, hostID, base)
+					warmSettingsAsync()
+					go h.watchReusedLocalService(ctx, p, base, cfg.HTTP.APIToken, pid, done)
+					return base + "/", cfg.HTTP.APIToken, nil, false
+				}
+				addr := strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://")
+				close(done)
+				return "", "", fmt.Errorf("local port %s is already in use by another process", addr), false
 			}
-			addr := strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://")
-			return "", "", fmt.Errorf("local port %s is already in use by another process", addr)
+			close(done)
+			return "", "", fmt.Errorf("local service exited: %v", serveErr), false
 		}
-		return "", "", fmt.Errorf("local service exited: %v", serveErr)
-	}
-	startedAt := time.Now()
-	for deadline := startedAt.Add(15 * time.Second); time.Now().Before(deadline); {
-		if err := ctx.Err(); err != nil {
-			return "", "", err
-		}
-		select {
-		case err := <-errc:
-			return handleServeExit(err)
-		default:
-		}
-		if req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/meta", nil); rerr == nil {
-			zzIf(cfg.HTTP.APIToken != "", func() { req.Header.Set("Authorization", "Bearer "+cfg.HTTP.APIToken) })
-			if r, err := warmClient.Do(req); err == nil {
-				pidHdr := strings.TrimSpace(r.Header.Get("X-Pebble-PID"))
-				r.Body.Close()
-				if r.StatusCode == http.StatusOK && (pidHdr == "" || pidHdr == strconv.Itoa(os.Getpid())) {
+		for time.Now().Before(readyDeadline) {
+			if err := ctx.Err(); err != nil {
+				go func() { <-attemptDone; close(done) }()
+				return "", "", err
+			}
+			select {
+			case err := <-errc:
+				<-attemptDone
+				url, tok, rerr, retry := handleServeExit(err)
+				if retry {
+					retryAddrInUse = true
+					break
+				}
+				return url, tok, rerr
+			default:
+			}
+			probe := probeLocalMeta(ctx, warmClient, base, cfg.HTTP.APIToken)
+			if probe.err == nil && probe.status == http.StatusOK {
+				if (probe.pid == "" || probe.pid == myPID) && !probe.draining {
+					go func() { <-attemptDone; close(done) }()
 					warmSettingsAsync()
 					return base + "/", cfg.HTTP.APIToken, nil
 				}
+				// Another same-origin Pebble is draining or upgrading while ServeLocal waits in Listen(ctx).
+				if h.isSameOriginProbe(probe) && (probe.draining || isUpgradeVersionMismatch(probe.info)) {
+					if extended := time.Now().Add(localStartReadyTimeout); extended.After(readyDeadline) {
+						if extended.After(maxHandoverDeadline) {
+							readyDeadline = maxHandoverDeadline
+						} else {
+							readyDeadline = extended
+						}
+					}
+				}
+			}
+			pollInterval := 15 * time.Millisecond
+			if time.Since(startedAt) >= 2*time.Second {
+				pollInterval = 50 * time.Millisecond
+			}
+			timer := time.NewTimer(pollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				go func() { <-attemptDone; close(done) }()
+				return "", "", ctx.Err()
+			case err := <-errc:
+				timer.Stop()
+				<-attemptDone
+				url, tok, rerr, retry := handleServeExit(err)
+				if retry {
+					retryAddrInUse = true
+					break
+				}
+				return url, tok, rerr
+			case <-timer.C:
+			}
+			if retryAddrInUse {
+				break
 			}
 		}
-		pollInterval := 15 * time.Millisecond
-		if time.Since(startedAt) >= 2*time.Second {
-			pollInterval = 50 * time.Millisecond
+		if retryAddrInUse {
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return "", "", ctx.Err()
-		case err := <-errc:
-			return handleServeExit(err)
-		case <-time.After(pollInterval):
-		}
+		go func() { <-attemptDone; close(done) }()
+		return "", "", errors.New("local service did not respond")
 	}
-	return "", "", errors.New("local service did not respond")
 }
 
 func isAddrInUseError(err error) bool {
@@ -194,37 +400,20 @@ func isAddrInUseError(err error) bool {
 }
 
 // probeReusableLocalService checks whether an already-listening service at base is a healthy,
-// same-origin Pebble instance (same hostId when known, or authenticated with our API token).
+// non-draining, same-origin Pebble instance (same hostId when known, or authenticated with our API token).
 func (h *Host) probeReusableLocalService(ctx context.Context, client *http.Client, base, apiToken string) (string, string, bool) {
-	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/meta", nil)
-	if err != nil {
+	probe := probeLocalMeta(ctx, client, base, apiToken)
+	if probe.err != nil || probe.status != http.StatusOK {
 		return "", "", false
 	}
-	if tok := strings.TrimSpace(apiToken); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := client.Do(req)
-	if err != nil || resp == nil {
-		return "", "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", "", false
-	}
-	var info protocol.ServerInfo
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&info); err != nil {
-		return "", "", false
-	}
+	info := probe.info
 	if info.ProtocolVersion <= 0 && strings.TrimSpace(info.HostID) == "" {
 		return "", "", false
 	}
-	if info.Draining {
+	if probe.draining || isUpgradeVersionMismatch(info) {
 		return "", "", false
 	}
-	pid := strings.TrimSpace(resp.Header.Get("X-Pebble-PID"))
-	if pid != "" && pid == strconv.Itoa(os.Getpid()) {
+	if probe.pid != "" && probe.pid == strconv.Itoa(os.Getpid()) {
 		return "", "", false
 	}
 	expectedHostID := strings.TrimSpace(h.localHostID())
@@ -236,7 +425,7 @@ func (h *Host) probeReusableLocalService(ctx context.Context, client *http.Clien
 	} else if strings.TrimSpace(apiToken) == "" || info.ProtocolVersion <= 0 {
 		return "", "", false
 	}
-	return pid, actualHostID, true
+	return probe.pid, actualHostID, true
 }
 func isJoinableLANMeshPeer(p mesh.LANDiscoveredPeer) bool {
 	if st := strings.ToLower(strings.TrimSpace(p.ServiceType)); st != "" {

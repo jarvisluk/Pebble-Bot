@@ -40,6 +40,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -757,7 +758,84 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.initIntranet()
 	return s
 }
-func (s *HTTPServer) Start() error {
+var (
+	httpListenDrainRetryTimeout = 40 * time.Second
+	httpListenOtherPebbleGrace  = 3 * time.Second
+	httpListenRetryPollInterval = 150 * time.Millisecond
+)
+
+func isHTTPAddrInUseError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "address already in use") ||
+		strings.Contains(msg, "only one usage of each socket address")
+}
+
+func httpProbeBaseURL(addr string) string {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || strings.TrimSpace(port) == "" {
+		return ""
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func isHTTPVersionMismatch(info protocol.ServerInfo) bool {
+	if v := strings.TrimSpace(info.Version); v != "" && protocol.AppVersion != "" && v != protocol.AppVersion {
+		return true
+	}
+	if c := strings.TrimSpace(info.Commit); c != "" && protocol.BuildCommit != "" && c != protocol.BuildCommit {
+		return true
+	}
+	return false
+}
+
+type localHTTPMetaProbe struct {
+	status   int
+	pid      string
+	draining bool
+	info     protocol.ServerInfo
+	err      error
+}
+
+func probeLocalHTTPMeta(ctx context.Context, client *http.Client, base, token string) localHTTPMetaProbe {
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/meta", nil)
+	if err != nil {
+		return localHTTPMetaProbe{err: err}
+	}
+	if tok := strings.TrimSpace(token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return localHTTPMetaProbe{err: err}
+	}
+	defer resp.Body.Close()
+	out := localHTTPMetaProbe{
+		status:   resp.StatusCode,
+		pid:      strings.TrimSpace(resp.Header.Get("X-Pebble-PID")),
+		draining: strings.TrimSpace(resp.Header.Get("X-Pebble-Draining")) == "1",
+	}
+	if resp.StatusCode == http.StatusOK {
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&out.info)
+		if out.info.Draining {
+			out.draining = true
+		}
+	}
+	return out
+}
+
+func (s *HTTPServer) validateStartConfig() error {
 	if !s.cfg.IsLoopback() && s.cfg.APIToken == "" {
 		return fmt.Errorf("refusing to listen on %s without http.apiToken (bots run tools with autoApprove)", s.cfg.Host)
 	}
@@ -767,6 +845,99 @@ func (s *HTTPServer) Start() error {
 	if s.cfg.TailscaleEnabled() && s.cfg.APIToken == "" {
 		return errors.New("refusing to enable http.tailscale without http.apiToken (bots run tools with autoApprove)")
 	}
+	return nil
+}
+
+// Listen binds the HTTP TCP listener, retrying briefly on EADDRINUSE when the port
+// is held by a draining or version-mismatched same-origin Pebble instance.
+func (s *HTTPServer) Listen(ctx context.Context) (net.Listener, error) {
+	if err := s.validateStartConfig(); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = s.serverBaseContext()
+	}
+	ln, err := net.Listen("tcp", s.srv.Addr)
+	if err == nil || !isHTTPAddrInUseError(err) {
+		return ln, err
+	}
+	probeBase := httpProbeBaseURL(s.srv.Addr)
+	if probeBase == "" {
+		return nil, err
+	}
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Timeout: 1500 * time.Millisecond, Transport: tr}
+	myPID := strconv.Itoa(os.Getpid())
+	selfHostID := strings.TrimSpace(s.selfHostID())
+	retryStarted := time.Now()
+	var lastLogAt time.Time
+	sawDrainingOrUpgrade := false
+	lastErr := err
+
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		probe := probeLocalHTTPMeta(ctx, client, probeBase, s.cfg.APIToken)
+		if probe.err == nil {
+			isPebble := probe.status == http.StatusOK && (probe.pid != "" || probe.info.ProtocolVersion > 0 || strings.TrimSpace(probe.info.HostID) != "")
+			if !isPebble || (probe.pid == myPID && !probe.draining) {
+				return nil, lastErr
+			}
+			actualHostID := strings.TrimSpace(probe.info.HostID)
+			if selfHostID != "" && actualHostID != "" && actualHostID != selfHostID {
+				return nil, lastErr
+			}
+			versionMismatch := isHTTPVersionMismatch(probe.info)
+			if probe.draining || versionMismatch {
+				sawDrainingOrUpgrade = true
+			}
+			budget := httpListenOtherPebbleGrace
+			if sawDrainingOrUpgrade {
+				budget = httpListenDrainRetryTimeout
+			}
+			if lastLogAt.IsZero() || time.Since(lastLogAt) >= 5*time.Second {
+				log.Printf("[http] port %s held by Pebble instance (pid=%s draining=%v version=%s); waiting up to %s for release", s.srv.Addr, probe.pid, probe.draining, strings.TrimSpace(probe.info.Version), budget)
+				lastLogAt = time.Now()
+			}
+			if time.Since(retryStarted) >= budget {
+				log.Printf("[http] timed out after %s waiting for port %s release (occupant pid=%s draining=%v version=%s)", budget, s.srv.Addr, probe.pid, probe.draining, strings.TrimSpace(probe.info.Version))
+				return nil, lastErr
+			}
+		} else {
+			budget := httpListenOtherPebbleGrace
+			if sawDrainingOrUpgrade {
+				budget = httpListenDrainRetryTimeout
+			}
+			if time.Since(retryStarted) >= budget {
+				return nil, lastErr
+			}
+		}
+		timer := time.NewTimer(httpListenRetryPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		ln, err = net.Listen("tcp", s.srv.Addr)
+		if err == nil {
+			log.Printf("[http] acquired port %s after %s handover wait", s.srv.Addr, time.Since(retryStarted).Round(time.Millisecond))
+			return ln, nil
+		}
+		if !isHTTPAddrInUseError(err) {
+			return nil, err
+		}
+		lastErr = err
+	}
+}
+
+func (s *HTTPServer) Serve(ln net.Listener) error {
+	if ln == nil {
+		return errors.New("http listener is nil")
+	}
+	defer ln.Close()
 	s.startTailcat(s.srv.Handler)
 	s.startTailscale(s.srv.Handler)
 	if s.hub != nil {
@@ -791,12 +962,20 @@ func (s *HTTPServer) Start() error {
 		s.PrewarmSettingsTopo()
 		s.PrewarmBootstrapSubCaches()
 	}
-	log.Printf("[http] Web UI & API listening on http://%s", s.srv.Addr)
-	err := s.srv.ListenAndServe()
+	log.Printf("[http] Web UI & API listening on http://%s", ln.Addr().String())
+	err := s.srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
+}
+
+func (s *HTTPServer) Start() error {
+	ln, err := s.Listen(s.serverBaseContext())
+	if err != nil {
+		return err
+	}
+	return s.Serve(ln)
 }
 
 type sseDeadlineGuard struct {
@@ -1880,6 +2059,9 @@ func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if !viaTailcat(r) && !viaTailscale(r) {
 		w.Header().Set("X-Pebble-PID", strconv.Itoa(os.Getpid()))
+		if s.hub != nil && s.hub.IsDraining() {
+			w.Header().Set("X-Pebble-Draining", "1")
+		}
 	}
 	writeJSON(w, http.StatusOK, s.serverInfoForRequest(r))
 }

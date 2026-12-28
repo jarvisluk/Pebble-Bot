@@ -8,6 +8,9 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -322,5 +325,118 @@ func TestWaitShutdownComponentBoundsHungWait(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("hung shutdown component took %s, want bounded timeout", elapsed)
+	}
+}
+
+func TestRunServeHandoverDuringGracefulDrain(t *testing.T) {
+	t.Parallel()
+	// Allocate a free ephemeral port (never touching 3789).
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	newHTTPHub := func(dh *drainTestHarness) (*hub.Hub, string) {
+		tmp := t.TempDir()
+		stateFile := filepath.Join(tmp, "state", "sessions.json")
+		store, reg := tbVal(state.NewStore(stateFile))(t), harness.NewRegistry()
+		tbMust(t, store.SetMeta("sync_host_id", "handover-host-1"))
+		reg.Register(dh)
+		httpEnabled, meshEnabled := true, false
+		cfg := &config.HubConfig{
+			ProjectRoot: tmp,
+			SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:   stateFile,
+			HTTP:        config.HTTPConfig{Enabled: &httpEnabled, Host: "127.0.0.1", Port: port, APIToken: "handover-tok"},
+			Mesh:        &config.MeshConfig{Enabled: &meshEnabled},
+			Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: dh.Kind()}},
+		}
+		h := hub.New(cfg, store, nil, reg)
+		t.Cleanup(func() { h.Close() })
+		return h, filepath.Join(tmp, "config", "bots.json")
+	}
+
+	dh1 := &drainTestHarness{started: make(chan struct{}), release: make(chan struct{})}
+	h1, cfgPath1 := newHTTPHub(dh1)
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan error, 1)
+	go func() {
+		_, serr := runServeWithDrain(ctx1, h1, cfgPath1, 10*time.Second, nil)
+		done1 <- serr
+	}()
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	client := &http.Client{Timeout: time.Second}
+	waitHTTPReady := func(wantDraining bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		for time.Now().Before(deadline) {
+			req, _ := http.NewRequest(http.MethodGet, baseURL+"/api/meta", nil)
+			req.Header.Set("Authorization", "Bearer handover-tok")
+			if resp, rerr := client.Do(req); rerr == nil {
+				draining := resp.Header.Get("X-Pebble-Draining") == "1"
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK && draining == wantDraining {
+					return
+				}
+			}
+			<-ticker.C
+		}
+		t.Fatalf("timed out waiting for %s/api/meta (wantDraining=%v)", baseURL, wantDraining)
+	}
+	waitHTTPReady(false)
+
+	// Start an in-flight turn on Server 1 so shutdown enters graceful drain while still holding port.
+	turnDone := make(chan error, 1)
+	go func() {
+		_, terr := h1.Send(context.Background(), "ops", "in-flight work", hub.SendOptions{Source: "web"})
+		turnDone <- terr
+	}()
+	<-dh1.started
+
+	// Trigger Server 1 graceful drain.
+	cancel1()
+	waitHTTPReady(true)
+
+	// Launch Server 2 on the EXACT SAME port while Server 1 is still draining!
+	dh2 := &drainTestHarness{started: make(chan struct{}), release: make(chan struct{})}
+	defer close(dh2.release)
+	h2, cfgPath2 := newHTTPHub(dh2)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan error, 1)
+	go func() {
+		_, serr := runServeWithDrain(ctx2, h2, cfgPath2, 2*time.Second, nil)
+		done2 <- serr
+	}()
+
+	// Give Server 2 a moment to hit EADDRINUSE and wait on Server 1's drain header.
+	select {
+	case serr := <-done2:
+		t.Fatalf("Server 2 exited prematurely during Server 1 drain: %v", serr)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	// Finish Server 1's in-flight turn; Server 1 should complete drain and release port.
+	close(dh1.release)
+	tbMustf(t, <-turnDone, "Server 1 in-flight turn failed: %v")
+	select {
+	case serr := <-done1:
+		tbFailIf(t, serr != nil, "Server 1 exited with error: %v", serr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Server 1 did not finish shutting down")
+	}
+
+	// Server 2 must now automatically acquire the port and serve /api/meta as non-draining.
+	waitHTTPReady(false)
+
+	cancel2()
+	select {
+	case serr := <-done2:
+		tbFailIf(t, serr != nil, "Server 2 exited with error: %v", serr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Server 2 did not shut down cleanly")
 	}
 }

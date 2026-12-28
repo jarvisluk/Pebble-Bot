@@ -312,9 +312,8 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
             onWillTerminateMain?()
             ClientDiagnosticsLogger.shared.markCleanExit()
             MacSingleInstanceGuard.shared.release()
-        }
-        Task { @MainActor in
-            MacStatusBarController.shared.teardown(); DesktopHostManager.shared.shutdown()
+            MacStatusBarController.shared.teardown()
+            DesktopHostManager.shared.shutdown()
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {

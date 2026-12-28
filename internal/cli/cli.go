@@ -758,6 +758,20 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	for _, b := range h.Bots() {
 		log.Printf("[pebble] bot=%s workspace=%s model=%s", b.ID, b.Workspace, b.Model)
 	}
+	var httpSrv *channel.HTTPServer
+	var httpLn net.Listener
+	if h.Config().HTTP.IsEnabled() {
+		httpSrv = channel.NewHTTPServer(h, h.Config().HTTP)
+		var lerr error
+		httpLn, lerr = httpSrv.Listen(ctx)
+		if lerr != nil {
+			if ctx.Err() != nil {
+				return nil, nil
+			}
+			log.Printf("[http] server error: %v", lerr)
+			return nil, lerr
+		}
+	}
 	if err := h.StartMesh(); err != nil {
 		log.Printf("[mesh] failed to start peer mesh: %v", err)
 	}
@@ -800,14 +814,12 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 		OnChange: func(st update.Status) { h.BroadcastUpdateStatus(st) },
 	})
 	upd.Start(serviceCtx)
-	var httpSrv *channel.HTTPServer
 	httpErr := make(chan error, 1)
-	if h.Config().HTTP.IsEnabled() {
-		httpSrv = channel.NewHTTPServer(h, h.Config().HTTP)
+	if httpSrv != nil && httpLn != nil {
 		httpSrv.SetScheduler(sched)
 		httpSrv.SetUpdater(upd)
 		go func() {
-			if err := httpSrv.Start(); err != nil {
+			if err := httpSrv.Serve(httpLn); err != nil {
 				log.Printf("[http] server error: %v", err)
 				httpErr <- err
 				stop()

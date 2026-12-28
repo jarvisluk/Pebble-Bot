@@ -27,6 +27,30 @@ private struct LANDiscoveryResponse: Codable {
     var peers: [DaemonLANDiscoveredPeer]?
     var groups: [DaemonLANMeshGroup]?
 }
+enum DesktopHostRecoveryPolicy {
+    static let localErrorBackoffSeconds: [Double] = [2, 4, 8, 15, 20, 30, 30, 30]
+    static let daemonCrashBackoffSeconds: [Double] = [1, 2, 4, 8, 15]
+
+    static func isTransientLocalStartError(mode: String, activeUrl: String, statusState: String, statusError: String) -> Bool {
+        guard mode == "local", activeUrl.isEmpty, statusState == "error" else { return false }
+        let lower = statusError.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return lower.contains("already in use")
+            || lower.contains("eaddrinuse")
+            || lower.contains("local service did not respond")
+            || lower.contains("local service exited")
+    }
+
+    static func localErrorRetryDelaySeconds(attempt: Int) -> Double? {
+        guard attempt >= 0, attempt < localErrorBackoffSeconds.count else { return nil }
+        return localErrorBackoffSeconds[attempt]
+    }
+
+    static func daemonCrashRestartDelaySeconds(attempt: Int) -> Double? {
+        guard attempt >= 0, attempt < daemonCrashBackoffSeconds.count else { return nil }
+        return daemonCrashBackoffSeconds[attempt]
+    }
+}
 @MainActor @Observable
 final class DesktopHostManager {
     static let shared = DesktopHostManager(); var snapshot = DesktopHostSnapshot(); var lanGroups: [DaemonLANMeshGroup] = []; var lanScanning = false; var ready = false; var hasReceivedStatus = false; var lastConfiguredMode: String = ""; var daemonError = ""; var daemonProtocol: Int = 0; private static var hasCustomDataDirEnv: Bool { let env = ProcessInfo.processInfo.environment; return !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty }; var daemonOutdated: Bool { let p = snapshot.daemonProtocol ?? daemonProtocol; return ready && p > 0 && p < ClientProtocol.current }
@@ -36,7 +60,48 @@ final class DesktopHostManager {
     @ObservationIgnored private var controlURL = ""; @ObservationIgnored private var controlToken = ""
     @ObservationIgnored private var sseTask: Task<Void, Never>?
     @ObservationIgnored private let jsonDecoder = JSONDecoder()
-    @ObservationIgnored private var starting = false; var isStarting: Bool { starting }; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; @ObservationIgnored private var launchGeneration: UInt64 = 0; @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
+    @ObservationIgnored private var starting = false; var isStarting: Bool { starting }; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; @ObservationIgnored private var intentionallyStopped = false; @ObservationIgnored private var launchGeneration: UInt64 = 0; @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]; @ObservationIgnored private var recoveryTask: Task<Void, Never>?; @ObservationIgnored private var localErrorRetryAttempt = 0; @ObservationIgnored private var daemonCrashRetryAttempt = 0; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
+    private func cancelRecoveryTask() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
+    }
+    private func scheduleLocalModeRecovery() {
+        guard recoveryTask == nil, !terminatingForUpdate, !reloadingDaemon, !intentionallyStopped else { return }
+        guard let delaySec = DesktopHostRecoveryPolicy.localErrorRetryDelaySeconds(attempt: localErrorRetryAttempt) else { return }
+        localErrorRetryAttempt += 1
+        let gen = launchGeneration
+        recoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(delaySec * 1000)))
+            guard let self, !Task.isCancelled else { return }
+            self.recoveryTask = nil
+            guard self.launchGeneration == gen,
+                  !self.terminatingForUpdate,
+                  !self.reloadingDaemon,
+                  !self.intentionallyStopped,
+                  self.snapshot.activeUrl.isEmpty,
+                  self.snapshot.mode == "local" else { return }
+            await self.performRetryCurrentMode(resetBackoff: false)
+        }
+    }
+    private func scheduleDaemonCrashRecovery() {
+        guard recoveryTask == nil, !terminatingForUpdate, !reloadingDaemon, !intentionallyStopped else { return }
+        guard lastConfiguredMode == "local" || snapshot.mode == "local" else { return }
+        guard let delaySec = DesktopHostRecoveryPolicy.daemonCrashRestartDelaySeconds(attempt: daemonCrashRetryAttempt) else { return }
+        daemonCrashRetryAttempt += 1
+        let gen = launchGeneration
+        recoveryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(delaySec * 1000)))
+            guard let self, !Task.isCancelled else { return }
+            self.recoveryTask = nil
+            guard self.launchGeneration == gen,
+                  !self.terminatingForUpdate,
+                  !self.reloadingDaemon,
+                  !self.intentionallyStopped,
+                  self.process == nil,
+                  !self.starting else { return }
+            self.startDaemonIfNeeded()
+        }
+    }
     private func resolveReadyWaiters(_ isReady: Bool) {
         guard !readyWaiters.isEmpty else { return }
         let pending = readyWaiters.values
@@ -46,9 +111,29 @@ final class DesktopHostManager {
     private func updateLastConfiguredMode(_ mode: String) {
         let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines); let normalized = trimmed == "local" ? "local" : ""; if lastConfiguredMode != normalized { lastConfiguredMode = normalized }; guard !Self.hasCustomDataDirEnv else { return }; if normalized.isEmpty { UserDefaults.standard.removeObject(forKey: "pebble.mac.lastMode"); UserDefaults.standard.removeObject(forKey: "pebble.mac.lastCacheScope") } else { UserDefaults.standard.set(normalized, forKey: "pebble.mac.lastMode") }
     }
-    private func applySnapshot(_ snap: DesktopHostSnapshot) { if snapshot != snap { snapshot = snap }; if !hasReceivedStatus { hasReceivedStatus = true }; updateLastConfiguredMode(snap.mode); PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: "") }
+    private func applySnapshot(_ snap: DesktopHostSnapshot) {
+        if snapshot != snap { snapshot = snap }
+        if !hasReceivedStatus { hasReceivedStatus = true }
+        updateLastConfiguredMode(snap.mode)
+        PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: "")
+        if !snap.activeUrl.isEmpty {
+            localErrorRetryAttempt = 0
+            daemonCrashRetryAttempt = 0
+            cancelRecoveryTask()
+        } else if DesktopHostRecoveryPolicy.isTransientLocalStartError(
+            mode: snap.mode,
+            activeUrl: snap.activeUrl,
+            statusState: snap.statusState,
+            statusError: snap.statusError
+        ) {
+            scheduleLocalModeRecovery()
+        } else if snap.mode != "local" {
+            localErrorRetryAttempt = 0
+            cancelRecoveryTask()
+        }
+    }
     func startDaemonIfNeeded() {
-        guard process == nil, !starting else { return }; starting = true; daemonError = ""; launchGeneration &+= 1; let gen = launchGeneration; let env = ProcessInfo.processInfo.environment; let resourceURL = Bundle.main.resourceURL
+        guard process == nil, !starting else { return }; intentionallyStopped = false; cancelRecoveryTask(); starting = true; daemonError = ""; launchGeneration &+= 1; let gen = launchGeneration; let env = ProcessInfo.processInfo.environment; let resourceURL = Bundle.main.resourceURL
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let binPath = Self.resolveBinaryPath(env: env, resourceURL: resourceURL) else {
                 await MainActor.run { [weak self] in
@@ -60,7 +145,25 @@ final class DesktopHostManager {
             let proc = Process(); proc.executableURL = URL(fileURLWithPath: binPath); proc.arguments = ["host-daemon"]; proc.environment = env; let outPipe = Pipe(); let inPipe = Pipe(); let logHandle = Self.openDaemonLogHandle(); proc.standardOutput = outPipe; proc.standardInput = inPipe; proc.standardError = logHandle ?? FileHandle.standardError
             proc.terminationHandler = { [weak self] p in
                 Task { @MainActor in
-                    guard let self else { return }; let wasRunning = self.process === p; if wasRunning { self.process = nil; self.stdinPipe = nil; try? self.stderrHandle?.close(); self.stderrHandle = nil; self.sseTask?.cancel(); self.sseTask = nil; self.ready = false; self.hasReceivedStatus = false; self.starting = false; self.daemonProtocol = 0; self.resolveReadyWaiters(false); if p.terminationStatus != 0 && !self.terminatingForUpdate && !self.reloadingDaemon { self.daemonError = L.t("macDaemonExited", ["code": p.terminationStatus]) } }
+                    guard let self else { return }
+                    let wasRunning = self.process === p
+                    if wasRunning {
+                        self.process = nil
+                        self.stdinPipe = nil
+                        try? self.stderrHandle?.close()
+                        self.stderrHandle = nil
+                        self.sseTask?.cancel()
+                        self.sseTask = nil
+                        self.ready = false
+                        self.hasReceivedStatus = false
+                        self.starting = false
+                        self.daemonProtocol = 0
+                        self.resolveReadyWaiters(false)
+                        if p.terminationStatus != 0 && !self.terminatingForUpdate && !self.reloadingDaemon && !self.intentionallyStopped {
+                            self.daemonError = L.t("macDaemonExited", ["code": p.terminationStatus])
+                            self.scheduleDaemonCrashRecovery()
+                        }
+                    }
                 }
             }
             do { try proc.run() } catch {
@@ -115,7 +218,7 @@ final class DesktopHostManager {
     private func handleEvent(name: String, data: String) {
         guard let raw = data.data(using: .utf8) else { return }
         switch name {
-        case "status": if let snap = try? jsonDecoder.decode(DesktopHostSnapshot.self, from: raw) { applySnapshot(snap) }; case "open_url": if let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let str = obj["url"] as? String, let url = validatedExternalWebURL(str) { openExternalURL(url) }; case "update_restart": terminatingForUpdate = true; NSApplication.shared.terminate(nil); default: break
+        case "status": if let snap = try? jsonDecoder.decode(DesktopHostSnapshot.self, from: raw) { applySnapshot(snap) }; case "open_url": if let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let str = obj["url"] as? String, let url = validatedExternalWebURL(str) { openExternalURL(url) }; case "update_restart": terminatingForUpdate = true; cancelRecoveryTask(); NSApplication.shared.terminate(nil); default: break
         }
     }
     private nonisolated static func resolveBinaryPath(env: [String: String], resourceURL: URL?) -> String? {
@@ -132,7 +235,17 @@ final class DesktopHostManager {
         guard let data = try? await controlRequest("/control/status"), let snap = try? jsonDecoder.decode(DesktopHostSnapshot.self, from: data) else { return }; applySnapshot(snap)
     }
     func retryCurrentMode() async {
-        daemonError = ""; if !ready { startDaemonIfNeeded(); return }; do { _ = try await controlRequest("/control/retry", method: "POST") } catch { await startLocal() }
+        await performRetryCurrentMode(resetBackoff: true)
+    }
+    private func performRetryCurrentMode(resetBackoff: Bool) async {
+        cancelRecoveryTask()
+        if resetBackoff {
+            localErrorRetryAttempt = 0
+            daemonCrashRetryAttempt = 0
+        }
+        daemonError = ""
+        if !ready { startDaemonIfNeeded(); return }
+        do { _ = try await controlRequest("/control/retry", method: "POST") } catch { await startLocal() }
     }
     func startLocal(deviceName: String = "", priorityTier: String = "") async {
         daemonError = ""; var body: [String: Any] = ["mode": "local"]; if !deviceName.isEmpty { body["deviceName"] = deviceName }; if !priorityTier.isEmpty { body["priorityTier"] = priorityTier }; do { _ = try await controlRequest("/control/start", method: "POST", body: body) } catch { daemonError = error.localizedDescription }
@@ -151,7 +264,7 @@ final class DesktopHostManager {
     }
     func cancelLANJoin() async { _ = try? await controlRequest("/control/lan-join/cancel", method: "POST"); await refreshStatus() }
     func resetMode() async {
-        updateLastConfiguredMode(""); do { _ = try await controlRequest("/control/reset", method: "POST") } catch { daemonError = error.localizedDescription }
+        cancelRecoveryTask(); localErrorRetryAttempt = 0; daemonCrashRetryAttempt = 0; updateLastConfiguredMode(""); do { _ = try await controlRequest("/control/reset", method: "POST") } catch { daemonError = error.localizedDescription }
     }
     func openDataDir() { let dir = snapshot.dataDir; guard !dir.isEmpty else { return }; NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true)) }; func fetchHostPermissionsResponse() async -> DesktopPermissionsResp? { guard let data = try? await controlRequest("/control/permissions") else { return nil }; return try? jsonDecoder.decode(DesktopPermissionsResp.self, from: data) }; func fetchHostPermissions() async -> [DesktopPermissionItem] { await fetchHostPermissionsResponse()?.items ?? [] }; func requestHostPermission(_ permissionId: String, openSettings: Bool, reset: Bool = false) async -> DesktopPermissionRequestResp? { var body: [String: Any] = ["permission": permissionId, "openSettings": openSettings]; if reset { body["reset"] = true }; guard let data = try? await controlRequest("/control/permissions/request", method: "POST", body: body) else { return nil }; return try? jsonDecoder.decode(DesktopPermissionRequestResp.self, from: data) }
     func waitUntilReady(maxWaitMs: Int = 2000) async -> Bool {
@@ -180,6 +293,59 @@ final class DesktopHostManager {
             }
         }
     }
-    func reloadDaemonForPermissions() async -> Bool { guard !reloadingDaemon else { return ready }; reloadingDaemon = true; defer { reloadingDaemon = false }; daemonError = ""; stopDaemon(); try? await Task.sleep(for: .milliseconds(20)); startDaemonIfNeeded(); let ok = await waitUntilReady(maxWaitMs: 3000); if ok { await refreshStatus() }; return ok }; func shutdown() { stopDaemon() }; func stopDaemon() { launchGeneration &+= 1; sseTask?.cancel(); sseTask = nil; try? stdinPipe?.fileHandleForWriting.close(); stdinPipe = nil; if let p = process, p.isRunning { p.terminate() }; process = nil; try? stderrHandle?.close(); stderrHandle = nil; ready = false; hasReceivedStatus = false; starting = false; resolveReadyWaiters(false) }; private nonisolated static func openDaemonLogHandle() -> FileHandle? { guard let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return nil }; let dir = base.appendingPathComponent("Logs/Pebble", isDirectory: true); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let logURL = dir.appendingPathComponent("host-daemon.log"); let fd = Darwin.open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600); guard fd >= 0 else { return nil }; return FileHandle(fileDescriptor: fd, closeOnDealloc: true) }
+    func reloadDaemonForPermissions() async -> Bool {
+        guard !reloadingDaemon else { return ready }
+        reloadingDaemon = true
+        defer { reloadingDaemon = false }
+        daemonError = ""
+        await stopDaemonAndWait(forceAfterMs: 1500, maxWaitMs: 3500)
+        startDaemonIfNeeded()
+        let ok = await waitUntilReady(maxWaitMs: 3000)
+        if ok { await refreshStatus() }
+        return ok
+    }
+    func shutdown() {
+        let oldProc = stopDaemon()
+        guard let oldProc, !terminatingForUpdate, oldProc.isRunning else { return }
+        let deadline = Date().addingTimeInterval(0.6)
+        while oldProc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
+    @discardableResult
+    func stopDaemon() -> Process? {
+        intentionallyStopped = true
+        cancelRecoveryTask()
+        launchGeneration &+= 1
+        sseTask?.cancel()
+        sseTask = nil
+        try? stdinPipe?.fileHandleForWriting.close()
+        stdinPipe = nil
+        let oldProc = process
+        if let p = oldProc, p.isRunning { p.terminate() }
+        process = nil
+        try? stderrHandle?.close()
+        stderrHandle = nil
+        ready = false
+        hasReceivedStatus = false
+        starting = false
+        resolveReadyWaiters(false)
+        return oldProc
+    }
+    private func stopDaemonAndWait(forceAfterMs: Int, maxWaitMs: Int) async {
+        guard let oldProc = stopDaemon(), oldProc.isRunning else { return }
+        let start = Date()
+        let forceAt = start.addingTimeInterval(Double(max(100, forceAfterMs)) / 1000.0)
+        let deadline = start.addingTimeInterval(Double(max(forceAfterMs + 200, maxWaitMs)) / 1000.0)
+        var sentSecondTerm = false
+        while oldProc.isRunning && Date() < deadline {
+            if !sentSecondTerm && Date() >= forceAt {
+                sentSecondTerm = true
+                oldProc.terminate()
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+    private nonisolated static func openDaemonLogHandle() -> FileHandle? { guard let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return nil }; let dir = base.appendingPathComponent("Logs/Pebble", isDirectory: true); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let logURL = dir.appendingPathComponent("host-daemon.log"); let fd = Darwin.open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600); guard fd >= 0 else { return nil }; return FileHandle(fileDescriptor: fd, closeOnDealloc: true) }
 }
 #endif

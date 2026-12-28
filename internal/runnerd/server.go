@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -330,6 +331,10 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	netKind, addr := resolveSocketAddress(stateDir)
 	if netKind == "unix" {
+		if conn, derr := net.DialTimeout(netKind, addr, 150*time.Millisecond); derr == nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("listen runnerd %s %s: %w", netKind, addr, syscall.EADDRINUSE)
+		}
 		_ = os.Remove(addr)
 	}
 	ln, err := net.Listen(netKind, addr)

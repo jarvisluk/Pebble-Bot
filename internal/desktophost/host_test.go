@@ -351,6 +351,16 @@ func TestStartLocalRejectsForeignProcessOnAddrInUse(t *testing.T) {
 }
 
 func TestStartLocalRejectsDrainingSameOriginServiceOnAddrInUse(t *testing.T) {
+	origPoll, origDrain, origGrace := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 150 * time.Millisecond
+	localOtherPebbleGrace = 60 * time.Millisecond
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+	})
+
 	dir := t.TempDir()
 	tbMust(t, EnsureConfig(dir))
 	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
@@ -386,4 +396,405 @@ func TestStartLocalRejectsDrainingSameOriginServiceOnAddrInUse(t *testing.T) {
 	snap := h.Snapshot()
 	tbFailIf(t, snap.StatusState != "error", "expected error state when existing same-origin instance is draining, got %+v", snap)
 	tbFailIf(t, snap.ActiveURL != "", "expected empty ActiveURL for draining instance, got %q", snap.ActiveURL)
+}
+
+func TestStartLocalWaitsForDrainingPebbleAndRecovers(t *testing.T) {
+	origPoll, origDrain, origGrace := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 5 * time.Second
+	localOtherPebbleGrace = 80 * time.Millisecond
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+	})
+
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
+
+	oldLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := oldLn.Addr().(*net.TCPAddr).Port
+	tbMust(t, config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+
+	oldMux := http.NewServeMux()
+	oldMux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pebble-PID", "999999")
+		w.Header().Set("X-Pebble-Draining", "1")
+		WriteJSON(w, map[string]any{"protocolVersion": 2, "draining": true})
+	})
+	oldSrv := &http.Server{Handler: oldMux}
+	oldDone := make(chan struct{})
+	go func() {
+		_ = oldSrv.Serve(oldLn)
+		close(oldDone)
+	}()
+	defer func() {
+		_ = oldSrv.Close()
+		<-oldDone
+	}()
+
+	var attempts atomic.Int32
+	firstConflict := make(chan struct{}, 1)
+	serveLocal := func(ctx context.Context, d string) error {
+		attempts.Add(1)
+		cfg, _, lerr := config.Load(d, "")
+		if lerr != nil {
+			return lerr
+		}
+		addr := strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://")
+		ln, lerr := net.Listen("tcp", addr)
+		if lerr != nil {
+			select {
+			case firstConflict <- struct{}{}:
+			default:
+			}
+			return lerr
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "recovered-local"})
+		})
+		mux.HandleFunc("/api/settings", func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, map[string]any{"ok": true})
+		})
+		srv := &http.Server{Handler: mux}
+		go func() {
+			<-ctx.Done()
+			sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+		if serr := srv.Serve(ln); serr != nil && serr != http.ErrServerClosed {
+			return serr
+		}
+		return nil
+	}
+
+	h := New(dir, Hooks{ServeLocal: serveLocal})
+	defer h.Halt()
+
+	go func() {
+		select {
+		case <-firstConflict:
+			<-time.After(150 * time.Millisecond)
+			_ = oldSrv.Close()
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	h.Start(Prefs{Mode: "local", DeviceName: "MacMini"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected local service to recover after draining peer exited, got %+v", snap)
+	tbFailIf(t, attempts.Load() < 2, "expected at least 2 ServeLocal attempts after EADDRINUSE, got %d", attempts.Load())
+}
+
+func TestStartLocalNeverReusesDrainingPebble(t *testing.T) {
+	origPoll, origDrain, origGrace := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 150 * time.Millisecond
+	localOtherPebbleGrace = 60 * time.Millisecond
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+	})
+
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-drain-no-reuse"}`), 0o600))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := ln.Addr().(*net.TCPAddr).Port
+	cfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pebble-PID", "999997")
+		w.Header().Set("X-Pebble-Draining", "1")
+		WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-drain-no-reuse", "draining": true})
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	h := New(dir, Hooks{
+		ServeLocal: func(context.Context, string) error {
+			return &net.OpError{Op: "listen", Net: "tcp", Err: syscall.EADDRINUSE}
+		},
+	})
+	defer h.Halt()
+
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.ActiveURL != "" || snap.StatusState != "error", "must never reuse a draining Pebble instance, got %+v", snap)
+}
+
+func TestStartLocalWaitsForVersionMismatchUpgrade(t *testing.T) {
+	origPoll, origDrain, origGrace := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 5 * time.Second
+	localOtherPebbleGrace = 80 * time.Millisecond
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+	})
+
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-upgrade-1"}`), 0o600))
+
+	oldLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := oldLn.Addr().(*net.TCPAddr).Port
+	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+
+	// Old Pebble version without X-Pebble-Draining header.
+	oldMux := http.NewServeMux()
+	oldMux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pebble-PID", "999996")
+		WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-upgrade-1", "version": "0.0.1-old"})
+	})
+	oldSrv := &http.Server{Handler: oldMux}
+	oldDone := make(chan struct{})
+	go func() {
+		_ = oldSrv.Serve(oldLn)
+		close(oldDone)
+	}()
+	defer func() {
+		_ = oldSrv.Close()
+		<-oldDone
+	}()
+
+	var attempts atomic.Int32
+	firstConflict := make(chan struct{}, 1)
+	serveLocal := func(ctx context.Context, d string) error {
+		attempts.Add(1)
+		cfg, _, lerr := config.Load(d, "")
+		if lerr != nil {
+			return lerr
+		}
+		ln, lerr := net.Listen("tcp", strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"))
+		if lerr != nil {
+			select {
+			case firstConflict <- struct{}{}:
+			default:
+			}
+			return lerr
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-upgrade-1"})
+		})
+		mux.HandleFunc("/api/settings", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, map[string]any{"ok": true}) })
+		srv := &http.Server{Handler: mux}
+		go func() {
+			<-ctx.Done()
+			sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+		if serr := srv.Serve(ln); serr != nil && serr != http.ErrServerClosed {
+			return serr
+		}
+		return nil
+	}
+
+	h := New(dir, Hooks{ServeLocal: serveLocal})
+	defer h.Halt()
+
+	go func() {
+		select {
+		case <-firstConflict:
+			// Exceed localOtherPebbleGrace (80ms) to ensure version mismatch waits rather than reusing old version.
+			<-time.After(180 * time.Millisecond)
+			_ = oldSrv.Close()
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected local service to bind after old version exited, got %+v", snap)
+	tbFailIf(t, attempts.Load() < 2, "expected takeover attempt after old version exited, got %d", attempts.Load())
+}
+
+func TestStartLocalFailsFastOnNonPebblePortConflict(t *testing.T) {
+	origPoll, origDrain, origGrace := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 5 * time.Second
+	localOtherPebbleGrace = 3 * time.Second
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+	})
+
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
+
+	otherLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := otherLn.Addr().(*net.TCPAddr).Port
+	tbMust(t, config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+	otherSrv := &http.Server{Handler: http.NotFoundHandler()}
+	otherDone := make(chan struct{})
+	go func() {
+		_ = otherSrv.Serve(otherLn)
+		close(otherDone)
+	}()
+	defer func() {
+		_ = otherSrv.Close()
+		<-otherDone
+	}()
+
+	var attempts atomic.Int32
+	serveLocal := func(_ context.Context, d string) error {
+		attempts.Add(1)
+		cfg, _, lerr := config.Load(d, "")
+		if lerr != nil {
+			return lerr
+		}
+		ln, lerr := net.Listen("tcp", strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"))
+		if lerr != nil {
+			return lerr
+		}
+		_ = ln.Close()
+		return nil
+	}
+
+	h := New(dir, Hooks{ServeLocal: serveLocal})
+	defer h.Halt()
+
+	t0 := time.Now()
+	h.Start(Prefs{Mode: "local", DeviceName: "MacBookPro"})
+	elapsed := time.Since(t0)
+	snap := h.Snapshot()
+	tbFailIf(t, snap.StatusState != "error" || !strings.Contains(strings.ToLower(snap.StatusError), "already in use by another process"), "expected friendly port-in-use error, got %+v", snap)
+	tbFailIf(t, attempts.Load() != 1, "expected single attempt for non-Pebble port conflict, got %d", attempts.Load())
+	tbFailIf(t, elapsed > 2*time.Second, "expected fast failure on non-Pebble conflict, took %v", elapsed)
+}
+
+func TestStartLocalTakesOverWhenReusedServiceExits(t *testing.T) {
+	origPoll, origDrain, origGrace, origMon := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace, localReusedMonitorPeriod
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 5 * time.Second
+	localOtherPebbleGrace = 60 * time.Millisecond
+	localReusedMonitorPeriod = 30 * time.Millisecond
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+		localReusedMonitorPeriod = origMon
+	})
+
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "cluster-identity.json"), []byte(`{"hostId":"host-takeover-1"}`), 0o600))
+
+	extLn, err := net.Listen("tcp", "127.0.0.1:0")
+	tbMust(t, err)
+	port := extLn.Addr().(*net.TCPAddr).Port
+	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
+	tbMust(t, config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", port
+		return nil
+	}))
+
+	extMux := http.NewServeMux()
+	extMux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Pebble-PID", "999995")
+		WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-takeover-1"})
+	})
+	extMux.HandleFunc("/api/settings", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, map[string]any{"ok": true}) })
+	extSrv := &http.Server{Handler: extMux}
+	extDone := make(chan struct{})
+	go func() {
+		_ = extSrv.Serve(extLn)
+		close(extDone)
+	}()
+	defer func() {
+		_ = extSrv.Close()
+		<-extDone
+	}()
+
+	var boundSelf atomic.Bool
+	serveLocal := func(ctx context.Context, d string) error {
+		cfg, _, lerr := config.Load(d, "")
+		if lerr != nil {
+			return lerr
+		}
+		ln, lerr := net.Listen("tcp", strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"))
+		if lerr != nil {
+			return lerr
+		}
+		boundSelf.Store(true)
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, map[string]any{"protocolVersion": 2, "hostId": "host-takeover-1"})
+		})
+		mux.HandleFunc("/api/settings", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, map[string]any{"ok": true}) })
+		srv := &http.Server{Handler: mux}
+		go func() {
+			<-ctx.Done()
+			sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+		if serr := srv.Serve(ln); serr != nil && serr != http.ErrServerClosed {
+			return serr
+		}
+		return nil
+	}
+
+	h := New(dir, Hooks{ServeLocal: serveLocal})
+	defer h.Halt()
+
+	// Step 1: Starts by reusing the healthy external Pebble instance.
+	h.Start(Prefs{Mode: "local"})
+	snap := h.Snapshot()
+	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected reuse of healthy external Pebble, got %+v", snap)
+	tbFailIf(t, boundSelf.Load(), "should initially reuse external service rather than binding itself")
+
+	// Step 2: External service exits; watchdog must detect and automatically take over port.
+	_ = extSrv.Close()
+	<-extDone
+
+	deadline := time.Now().Add(3 * time.Second)
+	pollTicker := time.NewTicker(20 * time.Millisecond)
+	defer pollTicker.Stop()
+	for time.Now().Before(deadline) && !boundSelf.Load() {
+		<-pollTicker.C
+	}
+	tbFailIf(t, !boundSelf.Load(), "expected reused-service watchdog to take over port after external service exited")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := h.Snapshot()
+		if cur.ActiveURL != "" && cur.StatusState == "" {
+			return
+		}
+		<-pollTicker.C
+	}
+	t.Fatalf("expected healthy ActiveURL after watchdog takeover, got %+v", h.Snapshot())
 }

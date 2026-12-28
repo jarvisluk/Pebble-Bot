@@ -52,9 +52,14 @@ done
 pkill -TERM -f "$APP_EXE" >/dev/null 2>&1 || true
 pkill -TERM -f "$HOST_DAEMON_PAT" >/dev/null 2>&1 || true
 pkill -TERM -f "$SERVE_PAT" >/dev/null 2>&1 || true
-for _ in $(seq 1 32); do
+for i in $(seq 1 32); do
   if ! is_hub_running; then
     break
+  fi
+  if [ "$i" -eq 8 ]; then
+    # Second SIGTERM aborts the 30s graceful drain cleanly before falling back to SIGKILL.
+    pkill -TERM -f "$HOST_DAEMON_PAT" >/dev/null 2>&1 || true
+    pkill -TERM -f "$SERVE_PAT" >/dev/null 2>&1 || true
   fi
   sleep 0.25
 done

@@ -140,7 +140,7 @@ func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 		return fmt.Errorf("staged app missing: %w", err)
 	}
 	waitTimeout := opts.WaitTimeout
-	zzIf(waitTimeout <= 0, func() { waitTimeout = 20 * time.Second })
+	zzIf(waitTimeout <= 0, func() { waitTimeout = 40 * time.Second })
 	deadline := time.Now().Add(waitTimeout)
 	for _, pid := range opts.WaitPIDs {
 		if pid <= 1 || pid == os.Getpid() {
@@ -295,7 +295,7 @@ func ApplyWindowsSwapHelper(opts WindowsSwapHelperOptions) error {
 		return fmt.Errorf("staged artifact missing: %w", err)
 	}
 	waitTimeout := opts.WaitTimeout
-	zzIf(waitTimeout <= 0, func() { waitTimeout = 20 * time.Second })
+	zzIf(waitTimeout <= 0, func() { waitTimeout = 40 * time.Second })
 	deadline := time.Now().Add(waitTimeout)
 	for _, pid := range opts.WaitPIDs {
 		if pid <= 1 || pid == os.Getpid() {
