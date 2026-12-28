@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -82,9 +83,9 @@ func (h *Hub) effectiveRemoteRecoveryGrace() time.Duration {
 	return d
 }
 
-func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction string) {
+func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInterval time.Duration) (clearedStall bool, oldCardID string, shouldPersist bool, lastProgressStr, curAction, stalledAtStr, cardIDStr string) {
 	if r == nil {
-		return false, "", false, "", ""
+		return false, "", false, "", "", "", ""
 	}
 	now = now.UTC()
 	action = strings.TrimSpace(action)
@@ -102,11 +103,17 @@ func (r *activeTaskRun) recordProgress(now time.Time, action string, persistInte
 	if clearedStall || r.lastProgressPersist.IsZero() || now.Sub(r.lastProgressPersist) >= persistInterval {
 		shouldPersist = true
 		r.lastProgressPersist = now
+		lastProgressStr = r.lastProgressAt.Format(state.FixedWidthUTCFormat)
+		curAction = r.currentAction
+		if !clearedStall {
+			if !r.stalledAt.IsZero() {
+				stalledAtStr = r.stalledAt.UTC().Format(state.FixedWidthUTCFormat)
+			}
+			cardIDStr = r.stallAlertCardID
+		}
 	}
-	lastProgressStr = r.lastProgressAt.Format(state.FixedWidthUTCFormat)
-	curAction = r.currentAction
 	r.mu.Unlock()
-	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction
+	return clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr
 }
 
 func (r *activeTaskRun) progressSnapshot() (lastProgressAt, currentAction, stalledAt, stallAlertCardID string) {
@@ -179,16 +186,12 @@ func (h *Hub) recordTaskProgress(taskID, action string) {
 		return
 	}
 	now := h.now().UTC()
-	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction := run.recordProgress(now, action, defaultTaskProgressPersistInterval)
+	clearedStall, oldCardID, shouldPersist, lastProgressStr, curAction, stalledAtStr, cardIDStr := run.recordProgress(now, action, defaultTaskProgressPersistInterval)
 	if !clearedStall && !shouldPersist {
 		return
 	}
 	if h.store == nil {
 		return
-	}
-	var stalledAtStr, cardIDStr string
-	if !clearedStall {
-		_, _, stalledAtStr, cardIDStr = run.progressSnapshot()
 	}
 	_ = h.store.UpdateBotTaskProgress(taskID, lastProgressStr, curAction, stalledAtStr, cardIDStr)
 	if clearedStall {
@@ -702,15 +705,22 @@ func (h *Hub) hasInMemoryPendingTaskWake(botID, taskID string) bool {
 func buildTaskRecoverySummary(task state.BotTask, tools []string, partialText string) string {
 	var parts []string
 	mergedTools := make([]string, 0, len(task.Tools)+len(tools))
-	seen := make(map[string]bool)
-	for _, tl := range append(append([]string(nil), task.Tools...), tools...) {
-		tl = strings.TrimSpace(tl)
-		if tl == "" || seen[tl] {
-			continue
+	seen := make(map[string]struct{}, len(task.Tools)+len(tools))
+	appendUnique := func(list []string) {
+		for _, tl := range list {
+			tl = strings.TrimSpace(tl)
+			if tl == "" {
+				continue
+			}
+			if _, dup := seen[tl]; dup {
+				continue
+			}
+			seen[tl] = struct{}{}
+			mergedTools = append(mergedTools, tl)
 		}
-		seen[tl] = true
-		mergedTools = append(mergedTools, tl)
 	}
+	appendUnique(task.Tools)
+	appendUnique(tools)
 	if len(mergedTools) > 0 {
 		shown := mergedTools
 		if len(shown) > 8 {
@@ -743,6 +753,17 @@ func containsWordOrPhrase(haystackLower, phrase string) bool {
 	if phrase == "" || haystackLower == "" {
 		return false
 	}
+	// For pure ASCII phrases, require word boundaries so e.g. "mint" doesn't match "minute".
+	isASCII := true
+	for i := 0; i < len(phrase); i++ {
+		if phrase[i] >= utf8.RuneSelf {
+			isASCII = false
+			break
+		}
+	}
+	if !isASCII {
+		return strings.Contains(haystackLower, phrase)
+	}
 	idx := 0
 	for {
 		pos := strings.Index(haystackLower[idx:], phrase)
@@ -751,19 +772,26 @@ func containsWordOrPhrase(haystackLower, phrase string) bool {
 		}
 		start := idx + pos
 		end := start + len(phrase)
-		// For pure ASCII phrases, require word boundaries so e.g. "mint" doesn't match "minute".
-		isASCII := true
-		for i := 0; i < len(phrase); i++ {
-			if phrase[i] >= 0x80 {
-				isASCII = false
-				break
+		leftOK := true
+		if start > 0 {
+			b := haystackLower[start-1]
+			if b < utf8.RuneSelf {
+				leftOK = !isIdentRune(rune(b))
+			} else {
+				r, _ := utf8.DecodeLastRuneInString(haystackLower[:start])
+				leftOK = !isIdentRune(r)
 			}
 		}
-		if !isASCII {
-			return true
+		rightOK := true
+		if end < len(haystackLower) {
+			b := haystackLower[end]
+			if b < utf8.RuneSelf {
+				rightOK = !isIdentRune(rune(b))
+			} else {
+				r, _ := utf8.DecodeRuneInString(haystackLower[end:])
+				rightOK = !isIdentRune(r)
+			}
 		}
-		leftOK := start == 0 || !isIdentRune(rune(haystackLower[start-1]))
-		rightOK := end >= len(haystackLower) || !isIdentRune(rune(haystackLower[end]))
 		if leftOK && rightOK {
 			return true
 		}
@@ -772,7 +800,15 @@ func containsWordOrPhrase(haystackLower, phrase string) bool {
 }
 
 func isIdentRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+	if r < utf8.RuneSelf {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+	}
+	// CJK scripts do not separate adjacent ASCII commands/phrases with spaces
+	// (e.g. "帮我deploy to production" or "执行npm publish").
+	if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 var (
@@ -811,19 +847,25 @@ var (
 // operations where automatic re-execution after a restart could cause duplicate side effects.
 func classifyTaskRecoveryRisk(task state.BotTask, tools []string, partialText string) (bool, string) {
 	// 1. Check tools already invoked before interruption: irreversible external/financial/deploy tools always require confirmation.
-	allTools := make([]string, 0, len(task.Tools)+len(tools))
-	allTools = append(allTools, task.Tools...)
-	allTools = append(allTools, tools...)
-	for _, tl := range allTools {
-		low := strings.ToLower(strings.TrimSpace(tl))
-		if low == "" {
-			continue
-		}
-		for _, tok := range highRiskToolTokens {
-			if strings.Contains(low, tok) {
-				return true, "high_risk_tool:" + tl
+	checkHighRiskTool := func(list []string) (bool, string) {
+		for _, tl := range list {
+			low := strings.ToLower(strings.TrimSpace(tl))
+			if low == "" {
+				continue
+			}
+			for _, tok := range highRiskToolTokens {
+				if strings.Contains(low, tok) {
+					return true, "high_risk_tool:" + tl
+				}
 			}
 		}
+		return false, ""
+	}
+	if risky, reason := checkHighRiskTool(task.Tools); risky {
+		return true, reason
+	}
+	if risky, reason := checkHighRiskTool(tools); risky {
+		return true, reason
 	}
 
 	combined := strings.ToLower(strings.TrimSpace(task.Title + "\n" + task.Prompt))

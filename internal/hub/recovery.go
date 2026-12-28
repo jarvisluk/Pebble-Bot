@@ -183,8 +183,12 @@ func (p *inFlightProgressTracker) onText(chunk string) {
 	p.textBuf.WriteString(chunk)
 	if p.textBuf.Len() > 12000 {
 		raw := p.textBuf.String()
+		cut := len(raw) - 8000
+		for cut < len(raw) && !utf8.RuneStart(raw[cut]) {
+			cut++
+		}
 		p.textBuf.Reset()
-		p.textBuf.WriteString(raw[len(raw)-8000:])
+		p.textBuf.WriteString(raw[cut:])
 	}
 	zzIf(p.store != nil && p.runID != "" && time.Since(p.lastFlush) >= inFlightProgressMinStep, func() { p.scheduleAsyncFlushLocked() })
 	p.mu.Unlock()

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -290,7 +291,7 @@ func (h *Hub) collectComposerPredictionContext(botID string) (composerPrediction
 		body := collapseWhitespace(m.Text)
 		body = truncatePredictionRunes(body, composerPredictionMaxMsgRunes)
 		line := roleLabel + ": " + body
-		lineRunes := len([]rune(line))
+		lineRunes := utf8.RuneCountInString(line)
 		if len(lines) > 0 && totalRunes+lineRunes+1 > composerPredictionMaxPromptRunes {
 			break
 		}
@@ -493,11 +494,14 @@ func sanitizeComposerPredictionText(raw string) string {
 }
 
 func stripMatchingOuterQuotes(s string) string {
-	runes := []rune(s)
-	if len(runes) < 2 {
+	if len(s) < 2 {
 		return s
 	}
-	first, last := runes[0], runes[len(runes)-1]
+	first, fSize := utf8.DecodeRuneInString(s)
+	if fSize >= len(s) {
+		return s
+	}
+	last, lSize := utf8.DecodeLastRuneInString(s)
 	if (first == '"' && last == '"') ||
 		(first == '\'' && last == '\'') ||
 		(first == '`' && last == '`') ||
@@ -505,12 +509,46 @@ func stripMatchingOuterQuotes(s string) string {
 		(first == '\u300e' && last == '\u300f') ||
 		(first == '\u201c' && last == '\u201d') ||
 		(first == '\u2018' && last == '\u2019') {
-		return string(runes[1 : len(runes)-1])
+		return s[fSize : len(s)-lSize]
 	}
 	return s
 }
 
 func collapseWhitespace(s string) string {
+	// Fast path: already trimmed with only single ASCII spaces between non-whitespace.
+	clean := len(s) > 0 && s[0] > ' ' && s[len(s)-1] > ' '
+	if clean {
+		prevSpace := false
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b == ' ' {
+				if prevSpace {
+					clean = false
+					break
+				}
+				prevSpace = true
+				continue
+			}
+			if b < ' ' || b >= utf8.RuneSelf {
+				if b < ' ' {
+					clean = false
+					break
+				}
+				r, size := utf8.DecodeRuneInString(s[i:])
+				if unicode.IsSpace(r) {
+					clean = false
+					break
+				}
+				prevSpace = false
+				i += size - 1
+				continue
+			}
+			prevSpace = false
+		}
+		if clean {
+			return s
+		}
+	}
 	var b strings.Builder
 	b.Grow(len(s))
 	inSpace := false
