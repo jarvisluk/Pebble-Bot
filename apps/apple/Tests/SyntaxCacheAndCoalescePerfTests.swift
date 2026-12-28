@@ -63,6 +63,14 @@ struct SyntaxCacheAndCoalescePerfTests {
         let syntaxMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
         expect(syntaxGuard == largeCode.count * 2000, "large block cache hit guard mismatch")
 
+        // 2b. Multi-byte delimiter scanning (findASCII memchr fast path) correctness
+        let htmlCommentSample = "<div><!-- - -- --- end --><span>ok</span></div>"
+        let cCommentSample = "int x = 1; /* * / ** end */ int y = 2;"
+        let pyDocSample = "s = \"\"\"\" \"\" end \"\"\"\ny = 1"
+        expect(String(SyntaxHighlighter.highlight(htmlCommentSample, language: "html", palette: palette).characters) == htmlCommentSample, "HTML comment scan preserves exact text")
+        expect(String(SyntaxHighlighter.highlight(cCommentSample, language: "c", palette: palette).characters) == cCommentSample, "C block comment scan preserves exact text")
+        expect(String(SyntaxHighlighter.highlight(pyDocSample, language: "python", palette: palette).characters) == pyDocSample, "Python triple-quote scan preserves exact text")
+
         // 3. SSEEventDecoder.coalesceDecodedEvents: turnChunk text, metadata, and needsResync OR semantics
         let turnItems: [(event: DecodedSSEEvent, needsResync: Bool)] = [
             (

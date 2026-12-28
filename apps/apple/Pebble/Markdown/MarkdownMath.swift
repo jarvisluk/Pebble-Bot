@@ -76,11 +76,15 @@ internal func resetMathRenderCacheForTesting() {
 }
 extension MarkdownText {
     static func readLatexArg(_ s: String, from pos: String.Index) -> (arg: String, next: String.Index) {
+        let r = readLatexArgSlice(s[...], from: pos)
+        return (String(r.arg), r.next)
+    }
+    static func readLatexArgSlice(_ s: Substring, from pos: String.Index) -> (arg: Substring, next: String.Index) {
         let u = s.utf8
         let end = u.endIndex
         var p = pos
         while p < end, u[p] == 0x20 || u[p] == 0x09 { p = u.index(after: p) }
-        guard p < end else { return ("", p) }
+        guard p < end else { return (s[end..<end], p) }
         let b = u[p]
         if b != 0x7B /* { */ {
             if b == 0x5C /* \ */ {
@@ -89,10 +93,10 @@ extension MarkdownText {
                 if e == u.index(after: p), e < end {
                     e = s.index(after: e)
                 }
-                return (String(s[p..<e]), e)
+                return (s[p..<e], e)
             }
             let next = s.index(after: p)
-            return (String(s[p..<next]), next)
+            return (s[p..<next], next)
         }
         var depth = 0
         let contentStart = u.index(after: p)
@@ -112,12 +116,12 @@ extension MarkdownText {
             } else if cur == 0x7D /* } */ {
                 depth -= 1
                 if depth == 0 {
-                    return (String(s[contentStart..<i]), u.index(after: i))
+                    return (s[contentStart..<i], u.index(after: i))
                 }
             }
             i = u.index(after: i)
         }
-        return (String(s[contentStart..<end]), end)
+        return (s[contentStart..<end], end)
     }
     private static func wrapSimpleIfNeeded(_ s: String) -> String { let t = s.trimmingCharacters(in: .whitespaces); if t.isEmpty { return "" }; if t.count <= 1 || !hasMathWrapOp(t) { return t }; return "(\(t))" }
     static func renderMathAttributed(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0) -> AttributedString {
@@ -141,6 +145,9 @@ extension MarkdownText {
         return renderMathAttributedUncached(expr, baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth)
     }
     static func renderMathAttributedUncached(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0, extraOffset: CGFloat = 0, forceBold: Bool = false) -> AttributedString {
+        renderMathAttributedSlice(expr[...], baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth, extraOffset: extraOffset, forceBold: forceBold)
+    }
+    private static func renderMathAttributedSlice(_ expr: Substring, baseColor: Color, baseSize: CGFloat, displayMode: Bool, depth: Int, extraOffset: CGFloat, forceBold: Bool) -> AttributedString {
         var result = AttributedString()
         if expr.isEmpty { return result }
         if depth > 8 {
@@ -151,16 +158,25 @@ extension MarkdownText {
             return a
         }
         let u = expr.utf8
+        let byteCount = u.count
         let end = u.endIndex
         var i = u.startIndex
         var buf = ""
-        buf.reserveCapacity(expr.utf8.count)
+        if byteCount > 15 { buf.reserveCapacity(byteCount) }
         let serifFont = Font.system(size: baseSize, design: .serif)
         let italicSerifFont = serifFont.italic()
         @inline(__always)
         func applyInheritedAttrs(_ a: inout AttributedString) {
             if extraOffset != 0 { a.baselineOffset = extraOffset }
             if forceBold { a.inlinePresentationIntent = .stronglyEmphasized }
+        }
+        @inline(__always)
+        func makeStyledParen(_ s: String) -> AttributedString {
+            var a = AttributedString(s)
+            a.font = serifFont
+            a.foregroundColor = baseColor
+            applyInheritedAttrs(&a)
+            return a
         }
         func flushBuf(size: CGFloat = baseSize, bold: Bool = false, italic: Bool = true, offset: CGFloat = 0) {
             guard !buf.isEmpty else { return }
@@ -209,64 +225,52 @@ extension MarkdownText {
                 }
                 var cmdEnd = nextIdx
                 while cmdEnd < end, isASCIILetterByte(u[cmdEnd]) { cmdEnd = u.index(after: cmdEnd) }
-                let cmd = String(expr[nextIdx..<cmdEnd])
+                let cmdSlice = expr[nextIdx..<cmdEnd]
                 i = cmdEnd
-                if latexSizingCmds.contains(cmd) { continue }
-                if cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" {
-                    let r1 = readLatexArg(expr, from: i)
-                    let r2 = readLatexArg(expr, from: r1.next)
+                if cmdSlice == "frac" || cmdSlice == "dfrac" || cmdSlice == "tfrac" {
+                    let r1 = readLatexArgSlice(expr, from: i)
+                    let r2 = readLatexArgSlice(expr, from: r1.next)
                     i = r2.next
                     flushBuf()
                     let subSize = max(11, baseSize * 0.85)
-                    let numAttr = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
-                    let denAttr = renderMathAttributedUncached(r2.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
+                    let numAttr = renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: subSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
+                    let denAttr = renderMathAttributedSlice(r2.arg, baseColor: baseColor, baseSize: subSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
                     let needNumParen = needsMathParens(numAttr)
                     let needDenParen = needsMathParens(denAttr)
-                    if needNumParen { var lp = AttributedString("("); applyInheritedAttrs(&lp); result.append(lp) }
+                    if needNumParen { result.append(makeStyledParen("(")) }
                     result.append(numAttr)
-                    if needNumParen { var rp = AttributedString(")"); applyInheritedAttrs(&rp); result.append(rp) }
-                    var slash = AttributedString("/")
-                    slash.font = serifFont
-                    slash.foregroundColor = baseColor
-                    applyInheritedAttrs(&slash)
-                    result.append(slash)
-                    if needDenParen { var lp = AttributedString("("); applyInheritedAttrs(&lp); result.append(lp) }
+                    if needNumParen { result.append(makeStyledParen(")")) }
+                    result.append(makeStyledParen("/"))
+                    if needDenParen { result.append(makeStyledParen("(")) }
                     result.append(denAttr)
-                    if needDenParen { var rp = AttributedString(")"); applyInheritedAttrs(&rp); result.append(rp) }
+                    if needDenParen { result.append(makeStyledParen(")")) }
                     continue
                 }
-                if cmd == "sqrt" {
-                    var deg: String? = nil
+                if cmdSlice == "sqrt" {
+                    var deg: Substring? = nil
                     if i < end, u[i] == 0x5B /* [ */ {
                         var closeB = u.index(after: i)
                         while closeB < end && u[closeB] != 0x5D /* ] */ { closeB = u.index(after: closeB) }
                         if closeB < end {
-                            deg = String(expr[u.index(after: i)..<closeB])
+                            deg = expr[u.index(after: i)..<closeB]
                             i = u.index(after: closeB)
                         }
                     }
-                    let r1 = readLatexArg(expr, from: i)
+                    let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
                     if let deg {
-                        let degAttr = renderMathAttributedUncached(deg, baseColor: baseColor, baseSize: max(10, baseSize * 0.7), depth: depth + 1, extraOffset: 4, forceBold: forceBold)
-                        result.append(degAttr)
+                        result.append(renderMathAttributedSlice(deg, baseColor: baseColor, baseSize: max(10, baseSize * 0.7), displayMode: false, depth: depth + 1, extraOffset: 4, forceBold: forceBold))
                     }
-                    var radSign = AttributedString("√(")
-                    radSign.font = serifFont
-                    radSign.foregroundColor = baseColor
-                    applyInheritedAttrs(&radSign)
-                    result.append(radSign)
-                    result.append(renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold))
-                    var closeRad = AttributedString(")")
-                    closeRad.font = serifFont
-                    closeRad.foregroundColor = baseColor
-                    applyInheritedAttrs(&closeRad)
-                    result.append(closeRad)
+                    result.append(makeStyledParen("√("))
+                    result.append(renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: baseSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold))
+                    result.append(makeStyledParen(")"))
                     continue
                 }
+                let cmd = String(cmdSlice)
+                if latexSizingCmds.contains(cmd) { continue }
                 if latexRomanCmds.contains(cmd) {
-                    let r1 = readLatexArg(expr, from: i)
+                    let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
                     var rm = AttributedString(r1.arg)
@@ -277,18 +281,17 @@ extension MarkdownText {
                     continue
                 }
                 if latexBoldCmds.contains(cmd) {
-                    let r1 = readLatexArg(expr, from: i)
+                    let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
-                    let boldAttr = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: true)
-                    result.append(boldAttr)
+                    result.append(renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: baseSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: true))
                     continue
                 }
                 if let accent = latexAccents[cmd] {
-                    let r1 = readLatexArg(expr, from: i)
+                    let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
-                    var inner = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
+                    var inner = renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: baseSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold)
                     var accAttr = AttributedString(accent)
                     applyInheritedAttrs(&accAttr)
                     inner.append(accAttr)
@@ -309,21 +312,20 @@ extension MarkdownText {
             }
             if b == 0x5E /* ^ */ || b == 0x5F /* _ */ {
                 flushPlain(upTo: i)
-                let r1 = readLatexArg(expr, from: u.index(after: i))
+                let r1 = readLatexArgSlice(expr, from: u.index(after: i))
                 i = r1.next
                 flushBuf()
                 let subSize = max(10, baseSize * 0.72)
                 let offset: CGFloat = b == 0x5E ? 5 : -3
-                let scriptAttr = renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: subSize, depth: depth + 1, extraOffset: offset, forceBold: forceBold)
-                result.append(scriptAttr)
+                result.append(renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: subSize, displayMode: false, depth: depth + 1, extraOffset: offset, forceBold: forceBold))
                 continue
             }
             if b == 0x7B /* { */ {
                 flushPlain(upTo: i)
-                let r1 = readLatexArg(expr, from: i)
+                let r1 = readLatexArgSlice(expr, from: i)
                 i = r1.next
                 flushBuf()
-                result.append(renderMathAttributedUncached(r1.arg, baseColor: baseColor, baseSize: baseSize, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold))
+                result.append(renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: baseSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: forceBold))
                 continue
             }
             if b == 0x7D /* } */ {
@@ -345,7 +347,7 @@ extension MarkdownText {
         return result
     }
 }
-private enum MathSeg { case text(String); case frac(num: String, den: String) }
+internal enum MathSeg: Equatable { case text(String); case frac(num: String, den: String) }
 struct MathBlockView: View {
     @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var expr: String; var color: Color
     var body: some View {
@@ -353,7 +355,7 @@ struct MathBlockView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             VStack(alignment: .center, spacing: 6) {
                 ForEach(lines.indices, id: \.self) { lineIdx in
-                    let segs = splitTopLevelFracs(lines[lineIdx])
+                    let segs = Self.splitTopLevelFracs(lines[lineIdx])
                     HStack(alignment: .center, spacing: 3) {
                         ForEach(segs.indices, id: \.self) { segIdx in
                             let seg = segs[segIdx]
@@ -407,34 +409,52 @@ struct MathBlockView: View {
         flush(end)
         return out
     }
-    private func splitTopLevelFracs(_ s: String) -> [MathSeg] {
+    internal static func splitTopLevelFracs(_ s: String) -> [MathSeg] {
         guard s.utf8.contains(0x5C /* \ */) else { return s.isEmpty ? [] : [.text(s)] }
         let u = s.utf8
         let end = u.endIndex
         var segs: [MathSeg] = []
         var textStart = u.startIndex
         var i = textStart
+        var braceDepth = 0
         while i < end {
-            if u[i] == 0x5C /* \ */ {
+            let b = u[i]
+            if b == 0x7B /* { */ {
+                braceDepth &+= 1
+                i = u.index(after: i)
+                continue
+            }
+            if b == 0x7D /* } */ {
+                if braceDepth > 0 { braceDepth &-= 1 }
+                i = u.index(after: i)
+                continue
+            }
+            if b == 0x5C /* \ */ {
                 let cmdStart = u.index(after: i)
+                if cmdStart < end && !isASCIILetterByte(u[cmdStart]) {
+                    i = s.index(after: cmdStart)
+                    continue
+                }
                 var cmdEnd = cmdStart
                 var len = 0
                 while cmdEnd < end, isASCIILetterByte(u[cmdEnd]) {
                     cmdEnd = u.index(after: cmdEnd)
                     len += 1
                 }
-                if len == 4 || len == 5 {
+                if braceDepth == 0 && (len == 4 || len == 5) {
                     let cmd = s[cmdStart..<cmdEnd]
                     if cmd == "frac" || cmd == "dfrac" || cmd == "tfrac" {
                         if textStart < i { segs.append(.text(String(s[textStart..<i]))) }
-                        let r1 = MarkdownText.readLatexArg(s, from: cmdEnd)
-                        let r2 = MarkdownText.readLatexArg(s, from: r1.next)
-                        segs.append(.frac(num: r1.arg, den: r2.arg))
+                        let r1 = MarkdownText.readLatexArgSlice(s[...], from: cmdEnd)
+                        let r2 = MarkdownText.readLatexArgSlice(s[...], from: r1.next)
+                        segs.append(.frac(num: String(r1.arg), den: String(r2.arg)))
                         i = r2.next
                         textStart = i
                         continue
                     }
                 }
+                i = cmdEnd
+                continue
             }
             i = u.index(after: i)
         }

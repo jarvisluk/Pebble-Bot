@@ -439,9 +439,23 @@ enum SyntaxHighlighter {
     private static func findASCII<U: FixedWidthInteger & UnsignedInteger>(_ buf: UnsafeBufferPointer<U>, _ ascii: StaticString, from: Int) -> Int? {
         let len = ascii.utf8CodeUnitCount
         guard from + len <= buf.count else { return nil }
-        return ascii.withUTF8Buffer { pat in
+        return ascii.withUTF8Buffer { pat -> Int? in
             let first = U(pat[0])
             let limit = buf.count - len
+            if U.bitWidth == 8, let base = buf.baseAddress, let patBase = pat.baseAddress {
+                let rawBase = UnsafeRawPointer(base)
+                let needle = Int32(patBase[0])
+                var pos = from
+                while pos <= limit {
+                    guard let hit = memchr(rawBase.advanced(by: pos), needle, limit - pos + 1) else { return nil }
+                    let idx = UnsafeRawPointer(hit) - rawBase
+                    if len == 1 || memcmp(hit.advanced(by: 1), patBase.advanced(by: 1), len - 1) == 0 {
+                        return idx + len
+                    }
+                    pos = idx + 1
+                }
+                return nil
+            }
             var i = from
             while i <= limit {
                 if buf[i] == first {

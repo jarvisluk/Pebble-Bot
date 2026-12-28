@@ -218,6 +218,15 @@ enum MarkdownPerfTests {
         let cachedMs = max(0.001, (CFAbsoluteTimeGetCurrent() - tCached0) * 1000.0)
         let measureSpeedup = (uncachedMs / 60.0) / (cachedMs / 6000.0)
         expect(measureSpeedup >= 50.0, "MacTextKitMeasurer cache achieves >= 50x speedup (got \(String(format: "%.1f", measureSpeedup))x)")
+        // MathBlockView.splitTopLevelFracs brace depth & escape regression checks
+        expectEqual(MathBlockView.splitTopLevelFracs(#"\frac{1}{2} + \frac{3}{4}"#), [.frac(num: "1", den: "2"), .text(" + "), .frac(num: "3", den: "4")], "splits top-level fractions")
+        expectEqual(MathBlockView.splitTopLevelFracs(#"\sqrt{\frac{1}{2}}"#), [.text(#"\sqrt{\frac{1}{2}}"#)], "does not split frac inside braces")
+        expectEqual(MathBlockView.splitTopLevelFracs(#"a + \{\frac{1}{2}\}"#), [.text(#"a + \{"#), .frac(num: "1", den: "2"), .text(#"\}"#)], "handles escaped braces around frac")
+        expectEqual(MathBlockView.splitTopLevelFracs(#"\text{\frac{a}{b}} + \dfrac{c}{d}"#), [.text(#"\text{\frac{a}{b}} + "#), .frac(num: "c", den: "d")], "splits only outer dfrac")
+        // Styled synthetic parens in \frac rendering
+        let parenFrac = MarkdownText.renderMathAttributedUncached(#"\frac{a + b}{c + d}"#, baseColor: pal.text, baseSize: 14)
+        expectEqual(String(parenFrac.characters), "(a + b)/(c + d)", "parenthesized frac text preserved")
+        expect(parenFrac.runs.allSatisfy { $0.font != nil && $0.foregroundColor != nil }, "synthetic frac parens carry font and foregroundColor")
         if failed > 0 { fputs("MarkdownPerfTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }
         print("MarkdownPerfTests: \(passed) passed, 0 failed " + "(10x 21KB inline: \(String(format: "%.1f", inlineElapsedMs))ms, 10k RFC3339: \(String(format: "%.2f", isoElapsedMs))ms)")
     }
