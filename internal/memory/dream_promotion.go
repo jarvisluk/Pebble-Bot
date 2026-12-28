@@ -569,7 +569,13 @@ func (s *Store) loadDocAccessStats(ctx context.Context, ids []string) map[string
 	}
 	return out
 }
-func (s *Store) listScopeItemIDsByStatuses(ctx context.Context, scope, botID string, statuses []string) []string {
+type scopeItemRef struct {
+	id     string
+	status string
+	path   string
+}
+
+func (s *Store) listScopeItemRefsByStatuses(ctx context.Context, scope, botID string, statuses []string) []scopeItemRef {
 	if s.readerDB() == nil || len(statuses) == 0 {
 		return nil
 	}
@@ -582,44 +588,64 @@ func (s *Store) listScopeItemIDsByStatuses(ctx context.Context, scope, botID str
 		where += " AND bot_id = ?"
 		args = append(args, botID)
 	}
-	rows, err := s.readerDB().QueryContext(ctx, `SELECT doc_id FROM memory_docs WHERE `+where, args...)
+	rows, err := s.readerDB().QueryContext(ctx, `SELECT doc_id, status, path FROM memory_docs WHERE `+where, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	var ids []string
+	var refs []scopeItemRef
 	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil && id != "" {
-			ids = append(ids, id)
+		var r scopeItemRef
+		if rows.Scan(&r.id, &r.status, &r.path) == nil && r.id != "" && r.path != "" {
+			refs = append(refs, r)
 		}
 	}
-	return ids
+	return refs
 }
 
 type loadedCandidate struct {
 	id           string
+	absPath      string
+	relPath      string
 	fm           Frontmatter
+	body         string
 	lastActivity time.Time
 }
 
 func (s *Store) maintainScopeHygiene(ctx context.Context, scope, botID string, now time.Time, res *DreamApplyResult, diaryOps *[]string) (activeChanged bool) {
-	candIDs, expireCutoff := s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusCandidate}), now.Add(-time.Duration(DreamCandidateExpireDays)*24*time.Hour)
+	if s.readerDB() != nil {
+		_ = s.ensureSynced(ctx)
+	}
+	allRefs := s.listScopeItemRefsByStatuses(ctx, scope, botID, []string{StatusCandidate, StatusActive, StatusArchived, StatusSuperseded})
+	var candRefs, activeRefs, staleRefs []scopeItemRef
+	var activeIDs []string
+	for _, r := range allRefs {
+		switch r.status {
+		case StatusCandidate:
+			candRefs = append(candRefs, r)
+		case StatusActive:
+			activeRefs = append(activeRefs, r)
+			activeIDs = append(activeIDs, r.id)
+		case StatusArchived, StatusSuperseded:
+			staleRefs = append(staleRefs, r)
+		}
+	}
+	expireCutoff := now.Add(-time.Duration(DreamCandidateExpireDays) * 24 * time.Hour)
 	var remainingCands []loadedCandidate
-	for _, id := range candIDs {
-		_, _, fm, _, err := s.loadItemByID(ctx, id)
+	for _, ref := range candRefs {
+		absPath, relPath, fm, body, err := s.loadItemByKnownPath(ref.path, ref.id)
 		if err != nil || fm.Pin || NormalizeStatus(fm.Status) != StatusCandidate {
 			continue
 		}
 		lastAct := itemLastActivity(fm)
 		if !lastAct.IsZero() && lastAct.Before(expireCutoff) {
-			if _, fErr := s.Forget(ctx, id, ForgetOpts{Reason: "expired unconfirmed candidate"}); fErr == nil {
+			if _, fErr := s.forgetLoadedItem(ctx, absPath, relPath, fm, body, ForgetOpts{Reason: "expired unconfirmed candidate"}); fErr == nil {
 				res.Expired++
-				*diaryOps = append(*diaryOps, fmt.Sprintf("- EXPIRE `%s` (%s/%s): %s", id, scope, fm.Kind, fm.Title))
+				*diaryOps = append(*diaryOps, fmt.Sprintf("- EXPIRE `%s` (%s/%s): %s", ref.id, scope, fm.Kind, fm.Title))
 			}
 			continue
 		}
-		remainingCands = append(remainingCands, loadedCandidate{id: id, fm: fm, lastActivity: lastAct})
+		remainingCands = append(remainingCands, loadedCandidate{id: ref.id, absPath: absPath, relPath: relPath, fm: fm, body: body, lastActivity: lastAct})
 	}
 	if len(remainingCands) > DreamMaxCandidatesPerScope {
 		sort.Slice(remainingCands, func(i, j int) bool {
@@ -635,47 +661,49 @@ func (s *Store) maintainScopeHygiene(ctx context.Context, scope, botID string, n
 			return remainingCands[i].id < remainingCands[j].id
 		})
 		for _, c := range remainingCands[DreamMaxCandidatesPerScope:] {
-			if _, fErr := s.Forget(ctx, c.id, ForgetOpts{Reason: "candidate queue cap exceeded"}); fErr == nil {
+			if _, fErr := s.forgetLoadedItem(ctx, c.absPath, c.relPath, c.fm, c.body, ForgetOpts{Reason: "candidate queue cap exceeded"}); fErr == nil {
 				res.Expired++
 				*diaryOps = append(*diaryOps, fmt.Sprintf("- EXPIRE `%s` (cap, %s/%s): %s", c.id, scope, c.fm.Kind, c.fm.Title))
 			}
 		}
 	}
-	activeIDs := s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusActive})
 	accessMap, episodeCutoff := s.loadDocAccessStats(ctx, activeIDs), now.Add(-time.Duration(DreamEpisodeDecayDays)*24*time.Hour)
 	type activeEntry struct {
 		id      string
+		absPath string
+		relPath string
 		fm      Frontmatter
+		body    string
 		access  int
 		recency time.Time
 	}
 	var unpinnedActive []activeEntry
-	for _, id := range activeIDs {
-		_, _, fm, _, err := s.loadItemByID(ctx, id)
+	for _, ref := range activeRefs {
+		absPath, relPath, fm, body, err := s.loadItemByKnownPath(ref.path, ref.id)
 		if err != nil || fm.Pin || NormalizeStatus(fm.Status) != StatusActive {
 			continue
 		}
 		if vu := parseMemoryTimestamp(fm.ValidUntil); !vu.IsZero() && vu.Before(now) {
-			if _, fErr := s.Forget(ctx, id, ForgetOpts{Reason: "validUntil expired"}); fErr == nil {
+			if _, fErr := s.forgetLoadedItem(ctx, absPath, relPath, fm, body, ForgetOpts{Reason: "validUntil expired"}); fErr == nil {
 				res.Expired++
 				activeChanged = true
-				*diaryOps = append(*diaryOps, fmt.Sprintf("- EXPIRE `%s` (validUntil, %s/%s): %s", id, scope, fm.Kind, fm.Title))
+				*diaryOps = append(*diaryOps, fmt.Sprintf("- EXPIRE `%s` (validUntil, %s/%s): %s", ref.id, scope, fm.Kind, fm.Title))
 			}
 			continue
 		}
-		recency, stat := itemLastActivity(fm), accessMap[id]
+		recency, stat := itemLastActivity(fm), accessMap[ref.id]
 		if stat.lastAccess.After(recency) {
 			recency = stat.lastAccess
 		}
 		if NormalizeKind(fm.Kind) == KindEpisode && !recency.IsZero() && recency.Before(episodeCutoff) {
-			if _, fErr := s.Forget(ctx, id, ForgetOpts{Reason: "stale episode decayed"}); fErr == nil {
+			if _, fErr := s.forgetLoadedItem(ctx, absPath, relPath, fm, body, ForgetOpts{Reason: "stale episode decayed"}); fErr == nil {
 				res.Expired++
 				activeChanged = true
-				*diaryOps = append(*diaryOps, fmt.Sprintf("- DECAY `%s` (%s/episode): %s", id, scope, fm.Title))
+				*diaryOps = append(*diaryOps, fmt.Sprintf("- DECAY `%s` (%s/episode): %s", ref.id, scope, fm.Title))
 			}
 			continue
 		}
-		unpinnedActive = append(unpinnedActive, activeEntry{id: id, fm: fm, access: stat.count, recency: recency})
+		unpinnedActive = append(unpinnedActive, activeEntry{id: ref.id, absPath: absPath, relPath: relPath, fm: fm, body: body, access: stat.count, recency: recency})
 	}
 	if maxActive := zzPick(scope == ScopeGlobal, DreamMaxActiveGlobal, DreamMaxActivePerBot); len(unpinnedActive) > maxActive {
 		sort.Slice(unpinnedActive, func(i, j int) bool {
@@ -694,21 +722,21 @@ func (s *Store) maintainScopeHygiene(ctx context.Context, scope, botID string, n
 			return unpinnedActive[i].id < unpinnedActive[j].id
 		})
 		for _, ev := range unpinnedActive[maxActive:] {
-			if _, fErr := s.Forget(ctx, ev.id, ForgetOpts{Reason: "active memory cap reached"}); fErr == nil {
+			if _, fErr := s.forgetLoadedItem(ctx, ev.absPath, ev.relPath, ev.fm, ev.body, ForgetOpts{Reason: "active memory cap reached"}); fErr == nil {
 				res.Expired++
 				activeChanged = true
 				*diaryOps = append(*diaryOps, fmt.Sprintf("- EVICT `%s` (cap, %s/%s): %s", ev.id, scope, ev.fm.Kind, ev.fm.Title))
 			}
 		}
 	}
-	pruneCutoff, staleIDs := now.Add(-time.Duration(DreamArchivedPruneDays)*24*time.Hour), s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusArchived, StatusSuperseded})
-	for _, id := range staleIDs {
-		_, _, fm, _, err := s.loadItemByID(ctx, id)
+	pruneCutoff := now.Add(-time.Duration(DreamArchivedPruneDays) * 24 * time.Hour)
+	for _, ref := range staleRefs {
+		absPath, relPath, fm, body, err := s.loadItemByKnownPath(ref.path, ref.id)
 		if err != nil || fm.Pin {
 			continue
 		}
 		if lastAct := itemLastActivity(fm); !lastAct.IsZero() && lastAct.Before(pruneCutoff) {
-			if _, fErr := s.Forget(ctx, id, ForgetOpts{HardDelete: true}); fErr == nil {
+			if _, fErr := s.forgetLoadedItem(ctx, absPath, relPath, fm, body, ForgetOpts{HardDelete: true}); fErr == nil {
 				res.Pruned++
 			}
 		}

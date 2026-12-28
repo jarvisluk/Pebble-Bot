@@ -509,6 +509,9 @@ func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*Forget
 	if err != nil {
 		return nil, err
 	}
+	return s.forgetLoadedItem(ctx, absPath, relPath, fm, body, opts)
+}
+func (s *Store) forgetLoadedItem(ctx context.Context, absPath, relPath string, fm Frontmatter, body string, opts ForgetOpts) (*ForgetResult, error) {
 	nowISO := s.now().UTC().Format(time.RFC3339)
 	if opts.Dismiss && s.db != nil {
 		ownerID := fm.BotID

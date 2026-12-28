@@ -340,16 +340,20 @@ func (s *Store) loadItemByIDWithRaw(ctx context.Context, id string) (absPath, re
 		}
 	}
 	if p != "" {
-		safeAbs, safeRel, safeErr := s.resolveSafeReadPath(p, "", "", "")
-		if safeErr != nil {
-			return "", "", Frontmatter{}, "", "", safeErr
-		}
-		relPath, absPath = safeRel, safeAbs
+		return s.loadItemByKnownPathWithRaw(p, id)
 	}
-	if absPath == "" {
-		return "", "", Frontmatter{}, "", "", fmt.Errorf("%w: %s", ErrNotFound, id)
+	return "", "", Frontmatter{}, "", "", fmt.Errorf("%w: %s", ErrNotFound, id)
+}
+func (s *Store) loadItemByKnownPath(rawPath, id string) (absPath, relPath string, fm Frontmatter, body string, err error) {
+	absPath, relPath, fm, body, _, err = s.loadItemByKnownPathWithRaw(rawPath, id)
+	return
+}
+func (s *Store) loadItemByKnownPathWithRaw(rawPath, id string) (absPath, relPath string, fm Frontmatter, body, rawStr string, err error) {
+	safeAbs, safeRel, safeErr := s.resolveSafeReadPath(rawPath, "", "", "")
+	if safeErr != nil {
+		return "", "", Frontmatter{}, "", "", safeErr
 	}
-	raw, readErr := os.ReadFile(absPath)
+	raw, readErr := os.ReadFile(safeAbs)
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
 			return "", "", Frontmatter{}, "", "", fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -359,8 +363,8 @@ func (s *Store) loadItemByIDWithRaw(ctx context.Context, id string) (absPath, re
 	rawStr = string(raw)
 	fm, body, _ = ParseMarkdownItem(rawStr)
 	fm.ID = id
-	fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
-	return absPath, relPath, fm, body, rawStr, nil
+	fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(safeRel)
+	return safeAbs, safeRel, fm, body, rawStr, nil
 }
 func ownerFromRelPath(relPath string) (scope, botID, projectID string) {
 	cleaned := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
