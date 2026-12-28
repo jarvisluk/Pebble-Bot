@@ -136,7 +136,18 @@ func (c *acpCommandCache) set(botID string, cmds []SlashCommand) {
 	c.commands[botID] = cmds
 	c.mu.Unlock()
 }
+var (
+	acpAvailableCommandsUpdateBytes = []byte("available_commands_update")
+	acpUnicodeEscapeBytes           = []byte(`\u`)
+)
+
 func (c *acpCommandCache) captureNotification(botID string, msg rpcMessage) {
+	if msg.Method != "session/update" {
+		return
+	}
+	if !bytes.Contains(msg.Params, acpAvailableCommandsUpdateBytes) && !bytes.Contains(msg.Params, acpUnicodeEscapeBytes) {
+		return
+	}
 	if params, ok := parseACPSessionUpdate(msg); ok && params.Update.SessionUpdate == "available_commands_update" {
 		c.set(botID, parseACPCommands(params.Update.AvailableCommands))
 	}

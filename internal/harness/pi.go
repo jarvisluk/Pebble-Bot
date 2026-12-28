@@ -407,11 +407,10 @@ type piAvailableModel struct {
 	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
 }
 
-func piSupportedThinkingLevels(m piAvailableModel) []string {
+func appendPiSupportedThinkingLevels(dst []string, m piAvailableModel) []string {
 	if !m.Reasoning {
-		return nil
+		return dst
 	}
-	var levels []string
 	for _, level := range piThinkingLevelOrder {
 		v, ok := m.ThinkingLevelMap[level]
 		if ok && (len(v) == 0 || string(v) == "null") {
@@ -420,9 +419,15 @@ func piSupportedThinkingLevels(m piAvailableModel) []string {
 		if (level == "xhigh" || level == "max") && !ok {
 			continue
 		}
-		levels = append(levels, level)
+		dst = append(dst, level)
 	}
-	return levels
+	return dst
+}
+func piSupportedThinkingLevels(m piAvailableModel) []string {
+	if !m.Reasoning {
+		return nil
+	}
+	return appendPiSupportedThinkingLevels(nil, m)
 }
 func parsePiAvailableModels(raw []byte) ([]string, map[string]string) {
 	var resp struct {
@@ -434,9 +439,26 @@ func parsePiAvailableModels(raw []byte) ([]string, map[string]string) {
 	if len(resp.Models) == 0 {
 		return nil, nil
 	}
-	seen := make(map[string]struct{})
-	names := make(map[string]string)
-	var list []string
+	var levelBuf [8]string
+	est := 0
+	for i := range resp.Models {
+		m := resp.Models[i]
+		if strings.TrimSpace(m.Provider) == "" || strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		levels := appendPiSupportedThinkingLevels(levelBuf[:0], m)
+		if len(levels) < 2 {
+			est++
+		} else {
+			est += len(levels)
+		}
+	}
+	if est == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]struct{}, est)
+	names := make(map[string]string, est)
+	list := make([]string, 0, est)
 	add := func(id, name string) {
 		if _, dup := seen[id]; dup {
 			return
@@ -447,20 +469,20 @@ func parsePiAvailableModels(raw []byte) ([]string, map[string]string) {
 			names[id] = name
 		}
 	}
-	for _, m := range resp.Models {
+	for i := range resp.Models {
+		m := resp.Models[i]
 		prov, id := strings.TrimSpace(m.Provider), strings.TrimSpace(m.ID)
 		if prov == "" || id == "" {
 			continue
 		}
-		base := prov + "/" + id
 		displayName := strings.TrimSpace(m.Name)
-		levels := piSupportedThinkingLevels(m)
+		levels := appendPiSupportedThinkingLevels(levelBuf[:0], m)
 		if len(levels) < 2 {
-			add(base, displayName)
+			add(prov+"/"+id, displayName)
 			continue
 		}
 		for _, level := range levels {
-			add(base+":"+level, displayName)
+			add(prov+"/"+id+":"+level, displayName)
 		}
 	}
 	if len(names) == 0 {
