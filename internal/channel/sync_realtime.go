@@ -63,17 +63,35 @@ func mergeFastPeerSyncTask(prev, next fastPeerSyncTask) fastPeerSyncTask {
 	}
 
 	if len(next.msgUIDs) > 0 {
-		seen := make(map[string]struct{}, len(prev.msgUIDs)+len(next.msgUIDs))
-		merged := make([]string, 0, len(prev.msgUIDs)+len(next.msgUIDs))
+		total := min(len(prev.msgUIDs)+len(next.msgUIDs), 64)
+		merged := make([]string, 0, total)
 		for _, id := range prev.msgUIDs {
-			if _, ok := seen[id]; !ok && len(merged) < 64 {
-				seen[id] = struct{}{}
+			if len(merged) >= 64 {
+				break
+			}
+			dup := false
+			for _, ex := range merged {
+				if ex == id {
+					dup = true
+					break
+				}
+			}
+			if !dup {
 				merged = append(merged, id)
 			}
 		}
 		for _, id := range next.msgUIDs {
-			if _, ok := seen[id]; !ok && len(merged) < 64 {
-				seen[id] = struct{}{}
+			if len(merged) >= 64 {
+				break
+			}
+			dup := false
+			for _, ex := range merged {
+				if ex == id {
+					dup = true
+					break
+				}
+			}
+			if !dup {
 				merged = append(merged, id)
 			}
 		}

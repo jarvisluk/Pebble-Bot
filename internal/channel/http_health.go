@@ -165,8 +165,20 @@ func (s *HTTPServer) storeCachedHealthBody(key healthCacheKey, ttl time.Duration
 	s.healthCache.mu.Unlock()
 }
 func (s *HTTPServer) SetHealthCacheTTL(ttl time.Duration) { s.healthCacheTTL = ttl }
+func parseHealthQuery(r *http.Request) (stuckSec int, checkHarnesses, fresh bool) {
+	raw := ""
+	if r != nil && r.URL != nil {
+		raw = r.URL.RawQuery
+	}
+	if raw == "" {
+		return defaultHealthStuckSec, true, false
+	}
+	return parseHealthStuckSec(queryParamFast(raw, "stuckSec")),
+		parseHealthCheckHarnesses(queryParamFast(raw, "checkHarnesses")),
+		parseHealthFresh(queryParamFast(raw, "fresh"))
+}
 func writeHealthJSONBytes(w http.ResponseWriter, body []byte) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header()[canonicalHeaderContentType] = headerValJSONUTF8
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }
@@ -175,8 +187,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	q := r.URL.Query()
-	stuckSec, checkHarnesses, fresh := parseHealthStuckSec(q.Get("stuckSec")), parseHealthCheckHarnesses(q.Get("checkHarnesses")), parseHealthFresh(q.Get("fresh"))
+	stuckSec, checkHarnesses, fresh := parseHealthQuery(r)
 	principal := authPrincipalFromRequest(r)
 	ttl := s.healthCacheTTL
 	key := healthCacheKey{

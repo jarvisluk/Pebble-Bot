@@ -40,6 +40,13 @@ func defaultDERPMapFetcher(ctx context.Context, derpMapURL string) (*tailcfg.DER
 	return tailcat.FetchDERPMap(ctx, opts...)
 }
 
+var derpProbeHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: derpRegionProbeTimeout,
+	},
+}
+
 func defaultDERPRegionProber(ctx context.Context, reg *tailcfg.DERPRegion) (time.Duration, error) {
 	if reg == nil || len(reg.Nodes) == 0 {
 		return 0, errors.New("region has no nodes")
@@ -66,15 +73,8 @@ func defaultDERPRegionProber(ctx context.Context, reg *tailcfg.DERPRegion) (time
 	if err != nil {
 		return 0, err
 	}
-	cli := &http.Client{
-		Transport: &http.Transport{
-			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: derpRegionProbeTimeout,
-		},
-	}
-	defer cli.CloseIdleConnections()
 	t0 := time.Now()
-	resp, err := cli.Do(req)
+	resp, err := derpProbeHTTPClient.Do(req)
 	if err != nil {
 		return 0, err
 	}

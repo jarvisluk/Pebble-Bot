@@ -573,6 +573,23 @@ func (r *Registry) List() []NodeInfo {
 	slices.SortFunc(out, func(a, b NodeInfo) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
+
+// HasConnectedOSWithCapability reports whether any currently connected node
+// matches osName and advertises capName, without cloning or sorting NodeInfo.
+func (r *Registry) HasConnectedOSWithCapability(osName, capName string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	now := time.Now()
+	for _, e := range r.nodes {
+		if e.info.OS == osName && isConnectedLocked(e, now) && e.info.HasCapability(capName) {
+			return true
+		}
+	}
+	return false
+}
 func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	id := strings.TrimSpace(nodeID)
 	if id == "" {

@@ -2042,12 +2042,7 @@ func (s *HTTPServer) hevcSupported() bool {
 	if protocol.HostSupportsDesktopWSHEVC() {
 		return true
 	}
-	for _, n := range s.nodes().List() {
-		if n.Connected && n.OS == "darwin" && n.HasCapability(protocol.CapNodeDesktopV2Video) {
-			return true
-		}
-	}
-	return false
+	return s.nodes().HasConnectedOSWithCapability("darwin", protocol.CapNodeDesktopV2Video)
 }
 func (s *HTTPServer) serverInfo() protocol.ServerInfo {
 	info := protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{VirtualSupported: s.virtualSupported(), HEVCSupported: s.hevcSupported()})
