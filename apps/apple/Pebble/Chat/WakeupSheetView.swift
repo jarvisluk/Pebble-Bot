@@ -106,6 +106,8 @@ struct WakeupSheetView: View {
                             (.timer, hub.t("wakeupModeTimer"))
                         ]
                     ).hubChromelessFormRow()
+                } footer: {
+                    Text(hub.t("wakeupScopeHint"))
                 }
 
                 if mode == .dep {

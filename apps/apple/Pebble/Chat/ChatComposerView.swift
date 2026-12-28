@@ -28,6 +28,7 @@ struct ChatComposerView: View {
         return HubStore.botDraftKey(botId)
     }
     private var effectiveSupportsSteer: Bool { supportsSteerOverride ?? (currentBot?.supportsSteer == true) }; private var effectiveQueuedItems: [QueuedItem] { queuedItemsOverride ?? (currentBot?.queuedItems ?? []) }; private var effectiveQueuedCount: Int { queuedCountOverride ?? (currentBot?.queued ?? effectiveQueuedItems.count) }; private var effectiveQueueHeld: Bool { queueHeldOverride ?? (currentBot?.queueHeld == true) }; private var defaultRunningSendMode: String { hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer" }
+    private static let immediateHubSlashCommands: Set<String> = ["status", "new", "reset", "clear", "bots", "mode", "project", "ripple"]
     private var isSlashDraft: Bool {
         let u = input.utf8
         for b in u {
@@ -35,6 +36,13 @@ struct ChatComposerView: View {
             return b == 0x2F // '/'
         }
         return false
+    }
+    private var isImmediateSlashDraft: Bool {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return false }
+        let rest = trimmed.dropFirst()
+        let cmd = rest.prefix(while: { !$0.isWhitespace }).lowercased()
+        return !cmd.isEmpty && Self.immediateHubSlashCommands.contains(cmd)
     }
     private var hasNonWhitespaceInput: Bool {
         for b in input.utf8 {
@@ -132,21 +140,57 @@ struct ChatComposerView: View {
                                 }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
                             }
                         } else if let mRange = currentMentionRange {
-                            ForEach(mentions.prefix(12)) { item in
-                                Button {
-                                    acDismissed = true
-                                    input.replaceSubrange(mRange.range, with: "@\(item.value) ")
-                                    focusRequestSeq += 1
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.kind == "file" ? item.value : "@\(item.value)").font(AppFont.font(.body, weight: .medium, design: .monospaced)).foregroundStyle(p.text).lineLimit(1)
-                                            if let d = item.description, !d.isEmpty, d != item.value { Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
-                                        }
-                                        Spacer()
-                                        Text(mentionLabel(item.kind)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
-                                    }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
-                                }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                            let visibleMentions = Array(mentions.prefix(12))
+                            let collabMentions = visibleMentions.filter { $0.kind != "file" }
+                            let fileMentions = visibleMentions.filter { $0.kind == "file" }
+                            if !collabMentions.isEmpty {
+                                Text(hub.t("mentionGroupCollab"))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.mute)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 2)
+                                ForEach(collabMentions) { item in
+                                    Button {
+                                        acDismissed = true
+                                        input.replaceSubrange(mRange.range, with: "@\(item.value) ")
+                                        focusRequestSeq += 1
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("@\(item.value)").font(AppFont.font(.body, weight: .medium, design: .monospaced)).foregroundStyle(p.text).lineLimit(1)
+                                                if let d = item.description, !d.isEmpty, d != item.value { Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
+                                            }
+                                            Spacer()
+                                            Text("\(mentionLabel(item.kind)) · \(hub.t("mentionActionCollab"))").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
+                                        }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                                    }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                                }
+                            }
+                            if !fileMentions.isEmpty {
+                                if !collabMentions.isEmpty {
+                                    Divider().padding(.horizontal, 10).padding(.vertical, 4)
+                                }
+                                Text(hub.t("mentionGroupFiles"))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.mute)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 2)
+                                ForEach(fileMentions) { item in
+                                    Button {
+                                        acDismissed = true
+                                        input.replaceSubrange(mRange.range, with: "@\(item.value) ")
+                                        focusRequestSeq += 1
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.value).font(AppFont.font(.body, weight: .medium, design: .monospaced)).foregroundStyle(p.text).lineLimit(1)
+                                                if let d = item.description, !d.isEmpty, d != item.value { Text(d).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
+                                            }
+                                            Spacer()
+                                            Text(hub.t("mentionActionFile")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.s1, in: Capsule())
+                                        }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                                    }.buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                                }
                             }
                         }
                     }.padding(6)
@@ -312,7 +356,7 @@ struct ChatComposerView: View {
                 onSubmit: { altModifier in
                     if showStop {
                         if !stopGuardActive { interrupt() }
-                    } else if showResume { resumeQueue() } else if isBusy {
+                    } else if showResume { resumeQueue() } else if isBusy && !isImmediateSlashDraft {
                         let flipped = altModifier || commandModifierHeld
                         let mode = isSlashDraft
                             ? "queue"
@@ -384,8 +428,8 @@ struct ChatComposerView: View {
             HStack(alignment: .center, spacing: 6) {
                 HubAttachmentMenuButton(
                     inDesktopSidebar: inDesktopSidebar,
-                    attachLabel: hub.t("attachFile"),
-                    helpLabel: hub.t(platformSupportsPhotoPicker ? "attachFile" : "macChooseFileOrImage"),
+                    attachLabel: hub.t("composerMoreActions"),
+                    helpLabel: hub.t("composerMoreActions"),
                     photoLibraryLabel: hub.t("photoLibrary"),
                     chooseFileLabel: hub.t("chooseFile"),
                     pasteClipboardLabel: hub.t("pasteClipboard"),
@@ -474,7 +518,7 @@ struct ChatComposerView: View {
                     ChatSettingsSheet(botId: botId, sendErr: $sendErr, runtimeOverride: runtimeOverride, onCustomSave: onCustomUpdateRuntime).environment(\.palette, p).environment(\.colorScheme, p.dark ? .dark : .light).environment(\.hubCompact, compact)
                         .presentationCompactAdaptation(.sheet)
                 }
-                let runningWithContent = isBusy && hasContent; let canFlipMode = runningWithContent && !isSlashDraft
+                let runningWithContent = isBusy && hasContent && !isImmediateSlashDraft; let canFlipMode = runningWithContent && !isSlashDraft
                 let sendModeIcon: String = {
                     if showStop { return "stop.fill" }
                     if showResume { return "play.fill" }

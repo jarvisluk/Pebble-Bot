@@ -242,6 +242,7 @@ export const WakeupModal: React.FC<WakeupModalProps> = ({
               {t('wakeupModeTimer')}
             </button>
           </div>
+          <p className="set-card-desc wakeup-scope-hint">{t('wakeupScopeHint')}</p>
 
           {mode === 'dep' ? (
             <>

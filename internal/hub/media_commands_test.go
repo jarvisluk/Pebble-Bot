@@ -171,7 +171,7 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 	tbMust(t, err)
 	foundCompact, statusSource := false, ""
 	for _, c := range cmds {
-		tbIf(c.Name == "compact" && c.Source == "harness", func() { foundCompact = true })
+		tbIf(c.Name == "compact" && c.Source == "hub", func() { foundCompact = true })
 		tbIf(c.Name == "status", func() { statusSource = c.Source })
 	}
 	tbFailIf(t, !foundCompact || statusSource != "hub", "unexpected commands: %+v", cmds)

@@ -2,7 +2,25 @@ import SwiftUI
 struct RoutineEditor: View {
     @Environment(HubStore.self) private var hub; @Environment(\.dismiss) private var dismiss; @Environment(\.palette) private var p; var botId: String
     var routine: RoutineItem?
-    var allowBotSelection: Bool = false; @State private var selectedBotId: String; @State private var draft: RoutineFormDraft; @State private var saving = false; @State private var err = ""; @State private var saveFeedback = 0; init(botId: String, routine: RoutineItem?, allowBotSelection: Bool = false) { self.botId = botId; self.routine = routine; self.allowBotSelection = allowBotSelection; _selectedBotId = State(initialValue: botId); _draft = State(initialValue: RoutineFormDraft.from(routine)) }; private func modeLabel(_ m: RoutineTriggerMode) -> String { switch m { case .interval: return hub.t("rtModeInterval"); case .daily: return hub.t("rtModeDaily"); case .cron: return hub.t("rtModeCron"); case .once: return hub.t("rtModeOnce"); case .webhook: return hub.t("rtModeWebhook") } }; private var activeBotId: String { (routine == nil && allowBotSelection ? selectedBotId : botId).trimmingCharacters(in: .whitespacesAndNewlines) }
+    var allowBotSelection: Bool = false; @State private var selectedBotId: String; @State private var draft: RoutineFormDraft; @State private var showAdvanced = false; @State private var saving = false; @State private var err = ""; @State private var saveFeedback = 0; init(botId: String, routine: RoutineItem?, allowBotSelection: Bool = false) { self.botId = botId; self.routine = routine; self.allowBotSelection = allowBotSelection; _selectedBotId = State(initialValue: botId); _draft = State(initialValue: RoutineFormDraft.from(routine)) }; private func modeLabel(_ m: RoutineTriggerMode) -> String { switch m { case .interval: return hub.t("rtModeInterval"); case .daily: return hub.t("rtModeDaily"); case .cron: return hub.t("rtModeCron"); case .once: return hub.t("rtModeOnce"); case .webhook: return hub.t("rtModeWebhook") } }; private var activeBotId: String { (routine == nil && allowBotSelection ? selectedBotId : botId).trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var advancedConfiguredCount: Int {
+        var n = 0
+        if draft.mode.supportsTimezone && !draft.timezone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if draft.mode.supportsWatch && !draft.watchCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if draft.mode != .webhook && draft.webhookTrigger { n += 1 }
+        if !draft.webhookUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if draft.delivery != "receipt" { n += 1 }
+        if !draft.permMode.isEmpty { n += 1 }
+        if !draft.targetDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if draft.failoverPolicy != "auto" { n += 1 }
+        if draft.onError != "notify" { n += 1 }
+        if !draft.envRefs.isEmpty { n += 1 }
+        if !draft.requiresBinsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if !draft.setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if !draft.workloadKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        if !draft.harness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { n += 1 }
+        return n
+    }
     private var selectedBot: BotStatus? { hub.bot(for: activeBotId) }; private var botHarness: String { (selectedBot?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; private var botModel: String { (selectedBot?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; private var isFollowingBotHarness: Bool { draft.harness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }; private var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }; private var effectiveHarness: String { let explicit = draft.harness.trimmingCharacters(in: .whitespacesAndNewlines); if !explicit.isEmpty { return explicit }; if !botHarness.isEmpty { return botHarness }; let def = (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !def.isEmpty { return def }; return installedHarnesses.first?.id ?? "" }
     private var effectiveDefaultRawModel: String { let harnessDefault = resolveHarnessDefaultModel(effectiveHarness, settings: hub.settings); if isFollowingBotHarness && !botModel.isEmpty { return botModel }; return harnessDefault }; private var followBotHarnessLabel: String { let label = harnessDisplayLabel(botHarness, from: hub); return label.isEmpty ? hub.t("rtHarnessFollowBotPlain") : hub.t("rtHarnessFollowBot", ["harness": label]) }; private var botAccentColor: Color { if let idx = hub.botIndex(for: activeBotId) { return p.bot(activeBotId, idx, custom: selectedBot?.color).accent }; return p.accent }
     private var deviceOptions: [(String, String)] {
@@ -55,48 +73,9 @@ struct RoutineEditor: View {
                         options: RoutineTriggerMode.allCases.map { ($0, modeLabel($0)) }
                     )
                     switch draft.mode { case .interval: HubFormField(label: hub.t("rtEveryPh")) { TextField(hub.t("rtEveryPh"), text: $draft.every).monoInput().numberPadKeyboard() }; case .daily: HubFormField(label: hub.t("rtDailyPh")) { TextField(hub.t("rtDailyPh"), text: $draft.daily).monoInput() }; case .cron: HubFormField(label: hub.t("rtCronPh")) { TextField(hub.t("rtCronPh"), text: $draft.cron).monoInput() }; case .once: HubFormField(label: hub.t("rtRunAt")) { TextField(hub.t("rtRunAt"), text: $draft.runAt, prompt: Text(hub.t("rtRunAtPh"))).monoInput() }; case .webhook: EmptyView() }
-                    if draft.mode.supportsTimezone { HubFormField(label: hub.t("rtTimezone")) { TextField(hub.t("rtTimezone"), text: $draft.timezone, prompt: Text(hub.t("rtTimezonePh"))).monoInput() } }
-                    if draft.mode != .webhook { Toggle(hub.t("rtAllowWebhook"), isOn: $draft.webhookTrigger).tint(p.sageInk) }
-                }
-                if draft.mode.supportsWatch {
-                    Section {
-                        HubFormField(label: hub.t("rtWatchCommand")) { TextField(hub.t("rtWatchCommand"), text: $draft.watchCommand, prompt: Text(hub.t("rtWatchCommandPh"))).monoInput() }
-                        if !draft.watchCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { HubInlineField(label: hub.t("rtWatchTimeoutSec")) { TextField(hub.t("rtWatchTimeoutSec"), text: $draft.watchTimeoutSec, prompt: Text("30")).monoInput().numberPadKeyboard() } }
-                    }
-                }
-                if draft.mode == .webhook || draft.webhookTrigger {
-                    Section(hub.t("rtWebhookTag")) {
+                    if draft.mode == .webhook {
                         HubFormField(label: hub.t("rtWebhookSecretPh")) { SecureField(draft.secretSet && !draft.clearSecret ? hub.t("rtWebhookSecretSetPh") : hub.t("rtWebhookSecretPh"), text: $draft.secret).disabled(draft.clearSecret) }
                         if draft.secretSet { Toggle(hub.t("rtWebhookClearSecret"), isOn: Binding(get: { draft.clearSecret }, set: { draft.clearSecret = $0; if $0 { draft.secret = "" } })).tint(p.sageInk) }
-                    }
-                }
-                Section {
-                    HubFormField(label: hub.t("rtWebhookUrlPh")) { TextField(hub.t("rtWebhookUrlPh"), text: $draft.webhookUrl).monoInput().urlKeyboard() }
-                    HubSegmentedPicker(selection: $draft.delivery, options: [("receipt", hub.t("rtDeliveryReceipt")), ("notify", hub.t("rtDeliveryNotify")), ("none", hub.t("rtDeliveryNone"))])
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(hub.t("rtPermMode")).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
-                        HubSegmentedPicker(selection: $draft.permMode, options: [("", hub.t("rtPermFollow")), ("auto", hub.t("permMode_auto")), ("plan", hub.t("permMode_plan"))])
-                    }
-                    HubMenuPicker(title: hub.t("rtTargetDevice"), selection: $draft.targetDevice, options: deviceOptions)
-                    if !draft.targetDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.failoverPolicy != "auto" {
-                        HubMenuPicker(title: hub.t("rtFailoverPolicy"), selection: $draft.failoverPolicy, options: [("auto", hub.t("rtFailoverAuto")), ("primary_only", hub.t("rtFailoverPrimaryOnly"))])
-                    }
-                    HubMenuPicker(title: hub.t("rtOnErrorLabel"), selection: $draft.onError, options: [("notify", hub.t("rtOnErrorNotify")), ("triage", hub.t("rtOnErrorTriage")), ("auto_heal", hub.t("rtOnErrorAutoHeal"))])
-                    HubFormField(label: hub.t("rtRequiresBins")) { TextField(hub.t("rtRequiresBins"), text: $draft.requiresBinsText, prompt: Text(hub.t("rtRequiresBinsPh"))).monoInput() }
-                    HubFormField(label: hub.t("rtSetupCommand")) { TextField(hub.t("rtSetupCommand"), text: $draft.setupCommand, prompt: Text(hub.t("rtSetupCommandPh"))).monoInput() }
-                    HubFormField(label: hub.t("rtWorkloadKey")) { TextField(hub.t("rtWorkloadKey"), text: $draft.workloadKey, prompt: Text(hub.t("rtWorkloadKeyPh"))).monoInput() }
-                    HubFormField(label: hub.t("statModel")) {
-                        HarnessModelFieldRow(
-                            title: hub.t("statModel"),
-                            harness: $draft.harness,
-                            model: $draft.model,
-                            placeholder: isFollowingBotHarness ? hub.t("rtModelPh") : hub.t("rtModelHarnessPh"),
-                            allowFollowParent: true,
-                            followParentLabel: followBotHarnessLabel,
-                            followParentSub: effectiveDefaultRawModel.isEmpty ? "" : formatCompactModelSummary(effectiveDefaultRawModel, catalogModels: hub.models[effectiveHarness] ?? [], displayNames: hub.modelNames[effectiveHarness]),
-                            accentColor: botAccentColor,
-                            onError: { err = $0 }
-                        )
                     }
                     HubFormField(label: hub.t("rtPromptPh")) {
                         HubMultilineTextEditor(
@@ -109,7 +88,63 @@ struct RoutineEditor: View {
                     }
                     Toggle(hub.t("rtEnabled"), isOn: $draft.enabled).tint(p.sageInk)
                 }
-                if hub.vaultSupported || !draft.envRefs.isEmpty {
+                Section {
+                    DisclosureGroup(isExpanded: $showAdvanced) {
+                        if draft.mode.supportsTimezone { HubFormField(label: hub.t("rtTimezone")) { TextField(hub.t("rtTimezone"), text: $draft.timezone, prompt: Text(hub.t("rtTimezonePh"))).monoInput() } }
+                        if draft.mode.supportsWatch {
+                            HubFormField(label: hub.t("rtWatchCommand")) { TextField(hub.t("rtWatchCommand"), text: $draft.watchCommand, prompt: Text(hub.t("rtWatchCommandPh"))).monoInput() }
+                            if !draft.watchCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { HubInlineField(label: hub.t("rtWatchTimeoutSec")) { TextField(hub.t("rtWatchTimeoutSec"), text: $draft.watchTimeoutSec, prompt: Text("30")).monoInput().numberPadKeyboard() } }
+                        }
+                        if draft.mode != .webhook {
+                            Toggle(hub.t("rtAllowWebhook"), isOn: $draft.webhookTrigger).tint(p.sageInk)
+                            if draft.webhookTrigger {
+                                HubFormField(label: hub.t("rtWebhookSecretPh")) { SecureField(draft.secretSet && !draft.clearSecret ? hub.t("rtWebhookSecretSetPh") : hub.t("rtWebhookSecretPh"), text: $draft.secret).disabled(draft.clearSecret) }
+                                if draft.secretSet { Toggle(hub.t("rtWebhookClearSecret"), isOn: Binding(get: { draft.clearSecret }, set: { draft.clearSecret = $0; if $0 { draft.secret = "" } })).tint(p.sageInk) }
+                            }
+                        }
+                        HubFormField(label: hub.t("rtWebhookUrlPh")) { TextField(hub.t("rtWebhookUrlPh"), text: $draft.webhookUrl).monoInput().urlKeyboard() }
+                        HubSegmentedPicker(selection: $draft.delivery, options: [("receipt", hub.t("rtDeliveryReceipt")), ("notify", hub.t("rtDeliveryNotify")), ("none", hub.t("rtDeliveryNone"))])
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(hub.t("rtPermMode")).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
+                            HubSegmentedPicker(selection: $draft.permMode, options: [("", hub.t("rtPermFollow")), ("auto", hub.t("permMode_auto")), ("plan", hub.t("permMode_plan"))])
+                        }
+                        HubMenuPicker(title: hub.t("rtTargetDevice"), selection: $draft.targetDevice, options: deviceOptions)
+                        if !draft.targetDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.failoverPolicy != "auto" {
+                            HubMenuPicker(title: hub.t("rtFailoverPolicy"), selection: $draft.failoverPolicy, options: [("auto", hub.t("rtFailoverAuto")), ("primary_only", hub.t("rtFailoverPrimaryOnly"))])
+                        }
+                        HubMenuPicker(title: hub.t("rtOnErrorLabel"), selection: $draft.onError, options: [("notify", hub.t("rtOnErrorNotify")), ("triage", hub.t("rtOnErrorTriage")), ("auto_heal", hub.t("rtOnErrorAutoHeal"))])
+                        HubFormField(label: hub.t("rtRequiresBins")) { TextField(hub.t("rtRequiresBins"), text: $draft.requiresBinsText, prompt: Text(hub.t("rtRequiresBinsPh"))).monoInput() }
+                        HubFormField(label: hub.t("rtSetupCommand")) { TextField(hub.t("rtSetupCommand"), text: $draft.setupCommand, prompt: Text(hub.t("rtSetupCommandPh"))).monoInput() }
+                        HubFormField(label: hub.t("rtWorkloadKey")) { TextField(hub.t("rtWorkloadKey"), text: $draft.workloadKey, prompt: Text(hub.t("rtWorkloadKeyPh"))).monoInput() }
+                        HubFormField(label: hub.t("statModel")) {
+                            HarnessModelFieldRow(
+                                title: hub.t("statModel"),
+                                harness: $draft.harness,
+                                model: $draft.model,
+                                placeholder: isFollowingBotHarness ? hub.t("rtModelPh") : hub.t("rtModelHarnessPh"),
+                                allowFollowParent: true,
+                                followParentLabel: followBotHarnessLabel,
+                                followParentSub: effectiveDefaultRawModel.isEmpty ? "" : formatCompactModelSummary(effectiveDefaultRawModel, catalogModels: hub.models[effectiveHarness] ?? [], displayNames: hub.modelNames[effectiveHarness]),
+                                accentColor: botAccentColor,
+                                onError: { err = $0 }
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(hub.t("rtAdvancedSettings")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)
+                            Spacer(minLength: 4)
+                            if advancedConfiguredCount > 0 {
+                                Text(hub.t("rtAdvancedConfigured", ["n": advancedConfiguredCount]))
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(p.text2)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(p.s1, in: Capsule())
+                            }
+                        }
+                    }
+                }
+                if showAdvanced && (hub.vaultSupported || !draft.envRefs.isEmpty) {
                     VaultEnvRefsSection(selectedRefs: $draft.envRefs)
                 }
             }.hubForm()
@@ -121,7 +156,7 @@ struct RoutineEditor: View {
             if hub.settings == nil { _ = try? await hub.loadSettings() }
             if hub.clusterStatus == nil { _ = try? await hub.fetchClusterStatus() }
             if !effectiveHarness.isEmpty && (hub.models[effectiveHarness] ?? []).isEmpty { _ = try? await hub.loadModels(effectiveHarness) }
-        }.onChange(of: routine?.id) { _, _ in selectedBotId = botId; draft = RoutineFormDraft.from(routine); err = "" }
+        }.onChange(of: routine?.id) { _, _ in selectedBotId = botId; draft = RoutineFormDraft.from(routine); showAdvanced = false; err = "" }
     }
     private func save() { let targetBotId = (routine == nil && allowBotSelection ? selectedBotId : botId).trimmingCharacters(in: .whitespacesAndNewlines); if targetBotId.isEmpty { err = hub.t("rtBotRequired"); return }; let result = draft.buildPayload(); if let errKey = result.errorKey { err = hub.t(errKey); return }; guard let body = result.body else { return }; err = ""; saving = true; Task { do { if let id = routine?.id { try await hub.updateRoutine(targetBotId, id, body) } else { try await hub.createRoutine(targetBotId, body) }; saveFeedback += 1; dismiss() } catch { err = errText(error, hub.t("rtSaveFailed")) }; saving = false } }
 }

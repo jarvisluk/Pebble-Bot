@@ -886,20 +886,41 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		sessID := "(not started yet)"
 		turns := 0
 		cost := 0.0
+		sessModel := ""
 		if st.Session != nil {
 			sessID, turns, cost = st.Session.SessionID, st.Session.TurnCount, st.Session.TotalCostUSD
+			sessModel = strings.TrimSpace(st.Session.Model)
 		}
 		stateStr := "idle"
 		if st.Busy {
 			stateStr = "busy"
 		}
-		modelStr := st.Model
-		modelStr = cmp.Or(modelStr, "(opencode default)")
+		harnessID := strings.TrimSpace(st.Harness)
+		if harnessID == "" && h.cfg != nil {
+			harnessID = strings.TrimSpace(h.cfg.DefaultHarness)
+		}
+		modelStr := strings.TrimSpace(st.Model)
+		if modelStr == "" {
+			modelStr = sessModel
+		}
+		if modelStr == "" && h.cfg != nil {
+			if harnessID != "" {
+				modelStr = strings.TrimSpace(h.cfg.DefaultModels[harnessID])
+			}
+			if modelStr == "" {
+				modelStr = strings.TrimSpace(h.cfg.DefaultModel)
+			}
+		}
+		modelStr = cmp.Or(modelStr, "(default)")
+		engineLine := ""
+		if harnessID != "" {
+			engineLine = fmt.Sprintf("\nEngine: %s", harnessID)
+		}
 		projLine := ""
 		if st.ProjectTarget != "" {
 			projLine = fmt.Sprintf("\nProject: %s", st.ProjectTarget)
 		}
-		text := fmt.Sprintf("Bot: %s (%s)\nWorkspace: %s%s\nModel: %s\nSession: %s\nTurns: %d | Cost: $%.4f\nQueue: %s (pending: %d)", st.Name, st.ID, st.Workspace, projLine, modelStr, sessID, turns, cost, stateStr, st.Queued)
+		text := fmt.Sprintf("Bot: %s (%s)\nWorkspace: %s%s%s\nModel: %s\nSession: %s\nTurns: %d | Cost: $%.4f\nQueue: %s (pending: %d)", st.Name, st.ID, st.Workspace, projLine, engineLine, modelStr, sessID, turns, cost, stateStr, st.Queued)
 		return &harness.TurnResult{BotID: botID, SessionID: sessID, Text: text}, true, nil
 	case "/new":
 		res, err := h.RotateSession(botID, "", false)

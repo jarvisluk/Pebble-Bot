@@ -18,6 +18,32 @@ export const IMMEDIATE_NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
   'context',
 ]);
 
+export const IMMEDIATE_HUB_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  'status',
+  'new',
+  'reset',
+  'clear',
+  'bots',
+  'mode',
+  'project',
+  'ripple',
+]);
+
+/**
+ * Returns true when `draft` invokes a Hub-level slash command that executes immediately
+ * even while the bot is busy (rather than being queued behind the active turn).
+ */
+export function isImmediateSlashCommand(draft: string): boolean {
+  const trimmed = draft.trimStart();
+  if (!trimmed.startsWith('/')) return false;
+  let end = 1;
+  while (end < trimmed.length && !isWhitespaceCode(trimmed.charCodeAt(end))) {
+    end += 1;
+  }
+  if (end <= 1) return false;
+  return IMMEDIATE_HUB_SLASH_COMMANDS.has(trimmed.slice(1, end).toLowerCase());
+}
+
 function isWhitespaceCode(code: number): boolean {
   return (
     code === 32 ||

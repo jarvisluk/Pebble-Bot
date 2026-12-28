@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotStatus, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotModel, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import type { WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
+import React, { Suspense, lazy, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'; import type { BotStatus, HarnessInfo, MentionCandidate, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { isImmediateSlashCommand } from '../../lib/chatAutocomplete'; import { formatThinkingLevelLabel, resolveActiveThinkingOption, resolveEffectiveBotModel, splitCompactModelDisplay } from '../../lib/composerModel'; import { extractClipboardFiles } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS, computeCacheThermalState, computeContextFillState, formatDurationSec, formatTokenCount } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import type { WebVoiceState } from '../../hooks/useWebVoiceInput'; import { HarnessIcon } from '../HarnessIcon'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { ChatVoiceHandle } from './ChatVoiceBar'; import { ComposerReplyBar } from './MessageReplyUi'; import type { AcContext } from './useChatAutocomplete';
 const ChatSettingsPopover = lazy(() => import('./ChatSettingsPopover').then((m) => ({ default: m.ChatSettingsPopover })));
 const loadChatVoiceBar = () => import('./ChatVoiceBar').then((m) => ({ default: m.ChatVoiceBar }));
 const ChatVoiceBar = lazy(loadChatVoiceBar);
@@ -14,7 +14,7 @@ interface ChatComposerProps {
   onUploadFiles: (files: FileList | File[]) => void; onRemoveAttachment: (id: string) => void; onRetryAttachment?: (id: string) => void; onSend: (mode?: RunningSendMode) => Promise<void>; onCompactNow?: () => Promise<void>; compactBusy?: boolean; onRotateNow?: () => Promise<boolean>; rotateBusy?: boolean; rotateError?: string; onClearRotateError?: () => void; allowRotate?: boolean; onSwitchMode: (next: PermissionMode) => Promise<void>; onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>; onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>; onApplySlashCommand: (cmd: SlashCommandItem) => void; onApplyMention: (item: MentionCandidate) => void; placeholder?: string; openSettingsTrigger?: number; allowWorkspaceSandbox?: boolean; running?: boolean; supportsSteer?: boolean; queueHeld?: boolean; queuedCount?: number; queuedItems?: QueuedItem[]; defaultRunningSendMode?: RunningSendMode; onResumeQueue?: () => Promise<void>; onSteerQueueItem?: (itemId: number) => Promise<void>; onEditQueueItem?: (itemId: number, text: string) => Promise<void>; onDeleteQueueItem?: (itemId: number) => Promise<void>; onOpenWakeup?: (initialPrompt: string, initialMode?: 'dep' | 'timer') => void; topDock?: React.ReactNode; replyTo?: MessageReplyTo | null; onCancelReply?: () => void;
 }
 export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fileInputRef, inputRef, acRef, inDesktopSidebar, activeBot, settings, harnesses, models = {}, modelNames = {}, lang, draft, dragging, showContextStats = false, resolvedUiMode, fallbackCacheTtlSec = 300, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS, attachments, canSend, stopMode, availableModes, currentMode, modeBusy, acContext, acOpen, acIndex, acListLen, canChangeMode, filteredCommands, mentionItems, onSetDraft, onSetCursorPos, onSetDragging, onSetAcDismissed, onSetAcIndex, onUploadFiles, onRemoveAttachment, onRetryAttachment, onSend, onCompactNow, compactBusy = false, onRotateNow, rotateBusy = false, rotateError, onClearRotateError, allowRotate = true, onSwitchMode, onLoadModels, onUpdateBotRuntime, onApplySlashCommand, onApplyMention, placeholder, openSettingsTrigger, allowWorkspaceSandbox = true, running = false, supportsSteer = false, queueHeld = false, queuedCount = 0, queuedItems = [], defaultRunningSendMode, onResumeQueue, onSteerQueueItem, onEditQueueItem, onDeleteQueueItem, onOpenWakeup, topDock, replyTo, onCancelReply }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const showUsageCost = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost); const defaultPermMode = settings?.defaultPermissionMode || 'auto'; const showNonDefaultPermTag = currentMode === 'plan' || (currentMode === 'ask' && defaultPermMode !== 'ask'); const uid = useId(); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsMounted, setSettingsMounted] = useState(false); if (settingsOpen && !settingsMounted) setSettingsMounted(true); const [ctxOpen, setCtxOpen] = useState(false); const [plusMenuOpen, setPlusMenuOpen] = useState(false); const plusMenuRef = useRef<HTMLDivElement | null>(null); const [modifierHeld, setModifierHeld] = useState(false); const [modeMenuOpen, setModeMenuOpen] = useState(false); const [stopGuardActive, setStopGuardActive] = useState(false); const prevStopModeRef = useRef(stopMode); const sendMenuRef = useRef<HTMLDivElement | null>(null); const longPressTimerRef = useRef<number | null>(null); const hasDraftOrAtt = Boolean(draft.trim()) || attachments.some((a) => a.media?.id && !a.uploading && !a.error); const isSlashDraft = draft.trimStart().startsWith('/'); const resolvedDefaultMode: RunningSendMode = defaultRunningSendMode || settings?.defaultRunningSendMode || 'steer'; const resumeMode = !running && queueHeld && !hasDraftOrAtt && (queuedItems.length > 0 || queuedCount > 0) && Boolean(onResumeQueue); const runningWithContent = running && hasDraftOrAtt; const canFlipMode = runningWithContent && !isSlashDraft;
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const showUsageCost = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost); const defaultPermMode = settings?.defaultPermissionMode || 'auto'; const showNonDefaultPermTag = currentMode === 'plan' || (currentMode === 'ask' && defaultPermMode !== 'ask'); const uid = useId(); const [settingsOpen, setSettingsOpen] = useState(false); const [settingsMounted, setSettingsMounted] = useState(false); if (settingsOpen && !settingsMounted) setSettingsMounted(true); const [ctxOpen, setCtxOpen] = useState(false); const [plusMenuOpen, setPlusMenuOpen] = useState(false); const plusMenuRef = useRef<HTMLDivElement | null>(null); const [modifierHeld, setModifierHeld] = useState(false); const [modeMenuOpen, setModeMenuOpen] = useState(false); const [stopGuardActive, setStopGuardActive] = useState(false); const prevStopModeRef = useRef(stopMode); const sendMenuRef = useRef<HTMLDivElement | null>(null); const longPressTimerRef = useRef<number | null>(null); const hasDraftOrAtt = Boolean(draft.trim()) || attachments.some((a) => a.media?.id && !a.uploading && !a.error); const isSlashDraft = draft.trimStart().startsWith('/'); const isImmediateSlashDraft = isImmediateSlashCommand(draft); const resolvedDefaultMode: RunningSendMode = defaultRunningSendMode || settings?.defaultRunningSendMode || 'steer'; const resumeMode = !running && queueHeld && !hasDraftOrAtt && (queuedItems.length > 0 || queuedCount > 0) && Boolean(onResumeQueue); const runningWithContent = running && hasDraftOrAtt && !isImmediateSlashDraft; const canFlipMode = runningWithContent && !isSlashDraft;
   const effectiveRunningMode: RunningSendMode = isSlashDraft ? 'queue' : modifierHeld ? resolvedDefaultMode === 'steer' ? 'queue' : 'steer' : resolvedDefaultMode; const oppositeRunningMode: RunningSendMode = effectiveRunningMode === 'steer' ? 'queue' : 'steer'; useEffect(() => { if (stopMode && !prevStopModeRef.current) { setStopGuardActive(true); const timer = window.setTimeout(() => setStopGuardActive(false), 500); prevStopModeRef.current = stopMode; return () => window.clearTimeout(timer); } prevStopModeRef.current = stopMode; if (!stopMode) setStopGuardActive(false); }, [stopMode]);
   useEffect(() => { if (!canFlipMode) { setModifierHeld(false); setModeMenuOpen(false); return; } const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Meta' || e.key === 'Control') setModifierHeld(true); }; const onKeyUp = (e: KeyboardEvent) => { if (e.key === 'Meta' || e.key === 'Control') setModifierHeld(false); }; const onBlur = () => setModifierHeld(false); window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur); return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); }; }, [canFlipMode]); useEffect(() => { if (!modeMenuOpen) return; const onDown = (e: MouseEvent) => { if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) { setModeMenuOpen(false); } }; document.addEventListener('mousedown', onDown); return () => document.removeEventListener('mousedown', onDown); }, [modeMenuOpen]); const modelBtnRef = useRef<HTMLButtonElement | null>(null); const barEndRef = useRef<HTMLDivElement | null>(null);
   const ctxBtnRef = useRef<HTMLButtonElement | null>(null); const ctxPopRef = useRef<HTMLDivElement | null>(null); const fill = computeContextFillState(activeBot?.session, contextWindowTokens); const ringFill = activeBot ? (fill ?? { usedTokens: 0, windowTokens: activeBot.session?.contextWindowTokens && activeBot.session.contextWindowTokens > 0 ? activeBot.session.contextWindowTokens : contextWindowTokens > 0 ? contextWindowTokens : DEFAULT_CONTEXT_WINDOW_TOKENS, pct: 0, fillRatio: 0, level: 'normal' as const }) : null; const trackThermal = showContextStats && Boolean(fill) && Boolean(activeBot?.session?.lastCacheTouchAt); const [nowMs, setNowMs] = useState(() => Date.now()); useEffect(() => { if (!trackThermal) return; setNowMs(Date.now()); const tick = () => { if (!document.hidden) setNowMs(Date.now()); }; const id = window.setInterval(tick, 15000); document.addEventListener('visibilitychange', tick); return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', tick); }; }, [trackThermal, activeBot?.id, activeBot?.session?.lastCacheTouchAt, activeBot?.session?.lastContextTokens]); const thermal = trackThermal ? computeCacheThermalState(activeBot?.session, fallbackCacheTtlSec, nowMs) : null; useEffect(() => { setSettingsOpen(false); setCtxOpen(false); setPlusMenuOpen(false); }, [activeBot?.id]);
@@ -143,17 +143,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
                 <button
                   type="button"
                   role="menuitem"
-                  className="send-mode-item"
+                  className="send-mode-item send-mode-item-col"
                   onClick={() => {
                     setPlusMenuOpen(false);
                     onOpenWakeup(draft, 'dep');
                   }}
                 >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M12 7v5l3 2" />
-                  </svg>
-                  <span>{t('wakeupMenuLabel')}</span>
+                  <span className="send-mode-item-row">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 7v5l3 2" />
+                    </svg>
+                    <span>{t('wakeupMenuLabel')}</span>
+                  </span>
+                  <span className="send-mode-item-desc">{t('wakeupMenuDesc')}</span>
                 </button>
               </div>
             )}
@@ -161,8 +164,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
               id={inDesktopSidebar ? `${uid}-plus` : 'plusBtn'}
               type="button"
               className={`composer-plus${plusMenuOpen ? ' open' : ''}`}
-              aria-label={t('attachFile')}
-              title={t('attachFile')}
+              aria-label={onOpenWakeup ? t('composerMoreActions') : t('attachFile')}
+              title={onOpenWakeup ? t('composerMoreActions') : t('attachFile')}
               aria-haspopup={onOpenWakeup ? 'menu' : undefined}
               aria-expanded={onOpenWakeup ? plusMenuOpen : undefined}
               disabled={!activeBot}
@@ -291,7 +294,45 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({ composerWrapRef, fil
           <div ref={acRef} className="ac-pop open" role="listbox">
             {acContext?.kind === 'slash'
               ? filteredCommands.map((cmd, idx) => { const srcKey = cmd.source === 'hub' ? 'cmdSourceHub' : cmd.source === 'skill' ? 'cmdSourceSkill' : cmd.source === 'workflow' ? 'cmdSourceWorkflow' : 'cmdSourceHarness'; return (<button key={`${cmd.source}-${cmd.name}`} type="button" role="option" aria-selected={idx === acIndex} className={`ac-item${idx === acIndex ? ' active' : ''}`} onMouseEnter={() => onSetAcIndex(idx)} onClick={() => onApplySlashCommand(cmd)}><span className="ac-main"><span className="ac-title"> /{cmd.name} {cmd.argumentHint ? <span className="ac-hint"> {cmd.argumentHint}</span> : null}</span>{cmd.description ? <span className="ac-desc">{cmd.description}</span> : null}</span><span className={`ac-tag src-${cmd.source}`}>{t(srcKey)}</span></button>); })
-              : mentionItems.map((item, idx) => { const kindKey = item.kind === 'bot' ? 'mentionBot' : item.kind === 'agent' ? 'mentionAgent' : 'mentionFile'; return (<button key={`${item.kind}-${item.value}`} type="button" role="option" aria-selected={idx === acIndex} className={`ac-item${idx === acIndex ? ' active' : ''}`} onMouseEnter={() => onSetAcIndex(idx)} onClick={() => onApplyMention(item)}><span className="ac-main"><span className="ac-title">{item.kind === 'file' ? item.value : `@${item.value}`}</span>{item.description && item.description !== item.value ? (<span className="ac-desc">{item.description}</span>) : null}</span><span className={`ac-tag kind-${item.kind}`}>{t(kindKey)}</span></button>); })}
+              : (() => {
+                  const collabEntries: Array<{ item: MentionCandidate; idx: number }> = [];
+                  const fileEntries: Array<{ item: MentionCandidate; idx: number }> = [];
+                  mentionItems.forEach((item, idx) => {
+                    if (item.kind === 'file') fileEntries.push({ item, idx });
+                    else collabEntries.push({ item, idx });
+                  });
+                  const renderMentionBtn = (item: MentionCandidate, idx: number) => {
+                    const isFile = item.kind === 'file';
+                    const badgeLabel = isFile
+                      ? t('mentionActionFile')
+                      : `${t(item.kind === 'bot' ? 'mentionBot' : 'mentionAgent')} · ${t('mentionActionCollab')}`;
+                    return (
+                      <button key={`${item.kind}-${item.value}`} type="button" role="option" aria-selected={idx === acIndex} className={`ac-item${idx === acIndex ? ' active' : ''}`} onMouseEnter={() => onSetAcIndex(idx)} onClick={() => onApplyMention(item)}>
+                        <span className="ac-main">
+                          <span className="ac-title">{isFile ? item.value : `@${item.value}`}</span>
+                          {item.description && item.description !== item.value ? (<span className="ac-desc">{item.description}</span>) : null}
+                        </span>
+                        <span className={`ac-tag kind-${item.kind}`}>{badgeLabel}</span>
+                      </button>
+                    );
+                  };
+                  return (
+                    <>
+                      {collabEntries.length > 0 && (
+                        <>
+                          <div className="ac-group-hd" role="presentation">{t('mentionGroupCollab')}</div>
+                          {collabEntries.map(({ item, idx }) => renderMentionBtn(item, idx))}
+                        </>
+                      )}
+                      {fileEntries.length > 0 && (
+                        <>
+                          <div className={`ac-group-hd${collabEntries.length > 0 ? ' has-sep' : ''}`} role="presentation">{t('mentionGroupFiles')}</div>
+                          {fileEntries.map(({ item, idx }) => renderMentionBtn(item, idx))}
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
           </div>
         )}
       </div>
