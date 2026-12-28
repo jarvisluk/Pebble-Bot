@@ -55,10 +55,10 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 	for time.Now().Before(deadline) {
 		gRec := doJSON(http.MethodGet, "/api/ripples/"+created.ID, "")
 		var cur state.Ripple
-		if _ = json.Unmarshal(gRec.Body.Bytes(), &cur); cur.WaitingCount >= 1 {
+		if _ = json.Unmarshal(gRec.Body.Bytes(), &cur); cur.WaitingCount >= 1 || cur.RetiredCount >= 1 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	if pRec := doJSON(http.MethodPost, "/api/ripples/"+created.ID+"/posts", `{"authorKind":"user","authorAlias":"user","body":"@auditor also check rate limits"}`); pRec.Code != http.StatusCreated {
 		t.Fatalf("post board status=%d body=%s", pRec.Code, pRec.Body.String())

@@ -408,10 +408,12 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 		foundReply := false
 		for _, m := range msgs {
 			tbFailIf(t, m.Role == "system" && m.Text == "Stopped", "unexpected Stopped message after client disconnect: %+v", msgs)
-			tbIf(m.Role == "agent_reply" && m.Text == "completed reply", func() { foundReply = true })
+			tbIf((m.Role == "assistant" || m.Role == "agent_reply") && m.Text == "completed reply", func() { foundReply = true })
 		}
 		if foundReply {
-			break
+			if sts, serr := h.Status("a"); serr == nil && len(sts) == 1 && !sts[0].Busy {
+				break
+			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

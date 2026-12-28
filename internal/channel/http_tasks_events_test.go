@@ -85,7 +85,7 @@ func TestTaskEventsExcludeChunks(t *testing.T) {
 func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, release, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), make(chan struct{}), harness.NewRegistry()
+	store, release, turnStarted, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), make(chan struct{}), make(chan struct{}), harness.NewRegistry()
 	th := &taskHTTPHarness{fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 		if opts.OnText != nil {
 			opts.OnText("secret-chunk")
@@ -93,6 +93,7 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 		if opts.OnToolUse != nil {
 			opts.OnToolUse("read_file")
 		}
+		close(turnStarted)
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -111,10 +112,42 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 		defer close(sendDone)
 		_, _ = h.Send(context.Background(), "secret", "private prompt", hub.SendOptions{Source: "web"})
 	}()
+	select {
+	case <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for private bot turn to start")
+	}
 	scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "open"})
 	defer h.RevokeScopedToken(scopedTok)
-	deadline, sawLive := time.Now().Add(3*time.Second), false
-	for time.Now().Before(deadline) {
+	botSegment := func(body string) string {
+		if idx := strings.Index(body, `"id":"secret"`); idx >= 0 {
+			segment := body[idx:]
+			if end := strings.Index(segment, `,{"id"`); end >= 0 {
+				return segment[:end]
+			}
+			return segment
+		}
+		return ""
+	}
+	adminSawLive, adminDeadline := false, time.Now().Add(3*time.Second)
+	for time.Now().Before(adminDeadline) {
+		adminReq := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
+		adminReq.Host = "127.0.0.1:3789"
+		adminReq.Header.Set("Origin", "http://127.0.0.1:3789")
+		adminRec := httptest.NewRecorder()
+		mux.ServeHTTP(adminRec, adminReq)
+		if adminRec.Code != http.StatusOK {
+			t.Fatalf("admin GET /api/bots = %d: %s", adminRec.Code, adminRec.Body.String())
+		}
+		if strings.Contains(botSegment(adminRec.Body.String()), `"liveTurn"`) {
+			adminSawLive = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tbFailNowIf(t, !adminSawLive, "expected admin /api/bots to observe liveTurn while private bot turn is in flight")
+	sawLive := false
+	for i := 0; i < 3; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/api/bots", nil)
 		req.Host = "127.0.0.1:3789"
 		req.Header.Set("Origin", "http://127.0.0.1:3789")
@@ -126,17 +159,10 @@ func TestPrivateBotLiveTurnStrippedForScopedPrincipal(t *testing.T) {
 		}
 		body := rec.Body.String()
 		tbFailIf(t, strings.Contains(body, "secret-chunk"), "scoped status leaked private liveTurn text: %s", body)
-		if idx := strings.Index(body, `"id":"secret"`); idx >= 0 {
-			segment := body[idx:]
-			if end := strings.Index(segment, `,{"id"`); end >= 0 {
-				segment = segment[:end]
-			}
-			if strings.Contains(segment, `"liveTurn"`) {
-				sawLive = true
-				break
-			}
+		if strings.Contains(botSegment(body), `"liveTurn"`) {
+			sawLive = true
+			break
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	close(release)
 	<-sendDone

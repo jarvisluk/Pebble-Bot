@@ -39,7 +39,7 @@ class StubServer:
 
         self.srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         self.base_url = f"http://127.0.0.1:{self.srv.server_port}"
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
 
     def close(self):
@@ -94,7 +94,7 @@ class DeployIdleCheckTest(unittest.TestCase):
         srv = StubServer(handler)
         try:
             logs = []
-            rc = mod.wait_until_safe(srv.base_url, "", wait_sec=5, poll_sec=0.05, log_fn=logs.append)
+            rc = mod.wait_until_safe(srv.base_url, "", wait_sec=5, poll_sec=0.01, log_fn=logs.append)
             self.assertEqual(rc, 0)
             self.assertGreaterEqual(calls["n"], 3)
             self.assertTrue(any("waiting for active work" in line for line in logs))
@@ -118,11 +118,11 @@ class DeployIdleCheckTest(unittest.TestCase):
         srv = StubServer(handler)
         try:
             logs = []
-            rc = mod.wait_until_safe(srv.base_url, "", wait_sec=0.15, poll_sec=0.05, log_fn=logs.append)
+            rc = mod.wait_until_safe(srv.base_url, "", wait_sec=0.05, poll_sec=0.01, log_fn=logs.append)
             self.assertEqual(rc, 2)
             self.assertTrue(any("FORCE_RESTART=1" in line for line in logs))
 
-            rc_force = mod.wait_until_safe(srv.base_url, "", wait_sec=0.15, poll_sec=0.05, force=True, log_fn=logs.append)
+            rc_force = mod.wait_until_safe(srv.base_url, "", wait_sec=0.05, poll_sec=0.01, force=True, log_fn=logs.append)
             self.assertEqual(rc_force, 0)
         finally:
             srv.close()
@@ -141,7 +141,7 @@ class DeployIdleCheckTest(unittest.TestCase):
         srv = StubServer(handler)
         try:
             logs = []
-            rc = mod.wait_until_safe(srv.base_url, "", wait_sec=5, poll_sec=0.05, log_fn=logs.append)
+            rc = mod.wait_until_safe(srv.base_url, "", wait_sec=5, poll_sec=0.01, log_fn=logs.append)
             self.assertEqual(rc, 0)
             self.assertGreaterEqual(calls["n"], 2)
         finally:
