@@ -16,10 +16,11 @@ import (
 const memoryDreamBotID, memoryDreamRoutineID, memoryDreamJobKey = "_system", "memory_dream", "_system/memory_dream"
 
 type dreamScheduledJob struct {
-	dailyAt string
-	cancel  context.CancelFunc
-	mu      sync.Mutex
-	nextAt  time.Time
+	dailyAt  string
+	timezone string
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	nextAt   time.Time
 }
 
 func (j *dreamScheduledJob) setNext(t time.Time) {
@@ -35,7 +36,8 @@ func (j *dreamScheduledJob) getNext() time.Time {
 }
 func (s *Scheduler) syncDreamJobLocked(memCfgEnabled bool, dailyAt string) {
 	wantDream := memCfgEnabled && parseDailyAt(dailyAt)
-	if s.dreamJob != nil && (!wantDream || s.dreamJob.dailyAt != dailyAt) {
+	effTZ := s.defaultTimezone()
+	if s.dreamJob != nil && (!wantDream || s.dreamJob.dailyAt != dailyAt || s.dreamJob.timezone != effTZ) {
 		s.dreamJob.cancel()
 		s.dreamJob = nil
 		log.Printf("[scheduler] unarmed memory dream")
@@ -45,10 +47,11 @@ func (s *Scheduler) syncDreamJobLocked(memCfgEnabled bool, dailyAt string) {
 	}
 	dctx, cancel := context.WithCancel(s.ctx)
 	now := s.currentTime()
-	today := now.In(time.Local).Format("2006-01-02")
-	ranToday := s.hub.HasDailyRunOnDate(memoryDreamBotID, memoryDreamRoutineID, today)
-	initNext := nextDailyTime(now, dailyAt, ranToday)
-	dj := &dreamScheduledJob{dailyAt: dailyAt, cancel: cancel, nextAt: initNext}
+	loc := s.defaultLocation()
+	today := now.In(loc).Format("2006-01-02")
+	ranToday := s.hub.HasDailyRunOnDateInLocation(memoryDreamBotID, memoryDreamRoutineID, today, loc)
+	initNext := nextDailyTimeInLocation(now, dailyAt, ranToday, loc)
+	dj := &dreamScheduledJob{dailyAt: dailyAt, timezone: effTZ, cancel: cancel, nextAt: initNext}
 	s.dreamJob = dj
 	s.wg.Add(1)
 	go s.runDreamJob(dctx, dj, initNext)
@@ -65,8 +68,9 @@ func (s *Scheduler) DreamNextRunAt() time.Time {
 }
 func (s *Scheduler) runDreamJob(ctx context.Context, dj *dreamScheduledJob, next time.Time) {
 	defer s.wg.Done()
-	lastDailyDate, today := "", s.currentTime().In(time.Local).Format("2006-01-02")
-	zzSet(s.hub.HasDailyRunOnDate(memoryDreamBotID, memoryDreamRoutineID, today), &lastDailyDate, today)
+	loc := s.defaultLocation()
+	lastDailyDate, today := "", s.currentTime().In(loc).Format("2006-01-02")
+	zzSet(s.hub.HasDailyRunOnDateInLocation(memoryDreamBotID, memoryDreamRoutineID, today, loc), &lastDailyDate, today)
 	for {
 		if next.IsZero() {
 			return
@@ -78,7 +82,7 @@ func (s *Scheduler) runDreamJob(ctx context.Context, dj *dreamScheduledJob, next
 		}
 		advanceBase := firedAt
 		zzSet(advanceBase.Before(next), &advanceBase, next)
-		lastDailyDate = advanceBase.In(time.Local).Format("2006-01-02")
+		lastDailyDate = advanceBase.In(loc).Format("2006-01-02")
 		scheduledAt, execCtx := next, s.rootCtx()
 		s.wg.Add(1)
 		go func(schedAt time.Time) {
@@ -89,10 +93,10 @@ func (s *Scheduler) runDreamJob(ctx context.Context, dj *dreamScheduledJob, next
 		}(scheduledAt)
 		now := s.currentTime()
 		zzSet(now.Before(advanceBase), &now, advanceBase)
-		curDay := now.In(time.Local).Format("2006-01-02")
-		ranToday := lastDailyDate == curDay || s.hub.HasDailyRunOnDate(memoryDreamBotID, memoryDreamRoutineID, curDay)
+		curDay := now.In(loc).Format("2006-01-02")
+		ranToday := lastDailyDate == curDay || s.hub.HasDailyRunOnDateInLocation(memoryDreamBotID, memoryDreamRoutineID, curDay, loc)
 		zzSet(ranToday, &lastDailyDate, curDay)
-		next = nextDailyTime(now, dj.dailyAt, ranToday)
+		next = nextDailyTimeInLocation(now, dj.dailyAt, ranToday, loc)
 	}
 }
 func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Time) (bool, error) {
@@ -111,7 +115,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 	if slotAt.IsZero() {
 		slotAt = s.currentTime()
 	}
-	slotKey, dreamSched := fmt.Sprintf("%s:%s:daily:%s", memoryDreamBotID, memoryDreamRoutineID, slotAt.UTC().Format("2006-01-02T15:04")), config.ScheduleConfig{ID: memoryDreamRoutineID, Name: "Memory Dream", DailyAt: memCfg.Dream.DailyAt, FailoverPolicy: config.RoutineFailoverAuto}
+	slotKey, dreamSched := fmt.Sprintf("%s:%s:daily:%s", memoryDreamBotID, memoryDreamRoutineID, slotAt.In(s.defaultLocation()).Format("2006-01-02")), config.ScheduleConfig{ID: memoryDreamRoutineID, Name: "Memory Dream", DailyAt: memCfg.Dream.DailyAt, FailoverPolicy: config.RoutineFailoverAuto}
 	if !s.shouldRunScheduled(ctx, config.BotConfig{}, dreamSched, slotKey, "daily") {
 		return false, nil
 	}

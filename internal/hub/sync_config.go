@@ -969,6 +969,8 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
 		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
+		DefaultTimezone:                     h.cfg.DefaultTimezone,
+		DefaultTimezoneUpdatedAt:            h.cfg.DefaultTimezoneUpdatedAt,
 		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
 		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
 		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
@@ -1015,6 +1017,8 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
 		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
+		DefaultTimezone:                     h.cfg.DefaultTimezone,
+		DefaultTimezoneUpdatedAt:            h.cfg.DefaultTimezoneUpdatedAt,
 		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
 		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
 		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
@@ -1135,6 +1139,8 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
 		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
+		DefaultTimezone:                     h.cfg.DefaultTimezone,
+		DefaultTimezoneUpdatedAt:            h.cfg.DefaultTimezoneUpdatedAt,
 		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
 		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
 		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
@@ -1333,6 +1339,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	sessionCtxChanged := plan.Changes.SessionContext
 	defPermChanged := plan.Changes.DefaultPermissionMode
 	defRunSendChanged := plan.Changes.DefaultRunningSendMode
+	defTzChanged := plan.Changes.DefaultTimezone
 	coordApproveChanged := plan.Changes.CoordinatorCanApprove
 	composerPredChanged := plan.Changes.ComposerPredictionsEnabled
 	bgModelChanged := plan.Changes.BackgroundModel
@@ -1532,7 +1539,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if customHarnessesChanged {
 		harness.InvalidateDetectCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || defTzChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()
@@ -1603,7 +1610,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 			sched := h.MeshDeviceScheduleSnapshot()
 			h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHost, "deviceOrder": sched.DeviceOrder, "onDemandDevices": sched.OnDemandDevices})
 		}
-		if len(schedulesChangedBots) > 0 || len(res.Added) > 0 || len(removed) > 0 || memChanged || bgModelChanged {
+		if len(schedulesChangedBots) > 0 || len(res.Added) > 0 || len(removed) > 0 || memChanged || bgModelChanged || defTzChanged {
 			h.notifySchedulesChanged()
 		}
 		if !skipAutoSnapshot {

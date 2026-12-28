@@ -641,7 +641,7 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 						}
 						totalBefore, _ = h.store.CountSessionContextMessagesBefore(prev.ID, excludeMsgID)
 					}
-					if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: prev.ID, AnchorFirst: anchorFirst, Messages: recentMsgs, TotalBefore: totalBefore, MaxChars: sc.EffectiveSeedMaxChars()}); block != "" {
+					if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: prev.ID, AnchorFirst: anchorFirst, Messages: recentMsgs, TotalBefore: totalBefore, MaxChars: sc.EffectiveSeedMaxChars(), Loc: h.DefaultLocation()}); block != "" {
 						prefixParts = append(prefixParts, block)
 					}
 				} else {
@@ -672,17 +672,17 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 				}
 			} else if len(recentMsgs) > 0 {
 				prefixParts = append(prefixParts, "[System Note: Cross-host session handoff — fresh runtime session seeded with recent conversation. Search older history with search_history and expand sessions with recall_session.]")
-				if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", Messages: recentMsgs, MaxChars: sc.EffectiveSeedMaxChars()}); block != "" {
+				if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", Messages: recentMsgs, MaxChars: sc.EffectiveSeedMaxChars(), Loc: h.DefaultLocation()}); block != "" {
 					prefixParts = append(prefixParts, block)
 				}
 			}
 		}
 	}
 	if len(pendingReceipts) > 0 {
-		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
+		prefixParts = append(prefixParts, formatRoutineReceiptsPrefixInLocation(pendingReceipts, h.DefaultLocation()))
 	}
 	if len(pendingTasks) > 0 {
-		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+		prefixParts = append(prefixParts, formatTaskReceiptsPrefixInLocation(pendingTasks, h.DefaultLocation()))
 	}
 	for _, vp := range volatileParts {
 		if trimmed := strings.TrimSpace(vp); trimmed != "" {
@@ -716,10 +716,11 @@ func (h *Hub) buildSemanticPreRecallBlock(ctx context.Context, botID, prompt str
 	}
 	lines := make([]string, 0, len(hits)+1)
 	lines = append(lines, "[Related earlier history — auto-matched for this prompt; call recall_session(messageId=...) for full context]")
+	loc := h.DefaultLocation()
 	for _, hit := range hits {
 		ts := ""
 		if parsed, ok := parseTimestamp(hit.CreatedAt); ok {
-			ts = "[" + parsed.In(time.Local).Format("01-02 15:04") + "] "
+			ts = "[" + formatMessageTimestamp(parsed, loc) + "] "
 		}
 		lines = append(lines, fmt.Sprintf("- %s%s (session=%s, id=%s, score=%.2f)", ts, firstLineSummary(hit.Excerpt, 160), hit.SessionID, hit.MessageID, hit.Score))
 	}
@@ -769,10 +770,19 @@ func (h *Hub) loadRecentSeedMessages(botID string, limit int, excludeMsgID strin
 	}
 	return out
 }
+func formatMessageTimestamp(t time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	return t.In(loc).Format("01-02 15:04 MST")
+}
 func formatSeedMessageLine(m state.ChatMessage) string {
+	return formatSeedMessageLineInLocation(m, time.Local)
+}
+func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) string {
 	var ts string
 	if parsed, ok := parseTimestamp(m.CreatedAt); ok {
-		ts = parsed.In(time.Local).Format("01-02 15:04")
+		ts = formatMessageTimestamp(parsed, loc)
 	}
 	speaker := m.Role
 	switch m.Role {
@@ -1600,17 +1610,17 @@ func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, pr
 	}
 	var prefixParts []string
 	prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Resuming your %s session on continuous logical session %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]", bot.Harness, sessionID))
-	if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Delta conversation since your last turn]", SessionID: sessionID, Messages: deltaMsgs, MaxChars: maxChars}); block != "" {
+	if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Delta conversation since your last turn]", SessionID: sessionID, Messages: deltaMsgs, MaxChars: maxChars, Loc: h.DefaultLocation()}); block != "" {
 		prefixParts = append(prefixParts, block)
 	}
 	if strings.TrimSpace(workspaceNote) != "" {
 		prefixParts = append(prefixParts, strings.TrimSpace(workspaceNote))
 	}
 	if len(pendingReceipts) > 0 {
-		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
+		prefixParts = append(prefixParts, formatRoutineReceiptsPrefixInLocation(pendingReceipts, h.DefaultLocation()))
 	}
 	if len(pendingTasks) > 0 {
-		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+		prefixParts = append(prefixParts, formatTaskReceiptsPrefixInLocation(pendingTasks, h.DefaultLocation()))
 	}
 	for _, vp := range volatileParts {
 		if trimmed := strings.TrimSpace(vp); trimmed != "" {
@@ -1640,7 +1650,7 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 	if strings.ToLower(strings.TrimSpace(bot.Harness)) == "opencode" {
 		prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
 	}
-	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars}); isModelSwitchOnly {
+	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars, Loc: h.DefaultLocation()}); isModelSwitchOnly {
 		modelLabel := strings.TrimSpace(bot.Model)
 		if modelLabel == "" {
 			modelLabel = "default"
@@ -1661,10 +1671,10 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 		prefixParts = append(prefixParts, strings.TrimSpace(workspaceNote))
 	}
 	if len(pendingReceipts) > 0 {
-		prefixParts = append(prefixParts, formatRoutineReceiptsPrefix(pendingReceipts))
+		prefixParts = append(prefixParts, formatRoutineReceiptsPrefixInLocation(pendingReceipts, h.DefaultLocation()))
 	}
 	if len(pendingTasks) > 0 {
-		prefixParts = append(prefixParts, formatTaskReceiptsPrefix(pendingTasks))
+		prefixParts = append(prefixParts, formatTaskReceiptsPrefixInLocation(pendingTasks, h.DefaultLocation()))
 	}
 	for _, vp := range volatileParts {
 		if trimmed := strings.TrimSpace(vp); trimmed != "" {
@@ -1742,10 +1752,10 @@ func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContext
 	}
 	estTokens += estimateTextTokens(currentPrompt)
 	if len(pendingReceipts) > 0 {
-		estTokens += estimateTextTokens(formatRoutineReceiptsPrefix(pendingReceipts))
+		estTokens += estimateTextTokens(formatRoutineReceiptsPrefixInLocation(pendingReceipts, h.DefaultLocation()))
 	}
 	if len(pendingTasks) > 0 {
-		estTokens += estimateTextTokens(formatTaskReceiptsPrefix(pendingTasks))
+		estTokens += estimateTextTokens(formatTaskReceiptsPrefixInLocation(pendingTasks, h.DefaultLocation()))
 	}
 	if h.store == nil || sc == nil {
 		return estTokens, 0, 0, memChars
@@ -1765,6 +1775,9 @@ func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContext
 	return estTokens, seedMsgs, seedChars, memChars
 }
 func formatRoutineReceiptsPrefix(receipts []state.RoutineRun) string {
+	return formatRoutineReceiptsPrefixInLocation(receipts, time.Local)
+}
+func formatRoutineReceiptsPrefixInLocation(receipts []state.RoutineRun, loc *time.Location) string {
 	var lines []string
 	lines = append(lines, "[Background routine receipt — results from earlier background checks, for context only; no need to repeat]")
 	for _, r := range receipts {
@@ -1774,9 +1787,9 @@ func formatRoutineReceiptsPrefix(receipts []state.RoutineRun) string {
 		}
 		ts := r.FinishedAt
 		if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			ts = parsed.In(time.Local).Format("01-02 15:04")
+			ts = formatMessageTimestamp(parsed, loc)
 		} else if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
-			ts = parsed.In(time.Local).Format("01-02 15:04")
+			ts = formatMessageTimestamp(parsed, loc)
 		}
 		excerpt := compactRoutineTextForContext(strings.TrimSpace(r.Output))
 		lines = append(lines, fmt.Sprintf("- [%s @ %s]: %s", name, ts, excerpt))
@@ -1819,6 +1832,9 @@ func compactRoutineTextForContext(s string) string {
 	return out
 }
 func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
+	return formatTaskReceiptsPrefixInLocation(tasks, time.Local)
+}
+func formatTaskReceiptsPrefixInLocation(tasks []state.BotTask, loc *time.Location) string {
 	var lines []string
 	lines = append(lines, "[Background task receipt — results from earlier background tasks, for context only; no need to repeat]")
 	for _, t := range tasks {
@@ -1828,9 +1844,9 @@ func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
 		}
 		ts := t.FinishedAt
 		if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			ts = parsed.In(time.Local).Format("01-02 15:04")
+			ts = formatMessageTimestamp(parsed, loc)
 		} else if parsed, err := time.Parse(time.RFC3339, ts); err == nil {
-			ts = parsed.In(time.Local).Format("01-02 15:04")
+			ts = formatMessageTimestamp(parsed, loc)
 		}
 		excerpt := truncateRunes(strings.TrimSpace(t.Output), 1500)
 		lines = append(lines, fmt.Sprintf("- [%s (%s) @ %s]: %s", name, t.ID, ts, excerpt))

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"maps"
 	"slices"
 	"sort"
@@ -159,6 +160,8 @@ type PortableBundle struct {
 	DefaultPermissionModeUpdatedAt  string                   `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	DefaultRunningSendMode          string                   `json:"defaultRunningSendMode,omitempty"`
 	DefaultRunningSendModeUpdatedAt string                   `json:"defaultRunningSendModeUpdatedAt,omitempty"`
+	DefaultTimezone                     string                   `json:"defaultTimezone,omitempty"`
+	DefaultTimezoneUpdatedAt            string                   `json:"defaultTimezoneUpdatedAt,omitempty"`
 	CoordinatorCanApprove               *bool                    `json:"coordinatorCanApprove,omitempty"`
 	CoordinatorCanApproveUpdatedAt      string                   `json:"coordinatorCanApproveUpdatedAt,omitempty"`
 	ComposerPredictionsEnabled          *bool                    `json:"composerPredictionsEnabled,omitempty"`
@@ -945,6 +948,12 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
 		defRunSend = m
 	}
+	defTz := ""
+	if tz, err := NormalizeTimezone(cfg.DefaultTimezone); err == nil {
+		defTz = tz
+	} else {
+		log.Printf("[config] WARN: omitting invalid defaultTimezone %q from portable export: %v", cfg.DefaultTimezone, err)
+	}
 	defHarness, defHarnessAt := exportPortableDefaultHarness(cfg)
 	customHarnesses, customHarnessesAt := exportPortableCustomHarnesses(cfg)
 	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
@@ -974,6 +983,8 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
 		DefaultRunningSendMode:          defRunSend,
 		DefaultRunningSendModeUpdatedAt: strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt),
+		DefaultTimezone:                     defTz,
+		DefaultTimezoneUpdatedAt:            strings.TrimSpace(cfg.DefaultTimezoneUpdatedAt),
 		CoordinatorCanApprove:               cloneBoolPtr(cfg.CoordinatorCanApprove),
 		CoordinatorCanApproveUpdatedAt:      strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
 		ComposerPredictionsEnabled:          cloneBoolPtr(cfg.ComposerPredictionsEnabled),
@@ -1065,6 +1076,12 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
 		defRunSend = m
 	}
+	defTz := ""
+	if tz, err := NormalizeTimezone(cfg.DefaultTimezone); err == nil {
+		defTz = tz
+	} else {
+		log.Printf("[config] WARN: omitting invalid defaultTimezone %q from portable export: %v", cfg.DefaultTimezone, err)
+	}
 	defHarness, defHarnessAt := exportPortableDefaultHarness(cfg)
 	customHarnesses, customHarnessesAt := exportPortableCustomHarnesses(cfg)
 	defModel, defModels, defModelsAt := exportPortableDefaultModels(cfg)
@@ -1095,6 +1112,8 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
 		DefaultRunningSendMode:          defRunSend,
 		DefaultRunningSendModeUpdatedAt: strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt),
+		DefaultTimezone:                     defTz,
+		DefaultTimezoneUpdatedAt:            strings.TrimSpace(cfg.DefaultTimezoneUpdatedAt),
 		CoordinatorCanApprove:               cloneBoolPtr(cfg.CoordinatorCanApprove),
 		CoordinatorCanApproveUpdatedAt:      strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
 		ComposerPredictionsEnabled:          cloneBoolPtr(cfg.ComposerPredictionsEnabled),
@@ -1775,6 +1794,31 @@ func applyPortableDefaultRunningSendMode(localVal, localAt, remoteVal, remoteAt,
 		}
 	} else if curVal != "" && remAt == "" {
 		return localVal, curAt, false
+	}
+	changed := curVal != remVal || curAt != remAt
+	return remVal, remAt, changed
+}
+func applyPortableDefaultTimezone(localVal, localAt, remoteVal, remoteAt, remoteHost, localHost string) (string, string, bool) {
+	curVal := strings.TrimSpace(localVal)
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	remVal := ""
+	if strings.TrimSpace(remoteVal) != "" {
+		norm, err := NormalizeTimezone(remoteVal)
+		if err != nil {
+			log.Printf("[sync] WARN: ignoring invalid remote defaultTimezone %q from %s: %v", remoteVal, remoteHost, err)
+			return curVal, curAt, false
+		}
+		remVal = norm
+	}
+	if remVal == "" && remAt == "" {
+		return curVal, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remVal, curVal) {
+			return curVal, curAt, false
+		}
+	} else if curVal != "" && remAt == "" {
+		return curVal, curAt, false
 	}
 	changed := curVal != remVal || curAt != remAt
 	return remVal, remAt, changed

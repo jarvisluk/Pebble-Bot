@@ -76,6 +76,31 @@ enum RoutineContractTests {
             if let body = res2.body { expectEqual(body["everyMinutes"] as? Int, 30, "interval sets everyMinutes"); expectEqual(body["runAt"] as? String, "", "interval clears runAt"); expectEqual(body["timezone"] as? String, "", "interval clears timezone"); expectEqual(body["watchCommand"] as? String, "pebble health --only-issues", "interval keeps watchCommand"); expectEqual(body["watchTimeoutSec"] as? Int, 120, "interval keeps watchTimeoutSec"); expectEqual(body["harness"] as? String, "", "cleared harness sends empty string"); expectEqual(body["model"] as? String, "", "cleared model sends empty string") }; draft.watchCommand = "   "; draft.watchTimeoutSec = "999"; let res3 = draft.buildPayload(); expectNil(res3.errorKey, "empty watchCommand ignores watchTimeoutSec validation"); if let body = res3.body { expectEqual(body["watchCommand"] as? String, "", "empty watchCommand trimmed to empty"); expectEqual(body["watchTimeoutSec"] as? Int, 0, "empty watchCommand clears watchTimeoutSec to 0") }; draft.watchCommand = "echo hi"; draft.watchTimeoutSec = ""; let res4 = draft.buildPayload(); expectNil(res4.errorKey, "blank watchTimeoutSec allowed for default"); expectEqual(res4.body?["watchTimeoutSec"] as? Int, 0, "blank watchTimeoutSec sends 0"); draft.mode = .webhook; draft.timezone = "UTC"; draft.runAt = "2026-12-20 09:00"; draft.watchCommand = "pebble health --only-issues"; draft.watchTimeoutSec = "45"; let res5 = draft.buildPayload(); expectNil(res5.errorKey, "webhook mode valid")
             if let body = res5.body { expectEqual(body["everyMinutes"] as? Int, 0, "webhook clears everyMinutes"); expectEqual(body["dailyAt"] as? String, "", "webhook clears dailyAt"); expectEqual(body["cron"] as? String, "", "webhook clears cron"); expectEqual(body["runAt"] as? String, "", "webhook clears runAt"); expectEqual(body["timezone"] as? String, "", "webhook clears timezone"); expectEqual(body["watchCommand"] as? String, "", "webhook clears watchCommand"); expectEqual(body["watchTimeoutSec"] as? Int, 0, "webhook clears watchTimeoutSec"); expectEqual(body["webhookTrigger"] as? Bool, true, "webhook forces webhookTrigger true") }
         }
-        for edge in ["1", "300"] { var draft = RoutineFormDraft.from(nil); draft.name = "Edge"; draft.prompt = "Check"; draft.mode = .cron; draft.cron = "0 * * * *"; draft.timezone = "UTC"; draft.watchCommand = "echo ok"; draft.watchTimeoutSec = edge; let res = draft.buildPayload(); expectNil(res.errorKey, "watchTimeoutSec boundary \(edge) allowed"); expectEqual(res.body?["watchTimeoutSec"] as? Int, Int(edge), "watchTimeoutSec boundary \(edge) parsed"); expectEqual(res.body?["timezone"] as? String, "UTC", "cron keeps timezone") }; if failed > 0 { fputs("RoutineContractTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("RoutineContractTests: \(passed) passed, 0 failed")
+        for edge in ["1", "300"] { var draft = RoutineFormDraft.from(nil); draft.name = "Edge"; draft.prompt = "Check"; draft.mode = .cron; draft.cron = "0 * * * *"; draft.timezone = "UTC"; draft.watchCommand = "echo ok"; draft.watchTimeoutSec = edge; let res = draft.buildPayload(); expectNil(res.errorKey, "watchTimeoutSec boundary \(edge) allowed"); expectEqual(res.body?["watchTimeoutSec"] as? Int, Int(edge), "watchTimeoutSec boundary \(edge) parsed"); expectEqual(res.body?["timezone"] as? String, "UTC", "cron keeps timezone") }
+        if let tzSettings = decode(
+            SettingsData.self,
+            """
+            {
+              "defaultTimezone": "Asia/Shanghai",
+              "defaultTimezoneUpdatedAt": "2026-12-20T01:00:00Z",
+              "routineTimezones": {
+                "totalClockRoutines": 4,
+                "inheritCount": 1,
+                "defaultTimezoneOffsetSec": 28800,
+                "pinned": [
+                  { "timezone": "Asia/Shanghai", "count": 1, "utcOffsetSec": 28800 },
+                  { "timezone": "Asia/Taipei", "count": 1, "utcOffsetSec": 28800 },
+                  { "timezone": "America/New_York", "count": 1, "utcOffsetSec": -18000 }
+                ]
+              }
+            }
+            """,
+            "decode SettingsData with defaultTimezone and routineTimezones"
+        ) {
+            expectEqual(tzSettings.defaultTimezone, "Asia/Shanghai", "SettingsData.defaultTimezone")
+            expectEqual(tzSettings.routineTimezones?.inheritCount, 1, "SettingsData.routineTimezones.inheritCount")
+            expectEqual(tzSettings.routineTimezones?.pinned?.count, 3, "SettingsData.routineTimezones.pinned.count")
+        }
+        if failed > 0 { fputs("RoutineContractTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("RoutineContractTests: \(passed) passed, 0 failed")
     }
 }

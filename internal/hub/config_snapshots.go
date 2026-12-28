@@ -483,6 +483,7 @@ func buildRollbackBundle(current, snapshot config.PortableBundle, botIDs []strin
 	out.SubagentWorkerUpdatedAt = nowStr
 	out.DefaultPermissionModeUpdatedAt = nowStr
 	out.DefaultRunningSendModeUpdatedAt = nowStr
+	out.DefaultTimezoneUpdatedAt = nowStr
 	out.CoordinatorCanApproveUpdatedAt = nowStr
 	out.ComposerPredictionsEnabledUpdatedAt = nowStr
 	if out.SessionContext != nil {

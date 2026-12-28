@@ -20,7 +20,8 @@ type PortableChangeFlags struct {
 	SubagentWorker         bool
 	SessionContext         bool
 	DefaultPermissionMode  bool
-	DefaultRunningSendMode bool
+	DefaultRunningSendMode     bool
+	DefaultTimezone            bool
 	CoordinatorCanApprove      bool
 	ComposerPredictionsEnabled bool
 	Memory                 bool
@@ -111,8 +112,10 @@ type PortableMergePlan struct {
 	nextSessionCtx        *SessionContextConfig
 	nextDefPerm           string
 	nextDefPermAt         string
-	nextDefRunSend        string
-	nextDefRunSendAt      string
+	nextDefRunSend            string
+	nextDefRunSendAt          string
+	nextDefTz                 string
+	nextDefTzAt               string
 	nextCoordApprove          *bool
 	nextCoordApproveAt        string
 	nextComposerPredictions   *bool
@@ -660,6 +663,17 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		plan.Result.Changed = true
 	}
 
+	nextDefTz, nextDefTzAt, defTzChanged := applyPortableDefaultTimezone(
+		cfg.DefaultTimezone, cfg.DefaultTimezoneUpdatedAt,
+		bundle.DefaultTimezone, bundle.DefaultTimezoneUpdatedAt,
+		remoteHost, localHost,
+	)
+	if defTzChanged {
+		plan.Changes.DefaultTimezone = true
+		plan.nextDefTz, plan.nextDefTzAt = nextDefTz, nextDefTzAt
+		plan.Result.Changed = true
+	}
+
 	nextCoordApprove, nextCoordApproveAt, coordApproveChanged := applyPortableCoordinatorCanApprove(
 		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt,
 		bundle.CoordinatorCanApprove, bundle.CoordinatorCanApproveUpdatedAt,
@@ -854,6 +868,9 @@ func (p *PortableMergePlan) ApplyToMemory(cfg *HubConfig) {
 	if p.Changes.DefaultRunningSendMode {
 		cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt = p.nextDefRunSend, p.nextDefRunSendAt
 	}
+	if p.Changes.DefaultTimezone {
+		cfg.DefaultTimezone, cfg.DefaultTimezoneUpdatedAt = p.nextDefTz, p.nextDefTzAt
+	}
 	if p.Changes.CoordinatorCanApprove {
 		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(p.nextCoordApprove), p.nextCoordApproveAt
 	}
@@ -984,6 +1001,9 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 	}
 	if p.Changes.DefaultRunningSendMode {
 		raw.DefaultRunningSendMode, raw.DefaultRunningSendModeUpdatedAt = p.nextDefRunSend, p.nextDefRunSendAt
+	}
+	if p.Changes.DefaultTimezone {
+		raw.DefaultTimezone, raw.DefaultTimezoneUpdatedAt = p.nextDefTz, p.nextDefTzAt
 	}
 	if p.Changes.CoordinatorCanApprove {
 		raw.CoordinatorCanApprove, raw.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(p.nextCoordApprove), p.nextCoordApproveAt

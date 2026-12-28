@@ -251,6 +251,222 @@ func (h *Hub) SetDefaultRunningSendMode(mode string) error {
 	h.notifyLocalSettingsSync()
 	return nil
 }
+
+type RoutineTimezoneCount struct {
+	Timezone     string `json:"timezone"`
+	Count        int    `json:"count"`
+	UTCOffsetSec int    `json:"utcOffsetSec"`
+}
+type RoutineTimezoneSummary struct {
+	TotalClockRoutines       int                    `json:"totalClockRoutines"`
+	InheritCount             int                    `json:"inheritCount"`
+	Pinned                   []RoutineTimezoneCount `json:"pinned,omitempty"`
+	DefaultTimezoneOffsetSec int                    `json:"defaultTimezoneOffsetSec"`
+}
+
+func (h *Hub) DefaultTimezone() string {
+	if h == nil {
+		return ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg.EffectiveDefaultTimezone()
+}
+func (h *Hub) DefaultTimezoneUpdatedAt() string {
+	if h == nil {
+		return ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.cfg.DefaultTimezoneUpdatedAt)
+}
+func (h *Hub) DefaultLocation() *time.Location {
+	if h == nil {
+		return time.Local
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg.EffectiveDefaultLocation()
+}
+func (h *Hub) RoutineTimezoneSummary() RoutineTimezoneSummary {
+	if h == nil {
+		return RoutineTimezoneSummary{}
+	}
+	now := h.now()
+	h.lanesMu.RLock()
+	defLoc := h.cfg.EffectiveDefaultLocation()
+	if defLoc == nil {
+		defLoc = time.Local
+	}
+	_, defOffset := now.In(defLoc).Zone()
+	summary := RoutineTimezoneSummary{DefaultTimezoneOffsetSec: defOffset}
+	pinnedCounts := make(map[string]int)
+	for _, b := range h.cfg.Bots {
+		for _, sc := range b.Schedules {
+			if !sc.UsesTimezone() {
+				continue
+			}
+			summary.TotalClockRoutines++
+			if tz := strings.TrimSpace(sc.Timezone); tz == "" {
+				summary.InheritCount++
+			} else {
+				pinnedCounts[tz]++
+			}
+		}
+	}
+	h.lanesMu.RUnlock()
+	if len(pinnedCounts) > 0 {
+		summary.Pinned = make([]RoutineTimezoneCount, 0, len(pinnedCounts))
+		for tz, cnt := range pinnedCounts {
+			offsetSec := 0
+			if loc, err := config.ResolveLocation(tz); err == nil && loc != nil {
+				_, offsetSec = now.In(loc).Zone()
+			}
+			summary.Pinned = append(summary.Pinned, RoutineTimezoneCount{
+				Timezone:     tz,
+				Count:        cnt,
+				UTCOffsetSec: offsetSec,
+			})
+		}
+		slices.SortFunc(summary.Pinned, func(a, b RoutineTimezoneCount) int {
+			return cmp.Compare(a.Timezone, b.Timezone)
+		})
+	}
+	return summary
+}
+func (h *Hub) SetDefaultTimezone(tz string) error {
+	norm, err := config.NormalizeTimezone(tz)
+	if err != nil {
+		return err
+	}
+	h.lanesMu.Lock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultTimezoneUpdatedAt)
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.cfg.DefaultTimezone = norm
+	h.cfg.DefaultTimezoneUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultTimezone", func(raw *config.HubConfig) error {
+			raw.DefaultTimezone = norm
+			raw.DefaultTimezoneUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.notifySchedulesChanged()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
+func (h *Hub) MigratePinnedRoutineTimezones(fromTZ, toTZ, mode string) (int, error) {
+	normMode, err := config.NormalizeRoutineTimezoneSyncMode(mode)
+	if err != nil {
+		return 0, err
+	}
+	if normMode == config.RoutineTimezoneSyncNone {
+		return 0, nil
+	}
+	normToTZ, err := config.NormalizeTimezone(toTZ)
+	if err != nil {
+		return 0, err
+	}
+	if normMode == config.RoutineTimezoneSyncSet && normToTZ == "" {
+		return 0, errors.New("syncPinnedRoutines \"set\" requires a non-empty defaultTimezone")
+	}
+	normFromTZ := strings.TrimSpace(fromTZ)
+	if normFromTZ != "" {
+		if _, err := config.NormalizeTimezone(normFromTZ); err != nil {
+			return 0, fmt.Errorf("invalid migrateFromTimezone %q: %w", fromTZ, err)
+		}
+	}
+	targetTZ := ""
+	if normMode == config.RoutineTimezoneSyncSet {
+		targetTZ = normToTZ
+	}
+	now := h.now()
+	h.lanesMu.Lock()
+	type botMigration struct {
+		botID     string
+		lane      *botLane
+		next      []config.ScheduleConfig
+		targetIDs map[string]bool
+	}
+	var migrations []botMigration
+	totalMigrated := 0
+	for botID, lane := range h.lanes {
+		if len(lane.bot.Schedules) == 0 {
+			continue
+		}
+		var next []config.ScheduleConfig
+		var targetIDs map[string]bool
+		for i, sc := range lane.bot.Schedules {
+			if !sc.UsesTimezone() || !config.TimezoneMatchesMigrationSource(sc.Timezone, normFromTZ, normToTZ, now) {
+				continue
+			}
+			if strings.TrimSpace(sc.Timezone) == targetTZ {
+				continue
+			}
+			if next == nil {
+				next = append([]config.ScheduleConfig(nil), lane.bot.Schedules...)
+				targetIDs = make(map[string]bool)
+			}
+			next[i].Timezone = targetTZ
+			targetIDs[sc.EffectiveID()] = true
+			totalMigrated++
+		}
+		if len(targetIDs) > 0 {
+			migrations = append(migrations, botMigration{botID: botID, lane: lane, next: next, targetIDs: targetIDs})
+		}
+	}
+	if totalMigrated == 0 {
+		h.lanesMu.Unlock()
+		return 0, nil
+	}
+	if h.cfg.ConfigPath != "" {
+		byBot := make(map[string]map[string]bool, len(migrations))
+		for _, m := range migrations {
+			byBot[m.botID] = m.targetIDs
+		}
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(rawCfg *config.HubConfig) error {
+			for i := range rawCfg.Bots {
+				rb := &rawCfg.Bots[i]
+				idSet, ok := byBot[rb.ID]
+				if !ok {
+					continue
+				}
+				normExisting := config.NormalizeSchedules(rb.Schedules)
+				for j := range rb.Schedules {
+					if j < len(normExisting) && idSet[normExisting[j].EffectiveID()] {
+						rb.Schedules[j].Timezone = targetTZ
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			h.lanesMu.Unlock()
+			return 0, fmt.Errorf("save config: %w", err)
+		}
+	}
+	for _, m := range migrations {
+		h.setBotSchedulesLocked(m.lane, config.NormalizeSchedules(m.next))
+	}
+	h.lanesMu.Unlock()
+	for _, m := range migrations {
+		h.InvalidateBotStatusCache(m.botID)
+		h.broadcast(Event{Type: "routine_updated", BotID: m.botID, Payload: map[string]any{"botId": m.botID}})
+		for rid := range m.targetIDs {
+			h.SyncPortableMetaSnapshotForSchedule(m.botID, rid)
+		}
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.notifySchedulesChanged()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
+	return totalMigrated, nil
+}
 func (h *Hub) StrictHarnessIsolation() bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()

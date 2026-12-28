@@ -80,6 +80,12 @@ func SanitizePortableBundleForSnapshot(in PortableBundle) PortableBundle {
 			}
 			return ""
 		}(),
+		DefaultTimezone: func() string {
+			if tz, err := NormalizeTimezone(in.DefaultTimezone); err == nil && tz != "" {
+				return tz
+			}
+			return ""
+		}(),
 		CoordinatorCanApprove:      cloneBoolPtr(in.CoordinatorCanApprove),
 		ComposerPredictionsEnabled: cloneBoolPtr(in.ComposerPredictionsEnabled),
 	}

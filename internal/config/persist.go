@@ -456,6 +456,7 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	cfg.PinnedBotsUpdatedAt = strings.TrimSpace(cfg.PinnedBotsUpdatedAt)
 	cfg.DefaultPermissionModeUpdatedAt = strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt)
 	cfg.DefaultRunningSendModeUpdatedAt = strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt)
+	cfg.DefaultTimezoneUpdatedAt = strings.TrimSpace(cfg.DefaultTimezoneUpdatedAt)
 	cfg.CoordinatorCanApproveUpdatedAt = strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt)
 	return &cfg, cfgPath, nil
 }

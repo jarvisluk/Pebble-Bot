@@ -14,6 +14,89 @@ internal suspend fun PebbleStore.saveSessionContextPatchImpl(patch: Map<String, 
     if (patch.isEmpty()) return
     applySettingsFromServer(api.call("/api/settings", method = "PUT", body = mapOf("sessionContext" to patch)))
 }
+internal val COMMON_IANA_TIMEZONES = listOf(
+    "Asia/Shanghai",
+    "Asia/Taipei",
+    "Asia/Tokyo",
+    "Asia/Seoul",
+    "Asia/Singapore",
+    "America/Los_Angeles",
+    "America/New_York",
+    "Europe/London",
+    "Europe/Berlin",
+    "UTC",
+)
+
+internal fun travelTimezonePairKey(from: String, to: String): String = "${from.trim()}->${to.trim()}"
+
+internal fun travelTimezoneChange(
+    defaultTimezone: String?,
+    detectedTimezone: String?,
+    dismissedPairs: Set<String> = emptySet(),
+): Pair<String, String>? {
+    val from = defaultTimezone?.trim().orEmpty()
+    val to = detectedTimezone?.trim().orEmpty()
+    if (from.isEmpty() || to.isEmpty() || from == to) return null
+    if (travelTimezonePairKey(from, to) in dismissedPairs) return null
+    return from to to
+}
+
+internal data class RoutineTimezoneImpact(val inheritCount: Int = 0, val pinnedFromCount: Int = 0)
+
+internal fun computeRoutineTimezoneImpact(
+    summary: RoutineTimezoneSummary?,
+    from: String,
+    to: String,
+    deviceOffsetSec: Int,
+): RoutineTimezoneImpact {
+    if (summary == null) return RoutineTimezoneImpact()
+    val inheritCount = summary.inheritCount.coerceAtLeast(0)
+    val fromTrim = from.trim()
+    val toTrim = to.trim()
+    val fromOffset = summary.defaultTimezoneOffsetSec
+    var pinnedFromCount = 0
+    for (entry in summary.pinned) {
+        val tz = entry.timezone.trim()
+        if (tz.isEmpty() || entry.count <= 0) continue
+        if (tz == fromTrim) {
+            pinnedFromCount += entry.count
+            continue
+        }
+        if (tz == toTrim) continue
+        if (fromOffset != deviceOffsetSec && entry.utcOffsetSec == fromOffset) {
+            pinnedFromCount += entry.count
+        }
+    }
+    return RoutineTimezoneImpact(inheritCount = inheritCount, pinnedFromCount = pinnedFromCount)
+}
+
+internal suspend fun PebbleStore.setDefaultTimezoneImpl(
+    tz: String,
+    migrateFrom: String? = null,
+    syncPinnedRoutines: String? = null,
+): SettingsData {
+    timezoneSwitching = true
+    try {
+        val body = mutableMapOf<String, Any?>("defaultTimezone" to tz.trim())
+        val syncMode = syncPinnedRoutines?.trim().orEmpty()
+        if (syncMode.isNotEmpty() && syncMode != "none") {
+            body["syncPinnedRoutines"] = syncMode
+            val from = migrateFrom?.trim().orEmpty()
+            if (from.isNotEmpty()) {
+                body["migrateFromTimezone"] = from
+            }
+        }
+        val updated: SettingsData = api.call("/api/settings", method = "PUT", body = body)
+        applySettingsFromServer(updated)
+        if (syncMode.isNotEmpty() && syncMode != "none") {
+            runCatching { fetchAllRoutines() }
+        }
+        return updated
+    } finally {
+        timezoneSwitching = false
+    }
+}
+
 internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) { val norm = if (mode == "queue") "queue" else "steer"; settings = api.call("/api/settings", method = "PATCH", body = mapOf("defaultRunningSendMode" to norm)) }; internal suspend fun PebbleStore.setStrictHarnessIsolationImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("strictHarnessIsolation" to enabled)) }; internal suspend fun PebbleStore.setComposerPredictionsEnabledImpl(enabled: Boolean) { settings = api.call("/api/settings", method = "PATCH", body = mapOf("composerPredictionsEnabled" to enabled)); if (!enabled && bots.any { it.composerPrediction != null }) { bots = bots.map { if (it.composerPrediction != null) it.copy(composerPrediction = null) else it } } }; internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) { val trimmed = botId.trim(); if (trimmed.isEmpty()) return; settings = api.call("/api/settings", method = "PATCH", body = mapOf("primaryBotId" to trimmed)); runCatching { refreshBots() } }; internal suspend fun PebbleStore.loadContextStatsImpl(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary { val params = mutableListOf("days=${days.coerceAtLeast(1)}", "limit=${limit.coerceAtLeast(1)}"); botId?.trim()?.takeIf { it.isNotEmpty() }?.let { params.add("botId=${encodeURIComponent(it)}") }; val resp = api.call<ContextStatsSummary>("/api/context-stats?${params.joinToString("&")}"); if (botId.isNullOrBlank()) { contextStats = resp }; return resp }
 internal suspend fun PebbleStore.loadContextStatusImpl(botId: String): ContextStatusResponse { return api.call("/api/bots/${encodeURIComponent(botId.trim())}/context-status") }
 internal suspend fun PebbleStore.loadCompactionBlocksImpl(botId: String, activeOnly: Boolean = true, limit: Int = 20): CompactionBlocksResponse { val params = listOf("activeOnly=$activeOnly", "limit=${limit.coerceAtLeast(1)}"); return api.call("/api/bots/${encodeURIComponent(botId.trim())}/compaction-blocks?${params.joinToString("&")}") }

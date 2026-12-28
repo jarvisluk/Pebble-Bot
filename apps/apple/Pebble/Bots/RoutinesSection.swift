@@ -70,7 +70,8 @@ struct RoutinesSection: View {
             let wk = (rt.workloadKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return wk.isEmpty ? "" : "#\(wk)"
         }()
-        let meta = [trig, workloadLabel, targetDeviceDisplay(rt.targetDevice), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
+        let tzLabel = (rt.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let meta = [trig, tzLabel, workloadLabel, targetDeviceDisplay(rt.targetDevice), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let latestTaskId = onSelectTask != nil ? rt.latestTaskId : nil

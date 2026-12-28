@@ -12,6 +12,7 @@ import type {
 } from '../../types';
 import { api } from '../../lib/api';
 import { LANG_OPTIONS, translate } from '../../lib/i18n';
+import { COMMON_IANA_TIMEZONES } from '../../lib/timezone';
 import { UIModeCard } from './UIModeCard';
 
 export interface PushCategoriesConfig {
@@ -45,6 +46,9 @@ interface GeneralTabProps {
   bots: BotStatus[];
   primaryBotId: string;
   defaultRunningSendMode: RunningSendMode;
+  defaultTimezone: string;
+  detectedTimezone: string;
+  tzSaving?: boolean;
   composerPredictionsEnabled: boolean;
   uiMode?: UIModeConfig;
   resolvedUiMode: ResolvedUIMode;
@@ -55,6 +59,7 @@ interface GeneralTabProps {
   onLangChange: (pref: LangPref) => void;
   onPrimaryBotChange: (botId: string) => Promise<void>;
   onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
+  onDefaultTimezoneChange: (tz: string) => Promise<void>;
   onComposerPredictionsChange: (enabled: boolean) => Promise<void>;
   onConfirm: (dlg: ConfirmOptions) => void;
   onToast: (msg: string) => void;
@@ -67,6 +72,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   bots,
   primaryBotId,
   defaultRunningSendMode,
+  defaultTimezone,
+  detectedTimezone,
+  tzSaving = false,
   composerPredictionsEnabled,
   uiMode,
   resolvedUiMode,
@@ -77,6 +85,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onLangChange,
   onPrimaryBotChange,
   onRunningSendModeChange,
+  onDefaultTimezoneChange,
   onComposerPredictionsChange,
   onConfirm,
   onToast,
@@ -264,6 +273,52 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
               </div>
             </div>
           )}
+
+          <div className="set-row">
+            <div className="set-row-main">
+              <label htmlFor="sDefaultTimezone" className="set-row-lbl">{t('defaultTimezoneLabel')}</label>
+              <span className="set-row-sub">{t('defaultTimezoneDesc')}</span>
+            </div>
+            <div className="set-row-ctrl tz-setting-ctrl">
+              {(() => {
+                const tzOptions: string[] = [];
+                const seen = new Set<string>();
+                const push = (v: string) => {
+                  const s = v.trim();
+                  if (!s || seen.has(s)) return;
+                  seen.add(s);
+                  tzOptions.push(s);
+                };
+                if (defaultTimezone) push(defaultTimezone);
+                if (detectedTimezone) push(detectedTimezone);
+                for (const tz of COMMON_IANA_TIMEZONES) push(tz);
+                return (
+                  <select
+                    id="sDefaultTimezone"
+                    className="mono"
+                    value={defaultTimezone}
+                    disabled={tzSaving}
+                    onChange={(e) => void onDefaultTimezoneChange(e.target.value)}
+                  >
+                    <option value="">{t('defaultTimezoneFollowNode')}</option>
+                    {tzOptions.map((tz) => (
+                      <option key={tz} value={tz}>{tz}</option>
+                    ))}
+                  </select>
+                );
+              })()}
+              {detectedTimezone && detectedTimezone !== defaultTimezone && (
+                <button
+                  type="button"
+                  className="mp"
+                  disabled={tzSaving}
+                  onClick={() => void onDefaultTimezoneChange(detectedTimezone)}
+                >
+                  {t('defaultTimezoneUseDevice', { tz: detectedTimezone })}
+                </button>
+              )}
+            </div>
+          </div>
         </section>
       </div>
 

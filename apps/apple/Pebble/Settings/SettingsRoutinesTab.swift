@@ -102,7 +102,13 @@ struct SettingsRoutinesTab: View {
     var body: some View {
         let snap = buildSnapshot()
         Group {
-            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else { overviewSection(totalCount: snap.totalCount, errorCount: snap.errorCount); contentSections(totalCount: snap.totalCount, groups: snap.groups, deviceNames: snap.deviceNamesByLowerId) }
+            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else {
+                if hub.activeTravelTimezoneChange != nil {
+                    Section { TravelTimezoneBanner(embeddedInCard: true) }
+                }
+                overviewSection(totalCount: snap.totalCount, errorCount: snap.errorCount)
+                contentSections(totalCount: snap.totalCount, groups: snap.groups, deviceNames: snap.deviceNamesByLowerId)
+            }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.bots.count)") {
             guard hub.isConnected else { return }
@@ -196,7 +202,8 @@ struct SettingsRoutinesTab: View {
             let wk = (rt.workloadKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return wk.isEmpty ? "" : "#\(wk)"
         }()
-        let meta = [trig, workloadLabel, targetDeviceDisplay(rt.targetDevice, deviceNames: deviceNames), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
+        let tzLabel = (rt.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let meta = [trig, tzLabel, workloadLabel, targetDeviceDisplay(rt.targetDevice, deviceNames: deviceNames), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let openLatestTask: (() -> Void)? = rt.latestTaskId.map { tid in { router.leaveSettings(); router.openTask(botId: botId, taskId: tid, title: rt.name ?? rt.id) } }

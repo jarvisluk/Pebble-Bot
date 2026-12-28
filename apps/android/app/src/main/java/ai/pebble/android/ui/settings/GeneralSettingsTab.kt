@@ -2,8 +2,8 @@ package ai.pebble.android.ui.settings
 import android.Manifest; import android.content.Intent; import android.os.Build; import android.provider.Settings; import android.widget.Toast; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Slider; import androidx.compose.material3.SliderDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
-import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import java.time.Instant; import kotlin.math.roundToInt
+import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableFloatStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.data.COMMON_IANA_TIMEZONES; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UIModeConfig; import ai.pebble.android.data.UIModeNodeOverride; import ai.pebble.android.data.errText; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import kotlinx.serialization.Serializable; import java.time.Instant; import kotlin.math.roundToInt
 
 @Serializable
 data class PushCategoriesDto(
@@ -276,10 +276,107 @@ fun GeneralSettingsTab(store: PebbleStore) {
                     CardDivider()
                     PrimaryBotInlineRows(store = store)
                 }
+                CardDivider()
+                DefaultTimezoneInlineRows(store = store)
             }
         }
 
         UIModeSettingsSection(store = store)
+    }
+}
+
+@Composable
+private fun DefaultTimezoneInlineRows(store: PebbleStore) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var menuOpen by remember { mutableStateOf(false) }
+    val currentTz = store.settings?.defaultTimezone?.trim().orEmpty()
+    val detectedTz = store.detectedTimezone.trim()
+    val options = remember(currentTz, detectedTz) {
+        val list = mutableListOf<String>()
+        val seen = HashSet<String>()
+        for (candidate in listOf(currentTz, detectedTz) + COMMON_IANA_TIMEZONES) {
+            val s = candidate.trim()
+            if (s.isNotEmpty() && seen.add(s)) list.add(s)
+        }
+        list
+    }
+    fun selectTimezone(nextTz: String) {
+        if (nextTz == currentTz || store.timezoneSwitching) return
+        scope.launch {
+            runCatching { store.setDefaultTimezone(nextTz) }
+                .onSuccess {
+                    Toast.makeText(context, store.t("defaultTimezoneSaved"), Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, errText(err, store.t("defaultTimezoneSaveFailed")), Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(store.t("defaultTimezoneLabel"), color = p.text2, fontSize = PebbleFont.secondary)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(PebbleDimens.rowShape)
+                    .clickable(enabled = !store.timezoneSwitching) { menuOpen = true }
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = currentTz.ifEmpty { store.t("defaultTimezoneFollowNode") },
+                    color = p.text,
+                    fontSize = PebbleFont.body,
+                    fontFamily = if (currentTz.isNotEmpty()) MonoFont else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    painter = painterResource(PebbleIcons.ArrowDropDown),
+                    contentDescription = store.t("defaultTimezoneLabel"),
+                    tint = p.mute,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = p.card,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(store.t("defaultTimezoneFollowNode"), color = p.text, fontSize = PebbleFont.body) },
+                    onClick = { menuOpen = false; selectTimezone("") },
+                )
+                options.forEach { tz ->
+                    DropdownMenuItem(
+                        text = { Text(tz, color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont) },
+                        onClick = { menuOpen = false; selectTimezone(tz) },
+                    )
+                }
+            }
+        }
+        Text(
+            text = store.t("defaultTimezoneDesc"),
+            color = p.mute,
+            fontSize = PebbleFont.caption,
+        )
+        if (detectedTz.isNotEmpty() && detectedTz != currentTz) {
+            OutlinedButton(
+                onClick = { selectTimezone(detectedTz) },
+                enabled = !store.timezoneSwitching,
+            ) {
+                Text(
+                    text = store.t("defaultTimezoneUseDevice", mapOf("tz" to detectedTz)),
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                )
+            }
+        }
     }
 }
 

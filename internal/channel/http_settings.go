@@ -63,6 +63,9 @@ type settingsBody struct {
 	CustomHarnesses        *[]config.CustomHarnessConfig   `json:"customHarnesses,omitempty"`
 	DefaultPermissionMode  *string                         `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode *string                         `json:"defaultRunningSendMode,omitempty"`
+	DefaultTimezone            *string                         `json:"defaultTimezone,omitempty"`
+	MigrateFromTimezone        *string                         `json:"migrateFromTimezone,omitempty"`
+	SyncPinnedRoutines         *string                         `json:"syncPinnedRoutines,omitempty"`
 	StrictHarnessIsolation     *bool                           `json:"strictHarnessIsolation,omitempty"`
 	ComposerPredictionsEnabled *bool                           `json:"composerPredictionsEnabled,omitempty"`
 	UIMode                 *config.UIModeConfig            `json:"uiMode,omitempty"`
@@ -439,6 +442,9 @@ type settingsResponseDTO struct {
 	CustomHarnesses        []config.CustomHarnessConfig      `json:"customHarnesses"`
 	DefaultPermissionMode  string                            `json:"defaultPermissionMode"`
 	DefaultRunningSendMode string                            `json:"defaultRunningSendMode"`
+	DefaultTimezone            string                            `json:"defaultTimezone"`
+	DefaultTimezoneUpdatedAt   string                            `json:"defaultTimezoneUpdatedAt,omitempty"`
+	RoutineTimezones           hub.RoutineTimezoneSummary        `json:"routineTimezones"`
 	StrictHarnessIsolation     bool                              `json:"strictHarnessIsolation"`
 	ComposerPredictionsEnabled bool                              `json:"composerPredictionsEnabled"`
 	UIMode                 *config.UIModeConfig              `json:"uiMode"`
@@ -542,6 +548,9 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 		CustomHarnesses:        s.hub.CustomHarnesses(),
 		DefaultPermissionMode:  s.hub.DefaultPermissionMode(),
 		DefaultRunningSendMode: s.hub.DefaultRunningSendMode(),
+		DefaultTimezone:            s.hub.DefaultTimezone(),
+		DefaultTimezoneUpdatedAt:   s.hub.DefaultTimezoneUpdatedAt(),
+		RoutineTimezones:           s.hub.RoutineTimezoneSummary(),
 		StrictHarnessIsolation:     s.hub.StrictHarnessIsolation(),
 		ComposerPredictionsEnabled: s.hub.ComposerPredictionsEnabled(),
 		UIMode:                 s.hub.UIMode(),
@@ -600,6 +609,12 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.DefaultRunningSendMode != nil {
 		fields = append(fields, "defaultRunningSendMode")
+	}
+	if body.DefaultTimezone != nil {
+		fields = append(fields, "defaultTimezone")
+	}
+	if body.SyncPinnedRoutines != nil {
+		fields = append(fields, "syncPinnedRoutines")
 	}
 	if body.StrictHarnessIsolation != nil {
 		fields = append(fields, "strictHarnessIsolation")
@@ -1017,6 +1032,54 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.DefaultRunningSendMode != nil {
 		if err := s.hub.SetDefaultRunningSendMode(*body.DefaultRunningSendMode); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	var syncPinnedMode string
+	if body.SyncPinnedRoutines != nil {
+		var err error
+		if syncPinnedMode, err = config.NormalizeRoutineTimezoneSyncMode(*body.SyncPinnedRoutines); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.DefaultTimezone != nil {
+		if _, err := config.NormalizeTimezone(*body.DefaultTimezone); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.MigrateFromTimezone != nil && strings.TrimSpace(*body.MigrateFromTimezone) != "" {
+		if _, err := config.NormalizeTimezone(*body.MigrateFromTimezone); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	prevDefaultTimezone := s.hub.DefaultTimezone()
+	if syncPinnedMode == config.RoutineTimezoneSyncSet {
+		effectiveNextTZ := prevDefaultTimezone
+		if body.DefaultTimezone != nil {
+			effectiveNextTZ = strings.TrimSpace(*body.DefaultTimezone)
+		}
+		if effectiveNextTZ == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "syncPinnedRoutines \"set\" requires a non-empty defaultTimezone"})
+			return
+		}
+	}
+	if body.DefaultTimezone != nil {
+		if err := s.hub.SetDefaultTimezone(*body.DefaultTimezone); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if syncPinnedMode != "" && syncPinnedMode != config.RoutineTimezoneSyncNone {
+		fromTZ := prevDefaultTimezone
+		if body.MigrateFromTimezone != nil && strings.TrimSpace(*body.MigrateFromTimezone) != "" {
+			fromTZ = strings.TrimSpace(*body.MigrateFromTimezone)
+		}
+		toTZ := s.hub.DefaultTimezone()
+		if _, err := s.hub.MigratePinnedRoutineTimezones(fromTZ, toTZ, syncPinnedMode); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

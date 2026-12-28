@@ -469,7 +469,7 @@ func TestMeshStandbyGracePreventsSplitBrainAndClaimsInFlightSlot(t *testing.T) {
 
 	// Case 2: Higher peer stays offline, but in-flight running slot claim arrives during grace -> standby skips cleanly.
 	h.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: false, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
-	slotKey := "tide:daily-mail-digest:daily:2026-12-17T10:00"
+	slotKey := "tide:daily-mail-digest:daily:2026-12-17"
 	s.standbyWaitFn = func(_ context.Context, d time.Duration) bool {
 		waited = d
 		h.RecordMeshRoutineSlotStarted("tide", "daily-mail-digest", slotKey)

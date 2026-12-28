@@ -80,13 +80,14 @@ type HealthBrowser struct {
 	OrphanTempProfiles int    `json:"orphanTempProfiles"`
 }
 type HealthReport struct {
-	Healthy   bool           `json:"healthy"`
-	CheckedAt string         `json:"checkedAt"`
-	StuckSec  int            `json:"stuckSec"`
-	Summary   HealthSummary  `json:"summary"`
-	Drain     *HealthDrain   `json:"drain,omitempty"`
-	Browser   *HealthBrowser `json:"browser,omitempty"`
-	Issues    []HealthIssue  `json:"issues"`
+	Healthy         bool           `json:"healthy"`
+	CheckedAt       string         `json:"checkedAt"`
+	DefaultTimezone string         `json:"defaultTimezone,omitempty"`
+	StuckSec        int            `json:"stuckSec"`
+	Summary         HealthSummary  `json:"summary"`
+	Drain           *HealthDrain   `json:"drain,omitempty"`
+	Browser         *HealthBrowser `json:"browser,omitempty"`
+	Issues          []HealthIssue  `json:"issues"`
 }
 
 func (s *HTTPServer) healthNow() time.Time {
@@ -237,7 +238,7 @@ func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, chec
 	if err != nil {
 		return HealthReport{}, &healthHTTPError{status: http.StatusInternalServerError, msg: err.Error()}
 	}
-	report, usedSet := HealthReport{CheckedAt: now.Format(time.RFC3339), StuckSec: stuckSec, Summary: HealthSummary{Bots: len(statuses)}, Issues: []HealthIssue{}}, make(map[string]struct{}, len(statuses))
+	report, usedSet := HealthReport{CheckedAt: now.Format(time.RFC3339), DefaultTimezone: s.hub.DefaultTimezone(), StuckSec: stuckSec, Summary: HealthSummary{Bots: len(statuses)}, Issues: []HealthIssue{}}, make(map[string]struct{}, len(statuses))
 	veto := s.hub.ElectionVetoReason()
 	if veto != "" {
 		report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "cluster", Code: "scheduler_election_vetoed", Message: "local node is vetoed from leader election and scheduled routines", Detail: sanitizeHealthSingleLine(veto, 240)})
@@ -427,7 +428,7 @@ func (s *HTTPServer) computeHealthReport(ctx context.Context, stuckSec int, chec
 					lastChecked, hasLastChecked, refTime = ts, true, ts
 				}
 			}
-			effInterval := routineEffectiveInterval(sc, refTime)
+			effInterval := routineEffectiveIntervalWithDefault(sc, refTime, s.hub.DefaultLocation())
 			if effInterval <= 0 {
 				continue
 			}
@@ -636,6 +637,12 @@ func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, q
 	return healthTaskRunningSince(task)
 }
 func routineEffectiveInterval(sc config.ScheduleConfig, ref time.Time) time.Duration {
+	return routineEffectiveIntervalWithDefault(sc, ref, time.Local)
+}
+func routineEffectiveIntervalWithDefault(sc config.ScheduleConfig, ref time.Time, defaultLoc *time.Location) time.Duration {
+	if defaultLoc == nil {
+		defaultLoc = time.Local
+	}
 	var minInterval time.Duration
 	consider := func(d time.Duration) {
 		if d <= 0 {
@@ -651,8 +658,15 @@ func routineEffectiveInterval(sc config.ScheduleConfig, ref time.Time) time.Dura
 	}
 	if expr := strings.TrimSpace(sc.Cron); expr != "" {
 		if cs, err := config.ParseCron(expr); err == nil {
-			loc, err := config.ResolveLocation(sc.Timezone)
-			zzSet(err != nil || loc == nil, &loc, time.Local)
+			var loc *time.Location
+			if strings.TrimSpace(sc.Timezone) != "" {
+				if resolved, lerr := config.ResolveLocation(sc.Timezone); lerr == nil && resolved != nil {
+					loc = resolved
+				}
+			}
+			if loc == nil {
+				loc = defaultLoc
+			}
 			base := ref.In(loc)
 			if next1 := cs.Next(base); !next1.IsZero() {
 				d := next1.Sub(base)

@@ -34,11 +34,12 @@ type RoutineRuntimeStatus struct {
 	LastRun   *state.RoutineRun `json:"lastRun,omitempty"`
 }
 type scheduledJob struct {
-	key, botID string
-	spec       config.ScheduleConfig
-	cancel     context.CancelFunc
-	mu         sync.Mutex
-	nextAt     time.Time
+	key, botID  string
+	effectiveTZ string
+	spec        config.ScheduleConfig
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	nextAt      time.Time
 }
 
 func (j *scheduledJob) setNext(t time.Time) {
@@ -163,9 +164,11 @@ func (s *Scheduler) Sync() {
 		return
 	}
 	type wantEntry struct {
-		bot  config.BotConfig
-		spec config.ScheduleConfig
+		bot         config.BotConfig
+		spec        config.ScheduleConfig
+		effectiveTZ string
 	}
+	defaultTZ := s.defaultTimezone()
 	desired := make(map[string]wantEntry)
 	for _, bot := range s.hub.Bots() {
 		for _, sched := range bot.Schedules {
@@ -180,7 +183,7 @@ func (s *Scheduler) Sync() {
 			}
 			hasRunAt := false
 			if strings.TrimSpace(sched.RunAt) != "" {
-				loc := scheduleLocation(sched.Timezone)
+				loc := scheduleLocationWithDefault(sched.Timezone, defaultTZ)
 				if _, err := config.ParseRunAt(sched.RunAt, loc); err == nil {
 					hasRunAt = true
 				}
@@ -188,8 +191,12 @@ func (s *Scheduler) Sync() {
 			if !hasInterval && !hasDaily && !hasCron && !hasRunAt {
 				continue
 			}
+			effTZ := strings.TrimSpace(sched.Timezone)
+			if effTZ == "" {
+				effTZ = defaultTZ
+			}
 			key := jobKey(bot.ID, sched.EffectiveID())
-			desired[key] = wantEntry{bot: bot, spec: sched}
+			desired[key] = wantEntry{bot: bot, spec: sched, effectiveTZ: effTZ}
 		}
 	}
 	memCfg := s.hub.MemoryConfig()
@@ -200,7 +207,7 @@ func (s *Scheduler) Sync() {
 		return
 	}
 	for key, job := range s.jobs {
-		if want, ok := desired[key]; !ok || !scheduleConfigsEqual(job.spec, want.spec) {
+		if want, ok := desired[key]; !ok || !scheduleConfigsEqual(job.spec, want.spec) || job.effectiveTZ != want.effectiveTZ {
 			job.cancel()
 			delete(s.jobs, key)
 			delete(s.watchFailState, key)
@@ -221,7 +228,7 @@ func (s *Scheduler) Sync() {
 			continue
 		}
 		jctx, cancel := context.WithCancel(s.ctx)
-		job := &scheduledJob{key: key, botID: want.bot.ID, spec: want.spec, cancel: cancel, nextAt: initNext}
+		job := &scheduledJob{key: key, botID: want.bot.ID, effectiveTZ: want.effectiveTZ, spec: want.spec, cancel: cancel, nextAt: initNext}
 		s.jobs[key] = job
 		s.wg.Add(1)
 		go s.runJob(jctx, job, initInterval, initDaily, initCron, initOnce, initNext)
@@ -338,8 +345,27 @@ var (
 	schedLocCache   = make(map[string]*time.Location)
 )
 
+func (s *Scheduler) defaultTimezone() string {
+	if s == nil || s.hub == nil {
+		return ""
+	}
+	return s.hub.DefaultTimezone()
+}
+func (s *Scheduler) defaultLocation() *time.Location {
+	if s == nil || s.hub == nil {
+		return time.Local
+	}
+	return s.hub.DefaultLocation()
+}
 func scheduleLocation(tz string) *time.Location {
+	return scheduleLocationWithDefault(tz, "")
+}
+func scheduleLocationWithDefault(tz, defaultTZ string) *time.Location {
 	tz = strings.TrimSpace(tz)
+	fallbackTZ := strings.TrimSpace(defaultTZ)
+	if tz == "" {
+		tz = fallbackTZ
+	}
 	if tz == "" {
 		return time.Local
 	}
@@ -352,7 +378,16 @@ func scheduleLocation(tz string) *time.Location {
 
 	loc, err := config.ResolveLocation(tz)
 	if err != nil || loc == nil {
-		return time.Local
+		fallbackLoc := time.Local
+		fallbackName := "Local"
+		if fallbackTZ != "" && fallbackTZ != tz {
+			if fl, ferr := config.ResolveLocation(fallbackTZ); ferr == nil && fl != nil {
+				fallbackLoc = fl
+				fallbackName = fallbackTZ
+			}
+		}
+		log.Printf("[scheduler] WARN: invalid timezone %q (%v); falling back to %s", tz, err, fallbackName)
+		return fallbackLoc
 	}
 	schedLocCacheMu.Lock()
 	if len(schedLocCache) >= 128 {
@@ -428,7 +463,7 @@ func isPureOneShot(spec config.ScheduleConfig) bool {
 	return strings.TrimSpace(spec.RunAt) != "" && spec.EveryMinutes <= 0 && !parseDailyAt(spec.DailyAt) && strings.TrimSpace(spec.Cron) == ""
 }
 func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now time.Time) (intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
-	loc := scheduleLocation(spec.Timezone)
+	loc := scheduleLocationWithDefault(spec.Timezone, s.defaultTimezone())
 	if spec.EveryMinutes > 0 {
 		intervalNext = nextAlignedInterval(now, spec.EveryMinutes)
 	}
@@ -496,7 +531,7 @@ func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() tim
 }
 func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
 	defer s.wg.Done()
-	loc, hasDaily, lastDailyDate := scheduleLocation(job.spec.Timezone), parseDailyAt(job.spec.DailyAt), ""
+	loc, hasDaily, lastDailyDate := scheduleLocationWithDefault(job.spec.Timezone, s.defaultTimezone()), parseDailyAt(job.spec.DailyAt), ""
 	if hasDaily {
 		today := formatDateYYYYMMDD(s.currentTime().In(loc))
 		zzSet(s.hub.HasDailyRunOnDateInLocation(job.botID, job.spec.EffectiveID(), today, loc), &lastDailyDate, today)
@@ -700,13 +735,23 @@ func nextAlignedInterval(now time.Time, everyMinutes int) time.Time {
 	return now.UTC().Truncate(d).Add(d)
 }
 func buildRoutineSlotKey(botID, rid string, sched config.ScheduleConfig, slotAt time.Time, slotKind string) string {
-	kind, tsFmt := inferSlotKind(sched, slotKind), "2006-01-02T15:04"
-	zzSet(kind == "once" || (kind == "cron" && isSubMinuteCron(sched.Cron)), &tsFmt, "2006-01-02T15:04:05")
-	if kind == "interval" && sched.EveryMinutes > 0 {
-		slotAt = slotAt.UTC().Truncate(time.Duration(sched.EveryMinutes) * time.Minute)
-	}
+	return buildRoutineSlotKeyInTZ(botID, rid, sched, slotAt, slotKind, "")
+}
+func buildRoutineSlotKeyInTZ(botID, rid string, sched config.ScheduleConfig, slotAt time.Time, slotKind, defaultTZ string) string {
+	kind := inferSlotKind(sched, slotKind)
 	var tsBuf [24]byte
-	stamp := slotAt.UTC().AppendFormat(tsBuf[:0], tsFmt)
+	var stamp []byte
+	if kind == "daily" {
+		loc := scheduleLocationWithDefault(sched.Timezone, defaultTZ)
+		stamp = slotAt.In(loc).AppendFormat(tsBuf[:0], "2006-01-02")
+	} else {
+		tsFmt := "2006-01-02T15:04"
+		zzSet(kind == "once" || (kind == "cron" && isSubMinuteCron(sched.Cron)), &tsFmt, "2006-01-02T15:04:05")
+		if kind == "interval" && sched.EveryMinutes > 0 {
+			slotAt = slotAt.UTC().Truncate(time.Duration(sched.EveryMinutes) * time.Minute)
+		}
+		stamp = slotAt.UTC().AppendFormat(tsBuf[:0], tsFmt)
+	}
 	hasKind := kind == "once" || kind == "daily" || kind == "interval" || kind == "cron"
 	total := len(botID) + 1 + len(rid) + 1 + len(stamp)
 	if hasKind {
@@ -786,7 +831,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	slotKey := ""
 	if trigger == "schedule" {
-		slotKey = buildRoutineSlotKey(botID, rid, sched, slotAt, effectiveSlotKind)
+		slotKey = buildRoutineSlotKeyInTZ(botID, rid, sched, slotAt, effectiveSlotKind, s.defaultTimezone())
 		if !s.shouldRunScheduled(ctx, bot, sched, slotKey, effectiveSlotKind) {
 			return nil, nil
 		}

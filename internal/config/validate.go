@@ -112,6 +112,13 @@ func ValidateConfigSchemaAndUnknownFields(rawBytes []byte, cfg *HubConfig) (warn
 	if cfg != nil && cfg.SchemaVersion > CurrentConfigSchemaVersion {
 		vetoReason = fmt.Sprintf("schema_version_too_new: bots.json schemaVersion %d > supported %d", cfg.SchemaVersion, CurrentConfigSchemaVersion)
 	}
+	if cfg != nil {
+		if tz := strings.TrimSpace(cfg.DefaultTimezone); tz != "" {
+			if _, err := NormalizeTimezone(tz); err != nil {
+				warnings = append(warnings, fmt.Sprintf("invalid defaultTimezone %q: %v", tz, err))
+			}
+		}
+	}
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(rawBytes, &root); err != nil {
 		return nil, vetoReason

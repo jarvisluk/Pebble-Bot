@@ -511,6 +511,7 @@ type handoffWindowOpts struct {
 	Messages    []state.ChatMessage
 	TotalBefore,
 	MaxChars int
+	Loc *time.Location
 }
 
 const (
@@ -564,7 +565,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	lens := make([]int, len(candidates))
 	totalChars := 0
 	for i, m := range candidates {
-		lines[i] = formatSeedMessageLine(m)
+		lines[i] = formatSeedMessageLineInLocation(m, opts.Loc)
 		lens[i] = utf8.RuneCountInString(lines[i])
 		totalChars += lens[i]
 		if i > 0 {
@@ -670,7 +671,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	if totalOmitted > 0 {
 		currentLen := utf8.RuneCountInString(strings.Join(outLines, "\n"))
 		if remain := maxChars - currentLen - 1; remain > 40 {
-			pointer := formatOmittedHandoffCatalog(opts.SessionID, totalOmitted, omittedMsgs, omittedIDs, remain)
+			pointer := formatOmittedHandoffCatalogInLocation(opts.SessionID, totalOmitted, omittedMsgs, omittedIDs, remain, opts.Loc)
 			if utf8.RuneCountInString(pointer) > remain {
 				pointer = truncateRunes(pointer, remain)
 			}
@@ -680,6 +681,9 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	return strings.Join(outLines, "\n"), selectedCount
 }
 func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs []state.ChatMessage, omittedIDs []string, maxRunes int) string {
+	return formatOmittedHandoffCatalogInLocation(sessionID, totalOmitted, omittedMsgs, omittedIDs, maxRunes, time.Local)
+}
+func formatOmittedHandoffCatalogInLocation(sessionID string, totalOmitted int, omittedMsgs []state.ChatMessage, omittedIDs []string, maxRunes int, loc *time.Location) string {
 	base := formatOmittedHandoffPointer(sessionID, totalOmitted, omittedIDs)
 	if len(omittedMsgs) == 0 || maxRunes < 320 {
 		return base
@@ -697,7 +701,7 @@ func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs
 		}
 		ts := ""
 		if parsed, ok := parseTimestamp(m.CreatedAt); ok {
-			ts = "[" + parsed.In(time.Local).Format("01-02 15:04") + "] "
+			ts = "[" + formatMessageTimestamp(parsed, loc) + "] "
 		}
 		summary := firstLineSummary(txt, handoffCatalogEntryMaxRune)
 		toolPart := ""

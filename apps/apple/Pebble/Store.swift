@@ -34,7 +34,18 @@ final class HubStore {
     var trashedBots: [TrashedBotSummary] = []; var msgs: [String: [ChatMessage]] = [:]; @ObservationIgnored var liveMessageIds: [String: Set<String>] = [:]; var messageSyncSeq: [String: Int] = [:]; var loadingMessageBots: Set<String> = []
     var last: [String: ChatMessage] = [:] { didSet { lastRevision &+= 1 } }
     var unread: [String: Int] = [:] { didSet { if unread != oldValue { syncAppBadge() } } }
-    var isAppActive = true
+    var isAppActive = true {
+        didSet {
+            if isAppActive && !oldValue {
+                refreshDetectedTimezone()
+            }
+        }
+    }
+    var detectedTimezone: String = TimeZone.autoupdatingCurrent.identifier
+    var detectedTimezoneOffsetSec: Int = TimeZone.autoupdatingCurrent.secondsFromGMT()
+    var dismissedTimezonePairs: Set<String> = []
+    var timezoneSwitching: Bool = false
+    @ObservationIgnored private var timezoneObserver: NSObjectProtocol? = nil
     @ObservationIgnored var isMainWindowOpen = true
     @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
@@ -325,6 +336,31 @@ final class HubStore {
         return dismissedUpdateVersion != ver
     }
     func dismissUpdateBanner() { guard let ver = updateStatus?.latest?.version, !ver.isEmpty else { return }; dismissedUpdateVersion = ver; if !ephemeralPrefs { UserDefaults.standard.set(ver, forKey: "pebble.dismissedUpdate") } }
+    func refreshDetectedTimezone() {
+        NSTimeZone.resetSystemTimeZone()
+        let tz = TimeZone.current
+        let id = tz.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let off = tz.secondsFromGMT()
+        if detectedTimezone != id { detectedTimezone = id }
+        if detectedTimezoneOffsetSec != off { detectedTimezoneOffsetSec = off }
+    }
+    var activeTravelTimezoneChange: (from: String, to: String)? {
+        travelTimezoneChange(
+            defaultTimezone: settings?.defaultTimezone,
+            detectedTimezone: detectedTimezone,
+            dismissedPairs: dismissedTimezonePairs
+        )
+    }
+    func dismissTravelTimezone(from: String, to: String) {
+        let key = travelTimezonePairKey(from: from, to: to)
+        var next = dismissedTimezonePairs
+        next.insert(key)
+        dismissedTimezonePairs = next
+        if !ephemeralPrefs {
+            let trimmed = Array(next).sorted().suffix(50)
+            UserDefaults.standard.set(Array(trimmed), forKey: "pebble.tz.dismissedPairs")
+        }
+    }
     static func isLocalDesktopTarget(_ target: String, selfHostId: String = "", clusterActiveHostId: String = "") -> Bool { DesktopTargetResolver.isLocal(target: target, selfHostId: selfHostId, clusterActiveHostId: clusterActiveHostId) }
     func isLocalDesktopTarget(_ target: String) -> Bool { DesktopTargetResolver.isLocal(target: target, targets: cachedDesktopTargetDescriptors(), selfHostId: serverInfo?.hostId ?? "", clusterActiveHostId: clusterActiveHostId) }
     var effectiveClientSameHost: Bool? { desktopClientSameHost ?? serverInfo?.clientSameHost }
@@ -357,6 +393,13 @@ final class HubStore {
     func isSelfControlDesktopTarget(_ target: String) -> Bool { let ident = PlatformDesktopIdentityStore.shared.snapshot(); return DesktopTargetResolver.isSelfControl(target: target, targets: cachedDesktopTargetDescriptors(), selfHostId: serverInfo?.hostId ?? "", clusterActiveHostId: clusterActiveHostId, canHostLocalDesktop: platformCanHostLocalDesktop, clientSameHost: effectiveClientSameHost, managedLocal: managedMode && !managedIsRemote, managedRemote: managedMode && managedIsRemote, baseURL: baseURL, localClientHostId: ident.hostId, localClientNodeId: ident.nodeId) }
     init(autoConnect: Bool = true, managedMode: Bool = false, ephemeralPrefs: Bool = false, initialThemePref: String? = nil, initialLangPref: String? = nil) {
         self.managedMode = managedMode; self.ephemeralPrefs = ephemeralPrefs; let d = UserDefaults.standard; themePref = normalizeThemePref(initialThemePref ?? d.string(forKey: "bothub.theme")); langPref = initialLangPref ?? d.string(forKey: "bothub.lang") ?? "system"; tsBound = d.bool(forKey: "bothub.tsBound"); tsControlUrl = d.string(forKey: "bothub.tsControlUrl") ?? ""; showMenuBarIcon = d.object(forKey: "pebble.mac.showMenuBar") as? Bool ?? true; vaultBiometricLockEnabled = ephemeralPrefs ? false : PebbleVaultLockDefaults.resolve(defaults: d, key: "bothub.vaultBiometricLockEnabled"); dismissedUpdateVersion = d.string(forKey: "pebble.dismissedUpdate") ?? ""
+        if !ephemeralPrefs, let savedTzPairs = d.stringArray(forKey: "pebble.tz.dismissedPairs") {
+            dismissedTimezonePairs = Set(savedTzPairs)
+        }
+        refreshDetectedTimezone()
+        timezoneObserver = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshDetectedTimezone() }
+        }
         PlatformAppearance.shared.apply(themePref: themePref)
         L.lang = lang
         #if os(iOS)

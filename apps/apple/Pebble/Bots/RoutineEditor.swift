@@ -1,4 +1,168 @@
 import SwiftUI
+
+let commonIANATimezones: [String] = [
+    "Asia/Shanghai",
+    "Asia/Taipei",
+    "Asia/Tokyo",
+    "Asia/Seoul",
+    "Asia/Singapore",
+    "America/Los_Angeles",
+    "America/New_York",
+    "Europe/London",
+    "Europe/Berlin",
+    "UTC"
+]
+
+func travelTimezonePairKey(from: String, to: String) -> String {
+    "\(from.trimmingCharacters(in: .whitespacesAndNewlines))->\(to.trimmingCharacters(in: .whitespacesAndNewlines))"
+}
+
+func travelTimezoneChange(
+    defaultTimezone: String?,
+    detectedTimezone: String?,
+    dismissedPairs: Set<String> = []
+) -> (from: String, to: String)? {
+    let from = (defaultTimezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let to = (detectedTimezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !from.isEmpty, !to.isEmpty, from != to else { return nil }
+    if dismissedPairs.contains(travelTimezonePairKey(from: from, to: to)) { return nil }
+    return (from, to)
+}
+
+func computeRoutineTimezoneImpact(
+    summary: RoutineTimezoneSummary?,
+    from: String,
+    to: String,
+    deviceOffsetSec: Int
+) -> (inheritCount: Int, pinnedFromCount: Int) {
+    guard let summary else { return (0, 0) }
+    let inheritCount = max(0, summary.inheritCount)
+    let fromTrim = from.trimmingCharacters(in: .whitespacesAndNewlines)
+    let toTrim = to.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fromOffset = summary.defaultTimezoneOffsetSec
+    var pinnedFromCount = 0
+    for entry in summary.pinned ?? [] {
+        let tz = entry.timezone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !tz.isEmpty, entry.count > 0 else { continue }
+        if tz == fromTrim {
+            pinnedFromCount += entry.count
+            continue
+        }
+        if tz == toTrim { continue }
+        if fromOffset != deviceOffsetSec && entry.utcOffsetSec == fromOffset {
+            pinnedFromCount += entry.count
+        }
+    }
+    return (inheritCount, pinnedFromCount)
+}
+
+struct TravelTimezoneBanner: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var embeddedInCard: Bool = false
+    @State private var syncPinned: Bool = false
+
+    var body: some View {
+        if let change = hub.activeTravelTimezoneChange {
+            let impact = computeRoutineTimezoneImpact(
+                summary: hub.settings?.routineTimezones,
+                from: change.from,
+                to: change.to,
+                deviceOffsetSec: hub.detectedTimezoneOffsetSec
+            )
+            let impactLine: String = {
+                if impact.inheritCount > 0 && impact.pinnedFromCount > 0 {
+                    return hub.t("tzTravelImpactBoth", ["inherit": impact.inheritCount, "pinned": impact.pinnedFromCount, "from": change.from])
+                }
+                if impact.inheritCount > 0 {
+                    return hub.t("tzTravelImpactInherit", ["n": impact.inheritCount])
+                }
+                if impact.pinnedFromCount > 0 {
+                    return hub.t("tzTravelImpactPinned", ["n": impact.pinnedFromCount, "from": change.from])
+                }
+                return ""
+            }()
+            let willSync = syncPinned && impact.pinnedFromCount > 0
+            let confirmLabel = willSync
+                ? hub.t("tzTravelConfirmActionAndSync", ["n": impact.pinnedFromCount])
+                : hub.t("tzTravelConfirmAction", ["to": change.to])
+            let content = VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: "globe")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.text2)
+                        .accessibilityHidden(true)
+                    Text(hub.t("tzTravelConfirmTitle"))
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.text)
+                }
+                Text(hub.t("tzTravelConfirmBody", ["from": change.from, "to": change.to]))
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                if !impactLine.isEmpty {
+                    Text(impactLine)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                }
+                if impact.pinnedFromCount > 0 {
+                    Toggle(isOn: $syncPinned) {
+                        Text(hub.t("tzTravelSyncPinnedToggle", ["n": impact.pinnedFromCount, "from": change.from]))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(platformSwitchControlSize)
+                    .tint(p.sageInk)
+                    .disabled(hub.timezoneSwitching)
+                }
+                FlowLayout(spacing: 8) {
+                    Button(hub.t("tzTravelKeepCurrent", ["from": change.from])) {
+                        hub.dismissTravelTimezone(from: change.from, to: change.to)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(hub.timezoneSwitching)
+                    Button(confirmLabel) {
+                        let syncMode = willSync ? "inherit" : "none"
+                        let syncedCount = impact.pinnedFromCount
+                        Task {
+                            do {
+                                try await hub.setDefaultTimezone(change.to, migrateFrom: change.from, syncPinnedRoutines: syncMode)
+                                if willSync {
+                                    hub.showToast(hub.t("tzTravelSwitchedWithSync", ["to": change.to, "n": syncedCount]))
+                                } else {
+                                    hub.showToast(hub.t("tzTravelSwitched", ["to": change.to]))
+                                }
+                            } catch {
+                                hub.showToast(errText(error, hub.t("defaultTimezoneSaveFailed")))
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: hub.timezoneSwitching)
+                    .controlSize(platformControlSize)
+                    .disabled(hub.timezoneSwitching)
+                }
+            }
+            .onChange(of: "\(change.from)->\(change.to)") { _, _ in
+                syncPinned = false
+            }
+
+            if embeddedInCard {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                content
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.card)
+            }
+        }
+    }
+}
+
 struct RoutineEditor: View {
     @Environment(HubStore.self) private var hub; @Environment(\.dismiss) private var dismiss; @Environment(\.palette) private var p; var botId: String
     var routine: RoutineItem?
@@ -90,7 +254,35 @@ struct RoutineEditor: View {
                 }
                 Section {
                     DisclosureGroup(isExpanded: $showAdvanced) {
-                        if draft.mode.supportsTimezone { HubFormField(label: hub.t("rtTimezone")) { TextField(hub.t("rtTimezone"), text: $draft.timezone, prompt: Text(hub.t("rtTimezonePh"))).monoInput() } }
+                        if draft.mode.supportsTimezone {
+                            HubFormField(label: hub.t("rtTimezone")) {
+                                HStack(spacing: 8) {
+                                    TextField(hub.t("rtTimezone"), text: $draft.timezone, prompt: Text(hub.t("rtTimezonePh"))).monoInput()
+                                    Menu {
+                                        Button(hub.t("rtTimezoneInheritOption")) { draft.timezone = "" }
+                                        Divider()
+                                        ForEach(commonIANATimezones, id: \.self) { tz in
+                                            Button {
+                                                draft.timezone = tz
+                                            } label: {
+                                                if draft.timezone.trimmingCharacters(in: .whitespacesAndNewlines) == tz {
+                                                    Label(tz, systemImage: "checkmark")
+                                                } else {
+                                                    Text(tz)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "globe")
+                                            .foregroundStyle(p.accent)
+                                            .hubTouchTarget()
+                                    }
+                                    .menuIndicator(.hidden)
+                                    .accessibilityLabel(hub.t("rtTimezone"))
+                                    .help(hub.t("rtTimezone"))
+                                }
+                            }
+                        }
                         if draft.mode.supportsWatch {
                             HubFormField(label: hub.t("rtWatchCommand")) { TextField(hub.t("rtWatchCommand"), text: $draft.watchCommand, prompt: Text(hub.t("rtWatchCommandPh"))).monoInput() }
                             if !draft.watchCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { HubInlineField(label: hub.t("rtWatchTimeoutSec")) { TextField(hub.t("rtWatchTimeoutSec"), text: $draft.watchTimeoutSec, prompt: Text("30")).monoInput().numberPadKeyboard() } }

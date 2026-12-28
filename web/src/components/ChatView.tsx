@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'; import type { ActiveDesktopTarget, BotStatus, BotTask, ChatMessage, DeferredWakeup, HarnessInfo, MessageMedia, MessageReplyTo, NodeInfo, PendingApproval, PendingAttachment, PendingQuestion, PendingSecretRequest, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, Ripple, SecretRespondPayload, SettingsData, StageRef, TakeoverRequest, ToastAction } from '../types'; import { cancelWakeup, deleteBotQueueItem, fireWakeupNow, listWakeups, resumeBotQueue, steerBotQueueItem, updateBotQueueItem } from '../lib/api'; import { chatOutboxStore, projectChatMessages } from '../lib/chatOutbox'; import { orderMessagesForDisplay } from '../lib/chatTimeline'; import { countNewSince, firstSyncedNewMessageId, shouldFollowHistorySync } from '../lib/chatSearch'; import { botDraftKey, chatDraftStore } from '../lib/chatDrafts'; import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats'; import type { HashRouteScrollRequest } from '../lib/hashRoute'; import { translate } from '../lib/i18n'; import type { LiveTurnState } from '../lib/liveTurn'; import { useLiveTurn, useLiveTurnMeta } from '../lib/liveTurnStore'; import { prefersReducedMotion } from '../lib/reducedMotion'; import { extractDroppedFilesAsync, hasTransferFiles } from '../lib/composerFiles';
-import { shallowPropsEqual } from '../lib/reactMemo'; import { botColor, botThemeVars } from '../lib/theme'; import type { ViewDir, ViewState } from '../lib/useViewTransition'; import { ChatComposerController } from './chat/ChatComposerController'; import type { BotRuntimePatch } from './chat/ChatSettingsPopover'; import { ChatHeader } from './chat/ChatHeader'; import { ChatMessageList, type TimelineEntry } from './chat/ChatMessageList'; import { buildMessageReplyTarget } from './chat/MessageReplyUi'; import { findLatestVisibleMessage } from '../lib/composerPrediction'; import { subBotHeaderSummary } from '../lib/tasks'; import { isImageMedia, formatFileSize, MessageAttachments } from './chat/MessageAttachments'; const ChatSearchBar = lazy(() => import('./chat/ChatSearchBar').then((m) => ({ default: m.ChatSearchBar }))); const ForwardMessageModal = lazy(() => import('./chat/ForwardMessageModal').then((m) => ({ default: m.ForwardMessageModal }))); const TaskStrip = lazy(() => import('./chat/TaskStrip').then((m) => ({ default: m.TaskStrip }))); const WakeupModal = lazy(() => import('./chat/WakeupModal').then((m) => ({ default: m.WakeupModal }))); export { isImageMedia, formatFileSize, MessageAttachments }; const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASKS_MAP: Record<string, BotTask[]> = {}; const EMPTY_RIPPLES: Ripple[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const EMPTY_NODES: NodeInfo[] = []; const EMPTY_LIVE_TURN_MAP: Record<string, LiveTurnState> = {}; const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_WAKEUPS: DeferredWakeup[] = [];
+import { shallowPropsEqual } from '../lib/reactMemo'; import { botColor, botThemeVars } from '../lib/theme'; import type { ViewDir, ViewState } from '../lib/useViewTransition'; import { ChatComposerController } from './chat/ChatComposerController'; import type { BotRuntimePatch } from './chat/ChatSettingsPopover'; import { ChatHeader } from './chat/ChatHeader'; import { ChatMessageList, type TimelineEntry } from './chat/ChatMessageList'; import { buildMessageReplyTarget } from './chat/MessageReplyUi'; import { TravelTimezoneBanner, type TravelTimezoneConfirmOptions } from './TravelTimezoneBanner'; import { findLatestVisibleMessage } from '../lib/composerPrediction'; import { subBotHeaderSummary } from '../lib/tasks'; import { isImageMedia, formatFileSize, MessageAttachments } from './chat/MessageAttachments'; const ChatSearchBar = lazy(() => import('./chat/ChatSearchBar').then((m) => ({ default: m.ChatSearchBar }))); const ForwardMessageModal = lazy(() => import('./chat/ForwardMessageModal').then((m) => ({ default: m.ForwardMessageModal }))); const TaskStrip = lazy(() => import('./chat/TaskStrip').then((m) => ({ default: m.TaskStrip }))); const WakeupModal = lazy(() => import('./chat/WakeupModal').then((m) => ({ default: m.WakeupModal }))); export { isImageMedia, formatFileSize, MessageAttachments }; const EMPTY_TASKS: BotTask[] = []; const EMPTY_TASKS_MAP: Record<string, BotTask[]> = {}; const EMPTY_RIPPLES: Ripple[] = []; const EMPTY_TASK_TOOL_MAP: Record<string, string> = {}; const EMPTY_NODES: NodeInfo[] = []; const EMPTY_LIVE_TURN_MAP: Record<string, LiveTurnState> = {}; const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_WAKEUPS: DeferredWakeup[] = [];
 interface ChatViewProps {
   hidden: boolean;
   viewState: ViewState;
@@ -42,6 +42,12 @@ interface ChatViewProps {
   hasUnreadLatestStage?: boolean;
   inDesktopSidebar?: boolean;
   lang: ResolvedLang;
+  detectedTimezone?: string;
+  deviceUtcOffsetSec?: number;
+  dismissedTzPairs?: ReadonlySet<string> | null;
+  tzSwitching?: boolean;
+  onConfirmTravelTz?: (nextTimezone: string, opts: TravelTimezoneConfirmOptions) => void;
+  onDismissTravelTz?: (from: string, to: string) => void;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   scrollRequest?: HashRouteScrollRequest | null;
   pendingInsert?: { seq: number; botId?: string; text: string; } | null;
@@ -159,6 +165,12 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   hasUnreadLatestStage = false,
   inDesktopSidebar = false,
   lang,
+  detectedTimezone,
+  deviceUtcOffsetSec,
+  dismissedTzPairs,
+  tzSwitching = false,
+  onConfirmTravelTz,
+  onDismissTravelTz,
   inputRef,
   scrollRequest,
   pendingInsert,
@@ -283,6 +295,19 @@ const pendingWakeups = wakeups ?? activeBot?.pendingWakeups ?? EMPTY_WAKEUPS;
       <ChatHeader resolvedUiMode={resolvedUiMode} inDesktopSidebar={inDesktopSidebar} bots={bots} activeBot={activeBot} takeovers={takeovers} activeDeskTarget={activeDeskTarget} deskOpen={deskOpen} hasUnreadLatestStage={hasUnreadLatestStage} subBotSummary={headerSubBotSummary} lang={lang} onOpenMenu={onOpenMenu} onToggleDesktop={onToggleDesktop} onOpenStage={onOpenStage} onOpenDesktopTarget={onOpenDesktopTarget} onSwitchBackLocal={onSwitchBackLocal} onResolveTakeover={onResolveTakeover} detailOpen={detailOpen} onOpenDetail={onOpenDetail} onOpenBotInfo={onOpenBotInfo} onSelectBot={onSelectBot} onCloseDesktopChat={onCloseDesktopChat} onBackFromDesktop={onBackFromDesktop} searchOpen={searchOpen} onToggleSearch={canSearch ? (searchOpen ? closeSearch : openSearch) : undefined} />
 
       {canSearch && searchOpen && activeBot && (<Suspense fallback={null}><ChatSearchBar lang={lang} bots={bots} activeBot={activeBot} messages={projectedMessages} inputRef={searchInputRef} onQueryChange={setSearchQuery} onJump={jumpToMessage} onClose={closeSearch} /></Suspense>)}
+      {!inDesktopSidebar && onConfirmTravelTz && onDismissTravelTz && (
+        <TravelTimezoneBanner
+          defaultTimezone={settings?.defaultTimezone}
+          detectedTimezone={detectedTimezone}
+          deviceUtcOffsetSec={deviceUtcOffsetSec}
+          routineTimezones={settings?.routineTimezones}
+          dismissedPairs={dismissedTzPairs}
+          lang={lang}
+          saving={tzSwitching}
+          onConfirm={onConfirmTravelTz}
+          onDismiss={onDismissTravelTz}
+        />
+      )}
 
       <div className="main-split">
         <div ref={chatColRef} className={`chat-col${dragging ? ' dragging' : ''}`} onDragEnter={(e) => { if (!activeBot || !hasTransferFiles(e.dataTransfer)) return; e.preventDefault(); dragDepthRef.current += 1; setDragging(true); }} onDragOver={(e) => { if (!activeBot || !hasTransferFiles(e.dataTransfer)) return; e.preventDefault(); try { e.dataTransfer.dropEffect = 'copy'; } catch {} }} onDragLeave={() => { if (dragDepthRef.current <= 0) return; dragDepthRef.current -= 1; if (dragDepthRef.current === 0) setDragging(false); }} onDrop={(e) => { if (!activeBot || !hasTransferFiles(e.dataTransfer)) return; e.preventDefault(); dragDepthRef.current = 0; setDragging(false); void extractDroppedFilesAsync(e.nativeEvent).then((files) => { if (files.length > 0) { uploadFilesRef.current?.(files); } }); }}>

@@ -89,6 +89,7 @@ struct BotListView: View {
         if showConnectionBanner { statusBannerCard(fill: hub.connState == .error ? p.pink : p.s1, isCompactList: isCompactList) { connectionBanner }.transition(.opacity) }
         if hub.showCompatBanner { statusBannerCard(fill: hub.isClientUpgradeRequired ? p.pink : p.s1, isCompactList: isCompactList) { compatBanner } }
         if hub.showUpdateBanner { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { updateBanner } }
+        if isCompactList && hub.activeTravelTimezoneChange != nil { statusBannerCard(fill: p.s1, isCompactList: true) { TravelTimezoneBanner(embeddedInCard: true) } }
         if hub.totalRoutineErrors > 0 { statusBannerCard(fill: p.pink, isCompactList: isCompactList) { routineErrorBanner } }
         if includeTakeover, let to = hub.takeovers.first { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { takeoverCard(to) } }
     }

@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/protocol"
 	"cmp"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"strconv"
@@ -1625,6 +1626,8 @@ type HubConfig struct {
 	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
+	DefaultTimezone                 string                  `json:"defaultTimezone,omitempty"`
+	DefaultTimezoneUpdatedAt        string                  `json:"defaultTimezoneUpdatedAt,omitempty"`
 	CoordinatorCanApprove           *bool                   `json:"coordinatorCanApprove,omitempty"`
 	CoordinatorCanApproveUpdatedAt  string                  `json:"coordinatorCanApproveUpdatedAt,omitempty"`
 	StrictHarnessIsolation              *bool                   `json:"strictHarnessIsolation,omitempty"`
@@ -1709,6 +1712,112 @@ func (c *HubConfig) EffectiveDefaultRunningSendMode() string {
 		}
 	}
 	return RunningSendModeSteer
+}
+
+const (
+	RoutineTimezoneSyncNone    = "none"
+	RoutineTimezoneSyncInherit = "inherit"
+	RoutineTimezoneSyncSet     = "set"
+)
+
+func NormalizeRoutineTimezoneSyncMode(mode string) (string, error) {
+	switch cleanLowerASCII(mode) {
+	case "", RoutineTimezoneSyncNone:
+		return RoutineTimezoneSyncNone, nil
+	case RoutineTimezoneSyncInherit:
+		return RoutineTimezoneSyncInherit, nil
+	case RoutineTimezoneSyncSet:
+		return RoutineTimezoneSyncSet, nil
+	default:
+		return "", fmt.Errorf("invalid syncPinnedRoutines %q (must be \"none\", \"inherit\", or \"set\")", mode)
+	}
+}
+func NormalizeTimezone(tz string) (string, error) {
+	trimmed := strings.TrimSpace(tz)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.EqualFold(trimmed, "local") {
+		return "", fmt.Errorf("invalid timezone %q: use an explicit IANA timezone name or leave empty", trimmed)
+	}
+	if _, err := ResolveLocation(trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
+}
+func (s ScheduleConfig) UsesTimezone() bool {
+	return strings.TrimSpace(s.DailyAt) != "" || strings.TrimSpace(s.Cron) != "" || strings.TrimSpace(s.RunAt) != ""
+}
+func (c *HubConfig) EffectiveDefaultTimezone() string {
+	if c != nil {
+		if tz := strings.TrimSpace(c.DefaultTimezone); tz != "" {
+			if norm, err := NormalizeTimezone(tz); err == nil && norm != "" {
+				return norm
+			} else if err != nil {
+				log.Printf("[config] WARN: invalid defaultTimezone %q (%v); falling back to node local timezone", tz, err)
+			}
+		}
+	}
+	return ""
+}
+func (c *HubConfig) EffectiveDefaultLocation() *time.Location {
+	if c != nil {
+		if tz := strings.TrimSpace(c.DefaultTimezone); tz != "" {
+			if norm, err := NormalizeTimezone(tz); err == nil && norm != "" {
+				if loc, lerr := ResolveLocation(norm); lerr == nil && loc != nil {
+					return loc
+				}
+			} else if err != nil {
+				log.Printf("[config] WARN: invalid defaultTimezone %q (%v); falling back to node local timezone", tz, err)
+			}
+		}
+	}
+	return time.Local
+}
+func TimezoneMatchesMigrationSource(routineTZ, fromTZ, toTZ string, ref time.Time) bool {
+	rtz := strings.TrimSpace(routineTZ)
+	if rtz == "" {
+		return false
+	}
+	ftz := strings.TrimSpace(fromTZ)
+	ttz := strings.TrimSpace(toTZ)
+	if ftz != "" && rtz == ftz {
+		return true
+	}
+	if ttz != "" && rtz == ttz {
+		return false
+	}
+	if ref.IsZero() {
+		ref = time.Now()
+	}
+	locR, err := ResolveLocation(rtz)
+	if err != nil || locR == nil {
+		return false
+	}
+	var locFrom *time.Location
+	if ftz != "" {
+		if lf, lerr := ResolveLocation(ftz); lerr == nil && lf != nil {
+			locFrom = lf
+		} else {
+			return false
+		}
+	} else {
+		locFrom = time.Local
+	}
+	_, offR := ref.In(locR).Zone()
+	_, offFrom := ref.In(locFrom).Zone()
+	if offR != offFrom {
+		return false
+	}
+	if ttz != "" {
+		if locTo, lerr := ResolveLocation(ttz); lerr == nil && locTo != nil {
+			_, offTo := ref.In(locTo).Zone()
+			if offTo == offFrom {
+				return false
+			}
+		}
+	}
+	return true
 }
 func (c *HubConfig) EffectiveStrictHarnessIsolation() bool {
 	if c != nil && c.StrictHarnessIsolation != nil {

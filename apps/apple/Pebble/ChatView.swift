@@ -223,8 +223,8 @@ struct ChatView: View {
         }
     }
     @ViewBuilder private func topBanners(_ pal: BotPalette) -> some View {
-        let showConn = compact && !inDesktopSidebar && (hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting)); let showStandby = !inDesktopSidebar && hub.usingStandby; let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary; let takeover = hub.takeovers.first
-        if showConn || showStandby || showTemp || takeover != nil {
+        let showConn = compact && !inDesktopSidebar && (hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting)); let showStandby = !inDesktopSidebar && hub.usingStandby; let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary; let showTravelTz = !inDesktopSidebar && hub.activeTravelTimezoneChange != nil; let takeover = hub.takeovers.first
+        if showConn || showStandby || showTemp || showTravelTz || takeover != nil {
             VStack(spacing: 0) {
                 if showConn {
                     let isErr = hub.connState == .error
@@ -260,6 +260,7 @@ struct ChatView: View {
                         }.buttonStyle(.bordered)
                     }
                 }
+                if showTravelTz { TravelTimezoneBanner(embeddedInCard: false) }
                 if let to = takeover { takeoverBannerRow(to, pal: pal) }
                 Rectangle().fill(p.s2).frame(height: 0.5)
             }

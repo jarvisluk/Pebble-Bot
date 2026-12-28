@@ -177,6 +177,14 @@ class PebbleStore(context: Context) {
         internal set
     var dismissedUpdateVersion by mutableStateOf(prefs.getString("pebble.dismissedUpdate", "").orEmpty())
         internal set
+    var detectedTimezone by mutableStateOf(java.util.TimeZone.getDefault().id.trim())
+        internal set
+    var detectedTimezoneOffsetSec by mutableIntStateOf(java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000)
+        internal set
+    var dismissedTimezonePairs by mutableStateOf<Set<String>>(prefs.getStringSet("pebble.tz.dismissedPairs", emptySet())?.toSet() ?: emptySet())
+        internal set
+    var timezoneSwitching by mutableStateOf(false)
+        internal set
     var clientApkUpdateState by mutableStateOf<ClientApkUpdateState>(ClientApkUpdateState.Idle)
         internal set
     internal var clientApkUpdateJob: Job? = null
@@ -227,6 +235,27 @@ class PebbleStore(context: Context) {
     val showUpdateBanner: Boolean
         get() { if (isClientUpgradeRequired || !effectiveHasUpdate) return false; val ver = updateStatus?.latest?.version.orEmpty(); return ver.isNotEmpty() && dismissedUpdateVersion != ver }
     fun dismissUpdateBanner() { val ver = updateStatus?.latest?.version.orEmpty(); if (ver.isEmpty()) return; dismissedUpdateVersion = ver; if (!isEphemeralSession) { prefs.edit().putString("pebble.dismissedUpdate", ver).apply() } }
+    fun refreshDetectedTimezone() {
+        val tz = java.util.TimeZone.getDefault()
+        val id = tz.id.trim()
+        val offsetSec = tz.getOffset(System.currentTimeMillis()) / 1000
+        if (detectedTimezone != id) detectedTimezone = id
+        if (detectedTimezoneOffsetSec != offsetSec) detectedTimezoneOffsetSec = offsetSec
+    }
+    val activeTravelTimezoneChange: Pair<String, String>?
+        get() = travelTimezoneChange(
+            defaultTimezone = settings?.defaultTimezone,
+            detectedTimezone = detectedTimezone,
+            dismissedPairs = dismissedTimezonePairs,
+        )
+    fun dismissTravelTimezone(from: String, to: String) {
+        val next = dismissedTimezonePairs + travelTimezonePairKey(from, to)
+        dismissedTimezonePairs = next
+        if (!isEphemeralSession) {
+            val capped = next.sorted().takeLast(50).toSet()
+            prefs.edit().putStringSet("pebble.tz.dismissedPairs", capped).apply()
+        }
+    }
     val latestClientUpdateVersion: String
         get() = Companion.resolvePublishedClientUpdateVersion(
             currentVersion = ai.pebble.android.BuildConfig.VERSION_NAME,
@@ -632,7 +661,7 @@ class PebbleStore(context: Context) {
             messageEtags.remove(bid)
         }
     }
-    fun onActivityResumed() { inForeground = true; BotActivityService.stop(appContext) }
+    fun onActivityResumed() { inForeground = true; refreshDetectedTimezone(); BotActivityService.stop(appContext) }
     internal fun activeActivityBotNames(): List<String> { val activeIds = cloneActivity.activeBotIds(); return bots.filter { it.isBusy || it.id in activeIds }.map { it.displayName } }
     fun prepareBackgroundServiceForPause() { val busyNames = activeActivityBotNames(); if (isConnected && busyNames.isNotEmpty()) { BotActivityService.start(appContext, busyNames) } }
     internal fun clearActiveNotificationsAndService() { val botIds = (activeBusyBots + cloneActivity.activeBotIds() + bots.map { it.id }).toSet(); botNotifFlushJobs.values.forEach { it.cancel() }; botNotifFlushJobs.clear(); pendingNotifCloneTaskIds.clear(); botNotifThrottle.clearAll(); NotificationHelper.cancelAllActiveNotifications(context = appContext, botIds = botIds, takeoverIds = activeTakeoverIds.toList(), approvalIds = activeApprovalIds.toList()); activeBusyBots.clear(); cloneActivity.clear(); botSteps.clear(); activeTakeoverIds.clear(); activeApprovalIds.clear(); pendingNotificationInterrupts.clear(); BotActivityService.stop(appContext) }
@@ -855,7 +884,7 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
         landRippleMemberImpl(rippleId, alias, removeWorktree)
     suspend fun retireRippleMember(rippleId: String, alias: String, force: Boolean = false): BotTask =
         retireRippleMemberImpl(rippleId, alias, force)
-    suspend fun loadSettings(fresh: Boolean = false) : SettingsData = loadSettingsImpl(fresh); val resolvedUIMode: ResolvedUIMode get() = resolvedUIModeImpl; val visibleSettingsTabs: Set<String> get() = visibleSettingsTabsImpl; suspend fun saveUIMode(next: UIModeConfig): SettingsData = saveUIModeImpl(next); suspend fun loadModels(harness: String, force: Boolean = false) : List<String> = loadModelsImpl(harness, force); fun resetModelsCache() = resetModelsCacheImpl(); suspend fun saveModelsSettings(changed: Boolean, defaultHarness: String? = null, defaultPermissionMode: String? = null, defaultModel: String? = null, defaultModelsPatch: Map<String, String>? = null, subagentHarness: String? = null, subagentModel: String? = null, sessionContext: Map<String, Any?>? = null, backgroundModel: Map<String, Any?>? = null, botUpdates: List<BotModelUpdatePatch>) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, subagentHarness, subagentModel, sessionContext, backgroundModel, botUpdates); suspend fun setSubagentWorker(harness: String, model: String) = setSubagentWorkerImpl(harness, model); suspend fun testBackgroundModel(body: Map<String, Any?>): BackgroundModelTestResp = testBackgroundModelImpl(body); suspend fun saveSettings(patch: Map<String, Any?>): SettingsData = saveSettingsImpl(patch); suspend fun testVoicePolishModel(override: Map<String, Any?>? = null): BackgroundModelTestResp = testVoicePolishModelImpl(override); suspend fun polishVoiceTranscript(text: String, language: String, hotwords: List<String>): VoicePolishResult = polishVoiceTranscriptImpl(text, language, hotwords); suspend fun testVoiceASR(override: Map<String, Any?>? = null): VoiceASRTestResp = testVoiceASRImpl(override); suspend fun transcribeVoiceAudio(bytes: ByteArray, filename: String = "dictation.wav", mimeType: String = "audio/wav", language: String = "auto", hotwords: List<String> = emptyList()): VoiceTranscribeResult = transcribeVoiceAudioImpl(bytes, filename, mimeType, language, hotwords); suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode); suspend fun setStrictHarnessIsolation(enabled: Boolean) = setStrictHarnessIsolationImpl(enabled); suspend fun setComposerPredictionsEnabled(enabled: Boolean) = setComposerPredictionsEnabledImpl(enabled); suspend fun setPrimaryBot(botId: String) = setPrimaryBotImpl(botId)
+    suspend fun loadSettings(fresh: Boolean = false) : SettingsData = loadSettingsImpl(fresh); val resolvedUIMode: ResolvedUIMode get() = resolvedUIModeImpl; val visibleSettingsTabs: Set<String> get() = visibleSettingsTabsImpl; suspend fun saveUIMode(next: UIModeConfig): SettingsData = saveUIModeImpl(next); suspend fun loadModels(harness: String, force: Boolean = false) : List<String> = loadModelsImpl(harness, force); fun resetModelsCache() = resetModelsCacheImpl(); suspend fun saveModelsSettings(changed: Boolean, defaultHarness: String? = null, defaultPermissionMode: String? = null, defaultModel: String? = null, defaultModelsPatch: Map<String, String>? = null, subagentHarness: String? = null, subagentModel: String? = null, sessionContext: Map<String, Any?>? = null, backgroundModel: Map<String, Any?>? = null, botUpdates: List<BotModelUpdatePatch>) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, subagentHarness, subagentModel, sessionContext, backgroundModel, botUpdates); suspend fun setSubagentWorker(harness: String, model: String) = setSubagentWorkerImpl(harness, model); suspend fun testBackgroundModel(body: Map<String, Any?>): BackgroundModelTestResp = testBackgroundModelImpl(body); suspend fun saveSettings(patch: Map<String, Any?>): SettingsData = saveSettingsImpl(patch); suspend fun testVoicePolishModel(override: Map<String, Any?>? = null): BackgroundModelTestResp = testVoicePolishModelImpl(override); suspend fun polishVoiceTranscript(text: String, language: String, hotwords: List<String>): VoicePolishResult = polishVoiceTranscriptImpl(text, language, hotwords); suspend fun testVoiceASR(override: Map<String, Any?>? = null): VoiceASRTestResp = testVoiceASRImpl(override); suspend fun transcribeVoiceAudio(bytes: ByteArray, filename: String = "dictation.wav", mimeType: String = "audio/wav", language: String = "auto", hotwords: List<String> = emptyList()): VoiceTranscribeResult = transcribeVoiceAudioImpl(bytes, filename, mimeType, language, hotwords); suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode); suspend fun setDefaultTimezone(tz: String, migrateFrom: String? = null, syncPinnedRoutines: String? = null): SettingsData = setDefaultTimezoneImpl(tz, migrateFrom, syncPinnedRoutines); suspend fun setStrictHarnessIsolation(enabled: Boolean) = setStrictHarnessIsolationImpl(enabled); suspend fun setComposerPredictionsEnabled(enabled: Boolean) = setComposerPredictionsEnabledImpl(enabled); suspend fun setPrimaryBot(botId: String) = setPrimaryBotImpl(botId)
     suspend fun saveSessionContext(autoRotate: Boolean, preExpiryWarmCompact: Boolean = false, recentMessages: Int, minRotateTokens: Int, seedMaxChars: Int, fallbackTtlSec: Int, showContextStats: Boolean = false, contextWindowTokens: Int = 0, autoCompactThresholdPct: Int = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT) = saveSessionContextImpl(autoRotate = autoRotate, preExpiryWarmCompact = preExpiryWarmCompact, recentMessages = recentMessages, minRotateTokens = minRotateTokens, seedMaxChars = seedMaxChars, fallbackTtlSec = fallbackTtlSec, showContextStats = showContextStats, contextWindowTokens = contextWindowTokens, autoCompactThresholdPct = autoCompactThresholdPct); suspend fun saveSessionContextPatch(patch: Map<String, Any?>) = saveSessionContextPatchImpl(patch); suspend fun loadContextStats(botId: String? = null, days: Int = 30, limit: Int = 20): ContextStatsSummary = loadContextStatsImpl(botId, days, limit); suspend fun loadCacheWindows(): CacheWindowsResponse = loadCacheWindowsImpl(); suspend fun startCacheProbe(harness: String, model: String, provider: String? = null, botId: String? = null): CacheProbeJob = startCacheProbeImpl(harness, model, provider, botId); suspend fun cancelCacheProbe(profileKey: String): Boolean = cancelCacheProbeImpl(profileKey); suspend fun deleteCacheProfile(profileKey: String): Boolean = deleteCacheProfileImpl(profileKey); suspend fun saveSharedUserMd(content: String) = saveSharedUserMdImpl(content)
     suspend fun loadPeerHarnesses(peerId: String? = null, fresh: Boolean = false): PeerHarnessesResponse =
         loadPeerHarnessesImpl(peerId, fresh)

@@ -20,6 +20,7 @@ import { translate } from '../../lib/i18n';
 import { shallowPropsEqual } from '../../lib/reactMemo';
 import { resolveClientUIMode } from '../../lib/uiMode';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
+import type { TravelTimezoneConfirmOptions } from '../TravelTimezoneBanner';
 import type { BotsSubTab } from './BotsTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
 import type { ContextSubTab } from './ContextTab';
@@ -87,6 +88,12 @@ interface SettingsViewProps {
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated: (s: SettingsData) => void;
+  detectedTimezone?: string;
+  deviceUtcOffsetSec?: number;
+  dismissedTzPairs?: ReadonlySet<string> | null;
+  tzSwitching?: boolean;
+  onSwitchDefaultTimezone?: (nextTimezone: string, opts?: TravelTimezoneConfirmOptions) => Promise<void>;
+  onDismissTravelTz?: (from: string, to: string) => void;
   onReloadSettings: (fresh?: boolean) => Promise<SettingsData>;
   onReloadBots: () => Promise<void>;
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
@@ -158,6 +165,12 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   onToast,
   onConfirm,
   onSettingsUpdated,
+  detectedTimezone = '',
+  deviceUtcOffsetSec,
+  dismissedTzPairs,
+  tzSwitching = false,
+  onSwitchDefaultTimezone,
+  onDismissTravelTz,
   onReloadSettings,
   onReloadBots,
   onLoadModels,
@@ -435,6 +448,9 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               bots={bots}
               primaryBotId={settings?.primaryBotId || ''}
               defaultRunningSendMode={settings?.defaultRunningSendMode || 'steer'}
+              defaultTimezone={settings?.defaultTimezone || ''}
+              detectedTimezone={detectedTimezone}
+              tzSaving={tzSwitching}
               composerPredictionsEnabled={settings?.composerPredictionsEnabled !== false}
               uiMode={settings?.uiMode}
               resolvedUiMode={resolvedUiMode}
@@ -445,6 +461,11 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               onLangChange={onLangChange}
               onPrimaryBotChange={handlePrimaryBotChange}
               onRunningSendModeChange={handleRunningSendModeChange}
+              onDefaultTimezoneChange={async (tz) => {
+                if (onSwitchDefaultTimezone) {
+                  await onSwitchDefaultTimezone(tz);
+                }
+              }}
               onComposerPredictionsChange={handleComposerPredictionsChange}
               onConfirm={onConfirm}
               onToast={onToast}
@@ -619,6 +640,12 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               modelNames={modelNames}
               routineRefreshSeq={routineRefreshSeq}
               lang={lang}
+              detectedTimezone={detectedTimezone}
+              deviceUtcOffsetSec={deviceUtcOffsetSec}
+              dismissedTzPairs={dismissedTzPairs}
+              tzSwitching={tzSwitching}
+              onConfirmTravelTz={onSwitchDefaultTimezone}
+              onDismissTravelTz={onDismissTravelTz}
               onToast={onToast}
               onConfirm={onConfirm}
               onLoadModels={onLoadModels}

@@ -34,7 +34,7 @@ func (s *Scheduler) allowRoutineTriage(key, errSig string, now time.Time) bool {
 	if s.triageState == nil {
 		s.triageState = make(map[string]routineTriageState)
 	}
-	st, today := s.triageState[key], now.In(time.Local).Format("2006-01-02")
+	st, today := s.triageState[key], now.In(s.defaultLocation()).Format("2006-01-02")
 	if st.dailyDate != today {
 		st.dailyDate, st.dailyCount = today, 0
 	}

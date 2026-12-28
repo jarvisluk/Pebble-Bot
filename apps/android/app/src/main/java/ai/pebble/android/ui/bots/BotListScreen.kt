@@ -253,6 +253,15 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                 }
             }
         }
+        if (compact && store.activeTravelTimezoneChange != null) {
+            item(key = "travel_timezone_notice", contentType = "banner") {
+                Surface(color = p.s1, shape = PebbleDimens.rowShape, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Box(modifier = Modifier.padding(12.dp)) {
+                        TravelTimezoneBanner(store = store, embeddedInCard = true)
+                    }
+                }
+            }
+        }
         val totalRoutineErrs = store.totalRoutineErrors
         if (totalRoutineErrs > 0) {
             item(key = "routine_errors_notice", contentType = "banner") {

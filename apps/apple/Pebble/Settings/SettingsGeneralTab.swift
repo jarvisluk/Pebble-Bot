@@ -208,6 +208,19 @@ struct SettingsGeneralTab: View {
         let predictionsOn = hub.settings?.composerPredictionsEnabled ?? true
         let currentPrimary = hub.settings?.primaryBotId ?? hub.bots.first(where: { $0.isPrimaryBot })?.id ?? hub.bots.first?.id ?? ""
         let botOptions: [(String, String)] = hub.bots.map { ($0.id, $0.displayName) }
+        let currentTz = (hub.settings?.defaultTimezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let detectedTz = hub.detectedTimezone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tzOptions: [(String, String)] = {
+            var out: [(String, String)] = [("", hub.t("defaultTimezoneFollowNode"))]
+            var seen = Set<String>([""])
+            for candidate in [currentTz, detectedTz] + commonIANATimezones {
+                let s = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty && seen.insert(s).inserted {
+                    out.append((s, s))
+                }
+            }
+            return out
+        }()
 
         Section {
             HubMenuPicker(
@@ -244,13 +257,46 @@ struct SettingsGeneralTab: View {
                     options: botOptions
                 )
             }
+            HubMenuPicker(
+                title: hub.t("defaultTimezoneLabel"),
+                selection: Binding<String>(
+                    get: { currentTz },
+                    set: { next in
+                        Task { @MainActor in
+                            do {
+                                try await hub.setDefaultTimezone(next)
+                                hub.showToast(hub.t("defaultTimezoneSaved"))
+                            } catch {
+                                hub.showToast(errText(error, hub.t("defaultTimezoneSaveFailed")))
+                            }
+                        }
+                    }
+                ),
+                options: tzOptions
+            )
+            .disabled(hub.timezoneSwitching)
+            if !detectedTz.isEmpty && detectedTz != currentTz {
+                Button(hub.t("defaultTimezoneUseDevice", ["tz": detectedTz])) {
+                    Task { @MainActor in
+                        do {
+                            try await hub.setDefaultTimezone(detectedTz)
+                            hub.showToast(hub.t("defaultTimezoneSaved"))
+                        } catch {
+                            hub.showToast(errText(error, hub.t("defaultTimezoneSaveFailed")))
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(hub.timezoneSwitching)
+            }
         } header: {
             Text(hub.t("conversationSection"))
         } footer: {
             Text(
                 hub.bots.isEmpty
-                    ? "\(modeDesc)\n\(hub.t("composerPredictionsDesc"))"
-                    : "\(modeDesc)\n\(hub.t("composerPredictionsDesc"))\n\(hub.t("primaryBotDesc"))"
+                    ? "\(modeDesc)\n\(hub.t("composerPredictionsDesc"))\n\(hub.t("defaultTimezoneDesc"))"
+                    : "\(modeDesc)\n\(hub.t("composerPredictionsDesc"))\n\(hub.t("primaryBotDesc"))\n\(hub.t("defaultTimezoneDesc"))"
             )
             .font(AppFont.font(.caption))
             .foregroundStyle(p.mute)
