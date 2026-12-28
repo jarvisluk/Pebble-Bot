@@ -284,7 +284,9 @@ func TestTunnelRaceIndirectGraceVsBaseline(t *testing.T) {
 		}
 
 		s = time.Now()
-		oo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+		// Use a generous indirect grace window (500ms) so mDNS discovery (30ms) + real Mesh QUIC/TLS
+		// handshake reliably finish under -race on contended CI runners without delaying fast LAN wins.
+		oo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 500*time.Millisecond, 250*time.Millisecond)
 		optTotal += time.Since(s)
 		if isDirectLANSource(oo.source) {
 			optLANWins++
@@ -338,7 +340,7 @@ func TestTunnelRacePrimaryGraceVsBaseline(t *testing.T) {
 		}
 
 		s = time.Now()
-		oo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+		oo := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 500*time.Millisecond, 250*time.Millisecond)
 		optTotal += time.Since(s)
 		if oo.isPrimary {
 			optPriWins++

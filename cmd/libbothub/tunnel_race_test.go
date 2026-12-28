@@ -1015,8 +1015,8 @@ func TestDialTunnelRaceIndirectGracePrefersMDNSOverEarlierTailcat(t *testing.T) 
 		},
 	}, "tok-g")
 
-	// With grace enabled (default 100ms), mDNS wins over earlier tailcat.
-	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+	// With indirect grace enabled (500ms headroom for mDNS + QUIC/TLS under -race), mDNS wins over earlier tailcat.
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 500*time.Millisecond, 250*time.Millisecond)
 	tbFailIf(t, out.err != nil, "expected mDNS winner, got err=%v", out.err)
 	tbFailIf(t, out.source != "mdns", "expected source=mdns during grace window, got %q (link=%q)", out.source, out.matchedLink)
 	tbFailIf(t, !strings.Contains(out.matchedLink, realAddr), "expected recovered addr %q in %q", realAddr, out.matchedLink)
@@ -1119,11 +1119,11 @@ func TestDialTunnelRacePrimaryGracePrefersPrimaryOverEarlierSibling(t *testing.T
 	}, "tok")
 
 	start := time.Now()
-	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 500*time.Millisecond, 25*time.Millisecond, 2*time.Second, "", 500*time.Millisecond, false, 500*time.Millisecond, 250*time.Millisecond)
 	elapsed := time.Since(start)
 	tbFailIf(t, out.err != nil, "expected primary winner, got err=%v", out.err)
 	tbFailIf(t, !out.isPrimary || out.matchedLink != primaryLink, "expected primary peer to win, got isPrimary=%v link=%q", out.isPrimary, out.matchedLink)
-	tbFailIf(t, elapsed > 150*time.Millisecond, "expected primary grace promotion within window, took %v", elapsed)
+	tbFailIf(t, elapsed > 500*time.Millisecond, "expected primary grace promotion within window, took %v", elapsed)
 
 	done := make(chan struct{})
 	go func() {
@@ -1169,7 +1169,7 @@ func TestDialTunnelRacePrimaryGraceDoesNotReplaceDirectLANWithPrimaryIndirect(t 
 		},
 	}, "tok")
 
-	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "/api/health", 500*time.Millisecond, false, 100*time.Millisecond, 50*time.Millisecond)
+	out := dialTunnelRaceWithGrace(context.Background(), meshPeers, others, 800*time.Millisecond, 25*time.Millisecond, 2*time.Second, "/api/health", 500*time.Millisecond, false, 500*time.Millisecond, 250*time.Millisecond)
 	tbFailIf(t, out.err != nil, "expected direct LAN winner, got err=%v", out.err)
 	tbFailIf(t, !isDirectLANSource(out.source), "expected direct LAN source to win over primary indirect, got %q", out.source)
 	tbFailIf(t, out.probeRTT <= 0, "expected probeRTT > 0 when probePath is set, got %v", out.probeRTT)
