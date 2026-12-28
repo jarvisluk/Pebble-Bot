@@ -363,7 +363,7 @@ private fun ToolBurstRow(store: PebbleStore, chips: List<String>, expanded: Bool
     var inspectingChip by remember { mutableStateOf<String?>(null) }
     val chipCap = if (compact) 2 else 3
     val overflow = if (!expanded && chips.size > chipCap) chips.size - chipCap else 0
-    val shownChips = if (overflow > 0) chips.take(chipCap) else chips
+    val shownChips = remember(chips, chipCap, overflow) { if (overflow > 0) chips.take(chipCap) else chips }
     if (expanded) {
         FlowRow(
             modifier = Modifier

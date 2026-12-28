@@ -258,6 +258,24 @@ internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredClo
         BotActivityNotificationPlan.None -> Unit
     }
 }
+internal fun filterPendingWakeups(items: List<DeferredWakeup>): List<DeferredWakeup> {
+    if (items.isEmpty()) return emptyList()
+    var allPending = true
+    for (i in items.indices) {
+        val status = items[i].status
+        if (status.isNotBlank() && status != "pending") {
+            allPending = false
+            break
+        }
+    }
+    if (allPending) return items
+    val out = ArrayList<DeferredWakeup>(items.size)
+    for (i in items.indices) {
+        val item = items[i]
+        if (item.status.isBlank() || item.status == "pending") out.add(item)
+    }
+    return out
+}
 private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, tok: String, seq: Int) {
     when (type) {
         "message" -> {
@@ -352,7 +370,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
         }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); wakeups[wakeupKey("bot", st.id)] = if (st.pendingWakeups.isEmpty()) emptyList() else st.pendingWakeups.filter { it.status.isBlank() || it.status == "pending" }
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); val wk = wakeupKey("bot", st.id); val nextWakeups = filterPendingWakeups(st.pendingWakeups); if (wakeups[wk] != nextWakeups) wakeups[wk] = nextWakeups
             if (st.isBusy && !st.compacting) {
                 liveTurnHandoffJobs.remove(st.id)?.cancel()
                 activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true)

@@ -334,9 +334,13 @@ internal fun tryParseHotControlMessage(text: String): DesktopControlMessage? {
             4 -> when {
                 text.regionMatches(keyStart, "type", 0, 4) -> {
                     val t = strVal ?: return null
-                    val low = t.lowercase()
-                    if (low != "input_ack" && low != "pong" && low != "cursor_shape") return null
-                    typeStr = low
+                    typeStr = when {
+                        t.equals("input_ack", ignoreCase = true) -> "input_ack"
+                        t.equals("focus_editable", ignoreCase = true) -> "focus_editable"
+                        t.equals("pong", ignoreCase = true) -> "pong"
+                        t.equals("cursor_shape", ignoreCase = true) -> "cursor_shape"
+                        else -> return null
+                    }
                 }
                 text.regionMatches(keyStart, "code", 0, 4) -> {
                     codeVal = strVal ?: boolVal?.toString() ?: longVal?.toString() ?: ""

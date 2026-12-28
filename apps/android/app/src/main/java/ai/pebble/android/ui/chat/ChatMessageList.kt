@@ -415,7 +415,19 @@ private fun CollabEntryPill(
 @Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onForwardMessage: ((ChatMessage) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailedMessage: ((ChatMessage) -> Unit)? = null, onDeleteFailedMessage: ((ChatMessage) -> Unit)? = null, onDismissKeyboard: (() -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 128.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
     val p = LocalPalette.current
     val expandedBubbleIds = store.expandedBubbleIds
-    val stageTaskIds = remember(timelineEntries) { buildSet { for (e in timelineEntries) { val m = (e as? TimelineEntry.Message)?.msg ?: continue; val st = m.stage ?: continue; if (m.role == "stage" && st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) { add(st.taskId) } } } }
+    val stageTaskIds = remember(timelineEntries) {
+        var set: HashSet<String>? = null
+        for (i in timelineEntries.indices) {
+            val m = (timelineEntries[i] as? TimelineEntry.Message)?.msg ?: continue
+            if (m.role != "stage") continue
+            val st = m.stage ?: continue
+            if (st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) {
+                val target = set ?: HashSet<String>(4).also { set = it }
+                target.add(st.taskId)
+            }
+        }
+        set ?: emptySet()
+    }
     val trailingLiveTasks by remember(store, botId, stageTaskIds) {
         derivedStateOf {
             store.tasks[botId].orEmpty().filter { tk -> tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds }

@@ -441,21 +441,33 @@ object SyntaxHighlighter {
         }
     }
 
-    private fun findSafeCodeSplitOffset(code: String, lang: String, startOffset: Int): Int {
+    internal fun findSafeCodeSplitOffset(code: String, lang: String, startOffset: Int): Int {
         val n = code.length
         if (startOffset >= n) return startOffset
         val isLineIndependent = lang == "yaml" || lang == "toml" || lang == "diff" ||
-            lang == "dockerfile" || lang == "makefile" || lang == "bash"
+            lang == "dockerfile" || lang == "makefile"
         if (isLineIndependent) {
             val lastNl = code.lastIndexOf('\n')
             return if (lastNl >= startOffset) lastNl + 1 else startOffset
         }
+        val cfg = CLIKE_CONFIGS[lang]
+        val isBash = lang == "bash"
+        val allowBlockComment = cfg?.blockComments ?: true
+        val allowSlashComment = cfg?.lineCommentSlash ?: true
+        val allowDashComment = cfg?.lineCommentDash ?: false
+        val allowHashComment = cfg?.hashComment ?: false
+        val allowTripleQuotes = cfg?.tripleQuotes ?: false
+        val allowBacktick = cfg?.backtickString ?: (cfg == null)
+        val allowSingleQuote = cfg?.singleQuoteString ?: false
+
         var safeSplit = startOffset
         var i = startOffset
         var inBlockComment = false
         var inTripleDouble = false
         var inTripleSingle = false
         var inBacktick = false
+        var inSingleQuote = false
+        var inDoubleQuote = false
         while (i < n) {
             val c = code[i]
             if (inBlockComment) {
@@ -493,48 +505,78 @@ object SyntaxHighlighter {
                 i += 1
                 continue
             }
-            if (c == '/' && i + 1 < n && code[i + 1] == '*') {
+            if (inSingleQuote) {
+                // In Bash, backslash does not escape inside single quotes.
+                if (!isBash && c == '\\' && i + 1 < n) { i += 2; continue }
+                if (c == '\'') {
+                    inSingleQuote = false
+                } else if (!isBash && c == '\n') {
+                    inSingleQuote = false
+                    safeSplit = i + 1
+                }
+                i += 1
+                continue
+            }
+            if (inDoubleQuote) {
+                if (c == '\\' && i + 1 < n) { i += 2; continue }
+                if (c == '"') {
+                    inDoubleQuote = false
+                } else if (!isBash && c == '\n') {
+                    inDoubleQuote = false
+                    safeSplit = i + 1
+                }
+                i += 1
+                continue
+            }
+            if (allowBlockComment && c == '/' && i + 1 < n && code[i + 1] == '*') {
                 inBlockComment = true
                 i += 2
                 continue
             }
-            if (c == '/' && i + 1 < n && code[i + 1] == '/') {
+            if (allowSlashComment && c == '/' && i + 1 < n && code[i + 1] == '/') {
                 val nl = code.indexOf('\n', i + 2)
                 if (nl < 0) break
                 safeSplit = nl + 1
                 i = nl + 1
                 continue
             }
-            if (lang == "python" && c == '#') {
+            if (allowDashComment && c == '-' && i + 1 < n && code[i + 1] == '-') {
+                val nl = code.indexOf('\n', i + 2)
+                if (nl < 0) break
+                safeSplit = nl + 1
+                i = nl + 1
+                continue
+            }
+            if (allowHashComment && c == '#') {
                 val nl = code.indexOf('\n', i + 1)
                 if (nl < 0) break
                 safeSplit = nl + 1
                 i = nl + 1
                 continue
             }
-            if (c == '"' && i + 2 < n && code[i + 1] == '"' && code[i + 2] == '"') {
+            if (allowTripleQuotes && c == '"' && i + 2 < n && code[i + 1] == '"' && code[i + 2] == '"') {
                 inTripleDouble = true
                 i += 3
                 continue
             }
-            if (c == '\'' && i + 2 < n && code[i + 1] == '\'' && code[i + 2] == '\'') {
+            if (allowTripleQuotes && c == '\'' && i + 2 < n && code[i + 1] == '\'' && code[i + 2] == '\'') {
                 inTripleSingle = true
                 i += 3
                 continue
             }
-            if (c == '`') {
+            if (allowBacktick && c == '`') {
                 inBacktick = true
                 i += 1
                 continue
             }
-            if (c == '"') {
+            if (allowSingleQuote && c == '\'') {
+                inSingleQuote = true
                 i += 1
-                while (i < n) {
-                    if (code[i] == '\\' && i + 1 < n) { i += 2; continue }
-                    if (code[i] == '"') { i += 1; break }
-                    if (code[i] == '\n') break
-                    i += 1
-                }
+                continue
+            }
+            if (c == '"') {
+                inDoubleQuote = true
+                i += 1
                 continue
             }
             if (c == '\n') {
