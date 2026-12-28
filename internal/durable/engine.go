@@ -168,7 +168,7 @@ func (e *Engine) RunTask(ctx context.Context, taskID string, fn TaskFunc, opts .
 		return nil, err
 	}
 	if len(steps) == 0 {
-		if _, err := e.CreateTask(ctx, taskID, nil); err != nil && !errors.Is(err, ErrTaskExists) {
+		if err := e.store.AppendStep(ctx, StepRecord{TaskID: taskID, EventKind: EventTaskCreated, State: StateQueued, LeaseEpoch: 0, OwnerPeer: e.ownerPeer, CreatedAt: e.now()}); err != nil {
 			return nil, err
 		}
 	} else {
@@ -360,6 +360,19 @@ type completedStepLoader interface {
 	LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error)
 }
 
+func formatApprovalIdemKey(taskID string, stepSeq uint64) string {
+	const mid = ":approval:"
+	var buf [64]byte
+	b := buf[:0]
+	if len(taskID)+len(mid)+20 > len(buf) {
+		b = make([]byte, 0, len(taskID)+len(mid)+20)
+	}
+	b = append(b, taskID...)
+	b = append(b, mid...)
+	b = strconv.AppendUint(b, stepSeq, 10)
+	return string(b)
+}
+
 func formatStepIdemKey(taskID string, stepSeq uint64) string {
 	var buf [64]byte
 	b := buf[:0]
@@ -495,7 +508,7 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 		if err != nil {
 			return ApprovalDecision{}, fmt.Errorf("marshal approval request: %w", err)
 		}
-		if err := e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventApprovalRequested, StepKind: "approval", State: StateAwaitingApproval, Status: StepStatusStarted, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: fmt.Sprintf("%s:approval:%d", taskID, stepSeq), Payload: payload, CreatedAt: e.now()}); err != nil {
+		if err := e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventApprovalRequested, StepKind: "approval", State: StateAwaitingApproval, Status: StepStatusStarted, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: formatApprovalIdemKey(taskID, stepSeq), Payload: payload, CreatedAt: e.now()}); err != nil {
 			return ApprovalDecision{}, err
 		}
 	} else {
@@ -573,7 +586,7 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 		sendAck(err)
 		return ApprovalDecision{}, fmt.Errorf("marshal approval decision: %w", err)
 	}
-	if err := e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventApprovalResolved, StepKind: "approval", Status: StepStatusDone, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: fmt.Sprintf("%s:approval:%d", taskID, stepSeq), Payload: decPayload, CreatedAt: e.now()}); err != nil {
+	if err := e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventApprovalResolved, StepKind: "approval", Status: StepStatusDone, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: formatApprovalIdemKey(taskID, stepSeq), Payload: decPayload, CreatedAt: e.now()}); err != nil {
 		sendAck(err)
 		return ApprovalDecision{}, err
 	}
@@ -649,7 +662,7 @@ func (e *Engine) SubmitApproval(ctx context.Context, taskID string, stepSeq uint
 	if err != nil {
 		return fmt.Errorf("marshal approval decision: %w", err)
 	}
-	return e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventApprovalResolved, StepKind: "approval", Status: StepStatusDone, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: fmt.Sprintf("%s:approval:%d", taskID, stepSeq), Payload: payload, CreatedAt: e.now()})
+	return e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventApprovalResolved, StepKind: "approval", Status: StepStatusDone, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: formatApprovalIdemKey(taskID, stepSeq), Payload: payload, CreatedAt: e.now()})
 }
 func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*TaskSnapshot, error) {
 	taskID = strings.TrimSpace(taskID)

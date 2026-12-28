@@ -319,7 +319,7 @@ func (s *remoteTurnStream) hasStarted() bool {
 type RemoteNodeExecutor struct {
 	peerID  string
 	bridge  RemoteNodeBridge
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	streams map[string]*remoteTurnStream
 	started map[string]bool
 }
@@ -342,9 +342,9 @@ func (e *RemoteNodeExecutor) InspectCapabilities(ctx context.Context) (PeerCapab
 	return cap, nil
 }
 func (e *RemoteNodeExecutor) PushExternalEvent(taskID string, evt RemoteTurnEvent) {
-	e.mu.Lock()
+	e.mu.RLock()
 	s := e.streams[strings.TrimSpace(taskID)]
-	e.mu.Unlock()
+	e.mu.RUnlock()
 	if s != nil {
 		s.push(evt)
 	}
@@ -357,8 +357,8 @@ func (e *RemoteNodeExecutor) EvictTask(taskID string) {
 	e.mu.Unlock()
 }
 func (e *RemoteNodeExecutor) HasStartedTask(taskID string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.mu.RLock()
+	defer e.mu.RUnlock()
 	return e.started[strings.TrimSpace(taskID)]
 }
 func normalizeRemoteError(errMsg string) string {
@@ -393,18 +393,18 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	callbacks := RemoteTurnCallbacks{
 		OnEvent: func(evt RemoteTurnEvent) { e.PushExternalEvent(taskID, evt) },
 		OnApproval: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
-			e.mu.Lock()
+			e.mu.RLock()
 			cur := e.streams[taskID]
-			e.mu.Unlock()
+			e.mu.RUnlock()
 			if cur != nil && cur.onPermission != nil {
 				return cur.onPermission(pCtx, pReq)
 			}
 			return harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}, nil
 		},
 		OnQuestion: func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
-			e.mu.Lock()
+			e.mu.RLock()
 			cur := e.streams[taskID]
-			e.mu.Unlock()
+			e.mu.RUnlock()
 			if cur != nil && cur.onQuestion != nil {
 				return cur.onQuestion(qCtx, qReq)
 			}

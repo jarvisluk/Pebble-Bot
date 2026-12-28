@@ -627,16 +627,29 @@ func (h *Hub) hydrateTasksContextWindow(tasks []state.BotTask) {
 	if h == nil || len(tasks) == 0 {
 		return
 	}
+	var lastBotID string
+	var lastSC *config.SessionContextConfig
+	var lastBotModel string
+	hasLast := false
 	h.lanesMu.RLock()
 	for i := range tasks {
 		t := &tasks[i]
 		var sc *config.SessionContextConfig
 		var botModel string
-		if lane := h.lanes[t.BotID]; lane != nil {
-			sc = lane.bot.EffectiveSessionContext(h.cfg)
-			botModel = lane.bot.Model
-		} else if h.cfg != nil {
-			sc = h.cfg.SessionContext
+		if hasLast && t.BotID == lastBotID {
+			sc = lastSC
+			botModel = lastBotModel
+		} else {
+			if lane := h.lanes[t.BotID]; lane != nil {
+				sc = lane.bot.EffectiveSessionContext(h.cfg)
+				botModel = lane.bot.Model
+			} else if h.cfg != nil {
+				sc = h.cfg.SessionContext
+			}
+			lastBotID = t.BotID
+			lastSC = sc
+			lastBotModel = botModel
+			hasLast = true
 		}
 		modelForWindow := strings.TrimSpace(t.Model)
 		if modelForWindow == "" {
@@ -717,8 +730,10 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	h.hydrateTasksQueueState(tasks)
 	h.tasksMu.RLock()
 	if len(h.tasks) > 0 {
-		var runs []*activeTaskRun
-		var idxs []int
+		var stackRuns [8]*activeTaskRun
+		var stackIdxs [8]int
+		runs := stackRuns[:0]
+		idxs := stackIdxs[:0]
 		for i := range tasks {
 			if st := tasks[i].Status; state.IsTaskTerminalStatus(st) || st == state.TaskStatusWaiting {
 				continue

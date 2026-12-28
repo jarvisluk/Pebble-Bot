@@ -2016,6 +2016,16 @@ func coalesceTaskStreamOps(ops []taskStreamOp) []taskStreamOp {
 	if len(ops) <= 1 {
 		return ops
 	}
+	needsMerge := false
+	for i := 1; i < len(ops); i++ {
+		if !ops[i].isTool && !ops[i-1].isTool {
+			needsMerge = true
+			break
+		}
+	}
+	if !needsMerge {
+		return ops
+	}
 	out := make([]taskStreamOp, 0, len(ops))
 	for i := 0; i < len(ops); {
 		if ops[i].isTool {

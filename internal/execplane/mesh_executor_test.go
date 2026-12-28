@@ -276,17 +276,22 @@ func TestMeshTurnServerStripsCallerWorkspaceAndConfigWorkspace(t *testing.T) {
 
 	// Case 1: policy.AllowedWorkdir empty -> server strips caller paths and uses a local scratch dir, then cleans it up.
 	clientNode, serverNode := newTestMeshPair(t)
+	var seenMu sync.Mutex
 	var seenWS, seenCfgWS string
 	var wsExistedDuringRun bool
 	reg := harness.NewRegistry()
 	reg.Register(&stubHarness{
 		kind: "claude",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			wsExisted := false
+			if info, err := os.Stat(opts.Bot.Workspace); err == nil && info.IsDir() {
+				wsExisted = true
+			}
+			seenMu.Lock()
 			seenWS = opts.Bot.Workspace
 			seenCfgWS = opts.ConfigWorkspace
-			if info, err := os.Stat(opts.Bot.Workspace); err == nil && info.IsDir() {
-				wsExistedDuringRun = true
-			}
+			wsExistedDuringRun = wsExisted
+			seenMu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
 		},
 	})
@@ -307,13 +312,16 @@ func TestMeshTurnServerStripsCallerWorkspaceAndConfigWorkspace(t *testing.T) {
 		Prompt:          "hello",
 	})
 	tbFailIf(t, err != nil || res == nil || res.Text != "ok", "RunTurn failed: res=%+v err=%v", res, err)
-	tbFailIf(t, seenWS == "" || strings.Contains(seenWS, "/Users/caller/"), "expected caller workspace stripped and replaced with local scratch dir, got %q", seenWS)
-	tbFailIf(t, !wsExistedDuringRun, "expected local scratch dir %q to exist during turn", seenWS)
-	tbFailIf(t, seenCfgWS != "", "expected ConfigWorkspace stripped, got %q", seenCfgWS)
+	seenMu.Lock()
+	gotWS, gotCfgWS, gotWSExisted := seenWS, seenCfgWS, wsExistedDuringRun
+	seenMu.Unlock()
+	tbFailIf(t, gotWS == "" || strings.Contains(gotWS, "/Users/caller/"), "expected caller workspace stripped and replaced with local scratch dir, got %q", gotWS)
+	tbFailIf(t, !gotWSExisted, "expected local scratch dir %q to exist during turn", gotWS)
+	tbFailIf(t, gotCfgWS != "", "expected ConfigWorkspace stripped, got %q", gotCfgWS)
 	// Wait deterministically for handleStream (and its deferred scratch cleanup) to finish.
 	srv.Close()
-	if _, statErr := os.Stat(seenWS); !os.IsNotExist(statErr) {
-		t.Fatalf("expected temporary mesh turn scratch dir %q to be cleaned up, statErr=%v", seenWS, statErr)
+	if _, statErr := os.Stat(gotWS); !os.IsNotExist(statErr) {
+		t.Fatalf("expected temporary mesh turn scratch dir %q to be cleaned up, statErr=%v", gotWS, statErr)
 	}
 }
 
