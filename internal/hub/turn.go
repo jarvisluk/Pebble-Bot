@@ -520,6 +520,8 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.stopRequested.Store(false)
 		if isSynthCompact {
 			lane.compacting.Store(true)
+		} else {
+			h.ClearComposerPrediction(bot.ID)
 		}
 		h.ClearRemoteLiveBot(bot.ID)
 		lane.busy.Store(true)
@@ -564,6 +566,9 @@ func (h *Hub) runLane(lane *botLane) {
 		h.flushPendingReload(bot.Harness)
 		h.emitStatus(lane)
 		h.notifyDrainState()
+		if err == nil && !isSynthCompact && !lane.stopRequested.Load() {
+			h.TriggerComposerPredictionAsync(bot.ID)
+		}
 		if job.respCh != nil {
 			job.respCh <- turnResponse{res: res, err: err}
 		}

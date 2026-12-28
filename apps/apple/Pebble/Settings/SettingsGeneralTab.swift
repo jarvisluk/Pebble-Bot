@@ -205,6 +205,7 @@ struct SettingsGeneralTab: View {
     private var conversationSection: some View {
         let mode = hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer"
         let modeDesc = mode == "queue" ? hub.t("runningSendModeQueueDesc") : hub.t("runningSendModeSteerDesc")
+        let predictionsOn = hub.settings?.composerPredictionsEnabled ?? true
         let currentPrimary = hub.settings?.primaryBotId ?? hub.bots.first(where: { $0.isPrimaryBot })?.id ?? hub.bots.first?.id ?? ""
         let botOptions: [(String, String)] = hub.bots.map { ($0.id, $0.displayName) }
 
@@ -220,6 +221,15 @@ struct SettingsGeneralTab: View {
                     ("queue", hub.t("runningSendModeQueue")),
                 ]
             )
+            Toggle(
+                hub.t("composerPredictionsLabel"),
+                isOn: Binding(
+                    get: { predictionsOn },
+                    set: { next in Task { try? await hub.setComposerPredictionsEnabled(next) } }
+                )
+            )
+            .tint(p.sageInk)
+            .accessibilityIdentifier("settings.general.composerPredictions")
             if !hub.bots.isEmpty {
                 HubMenuPicker(
                     title: hub.t("primaryBotLabel"),
@@ -237,9 +247,13 @@ struct SettingsGeneralTab: View {
         } header: {
             Text(hub.t("conversationSection"))
         } footer: {
-            Text(hub.bots.isEmpty ? modeDesc : "\(modeDesc)\n\(hub.t("primaryBotDesc"))")
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
+            Text(
+                hub.bots.isEmpty
+                    ? "\(modeDesc)\n\(hub.t("composerPredictionsDesc"))"
+                    : "\(modeDesc)\n\(hub.t("composerPredictionsDesc"))\n\(hub.t("primaryBotDesc"))"
+            )
+            .font(AppFont.font(.caption))
+            .foregroundStyle(p.mute)
         }
     }
 

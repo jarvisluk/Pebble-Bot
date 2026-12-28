@@ -119,8 +119,10 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		defModelVal       string
 		hasDefPerm        bool
 		defPermVal        string
-		hasDefRunningMode bool
-		defRunningModeVal string
+		hasDefRunningMode     bool
+		defRunningModeVal     string
+		hasDefComposerPred    bool
+		defComposerPredVal    bool
 		defPerHarness     map[string]string
 		botPatches        = make(map[string]*BotUpdate)
 		botSC             = make(map[string]*config.SessionContextConfig)
@@ -220,6 +222,8 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			hasDefPerm, defPermVal = true, val.(string)
 		case item.Key == "defaults.runningSendMode":
 			hasDefRunningMode, defRunningModeVal = true, val.(string)
+		case item.Key == "defaults.composerPredictionsEnabled":
+			hasDefComposerPred, defComposerPredVal = true, val.(bool)
 		case strings.HasPrefix(item.Key, "defaults.models."):
 			zzIf(defPerHarness == nil, func() { defPerHarness = make(map[string]string) })
 			defPerHarness[strings.TrimPrefix(item.Key, "defaults.models.")] = val.(string)
@@ -477,6 +481,12 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		}
 		mutatedSettings = true
 		mutatedBots = true
+	}
+	if hasDefComposerPred {
+		if err := h.SetComposerPredictionsEnabled(defComposerPredVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
 	}
 	if hasDefModel || len(defPerHarness) > 0 {
 		if err := h.SetDefaultModels(nextDefModel, nextPerHarness); err != nil {

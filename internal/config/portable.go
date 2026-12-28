@@ -159,8 +159,10 @@ type PortableBundle struct {
 	DefaultPermissionModeUpdatedAt  string                   `json:"defaultPermissionModeUpdatedAt,omitempty"`
 	DefaultRunningSendMode          string                   `json:"defaultRunningSendMode,omitempty"`
 	DefaultRunningSendModeUpdatedAt string                   `json:"defaultRunningSendModeUpdatedAt,omitempty"`
-	CoordinatorCanApprove           *bool                    `json:"coordinatorCanApprove,omitempty"`
-	CoordinatorCanApproveUpdatedAt  string                   `json:"coordinatorCanApproveUpdatedAt,omitempty"`
+	CoordinatorCanApprove               *bool                    `json:"coordinatorCanApprove,omitempty"`
+	CoordinatorCanApproveUpdatedAt      string                   `json:"coordinatorCanApproveUpdatedAt,omitempty"`
+	ComposerPredictionsEnabled          *bool                    `json:"composerPredictionsEnabled,omitempty"`
+	ComposerPredictionsEnabledUpdatedAt string                   `json:"composerPredictionsEnabledUpdatedAt,omitempty"`
 	SessionContext                  *SessionContextConfig    `json:"sessionContext,omitempty"`
 	Memory                          *PortableMemoryConfig    `json:"memory,omitempty"`
 	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
@@ -972,8 +974,10 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
 		DefaultRunningSendMode:          defRunSend,
 		DefaultRunningSendModeUpdatedAt: strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt),
-		CoordinatorCanApprove:           cloneBoolPtr(cfg.CoordinatorCanApprove),
-		CoordinatorCanApproveUpdatedAt:  strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
+		CoordinatorCanApprove:               cloneBoolPtr(cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:      strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
+		ComposerPredictionsEnabled:          cloneBoolPtr(cfg.ComposerPredictionsEnabled),
+		ComposerPredictionsEnabledUpdatedAt: strings.TrimSpace(cfg.ComposerPredictionsEnabledUpdatedAt),
 		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
@@ -1091,8 +1095,10 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
 		DefaultRunningSendMode:          defRunSend,
 		DefaultRunningSendModeUpdatedAt: strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt),
-		CoordinatorCanApprove:           cloneBoolPtr(cfg.CoordinatorCanApprove),
-		CoordinatorCanApproveUpdatedAt:  strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
+		CoordinatorCanApprove:               cloneBoolPtr(cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:      strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
+		ComposerPredictionsEnabled:          cloneBoolPtr(cfg.ComposerPredictionsEnabled),
+		ComposerPredictionsEnabledUpdatedAt: strings.TrimSpace(cfg.ComposerPredictionsEnabledUpdatedAt),
 		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
 		Memory:                          exportPortableMemory(cfg.Memory),
 		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
@@ -1785,6 +1791,29 @@ func applyPortableCoordinatorCanApprove(localVal *bool, localAt string, remoteVa
 		}
 		if localVal != nil && *localVal {
 			locTie = "1"
+		}
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remTie, locTie) {
+			return localVal, curAt, false
+		}
+	} else if localVal != nil && remAt == "" {
+		return localVal, curAt, false
+	}
+	nextVal := cloneBoolPtr(remoteVal)
+	changed := !boolPtrEqual(localVal, nextVal) || curAt != remAt
+	return nextVal, remAt, changed
+}
+func applyPortableComposerPredictionsEnabled(localVal *bool, localAt string, remoteVal *bool, remoteAt, remoteHost, localHost string) (*bool, string, bool) {
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	if remoteVal == nil && remAt == "" {
+		return localVal, curAt, false
+	}
+	if curAt != "" {
+		remTie, locTie := "1", "1"
+		if remoteVal != nil && !*remoteVal {
+			remTie = "0"
+		}
+		if localVal != nil && !*localVal {
+			locTie = "0"
 		}
 		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remTie, locTie) {
 			return localVal, curAt, false

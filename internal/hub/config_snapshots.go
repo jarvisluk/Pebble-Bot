@@ -484,6 +484,7 @@ func buildRollbackBundle(current, snapshot config.PortableBundle, botIDs []strin
 	out.DefaultPermissionModeUpdatedAt = nowStr
 	out.DefaultRunningSendModeUpdatedAt = nowStr
 	out.CoordinatorCanApproveUpdatedAt = nowStr
+	out.ComposerPredictionsEnabledUpdatedAt = nowStr
 	if out.SessionContext != nil {
 		out.SessionContext.UpdatedAt = nowStr
 	}

@@ -63,7 +63,8 @@ type settingsBody struct {
 	CustomHarnesses        *[]config.CustomHarnessConfig   `json:"customHarnesses,omitempty"`
 	DefaultPermissionMode  *string                         `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode *string                         `json:"defaultRunningSendMode,omitempty"`
-	StrictHarnessIsolation *bool                           `json:"strictHarnessIsolation,omitempty"`
+	StrictHarnessIsolation     *bool                           `json:"strictHarnessIsolation,omitempty"`
+	ComposerPredictionsEnabled *bool                           `json:"composerPredictionsEnabled,omitempty"`
 	UIMode                 *config.UIModeConfig            `json:"uiMode,omitempty"`
 	DefaultModel           *string                         `json:"defaultModel,omitempty"`
 	DefaultModels          map[string]string               `json:"defaultModels,omitempty"`
@@ -438,7 +439,8 @@ type settingsResponseDTO struct {
 	CustomHarnesses        []config.CustomHarnessConfig      `json:"customHarnesses"`
 	DefaultPermissionMode  string                            `json:"defaultPermissionMode"`
 	DefaultRunningSendMode string                            `json:"defaultRunningSendMode"`
-	StrictHarnessIsolation bool                              `json:"strictHarnessIsolation"`
+	StrictHarnessIsolation     bool                              `json:"strictHarnessIsolation"`
+	ComposerPredictionsEnabled bool                              `json:"composerPredictionsEnabled"`
 	UIMode                 *config.UIModeConfig              `json:"uiMode"`
 	ResolvedUIMode         config.ResolvedUIMode             `json:"resolvedUiMode"`
 	DefaultModel           string                            `json:"defaultModel"`
@@ -540,7 +542,8 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 		CustomHarnesses:        s.hub.CustomHarnesses(),
 		DefaultPermissionMode:  s.hub.DefaultPermissionMode(),
 		DefaultRunningSendMode: s.hub.DefaultRunningSendMode(),
-		StrictHarnessIsolation: s.hub.StrictHarnessIsolation(),
+		StrictHarnessIsolation:     s.hub.StrictHarnessIsolation(),
+		ComposerPredictionsEnabled: s.hub.ComposerPredictionsEnabled(),
 		UIMode:                 s.hub.UIMode(),
 		ResolvedUIMode:         s.hub.ResolvedUIMode(""),
 		DefaultModel:           defaultModel,
@@ -600,6 +603,9 @@ func settingsPatchFields(body settingsBody) []string {
 	}
 	if body.StrictHarnessIsolation != nil {
 		fields = append(fields, "strictHarnessIsolation")
+	}
+	if body.ComposerPredictionsEnabled != nil {
+		fields = append(fields, "composerPredictionsEnabled")
 	}
 	if body.UIMode != nil {
 		fields = append(fields, "uiMode")
@@ -1017,6 +1023,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.StrictHarnessIsolation != nil {
 		if err := s.hub.SetStrictHarnessIsolation(*body.StrictHarnessIsolation); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.ComposerPredictionsEnabled != nil {
+		if err := s.hub.SetComposerPredictionsEnabled(*body.ComposerPredictionsEnabled); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

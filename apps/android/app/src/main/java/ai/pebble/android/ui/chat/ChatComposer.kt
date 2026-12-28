@@ -38,6 +38,7 @@ internal fun BoxScope.ChatComposer(
     replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null,
     wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
     contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true,
+    allowComposerPrediction: Boolean = false,
     voiceControllerOverride: VoiceInputController? = null
 ) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
@@ -348,6 +349,26 @@ onRemoveAttachment(att.id) },
                     }
                 }
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent && !isImmediateSlashDraft; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
+            val latestVisibleMessage = if (allowComposerPrediction) ai.pebble.android.data.findLatestVisibleMessage(store.msgs[botId]) else null
+            val ghostPrediction = if (allowComposerPrediction) {
+                ai.pebble.android.data.resolveActiveComposerPrediction(
+                    enabled = store.settings?.composerPredictionsEnabled != false,
+                    bot = bot,
+                    draft = textFieldState.text,
+                    attachmentCount = pendingAttachments.size,
+                    running = running || showStop,
+                    queuedCount = queuedCount,
+                    voiceActive = voiceState !is VoiceInputUiState.Idle,
+                    latestVisibleMessage = latestVisibleMessage,
+                )
+            } else ""
+            val acceptGhostPrediction: () -> Unit = {
+                if (ghostPrediction.isNotEmpty()) {
+                    onDismissAutocomplete()
+                    onUpdateInput(ghostPrediction)
+                    focusComposer()
+                }
+            }
             VoiceRecordingHud(
                 store = store,
                 state = voiceState,
@@ -362,15 +383,45 @@ onRemoveAttachment(att.id) },
                         .clickable(interactionSource = cardTapInteraction, indication = null, onClick = focusComposer),
                 ) {
                     if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.accent, onCancel = onCancelReply) }
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.weight(1f)) {
                     BasicTextField(
                         state = textFieldState,
                         textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f),
                         cursorBrush = SolidColor(pal.accent),
                         inputTransformation = InputTransformation.maxLengthTrim(8000),
                         lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
-                        decorator = { innerTextField -> Box(modifier = Modifier .fillMaxWidth() .heightIn(min = 48.dp) .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp), contentAlignment = Alignment.TopStart) { if (textFieldState.text.isEmpty()) { Text(text = placeholderOverride ?: store.t("msgBotPh", mapOf("name" to botName)), color = p.mute, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f, maxLines = 1, overflow = TextOverflow.Ellipsis) }; innerTextField() } },
+                        decorator = { innerTextField ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .padding(
+                                        start = 14.dp,
+                                        end = if (ghostPrediction.isNotEmpty()) 4.dp else 14.dp,
+                                        top = 12.dp,
+                                        bottom = 6.dp,
+                                    ),
+                                contentAlignment = Alignment.TopStart,
+                            ) {
+                                if (textFieldState.text.isEmpty()) {
+                                    Text(
+                                        text = ghostPrediction.ifEmpty { placeholderOverride ?: store.t("msgBotPh", mapOf("name" to botName)) },
+                                        color = p.mute,
+                                        fontSize = PebbleFont.body,
+                                        lineHeight = PebbleFont.body * 1.45f,
+                                        maxLines = if (ghostPrediction.isNotEmpty()) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus).onFocusChanged { isInputFocused = it.isFocused }.contentReceiver(receiveContentListener).onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab && !ev.isShiftPressed && !ev.isCtrlPressed && !ev.isMetaPressed && !showSlashAC && !showMentionAC && textFieldState.text.isEmpty() && ghostPrediction.isNotEmpty()) {
+                                    acceptGhostPrediction()
+                                    return@onPreviewKeyEvent true
+                                }
                                 if (ev.type == KeyEventType.KeyDown && (ev.key == Key.Enter || ev.key == Key.NumPadEnter) && !ev.isShiftPressed && !showSlashAC && !showMentionAC) {
                                     val altMod = ev.isCtrlPressed || ev.isMetaPressed
                                     when {
@@ -446,6 +497,20 @@ onRemoveAttachment(att.id) },
                                 }
                                 .testTag("voice_composer_unfocused_overlay"),
                         )
+                    }
+                    }
+                    if (ghostPrediction.isNotEmpty()) {
+                        IconButton(
+                            onClick = acceptGhostPrediction,
+                            modifier = Modifier.testTag("chat_composer_ghost_accept"),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.ArrowForward),
+                                contentDescription = store.t("composerPredictionAccept"),
+                                tint = p.text2,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                     }
                     Row(modifier = Modifier .fillMaxWidth() .padding(start = 8.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

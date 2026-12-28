@@ -80,7 +80,8 @@ func SanitizePortableBundleForSnapshot(in PortableBundle) PortableBundle {
 			}
 			return ""
 		}(),
-		CoordinatorCanApprove: cloneBoolPtr(in.CoordinatorCanApprove),
+		CoordinatorCanApprove:      cloneBoolPtr(in.CoordinatorCanApprove),
+		ComposerPredictionsEnabled: cloneBoolPtr(in.ComposerPredictionsEnabled),
 	}
 
 	if in.DefaultModels != nil {

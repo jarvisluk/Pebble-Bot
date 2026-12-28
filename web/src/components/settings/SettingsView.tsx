@@ -320,6 +320,23 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
     [onSettingsUpdated, onToast],
   );
 
+  const handleComposerPredictionsChange = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const updated = await api<SettingsData>('/api/settings', {
+          method: 'PATCH',
+          body: { composerPredictionsEnabled: enabled },
+        });
+        onSettingsUpdated(updated);
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          onToast(e.message);
+        }
+      }
+    },
+    [onSettingsUpdated, onToast],
+  );
+
   const handleSaveUIMode = useCallback(
     async (next: UIModeConfig) => {
       try {
@@ -418,6 +435,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               bots={bots}
               primaryBotId={settings?.primaryBotId || ''}
               defaultRunningSendMode={settings?.defaultRunningSendMode || 'steer'}
+              composerPredictionsEnabled={settings?.composerPredictionsEnabled !== false}
               uiMode={settings?.uiMode}
               resolvedUiMode={resolvedUiMode}
               selfHostId={serverInfo?.hostId || ''}
@@ -427,6 +445,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               onLangChange={onLangChange}
               onPrimaryBotChange={handlePrimaryBotChange}
               onRunningSendModeChange={handleRunningSendModeChange}
+              onComposerPredictionsChange={handleComposerPredictionsChange}
               onConfirm={onConfirm}
               onToast={onToast}
             />

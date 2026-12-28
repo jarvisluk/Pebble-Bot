@@ -25,6 +25,7 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
 	}
 	h.cancelIdleCompactTimer(lane, "session_reset")
+	h.ClearComposerPrediction(botID)
 	lane.sessionGen.Add(1)
 	lane.compact.clearPendingRotate()
 	lane.clearInjectedProjectContext()
@@ -64,6 +65,7 @@ func (h *Hub) ClearSession(botID string) (state.SessionRecord, bool, error) {
 		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
 	}
 	h.cancelIdleCompactTimer(lane, "session_cleared")
+	h.ClearComposerPrediction(botID)
 	lane.sessionGen.Add(1)
 	lane.compact.clearPendingRotate()
 	lane.clearInjectedProjectContext()
@@ -106,6 +108,7 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 		return &RotateResult{Deferred: true, SessionID: rec.ID}, nil
 	}
 	h.cancelIdleCompactTimer(lane, "session_rotated")
+	h.ClearComposerPrediction(botID)
 	lane.sessionGen.Add(1)
 	lane.compact.clearPendingRotate()
 	lane.clearInjectedProjectContext()

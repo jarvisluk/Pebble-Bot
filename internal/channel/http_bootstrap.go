@@ -378,7 +378,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (*bootstrapResponse,
 	if p.Kind == principalScoped {
 		for i := range sts {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
-				sts[i].LatestStage, sts[i].LiveTurn, sts[i].LastMessage = nil, nil, nil
+				sts[i].LatestStage, sts[i].LiveTurn, sts[i].LastMessage, sts[i].ComposerPrediction = nil, nil, nil, nil
 			}
 		}
 	}

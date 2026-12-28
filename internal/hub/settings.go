@@ -256,6 +256,41 @@ func (h *Hub) StrictHarnessIsolation() bool {
 	defer h.lanesMu.RUnlock()
 	return h.cfg.EffectiveStrictHarnessIsolation()
 }
+func (h *Hub) ComposerPredictionsEnabled() bool {
+	if h == nil {
+		return true
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return true
+	}
+	return h.cfg.EffectiveComposerPredictionsEnabled()
+}
+func (h *Hub) SetComposerPredictionsEnabled(enabled bool) error {
+	h.lanesMu.Lock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.ComposerPredictionsEnabledUpdatedAt)
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	val := enabled
+	h.cfg.ComposerPredictionsEnabled = &val
+	h.cfg.ComposerPredictionsEnabledUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "composerPredictionsEnabled", func(raw *config.HubConfig) error {
+			v := enabled
+			raw.ComposerPredictionsEnabled = &v
+			raw.ComposerPredictionsEnabledUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	if !enabled {
+		h.ClearAllComposerPredictions()
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
 func (h *Hub) UIMode() *config.UIModeConfig {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()

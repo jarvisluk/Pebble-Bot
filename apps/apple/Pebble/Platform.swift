@@ -2515,14 +2515,56 @@ let hubComposerMaxInputHeight: CGFloat = {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
+    private var showsGhostPrediction: Bool { text.isEmpty && !hasMarkedText && !ghostPrediction.isEmpty }
     var body: some View {
         representable
             .frame(height: min(max(textHeight ?? resolvedMinHeight, resolvedMinHeight), maxHeight))
             .overlay(alignment: .topLeading) {
-                if text.isEmpty && !hasMarkedText { Text(placeholder).font(AppFont.font(.body)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).padding(.leading, 16).padding(.top, 12).allowsHitTesting(false).accessibilityHidden(true) }
+                if showsGhostPrediction {
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(ghostPrediction)
+                            .font(AppFont.font(.body))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        Spacer(minLength: 4)
+                        if let accept = onAcceptGhostPrediction {
+                            Button {
+                                accept()
+                            } label: {
+                                if platformIsTouch {
+                                    Image(systemName: "arrow.right.to.line")
+                                        .font(AppFont.font(.secondary, weight: .semibold))
+                                        .foregroundStyle(p.text2)
+                                        .hubTouchTarget()
+                                } else {
+                                    Text("Tab")
+                                        .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(p.text2)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(p.s1, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(p.s2, lineWidth: 1))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(ghostAcceptLabel)
+                            .help(ghostAcceptLabel)
+                            .accessibilityIdentifier("chat.composer.ghostAccept")
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, platformIsTouch ? 4 : 12)
+                    .padding(.top, platformIsTouch ? 2 : 10)
+                    .accessibilityIdentifier("chat.composer.ghost")
+                } else if text.isEmpty && !hasMarkedText {
+                    Text(placeholder).font(AppFont.font(.body)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).padding(.leading, 16).padding(.top, 12).allowsHitTesting(false).accessibilityHidden(true)
+                }
             }.accessibilityIdentifier("chat.composer.input")
     }
     @ViewBuilder private var representable: some View {
@@ -2535,6 +2577,8 @@ struct HubComposerTextView: View {
             focusTrigger: focusTrigger,
             minHeight: minHeight,
             maxHeight: maxHeight,
+            canAcceptTab: { showsGhostPrediction && onAcceptGhostPrediction != nil },
+            onAcceptTab: { onAcceptGhostPrediction?() },
             canSubmit: canSubmit,
             onSubmit: onSubmit,
             onPasteAttachments: onPasteAttachments,
@@ -2546,7 +2590,7 @@ struct HubComposerTextView: View {
             if textHeight != h { textHeight = h }
         }
         #else
-        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange, isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled, onUnfocusedLongPressStart: onUnfocusedLongPressStart, onUnfocusedLongPressDrag: onUnfocusedLongPressDrag, onUnfocusedLongPressEnd: onUnfocusedLongPressEnd) { h in
+        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canAcceptTab: { showsGhostPrediction && onAcceptGhostPrediction != nil }, onAcceptTab: { onAcceptGhostPrediction?() }, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange, isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled, onUnfocusedLongPressStart: onUnfocusedLongPressStart, onUnfocusedLongPressDrag: onUnfocusedLongPressDrag, onUnfocusedLongPressEnd: onUnfocusedLongPressEnd) { h in
             if textHeight != h { textHeight = h }
         }
         #endif
@@ -2556,7 +2600,7 @@ struct HubComposerTextView: View {
 private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
@@ -2565,7 +2609,7 @@ private struct HubMacComposerText: NSViewRepresentable {
         container.onTextChange = { next in
             if text != next { text = next }
         }
-        let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
+        let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
         if tv.font != font { tv.font = font }
         tv.textColor = color; tv.insertionPointColor = color
         if !tv.hasMarkedText(), tv.string != text {
@@ -2666,6 +2710,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     }
 }
 final class HubNSComposerTextView: NSTextView {
+    var canAcceptTab: () -> Bool = { false }; var onAcceptTab: () -> Void = {}
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?; var onFocusChange: ((Bool) -> Void)?
     override func becomeFirstResponder() -> Bool {
@@ -2692,7 +2737,12 @@ final class HubNSComposerTextView: NSTextView {
         return result
     }
     override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask); let isReturn = event.keyCode == 36 || event.keyCode == 76
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 48, !hasMarkedText(), modifiers.isEmpty, canAcceptTab() {
+            onAcceptTab()
+            return
+        }
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn, !hasMarkedText(),
            !modifiers.contains(.shift),
            !modifiers.contains(.option),
@@ -2718,7 +2768,7 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
@@ -2731,7 +2781,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
         container.onTextChange = { next in
             if text != next { text = next }
         }
-        let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
+        let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
         let fontChanged = tv.font != font
         if fontChanged { tv.font = font }
         if tv.textColor != color { tv.textColor = color }
@@ -2856,6 +2906,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
     }
 }
 final class HubUIComposerTextView: UITextView {
+    var canAcceptTab: () -> Bool = { false }; var onAcceptTab: () -> Void = {}
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
     private static let composerKeyCommands: [UIKeyCommand] = {
@@ -2865,11 +2916,24 @@ final class HubUIComposerTextView: UITextView {
         altSendCmd.wantsPriorityOverSystemBehavior = true
         return [sendCmd, altSendCmd]
     }()
+    private static let tabAcceptKeyCommand: UIKeyCommand = {
+        let cmd = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTabAccept))
+        cmd.wantsPriorityOverSystemBehavior = true
+        return cmd
+    }()
     override var keyCommands: [UIKeyCommand]? {
-        if let base = super.keyCommands, !base.isEmpty {
-            return base + Self.composerKeyCommands
+        var extra = Self.composerKeyCommands
+        if canAcceptTab() {
+            extra.append(Self.tabAcceptKeyCommand)
         }
-        return Self.composerKeyCommands
+        if let base = super.keyCommands, !base.isEmpty {
+            return base + extra
+        }
+        return extra
+    }
+    @objc private func handleTabAccept() {
+        guard markedTextRange == nil, canAcceptTab() else { return }
+        onAcceptTab()
     }
     @objc private func handleCmdReturn() {
         if canSubmit() { onSubmit(false) }
