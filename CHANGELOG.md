@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.129] - 2026-12-28
+
+### Features
+- **composer**: add composer predictions MVP across hub, web, apple, android, and site (`3c5f6b738`)
+- **ux**: phase 2 — deduplicate slash/@ menus, clarify wakeup entry, collapse routine advanced form (`f95660f53`)
+- **ux**: phase 1 — preserve core nav/status across detail levels, clean bot settings, always show context dividers (`40bfccf04`)
+- **memory**: cross-layer dreaming dedup, global consolidation, and default all-scope UI (`4d848c891`)
+- **roster**: add on-demand list_bots MCP tool, roster view, and remove /api/status alias (`d9ff8baab`)
+
+### Bug Fixes
+- **web**: map Unicode case-fold offsets in chat search highlighting (`18b468775`)
+- **chat**: prevent expand/collapse click failures after forms and secondary pages across Apple, Web, and Android (`82112169f`)
+- **web**: read targets and projects fields in ActionCardSettings (`009055d90`)
+- **scripts**: seed turn_telemetry in regression sandbox and guard stale worktree test binary (`e567b4609`)
+- **hub**: silently queue task wakes when main session is busy with stuck fallback notice (`bf6bbc53b`)
+- **security**: harden cross-node isolation, remote path checks, and cmd.Dir validation (`8447f2291`)
+- **hub**: deduplicate task terminal receipts, harden wake races, and refresh harness caches (`c38a525f5`)
+- **i18n**: localize routine failure and auto-heal messages across web, apple, and android (`e03997efb`)
+- **serve**: eliminate 3789 port race during upgrade and graceful drain (`26544afb6`)
+- **syncer**: trim candidate IDs in join merge plan and cancel sibling peer calls on error (`84e2c141d`)
+
+### Performance
+- **android**: cache inline close bracket, distant gt, and cross-newline math scans (`9c8a8dfe6`)
+- **apple**: eliminate O(n^2) same-line paren rescans, memchr HTML close tags, and clear math cache (`65f65460f`)
+- **buildtest**: shorten desktophost reuse test grace, parallelize safe host tests, and adapt android lock poll backoff (`24c5ea5b5`)
+- **network**: coalesce tailcat read timestamp stores, fix Forward/ServeForward ctx leaks, and use RLock in node WS lookups (`4786c2964`)
+- **state**: add partial collab message indexes and rewrite ListCollabMessages as bounded UNION (`ccc989981`)
+- **core**: prefilter ACP command cache notifications and eliminate Pi available-models slice/map churn (20261228e) (`eb36cd139`)
+- **buildtest**: parallelize channel tests, scale stress in -short, deflake terminal & R21 tests, dedupe pre-push pairing check (`96663cbc1`)
+- **android**: single-pass details close scan, cached pipe indexOf, and unclosed angle guard (`1960e523d`)
+- **apple**: slice-based math rendering, fix nested frac splitting, and memchr SyntaxHighlighter.findASCII (`bcaad85fc`)
+- **web**: track streaming code fence lex state incrementally to avoid O(N^2) re-highlighting (`9f7948ff3`)
+- **storage**: batch compaction anchor lookups and prefilter JSONL scans (`8617e73b1`)
+- **core**: fast-path live_usage SSE encoding, replace card URL regexes with zero-alloc scanners, single-pass Pi/Codex delta parsers (20261228d) (`55a7f6eda`)
+- **buildtest**: parallelize slow channel and sandbox tests, fix index.lock race (`0a66ca7e1`)
+- **android**: fix details stream cache thrashing and use intrinsic scans (`993743caa`)
+- **apple**: single-pass UTF-8 link/HTTP prefix checks and ASCII preview find fast path (`5db0bf4f3`)
+- **web**: optimize upsert/stream hot paths and fix entity-safe find highlighting (`2c812e961`)
+- **syncer**: pool chunked JSON reads, reuse PUT response buffers, and cancel sibling transfers on error (`e5b8a83dd`)
+- **storage**: scope durable cache invalidation, reuse memoryDocWriter, and use row-value seek in compaction blocks (`982143001`)
+- **core**: fix cacheMissedSSEWires index shift, fast-path SSE/resync frame encoding, and drop roleHeaderLineRe (20261228c) (`a232dcc1b`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 0543243 (`6d81ce1c6`)
+- **site**: sync website version to v0.3.126 (`30f7188f3`)
+- **memory**: backdate fixture mtimes past Linux racyMtimeWindow in diskCache tests (`e6cedcaf0`)
+- **android**: disable shared Gradle/Kotlin daemons and serialize builds via host lock (`a0ead53b4`)
+- **apple**: sync generated pebble-kit 460b869 stage chrome & mesh mirrors (`1449d2823`)
+- **terminal**: annotate intentional PTY settle sleep for archcheck (`73594f423`)
+- **deps**: bump pebble-kit to cb1c4ef (`29d5aa0d2`)
+- **syncer**: synchronize sibling request startup before failing in cancel tests (`784713a96`)
+- **deps**: bump pebble-kit to cd4b67e (`4ef6f4a2c`)
+- **ci**: fix git author in mirror ETag test and FaultProxy bytesDown race (`3632751cd`)
+
 ## [v0.3.121] - 2026-12-27
 
 ### Features
