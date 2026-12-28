@@ -40,6 +40,8 @@ type RemoteMCPToolEntry struct {
 	HasExplicitIdentity bool           `json:"hasExplicitIdentity,omitempty"`
 	Fingerprint         string         `json:"fingerprint"`
 	TargetFingerprint   string         `json:"targetFingerprint,omitempty"`
+	EndpointKey         string         `json:"endpointKey,omitempty"`
+	CanonicalEndpoint   string         `json:"canonicalEndpoint,omitempty"`
 	SchemaHash          string         `json:"schemaHash,omitempty"`
 	ToolName            string         `json:"toolName"`
 	Description         string         `json:"description,omitempty"`
@@ -444,6 +446,8 @@ func (s *Server) ExportLocalCatalog(ctx context.Context) []RemoteMCPToolEntry {
 			HasExplicitIdentity: e.hasExplicitIdentity,
 			Fingerprint:         e.fingerprint,
 			TargetFingerprint:   e.targetFingerprint,
+			EndpointKey:         e.endpointKey,
+			CanonicalEndpoint:   e.canonicalEndpoint,
 			SchemaHash:          sh,
 			ToolName:            e.remoteName,
 			Description:         desc,
@@ -471,7 +475,7 @@ func ExportLocalServerConfigs(explicitPath, localNodeID string, allow, deny []st
 			continue
 		}
 		srvName := cmp.Or(strings.TrimSpace(cfg.ServerName), serverID)
-		allowed := policy.AllowsServer(serverID) && policy.AllowsServer(srvName)
+		allowed := policy.AllowsServerConfig(serverID, srvName, cfg.EndpointKey)
 		out = append(out, RemoteMCPToolEntry{
 			NodeID:              localNodeID,
 			SourceNode:          cmp.Or(strings.TrimSpace(cfg.SourceNode), localNodeID),
@@ -483,6 +487,8 @@ func ExportLocalServerConfigs(explicitPath, localNodeID string, allow, deny []st
 			HasExplicitIdentity: cfg.HasExplicitIdentity,
 			Fingerprint:         cfg.Fingerprint,
 			TargetFingerprint:   cfg.TargetFingerprint,
+			EndpointKey:         cfg.EndpointKey,
+			CanonicalEndpoint:   cfg.CanonicalEndpoint,
 			ToolName:            "",
 			Online:              allowed,
 		})

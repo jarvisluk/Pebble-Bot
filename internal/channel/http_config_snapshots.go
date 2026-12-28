@@ -10,6 +10,9 @@ import (
 )
 
 func (s *HTTPServer) handleConfigSnapshotsList(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -32,6 +35,9 @@ func (s *HTTPServer) handleConfigSnapshotsList(w http.ResponseWriter, r *http.Re
 }
 
 func (s *HTTPServer) handleConfigSnapshotCreate(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -64,6 +70,9 @@ func (s *HTTPServer) handleConfigSnapshotCreate(w http.ResponseWriter, r *http.R
 }
 
 func (s *HTTPServer) handleConfigSnapshotDiff(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
@@ -86,6 +95,9 @@ func (s *HTTPServer) handleConfigSnapshotDiff(w http.ResponseWriter, r *http.Req
 }
 
 func (s *HTTPServer) handleConfigSnapshotRollback(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return

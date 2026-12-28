@@ -13,15 +13,23 @@ import (
 )
 
 const (
-	meshPushDevicesStreamID     = "mesh:push_devices"
-	meshPushDeviceUpsertedKind  = "push.device.upserted"
-	meshPushDeviceDeletedKind   = "push.device.deleted"
-	meshPushActivityTokenKind   = "push.activity_token.updated"
-	meshPushDedupStreamPrefix   = "mesh:push_dedup:"
-	meshPushAlertSentKind       = "push.alert.sent"
-	meshPushAlertReleasedKind   = "push.alert.released"
-	syncedMessagePushMaxAge     = 2 * time.Minute
+	meshPushDevicesStreamID           = "mesh:push_devices"
+	meshPushDeviceUpsertedKind        = "push.device.upserted"
+	meshPushDeviceDeletedKind         = "push.device.deleted"
+	meshPushActivityTokenKind         = "push.activity_token.updated"
+	meshPushDedupStreamPrefix         = "mesh:push_dedup:"
+	meshPushAlertSentKind             = "push.alert.sent"
+	meshPushAlertReleasedKind         = "push.alert.released"
+	syncedMessagePushMaxAge           = 2 * time.Minute
+	meshQuotaAlertStateStreamID       = "mesh:quota_alert_state"
+	meshQuotaAlertStateUpsertedKind   = "quota.alert_state.upserted"
 )
+
+type meshQuotaAlertStateEvent struct {
+	OriginHost string                `json:"originHost,omitempty"`
+	UpdatedAt  string                `json:"updatedAt,omitempty"`
+	State      state.QuotaAlertState `json:"state"`
+}
 
 type meshPushDeviceEvent struct {
 	OriginHost  string            `json:"originHost,omitempty"`
@@ -305,5 +313,97 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 	}
 	if !maxHLC.IsZero() && maxHLC.Compare(h.meshPushSyncCursor) > 0 {
 		h.meshPushSyncCursor = maxHLC
+	}
+}
+
+func hasMeshQuotaAlertStateEvents(stats eventlog.ReconcileStats) bool {
+	if stats.Received <= 0 {
+		return false
+	}
+	if len(stats.ReceivedEvents) == 0 {
+		return true
+	}
+	for i := range stats.ReceivedEvents {
+		if stats.ReceivedEvents[i].StreamID == meshQuotaAlertStateStreamID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) publishMeshQuotaAlertState(st state.QuotaAlertState) {
+	if h == nil || strings.TrimSpace(st.AccountKey) == "" || strings.TrimSpace(st.BucketID) == "" {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	raw, err := json.Marshal(meshQuotaAlertStateEvent{
+		OriginHost: h.selfCanonicalScheduleID(),
+		UpdatedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		State:      st,
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := evLog.AppendLocal(ctx, meshQuotaAlertStateStreamID, meshQuotaAlertStateUpsertedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
+}
+
+// SyncMeshQuotaAlertState replays replicated quota alert state events from peers
+// so a newly elected schedule leader continues alert hysteresis and daily caps
+// without sending duplicate notifications.
+func (h *Hub) SyncMeshQuotaAlertState(ctx context.Context) {
+	if h == nil || h.store == nil {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	h.meshQuotaAlertSyncMu.Lock()
+	defer h.meshQuotaAlertSyncMu.Unlock()
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	events, err := evLog.QueryStream(qCtx, meshQuotaAlertStateStreamID, h.meshQuotaAlertSyncCursor, 0)
+	if err != nil || len(events) == 0 {
+		return
+	}
+	selfHost := h.selfCanonicalScheduleID()
+	maxHLC := h.meshQuotaAlertSyncCursor
+	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
+		if ev.Kind != meshQuotaAlertStateUpsertedKind {
+			continue
+		}
+		var rec meshQuotaAlertStateEvent
+		if json.Unmarshal(ev.Payload, &rec) != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(rec.OriginHost), selfHost) {
+			continue
+		}
+		st := rec.State
+		if strings.TrimSpace(st.AccountKey) == "" || strings.TrimSpace(st.BucketID) == "" {
+			continue
+		}
+		if cur, gErr := h.store.GetQuotaAlertState(st.AccountKey, st.BucketID); gErr == nil && cur != nil {
+			curAt := strings.TrimSpace(cur.UpdatedAt)
+			inAt := strings.TrimSpace(st.UpdatedAt)
+			if curAt != "" && inAt != "" && inAt <= curAt {
+				continue
+			}
+		}
+		_ = h.store.UpsertQuotaAlertState(st)
+	}
+	if !maxHLC.IsZero() && maxHLC.Compare(h.meshQuotaAlertSyncCursor) > 0 {
+		h.meshQuotaAlertSyncCursor = maxHLC
 	}
 }

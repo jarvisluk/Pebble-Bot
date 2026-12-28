@@ -28,6 +28,10 @@ type RedactedVoicePolishModelConfig struct {
 	Model              string `json:"model,omitempty"`
 	BaseURL            string `json:"baseUrl,omitempty"`
 	HasAPIKey          bool   `json:"hasApiKey,omitempty"`
+	APIKeyConfigured   bool   `json:"apiKeyConfigured,omitempty"`
+	APIKeyVaultRef     string `json:"apiKeyVaultRef,omitempty"`
+	APIKeySynced       bool   `json:"apiKeySynced,omitempty"`
+	APIKeySyncMode     string `json:"apiKeySyncMode,omitempty"`
 	APIKeyEnvRef       string `json:"apiKeyEnvRef,omitempty"`
 	Configured         bool   `json:"configured"`
 	InheritsBackground bool   `json:"inheritsBackground"`
@@ -82,15 +86,20 @@ func (h *Hub) VoicePolishModelConfig() RedactedVoicePolishModelConfig {
 		EffectiveLabel:     formatBackgroundEffectiveLabel(resolved),
 		APIKeyEnvRef:       envRef,
 	}
+	rawKey, vaultRef := "", ""
 	if vp != nil {
 		out.Provider = vp.EffectiveProvider()
 		out.Harness = strings.TrimSpace(vp.Harness)
 		out.Model = strings.TrimSpace(vp.Model)
 		out.BaseURL = strings.TrimSpace(vp.BaseURL)
-		out.HasAPIKey = strings.TrimSpace(vp.APIKey) != "" || envRef != ""
-	} else {
-		out.HasAPIKey = envRef != ""
+		rawKey, vaultRef = strings.TrimSpace(vp.APIKey), strings.TrimSpace(vp.APIKeyVaultRef)
 	}
+	configured, synced, syncMode := computeAPIKeySyncMeta(rawKey, vaultRef, envRef, h.HasVaultAPIKey(vaultRef))
+	out.HasAPIKey = configured
+	out.APIKeyConfigured = configured
+	out.APIKeyVaultRef = vaultRef
+	out.APIKeySynced = synced
+	out.APIKeySyncMode = syncMode
 	return out
 }
 
@@ -129,6 +138,24 @@ func (h *Hub) SetVoicePolishModelConfig(patch BackgroundModelConfigPatch) error 
 				return fmt.Errorf("resolve voicePolishModel.apiKey secretRef: %w", err)
 			}
 			patch.APIKey = &resolved
+		}
+	}
+	if patch.APIKeyVaultRef != nil && (patch.ClearAPIKey == nil || !*patch.ClearAPIKey) {
+		if err := h.ValidateConfigVaultRef(*patch.APIKeyVaultRef); err != nil {
+			return err
+		}
+	} else if patch.APIKey != nil && (patch.ClearAPIKey == nil || !*patch.ClearAPIKey) {
+		if rawKey := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(rawKey) {
+			h.lanesMu.RLock()
+			curRef := ""
+			if h.cfg.VoicePolishModel != nil {
+				curRef = h.cfg.VoicePolishModel.APIKeyVaultRef
+			}
+			h.lanesMu.RUnlock()
+			if ref, ok, vErr := h.StoreConfigAPIKeyInVault(configVaultSlotVoicePolish, curRef, rawKey); vErr == nil && ok {
+				patch.APIKeyVaultRef = &ref
+				patch.APIKey = nil
+			}
 		}
 	}
 	h.lanesMu.Lock()

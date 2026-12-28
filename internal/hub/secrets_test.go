@@ -106,7 +106,9 @@ func TestHubSecretRefConsumedByMemoryConfig(t *testing.T) {
 	tbFailIf(t, res.SecretRef == "", "expected secretRef, got %+v", res)
 	ref, enabled, baseURL, model := res.SecretRef, true, "http://127.0.0.1:1/v1", "emb-1"
 	tbMustf(t, h.SetMemoryConfig(MemoryConfigPatch{Embedding: &MemoryEmbedConfigPatch{Enabled: &enabled, BaseURL: &baseURL, Model: &model, APIKey: &ref}}), "SetMemoryConfig with secretRef: %v")
-	tbFailIf(t, h.cfg.Memory.Embedding.APIKey != "sk-embed-test-123", "expected secretRef resolved into embedding apiKey, got %q", h.cfg.Memory.Embedding.APIKey)
+	resolvedKey := h.ResolveConfigAPIKey(h.cfg.Memory.Embedding.APIKey, h.cfg.Memory.Embedding.APIKeyVaultRef)
+	tbFailIf(t, resolvedKey != "sk-embed-test-123", "expected secretRef resolved into embedding apiKey, got %q", resolvedKey)
+	tbFailIf(t, h.cfg.Memory.Embedding.APIKey != "" || h.cfg.Memory.Embedding.APIKeyVaultRef == "", "expected embedding apiKey hosted in Vault ref without plaintext, got raw=%q ref=%q", h.cfg.Memory.Embedding.APIKey, h.cfg.Memory.Embedding.APIKeyVaultRef)
 	tbFailIf(t, h.SetMemoryConfig(MemoryConfigPatch{Embedding: &MemoryEmbedConfigPatch{APIKey: &ref}}) == nil, "expected second consumption of one-time secretRef to fail")
 }
 func TestHubSecretSubBotWaitingAndInterruptIsolation(t *testing.T) {

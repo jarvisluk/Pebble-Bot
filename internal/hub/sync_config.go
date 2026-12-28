@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/jarvisluk/pebble-kit/mesh"
@@ -88,6 +89,7 @@ func customHarnessesEqualHub(a, b []config.CustomHarnessConfig) bool {
 			x.ConfigDirFlag != y.ConfigDirFlag || x.ConfigDir != y.ConfigDir || x.Summary != y.Summary ||
 			!stringSliceStrictEqualHub(x.Args, y.Args) ||
 			!mapStringStringStrictEqualHub(x.Env, y.Env) ||
+			!stringSliceStrictEqualHub(x.EnvRefs, y.EnvRefs) ||
 			!stringSliceStrictEqualHub(x.DefaultModels, y.DefaultModels) {
 			return false
 		}
@@ -980,6 +982,15 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
+		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
+		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
+		Push:                            config.PushConfig{Categories: config.ClonePushCategoriesConfig(h.cfg.Push.Categories)},
+		PushCategoriesUpdatedAt:         h.cfg.PushCategoriesUpdatedAt,
+		PushCategoriesUpdatedBy:         h.cfg.PushCategoriesUpdatedBy,
+		MCPAllow:                        slices.Clone(h.cfg.MCPAllow),
+		MCPDeny:                         slices.Clone(h.cfg.MCPDeny),
+		MCPPolicyUpdatedAt:              h.cfg.MCPPolicyUpdatedAt,
 		Projects:                        config.CloneProjects(h.cfg.Projects),
 		Bots:                            cloneBotsSlice(h.cfg.Bots),
 		Sync:                            cloneSyncConfig(h.cfg.Sync),
@@ -1028,6 +1039,15 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
+		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
+		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
+		Push:                            config.PushConfig{Categories: config.ClonePushCategoriesConfig(h.cfg.Push.Categories)},
+		PushCategoriesUpdatedAt:         h.cfg.PushCategoriesUpdatedAt,
+		PushCategoriesUpdatedBy:         h.cfg.PushCategoriesUpdatedBy,
+		MCPAllow:                        slices.Clone(h.cfg.MCPAllow),
+		MCPDeny:                         slices.Clone(h.cfg.MCPDeny),
+		MCPPolicyUpdatedAt:              h.cfg.MCPPolicyUpdatedAt,
 		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
 	}
 	h.lanesMu.RUnlock()
@@ -1150,6 +1170,15 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
 		VoicePolishModel:                config.CloneBackgroundModelConfig(h.cfg.VoicePolishModel),
 		VoiceASR:                        config.CloneVoiceASRConfig(h.cfg.VoiceASR),
+		VaultSecurity:                   config.CloneVaultSecurityConfig(h.cfg.VaultSecurity),
+		UIMode:                          config.CloneUIModeConfig(h.cfg.UIMode),
+		QuotaAlerts:                     config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts),
+		Push:                            config.PushConfig{Categories: config.ClonePushCategoriesConfig(h.cfg.Push.Categories)},
+		PushCategoriesUpdatedAt:         h.cfg.PushCategoriesUpdatedAt,
+		PushCategoriesUpdatedBy:         h.cfg.PushCategoriesUpdatedBy,
+		MCPAllow:                        slices.Clone(h.cfg.MCPAllow),
+		MCPDeny:                         slices.Clone(h.cfg.MCPDeny),
+		MCPPolicyUpdatedAt:              h.cfg.MCPPolicyUpdatedAt,
 		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
 		HTTP:                            config.HTTPConfig{DeviceTokens: append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)},
 		Projects:                        config.CloneProjects(h.cfg.Projects),
@@ -1350,6 +1379,19 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	primaryChanged := plan.Changes.PrimaryBot
 	pinnedChanged := plan.Changes.PinnedBots
 	memChanged := plan.Changes.Memory
+	vaultSecChanged := plan.Changes.VaultSecurity
+	uiModeChanged := plan.Changes.UIMode
+	quotaAlertsChanged := plan.Changes.QuotaAlerts
+	pushCatsChanged := plan.Changes.PushCategories
+	mcpPolicyChanged := plan.Changes.MCPPolicy
+	var nextQuotaAlertsSnap *config.QuotaAlertsConfig
+	if quotaAlertsChanged {
+		nextQuotaAlertsSnap = config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts)
+	}
+	var nextPushCatsSnap config.PushCategoriesConfig
+	if pushCatsChanged {
+		nextPushCatsSnap = config.ClonePushCategoriesConfig(h.cfg.Push.Categories)
+	}
 	deviceTokensChanged := plan.Changes.DeviceTokens
 	if deviceTokensChanged {
 		h.deviceTokensGen++
@@ -1539,7 +1581,23 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if customHarnessesChanged {
 		harness.InvalidateDetectCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || defTzChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged) {
+	if quotaAlertsChanged && nextQuotaAlertsSnap != nil && h.store != nil {
+		_ = h.store.SetQuotaAlertsConfig(configQuotaAlertsToState(nextQuotaAlertsSnap))
+	}
+	if pushCatsChanged {
+		if h.push != nil {
+			h.push.SetCategories(nextPushCatsSnap)
+		}
+		if h.store != nil {
+			if raw, mErr := json.Marshal(nextPushCatsSnap); mErr == nil {
+				_ = h.store.SetMeta(pushCategoriesMetaKey, string(raw))
+			}
+		}
+	}
+	if mcpPolicyChanged {
+		h.InvalidateMCPCatalogCache()
+	}
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || defTzChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged || vaultSecChanged || uiModeChanged || quotaAlertsChanged || pushCatsChanged || mcpPolicyChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()
@@ -1582,7 +1640,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if res.Changed {
 		if memChanged || bgModelChanged {
 			if h.memory != nil {
-				h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(nextMemEngineCfg, "", nextDreamLabel))
+				h.memory.UpdateConfig(h.buildMemoryEngineConfigResolved(nextMemEngineCfg, "", nextDreamLabel))
 				if memChanged {
 					h.maybeKickMeshBackgroundEmbed()
 				}

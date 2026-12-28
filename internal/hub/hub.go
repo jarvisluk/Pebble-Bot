@@ -437,6 +437,8 @@ type Hub struct {
 	vaultSvc                                                     *vault.Service
 	vaultAutoCache                                               map[string]time.Time
 	vaultSSHSocks                                                map[string]*vault.SSHAgentServer
+	onVaultChangedMu                                             sync.RWMutex
+	onVaultChanged                                               func()
 	cardsMu                                                      sync.Mutex
 	resolvingCards                                               map[string]bool
 	cardHooksMu                                                  sync.RWMutex
@@ -526,6 +528,8 @@ type Hub struct {
 	meshPushClaimSeq                                             uint64
 	meshPushLastClaim                                            map[string]string
 	meshPushSyncCursor                                           eventlog.HLC
+	meshQuotaAlertSyncMu                                         sync.Mutex
+	meshQuotaAlertSyncCursor                                     eventlog.HLC
 	peerQuotaFetcherMu                                           sync.RWMutex
 	peerQuotaFetcher                                             func(ctx context.Context, peerID string) ([]harness.HarnessQuota, error)
 	meshBotTrashSyncMu                                           sync.Mutex
@@ -643,12 +647,15 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if h.cacheProber = cachewindow.NewProber(h.probeRunner); h.memory != nil {
 		h.memory.SetMeshEmbedRouter(newHubMeshEmbedRouter(h))
 		if lbl := h.BackgroundModelEffectiveLabel(); lbl != "" {
-			h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(cfg.Memory, localEmbedDir, lbl))
+			h.memory.UpdateConfig(h.buildMemoryEngineConfigResolved(cfg.Memory, localEmbedDir, lbl))
+		} else if cfg != nil && cfg.Memory != nil && cfg.Memory.Embedding != nil && strings.TrimSpace(cfg.Memory.Embedding.APIKeyVaultRef) != "" {
+			h.memory.UpdateConfig(h.buildMemoryEngineConfigResolved(cfg.Memory, localEmbedDir, ""))
 		}
 		if h.memory.LocalLlama() != nil {
 			h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) { h.broadcast(Event{Type: "local_embed_status", Payload: st}) })
 		}
 	}
+	h.migrateLegacyQuotaAndPushConfig()
 	var startupRecoveryPlan startupRecoveryPlan
 	if store != nil {
 		h.loadPersistedBotTokens()

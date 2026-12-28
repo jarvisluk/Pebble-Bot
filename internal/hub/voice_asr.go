@@ -36,19 +36,24 @@ var (
 )
 
 type RedactedVoiceASRConfig struct {
-	BaseURL        string `json:"baseUrl,omitempty"`
-	Model          string `json:"model,omitempty"`
-	HasAPIKey      bool   `json:"hasApiKey,omitempty"`
-	APIKeyEnvRef   string `json:"apiKeyEnvRef,omitempty"`
-	Configured     bool   `json:"configured"`
-	EffectiveLabel string `json:"effectiveLabel,omitempty"`
+	BaseURL          string `json:"baseUrl,omitempty"`
+	Model            string `json:"model,omitempty"`
+	HasAPIKey        bool   `json:"hasApiKey,omitempty"`
+	APIKeyConfigured bool   `json:"apiKeyConfigured,omitempty"`
+	APIKeyVaultRef   string `json:"apiKeyVaultRef,omitempty"`
+	APIKeySynced     bool   `json:"apiKeySynced,omitempty"`
+	APIKeySyncMode   string `json:"apiKeySyncMode,omitempty"`
+	APIKeyEnvRef     string `json:"apiKeyEnvRef,omitempty"`
+	Configured       bool   `json:"configured"`
+	EffectiveLabel   string `json:"effectiveLabel,omitempty"`
 }
 
 type VoiceASRConfigPatch struct {
-	BaseURL     *string `json:"baseUrl,omitempty"`
-	Model       *string `json:"model,omitempty"`
-	APIKey      *string `json:"apiKey,omitempty"`
-	ClearAPIKey *bool   `json:"clearApiKey,omitempty"`
+	BaseURL        *string `json:"baseUrl,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	APIKey         *string `json:"apiKey,omitempty"`
+	APIKeyVaultRef *string `json:"apiKeyVaultRef,omitempty"`
+	ClearAPIKey    *bool   `json:"clearApiKey,omitempty"`
 }
 
 type VoiceASRTestResult struct {
@@ -133,6 +138,13 @@ func mergeVoiceASRExpanded(cur *config.VoiceASRConfig, patch VoiceASRConfigPatch
 	}
 	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
 		next.APIKey = ""
+		next.APIKeyVaultRef = ""
+	} else if patch.APIKeyVaultRef != nil {
+		ref := strings.TrimSpace(*patch.APIKeyVaultRef)
+		next.APIKeyVaultRef = ref
+		if ref != "" {
+			next.APIKey = ""
+		}
 	} else if patch.APIKey != nil {
 		rawKey := strings.TrimSpace(*patch.APIKey)
 		if !isRedactedPlaceholder(rawKey) {
@@ -147,6 +159,7 @@ func mergeVoiceASROnDisk(curDisk, prevExpanded, nextExpanded *config.VoiceASRCon
 	if out == nil {
 		out = &config.VoiceASRConfig{}
 	}
+	out.APIKeyVaultRef = strings.TrimSpace(nextExpanded.APIKeyVaultRef)
 	if nextExpanded.UpdatedAt != "" {
 		out.UpdatedAt = nextExpanded.UpdatedAt
 	}
@@ -170,6 +183,11 @@ func mergeVoiceASROnDisk(curDisk, prevExpanded, nextExpanded *config.VoiceASRCon
 	}
 	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
 		out.APIKey = ""
+		out.APIKeyVaultRef = ""
+	} else if out.APIKeyVaultRef != "" {
+		if !config.ContainsEnvRef(out.APIKey) {
+			out.APIKey = ""
+		}
 	} else if patch.APIKey != nil {
 		if submitted := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(submitted) {
 			if !(submitted == prevKey && config.ContainsEnvRef(out.APIKey)) {
@@ -192,13 +210,18 @@ func (h *Hub) VoiceASRConfig() RedactedVoiceASRConfig {
 		EffectiveLabel: formatVoiceASREffectiveLabel(v),
 		APIKeyEnvRef:   envRef,
 	}
+	rawKey, vaultRef := "", ""
 	if v != nil {
 		out.BaseURL = strings.TrimSpace(v.BaseURL)
 		out.Model = strings.TrimSpace(v.Model)
-		out.HasAPIKey = strings.TrimSpace(v.APIKey) != "" || envRef != ""
-	} else {
-		out.HasAPIKey = envRef != ""
+		rawKey, vaultRef = strings.TrimSpace(v.APIKey), strings.TrimSpace(v.APIKeyVaultRef)
 	}
+	configured, synced, syncMode := computeAPIKeySyncMeta(rawKey, vaultRef, envRef, h.HasVaultAPIKey(vaultRef))
+	out.HasAPIKey = configured
+	out.APIKeyConfigured = configured
+	out.APIKeyVaultRef = vaultRef
+	out.APIKeySynced = synced
+	out.APIKeySyncMode = syncMode
 	return out
 }
 
@@ -223,6 +246,24 @@ func (h *Hub) SetVoiceASRConfig(patch VoiceASRConfigPatch) error {
 				return fmt.Errorf("resolve voiceAsr.apiKey secretRef: %w", err)
 			}
 			patch.APIKey = &resolved
+		}
+	}
+	if patch.APIKeyVaultRef != nil && (patch.ClearAPIKey == nil || !*patch.ClearAPIKey) {
+		if err := h.ValidateConfigVaultRef(*patch.APIKeyVaultRef); err != nil {
+			return err
+		}
+	} else if patch.APIKey != nil && (patch.ClearAPIKey == nil || !*patch.ClearAPIKey) {
+		if rawKey := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(rawKey) {
+			h.lanesMu.RLock()
+			curRef := ""
+			if h.cfg.VoiceASR != nil {
+				curRef = h.cfg.VoiceASR.APIKeyVaultRef
+			}
+			h.lanesMu.RUnlock()
+			if ref, ok, vErr := h.StoreConfigAPIKeyInVault(configVaultSlotVoiceASR, curRef, rawKey); vErr == nil && ok {
+				patch.APIKeyVaultRef = &ref
+				patch.APIKey = nil
+			}
 		}
 	}
 	h.lanesMu.Lock()
@@ -275,6 +316,7 @@ func (h *Hub) TestVoiceASR(ctx context.Context, override *VoiceASRConfigPatch) V
 	if merged == nil || !merged.IsConfigured() {
 		return VoiceASRTestResult{OK: false, Error: ErrVoiceASRNotConfigured.Error()}
 	}
+	merged.APIKey = h.ResolveConfigAPIKey(merged.APIKey, merged.APIKeyVaultRef)
 	endpoint := NormalizeOpenAITranscriptionEndpoint(merged.BaseURL)
 	started := time.Now()
 	testCtx, cancel := context.WithTimeout(ctx, testVoiceASRTimeoutSec*time.Second)
@@ -323,6 +365,7 @@ func (h *Hub) TranscribeVoice(ctx context.Context, req VoiceTranscribeRequest) (
 	if cfg == nil || !cfg.IsConfigured() {
 		return nil, ErrVoiceASRNotConfigured
 	}
+	cfg.APIKey = h.ResolveConfigAPIKey(cfg.APIKey, cfg.APIKeyVaultRef)
 
 	started := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, defaultVoiceASRTimeoutSec*time.Second)

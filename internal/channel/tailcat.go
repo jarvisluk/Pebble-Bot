@@ -147,10 +147,16 @@ func (s *HTTPServer) tailcatStatus(reveal bool) map[string]any {
 	return out
 }
 func (s *HTTPServer) handleTailcat(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	reveal := r.URL.Query().Get("reveal") == "1"
 	writeJSON(w, http.StatusOK, s.tailcatStatus(reveal))
 }
 func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var req struct {
 		Enabled    *bool  `json:"enabled"`
 		APIToken   string `json:"apiToken"`
@@ -248,7 +254,10 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, s.tailcatStatus(token != prevToken))
 }
-func (s *HTTPServer) handleTailcatQR(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) handleTailcatQR(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	t := &s.tailcat
 	t.mu.Lock()
 	link := t.link

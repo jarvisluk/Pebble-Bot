@@ -149,7 +149,37 @@ func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 		u := strings.TrimRight(strings.TrimSpace(peerURL), "/")
 		return config.SyncPeerConfig{ID: "peer", Label: "Peer Host", URL: u, Token: peerToken, Priority: 20}, true
 	}
-	log.Printf("[peer-lookup] no peer host matched target=%q (configured=%d)", want, len(peers))
+	// Fallback to connected trusted pure-Mesh peers not statically listed in sync.peers.
+	livePeers := s.liveSyncPeerHosts()
+	for _, p := range livePeers {
+		id := strings.TrimSpace(p.ID)
+		if id == want || strings.EqualFold(id, want) {
+			return p, true
+		}
+		if pid, ok := s.resolveKnownPeerMeshID(p); ok && strings.EqualFold(pid.String(), want) {
+			return p, true
+		}
+	}
+	// Resolve logical hostID/nodeName advertised via PeerCapabilities to its live Mesh peer.
+	if s.hub != nil {
+		for _, c := range s.hub.PeerCapabilities(context.Background()) {
+			capPeerID := strings.TrimSpace(c.PeerID)
+			if capPeerID == "" {
+				continue
+			}
+			if strings.EqualFold(capPeerID, want) || strings.EqualFold(strings.TrimSpace(c.DisplayName()), want) {
+				for _, p := range livePeers {
+					if strings.EqualFold(strings.TrimSpace(p.ID), capPeerID) {
+						return p, true
+					}
+					if pid, ok := s.resolveKnownPeerMeshID(p); ok && strings.EqualFold(pid.String(), capPeerID) {
+						return p, true
+					}
+				}
+			}
+		}
+	}
+	log.Printf("[peer-lookup] no peer host matched target=%q (configured=%d, live=%d)", want, len(peers), len(livePeers))
 	return config.SyncPeerConfig{}, false
 }
 

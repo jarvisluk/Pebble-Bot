@@ -33,18 +33,23 @@ type RedactedBackgroundModelConfig struct {
 	Model            string `json:"model,omitempty"`
 	BaseURL          string `json:"baseUrl,omitempty"`
 	HasAPIKey        bool   `json:"hasApiKey,omitempty"`
+	APIKeyConfigured bool   `json:"apiKeyConfigured,omitempty"`
+	APIKeyVaultRef   string `json:"apiKeyVaultRef,omitempty"`
+	APIKeySynced     bool   `json:"apiKeySynced,omitempty"`
+	APIKeySyncMode   string `json:"apiKeySyncMode,omitempty"`
 	APIKeyEnvRef     string `json:"apiKeyEnvRef,omitempty"`
 	Configured       bool   `json:"configured"`
 	EffectiveLabel   string `json:"effectiveLabel,omitempty"`
 	LegacyDreamModel string `json:"legacyDreamModel,omitempty"`
 }
 type BackgroundModelConfigPatch struct {
-	Provider    *string `json:"provider,omitempty"`
-	Harness     *string `json:"harness,omitempty"`
-	Model       *string `json:"model,omitempty"`
-	BaseURL     *string `json:"baseUrl,omitempty"`
-	APIKey      *string `json:"apiKey,omitempty"`
-	ClearAPIKey *bool   `json:"clearApiKey,omitempty"`
+	Provider       *string `json:"provider,omitempty"`
+	Harness        *string `json:"harness,omitempty"`
+	Model          *string `json:"model,omitempty"`
+	BaseURL        *string `json:"baseUrl,omitempty"`
+	APIKey         *string `json:"apiKey,omitempty"`
+	APIKeyVaultRef *string `json:"apiKeyVaultRef,omitempty"`
+	ClearAPIKey    *bool   `json:"clearApiKey,omitempty"`
 }
 type BackgroundRunOptions struct {
 	Kind                        BackgroundTaskKind
@@ -79,7 +84,7 @@ func (h *Hub) resolveBackgroundTargetLocked(override *config.BackgroundModelConf
 	zzIf(bg == nil && h.cfg != nil, func() { bg = h.cfg.BackgroundModel })
 	if bg != nil && bg.IsConfigured() {
 		if prov := bg.EffectiveProvider(); prov == config.BackgroundModelProviderOpenAI {
-			return resolvedBackgroundTarget{provider: prov, model: strings.TrimSpace(bg.Model), baseURL: strings.TrimSpace(bg.BaseURL), apiKey: strings.TrimSpace(bg.APIKey), configured: true}
+			return resolvedBackgroundTarget{provider: prov, model: strings.TrimSpace(bg.Model), baseURL: strings.TrimSpace(bg.BaseURL), apiKey: h.ResolveConfigAPIKey(bg.APIKey, bg.APIKeyVaultRef), configured: true}
 		}
 		resolved := ResolveHarnessAndModel(h.cfg, ModelTargetOptions{
 			RequestedHarness: bg.Harness,
@@ -140,12 +145,18 @@ func (h *Hub) BackgroundModelConfig() RedactedBackgroundModelConfig {
 	h.lanesMu.RUnlock()
 	envRef := config.RawBackgroundModelAPIKeyEnvRef(cfgPath)
 	out := RedactedBackgroundModelConfig{Provider: config.BackgroundModelProviderHarness, Configured: resolved.configured, EffectiveLabel: formatBackgroundEffectiveLabel(resolved), APIKeyEnvRef: envRef}
+	rawKey, vaultRef := "", ""
 	if bg != nil {
 		out.Provider = bg.EffectiveProvider()
-		out.Harness, out.Model, out.BaseURL, out.HasAPIKey = strings.TrimSpace(bg.Harness), strings.TrimSpace(bg.Model), strings.TrimSpace(bg.BaseURL), strings.TrimSpace(bg.APIKey) != "" || envRef != ""
-	} else {
-		out.HasAPIKey = envRef != ""
+		out.Harness, out.Model, out.BaseURL = strings.TrimSpace(bg.Harness), strings.TrimSpace(bg.Model), strings.TrimSpace(bg.BaseURL)
+		rawKey, vaultRef = strings.TrimSpace(bg.APIKey), strings.TrimSpace(bg.APIKeyVaultRef)
 	}
+	configured, synced, syncMode := computeAPIKeySyncMeta(rawKey, vaultRef, envRef, h.HasVaultAPIKey(vaultRef))
+	out.HasAPIKey = configured
+	out.APIKeyConfigured = configured
+	out.APIKeyVaultRef = vaultRef
+	out.APIKeySynced = synced
+	out.APIKeySyncMode = syncMode
 	zzIf(resolved.legacy, func() { out.LegacyDreamModel = resolved.model; out.Model = cmp.Or(out.Model, resolved.model) })
 	return out
 }
@@ -178,6 +189,13 @@ func mergeBackgroundModelExpanded(cur *config.BackgroundModelConfig, patch Backg
 	zzIf(patch.BaseURL != nil, func() { next.BaseURL = strings.TrimSpace(*patch.BaseURL) })
 	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
 		next.APIKey = ""
+		next.APIKeyVaultRef = ""
+	} else if patch.APIKeyVaultRef != nil {
+		ref := strings.TrimSpace(*patch.APIKeyVaultRef)
+		next.APIKeyVaultRef = ref
+		if ref != "" {
+			next.APIKey = ""
+		}
 	} else if patch.APIKey != nil {
 		rawKey := strings.TrimSpace(*patch.APIKey)
 		zzIf(!isRedactedPlaceholder(rawKey), func() { next.APIKey = rawKey })
@@ -190,6 +208,7 @@ func mergeBackgroundModelOnDisk(curDisk, prevExpanded, nextExpanded *config.Back
 	zzIf(out == nil, func() { out = &config.BackgroundModelConfig{} })
 	out.Provider = nextExpanded.EffectiveProvider()
 	out.Harness = nextExpanded.Harness
+	out.APIKeyVaultRef = strings.TrimSpace(nextExpanded.APIKeyVaultRef)
 	zzIf(nextExpanded.UpdatedAt != "", func() { out.UpdatedAt = nextExpanded.UpdatedAt })
 	prevBase, prevModel, prevKey := "", "", ""
 	if prevExpanded != nil {
@@ -205,6 +224,11 @@ func mergeBackgroundModelOnDisk(curDisk, prevExpanded, nextExpanded *config.Back
 	}
 	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
 		out.APIKey = ""
+		out.APIKeyVaultRef = ""
+	} else if out.APIKeyVaultRef != "" {
+		if !config.ContainsEnvRef(out.APIKey) {
+			out.APIKey = ""
+		}
 	} else if patch.APIKey != nil {
 		if submitted := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(submitted) {
 			zzIf(!(submitted == prevKey && config.ContainsEnvRef(out.APIKey)), func() { out.APIKey = submitted })
@@ -248,6 +272,24 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 			patch.APIKey = &resolved
 		}
 	}
+	if patch.APIKeyVaultRef != nil && (patch.ClearAPIKey == nil || !*patch.ClearAPIKey) {
+		if err := h.ValidateConfigVaultRef(*patch.APIKeyVaultRef); err != nil {
+			return err
+		}
+	} else if patch.APIKey != nil && (patch.ClearAPIKey == nil || !*patch.ClearAPIKey) {
+		if rawKey := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(rawKey) {
+			h.lanesMu.RLock()
+			curRef := ""
+			if h.cfg.BackgroundModel != nil {
+				curRef = h.cfg.BackgroundModel.APIKeyVaultRef
+			}
+			h.lanesMu.RUnlock()
+			if ref, ok, vErr := h.StoreConfigAPIKeyInVault(configVaultSlotBackgroundModel, curRef, rawKey); vErr == nil && ok {
+				patch.APIKeyVaultRef = &ref
+				patch.APIKey = nil
+			}
+		}
+	}
 	h.lanesMu.Lock()
 	prevExpanded := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
 	nextExpanded := mergeBackgroundModelExpanded(prevExpanded, patch)
@@ -277,10 +319,7 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 	h.cfg.BackgroundModel = nextExpanded
 	nextExpandedSnap := config.CloneBackgroundModelConfig(nextExpanded)
 	zzIf(h.cfg.Memory != nil && h.cfg.Memory.Dream != nil && h.cfg.Memory.Dream.Model != "", func() { h.cfg.Memory.Dream.Model = "" })
-	memStore, engineCfg := h.memory, buildMemoryEngineConfig(h.cfg.Memory, "")
-	if lbl := formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)); lbl != "" {
-		engineCfg.DreamModel = lbl
-	}
+	memStore, engineCfg := h.memory, h.buildMemoryEngineConfigResolved(h.cfg.Memory, "", formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)))
 	h.lanesMu.Unlock()
 	if cfgPath != "" {
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {

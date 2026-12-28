@@ -63,6 +63,8 @@ type HostMCPServerConfig struct {
 	HasExplicitIdentity bool              `json:"hasExplicitIdentity,omitempty"`
 	Fingerprint         string            `json:"fingerprint,omitempty"`
 	TargetFingerprint   string            `json:"targetFingerprint,omitempty"`
+	EndpointKey         string            `json:"endpointKey,omitempty"`
+	CanonicalEndpoint   string            `json:"canonicalEndpoint,omitempty"`
 }
 
 func (c HostMCPServerConfig) isStdio() bool {
@@ -113,6 +115,25 @@ func isLowerIdentASCII(s string) bool {
 	return s[0] != '_' && s[len(s)-1] != '_'
 }
 
+func isMCPEndpointKey(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if !strings.HasPrefix(low, "http:") && !strings.HasPrefix(low, "stdio:") {
+		return false
+	}
+	idx := strings.IndexByte(low, ':')
+	rest := low[idx+1:]
+	if len(rest) < 8 || len(rest) > 64 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func compilePolicyPatterns(patterns []string) (all bool, servers, tools, extTools map[string]struct{}, hasDynamic bool) {
 	if len(patterns) == 0 {
 		return false, nil, nil, nil, false
@@ -121,6 +142,11 @@ func compilePolicyPatterns(patterns []string) (all bool, servers, tools, extTool
 		switch {
 		case pat == "*":
 			return true, nil, nil, nil, false
+		case isMCPEndpointKey(pat):
+			if servers == nil {
+				servers = make(map[string]struct{}, 4)
+			}
+			servers[pat] = struct{}{}
 		case strings.HasSuffix(pat, ":*"):
 			pfx := strings.TrimSuffix(pat, ":*")
 			if isLowerIdentASCII(pfx) {
@@ -372,6 +398,48 @@ func (p AggregatorPolicy) AllowsServer(serverName string) bool {
 	for _, pat := range p.Allow {
 		if pat == "*" || pat == srv || strings.HasPrefix(pat, srv+":") || strings.HasPrefix(pat, srv+"__") || strings.HasPrefix(pat, externalToolPrefix+strings.ToLower(sanitizeMCPIdent(serverName))+"__") {
 			return true
+		}
+	}
+	return false
+}
+
+// AllowsServerConfig checks allow/deny rules across all canonical identifiers of a
+// server (serverID, serverName, and endpointKey). Any deny match wins globally.
+func (p AggregatorPolicy) AllowsServerConfig(serverID, serverName, endpointKey string) bool {
+	ids := make([]string, 0, 3)
+	for _, raw := range []string{serverID, serverName, endpointKey} {
+		if clean := strings.ToLower(strings.TrimSpace(raw)); clean != "" {
+			if isSelfServerName(clean) {
+				return false
+			}
+			if !slices.Contains(ids, clean) {
+				ids = append(ids, clean)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	if !p.DefaultAllow && len(p.Allow) == 0 {
+		return false
+	}
+	for _, id := range ids {
+		san := strings.ToLower(sanitizeMCPIdent(id))
+		for _, pat := range p.Deny {
+			if pat == "*" || pat == id || pat == id+":*" || pat == id+"__*" || pat == externalToolPrefix+san+"__*" {
+				return false
+			}
+		}
+	}
+	if p.DefaultAllow && len(p.Allow) == 0 {
+		return true
+	}
+	for _, id := range ids {
+		san := strings.ToLower(sanitizeMCPIdent(id))
+		for _, pat := range p.Allow {
+			if pat == "*" || pat == id || strings.HasPrefix(pat, id+":") || strings.HasPrefix(pat, id+"__") || strings.HasPrefix(pat, externalToolPrefix+san+"__") {
+				return true
+			}
 		}
 	}
 	return false
@@ -635,6 +703,171 @@ func normalizeTransportTarget(cfg HostMCPServerConfig) string {
 	return base + " " + strings.Join(cfg.Args, " ")
 }
 
+// normalizeHomePathToken rewrites OS-specific user home directory prefixes
+// (/Users/<name>/..., /home/<name>/..., C:\Users\<name>\..., $HOME/...) to ~/...
+// so identical stdio MCP servers installed on macOS, Linux, and Windows produce
+// the same canonical endpoint fingerprint.
+func normalizeHomePathToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "$HOME/") {
+		return "~/" + strings.TrimPrefix(s, "$HOME/")
+	}
+	if strings.HasPrefix(s, "${HOME}/") {
+		return "~/" + strings.TrimPrefix(s, "${HOME}/")
+	}
+	if s == "$HOME" || s == "${HOME}" {
+		return "~"
+	}
+	for _, prefix := range []string{"/Users/", "/home/"} {
+		if strings.HasPrefix(s, prefix) {
+			rest := strings.TrimPrefix(s, prefix)
+			if slash := strings.IndexByte(rest, '/'); slash > 0 {
+				return "~/" + rest[slash+1:]
+			}
+			if rest != "" {
+				return "~"
+			}
+		}
+	}
+	// Windows path: C:\Users\<user>\... or C:/Users/<user>/...
+	if len(s) >= 10 && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		norm := strings.ReplaceAll(s[3:], "\\", "/")
+		if len(norm) >= 6 && strings.EqualFold(norm[:6], "users/") {
+			rest := norm[6:]
+			if slash := strings.IndexByte(rest, '/'); slash > 0 {
+				return "~/" + rest[slash+1:]
+			}
+			if rest != "" {
+				return "~"
+			}
+		}
+	}
+	return s
+}
+
+func normalizeStdioCanonicalTarget(cfg HostMCPServerConfig) string {
+	cmdRaw := strings.TrimSpace(cfg.Command)
+	if cmdRaw == "" {
+		return ""
+	}
+	cmdNorm := normalizeHomePathToken(cmdRaw)
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(cmdRaw, "\\", "/")))
+	base = strings.TrimSuffix(base, ".exe")
+
+	// Strip standard system bin directory prefixes so /opt/homebrew/bin/npx == /usr/bin/npx == npx.
+	for _, sysDir := range []string{"/opt/homebrew/bin/", "/usr/local/bin/", "/usr/bin/", "/bin/"} {
+		if strings.HasPrefix(cmdRaw, sysDir) {
+			cmdNorm = base
+			break
+		}
+	}
+	if cmdNorm == cmdRaw && !strings.ContainsAny(cmdRaw, `/\`) {
+		cmdNorm = base
+	}
+
+	args := make([]string, 0, len(cfg.Args))
+	for _, a := range cfg.Args {
+		if t := strings.TrimSpace(a); t != "" {
+			args = append(args, normalizeHomePathToken(t))
+		}
+	}
+
+	// Normalize common package runners across hosts (npx/bunx/uvx/pnpm dlx/npm exec/docker run).
+	switch base {
+	case "npx", "bunx", "uvx", "pnpx":
+		filtered := make([]string, 0, len(args))
+		for _, a := range args {
+			switch a {
+			case "-y", "--yes", "-q", "--quiet", "--no-install":
+				continue
+			}
+			filtered = append(filtered, a)
+		}
+		if len(filtered) == 0 {
+			return base
+		}
+		return base + " " + strings.Join(filtered, " ")
+	case "pnpm":
+		if len(args) > 0 && args[0] == "dlx" {
+			filtered := make([]string, 0, len(args)-1)
+			for _, a := range args[1:] {
+				switch a {
+				case "-q", "--quiet":
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			if len(filtered) > 0 {
+				return "npx " + strings.Join(filtered, " ")
+			}
+		}
+	case "npm":
+		if len(args) > 0 && args[0] == "exec" {
+			filtered := make([]string, 0, len(args)-1)
+			for _, a := range args[1:] {
+				switch a {
+				case "-y", "--yes", "--", "-q", "--quiet":
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			if len(filtered) > 0 {
+				return "npx " + strings.Join(filtered, " ")
+			}
+		}
+	case "docker":
+		if len(args) > 0 && args[0] == "run" {
+			filtered := make([]string, 0, len(args)-1)
+			for _, a := range args[1:] {
+				switch a {
+				case "--rm", "-i", "-t", "-it", "-ti", "--interactive", "--tty":
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			return "docker run " + strings.Join(filtered, " ")
+		}
+	}
+
+	if len(args) == 0 {
+		return cmdNorm
+	}
+	return cmdNorm + " " + strings.Join(args, " ")
+}
+
+// ComputeMCPCanonicalEndpointKey computes a cross-host canonical endpoint key
+// and human-readable endpoint description for both HTTP/proxy and stdio MCP servers.
+// It strips host-local serverName aliases and OS home directory differences while
+// preserving IdentityID so distinct accounts/tokens never collide.
+func ComputeMCPCanonicalEndpointKey(cfg HostMCPServerConfig) (endpointKey, displayEndpoint string) {
+	idID := strings.ToLower(strings.TrimSpace(cfg.IdentityID))
+	if idID == "" {
+		idID = "default"
+	}
+	if cfg.isHTTP() || extractStdioRemoteProxyURL(cfg) != "" {
+		target := normalizeTransportTarget(cfg)
+		if target == "" {
+			return "", ""
+		}
+		seed := "pebble-mcp-ep-v1|http|" + target + "|" + idID
+		sum := sha256.Sum256([]byte(seed))
+		return "http:" + hex.EncodeToString(sum[:8]), target
+	}
+	if cfg.isStdio() {
+		target := normalizeStdioCanonicalTarget(cfg)
+		if target == "" {
+			return "", ""
+		}
+		seed := "pebble-mcp-ep-v1|stdio|" + target + "|" + idID
+		sum := sha256.Sum256([]byte(seed))
+		return "stdio:" + hex.EncodeToString(sum[:8]), target
+	}
+	return "", ""
+}
+
 // computeMCPTargetFingerprint computes a redacted, deterministic cross-host
 // upstream fingerprint for HTTP MCP servers and stdio remote-URL wrappers.
 // Bare stdio servers without explicit identity return "" so Keychain-backed
@@ -765,6 +998,7 @@ func decorateHostMCPConfig(name string, cfg HostMCPServerConfig, harness, nodeNa
 	cfg.Fingerprint = fp
 	cfg.HasExplicitIdentity = hasExp
 	cfg.TargetFingerprint = computeMCPTargetFingerprint(cfg.ServerName, cfg)
+	cfg.EndpointKey, cfg.CanonicalEndpoint = ComputeMCPCanonicalEndpointKey(cfg)
 	return cfg
 }
 
@@ -1319,6 +1553,8 @@ type externalToolEntry struct {
 	hasExplicitIdentity bool
 	fingerprint         string
 	targetFingerprint   string
+	endpointKey         string
+	canonicalEndpoint   string
 	schemaHash          string
 	remoteName          string
 	def                 map[string]any
@@ -1335,9 +1571,6 @@ func NewAggregator(servers map[string]HostMCPServerConfig, policy AggregatorPoli
 	localNode := localDefaultNodeName()
 	for name, cfg := range servers {
 		if isSelfMCPServer(name, cfg) {
-			continue
-		}
-		if !policy.AllowsServer(name) && (cfg.ServerName == "" || !policy.AllowsServer(cfg.ServerName)) {
 			continue
 		}
 		if !cfg.isStdio() && !cfg.isHTTP() {
@@ -1361,6 +1594,12 @@ func NewAggregator(servers map[string]HostMCPServerConfig, policy AggregatorPoli
 		}
 		if cfg.TargetFingerprint == "" {
 			cfg.TargetFingerprint = computeMCPTargetFingerprint(cfg.ServerName, cfg)
+		}
+		if cfg.EndpointKey == "" {
+			cfg.EndpointKey, cfg.CanonicalEndpoint = ComputeMCPCanonicalEndpointKey(cfg)
+		}
+		if !policy.AllowsServerConfig(name, cfg.ServerName, cfg.EndpointKey) {
+			continue
 		}
 		filtered[name] = cfg
 	}
@@ -1562,6 +1801,8 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 					hasExplicitIdentity: srvCfg.HasExplicitIdentity,
 					fingerprint:         srvCfg.Fingerprint,
 					targetFingerprint:   srvCfg.TargetFingerprint,
+					endpointKey:         srvCfg.EndpointKey,
+					canonicalEndpoint:   srvCfg.CanonicalEndpoint,
 					schemaHash:          computeSchemaHash(schema),
 					remoteName:          remoteName,
 					def:                 def,

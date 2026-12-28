@@ -34,6 +34,8 @@ type PortableBotConfig struct {
 	ProjectTarget         string                `json:"projectTarget,omitempty"`
 	AllowedProjects       []string              `json:"allowedProjects,omitempty"`
 	EnvRefs               []string              `json:"envRefs,omitempty"`
+	MCPAllow              []string              `json:"mcpAllow,omitempty"`
+	MCPDeny               []string              `json:"mcpDeny,omitempty"`
 	RequiresBins          []string              `json:"requiresBins,omitempty"`
 	SetupCommand          string                `json:"setupCommand,omitempty"`
 	AutoApprove           *bool                 `json:"autoApprove,omitempty"`
@@ -119,6 +121,8 @@ type PortableVaultSecurity struct {
 }
 type PortableUIMode struct {
 	Mode               string                        `json:"mode,omitempty"`
+	ChatDetail         string                        `json:"chatDetail,omitempty"`
+	ChatFlags          map[string]bool               `json:"chatFlags,omitempty"`
 	Categories         map[string]bool               `json:"categories,omitempty"`
 	NodeOverrides      map[string]UIModeNodeOverride `json:"nodeOverrides,omitempty"`
 	ExplicitlyChosen   bool                          `json:"explicitlyChosen,omitempty"`
@@ -174,6 +178,13 @@ type PortableBundle struct {
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	VaultSecurity                   *PortableVaultSecurity   `json:"vaultSecurity,omitempty"`
 	UIMode                          *PortableUIMode          `json:"uiMode,omitempty"`
+	QuotaAlerts                     *QuotaAlertsConfig       `json:"quotaAlerts,omitempty"`
+	PushCategories                  *PushCategoriesConfig    `json:"pushCategories,omitempty"`
+	PushCategoriesUpdatedAt         string                   `json:"pushCategoriesUpdatedAt,omitempty"`
+	PushCategoriesUpdatedBy         string                   `json:"pushCategoriesUpdatedBy,omitempty"`
+	MCPAllow                        []string                 `json:"mcpAllow,omitempty"`
+	MCPDeny                         []string                 `json:"mcpDeny,omitempty"`
+	MCPPolicyUpdatedAt              string                   `json:"mcpPolicyUpdatedAt,omitempty"`
 	Projects                        []project.ProjectConfig  `json:"projects,omitempty"`
 	DeletedProjects                 []PortableDeletedProject `json:"deletedProjects,omitempty"`
 	Bots                            []PortableBotConfig      `json:"bots,omitempty"`
@@ -245,6 +256,14 @@ func mergePortableAllowedProjects(local, remote []string) []string {
 }
 func SanitizePortableEnvRefs(in []string) []string {
 	return sanitizePortableStringList(in, IsValidVaultEnvRef, 0)
+}
+func SanitizePortableMCPPolicyList(in []string) []string {
+	return sanitizePortableStringList(in, func(s string) bool {
+		return len(s) > 0 && len(s) <= 256 && !strings.ContainsAny(s, "\x00\r\n")
+	}, 256)
+}
+func mergePortableMCPPolicyList(local, remote []string) []string {
+	return mergePortableStringList(local, remote, SanitizePortableMCPPolicyList)
 }
 func mergePortableEnvRefs(local, remote []string) []string {
 	return mergePortableStringList(local, remote, SanitizePortableEnvRefs)
@@ -360,7 +379,9 @@ func customHarnessesEqual(a, b []CustomHarnessConfig) bool {
 			(a[i].DefaultModels == nil) != (b[i].DefaultModels == nil) ||
 			!slices.Equal(a[i].DefaultModels, b[i].DefaultModels) ||
 			(a[i].Env == nil) != (b[i].Env == nil) ||
-			!maps.Equal(a[i].Env, b[i].Env) {
+			!maps.Equal(a[i].Env, b[i].Env) ||
+			(a[i].EnvRefs == nil) != (b[i].EnvRefs == nil) ||
+			!slices.Equal(a[i].EnvRefs, b[i].EnvRefs) {
 			return false
 		}
 	}
@@ -632,6 +653,23 @@ func exportPortableCustomHarnesses(cfg *HubConfig) (*[]CustomHarnessConfig, stri
 	if norm, err := NormalizeCustomHarnesses(list, nil); err == nil {
 		list = norm
 	}
+	for i := range list {
+		if len(list[i].Env) > 0 {
+			cleaned := make(map[string]string, len(list[i].Env))
+			for k, v := range list[i].Env {
+				if isSecretEnvKey(k) || ContainsEnvRef(v) {
+					continue
+				}
+				cleaned[k] = v
+			}
+			if len(cleaned) == 0 {
+				list[i].Env = nil
+			} else {
+				list[i].Env = cleaned
+			}
+		}
+		list[i].EnvRefs = SanitizePortableEnvRefs(list[i].EnvRefs)
+	}
 	if len(list) == 0 && at == "" {
 		return nil, ""
 	}
@@ -745,6 +783,8 @@ func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig
 		ProjectTarget:         projTarget,
 		AllowedProjects:       SanitizePortableAllowedProjects(b.AllowedProjects),
 		EnvRefs:               SanitizePortableEnvRefs(b.EnvRefs),
+		MCPAllow:              SanitizePortableMCPPolicyList(b.MCPAllow),
+		MCPDeny:               SanitizePortableMCPPolicyList(b.MCPDeny),
 		RequiresBins:          SanitizePortableBins(b.RequiresBins),
 		SetupCommand:          strings.TrimSpace(b.SetupCommand),
 		AutoApprove:           cloneBoolPtr(b.AutoApprove),
@@ -998,6 +1038,13 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 		DeviceTokens:                    ExportPortableDeviceTokens(cfg.HTTP.DeviceTokens),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
+		QuotaAlerts:                     exportPortableQuotaAlerts(cfg.QuotaAlerts),
+		PushCategories:                  exportPortablePushCategories(cfg),
+		PushCategoriesUpdatedAt:         strings.TrimSpace(cfg.PushCategoriesUpdatedAt),
+		PushCategoriesUpdatedBy:         strings.TrimSpace(cfg.PushCategoriesUpdatedBy),
+		MCPAllow:                        SanitizePortableMCPPolicyList(cfg.MCPAllow),
+		MCPDeny:                         SanitizePortableMCPPolicyList(cfg.MCPDeny),
+		MCPPolicyUpdatedAt:              strings.TrimSpace(cfg.MCPPolicyUpdatedAt),
 	}
 	b.ContentHash = ComputePortableContentHash(&b)
 	return b
@@ -1127,6 +1174,13 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		DeviceTokens:                    ExportPortableDeviceTokens(cfg.HTTP.DeviceTokens),
 		VaultSecurity:                   exportPortableVaultSecurity(cfg.VaultSecurity),
 		UIMode:                          exportPortableUIMode(cfg.UIMode),
+		QuotaAlerts:                     exportPortableQuotaAlerts(cfg.QuotaAlerts),
+		PushCategories:                  exportPortablePushCategories(cfg),
+		PushCategoriesUpdatedAt:         strings.TrimSpace(cfg.PushCategoriesUpdatedAt),
+		PushCategoriesUpdatedBy:         strings.TrimSpace(cfg.PushCategoriesUpdatedBy),
+		MCPAllow:                        SanitizePortableMCPPolicyList(cfg.MCPAllow),
+		MCPDeny:                         SanitizePortableMCPPolicyList(cfg.MCPDeny),
+		MCPPolicyUpdatedAt:              strings.TrimSpace(cfg.MCPPolicyUpdatedAt),
 		Projects:                        exportPortableProjects(cfg.Projects),
 		Bots:                            make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
@@ -1413,8 +1467,10 @@ func exportPortableUIMode(u *UIModeConfig) *PortableUIMode {
 	}
 	return &PortableUIMode{
 		Mode:               norm.Mode,
-		Categories:         norm.Categories,
-		NodeOverrides:      norm.NodeOverrides,
+		ChatDetail:         norm.ChatDetail,
+		ChatFlags:          maps.Clone(norm.ChatFlags),
+		Categories:         maps.Clone(norm.Categories),
+		NodeOverrides:      CloneUIModeConfig(norm).NodeOverrides,
 		ExplicitlyChosen:   norm.ExplicitlyChosen,
 		LegacyAutoDetected: norm.LegacyAutoDetected,
 		UpdatedAt:          norm.UpdatedAt,
@@ -1427,6 +1483,8 @@ func applyPortableUIMode(dst *UIModeConfig, src *PortableUIMode, remoteHost, loc
 	}
 	in := NormalizeUIModeConfig(&UIModeConfig{
 		Mode:               src.Mode,
+		ChatDetail:         src.ChatDetail,
+		ChatFlags:          src.ChatFlags,
 		Categories:         src.Categories,
 		NodeOverrides:      src.NodeOverrides,
 		ExplicitlyChosen:   src.ExplicitlyChosen,
@@ -1441,16 +1499,124 @@ func applyPortableUIMode(dst *UIModeConfig, src *PortableUIMode, remoteHost, loc
 		in.UpdatedBy = strings.TrimSpace(remoteHost)
 	}
 	if dst != nil {
-		curAt := strings.TrimSpace(dst.UpdatedAt)
+		curNorm := NormalizeUIModeConfig(dst)
+		curAt := strings.TrimSpace(curNorm.UpdatedAt)
 		inAt := strings.TrimSpace(in.UpdatedAt)
-		if curAt != "" && inAt != "" && inAt < curAt {
+		inVal := portableDigestHex(in, 8)
+		curVal := portableDigestHex(curNorm, 8)
+		remTie := cmp.Or(in.UpdatedBy, strings.TrimSpace(remoteHost))
+		locTie := cmp.Or(strings.TrimSpace(curNorm.UpdatedBy), strings.TrimSpace(localHost))
+		if curAt != "" {
+			if !isRemoteNewerWithTie(inAt, curAt, remTie, locTie, inVal, curVal) {
+				return dst, false
+			}
+		} else if inAt == "" {
 			return dst, false
 		}
-		if curAt == inAt && portableDigestHex(dst, 8) == portableDigestHex(in, 8) {
+		if curAt == inAt && curVal == inVal {
 			return dst, false
 		}
 	}
 	return CloneUIModeConfig(in), true
+}
+
+func exportPortableQuotaAlerts(q *QuotaAlertsConfig) *QuotaAlertsConfig {
+	if q == nil {
+		return nil
+	}
+	cp := CloneQuotaAlertsConfig(q)
+	if err := NormalizeAndValidateQuotaAlertsConfig(cp); err != nil {
+		return nil
+	}
+	return cp
+}
+
+func applyPortableQuotaAlerts(dst, src *QuotaAlertsConfig, remoteHost, localHost string) (*QuotaAlertsConfig, bool) {
+	if src == nil {
+		return dst, false
+	}
+	in := CloneQuotaAlertsConfig(src)
+	if err := NormalizeAndValidateQuotaAlertsConfig(in); err != nil {
+		return dst, false
+	}
+	if in.UpdatedBy == "" {
+		in.UpdatedBy = strings.TrimSpace(remoteHost)
+	}
+	if dst != nil {
+		curAt := strings.TrimSpace(dst.UpdatedAt)
+		inAt := strings.TrimSpace(in.UpdatedAt)
+		remTie := cmp.Or(in.UpdatedBy, strings.TrimSpace(remoteHost))
+		locTie := cmp.Or(strings.TrimSpace(dst.UpdatedBy), strings.TrimSpace(localHost))
+		if curAt != "" {
+			if !isRemoteNewerWithTie(inAt, curAt, remTie, locTie, canonicalTieValue(in), canonicalTieValue(dst)) {
+				return dst, false
+			}
+		} else if inAt == "" {
+			return dst, false
+		}
+		if QuotaAlertsEqual(dst, in) {
+			return dst, false
+		}
+	}
+	return in, true
+}
+
+func exportPortablePushCategories(cfg *HubConfig) *PushCategoriesConfig {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.Push.Categories.IsZero() && strings.TrimSpace(cfg.PushCategoriesUpdatedAt) == "" {
+		return nil
+	}
+	cp := ClonePushCategoriesConfig(cfg.Push.Categories)
+	return &cp
+}
+
+func applyPortablePushCategories(localCats PushCategoriesConfig, localAt, localBy string, remoteCats *PushCategoriesConfig, remoteAt, remoteBy, remoteHost, localHost string) (PushCategoriesConfig, string, string, bool) {
+	if remoteCats == nil {
+		return localCats, strings.TrimSpace(localAt), strings.TrimSpace(localBy), false
+	}
+	curAt := strings.TrimSpace(localAt)
+	curBy := strings.TrimSpace(localBy)
+	remAt := strings.TrimSpace(remoteAt)
+	remBy := cmp.Or(strings.TrimSpace(remoteBy), strings.TrimSpace(remoteHost))
+	in := ClonePushCategoriesConfig(*remoteCats)
+	if curAt != "" {
+		remTie := cmp.Or(remBy, strings.TrimSpace(remoteHost))
+		locTie := cmp.Or(curBy, strings.TrimSpace(localHost))
+		if !isRemoteNewerWithTie(remAt, curAt, remTie, locTie, canonicalTieValue(in), canonicalTieValue(localCats)) {
+			return localCats, curAt, curBy, false
+		}
+	} else if !localCats.IsZero() && remAt == "" {
+		return localCats, curAt, curBy, false
+	}
+	if PushCategoriesEqual(localCats, in) && curAt == remAt && curBy == remBy {
+		return localCats, curAt, curBy, false
+	}
+	return in, remAt, remBy, true
+}
+
+func applyPortableMCPPolicy(localAllow, localDeny []string, localAt string, remoteAllow, remoteDeny []string, remoteAt, remoteHost, localHost string) ([]string, []string, string, bool) {
+	curAllow := SanitizePortableMCPPolicyList(localAllow)
+	curDeny := SanitizePortableMCPPolicyList(localDeny)
+	remAllow := SanitizePortableMCPPolicyList(remoteAllow)
+	remDeny := SanitizePortableMCPPolicyList(remoteDeny)
+	curAt := strings.TrimSpace(localAt)
+	remAt := strings.TrimSpace(remoteAt)
+	if len(remAllow) == 0 && len(remDeny) == 0 && remAt == "" {
+		return localAllow, localDeny, curAt, false
+	}
+	remTie := strings.Join(remAllow, ",") + "|" + strings.Join(remDeny, ",")
+	locTie := strings.Join(curAllow, ",") + "|" + strings.Join(curDeny, ",")
+	if curAt != "" {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remTie, locTie) {
+			return localAllow, localDeny, curAt, false
+		}
+	} else if (len(curAllow) > 0 || len(curDeny) > 0) && remAt == "" {
+		return localAllow, localDeny, curAt, false
+	}
+	changed := !stringSlicesEqual(curAllow, remAllow) || !stringSlicesEqual(curDeny, remDeny) || curAt != remAt
+	return remAllow, remDeny, remAt, changed
 }
 func exportPortableVaultSecurity(v *VaultSecurityConfig) *PortableVaultSecurity {
 	if v == nil {
@@ -1577,7 +1743,11 @@ func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
 		pm.Dream = &d
 	}
 	if m.Embedding != nil {
-		pm.Embedding = &MemoryEmbedConfig{Enabled: m.Embedding.Enabled, Provider: strings.TrimSpace(m.Embedding.Provider), LocalModel: strings.TrimSpace(m.Embedding.LocalModel), BaseURL: strings.TrimSpace(m.Embedding.BaseURL), Model: strings.TrimSpace(m.Embedding.Model), UpdatedAt: strings.TrimSpace(m.Embedding.UpdatedAt)}
+		var vaultRef string
+		if ref := strings.TrimSpace(m.Embedding.APIKeyVaultRef); IsValidConfigVaultRef(ref) {
+			vaultRef = ref
+		}
+		pm.Embedding = &MemoryEmbedConfig{Enabled: m.Embedding.Enabled, Provider: strings.TrimSpace(m.Embedding.Provider), LocalModel: strings.TrimSpace(m.Embedding.LocalModel), BaseURL: strings.TrimSpace(m.Embedding.BaseURL), APIKeyVaultRef: vaultRef, Model: strings.TrimSpace(m.Embedding.Model), UpdatedAt: strings.TrimSpace(m.Embedding.UpdatedAt)}
 	}
 	return pm
 }
@@ -1585,13 +1755,21 @@ func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelCon
 	if b == nil {
 		return nil
 	}
-	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
+	var vaultRef string
+	if ref := strings.TrimSpace(b.APIKeyVaultRef); IsValidConfigVaultRef(ref) {
+		vaultRef = ref
+	}
+	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), APIKeyVaultRef: vaultRef, UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
 }
 func exportPortableVoiceASR(v *VoiceASRConfig) *VoiceASRConfig {
 	if v == nil {
 		return nil
 	}
-	return &VoiceASRConfig{BaseURL: strings.TrimSpace(v.BaseURL), Model: strings.TrimSpace(v.Model), UpdatedAt: strings.TrimSpace(v.UpdatedAt)}
+	var vaultRef string
+	if ref := strings.TrimSpace(v.APIKeyVaultRef); IsValidConfigVaultRef(ref) {
+		vaultRef = ref
+	}
+	return &VoiceASRConfig{BaseURL: strings.TrimSpace(v.BaseURL), Model: strings.TrimSpace(v.Model), APIKeyVaultRef: vaultRef, UpdatedAt: strings.TrimSpace(v.UpdatedAt)}
 }
 func applyPortableVoiceASR(dst, src *VoiceASRConfig, remoteHost, localHost string) (*VoiceASRConfig, bool) {
 	if src == nil {
@@ -1605,7 +1783,15 @@ func applyPortableVoiceASR(dst, src *VoiceASRConfig, remoteHost, localHost strin
 	if curAt != "" && !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(dst)) {
 		return dst, false
 	}
-	next := &VoiceASRConfig{BaseURL: strings.TrimSpace(src.BaseURL), Model: strings.TrimSpace(src.Model), APIKey: existingKey, UpdatedAt: cmp.Or(remAt, curAt)}
+	vaultRef := strings.TrimSpace(src.APIKeyVaultRef)
+	if vaultRef != "" && !IsValidConfigVaultRef(vaultRef) {
+		vaultRef = ""
+	}
+	nextKey := existingKey
+	if vaultRef != "" && !ContainsEnvRef(existingKey) {
+		nextKey = ""
+	}
+	next := &VoiceASRConfig{BaseURL: strings.TrimSpace(src.BaseURL), Model: strings.TrimSpace(src.Model), APIKey: nextKey, APIKeyVaultRef: vaultRef, UpdatedAt: cmp.Or(remAt, curAt)}
 	if ContainsEnvRef(existingBase) {
 		next.BaseURL = existingBase
 	}
@@ -1629,7 +1815,15 @@ func applyPortableBackgroundModel(dst, src *BackgroundModelConfig, remoteHost, l
 	if curAt != "" && !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(dst)) {
 		return dst, false
 	}
-	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: existingKey, UpdatedAt: cmp.Or(remAt, curAt)}
+	vaultRef := strings.TrimSpace(src.APIKeyVaultRef)
+	if vaultRef != "" && !IsValidConfigVaultRef(vaultRef) {
+		vaultRef = ""
+	}
+	nextKey := existingKey
+	if vaultRef != "" && !ContainsEnvRef(existingKey) {
+		nextKey = ""
+	}
+	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: nextKey, APIKeyVaultRef: vaultRef, UpdatedAt: cmp.Or(remAt, curAt)}
 	if ContainsEnvRef(existingBase) {
 		next.BaseURL = existingBase
 	}
@@ -1711,7 +1905,15 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig, remoteHos
 			zzSet(ContainsEnvRef(existingModel), &model, existingModel)
 			updatedAt := srcUpdatedAt
 			updatedAt = cmp.Or(updatedAt, existingUpdatedAt)
-			next.Embedding = &MemoryEmbedConfig{Enabled: src.Embedding.Enabled, Provider: strings.TrimSpace(src.Embedding.Provider), LocalModel: strings.TrimSpace(src.Embedding.LocalModel), IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: baseURL, APIKey: existingKey, Model: model, UpdatedAt: updatedAt}
+			vaultRef := strings.TrimSpace(src.Embedding.APIKeyVaultRef)
+			if vaultRef != "" && !IsValidConfigVaultRef(vaultRef) {
+				vaultRef = ""
+			}
+			nextKey := existingKey
+			if vaultRef != "" && !ContainsEnvRef(existingKey) {
+				nextKey = ""
+			}
+			next.Embedding = &MemoryEmbedConfig{Enabled: src.Embedding.Enabled, Provider: strings.TrimSpace(src.Embedding.Provider), LocalModel: strings.TrimSpace(src.Embedding.LocalModel), IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: baseURL, APIKey: nextKey, APIKeyVaultRef: vaultRef, Model: model, UpdatedAt: updatedAt}
 		}
 	}
 	if memoryConfigEqual(dst, next) {

@@ -32,6 +32,9 @@ type PortableChangeFlags struct {
 	DeviceTokens           bool
 	VaultSecurity          bool
 	UIMode                 bool
+	QuotaAlerts            bool
+	PushCategories         bool
+	MCPPolicy              bool
 	Projects               bool
 	PrimaryBot             bool
 	PinnedBots             bool
@@ -129,6 +132,13 @@ type PortableMergePlan struct {
 	bundleDeviceTokens    []DeviceTokenConfig
 	nextVaultSecurity     *VaultSecurityConfig
 	nextUIMode            *UIModeConfig
+	nextQuotaAlerts       *QuotaAlertsConfig
+	nextPushCats          PushCategoriesConfig
+	nextPushCatsAt        string
+	nextPushCatsBy        string
+	nextMCPAllow          []string
+	nextMCPDeny           []string
+	nextMCPPolicyAt       string
 	nextProjects          []project.ProjectConfig
 	nextPrimary           string
 	nextPinned            []string
@@ -322,6 +332,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 			zzSet(ptErr != nil, &projTarget, "")
 			remoteAllowed := SanitizePortableAllowedProjects(pb.AllowedProjects)
 			remoteEnvRefs := SanitizePortableEnvRefs(pb.EnvRefs)
+			remoteMCPAllow := SanitizePortableMCPPolicyList(pb.MCPAllow)
+			remoteMCPDeny := SanitizePortableMCPPolicyList(pb.MCPDeny)
 			remoteBins := SanitizePortableBins(pb.RequiresBins)
 			remoteSetupCmd := strings.TrimSpace(pb.SetupCommand)
 			remoteAutoApprove := cloneBoolPtr(pb.AutoApprove)
@@ -349,6 +361,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				mergedScheds := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote)
 				curAllowed := SanitizePortableAllowedProjects(cur.AllowedProjects)
 				curEnvRefs := SanitizePortableEnvRefs(cur.EnvRefs)
+				curMCPAllow := SanitizePortableMCPPolicyList(cur.MCPAllow)
+				curMCPDeny := SanitizePortableMCPPolicyList(cur.MCPDeny)
 				curBins := SanitizePortableBins(cur.RequiresBins)
 				curSetupCmd := strings.TrimSpace(cur.SetupCommand)
 				nextName := name
@@ -428,7 +442,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				nextRawHarness := portableBotHarness(BotConfig{Harness: nextHarness, HarnessInherited: nextHarnessInherited})
 				nextRawModel := portableBotModel(BotConfig{Model: nextModel, ModelInherited: nextModelInherited})
 				nextTag, _ := NormalizeBotTag(pb.Tag)
-				nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteBins, remoteSetupCmd
+				nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextMCPAllow, nextMCPDeny, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteMCPAllow, remoteMCPDeny, remoteBins, remoteSetupCmd
 				nextAutoApprove, nextPermMode, nextTimeoutSec, nextBrowserMode, nextCoordApprove, nextSessionCtx := remoteAutoApprove, remotePermMode, remoteTimeoutSec, remoteBrowserMode, remoteCoordApprove, remoteSessionCtx
 				if mergeMode {
 					zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
@@ -440,6 +454,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 					zzSet(strings.TrimSpace(cur.ProjectTarget) != "", &nextProjTarget, cur.ProjectTarget)
 					nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
 					nextEnvRefs = mergePortableEnvRefs(curEnvRefs, remoteEnvRefs)
+					nextMCPAllow = mergePortableMCPPolicyList(curMCPAllow, remoteMCPAllow)
+					nextMCPDeny = mergePortableMCPPolicyList(curMCPDeny, remoteMCPDeny)
 					nextBins = mergePortableBins(curBins, remoteBins)
 					zzSet(curSetupCmd != "", &nextSetupCmd, curSetupCmd)
 					if cur.AutoApprove != nil {
@@ -456,7 +472,7 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 					}
 				}
 				runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts) || curSubHarness != nextSubHarness || curSubModel != nextSubModel || curDeskTarget != nextDeskTarget
-				if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !sessionContextEqual(curSessionCtx, nextSessionCtx) || !schedulesEqual(cur.Schedules, mergedScheds) {
+				if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curMCPAllow, nextMCPAllow) || !slices.Equal(curMCPDeny, nextMCPDeny) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !sessionContextEqual(curSessionCtx, nextSessionCtx) || !schedulesEqual(cur.Schedules, mergedScheds) {
 					if cur.Harness != nextHarness {
 						plan.Result.NeedsWorkspaceGlue = true
 					}
@@ -467,6 +483,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 					cur.SubagentHarness, cur.SubagentModel = nextSubHarness, nextSubModel
 					cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
 					cur.EnvRefs = CloneEnvRefs(nextEnvRefs)
+					cur.MCPAllow = CloneStringSlice(nextMCPAllow)
+					cur.MCPDeny = CloneStringSlice(nextMCPDeny)
 					cur.RequiresBins = CloneStringSlice(nextBins)
 					cur.SetupCommand = nextSetupCmd
 					cur.AutoApprove = cloneBoolPtr(nextAutoApprove)
@@ -584,6 +602,8 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 				ProjectTarget:         projTarget,
 				AllowedProjects:       CloneAllowedProjects(remoteAllowed),
 				EnvRefs:               CloneEnvRefs(remoteEnvRefs),
+				MCPAllow:              CloneStringSlice(remoteMCPAllow),
+				MCPDeny:               CloneStringSlice(remoteMCPDeny),
 				RequiresBins:          CloneStringSlice(remoteBins),
 				SetupCommand:          remoteSetupCmd,
 				AutoApprove:           cloneBoolPtr(remoteAutoApprove),
@@ -753,6 +773,33 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 			plan.Result.Changed = true
 		}
 	}
+	if bundle.QuotaAlerts != nil {
+		if nextQA, qaChanged := applyPortableQuotaAlerts(cfg.QuotaAlerts, bundle.QuotaAlerts, remoteHost, localHost); qaChanged {
+			plan.Changes.QuotaAlerts = true
+			plan.nextQuotaAlerts = nextQA
+			plan.Result.Changed = true
+		}
+	}
+	if bundle.PushCategories != nil {
+		if nextPC, nextPCAt, nextPCBy, pcChanged := applyPortablePushCategories(
+			cfg.Push.Categories, cfg.PushCategoriesUpdatedAt, cfg.PushCategoriesUpdatedBy,
+			bundle.PushCategories, bundle.PushCategoriesUpdatedAt, bundle.PushCategoriesUpdatedBy,
+			remoteHost, localHost,
+		); pcChanged {
+			plan.Changes.PushCategories = true
+			plan.nextPushCats, plan.nextPushCatsAt, plan.nextPushCatsBy = nextPC, nextPCAt, nextPCBy
+			plan.Result.Changed = true
+		}
+	}
+	if nextMCPAllow, nextMCPDeny, nextMCPAt, mcpChanged := applyPortableMCPPolicy(
+		cfg.MCPAllow, cfg.MCPDeny, cfg.MCPPolicyUpdatedAt,
+		bundle.MCPAllow, bundle.MCPDeny, bundle.MCPPolicyUpdatedAt,
+		remoteHost, localHost,
+	); mcpChanged {
+		plan.Changes.MCPPolicy = true
+		plan.nextMCPAllow, plan.nextMCPDeny, plan.nextMCPPolicyAt = nextMCPAllow, nextMCPDeny, nextMCPAt
+		plan.Result.Changed = true
+	}
 
 	if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(
@@ -901,6 +948,19 @@ func (p *PortableMergePlan) ApplyToMemory(cfg *HubConfig) {
 	if p.Changes.UIMode {
 		cfg.UIMode = CloneUIModeConfig(p.nextUIMode)
 	}
+	if p.Changes.QuotaAlerts {
+		cfg.QuotaAlerts = CloneQuotaAlertsConfig(p.nextQuotaAlerts)
+	}
+	if p.Changes.PushCategories {
+		cfg.Push.Categories = ClonePushCategoriesConfig(p.nextPushCats)
+		cfg.PushCategoriesUpdatedAt = p.nextPushCatsAt
+		cfg.PushCategoriesUpdatedBy = p.nextPushCatsBy
+	}
+	if p.Changes.MCPPolicy {
+		cfg.MCPAllow = CloneStringSlice(p.nextMCPAllow)
+		cfg.MCPDeny = CloneStringSlice(p.nextMCPDeny)
+		cfg.MCPPolicyUpdatedAt = p.nextMCPPolicyAt
+	}
 	if p.Changes.Projects {
 		cfg.Projects = CloneProjects(p.nextProjects)
 	}
@@ -1037,6 +1097,19 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 	if p.Changes.UIMode {
 		raw.UIMode = CloneUIModeConfig(p.nextUIMode)
 	}
+	if p.Changes.QuotaAlerts {
+		raw.QuotaAlerts = CloneQuotaAlertsConfig(p.nextQuotaAlerts)
+	}
+	if p.Changes.PushCategories {
+		raw.Push.Categories = ClonePushCategoriesConfig(p.nextPushCats)
+		raw.PushCategoriesUpdatedAt = p.nextPushCatsAt
+		raw.PushCategoriesUpdatedBy = p.nextPushCatsBy
+	}
+	if p.Changes.MCPPolicy {
+		raw.MCPAllow = CloneStringSlice(p.nextMCPAllow)
+		raw.MCPDeny = CloneStringSlice(p.nextMCPDeny)
+		raw.MCPPolicyUpdatedAt = p.nextMCPPolicyAt
+	}
 	if p.Changes.Projects {
 		raw.Projects = applyProjectsPlanToRaw(raw.Projects, p.nextProjects)
 	}
@@ -1080,6 +1153,8 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 				}
 				cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
 				cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
+				cur.MCPAllow = CloneStringSlice(resolved.MCPAllow)
+				cur.MCPDeny = CloneStringSlice(resolved.MCPDeny)
 				cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
 				cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
 				cur.AutoApprove = cloneBoolPtr(resolved.AutoApprove)
@@ -1111,6 +1186,8 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 					ProjectTarget:         resolved.ProjectTarget,
 					AllowedProjects:       CloneAllowedProjects(resolved.AllowedProjects),
 					EnvRefs:               CloneEnvRefs(resolved.EnvRefs),
+					MCPAllow:              CloneStringSlice(resolved.MCPAllow),
+					MCPDeny:               CloneStringSlice(resolved.MCPDeny),
 					RequiresBins:          CloneStringSlice(resolved.RequiresBins),
 					SetupCommand:          strings.TrimSpace(resolved.SetupCommand),
 					AutoApprove:           cloneBoolPtr(resolved.AutoApprove),
@@ -1152,7 +1229,11 @@ func applyBackgroundModelPlanToRaw(raw, planned *BackgroundModelConfig) *Backgro
 		return raw
 	}
 	if raw != nil {
-		next.APIKey = raw.APIKey
+		if next.APIKeyVaultRef != "" && !ContainsEnvRef(raw.APIKey) {
+			next.APIKey = ""
+		} else {
+			next.APIKey = raw.APIKey
+		}
 		if ContainsEnvRef(raw.BaseURL) {
 			next.BaseURL = raw.BaseURL
 		}
@@ -1171,7 +1252,11 @@ func applyVoiceASRPlanToRaw(raw, planned *VoiceASRConfig) *VoiceASRConfig {
 		return raw
 	}
 	if raw != nil {
-		next.APIKey = raw.APIKey
+		if next.APIKeyVaultRef != "" && !ContainsEnvRef(raw.APIKey) {
+			next.APIKey = ""
+		} else {
+			next.APIKey = raw.APIKey
+		}
 		if ContainsEnvRef(raw.BaseURL) {
 			next.BaseURL = raw.BaseURL
 		}
@@ -1195,7 +1280,11 @@ func applyMemoryPlanToRaw(raw, planned *MemoryConfig) *MemoryConfig {
 		}
 		if next.Embedding != nil {
 			if raw.Embedding != nil {
-				next.Embedding.APIKey = raw.Embedding.APIKey
+				if next.Embedding.APIKeyVaultRef != "" && !ContainsEnvRef(raw.Embedding.APIKey) {
+					next.Embedding.APIKey = ""
+				} else {
+					next.Embedding.APIKey = raw.Embedding.APIKey
+				}
 				next.Embedding.IdleTimeoutSec = raw.Embedding.IdleTimeoutSec
 				next.Embedding.MirrorURL = raw.Embedding.MirrorURL
 				if ContainsEnvRef(raw.Embedding.BaseURL) {
@@ -1277,11 +1366,13 @@ func applyCustomHarnessesPlanToRaw(raw, planned []CustomHarnessConfig) []CustomH
 			next[i].ConfigDir = cur.ConfigDir
 		}
 		for k, v := range cur.Env {
-			if ContainsEnvRef(v) {
+			if ContainsEnvRef(v) || isSecretEnvKey(k) {
 				if next[i].Env == nil {
 					next[i].Env = make(map[string]string)
 				}
-				next[i].Env[k] = v
+				if _, exists := next[i].Env[k]; !exists || ContainsEnvRef(v) {
+					next[i].Env[k] = v
+				}
 			}
 		}
 	}

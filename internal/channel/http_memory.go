@@ -367,6 +367,9 @@ func (s *HTTPServer) handleMemoryImportMagpie(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, resp)
 }
 func (s *HTTPServer) handleMemoryLocalEmbedStatus(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.hub.LocalEmbedStatus())
 }
 func validateLocalEmbedMirrorURL(raw string) error {
@@ -402,6 +405,9 @@ func validateLocalEmbedMirrorURL(raw string) error {
 	return nil
 }
 func (s *HTTPServer) handleMemoryLocalEmbedInstall(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var body struct {
 		ModelID   string `json:"modelId,omitempty"`
 		MirrorURL string `json:"mirrorUrl,omitempty"`
@@ -427,10 +433,16 @@ func (s *HTTPServer) handleMemoryLocalEmbedInstall(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusAccepted, st)
 }
 func (s *HTTPServer) handleMemoryLocalEmbedCancel(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	cancelled := s.hub.CancelLocalEmbedInstall()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": cancelled, "status": s.hub.LocalEmbedStatus()})
 }
 func (s *HTTPServer) handleMemoryLocalEmbedUninstall(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var body struct {
 		ModelID       string `json:"modelId,omitempty"`
 		RemoveRuntime bool   `json:"removeRuntime,omitempty"`
@@ -449,6 +461,9 @@ func (s *HTTPServer) handleMemoryLocalEmbedUninstall(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, st)
 }
 func (s *HTTPServer) handleMemoryLocalEmbedStop(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	stopped := s.hub.StopLocalEmbedServer()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": stopped, "status": s.hub.LocalEmbedStatus()})
 }

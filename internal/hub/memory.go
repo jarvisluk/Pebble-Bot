@@ -57,6 +57,14 @@ func buildMemoryEngineConfigWithDreamLabel(m *config.MemoryConfig, localEmbedDir
 	zzIf(dreamModel == "", func() { dreamModel = m.EffectiveDreamModel() })
 	return memory.Config{Coexistence: mapMemoryCoexistence(m), Semantic: memory.EmbeddingConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, APIKey: emb.APIKey, Model: emb.Model}, SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DreamEnabled: m.DreamEnabled(), DreamModel: dreamModel, LocalEmbedDir: localEmbedDir}
 }
+func (h *Hub) buildMemoryEngineConfigResolved(m *config.MemoryConfig, localEmbedDir, effectiveDreamLabel string) memory.Config {
+	cfg := buildMemoryEngineConfigWithDreamLabel(m, localEmbedDir, effectiveDreamLabel)
+	emb := m.EffectiveEmbedding()
+	if h != nil {
+		cfg.Semantic.APIKey = h.ResolveConfigAPIKey(emb.APIKey, emb.APIKeyVaultRef)
+	}
+	return cfg
+}
 func (h *Hub) Memory() *memory.Store { return h.memory }
 func (h *Hub) memoryEnabled() bool {
 	h.lanesMu.RLock()

@@ -154,10 +154,16 @@ func (s *HTTPServer) tailscaleStatus(ctx context.Context, reveal bool) map[strin
 	return out
 }
 func (s *HTTPServer) handleTailscale(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	reveal := r.URL.Query().Get("reveal") == "1"
 	writeJSON(w, http.StatusOK, s.tailscaleStatus(r.Context(), reveal))
 }
 func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var req struct {
 		Enabled    *bool   `json:"enabled"`
 		Hostname   *string `json:"hostname"`
@@ -313,6 +319,9 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, s.tailscaleStatus(r.Context(), token != prevToken))
 }
 func (s *HTTPServer) handleTailscaleQR(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	s.tailscale.mu.Lock()
 	node := s.tailscale.node
 	s.tailscale.mu.Unlock()

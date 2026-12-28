@@ -832,6 +832,103 @@ type PushCategoriesConfig struct {
 	SystemAndMesh        *bool `json:"systemAndMesh,omitempty"`
 }
 
+func ClonePushCategoriesConfig(c PushCategoriesConfig) PushCategoriesConfig {
+	return PushCategoriesConfig{
+		Bot:                  cloneBoolPtr(c.Bot),
+		ApprovalsAndTakeover: cloneBoolPtr(c.ApprovalsAndTakeover),
+		ProjectSync:          cloneBoolPtr(c.ProjectSync),
+		Quota:                cloneBoolPtr(c.Quota),
+		SystemAndMesh:        cloneBoolPtr(c.SystemAndMesh),
+	}
+}
+
+func (c PushCategoriesConfig) IsZero() bool {
+	return c.Bot == nil && c.ApprovalsAndTakeover == nil && c.ProjectSync == nil && c.Quota == nil && c.SystemAndMesh == nil
+}
+
+func PushCategoriesEqual(a, b PushCategoriesConfig) bool {
+	return boolPtrDefaultTrue(a.Bot) == boolPtrDefaultTrue(b.Bot) &&
+		boolPtrDefaultTrue(a.ApprovalsAndTakeover) == boolPtrDefaultTrue(b.ApprovalsAndTakeover) &&
+		boolPtrDefaultTrue(a.ProjectSync) == boolPtrDefaultTrue(b.ProjectSync) &&
+		boolPtrDefaultTrue(a.Quota) == boolPtrDefaultTrue(b.Quota) &&
+		boolPtrDefaultTrue(a.SystemAndMesh) == boolPtrDefaultTrue(b.SystemAndMesh)
+}
+
+// QuotaAlertsConfig stores cluster-synced quota alert thresholds and quiet hours.
+type QuotaAlertsConfig struct {
+	Enabled                bool              `json:"enabled"`
+	WarnPercent            int               `json:"warnPercent"`
+	CriticalPercent        int               `json:"criticalPercent"`
+	HysteresisPercent      int               `json:"hysteresisPercent"`
+	BurnFastPercentPerHour int               `json:"burnFastPercentPerHour"`
+	DailyCap               int               `json:"dailyCap"`
+	ResetNotify            bool              `json:"resetNotify"`
+	ResetSoonMinutes       int               `json:"resetSoonMinutes"`
+	ResetSoonOnlyWhenLow   bool              `json:"resetSoonOnlyWhenLow"`
+	CriticalBypassDND      bool              `json:"criticalBypassDnd"`
+	QuietHoursEnabled      bool              `json:"quietHoursEnabled"`
+	QuietHoursStart        string            `json:"quietHoursStart"`
+	QuietHoursEnd          string            `json:"quietHoursEnd"`
+	AccountAliases         map[string]string `json:"accountAliases,omitempty"`
+	UpdatedAt              string            `json:"updatedAt,omitempty"`
+	UpdatedBy              string            `json:"updatedBy,omitempty"`
+}
+
+func DefaultQuotaAlertsConfig() QuotaAlertsConfig {
+	return QuotaAlertsConfig{
+		Enabled:                false,
+		WarnPercent:            20,
+		CriticalPercent:        5,
+		HysteresisPercent:      5,
+		BurnFastPercentPerHour: 30,
+		DailyCap:               10,
+		ResetNotify:            true,
+		ResetSoonMinutes:       0,
+		ResetSoonOnlyWhenLow:   true,
+		CriticalBypassDND:      true,
+		QuietHoursEnabled:      false,
+		QuietHoursStart:        "23:00",
+		QuietHoursEnd:          "08:00",
+		AccountAliases:         map[string]string{},
+	}
+}
+
+func CloneQuotaAlertsConfig(q *QuotaAlertsConfig) *QuotaAlertsConfig {
+	if q == nil {
+		return nil
+	}
+	cp := *q
+	if q.AccountAliases != nil {
+		cp.AccountAliases = maps.Clone(q.AccountAliases)
+	}
+	return &cp
+}
+
+func QuotaAlertsEqual(a, b *QuotaAlertsConfig) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Enabled == b.Enabled &&
+		a.WarnPercent == b.WarnPercent &&
+		a.CriticalPercent == b.CriticalPercent &&
+		a.HysteresisPercent == b.HysteresisPercent &&
+		a.BurnFastPercentPerHour == b.BurnFastPercentPerHour &&
+		a.DailyCap == b.DailyCap &&
+		a.ResetNotify == b.ResetNotify &&
+		a.ResetSoonMinutes == b.ResetSoonMinutes &&
+		a.ResetSoonOnlyWhenLow == b.ResetSoonOnlyWhenLow &&
+		a.CriticalBypassDND == b.CriticalBypassDND &&
+		a.QuietHoursEnabled == b.QuietHoursEnabled &&
+		a.QuietHoursStart == b.QuietHoursStart &&
+		a.QuietHoursEnd == b.QuietHoursEnd &&
+		maps.Equal(a.AccountAliases, b.AccountAliases) &&
+		strings.TrimSpace(a.UpdatedAt) == strings.TrimSpace(b.UpdatedAt) &&
+		strings.TrimSpace(a.UpdatedBy) == strings.TrimSpace(b.UpdatedBy)
+}
+
 func boolPtrDefaultTrue(v *bool) bool { return v == nil || *v }
 
 // IsKindEnabled reports whether a push notification kind is allowed by the
@@ -877,16 +974,18 @@ type MemoryEmbedConfig struct {
 	MirrorURL      string `json:"mirrorUrl,omitempty"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 	APIKey         string `json:"apiKey,omitempty"`
+	APIKeyVaultRef string `json:"apiKeyVaultRef,omitempty"`
 	Model          string `json:"model,omitempty"`
 	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 type BackgroundModelConfig struct {
-	Provider  string `json:"provider,omitempty"`
-	Harness   string `json:"harness,omitempty"`
-	Model     string `json:"model,omitempty"`
-	BaseURL   string `json:"baseUrl,omitempty"`
-	APIKey    string `json:"apiKey,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+	Harness        string `json:"harness,omitempty"`
+	Model          string `json:"model,omitempty"`
+	BaseURL        string `json:"baseUrl,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	APIKeyVaultRef string `json:"apiKeyVaultRef,omitempty"`
+	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 
 func (b *BackgroundModelConfig) EffectiveProvider() string {
@@ -916,10 +1015,11 @@ func CloneBackgroundModelConfig(b *BackgroundModelConfig) *BackgroundModelConfig
 }
 
 type VoiceASRConfig struct {
-	BaseURL   string `json:"baseUrl,omitempty"`
-	Model     string `json:"model,omitempty"`
-	APIKey    string `json:"apiKey,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	BaseURL        string `json:"baseUrl,omitempty"`
+	Model          string `json:"model,omitempty"`
+	APIKey         string `json:"apiKey,omitempty"`
+	APIKeyVaultRef string `json:"apiKeyVaultRef,omitempty"`
+	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 
 func (v *VoiceASRConfig) IsConfigured() bool {
@@ -999,7 +1099,7 @@ func (m *MemoryConfig) EffectiveEmbedding() MemoryEmbedConfig {
 	localModel = cmp.Or(localModel, DefaultMemoryEmbedLocalModel)
 	idleSec := m.Embedding.IdleTimeoutSec
 	zzSet(idleSec <= 0, &idleSec, DefaultMemoryEmbedIdleSec)
-	return MemoryEmbedConfig{Enabled: m.Embedding.Enabled, Provider: provider, LocalModel: localModel, IdleTimeoutSec: idleSec, MirrorURL: strings.TrimSpace(m.Embedding.MirrorURL), BaseURL: strings.TrimSpace(m.Embedding.BaseURL), APIKey: strings.TrimSpace(m.Embedding.APIKey), Model: strings.TrimSpace(m.Embedding.Model)}
+	return MemoryEmbedConfig{Enabled: m.Embedding.Enabled, Provider: provider, LocalModel: localModel, IdleTimeoutSec: idleSec, MirrorURL: strings.TrimSpace(m.Embedding.MirrorURL), BaseURL: strings.TrimSpace(m.Embedding.BaseURL), APIKey: strings.TrimSpace(m.Embedding.APIKey), APIKeyVaultRef: strings.TrimSpace(m.Embedding.APIKeyVaultRef), Model: strings.TrimSpace(m.Embedding.Model)}
 }
 
 type SessionContextConfig struct {
@@ -1392,6 +1492,7 @@ type CustomHarnessConfig struct {
 	Command       string            `json:"command"`
 	Args          []string          `json:"args,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
+	EnvRefs       []string          `json:"envRefs,omitempty"`
 	ConfigDirFlag string            `json:"configDirFlag,omitempty"`
 	ConfigDir     string            `json:"configDir,omitempty"`
 	DefaultModels []string          `json:"defaultModels,omitempty"`
@@ -1448,6 +1549,11 @@ func CloneCustomHarnesses(in []CustomHarnessConfig) []CustomHarnessConfig {
 			cp.Env = maps.Clone(item.Env)
 		} else {
 			cp.Env = nil
+		}
+		if len(item.EnvRefs) > 0 {
+			cp.EnvRefs = append([]string(nil), item.EnvRefs...)
+		} else {
+			cp.EnvRefs = nil
 		}
 		if len(item.DefaultModels) > 0 {
 			cp.DefaultModels = append([]string(nil), item.DefaultModels...)
@@ -1555,6 +1661,7 @@ func NormalizeCustomHarnesses(list []CustomHarnessConfig, reserved map[string]bo
 			Command:       cmd,
 			Args:          args,
 			Env:           env,
+			EnvRefs:       SanitizePortableEnvRefs(raw.EnvRefs),
 			ConfigDirFlag: cfgDirFlag,
 			ConfigDir:     cfgDir,
 			DefaultModels: models,
@@ -1653,6 +1760,7 @@ type HubConfig struct {
 	MCPAllow                        []string                `json:"mcpAllow,omitempty"`
 	MCPDeny                         []string                `json:"mcpDeny,omitempty"`
 	MCPPolicyUpdatedAt              string                  `json:"mcpPolicyUpdatedAt,omitempty"`
+	QuotaAlerts                     *QuotaAlertsConfig      `json:"quotaAlerts,omitempty"`
 	UIMode                          *UIModeConfig           `json:"uiMode,omitempty"`
 	OpenCodeServerURL               string                  `json:"opencodeServerUrl,omitempty"`
 	SharedDir                       string                  `json:"sharedDir,omitempty"`
@@ -1664,6 +1772,8 @@ type HubConfig struct {
 	Sync                            *SyncConfig             `json:"sync,omitempty"`
 	Projects                        []project.ProjectConfig `json:"projects,omitempty"`
 	Push                            PushConfig              `json:"push,omitempty"`
+	PushCategoriesUpdatedAt         string                  `json:"pushCategoriesUpdatedAt,omitempty"`
+	PushCategoriesUpdatedBy         string                  `json:"pushCategoriesUpdatedBy,omitempty"`
 	Memory                          *MemoryConfig           `json:"memory,omitempty"`
 	SessionContext                  *SessionContextConfig   `json:"sessionContext,omitempty"`
 	ConfigHistory                   *ConfigHistoryConfig    `json:"configHistory,omitempty"`

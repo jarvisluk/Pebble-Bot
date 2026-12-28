@@ -94,11 +94,15 @@ var DesktopResetFunc func()
 var OnAPITokenChanged func(token string)
 
 func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if DesktopResetFunc == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "desktop host unavailable"})
 		return
 	}
-	if !isLoopbackDirectRequest(r) {
+	allowedForwarded := isPeerForwardedRequest(r) && canPrincipalProxyPeer(authPrincipalFromRequest(r))
+	if !isLoopbackDirectRequest(r) && !allowedForwarded {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "loopback only"})
 		return
 	}
@@ -466,6 +470,9 @@ type settingsResponseDTO struct {
 }
 
 func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	s.handleSettingsWithOptions(w, r, true)
 }
 func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Request, allowCachedTopo bool) {
@@ -687,6 +694,9 @@ func settingsPatchFields(body settingsBody) []string {
 	return fields
 }
 func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var body settingsBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})

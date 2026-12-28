@@ -45,9 +45,31 @@ type ConfigSnapshotEntry struct {
 
 // ConfigSnapshotStatus is returned by GET /api/config/snapshots.
 type ConfigSnapshotStatus struct {
-	Enabled bool                  `json:"enabled"`
-	RepoDir string                `json:"repoDir,omitempty"`
-	Items   []ConfigSnapshotEntry `json:"items"`
+	Enabled                  bool                  `json:"enabled"`
+	RepoDir                  string                `json:"repoDir,omitempty"`
+	RollbackScope            string                `json:"rollbackScope"`
+	RollbackPropagatesToMesh bool                  `json:"rollbackPropagatesToMesh"`
+	OnlinePeerCount          int                   `json:"onlinePeerCount"`
+	OnlinePeerNames          []string              `json:"onlinePeerNames,omitempty"`
+	Items                    []ConfigSnapshotEntry `json:"items"`
+}
+
+// ConfigSnapshotImpact describes the cluster-wide impact of rolling back to a
+// historical portable config snapshot, distinguishing globally propagated
+// domains from host-local settings preserved untouched on every node.
+type ConfigSnapshotImpact struct {
+	Scope                string   `json:"scope"`
+	PropagatesToMesh     bool     `json:"propagatesToMesh"`
+	OnlinePeerCount      int      `json:"onlinePeerCount"`
+	OnlinePeerNames      []string `json:"onlinePeerNames,omitempty"`
+	GlobalFieldsChanged  []string `json:"globalFieldsChanged,omitempty"`
+	LocalFieldsPreserved []string `json:"localFieldsPreserved"`
+	WillDeleteBots       []string `json:"willDeleteBots,omitempty"`
+	WillRestoreBots      []string `json:"willRestoreBots,omitempty"`
+	WillUpdateBots       []string `json:"willUpdateBots,omitempty"`
+	WillDeleteProjects   []string `json:"willDeleteProjects,omitempty"`
+	WillRestoreProjects  []string `json:"willRestoreProjects,omitempty"`
+	WillUpdateProjects   []string `json:"willUpdateProjects,omitempty"`
 }
 
 // ConfigSnapshotBotDiff summarizes field-level changes for a single bot between
@@ -72,6 +94,7 @@ type ConfigSnapshotDiff struct {
 	BotsRemoved         []string                `json:"botsRemoved,omitempty"`
 	BotsChanged         []ConfigSnapshotBotDiff `json:"botsChanged,omitempty"`
 	UnifiedDiff         string                  `json:"unifiedDiff,omitempty"`
+	Impact              ConfigSnapshotImpact    `json:"impact"`
 }
 
 // ConfigRollbackOptions controls how RollbackConfigSnapshot executes.
@@ -83,17 +106,18 @@ type ConfigRollbackOptions struct {
 
 // ConfigRollbackResult summarizes a rollback (or dry-run preview).
 type ConfigRollbackResult struct {
-	Applied         bool               `json:"applied"`
-	DryRun          bool               `json:"dryRun"`
-	Rev             string             `json:"rev"`
-	ShortRev        string             `json:"shortRev"`
-	PreRollbackRev  string             `json:"preRollbackRev,omitempty"`
-	PostRollbackRev string             `json:"postRollbackRev,omitempty"`
-	Changed         bool               `json:"changed"`
-	Added           []string           `json:"added,omitempty"`
-	Updated         []string           `json:"updated,omitempty"`
-	Deleted         []string           `json:"deleted,omitempty"`
-	Diff            ConfigSnapshotDiff `json:"diff"`
+	Applied         bool                 `json:"applied"`
+	DryRun          bool                 `json:"dryRun"`
+	Rev             string               `json:"rev"`
+	ShortRev        string               `json:"shortRev"`
+	PreRollbackRev  string               `json:"preRollbackRev,omitempty"`
+	PostRollbackRev string               `json:"postRollbackRev,omitempty"`
+	Changed         bool                 `json:"changed"`
+	Added           []string             `json:"added,omitempty"`
+	Updated         []string             `json:"updated,omitempty"`
+	Deleted         []string             `json:"deleted,omitempty"`
+	Diff            ConfigSnapshotDiff   `json:"diff"`
+	Impact          ConfigSnapshotImpact `json:"impact"`
 }
 
 type configSnapshotRequest struct {
@@ -315,18 +339,102 @@ func (h *Hub) RecordConfigSnapshotNow(ctx context.Context, trigger, actor, detai
 	return m.recordSync(ctx, trigger, actor, detail, bundle)
 }
 
+func (h *Hub) snapshotOnlinePeersSummary() (int, []string) {
+	if h == nil {
+		return 0, nil
+	}
+	seen := make(map[string]struct{})
+	var names []string
+	add := func(id, name string) {
+		key := strings.ToLower(strings.TrimSpace(id))
+		if key == "" {
+			key = strings.ToLower(strings.TrimSpace(name))
+		}
+		if key == "" {
+			return
+		}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		label := strings.TrimSpace(name)
+		if label == "" {
+			label = strings.TrimSpace(id)
+		}
+		names = append(names, label)
+	}
+	selfID := strings.TrimSpace(h.HostID())
+	selfName := strings.TrimSpace(h.NodeSettings().Name)
+	add(selfID, selfName)
+	if h.nodes != nil {
+		for _, n := range h.nodes.List() {
+			if n.Connected && !n.Reconnecting {
+				add(n.ID, n.Name)
+			}
+		}
+	}
+	if mn := h.MeshNode(); mn != nil {
+		selfPID := mn.PeerID()
+		capsByID := make(map[string]string)
+		for _, c := range h.PeerCapabilities(context.Background()) {
+			if pid := strings.TrimSpace(c.PeerID); pid != "" {
+				if dn := strings.TrimSpace(c.DisplayName()); dn != "" {
+					capsByID[strings.ToLower(pid)] = dn
+				}
+			}
+		}
+		for _, pid := range mn.ConnectedPeers() {
+			if pid.IsZero() || pid == selfPID {
+				continue
+			}
+			pidStr := pid.String()
+			label := capsByID[strings.ToLower(pidStr)]
+			if label == "" && len(pidStr) > 12 {
+				label = pidStr[:12]
+			}
+			add(pidStr, label)
+		}
+	}
+	sort.Strings(names)
+	return len(names), names
+}
+
 // ListConfigSnapshots returns recent commits from the config history Git repo.
 func (h *Hub) ListConfigSnapshots(ctx context.Context, limit int) (ConfigSnapshotStatus, error) {
+	peerCount, peerNames := h.snapshotOnlinePeersSummary()
 	m := h.getConfigSnapshotManager()
 	if m == nil {
-		return ConfigSnapshotStatus{Enabled: false, Items: []ConfigSnapshotEntry{}}, nil
+		return ConfigSnapshotStatus{
+			Enabled:                  false,
+			RollbackScope:            "global",
+			RollbackPropagatesToMesh: true,
+			OnlinePeerCount:          peerCount,
+			OnlinePeerNames:          peerNames,
+			Items:                    []ConfigSnapshotEntry{},
+		}, nil
 	}
 	m.flush(ctx)
 	items, err := m.list(ctx, limit)
 	if err != nil {
-		return ConfigSnapshotStatus{Enabled: true, RepoDir: m.repoDir, Items: []ConfigSnapshotEntry{}}, err
+		return ConfigSnapshotStatus{
+			Enabled:                  true,
+			RepoDir:                  m.repoDir,
+			RollbackScope:            "global",
+			RollbackPropagatesToMesh: true,
+			OnlinePeerCount:          peerCount,
+			OnlinePeerNames:          peerNames,
+			Items:                    []ConfigSnapshotEntry{},
+		}, err
 	}
-	return ConfigSnapshotStatus{Enabled: true, RepoDir: m.repoDir, Items: items}, nil
+	return ConfigSnapshotStatus{
+		Enabled:                  true,
+		RepoDir:                  m.repoDir,
+		RollbackScope:            "global",
+		RollbackPropagatesToMesh: true,
+		OnlinePeerCount:          peerCount,
+		OnlinePeerNames:          peerNames,
+		Items:                    items,
+	}, nil
 }
 
 // DiffConfigSnapshot compares a historical snapshot against the current live
@@ -343,6 +451,8 @@ func (h *Hub) DiffConfigSnapshot(ctx context.Context, rev string) (ConfigSnapsho
 	}
 	curBundle := h.ExportPortableBundle(h.HostID())
 	diff := computeConfigSnapshotDiff(entry, curBundle, snapBundle)
+	peerCount, peerNames := h.snapshotOnlinePeersSummary()
+	diff.Impact = computeConfigSnapshotImpact(curBundle, snapBundle, diff, false, peerCount, peerNames)
 	if unified, uerr := m.unifiedDiffAgainstCurrent(ctx, entry.Rev, curBundle); uerr == nil {
 		diff.UnifiedDiff = unified
 	}
@@ -373,6 +483,9 @@ func (h *Hub) RollbackConfigSnapshot(ctx context.Context, rev string, opts Confi
 		previewTarget = mergeSelectivePreviewBundle(curBundle, snapBundle, opts.BotIDs)
 	}
 	diff := computeConfigSnapshotDiff(entry, curBundle, previewTarget)
+	peerCount, peerNames := h.snapshotOnlinePeersSummary()
+	impact := computeConfigSnapshotImpact(curBundle, previewTarget, diff, len(opts.BotIDs) > 0, peerCount, peerNames)
+	diff.Impact = impact
 	if len(opts.BotIDs) == 0 {
 		if unified, uerr := m.unifiedDiffAgainstCurrent(ctx, entry.Rev, curBundle); uerr == nil {
 			diff.UnifiedDiff = unified
@@ -385,6 +498,7 @@ func (h *Hub) RollbackConfigSnapshot(ctx context.Context, rev string, opts Confi
 		ShortRev: entry.ShortRev,
 		Changed:  diff.HasChanges,
 		Diff:     diff,
+		Impact:   impact,
 	}
 	if opts.DryRun {
 		return res, nil
@@ -498,6 +612,12 @@ func buildRollbackBundle(current, snapshot config.PortableBundle, botIDs []strin
 	if out.BackgroundModel != nil {
 		out.BackgroundModel.UpdatedAt = nowStr
 	}
+	if out.VoicePolishModel != nil {
+		out.VoicePolishModel.UpdatedAt = nowStr
+	}
+	if out.VoiceASR != nil {
+		out.VoiceASR.UpdatedAt = nowStr
+	}
 	if out.MeshSchedule != nil {
 		out.MeshSchedule.UpdatedAt = nowStr
 	}
@@ -509,6 +629,15 @@ func buildRollbackBundle(current, snapshot config.PortableBundle, botIDs []strin
 		out.UIMode.UpdatedAt = nowStr
 		out.UIMode.UpdatedBy = host
 	}
+	if out.QuotaAlerts != nil {
+		out.QuotaAlerts.UpdatedAt = nowStr
+		out.QuotaAlerts.UpdatedBy = host
+	}
+	if out.PushCategories != nil {
+		out.PushCategoriesUpdatedAt = nowStr
+		out.PushCategoriesUpdatedBy = host
+	}
+	out.MCPPolicyUpdatedAt = nowStr
 	for i := range out.Projects {
 		out.Projects[i].UpdatedAt = nowStr
 	}
@@ -973,6 +1102,124 @@ func computeConfigSnapshotDiff(entry ConfigSnapshotEntry, currentBundle, targetB
 	diff.HasChanges = diff.SettingsChanged || diff.MeshScheduleChanged || diff.ProjectsChanged ||
 		len(diff.BotsAdded) > 0 || len(diff.BotsRemoved) > 0 || len(diff.BotsChanged) > 0
 	return diff
+}
+
+func jsonEqualSnapshotField(a, b any) bool {
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return bytes.Equal(ab, bb)
+}
+
+func computeConfigSnapshotImpact(currentBundle, targetBundle config.PortableBundle, diff ConfigSnapshotDiff, botsOnly bool, peerCount int, peerNames []string) ConfigSnapshotImpact {
+	cur := config.SanitizePortableBundleForSnapshot(currentBundle)
+	tgt := config.SanitizePortableBundleForSnapshot(targetBundle)
+
+	scope := "global"
+	if botsOnly {
+		scope = "bots_only"
+	}
+	impact := ConfigSnapshotImpact{
+		Scope:                scope,
+		PropagatesToMesh:     true,
+		OnlinePeerCount:      peerCount,
+		OnlinePeerNames:      slices.Clone(peerNames),
+		LocalFieldsPreserved: []string{"node", "desktop", "intranet", "tunnels", "localSecrets", "localEmbed"},
+		WillDeleteBots:       slices.Clone(diff.BotsRemoved),
+		WillRestoreBots:      slices.Clone(diff.BotsAdded),
+	}
+	if len(diff.BotsChanged) > 0 {
+		updated := make([]string, 0, len(diff.BotsChanged))
+		for _, bc := range diff.BotsChanged {
+			updated = append(updated, bc.ID)
+		}
+		sort.Strings(updated)
+		impact.WillUpdateBots = updated
+	}
+
+	if !botsOnly {
+		var fields []string
+		check := func(name string, a, b any) {
+			if !jsonEqualSnapshotField(a, b) {
+				fields = append(fields, name)
+			}
+		}
+		check("primaryBotId", cur.PrimaryBotID, tgt.PrimaryBotID)
+		check("pinnedBots", cur.PinnedBots, tgt.PinnedBots)
+		check("defaultHarness", cur.DefaultHarness, tgt.DefaultHarness)
+		check("customHarnesses", cur.CustomHarnesses, tgt.CustomHarnesses)
+		check("defaultModels", struct {
+			M  *string            `json:"m"`
+			Ms *map[string]string `json:"ms"`
+		}{cur.DefaultModel, cur.DefaultModels}, struct {
+			M  *string            `json:"m"`
+			Ms *map[string]string `json:"ms"`
+		}{tgt.DefaultModel, tgt.DefaultModels})
+		check("desktopWorker", struct {
+			H *string `json:"h"`
+			M *string `json:"m"`
+		}{cur.DesktopHarness, cur.DesktopModel}, struct {
+			H *string `json:"h"`
+			M *string `json:"m"`
+		}{tgt.DesktopHarness, tgt.DesktopModel})
+		check("subagentWorker", struct {
+			H *string `json:"h"`
+			M *string `json:"m"`
+		}{cur.SubagentHarness, cur.SubagentModel}, struct {
+			H *string `json:"h"`
+			M *string `json:"m"`
+		}{tgt.SubagentHarness, tgt.SubagentModel})
+		check("defaultPermissionMode", cur.DefaultPermissionMode, tgt.DefaultPermissionMode)
+		check("defaultRunningSendMode", cur.DefaultRunningSendMode, tgt.DefaultRunningSendMode)
+		check("defaultTimezone", cur.DefaultTimezone, tgt.DefaultTimezone)
+		check("coordinatorCanApprove", cur.CoordinatorCanApprove, tgt.CoordinatorCanApprove)
+		check("composerPredictionsEnabled", cur.ComposerPredictionsEnabled, tgt.ComposerPredictionsEnabled)
+		check("sessionContext", cur.SessionContext, tgt.SessionContext)
+		check("memory", cur.Memory, tgt.Memory)
+		check("backgroundModel", cur.BackgroundModel, tgt.BackgroundModel)
+		check("voicePolishModel", cur.VoicePolishModel, tgt.VoicePolishModel)
+		check("voiceAsr", cur.VoiceASR, tgt.VoiceASR)
+		check("meshSchedule", cur.MeshSchedule, tgt.MeshSchedule)
+		check("vaultSecurity", cur.VaultSecurity, tgt.VaultSecurity)
+		check("uiMode", cur.UIMode, tgt.UIMode)
+		check("quotaAlerts", cur.QuotaAlerts, tgt.QuotaAlerts)
+		check("pushCategories", cur.PushCategories, tgt.PushCategories)
+		check("mcpPolicy", struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+		}{cur.MCPAllow, cur.MCPDeny}, struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+		}{tgt.MCPAllow, tgt.MCPDeny})
+		impact.GlobalFieldsChanged = fields
+
+		curProjs := make(map[string]any, len(cur.Projects))
+		for _, p := range cur.Projects {
+			curProjs[p.ID] = p
+		}
+		tgtProjs := make(map[string]any, len(tgt.Projects))
+		for _, p := range tgt.Projects {
+			tgtProjs[p.ID] = p
+		}
+		for id, tp := range tgtProjs {
+			cp, exists := curProjs[id]
+			if !exists {
+				impact.WillRestoreProjects = append(impact.WillRestoreProjects, id)
+				continue
+			}
+			if !jsonEqualSnapshotField(cp, tp) {
+				impact.WillUpdateProjects = append(impact.WillUpdateProjects, id)
+			}
+		}
+		for id := range curProjs {
+			if _, exists := tgtProjs[id]; !exists {
+				impact.WillDeleteProjects = append(impact.WillDeleteProjects, id)
+			}
+		}
+		sort.Strings(impact.WillDeleteProjects)
+		sort.Strings(impact.WillRestoreProjects)
+		sort.Strings(impact.WillUpdateProjects)
+	}
+	return impact
 }
 
 func ptrStrVal(p *string) string {

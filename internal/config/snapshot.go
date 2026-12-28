@@ -171,6 +171,20 @@ func SanitizePortableBundleForSnapshot(in PortableBundle) PortableBundle {
 		out.BackgroundModel = &bg
 	}
 
+	if in.VoicePolishModel != nil {
+		vp := *in.VoicePolishModel
+		vp.APIKey = ""
+		vp.UpdatedAt = ""
+		out.VoicePolishModel = &vp
+	}
+
+	if in.VoiceASR != nil {
+		asr := *in.VoiceASR
+		asr.APIKey = ""
+		asr.UpdatedAt = ""
+		out.VoiceASR = &asr
+	}
+
 	if in.MeshSchedule != nil {
 		ms := PortableMeshSchedule{
 			DeviceOrder:     append([]string(nil), in.MeshSchedule.DeviceOrder...),
@@ -189,14 +203,54 @@ func SanitizePortableBundleForSnapshot(in PortableBundle) PortableBundle {
 	}
 
 	if in.UIMode != nil {
-		ui := PortableUIMode{
+		clonedUI := CloneUIModeConfig(&UIModeConfig{
 			Mode:               in.UIMode.Mode,
-			Categories:         maps.Clone(in.UIMode.Categories),
-			NodeOverrides:      maps.Clone(in.UIMode.NodeOverrides),
+			ChatDetail:         in.UIMode.ChatDetail,
+			ChatFlags:          in.UIMode.ChatFlags,
+			Categories:         in.UIMode.Categories,
+			NodeOverrides:      in.UIMode.NodeOverrides,
 			ExplicitlyChosen:   in.UIMode.ExplicitlyChosen,
 			LegacyAutoDetected: in.UIMode.LegacyAutoDetected,
+		})
+		if clonedUI != nil {
+			for hostID, ov := range clonedUI.NodeOverrides {
+				ov.UpdatedAt = ""
+				clonedUI.NodeOverrides[hostID] = ov
+			}
+			ui := PortableUIMode{
+				Mode:               clonedUI.Mode,
+				ChatDetail:         clonedUI.ChatDetail,
+				ChatFlags:          clonedUI.ChatFlags,
+				Categories:         clonedUI.Categories,
+				NodeOverrides:      clonedUI.NodeOverrides,
+				ExplicitlyChosen:   clonedUI.ExplicitlyChosen,
+				LegacyAutoDetected: clonedUI.LegacyAutoDetected,
+			}
+			out.UIMode = &ui
 		}
-		out.UIMode = &ui
+	}
+
+	if in.QuotaAlerts != nil {
+		qa := CloneQuotaAlertsConfig(in.QuotaAlerts)
+		qa.UpdatedAt = ""
+		qa.UpdatedBy = ""
+		out.QuotaAlerts = qa
+	}
+
+	if in.PushCategories != nil {
+		pc := ClonePushCategoriesConfig(*in.PushCategories)
+		out.PushCategories = &pc
+	}
+
+	if len(in.MCPAllow) > 0 {
+		allow := SanitizePortableMCPPolicyList(in.MCPAllow)
+		sort.Strings(allow)
+		out.MCPAllow = allow
+	}
+	if len(in.MCPDeny) > 0 {
+		deny := SanitizePortableMCPPolicyList(in.MCPDeny)
+		sort.Strings(deny)
+		out.MCPDeny = deny
 	}
 
 	if len(in.Projects) > 0 {
@@ -229,6 +283,10 @@ func SanitizePortableBundleForSnapshot(in PortableBundle) PortableBundle {
 		sort.Strings(cp.AllowedProjects)
 		cp.EnvRefs = append([]string(nil), b.EnvRefs...)
 		sort.Strings(cp.EnvRefs)
+		cp.MCPAllow = SanitizePortableMCPPolicyList(b.MCPAllow)
+		sort.Strings(cp.MCPAllow)
+		cp.MCPDeny = SanitizePortableMCPPolicyList(b.MCPDeny)
+		sort.Strings(cp.MCPDeny)
 		cp.RequiresBins = append([]string(nil), b.RequiresBins...)
 		sort.Strings(cp.RequiresBins)
 		cp.AutoApprove = cloneBoolPtr(b.AutoApprove)

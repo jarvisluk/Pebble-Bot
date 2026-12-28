@@ -379,6 +379,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		})
 		h.SetRemoteTerminalHook(s.openPeerTerminal)
 		h.SetPeerQuotaFetcher(s.fetchPeerQuotasForAlerts)
+		h.SetOnVaultChanged(s.triggerAsyncVaultSync)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
@@ -719,6 +720,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/cluster/join", s.handleClusterJoin)
 	mux.HandleFunc("POST /api/cluster/hosts/reorder", s.handleClusterHostsReorder)
 	mux.HandleFunc("POST /api/cluster/hosts/remove", s.handleClusterHostsRemove)
+	mux.HandleFunc("PATCH /api/cluster/hosts/{id}", s.handlePatchClusterHost)
 	mux.HandleFunc("GET /api/sync/status", s.handleSyncStatus)
 	mux.HandleFunc("POST /api/sync/now", s.handleSyncNow)
 	mux.HandleFunc("GET /api/sync/conflicts", s.handleSyncConflictsList)

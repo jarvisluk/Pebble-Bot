@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/mcp"
 	"bot-hub/internal/node"
 	"cmp"
@@ -8,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -376,25 +375,42 @@ func (h *Hub) cachedRemoteMCPCatalog(ctx context.Context, nodeID string, summary
 	return cloneMCPCatalogEntries(items)
 }
 
+// MCPServerHostEntry describes per-host discovery status for a canonical external MCP endpoint.
+type MCPServerHostEntry struct {
+	NodeID        string `json:"nodeId"`
+	SourceNode    string `json:"sourceNode"`
+	ServerID      string `json:"serverId"`
+	ServerName    string `json:"serverName"`
+	SourceHarness string `json:"sourceHarness,omitempty"`
+	ToolCount     int    `json:"toolCount"`
+	Allowed       bool   `json:"allowed"`
+	RemoteBlocked bool   `json:"remoteBlocked,omitempty"`
+	Online        bool   `json:"online"`
+}
+
 // MCPServerSummary is the redacted, secret-free server entry exposed to
 // Settings UI across Web, Apple, and Android via GET /api/mcp/servers.
 type MCPServerSummary struct {
-	ID                  string   `json:"id"`
-	NodeID              string   `json:"nodeId"`
-	SourceNode          string   `json:"sourceNode"`
-	ServerID            string   `json:"serverId"`
-	ServerName          string   `json:"serverName"`
-	SourceHarness       string   `json:"sourceHarness,omitempty"`
-	IdentityID          string   `json:"identityId,omitempty"`
-	IdentityLabel       string   `json:"identityLabel,omitempty"`
-	HasExplicitIdentity bool     `json:"hasExplicitIdentity,omitempty"`
-	Fingerprint         string   `json:"fingerprint,omitempty"`
-	ToolCount           int      `json:"toolCount"`
-	Status              string   `json:"status"`
-	Allowed             bool     `json:"allowed"`
-	Denied              bool     `json:"denied"`
-	AvailableNodes      []string `json:"availableNodes,omitempty"`
-	RemoteBlocked       bool     `json:"remoteBlocked,omitempty"`
+	ID                  string               `json:"id"`
+	EndpointKey         string               `json:"endpointKey,omitempty"`
+	CanonicalEndpoint   string               `json:"canonicalEndpoint,omitempty"`
+	PerHostCredential   bool                 `json:"perHostCredential,omitempty"`
+	NodeID              string               `json:"nodeId"`
+	SourceNode          string               `json:"sourceNode"`
+	ServerID            string               `json:"serverId"`
+	ServerName          string               `json:"serverName"`
+	SourceHarness       string               `json:"sourceHarness,omitempty"`
+	IdentityID          string               `json:"identityId,omitempty"`
+	IdentityLabel       string               `json:"identityLabel,omitempty"`
+	HasExplicitIdentity bool                 `json:"hasExplicitIdentity,omitempty"`
+	Fingerprint         string               `json:"fingerprint,omitempty"`
+	ToolCount           int                  `json:"toolCount"`
+	Status              string               `json:"status"`
+	Allowed             bool                 `json:"allowed"`
+	Denied              bool                 `json:"denied"`
+	AvailableNodes      []string             `json:"availableNodes,omitempty"`
+	Hosts               []MCPServerHostEntry `json:"hosts,omitempty"`
+	RemoteBlocked       bool                 `json:"remoteBlocked,omitempty"`
 }
 
 func (h *Hub) localMCPNodeID() string {
@@ -407,13 +423,15 @@ func (h *Hub) localMCPNodeID() string {
 }
 
 func (h *Hub) globalMCPPolicy() (allow, deny []string) {
-	if h == nil || h.cfg == nil {
+	if h == nil {
 		return nil, nil
 	}
-	h.reloadMu.Lock()
-	allow = slices.Clone(h.cfg.MCPAllow)
-	deny = slices.Clone(h.cfg.MCPDeny)
-	h.reloadMu.Unlock()
+	h.lanesMu.RLock()
+	if h.cfg != nil {
+		allow = slices.Clone(h.cfg.MCPAllow)
+		deny = slices.Clone(h.cfg.MCPDeny)
+	}
+	h.lanesMu.RUnlock()
 	return allow, deny
 }
 
@@ -678,28 +696,38 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 		}
 	}
 
+	type hostAccum struct {
+		entry        MCPServerHostEntry
+		toolSet      map[string]struct{}
+		harnessSet   map[string]struct{}
+		harnessOrder []string
+	}
 	type group struct {
 		sum          MCPServerSummary
 		nodeSet      map[string]struct{}
 		toolSet      map[string]struct{}
 		harnessSet   map[string]struct{}
 		harnessOrder []string
+		hosts        map[string]*hostAccum
+		aliases      map[string]struct{}
 	}
 	groups := make(map[string]*group)
 	targetGroupByNameID := make(map[string]string)
+	groupByTargetFP := make(map[string]string)
+	groupByExplicitFP := make(map[string]string)
 	var order []string
-	addHarnesses := func(g *group, raw string) {
+	addHarnessesTo := func(set map[string]struct{}, orderSlice *[]string, raw string) {
 		for _, tok := range strings.Split(raw, ",") {
 			t := strings.TrimSpace(tok)
 			if t == "" {
 				continue
 			}
 			low := strings.ToLower(t)
-			if _, ok := g.harnessSet[low]; ok {
+			if _, ok := set[low]; ok {
 				continue
 			}
-			g.harnessSet[low] = struct{}{}
-			g.harnessOrder = append(g.harnessOrder, t)
+			set[low] = struct{}{}
+			*orderSlice = append(*orderSlice, t)
 		}
 	}
 	groupKey := func(e mcp.RemoteMCPToolEntry) (string, string) {
@@ -707,14 +735,25 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 		idID := strings.ToLower(cmp.Or(strings.TrimSpace(e.IdentityID), "default"))
 		highRisk := isRemoteHighRiskServer(srvName) || isRemoteHighRiskServer(e.ServerID)
 		nameIDKey := strings.ToLower(srvName) + "::" + idID
+		if epKey := strings.TrimSpace(e.EndpointKey); epKey != "" {
+			return epKey, nameIDKey
+		}
 		if e.HasExplicitIdentity && strings.TrimSpace(e.Fingerprint) != "" {
-			return "fp:" + strings.TrimSpace(e.Fingerprint), ""
+			fp := strings.TrimSpace(e.Fingerprint)
+			if existingKey, ok := groupByExplicitFP[fp]; ok {
+				return existingKey, ""
+			}
+			return "fp:" + fp, ""
 		}
 		if !highRisk && strings.TrimSpace(e.TargetFingerprint) != "" {
-			return "target:" + strings.TrimSpace(e.TargetFingerprint), nameIDKey
+			tfp := strings.TrimSpace(e.TargetFingerprint)
+			if existingKey, ok := groupByTargetFP[tfp]; ok {
+				return existingKey, nameIDKey
+			}
+			return "target:" + tfp, nameIDKey
 		}
-		// Rolling-upgrade fallback: fold legacy remote entries that lack TargetFingerprint
-		// into an already-discovered target group with the same (serverName, default identity).
+		// Rolling-upgrade fallback: fold legacy remote entries that lack EndpointKey/TargetFingerprint
+		// into an already-discovered canonical group with the same (serverName, default identity).
 		if !highRisk && !e.HasExplicitIdentity {
 			if existingKey, ok := targetGroupByNameID[nameIDKey]; ok {
 				return existingKey, ""
@@ -729,13 +768,30 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 				targetGroupByNameID[nameIDKey] = k
 			}
 		}
+		if tfp := strings.TrimSpace(e.TargetFingerprint); tfp != "" {
+			if _, exists := groupByTargetFP[tfp]; !exists {
+				groupByTargetFP[tfp] = k
+			}
+		}
+		if e.HasExplicitIdentity {
+			if fp := strings.TrimSpace(e.Fingerprint); fp != "" {
+				if _, exists := groupByExplicitFP[fp]; !exists {
+					groupByExplicitFP[fp] = k
+				}
+			}
+		}
+		srvName := cmp.Or(strings.TrimSpace(e.ServerName), strings.TrimSpace(e.ServerID))
+		epKey := strings.TrimSpace(e.EndpointKey)
+		highRisk := isRemoteHighRiskServer(srvName) || isRemoteHighRiskServer(e.ServerID)
+		entryAllowed := policy.AllowsServerConfig(e.ServerID, srvName, epKey)
 		g, ok := groups[k]
 		if !ok {
-			srvName := cmp.Or(strings.TrimSpace(e.ServerName), strings.TrimSpace(e.ServerID))
-			allowed := policy.AllowsServer(e.ServerID) && policy.AllowsServer(srvName)
 			g = &group{
 				sum: MCPServerSummary{
 					ID:                  k,
+					EndpointKey:         epKey,
+					CanonicalEndpoint:   strings.TrimSpace(e.CanonicalEndpoint),
+					PerHostCredential:   highRisk && !e.HasExplicitIdentity,
 					NodeID:              e.NodeID,
 					SourceNode:          cmp.Or(strings.TrimSpace(e.SourceNode), e.NodeID),
 					ServerID:            e.ServerID,
@@ -744,28 +800,82 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 					IdentityID:          cmp.Or(e.IdentityID, "default"),
 					IdentityLabel:       cmp.Or(e.IdentityLabel, "default"),
 					HasExplicitIdentity: e.HasExplicitIdentity,
-					Fingerprint:         cmp.Or(e.Fingerprint, e.TargetFingerprint),
+					Fingerprint:         cmp.Or(e.Fingerprint, e.TargetFingerprint, epKey),
 					Status:              "online",
-					Allowed:             allowed,
-					Denied:              !allowed,
-					RemoteBlocked:       isRemoteHighRiskServer(srvName) || isRemoteHighRiskServer(e.ServerID),
+					Allowed:             entryAllowed,
+					Denied:              !entryAllowed,
+					RemoteBlocked:       highRisk,
 				},
 				nodeSet:    map[string]struct{}{},
 				toolSet:    map[string]struct{}{},
 				harnessSet: map[string]struct{}{},
+				hosts:      map[string]*hostAccum{},
+				aliases:    map[string]struct{}{},
 			}
-			if !allowed {
+			if !entryAllowed {
 				g.sum.Status = "disabled"
 			}
 			groups[k] = g
 			order = append(order, k)
-		} else if isLocal && !strings.EqualFold(g.sum.NodeID, selfID) {
-			g.sum.NodeID = e.NodeID
-			g.sum.SourceNode = cmp.Or(strings.TrimSpace(e.SourceNode), e.NodeID)
+		} else {
+			if g.sum.EndpointKey == "" && epKey != "" {
+				g.sum.EndpointKey = epKey
+			}
+			if g.sum.CanonicalEndpoint == "" && strings.TrimSpace(e.CanonicalEndpoint) != "" {
+				g.sum.CanonicalEndpoint = strings.TrimSpace(e.CanonicalEndpoint)
+			}
+			if highRisk && !e.HasExplicitIdentity {
+				g.sum.PerHostCredential = true
+			}
+			if highRisk {
+				g.sum.RemoteBlocked = true
+			}
+			if !entryAllowed {
+				g.sum.Allowed = false
+				g.sum.Denied = true
+				g.sum.Status = "disabled"
+			}
+			if isLocal && !strings.EqualFold(g.sum.NodeID, selfID) {
+				g.sum.NodeID = e.NodeID
+				g.sum.SourceNode = cmp.Or(strings.TrimSpace(e.SourceNode), e.NodeID)
+				g.sum.ServerID = e.ServerID
+				g.sum.ServerName = srvName
+			}
 		}
-		addHarnesses(g, e.SourceHarness)
+		if srvName != "" {
+			g.aliases[strings.ToLower(srvName)] = struct{}{}
+		}
+		if e.ServerID != "" {
+			g.aliases[strings.ToLower(strings.TrimSpace(e.ServerID))] = struct{}{}
+		}
+		addHarnessesTo(g.harnessSet, &g.harnessOrder, e.SourceHarness)
 		if e.NodeID != "" {
 			g.nodeSet[e.NodeID] = struct{}{}
+			hostKey := strings.ToLower(strings.TrimSpace(e.NodeID)) + "::" + strings.ToLower(strings.TrimSpace(e.ServerID))
+			ha, exists := g.hosts[hostKey]
+			if !exists {
+				ha = &hostAccum{
+					entry: MCPServerHostEntry{
+						NodeID:        e.NodeID,
+						SourceNode:    cmp.Or(strings.TrimSpace(e.SourceNode), e.NodeID),
+						ServerID:      e.ServerID,
+						ServerName:    srvName,
+						Allowed:       entryAllowed,
+						RemoteBlocked: highRisk,
+						Online:        e.Online || isLocal,
+					},
+					toolSet:    map[string]struct{}{},
+					harnessSet: map[string]struct{}{},
+				}
+				g.hosts[hostKey] = ha
+			}
+			addHarnessesTo(ha.harnessSet, &ha.harnessOrder, e.SourceHarness)
+			if t := strings.TrimSpace(e.ToolName); t != "" {
+				ha.toolSet[t] = struct{}{}
+			}
+			if e.Online {
+				ha.entry.Online = true
+			}
 		}
 		if t := strings.TrimSpace(e.ToolName); t != "" {
 			g.toolSet[t] = struct{}{}
@@ -805,6 +915,29 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 			return cmp.Compare(a, b)
 		})
 		g.sum.AvailableNodes = nodes
+		hosts := make([]MCPServerHostEntry, 0, len(g.hosts))
+		for _, ha := range g.hosts {
+			ha.entry.ToolCount = len(ha.toolSet)
+			if len(ha.harnessOrder) > 0 {
+				ha.entry.SourceHarness = strings.Join(ha.harnessOrder, ", ")
+			}
+			hosts = append(hosts, ha.entry)
+		}
+		slices.SortFunc(hosts, func(a, b MCPServerHostEntry) int {
+			aLocal := strings.EqualFold(a.NodeID, selfID)
+			bLocal := strings.EqualFold(b.NodeID, selfID)
+			if aLocal != bLocal {
+				if aLocal {
+					return -1
+				}
+				return 1
+			}
+			if c := cmp.Compare(a.NodeID, b.NodeID); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.ServerName, b.ServerName)
+		})
+		g.sum.Hosts = hosts
 		out = append(out, g.sum)
 	}
 	slices.SortFunc(out, func(a, b MCPServerSummary) int {
@@ -820,39 +953,63 @@ func (h *Hub) ListMCPServersSummary(ctx context.Context) []MCPServerSummary {
 }
 
 // UpdateGlobalMCPPolicy updates the Hub-wide MCP allow/deny lists (deny always wins),
-// persists to config if configured, and broadcasts settings_changed.
+// persists via cfgPersist, broadcasts settings_changed, and triggers Mesh portable sync.
 func (h *Hub) UpdateGlobalMCPPolicy(allow, deny []string) error {
-	if h == nil || h.cfg == nil {
+	if h == nil {
 		return errors.New("hub unavailable")
 	}
-	h.reloadMu.Lock()
-	h.cfg.MCPAllow = slices.Clone(allow)
-	h.cfg.MCPDeny = slices.Clone(deny)
-	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	cleanAllow := config.SanitizePortableMCPPolicyList(allow)
+	cleanDeny := config.SanitizePortableMCPPolicyList(deny)
+	h.lanesMu.Lock()
+	if h.cfg == nil {
+		h.lanesMu.Unlock()
+		return errors.New("hub unavailable")
+	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.MCPPolicyUpdatedAt)
+	h.cfg.MCPAllow = slices.Clone(cleanAllow)
+	h.cfg.MCPDeny = slices.Clone(cleanDeny)
 	h.cfg.MCPPolicyUpdatedAt = updatedAt
-	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
-	h.reloadMu.Unlock()
-	if strings.TrimSpace(cfgPath) != "" {
-		if err := h.persistGlobalMCPPolicyLocked(projectRoot, cfgPath, allow, deny, updatedAt); err != nil {
+	cfgPath := strings.TrimSpace(h.cfg.ConfigPath)
+	if cfgPath != "" {
+		savedAllow := slices.Clone(cleanAllow)
+		savedDeny := slices.Clone(cleanDeny)
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
+			raw.MCPAllow = slices.Clone(savedAllow)
+			raw.MCPDeny = slices.Clone(savedDeny)
+			raw.MCPPolicyUpdatedAt = updatedAt
+			return nil
+		}); err != nil {
+			h.lanesMu.Unlock()
 			return err
 		}
 	}
+	h.lanesMu.Unlock()
+	h.InvalidateAppliedPortableHashes()
 	h.InvalidateMCPCatalogCache()
 	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "mcp"}})
+	h.notifyLocalSettingsSync()
 	return nil
 }
 
-// SetGlobalMCPServerEnabled enables or disables an external MCP server by name/ID
-// by updating the global MCPDeny list (default-allow semantics).
-func (h *Hub) SetGlobalMCPServerEnabled(serverName string, enabled bool) error {
-	target := strings.ToLower(strings.TrimSpace(serverName))
+// SetGlobalMCPServerEnabled enables or disables an external MCP server globally by
+// endpointKey (preferred for cross-host dedup) or serverName/serverID. When
+// re-enabling, any matching aliases for the same endpoint are also removed from deny.
+func (h *Hub) SetGlobalMCPServerEnabled(targetID string, enabled bool, extraAliases ...string) error {
+	target := strings.ToLower(strings.TrimSpace(targetID))
 	if target == "" {
-		return errors.New("serverName is required")
+		return errors.New("serverName or endpointKey is required")
+	}
+	removeSet := map[string]struct{}{target: {}}
+	for _, a := range extraAliases {
+		if clean := strings.ToLower(strings.TrimSpace(a)); clean != "" {
+			removeSet[clean] = struct{}{}
+		}
 	}
 	allow, deny := h.globalMCPPolicy()
 	nextDeny := make([]string, 0, len(deny)+1)
 	for _, item := range deny {
-		if strings.EqualFold(strings.TrimSpace(item), target) {
+		clean := strings.ToLower(strings.TrimSpace(item))
+		if _, match := removeSet[clean]; match {
 			continue
 		}
 		nextDeny = append(nextDeny, item)
@@ -861,41 +1018,4 @@ func (h *Hub) SetGlobalMCPServerEnabled(serverName string, enabled bool) error {
 		nextDeny = append(nextDeny, target)
 	}
 	return h.UpdateGlobalMCPPolicy(allow, nextDeny)
-}
-
-func (h *Hub) persistGlobalMCPPolicyLocked(projectRoot, cfgPath string, allow, deny []string, updatedAt string) error {
-	doc := map[string]any{}
-	_ = projectRoot
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return err
-		}
-	}
-	if len(allow) > 0 {
-		doc["mcpAllow"] = allow
-	} else {
-		delete(doc, "mcpAllow")
-	}
-	if len(deny) > 0 {
-		doc["mcpDeny"] = deny
-	} else {
-		delete(doc, "mcpDeny")
-	}
-	doc["mcpPolicyUpdatedAt"] = updatedAt
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
-		return err
-	}
-	tmp := cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, cfgPath)
 }

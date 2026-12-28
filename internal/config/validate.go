@@ -634,6 +634,84 @@ func NormalizeMemoryCoexistence(v string) (string, error) {
 		return "", fmt.Errorf("invalid memory coexistence %q (expected auto or isolated)", v)
 	}
 }
+const ConfigAPIKeyVaultPrefix = "vault:"
+
+// IsValidConfigVaultRef reports whether ref is a well-formed Vault item reference
+// of the form "vault:<itemId>" suitable for cluster-synced config API keys.
+func IsValidConfigVaultRef(ref string) bool {
+	s := strings.TrimSpace(ref)
+	if !strings.HasPrefix(s, ConfigAPIKeyVaultPrefix) {
+		return false
+	}
+	id := strings.TrimSpace(strings.TrimPrefix(s, ConfigAPIKeyVaultPrefix))
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func NormalizeAndValidateQuotaAlertsConfig(cfg *QuotaAlertsConfig) error {
+	if cfg == nil {
+		return errors.New("quota alerts config is required")
+	}
+	if cfg.WarnPercent < 1 || cfg.WarnPercent > 99 {
+		return fmt.Errorf("warnPercent must be between 1 and 99 (got %d)", cfg.WarnPercent)
+	}
+	if cfg.CriticalPercent < 0 || cfg.CriticalPercent > 98 {
+		return fmt.Errorf("criticalPercent must be between 0 and 98 (got %d)", cfg.CriticalPercent)
+	}
+	if cfg.CriticalPercent >= cfg.WarnPercent {
+		return fmt.Errorf("criticalPercent (%d) must be less than warnPercent (%d)", cfg.CriticalPercent, cfg.WarnPercent)
+	}
+	if cfg.HysteresisPercent < 0 || cfg.HysteresisPercent > 20 {
+		return fmt.Errorf("hysteresisPercent must be between 0 and 20 (got %d)", cfg.HysteresisPercent)
+	}
+	if cfg.BurnFastPercentPerHour < 0 || cfg.BurnFastPercentPerHour > 100 {
+		return fmt.Errorf("burnFastPercentPerHour must be between 0 and 100 (got %d)", cfg.BurnFastPercentPerHour)
+	}
+	if cfg.DailyCap < 0 || cfg.DailyCap > 100 {
+		return fmt.Errorf("dailyCap must be between 0 and 100 (got %d)", cfg.DailyCap)
+	}
+	switch cfg.ResetSoonMinutes {
+	case 0, 15, 30, 60:
+	default:
+		return fmt.Errorf("resetSoonMinutes must be one of 0, 15, 30, 60 (got %d)", cfg.ResetSoonMinutes)
+	}
+	cfg.QuietHoursStart = strings.TrimSpace(cfg.QuietHoursStart)
+	cfg.QuietHoursEnd = strings.TrimSpace(cfg.QuietHoursEnd)
+	if cfg.QuietHoursStart == "" {
+		cfg.QuietHoursStart = "23:00"
+	}
+	if cfg.QuietHoursEnd == "" {
+		cfg.QuietHoursEnd = "08:00"
+	}
+	if !isValidDailyAt(cfg.QuietHoursStart) || !isValidDailyAt(cfg.QuietHoursEnd) {
+		return errors.New("quietHoursStart and quietHoursEnd must use HH:MM format")
+	}
+	cleaned := make(map[string]string, len(cfg.AccountAliases))
+	for k, v := range cfg.AccountAliases {
+		ck := strings.TrimSpace(k)
+		cv := strings.TrimSpace(v)
+		if ck == "" || cv == "" {
+			continue
+		}
+		if len(ck) > 128 || len([]rune(cv)) > 64 {
+			return errors.New("accountAliases key/value exceeds maximum length")
+		}
+		cleaned[ck] = cv
+	}
+	cfg.AccountAliases = cleaned
+	cfg.UpdatedAt = strings.TrimSpace(cfg.UpdatedAt)
+	cfg.UpdatedBy = strings.TrimSpace(cfg.UpdatedBy)
+	return nil
+}
+
 func ValidateMemoryConfig(m *MemoryConfig) error {
 	if m == nil {
 		return nil
@@ -686,6 +764,9 @@ func ValidateMemoryConfig(m *MemoryConfig) error {
 				return fmt.Errorf("invalid memory embedding model: %w", err)
 			}
 		}
+		if ref := strings.TrimSpace(m.Embedding.APIKeyVaultRef); ref != "" && !IsValidConfigVaultRef(ref) {
+			return fmt.Errorf("invalid memory embedding apiKeyVaultRef %q (expected vault:<itemId>)", m.Embedding.APIKeyVaultRef)
+		}
 	}
 	return nil
 }
@@ -705,6 +786,9 @@ func validateBackgroundModelConfigWithPrefix(b *BackgroundModelConfig, prefix st
 		if err := ValidateModelID(m); err != nil {
 			return fmt.Errorf("invalid %s model: %w", prefix, err)
 		}
+	}
+	if ref := strings.TrimSpace(b.APIKeyVaultRef); ref != "" && !IsValidConfigVaultRef(ref) {
+		return fmt.Errorf("invalid %s apiKeyVaultRef %q (expected vault:<itemId>)", prefix, b.APIKeyVaultRef)
 	}
 	return nil
 }
@@ -727,6 +811,9 @@ func ValidateVoiceASRConfig(v *VoiceASRConfig) error {
 		if err := ValidateModelID(m); err != nil {
 			return fmt.Errorf("invalid voiceAsr model: %w", err)
 		}
+	}
+	if ref := strings.TrimSpace(v.APIKeyVaultRef); ref != "" && !IsValidConfigVaultRef(ref) {
+		return fmt.Errorf("invalid voiceAsr apiKeyVaultRef %q (expected vault:<itemId>)", v.APIKeyVaultRef)
 	}
 	return nil
 }

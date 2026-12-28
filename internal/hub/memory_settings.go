@@ -14,15 +14,19 @@ type RedactedMemoryDreamConfig struct {
 	MinNewMessages int    `json:"minNewMessages"`
 }
 type RedactedMemoryEmbedConfig struct {
-	Enabled        bool   `json:"enabled"`
-	Provider       string `json:"provider"`
-	LocalModel     string `json:"localModel,omitempty"`
-	IdleTimeoutSec int    `json:"idleTimeoutSec,omitempty"`
-	MirrorURL      string `json:"mirrorUrl,omitempty"`
-	BaseURL        string `json:"baseUrl,omitempty"`
-	Model          string `json:"model,omitempty"`
-	HasAPIKey      bool   `json:"hasApiKey,omitempty"`
-	APIKeyEnvRef   string `json:"apiKeyEnvRef,omitempty"`
+	Enabled          bool   `json:"enabled"`
+	Provider         string `json:"provider"`
+	LocalModel       string `json:"localModel,omitempty"`
+	IdleTimeoutSec   int    `json:"idleTimeoutSec,omitempty"`
+	MirrorURL        string `json:"mirrorUrl,omitempty"`
+	BaseURL          string `json:"baseUrl,omitempty"`
+	Model            string `json:"model,omitempty"`
+	HasAPIKey        bool   `json:"hasApiKey,omitempty"`
+	APIKeyConfigured bool   `json:"apiKeyConfigured,omitempty"`
+	APIKeyVaultRef   string `json:"apiKeyVaultRef,omitempty"`
+	APIKeySynced     bool   `json:"apiKeySynced,omitempty"`
+	APIKeySyncMode   string `json:"apiKeySyncMode,omitempty"`
+	APIKeyEnvRef     string `json:"apiKeyEnvRef,omitempty"`
 }
 type RedactedMemoryConfig struct {
 	Enabled                 bool                      `json:"enabled"`
@@ -46,6 +50,7 @@ type MemoryEmbedConfigPatch struct {
 	MirrorURL      *string `json:"mirrorUrl,omitempty"`
 	BaseURL        *string `json:"baseUrl,omitempty"`
 	APIKey         *string `json:"apiKey,omitempty"`
+	APIKeyVaultRef *string `json:"apiKeyVaultRef,omitempty"`
 	ClearAPIKey    *bool   `json:"clearApiKey,omitempty"`
 	Model          *string `json:"model,omitempty"`
 }
@@ -61,13 +66,25 @@ type MemoryConfigPatch struct {
 func (h *Hub) MemoryConfig() RedactedMemoryConfig {
 	h.ReconcileMeshEmbeddingPolicy()
 	h.lanesMu.RLock()
-	m, cfgPath := h.cfg.Memory, h.cfg.ConfigPath
+	m, cfgPath := cloneMemoryConfig(h.cfg.Memory), h.cfg.ConfigPath
 	h.lanesMu.RUnlock()
-	return redactMemoryConfig(m, cfgPath)
+	out := redactMemoryConfig(m, cfgPath)
+	vaultRef := strings.TrimSpace(out.Embedding.APIKeyVaultRef)
+	rawKey := ""
+	if m != nil && m.Embedding != nil {
+		rawKey = m.Embedding.APIKey
+	}
+	configured, synced, syncMode := computeAPIKeySyncMeta(rawKey, vaultRef, out.Embedding.APIKeyEnvRef, h.HasVaultAPIKey(vaultRef))
+	out.Embedding.HasAPIKey = configured
+	out.Embedding.APIKeyConfigured = configured
+	out.Embedding.APIKeySynced = synced
+	out.Embedding.APIKeySyncMode = syncMode
+	return out
 }
 func redactMemoryConfig(m *config.MemoryConfig, cfgPath string) RedactedMemoryConfig {
 	emb, envRef := m.EffectiveEmbedding(), config.RawMemoryEmbedAPIKeyEnvRef(cfgPath)
-	return RedactedMemoryConfig{Enabled: m.IsEnabled(), Coexistence: m.EffectiveCoexistence(), SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DisableClaudeAutoMemory: m.ShouldDisableClaudeAutoMemory(), Dream: RedactedMemoryDreamConfig{Enabled: m.DreamEnabled(), DailyAt: m.EffectiveDreamDailyAt(), Model: m.EffectiveDreamModel(), MinNewMessages: m.EffectiveDreamMinNewMessages()}, Embedding: RedactedMemoryEmbedConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, Model: emb.Model, HasAPIKey: emb.APIKey != "" || envRef != "", APIKeyEnvRef: envRef}}
+	configured, synced, syncMode := computeAPIKeySyncMeta(emb.APIKey, emb.APIKeyVaultRef, envRef, emb.APIKeyVaultRef != "")
+	return RedactedMemoryConfig{Enabled: m.IsEnabled(), Coexistence: m.EffectiveCoexistence(), SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DisableClaudeAutoMemory: m.ShouldDisableClaudeAutoMemory(), Dream: RedactedMemoryDreamConfig{Enabled: m.DreamEnabled(), DailyAt: m.EffectiveDreamDailyAt(), Model: m.EffectiveDreamModel(), MinNewMessages: m.EffectiveDreamMinNewMessages()}, Embedding: RedactedMemoryEmbedConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, Model: emb.Model, HasAPIKey: configured, APIKeyConfigured: configured, APIKeyVaultRef: emb.APIKeyVaultRef, APIKeySynced: synced, APIKeySyncMode: syncMode, APIKeyEnvRef: envRef}}
 }
 func isRedactedPlaceholder(s string) bool {
 	t := strings.TrimSpace(s)
@@ -113,6 +130,28 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 			patch.Embedding = &embCopy
 		}
 	}
+	if patch.Embedding != nil && (patch.Embedding.ClearAPIKey == nil || !*patch.Embedding.ClearAPIKey) {
+		if patch.Embedding.APIKeyVaultRef != nil {
+			if err := h.ValidateConfigVaultRef(*patch.Embedding.APIKeyVaultRef); err != nil {
+				return err
+			}
+		} else if patch.Embedding.APIKey != nil {
+			if rawKey := strings.TrimSpace(*patch.Embedding.APIKey); !isRedactedPlaceholder(rawKey) {
+				h.lanesMu.RLock()
+				curRef := ""
+				if h.cfg.Memory != nil && h.cfg.Memory.Embedding != nil {
+					curRef = h.cfg.Memory.Embedding.APIKeyVaultRef
+				}
+				h.lanesMu.RUnlock()
+				if ref, ok, vErr := h.StoreConfigAPIKeyInVault(configVaultSlotMemoryEmbed, curRef, rawKey); vErr == nil && ok {
+					embCopy := *patch.Embedding
+					embCopy.APIKeyVaultRef = &ref
+					embCopy.APIKey = nil
+					patch.Embedding = &embCopy
+				}
+			}
+		}
+	}
 	h.lanesMu.Lock()
 	prevExpanded := cloneMemoryConfig(h.cfg.Memory)
 	nextExpanded := mergeMemoryConfigExpanded(prevExpanded, patch)
@@ -130,7 +169,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	}
 	var publishEmb *config.MemoryEmbedConfig
 	if patch.Embedding != nil {
-		prevPol, nextPol, clusterPatched := meshEmbeddingPolicyFromConfig(prevExpanded), meshEmbeddingPolicyFromConfig(nextExpanded), patch.Embedding.Enabled != nil || patch.Embedding.Provider != nil || patch.Embedding.LocalModel != nil || patch.Embedding.BaseURL != nil || patch.Embedding.Model != nil
+		prevPol, nextPol, clusterPatched := meshEmbeddingPolicyFromConfig(prevExpanded), meshEmbeddingPolicyFromConfig(nextExpanded), patch.Embedding.Enabled != nil || patch.Embedding.Provider != nil || patch.Embedding.LocalModel != nil || patch.Embedding.BaseURL != nil || patch.Embedding.Model != nil || patch.Embedding.APIKeyVaultRef != nil || (patch.Embedding.ClearAPIKey != nil && *patch.Embedding.ClearAPIKey)
 		if !meshEmbeddingPolicyFieldsEqual(prevPol, nextPol) || (clusterPatched && nextPol.UpdatedAt == "") {
 			zzIf(nextExpanded.Embedding == nil, func() { nextExpanded.Embedding = &config.MemoryEmbedConfig{} })
 			nextExpanded.Embedding.UpdatedAt = nextMonotonicEmbedTimestamp(prevPol.UpdatedAt)
@@ -141,7 +180,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.Memory = nextExpanded
 	nextExpandedSnap := cloneMemoryConfig(nextExpanded)
-	memStore, engineCfg := h.memory, buildMemoryEngineConfigWithDreamLabel(nextExpanded, "", formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)))
+	memStore, engineCfg := h.memory, h.buildMemoryEngineConfigResolved(nextExpanded, "", formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)))
 	h.lanesMu.Unlock()
 	if cfgPath != "" {
 		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
@@ -221,6 +260,13 @@ func mergeMemoryConfigExpanded(cur *config.MemoryConfig, patch MemoryConfigPatch
 		zzIf(patch.Embedding.Model != nil, func() { next.Embedding.Model = strings.TrimSpace(*patch.Embedding.Model) })
 		if patch.Embedding.ClearAPIKey != nil && *patch.Embedding.ClearAPIKey {
 			next.Embedding.APIKey = ""
+			next.Embedding.APIKeyVaultRef = ""
+		} else if patch.Embedding.APIKeyVaultRef != nil {
+			ref := strings.TrimSpace(*patch.Embedding.APIKeyVaultRef)
+			next.Embedding.APIKeyVaultRef = ref
+			if ref != "" {
+				next.Embedding.APIKey = ""
+			}
 		} else if patch.Embedding.APIKey != nil {
 			rawKey := strings.TrimSpace(*patch.Embedding.APIKey)
 			zzIf(!isRedactedPlaceholder(rawKey), func() { next.Embedding.APIKey = rawKey })
@@ -274,9 +320,15 @@ func mergeMemoryConfigOnDisk(curDisk, prevExpanded, nextExpanded *config.MemoryC
 			submitted := strings.TrimSpace(*patch.Embedding.Model)
 			zzIf(!(submitted == prevEmb.Model && config.ContainsEnvRef(out.Embedding.Model)), func() { out.Embedding.Model = submitted })
 		}
+		out.Embedding.APIKeyVaultRef = strings.TrimSpace(nextExpanded.Embedding.APIKeyVaultRef)
 		if patch.Embedding != nil {
 			if patch.Embedding.ClearAPIKey != nil && *patch.Embedding.ClearAPIKey {
 				out.Embedding.APIKey = ""
+				out.Embedding.APIKeyVaultRef = ""
+			} else if out.Embedding.APIKeyVaultRef != "" {
+				if !config.ContainsEnvRef(out.Embedding.APIKey) {
+					out.Embedding.APIKey = ""
+				}
 			} else if patch.Embedding.APIKey != nil {
 				if submitted := strings.TrimSpace(*patch.Embedding.APIKey); !isRedactedPlaceholder(submitted) {
 					zzIf(!(submitted == prevEmb.APIKey && config.ContainsEnvRef(out.Embedding.APIKey)), func() { out.Embedding.APIKey = submitted })

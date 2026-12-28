@@ -827,6 +827,9 @@ func (h *Hub) StartMesh() error {
 				if needPush {
 					h.SyncMeshPushDevices(context.Background())
 				}
+				if hasMeshQuotaAlertStateEvents(stats) {
+					h.SyncMeshQuotaAlertState(context.Background())
+				}
 				if needTrash {
 					h.invalidateMeshBotTrashCache()
 					h.SyncMeshBotTrash(context.Background())

@@ -366,20 +366,153 @@ func (h *Hub) SetPeerQuotaFetcher(fn func(ctx context.Context, peerID string) ([
 	h.peerQuotaFetcherMu.Unlock()
 }
 
-// GetQuotaAlertsConfig returns the persisted V1 quota alerts config (or defaults).
-func (h *Hub) GetQuotaAlertsConfig() state.QuotaAlertsConfig {
-	if h == nil || h.store == nil {
+func configQuotaAlertsToState(q *config.QuotaAlertsConfig) state.QuotaAlertsConfig {
+	if q == nil {
 		return state.DefaultQuotaAlertsConfig()
 	}
-	return h.store.GetQuotaAlertsConfig()
+	out := state.QuotaAlertsConfig{
+		Enabled:                q.Enabled,
+		WarnPercent:            q.WarnPercent,
+		CriticalPercent:        q.CriticalPercent,
+		HysteresisPercent:      q.HysteresisPercent,
+		BurnFastPercentPerHour: q.BurnFastPercentPerHour,
+		DailyCap:               q.DailyCap,
+		ResetNotify:            q.ResetNotify,
+		ResetSoonMinutes:       q.ResetSoonMinutes,
+		ResetSoonOnlyWhenLow:   q.ResetSoonOnlyWhenLow,
+		CriticalBypassDND:      q.CriticalBypassDND,
+		QuietHoursEnabled:      q.QuietHoursEnabled,
+		QuietHoursStart:        q.QuietHoursStart,
+		QuietHoursEnd:          q.QuietHoursEnd,
+		AccountAliases:         map[string]string{},
+	}
+	for k, v := range q.AccountAliases {
+		out.AccountAliases[k] = v
+	}
+	return out
 }
 
-// SetQuotaAlertsConfig validates and persists the V1 quota alerts config.
-func (h *Hub) SetQuotaAlertsConfig(cfg state.QuotaAlertsConfig) error {
-	if h == nil || h.store == nil {
-		return fmt.Errorf("store unavailable")
+func stateQuotaAlertsToConfig(q state.QuotaAlertsConfig, updatedAt, updatedBy string) *config.QuotaAlertsConfig {
+	aliases := map[string]string{}
+	for k, v := range q.AccountAliases {
+		aliases[k] = v
 	}
-	return h.store.SetQuotaAlertsConfig(cfg)
+	return &config.QuotaAlertsConfig{
+		Enabled:                q.Enabled,
+		WarnPercent:            q.WarnPercent,
+		CriticalPercent:        q.CriticalPercent,
+		HysteresisPercent:      q.HysteresisPercent,
+		BurnFastPercentPerHour: q.BurnFastPercentPerHour,
+		DailyCap:               q.DailyCap,
+		ResetNotify:            q.ResetNotify,
+		ResetSoonMinutes:       q.ResetSoonMinutes,
+		ResetSoonOnlyWhenLow:   q.ResetSoonOnlyWhenLow,
+		CriticalBypassDND:      q.CriticalBypassDND,
+		QuietHoursEnabled:      q.QuietHoursEnabled,
+		QuietHoursStart:        q.QuietHoursStart,
+		QuietHoursEnd:          q.QuietHoursEnd,
+		AccountAliases:         aliases,
+		UpdatedAt:              strings.TrimSpace(updatedAt),
+		UpdatedBy:              strings.TrimSpace(updatedBy),
+	}
+}
+
+// migrateLegacyQuotaAndPushConfig promotes one-time local SQLite meta overrides
+// for quota alerts and push categories into HubConfig in memory when HubConfig
+// does not yet carry them, without stamping synthetic newer timestamps so remote
+// Mesh edits remain authoritative.
+func (h *Hub) migrateLegacyQuotaAndPushConfig() {
+	if h == nil || h.cfg == nil || h.store == nil {
+		return
+	}
+	h.lanesMu.Lock()
+	if h.cfg.QuotaAlerts == nil {
+		if raw := strings.TrimSpace(h.store.GetMeta(state.QuotaAlertsConfigMetaKey)); raw != "" {
+			stCfg := h.store.GetQuotaAlertsConfig()
+			h.cfg.QuotaAlerts = stateQuotaAlertsToConfig(stCfg, "", "")
+		}
+	}
+	var pushCatsToApply *config.PushCategoriesConfig
+	if h.cfg.PushCategoriesUpdatedAt == "" && h.cfg.Push.Categories.IsZero() {
+		if raw := strings.TrimSpace(h.store.GetMeta(pushCategoriesMetaKey)); raw != "" {
+			var persisted config.PushCategoriesConfig
+			if json.Unmarshal([]byte(raw), &persisted) == nil {
+				h.cfg.Push.Categories = config.ClonePushCategoriesConfig(persisted)
+				cp := config.ClonePushCategoriesConfig(persisted)
+				pushCatsToApply = &cp
+			}
+		}
+	} else if !h.cfg.Push.Categories.IsZero() {
+		cp := config.ClonePushCategoriesConfig(h.cfg.Push.Categories)
+		pushCatsToApply = &cp
+	}
+	h.lanesMu.Unlock()
+	if pushCatsToApply != nil && h.push != nil {
+		h.push.SetCategories(*pushCatsToApply)
+	}
+}
+
+// GetQuotaAlertsConfig returns the cluster-synced V1 quota alerts config (or defaults).
+func (h *Hub) GetQuotaAlertsConfig() state.QuotaAlertsConfig {
+	if h == nil {
+		return state.DefaultQuotaAlertsConfig()
+	}
+	h.lanesMu.RLock()
+	var qa *config.QuotaAlertsConfig
+	if h.cfg != nil && h.cfg.QuotaAlerts != nil {
+		qa = config.CloneQuotaAlertsConfig(h.cfg.QuotaAlerts)
+	}
+	h.lanesMu.RUnlock()
+	if qa != nil {
+		stCfg := configQuotaAlertsToState(qa)
+		if err := state.NormalizeAndValidateQuotaAlertsConfig(&stCfg); err == nil {
+			return stCfg
+		}
+	}
+	if h.store != nil {
+		return h.store.GetQuotaAlertsConfig()
+	}
+	return state.DefaultQuotaAlertsConfig()
+}
+
+// SetQuotaAlertsConfig validates, persists, and Mesh-syncs the V1 quota alerts config.
+func (h *Hub) SetQuotaAlertsConfig(cfg state.QuotaAlertsConfig) error {
+	if h == nil {
+		return fmt.Errorf("hub unavailable")
+	}
+	if err := state.NormalizeAndValidateQuotaAlertsConfig(&cfg); err != nil {
+		return err
+	}
+	h.lanesMu.Lock()
+	if h.cfg == nil {
+		h.lanesMu.Unlock()
+		return fmt.Errorf("config unavailable")
+	}
+	prevAt := ""
+	if h.cfg.QuotaAlerts != nil {
+		prevAt = h.cfg.QuotaAlerts.UpdatedAt
+	}
+	updatedAt := nextMonotonicEmbedTimestamp(prevAt)
+	updatedBy := strings.TrimSpace(h.HostID())
+	nextQA := stateQuotaAlertsToConfig(cfg, updatedAt, updatedBy)
+	h.cfg.QuotaAlerts = config.CloneQuotaAlertsConfig(nextQA)
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.lanesMu.Unlock()
+
+	if cfgPath != "" {
+		saved := config.CloneQuotaAlertsConfig(nextQA)
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "quotaAlerts", func(raw *config.HubConfig) error {
+			raw.QuotaAlerts = config.CloneQuotaAlertsConfig(saved)
+			return nil
+		})
+	}
+	if h.store != nil {
+		_ = h.store.SetQuotaAlertsConfig(cfg)
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "quotaAlerts"}})
+	h.notifyLocalSettingsSync()
+	return nil
 }
 
 const pushCategoriesMetaKey = "push_categories_v1"
@@ -403,13 +536,20 @@ func resolvePushCategoriesView(c config.PushCategoriesConfig) PushCategoriesView
 	}
 }
 
-// GetPushCategories returns the effective push category toggles (SQLite meta override -> bots.json -> all true).
+// GetPushCategories returns the effective cluster-synced push category toggles.
 func (h *Hub) GetPushCategories() PushCategoriesView {
-	var cats config.PushCategoriesConfig
-	if h != nil && h.cfg != nil {
-		cats = h.cfg.Push.Categories
+	if h == nil {
+		return resolvePushCategoriesView(config.PushCategoriesConfig{})
 	}
-	if h != nil && h.store != nil {
+	h.lanesMu.RLock()
+	var cats config.PushCategoriesConfig
+	hasCfgCats := false
+	if h.cfg != nil {
+		cats = config.ClonePushCategoriesConfig(h.cfg.Push.Categories)
+		hasCfgCats = h.cfg.PushCategoriesUpdatedAt != "" || !cats.IsZero()
+	}
+	h.lanesMu.RUnlock()
+	if !hasCfgCats && h.store != nil {
 		if raw := strings.TrimSpace(h.store.GetMeta(pushCategoriesMetaKey)); raw != "" {
 			var persisted config.PushCategoriesConfig
 			if json.Unmarshal([]byte(raw), &persisted) == nil {
@@ -420,10 +560,11 @@ func (h *Hub) GetPushCategories() PushCategoriesView {
 	return resolvePushCategoriesView(cats)
 }
 
-// SetPushCategories persists push category toggles in SQLite meta and updates the live push manager.
+// SetPushCategories persists push category toggles to HubConfig, SQLite fallback,
+// live push manager, and triggers immediate Mesh portable settings sync.
 func (h *Hub) SetPushCategories(v PushCategoriesView) (PushCategoriesView, error) {
-	if h == nil || h.store == nil {
-		return v, fmt.Errorf("store unavailable")
+	if h == nil {
+		return v, fmt.Errorf("hub unavailable")
 	}
 	bBot, bAppr, bProj, bQuota, bSys := v.Bot, v.ApprovalsAndTakeover, v.ProjectSync, v.Quota, v.SystemAndMesh
 	cats := config.PushCategoriesConfig{
@@ -433,16 +574,39 @@ func (h *Hub) SetPushCategories(v PushCategoriesView) (PushCategoriesView, error
 		Quota:                &bQuota,
 		SystemAndMesh:        &bSys,
 	}
-	raw, err := json.Marshal(cats)
-	if err != nil {
-		return v, err
+	h.lanesMu.Lock()
+	if h.cfg == nil {
+		h.lanesMu.Unlock()
+		return v, fmt.Errorf("config unavailable")
 	}
-	if err := h.store.SetMeta(pushCategoriesMetaKey, string(raw)); err != nil {
-		return v, err
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.PushCategoriesUpdatedAt)
+	updatedBy := strings.TrimSpace(h.HostID())
+	h.cfg.Push.Categories = config.ClonePushCategoriesConfig(cats)
+	h.cfg.PushCategoriesUpdatedAt = updatedAt
+	h.cfg.PushCategoriesUpdatedBy = updatedBy
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.lanesMu.Unlock()
+
+	if cfgPath != "" {
+		saved := config.ClonePushCategoriesConfig(cats)
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "pushCategories", func(raw *config.HubConfig) error {
+			raw.Push.Categories = config.ClonePushCategoriesConfig(saved)
+			raw.PushCategoriesUpdatedAt = updatedAt
+			raw.PushCategoriesUpdatedBy = updatedBy
+			return nil
+		})
+	}
+	if h.store != nil {
+		if raw, err := json.Marshal(cats); err == nil {
+			_ = h.store.SetMeta(pushCategoriesMetaKey, string(raw))
+		}
 	}
 	if h.push != nil {
 		h.push.SetCategories(cats)
 	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "pushCategories"}})
+	h.notifyLocalSettingsSync()
 	return v, nil
 }
 
@@ -547,7 +711,7 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 	if h == nil || h.store == nil || h.push == nil {
 		return
 	}
-	cfg := h.store.GetQuotaAlertsConfig()
+	cfg := h.GetQuotaAlertsConfig()
 	if !cfg.Enabled {
 		return
 	}
@@ -555,6 +719,7 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 	if !isLeader {
 		return
 	}
+	h.SyncMeshQuotaAlertState(ctx)
 	quotas := h.collectAllClusterQuotas(ctx)
 	now := time.Now()
 	sentToday := 0
@@ -604,6 +769,19 @@ func (h *Hub) runQuotaAlertsTick(ctx context.Context) {
 				if err := h.store.UpsertQuotaAlertState(next); err != nil {
 					log.Printf("[quota-alerts] persist state failed acct=%s bucket=%s: %v", acctKey, bucketID, err)
 					continue
+				}
+				stateMeaningfullyChanged := prev == nil ||
+					prev.CycleKey != next.CycleKey ||
+					prev.LastLevel != next.LastLevel ||
+					prev.WarnSentAt != next.WarnSentAt ||
+					prev.CriticalSentAt != next.CriticalSentAt ||
+					prev.ResetSoonSentAt != next.ResetSoonSentAt ||
+					prev.BurnFastSentAt != next.BurnFastSentAt ||
+					prev.ResetSentAt != next.ResetSentAt ||
+					prev.ResetSentCycle != next.ResetSentCycle ||
+					len(events) > 0
+				if stateMeaningfullyChanged {
+					h.publishMeshQuotaAlertState(next)
 				}
 				for _, ev := range events {
 					if ev.Suppressed {

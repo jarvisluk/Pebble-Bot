@@ -6,6 +6,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -99,6 +100,20 @@ func (s *HTTPServer) diagLogHTTPHandler() *diaglog.HTTPHandler {
 }
 
 func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) {
+	if rawPeer := s.extractTargetPeerID(r); rawPeer != "" {
+		if s.tryProxyPeerRequest(w, r, PeerProxyOptions{OverrideQuery: url.Values{"scope": {"local"}}}) {
+			return
+		}
+		// Targeting self with explicit ?peerId=<self>: constrain to local host logs.
+		q := r.URL.Query()
+		q.Del("peerId")
+		q.Set("scope", "local")
+		cloned := r.Clone(r.Context())
+		u := *r.URL
+		u.RawQuery = q.Encode()
+		cloned.URL = &u
+		r = cloned
+	}
 	if r.URL.Query().Get("fresh") == "1" {
 		r = r.WithContext(hub.WithFreshMeshDiagLog(r.Context()))
 	}
@@ -110,5 +125,19 @@ func (s *HTTPServer) handleDebugLogsPost(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *HTTPServer) handleDebugLogsClear(w http.ResponseWriter, r *http.Request) {
+	if rawPeer := s.extractTargetPeerID(r); rawPeer != "" {
+		if s.tryProxyPeerRequest(w, r, PeerProxyOptions{OverrideQuery: url.Values{"scope": {"local"}}}) {
+			return
+		}
+		// Targeting self with explicit ?peerId=<self>: clear ONLY local host logs.
+		q := r.URL.Query()
+		q.Del("peerId")
+		q.Set("scope", "local")
+		cloned := r.Clone(r.Context())
+		u := *r.URL
+		u.RawQuery = q.Encode()
+		cloned.URL = &u
+		r = cloned
+	}
 	s.diagLogHTTPHandler().HandleClear(w, r)
 }

@@ -67,7 +67,10 @@ func (s *HTTPServer) updateManager() *update.Manager {
 func toUpdateDrainStatus(a hub.DrainActivity) update.DrainStatus {
 	return update.DrainStatus{ActiveTurns: a.ActiveTurns, QueuedTurns: a.QueuedTurns, ActiveTasks: a.ActiveTasks, PendingInputs: a.PendingInputs}
 }
-func (s *HTTPServer) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.updateManager().Status())
 }
 func (s *HTTPServer) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +171,9 @@ func streamUpdateBundle(w http.ResponseWriter, r *http.Request, bundle update.Se
 	http.ServeContent(w, r, filepath.Base(bundle.FilePath), bundle.ModTime, f)
 }
 func (s *HTTPServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var body struct {
 		Channel string `json:"channel"`
 		Proxy   string `json:"proxy"`
@@ -195,6 +201,9 @@ func (s *HTTPServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 func (s *HTTPServer) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	var patch update.ConfigPatch
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -236,6 +245,9 @@ func writeUpdateApplyError(w http.ResponseWriter, err error) {
 	writeJSON(w, httpStatus, payload)
 }
 func (s *HTTPServer) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{StripLocalPath: true}) {
+		return
+	}
 	var body struct {
 		Version         string `json:"version"`
 		Channel         string `json:"channel"`
@@ -468,7 +480,10 @@ func (s *HTTPServer) anyOtherPeerRestarting() bool {
 	}
 	return false
 }
-func (s *HTTPServer) handleUpdateCancel(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) handleUpdateCancel(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	st, err := s.updateManager().CancelApply()
 	if err != nil {
 		code, httpStatus := update.ErrorCodeOf(err), http.StatusBadRequest

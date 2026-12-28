@@ -54,6 +54,9 @@ func (s *HTTPServer) ensureVaultWithMirror() (*vault.Service, error) {
 	return svc, nil
 }
 func (s *HTTPServer) handleVaultStatus(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
@@ -70,6 +73,9 @@ func (s *HTTPServer) handleVaultStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 func (s *HTTPServer) handleVaultConfig(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{ForwardOwnerPIN: true}) {
+		return
+	}
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
@@ -91,10 +97,36 @@ func (s *HTTPServer) handleVaultConfig(w http.ResponseWriter, r *http.Request) {
 		(body.ExternalAgentEnabled != nil && *body.ExternalAgentEnabled != curStatus.ExternalAgentEnabled) ||
 		(body.SSHAgentSockEnabled != nil && *body.SSHAgentSockEnabled != curStatus.SSHAgentSockEnabled)
 	if configChanged {
-		authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
-		if err := s.verifyHostOwnerAuth(authCtx, "Update Vault bridge security settings"); err != nil {
-			writeOwnerAuthError(w, err)
-			return
+		if isPeerForwardedRequest(r) {
+			s.ownerAuthMu.RLock()
+			customVerifier := s.ownerAuthVerifier
+			s.ownerAuthMu.RUnlock()
+			authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
+			if customVerifier != nil {
+				if err := customVerifier(authCtx, "Update Vault bridge security settings"); err != nil {
+					writeOwnerAuthError(w, err)
+					return
+				}
+			} else {
+				pin := pairing.OwnerPINFromRequest(r)
+				if pin == "" {
+					writeJSON(w, http.StatusForbidden, map[string]any{
+						"error": "owner PIN is required to update remote host Vault bridge settings",
+						"code":  "owner_auth_pin_required",
+					})
+					return
+				}
+				if err := verifyOwnerPIN(pin); err != nil {
+					writeOwnerAuthError(w, err)
+					return
+				}
+			}
+		} else {
+			authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
+			if err := s.verifyHostOwnerAuth(authCtx, "Update Vault bridge security settings"); err != nil {
+				writeOwnerAuthError(w, err)
+				return
+			}
 		}
 	}
 	st, err := svc.SetConfig(body.ExternalAgentEnabled, body.SSHAgentSockEnabled)
@@ -107,6 +139,9 @@ func (s *HTTPServer) handleVaultConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 func (s *HTTPServer) handleVaultInstallAgent(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
@@ -676,6 +711,7 @@ func (s *HTTPServer) handleSyncVaultPost(w http.ResponseWriter, r *http.Request)
 		}
 		if importedKeys > 0 || mergedItems > 0 {
 			s.hub.BroadcastVaultUpdated()
+			s.hub.RefreshMemoryEngineAfterVaultSync()
 		}
 	}
 	var recPub *vault.HybridKEMPublic

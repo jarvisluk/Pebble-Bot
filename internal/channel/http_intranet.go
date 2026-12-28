@@ -654,7 +654,10 @@ func (s *HTTPServer) serveIntranetWSBridge(w http.ResponseWriter, r *http.Reques
 	defer s.wsWG.Done()
 	intranet.SpliceConns(wsAdapter, upstream)
 }
-func (s *HTTPServer) handleListIntranetForwards(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) handleListIntranetForwards(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	s.initIntranet()
 	items := s.intranetForwards.Snapshot(s.resolveIntranetDeviceName)
 	if items == nil {
@@ -663,6 +666,9 @@ func (s *HTTPServer) handleListIntranetForwards(w http.ResponseWriter, _ *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"allowPeerAccess": s.peerIntranetAllowed(), "forwards": items})
 }
 func (s *HTTPServer) handleUpsertIntranetForward(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot modify host port forwards directly"})
 		return
@@ -736,6 +742,9 @@ func (s *HTTPServer) handleUpsertIntranetForward(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusOK, map[string]any{"forward": activeView, "forwards": items})
 }
 func (s *HTTPServer) handleDeleteIntranetForward(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot modify host port forwards"})
 		return
@@ -765,6 +774,9 @@ func (s *HTTPServer) handleDeleteIntranetForward(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "forwards": items})
 }
 func (s *HTTPServer) handleSetIntranetHiddenPort(w http.ResponseWriter, r *http.Request) {
+	if s.tryProxyPeerRequest(w, r, PeerProxyOptions{}) {
+		return
+	}
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot mutate intranet settings"})
 		return
