@@ -15,6 +15,7 @@ import (
 )
 
 func TestGenesisMeshIDPersistenceAndPropagation(t *testing.T) {
+	t.Parallel()
 	srvA, hubA := newMeshOnboardingTestServer(t, "tok-gen-a")
 	srvB, hubB := newMeshOnboardingTestServer(t, "tok-gen-b")
 	srvOther, hubOther := newMeshOnboardingTestServer(t, "tok-gen-other")

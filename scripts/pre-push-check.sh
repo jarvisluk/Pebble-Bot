@@ -415,7 +415,17 @@ fi
 
 if has_match '(pair|mesh_onboarding|QrScanner|QRScanner|PebbleMeshPairing)'; then
   if command -v go >/dev/null 2>&1; then
-    start_job "pairing-l1-crossapp" go test -count=1 -run 'TestPairingRoundtripCrossAppL2' ./internal/channel
+    skip_pairing_l1=0
+    if [[ "$go_test_ran_all" -eq 1 ]]; then
+      skip_pairing_l1=1
+    elif [[ -n "$go_test_covered_pkgs" ]] && printf '%s\n' "$go_test_covered_pkgs" | grep -qx '\./internal/channel'; then
+      skip_pairing_l1=1
+    fi
+    if [[ "$skip_pairing_l1" -eq 0 ]]; then
+      start_job "pairing-l1-crossapp" go test ${go_p_args[@]+"${go_p_args[@]}"} ${go_cache_args[@]+"${go_cache_args[@]}"} ${go_tag_args[@]+"${go_tag_args[@]}"} -run 'TestPairingRoundtripCrossAppL2' ./internal/channel
+    else
+      echo "[pre-push] -> skipping duplicate pairing-l1-crossapp (already covered by go-test)"
+    fi
   fi
 fi
 

@@ -713,6 +713,7 @@ func TestLANJoinRequestNotFoundAndExpiryBroadcast(t *testing.T) {
 }
 
 func TestMeshPullEnrollPreflightCircuitBreakerAndNonEmptyGuard(t *testing.T) {
+	t.Parallel()
 	srvMesh, _ := newMeshOnboardingTestServer(t, "mesh-admin-tok")
 	srvTarget, hubTarget := newMeshOnboardingTestServer(t, "target-admin-tok")
 	origTargetMeshID := srvTarget.meshFingerprint()

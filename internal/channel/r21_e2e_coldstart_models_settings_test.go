@@ -16,6 +16,7 @@ import (
 )
 
 func TestR21ModelsParallelHedgedRaceAndSWRSingleflight(t *testing.T) {
+	// Not parallel: asserts wall-clock P95 latency thresholds that flake under CPU contention.
 	const (
 		slowDelay   = 150 * time.Millisecond
 		fastDelay   = 10 * time.Millisecond
@@ -202,7 +203,7 @@ func TestR21ModelsParallelHedgedRaceAndSWRSingleflight(t *testing.T) {
 }
 
 func TestR21SettingsTopoSWRAndSingleflight(t *testing.T) {
-	t.Parallel()
+	// Not parallel: asserts wall-clock P95 latency (< 250ms) that flakes under CPU contention.
 	const (
 		probeDelay  = 250 * time.Millisecond
 		concurrency = 16

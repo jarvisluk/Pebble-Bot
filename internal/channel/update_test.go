@@ -113,6 +113,7 @@ func TestUpdateApplyAndCancelHTTPRoutes(t *testing.T) {
 	_ = targetBin
 }
 func TestUpdateApplyLocalPathLoopbackGuardAndIdleWait(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\",\"commit\":\"old000\"}'\n"), 0o755))

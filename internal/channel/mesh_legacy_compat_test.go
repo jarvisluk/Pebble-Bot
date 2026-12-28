@@ -12,6 +12,7 @@ import (
 )
 
 func TestLegacyClusterMeshIDAutoConvergesToExplicitPeer(t *testing.T) {
+	t.Parallel()
 	srvMini, hubMini := newMeshOnboardingTestServer(t, "tok-mini")
 	srvMBP, hubMBP := newMeshOnboardingTestServer(t, "tok-mbp")
 	srvPred, hubPred := newMeshOnboardingTestServer(t, "tok-pred")

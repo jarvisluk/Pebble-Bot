@@ -104,7 +104,7 @@ func newR19SyncWorkspaceServer(t *testing.T, workspaceFiles, memoryFiles int) (*
 }
 
 func TestR19E2EPutSyncFileBurstLatencyAndPrewarmCoalescing(t *testing.T) {
-	t.Parallel()
+	// Not parallel: asserts burst wall-clock latency thresholds that flake under CPU contention.
 	srv, _, ts := newR19SyncWorkspaceServer(t, 400, 30)
 	cli := ts.Client()
 
@@ -241,6 +241,7 @@ func TestR19E2EPutSyncFileBurstLatencyAndPrewarmCoalescing(t *testing.T) {
 }
 
 func TestR19E2EVaultSyncGzipAndEmptyDeltaFastPath(t *testing.T) {
+	t.Parallel()
 	h1, s1, mux1, _ := newVaultTestServer(t)
 	h2, s2, _, _ := newVaultTestServer(t)
 	pairVaultTestPeers(t, h1, h2)

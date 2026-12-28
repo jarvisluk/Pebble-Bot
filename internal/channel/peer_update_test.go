@@ -29,6 +29,7 @@ func writeChannelFakePebbleBinary(t *testing.T, path, ver, commit string) {
 	tbMustf(t, os.WriteFile(path, []byte(script), 0o755), "write fake binary %s: %v", path)
 }
 func TestClusterPeerAutoUpdateAndRollingGuard(t *testing.T) {
+	t.Parallel()
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("unix-only self-update integration test") })
 	dirA := t.TempDir()
 	binA := filepath.Join(dirA, "pebble")

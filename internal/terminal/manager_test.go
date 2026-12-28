@@ -44,10 +44,22 @@ func TestPTYInteractiveSecondaryInputAndNoEchoPassword(t *testing.T) {
 	delta, cursors := mgr.PeekDeltas("slate", "", 4096)
 	tbFailIf(t, !strings.Contains(delta, "PW_LEN=20"), "expected PW_LEN=20 in PeekDeltas, got %q", delta)
 	tbFailIf(t, strings.Contains(delta, secret), "SECURITY FAILURE: no-echo password leaked into PeekDeltas: %q", delta)
+	// Wait briefly for the trailing newline / shell prompt to settle before
+	// committing so an in-flight prompt byte cannot race ahead of the empty check.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		prevSeq := cursors[sess.ID()]
+		time.Sleep(40 * time.Millisecond)
+		delta, cursors = mgr.PeekDeltas("slate", "", 4096)
+		if cursors[sess.ID()] == prevSeq {
+			break
+		}
+	}
+	tbFailIf(t, strings.Contains(delta, secret), "SECURITY FAILURE: no-echo password leaked into settled PeekDeltas: %q", delta)
 	mgr.CommitDeltas(cursors)
 	deltaAfter, _ := mgr.PeekDeltas("slate", "", 4096)
 	tbFailIf(t, deltaAfter != "", "expected empty delta after commit, got %q", deltaAfter)
-	tbMustf(t, sess.ExecCommand("echo SECOND_STEP_OK"), "second ExecCommand failed: %v")
+	tbMustf(t, sess.ExecCommand(`printf "SECOND_%s_OK\n" "STEP"`), "second ExecCommand failed: %v")
 	waitForOutput(t, ch, "SECOND_STEP_OK", 5*time.Second)
 	hb, lines, _ := sess.ConsumeHandback("", 80, 4096)
 	tbFailIf(t, !strings.Contains(hb, "SECOND_STEP_OK") || lines == 0, "expected SECOND_STEP_OK in handback, got lines=%d text=%q", lines, hb)

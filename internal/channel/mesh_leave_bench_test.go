@@ -285,11 +285,11 @@ func TestMeshLeaveStressConcurrency(t *testing.T) {
 	env.populate(t, 50)
 	handler := env.srv.srv.Handler
 
-	const (
-		goroutines    = 120
-		reqsPerWorker = 10
-		totalReqs     = goroutines * reqsPerWorker
-	)
+	goroutines, reqsPerWorker := 120, 10
+	if testing.Short() {
+		goroutines, reqsPerWorker = 24, 4
+	}
+	totalReqs := goroutines * reqsPerWorker
 
 	latencies := make([]time.Duration, totalReqs)
 	var errCount atomic.Int64

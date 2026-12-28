@@ -68,6 +68,7 @@ func TestIsSameMachineInteractiveClientClassification(t *testing.T) {
 	tbFailIf(t, isSameMachineInteractiveClient(meshReq), "mesh tunneled request must not be classified as same-machine direct IP")
 }
 func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"desktop":{"mode":"native"},"bots":[{"id":"a","name":"A"}]}`)
 	selfHostID := srv.selfHostID()
 	var inputCalls int
