@@ -8,13 +8,33 @@ struct TaskRoutingInlineView: View {
         }
     }
 }
-@MainActor func taskStatusVisual(_ status: String, palette p: Palette) -> (fg: Color, bg: Color) { switch status { case "running": return (p.sageInk, p.sage); case "queued", "waiting": return (p.text2, p.s1); case "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "paused_quota": return (p.busyInk, p.busy.opacity(0.16)); case "completed": return (p.sageInk, p.sage); case "failed": return (p.pinkInk, p.pink); case "cancelled": return (p.mute, p.s1); default: return (p.text2, p.s1) } }; @MainActor func taskStatusText(_ status: String, hub: HubStore) -> String { let key = "taskStatus_\(status)"; let val = hub.t(key); return val == key ? status : val }; @MainActor func taskKindText(_ kind: String, hub: HubStore) -> String { let key = "taskKind_\(kind)"; let val = hub.t(key); return val == key ? kind : val }
+@MainActor func taskStatusVisual(_ status: String, stalled: Bool = false, pendingSummary: Bool = false, palette p: Palette) -> (fg: Color, bg: Color) { if stalled { return (p.busyInk, p.busy.opacity(0.18)) }; if pendingSummary && status == "completed" { return (p.busyInk, p.s1) }; switch status { case "running": return (p.sageInk, p.sage); case "queued", "waiting": return (p.text2, p.s1); case "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "waiting_confirm", "paused_quota": return (p.busyInk, p.busy.opacity(0.16)); case "completed": return (p.sageInk, p.sage); case "failed": return (p.pinkInk, p.pink); case "cancelled": return (p.mute, p.s1); default: return (p.text2, p.s1) } }; @MainActor func taskStatusText(_ status: String, stalled: Bool = false, pendingSummary: Bool = false, hub: HubStore) -> String { if stalled { return hub.t("taskStatus_stalled") }; if pendingSummary && status == "completed" { return hub.t("taskStatus_pending_summary") }; let key = "taskStatus_\(status)"; let val = hub.t(key); return val == key ? status : val }; @MainActor func taskKindText(_ kind: String, hub: HubStore) -> String { let key = "taskKind_\(kind)"; let val = hub.t(key); return val == key ? kind : val }
+@MainActor func formatTaskProgressAgo(_ iso: String?, now: Date = Date(), hub: HubStore) -> String {
+    guard let iso, !iso.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let date = parseISO(iso) else { return "" }
+    let deltaSec = max(0, Int(now.timeIntervalSince(date)))
+    if deltaSec < 45 { return hub.t("taskProgressJustNow") }
+    if deltaSec < 3600 {
+        let mins = max(1, deltaSec / 60)
+        return hub.t("taskProgressAgo", ["time": "\(mins)m"])
+    }
+    let hrs = deltaSec / 3600
+    let remMin = (deltaSec % 3600) / 60
+    let span = remMin > 0 ? "\(hrs)h \(remMin)m" : "\(hrs)h"
+    return hub.t("taskProgressAgo", ["time": span])
+}
+@MainActor func formatTaskCurrentAction(_ action: String?, hub: HubStore) -> String {
+    let raw = (action ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.isEmpty || raw == "working" { return "" }
+    if raw == "waiting_deps" { return hub.t("taskActionWaitingDeps") }
+    if raw == "resuming" { return hub.t("taskActionResuming") }
+    return raw
+}
 @MainActor func rippleStatusVisual(_ status: String, palette p: Palette) -> (fg: Color, bg: Color) { switch status { case "active": return (p.sageInk, p.sage); case "paused": return (p.busy, p.busy.opacity(0.16)); case "completed": return (p.sageInk, p.sage); case "cancelled", "closed": return (p.mute, p.s1); default: return (p.text2, p.s1) } }; @MainActor func rippleStatusText(_ status: String, hub: HubStore) -> String { let key = "rippleStatus_\(status)"; let val = hub.t(key); return val == key ? status : val }; func subBotAvatarSeed(_ task: BotTask) -> String { let key = (task.alias?.isEmpty == false ? task.alias! : task.id).trimmingCharacters(in: .whitespacesAndNewlines); return task.botId.isEmpty ? key : "\(task.botId):\(key)" }; func parentBotColorHex(_ botId: String, bots: [BotStatus]) -> String { let idx = bots.firstIndex(where: { $0.id == botId }) ?? -1; let custom = idx >= 0 ? bots[idx].color : nil; return botColorHex(botId, idx, custom: custom) }; @MainActor func parentBotColorHex(_ botId: String, hub: HubStore) -> String { let idx = hub.botIndex(for: botId) ?? -1; let custom = hub.bot(for: botId)?.color; return botColorHex(botId, idx, custom: custom) }
-func subBotLabel(_ task: BotTask) -> String { if let alias = task.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return "@\(alias)" }; return task.displayTitle }; func subBotComposerTargetName(_ task: BotTask?, fallback: String) -> String { if let alias = task?.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return "@\(alias)" }; return fallback }; @MainActor func subBotComposerPlaceholder(_ task: BotTask?, hub: HubStore) -> String { if let alias = task?.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return hub.t("subBotComposerPh", ["name": "@\(alias)"]) }; return hub.t("subBotComposerPhDefault") }; func isSubBotRunning(_ status: String) -> Bool { status == "running" || status == "queued" }; func isSubBotBlocked(_ status: String) -> Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota" }; func isSubBotLive(_ status: String) -> Bool { isSubBotRunning(status) || isSubBotBlocked(status) }; private func blockedSubBotPriority(_ status: String) -> Int { switch status { case "waiting_takeover": return 0; case "waiting_secret": return 1; case "waiting_approval": return 2; case "waiting_question": return 3; case "paused_quota": return 4; default: return 5 } }
+func subBotLabel(_ task: BotTask) -> String { if let alias = task.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return "@\(alias)" }; return task.displayTitle }; func subBotComposerTargetName(_ task: BotTask?, fallback: String) -> String { if let alias = task?.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return "@\(alias)" }; return fallback }; @MainActor func subBotComposerPlaceholder(_ task: BotTask?, hub: HubStore) -> String { if let alias = task?.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty { return hub.t("subBotComposerPh", ["name": "@\(alias)"]) }; return hub.t("subBotComposerPhDefault") }; func isSubBotRunning(_ status: String) -> Bool { status == "running" || status == "queued" }; func isSubBotBlocked(_ status: String, stalledAt: String? = nil) -> Bool { if status == "running", let s = stalledAt?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return true }; return status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" }; func isSubBotLive(_ status: String, stalledAt: String? = nil) -> Bool { isSubBotRunning(status) || isSubBotBlocked(status, stalledAt: stalledAt) }; private func blockedSubBotPriority(_ task: BotTask) -> Int { if task.isStalled { return 5 }; switch task.status { case "waiting_takeover": return 0; case "waiting_secret": return 1; case "waiting_approval": return 2; case "waiting_confirm": return 3; case "waiting_question": return 4; case "paused_quota": return 6; default: return 7 } }
 func blockedTasksForDock(_ tasks: [BotTask]) -> [BotTask] {
     var keyed: [(task: BotTask, priority: Int, ts: String)] = []
-    for t in tasks where isSubBotBlocked(t.status) {
-        keyed.append((t, blockedSubBotPriority(t.status), t.startedAt ?? t.createdAt ?? ""))
+    for t in tasks where isSubBotBlocked(t.status, stalledAt: t.stalledAt) {
+        keyed.append((t, blockedSubBotPriority(t), t.stalledAt ?? t.startedAt ?? t.createdAt ?? ""))
     }
     if keyed.count > 1 {
         keyed.sort { a, b in
@@ -31,15 +51,16 @@ struct SubBotHeaderSummary: Equatable {
             && lhs.blockedCount == rhs.blockedCount
             && lhs.firstBlocked?.id == rhs.firstBlocked?.id
             && lhs.firstBlocked?.status == rhs.firstBlocked?.status
+            && lhs.firstBlocked?.stalledAt == rhs.firstBlocked?.stalledAt
             && lhs.firstRunning?.id == rhs.firstRunning?.id
     }
 }
-func subBotHeaderSummary(_ tasks: [BotTask]) -> SubBotHeaderSummary { var running = 0; var blocked = 0; var firstBlocked: BotTask? = nil; var firstRunning: BotTask? = nil; for tk in tasks { if isSubBotBlocked(tk.status) { blocked += 1; if firstBlocked == nil { firstBlocked = tk } } else if isSubBotRunning(tk.status) { running += 1; if firstRunning == nil { firstRunning = tk } } }; return SubBotHeaderSummary(runningCount: running, blockedCount: blocked, firstBlocked: firstBlocked, firstRunning: firstRunning) }; func isRippleIdle(_ ripple: Ripple, tasks: [BotTask]) -> Bool { guard ripple.isActive else { return false }; let linked = tasks.filter { $0.rippleId == ripple.id }; let members = linked.isEmpty ? (ripple.members ?? []) : linked; if members.contains(where: { isSubBotLive($0.status) }) { return false }; if linked.isEmpty && (ripple.activeCount ?? 0) > 0 { return false }; return true }
+func subBotHeaderSummary(_ tasks: [BotTask]) -> SubBotHeaderSummary { var running = 0; var blocked = 0; var firstBlocked: BotTask? = nil; var firstRunning: BotTask? = nil; for tk in tasks { if isSubBotBlocked(tk.status, stalledAt: tk.stalledAt) { blocked += 1; if firstBlocked == nil { firstBlocked = tk } } else if isSubBotRunning(tk.status) { running += 1; if firstRunning == nil { firstRunning = tk } } }; return SubBotHeaderSummary(runningCount: running, blockedCount: blocked, firstBlocked: firstBlocked, firstRunning: firstRunning) }; func isRippleIdle(_ ripple: Ripple, tasks: [BotTask]) -> Bool { guard ripple.isActive else { return false }; let linked = tasks.filter { $0.rippleId == ripple.id }; let members = linked.isEmpty ? (ripple.members ?? []) : linked; if members.contains(where: { isSubBotLive($0.status, stalledAt: $0.stalledAt) }) { return false }; if linked.isEmpty && (ripple.activeCount ?? 0) > 0 { return false }; return true }
 struct BotChatTaskStrip: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: (accent: Color, text: Color, soft: Color); var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; private var blockedItems: [BotTask] { hub.botTaskSummaryChannel(botId).blockedDockTasks }
     var body: some View {
         if let top = blockedItems.first {
-            let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false); let topLabel = subBotLabel(top); let statusLabel = taskStatusText(top.status, hub: hub)
+            let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false); let topLabel = subBotLabel(top); let statusLabel = taskStatusText(top.status, stalled: top.isStalled, pendingSummary: top.isPendingSummary, hub: hub)
             let summaryText = blockedItems.count == 1
                 ? hub.t("subBotNeedAttentionSingle", ["name": topLabel, "status": statusLabel])
                 : hub.t("subBotNeedAttentionMulti", ["n": "\(blockedItems.count)", "name": topLabel])
@@ -65,6 +86,8 @@ private struct SubBotTaskCardContent: View, Equatable {
     let actionLabel: String
     let running: Bool
     let blocked: Bool
+    let stalled: Bool
+    let pendingSummary: Bool
     let terminal: Bool
     let mood: PebbleMood?
     let inSidebar: Bool
@@ -81,22 +104,24 @@ private struct SubBotTaskCardContent: View, Equatable {
             && lhs.actionLabel == rhs.actionLabel
             && lhs.running == rhs.running
             && lhs.blocked == rhs.blocked
+            && lhs.stalled == rhs.stalled
+            && lhs.pendingSummary == rhs.pendingSummary
             && lhs.terminal == rhs.terminal
             && lhs.mood == rhs.mood
             && lhs.inSidebar == rhs.inSidebar
     }
 
     var body: some View {
-        let vis = taskStatusVisual(status, palette: p)
-        let cardBg: Color = blocked
+        let vis = taskStatusVisual(status, stalled: stalled, pendingSummary: pendingSummary, palette: p)
+        let cardBg: Color = (blocked || stalled)
             ? p.busy.opacity(p.dark ? 0.14 : 0.10)
-            : (terminal && status != "failed" ? p.s1 : p.card)
-        let strokeColor: Color = blocked
+            : (terminal && !pendingSummary && status != "failed" ? p.s1 : p.card)
+        let strokeColor: Color = (blocked || stalled)
             ? p.busy.opacity(0.45)
-            : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal ? Color.clear : p.s2))
+            : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal && !pendingSummary ? Color.clear : p.s2))
         Button(action: onOpen) {
             HStack(spacing: 10) {
-                BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running, subBot: true, mood: mood)
+                BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
@@ -200,8 +225,10 @@ struct SubBotTimelineCard: View {
         let liveCh: TaskLiveChannel? = taskId.isEmpty ? nil : hub.taskLiveChannel(taskId)
         let cardState: SubBotTaskCardState? = liveCh?.cardState ?? task.map(SubBotTaskCardState.init)
         let status = cardState?.status ?? stageRef?.subtitle ?? "completed"
+        let stalled = cardState?.isStalled ?? false
+        let pendingSummary = cardState?.isPendingSummary ?? false
         let running = isSubBotRunning(status)
-        let blocked = isSubBotBlocked(status)
+        let blocked = isSubBotBlocked(status, stalledAt: cardState?.stalledAt)
         let terminal = cardState.map { !$0.isActive } ?? (status == "completed" || status == "failed" || status == "cancelled")
         let title: String = {
             if let st = cardState {
@@ -213,16 +240,33 @@ struct SubBotTimelineCard: View {
         }()
         let liveTool = (running && liveCh != nil) ? liveCh!.activeTool : ""
         let dur = formatDurationMs(cardState?.durationMs)
+        let curAction = formatTaskCurrentAction(liveTool.isEmpty ? cardState?.currentAction : liveTool, hub: hub)
+        let progressAgo = status == "running" ? formatTaskProgressAgo(cardState?.lastProgressAt ?? cardState?.startedAt ?? cardState?.createdAt, hub: hub) : ""
         let metaLine: String = {
-            if !liveTool.isEmpty { return liveTool }
-            if status == "failed", let err = cardState?.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
-            let base = [(cardState?.harness ?? "").isEmpty ? nil : cardState?.harness, dur.isEmpty ? nil : dur].compactMap { $0 }.joined(separator: " · ")
+            if status == "queued" {
+                let parts = [(cardState?.hasDependencies == true) ? hub.t("taskActionWaitingDeps") : nil, (cardState?.harness ?? "").isEmpty ? nil : cardState?.harness].compactMap { $0 }
+                return parts.joined(separator: " · ")
+            }
+            if status == "running" {
+                let resumedHint = cardState?.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil
+                let parts = [curAction.isEmpty ? nil : curAction, progressAgo.isEmpty ? nil : progressAgo, resumedHint].compactMap { $0 }
+                if !parts.isEmpty { return parts.joined(separator: " · ") }
+                return hub.t("processing")
+            }
+            if status == "waiting_confirm" {
+                let sum = (cardState?.recoverySummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return sum.isEmpty ? hub.t("taskRecoveryConfirmBanner") : sum
+            }
+            if status == "failed" {
+                if cardState?.recoveryState == "device_offline", let sum = cardState?.recoverySummary?.trimmingCharacters(in: .whitespacesAndNewlines), !sum.isEmpty { return sum }
+                if let err = cardState?.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty { return err }
+            }
+            let resumedHint = cardState?.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil
+            let base = [resumedHint, (cardState?.harness ?? "").isEmpty ? nil : cardState?.harness, dur.isEmpty ? nil : dur].compactMap { $0 }.joined(separator: " · ")
             if !base.isEmpty { return base }
-            // Keep a stable 2-line height while a freshly spawned subagent is spinning up before its first tool arrives.
-            if running { return hub.t("processing") }
             return ""
         }()
-        let actionLabel = blocked
+        let actionLabel = (blocked || stalled)
             ? hub.t("subBotHandleAction")
             : (status == "failed" ? hub.t("subBotViewLogs") : hub.t("stageOpenAction"))
         let avatarSeed: String = {
@@ -233,18 +277,20 @@ struct SubBotTimelineCard: View {
             return "\(botId):\(taskId)"
         }()
         let colorHex = parentColorHexOverride ?? parentBotColorHex(botId, hub: hub)
-        let mood: PebbleMood? = blocked ? .wait : (running ? pebbleMoodFor(tool: liveTool, interimKind: nil, waiting: false) : nil)
+        let mood: PebbleMood? = (blocked || stalled) ? .wait : (running ? pebbleMoodFor(tool: liveTool, interimKind: nil, waiting: false) : nil)
         SubBotTaskCardContent(
             avatarSeed: avatarSeed,
             parentColorHex: colorHex,
             title: title,
             status: status,
-            statusText: taskStatusText(status, hub: hub),
+            statusText: taskStatusText(status, stalled: stalled, pendingSummary: pendingSummary, hub: hub),
             metaLine: metaLine,
-            metaMonospaced: !liveTool.isEmpty,
+            metaMonospaced: !liveTool.isEmpty && progressAgo.isEmpty,
             actionLabel: actionLabel,
             running: running,
             blocked: blocked,
+            stalled: stalled,
+            pendingSummary: pendingSummary,
             terminal: terminal,
             mood: mood,
             inSidebar: inSidebar
@@ -304,6 +350,6 @@ struct BotTasksSection: View {
             guard !Task.isCancelled, isActive, hub.online else { return }; await reload()
         }
     }
-    private func taskRow(_ task: BotTask) -> some View { let vis = taskStatusVisual(task.status, palette: p); let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes); let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""; let dur = formatDurationMs(task.durationMs); let stamp = fastFormatShortTime(task.startedAt ?? task.createdAt); let meta = [taskKindText(task.kind, hub: hub), deviceLabel, dur.isEmpty ? nil : dur, stamp.isEmpty ? nil : stamp].compactMap { $0 }.joined(separator: " · "); return Button { onSelectTask(task) } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); StatusIndicator(text: taskStatusText(task.status, hub: hub), color: vis.fg) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) }; if !activeTool.isEmpty { Text(hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.busyInk).lineLimit(1) } else if let e = task.error, !e.isEmpty { Text(e).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) } }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 12)) }
+    private func taskRow(_ task: BotTask) -> some View { let vis = taskStatusVisual(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, palette: p); let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes); let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""; let progressAgo = task.status == "running" ? formatTaskProgressAgo(task.lastProgressAt ?? task.startedAt ?? task.createdAt, hub: hub) : ""; let resumedNote = task.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil; let dur = formatDurationMs(task.durationMs); let stamp = fastFormatShortTime(task.startedAt ?? task.createdAt); let meta = [taskKindText(task.kind, hub: hub), progressAgo.isEmpty ? nil : progressAgo, resumedNote, deviceLabel, dur.isEmpty ? nil : dur, stamp.isEmpty ? nil : stamp].compactMap { $0 }.joined(separator: " · "); return Button { onSelectTask(task) } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); StatusIndicator(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, hub: hub), color: vis.fg) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) }; if !activeTool.isEmpty { Text(hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.busyInk).lineLimit(1) } else if let e = task.error, !e.isEmpty { Text(e).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) } }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 12)) }
     private func reload() async { guard hub.online else { return }; loading = true; defer { loading = false }; do { _ = try await hub.fetchBotTasks(botId, limit: 30); err = "" } catch { guard !isCancellationError(error) else { return }; if hub.connState == .connected && !hub.online { return }; err = errText(error, hub.t("connFailed")) } }
 }

@@ -546,6 +546,15 @@ extension HubStore {
     @discardableResult func cancelTask(_ taskId: String) async throws -> BotTask {
         let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/cancel", method: "POST"); upsertBotTask(updated); taskTools.removeValue(forKey: taskId); return updated
     }
+    @discardableResult func keepWaitingTask(_ taskId: String) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/keep-waiting", method: "POST"); upsertBotTask(updated); return updated
+    }
+    @discardableResult func redispatchTask(_ taskId: String) async throws -> BotTask {
+        let spawned: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/redispatch", method: "POST"); upsertBotTask(spawned); return spawned
+    }
+    @discardableResult func resumeInterruptedTask(_ taskId: String) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/resume", method: "POST"); upsertBotTask(updated); return updated
+    }
     @discardableResult func fetchTask(_ taskId: String) async throws -> BotTask {
         let fetched: BotTask = try await callAPI("/api/tasks/\(enc(taskId))"); upsertBotTask(fetched); return fetched
     }

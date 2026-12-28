@@ -2430,7 +2430,15 @@ struct SubBotTaskCardState: Equatable {
     let durationMs: Double?
     let isActive: Bool
     let createdAt: String?
+    let startedAt: String?
     let rippleId: String?
+    let lastProgressAt: String?
+    let currentAction: String?
+    let stalledAt: String?
+    let recoveryState: String?
+    let recoverySummary: String?
+    let pendingSummary: Bool
+    let hasDependencies: Bool
 
     init(task: BotTask) {
         self.id = task.id
@@ -2443,7 +2451,23 @@ struct SubBotTaskCardState: Equatable {
         self.durationMs = task.durationMs
         self.isActive = task.isActive
         self.createdAt = task.createdAt
+        self.startedAt = task.startedAt
         self.rippleId = task.rippleId
+        self.lastProgressAt = task.lastProgressAt
+        self.currentAction = task.currentAction
+        self.stalledAt = task.stalledAt
+        self.recoveryState = task.recoveryState
+        self.recoverySummary = task.recoverySummary
+        self.pendingSummary = task.pendingSummary == true
+        self.hasDependencies = !(task.dependsOn ?? []).isEmpty
+    }
+
+    var isStalled: Bool {
+        status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isPendingSummary: Bool {
+        status == "completed" && pendingSummary
     }
 
     var displayTitle: String {

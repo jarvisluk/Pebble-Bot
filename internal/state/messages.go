@@ -93,6 +93,7 @@ type ChatCardAction struct {
 type ChatCard struct {
 	ID               string            `json:"id"`
 	Kind             string            `json:"kind,omitempty"`
+	Code             string            `json:"code,omitempty"`
 	Badge            string            `json:"badge,omitempty"`
 	Title            string            `json:"title"`
 	Description      string            `json:"description,omitempty"`

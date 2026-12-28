@@ -193,7 +193,7 @@ struct StageNewTabView: View {
                     }
                     VStack(spacing: 8) {
                         ForEach(orderedTasks) { task in
-                            let vis = taskStatusVisual(task.status, palette: p); let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub); let dev = taskDeviceLabel(task.deviceId, nodes: hub.nodes) ?? (hub.selfDeviceDisplayName.isEmpty ? nil : hub.selfDeviceDisplayName)
+                            let vis = taskStatusVisual(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, palette: p); let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub); let dev = taskDeviceLabel(task.deviceId, nodes: hub.nodes) ?? (hub.selfDeviceDisplayName.isEmpty ? nil : hub.selfDeviceDisplayName)
                             let meta = [routing?.isSplit == true ? nil : dev, task.harness]
                                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                             Button { onOpenTask(task) } label: {
@@ -205,7 +205,7 @@ struct StageNewTabView: View {
                                         if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1) }
                                     }
                                     Spacer(minLength: 8)
-                                    Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
+                                    Tag(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, hub: hub), bg: vis.bg, fg: vis.fg)
                                 }.padding(.horizontal, 14).padding(.vertical, 12).background(inWideStage ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }.buttonStyle(PressStyle())
                         }

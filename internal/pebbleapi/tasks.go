@@ -185,6 +185,36 @@ func (c *Client) CancelTask(ctx context.Context, taskID string) ([]byte, error) 
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/cancel", nil)
 }
+func (c *Client) KeepWaitingTask(ctx context.Context, taskID string) ([]byte, error) {
+	if err := c.Check(CapTaskMutate, "task_keep_waiting"); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return nil, errors.New("taskId is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/keep-waiting", nil)
+}
+func (c *Client) RedispatchTask(ctx context.Context, taskID string) ([]byte, error) {
+	if err := c.Check(CapTaskMutate, "task_redispatch"); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return nil, errors.New("taskId is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/redispatch", nil)
+}
+func (c *Client) ResumeTask(ctx context.Context, taskID string) ([]byte, error) {
+	if err := c.Check(CapTaskMutate, "task_resume"); err != nil {
+		return nil, err
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return nil, errors.New("taskId is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/resume", nil)
+}
 func (c *Client) ApproveTask(ctx context.Context, req TaskApproveRequest) ([]byte, error) {
 	if err := c.CheckLive(ctx, CapTaskApprove, "task_approve"); err != nil {
 		return nil, err

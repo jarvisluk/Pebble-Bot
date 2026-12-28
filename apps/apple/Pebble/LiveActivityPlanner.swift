@@ -15,7 +15,8 @@ enum LiveActivityCloneTracker {
         "waiting_approval",
         "waiting_question",
         "waiting_secret",
-        "waiting_takeover"
+        "waiting_takeover",
+        "waiting_confirm"
     ]
     static let activeCloneStatuses: Set<String> = [
         "running",
@@ -23,7 +24,8 @@ enum LiveActivityCloneTracker {
         "waiting_approval",
         "waiting_question",
         "waiting_secret",
-        "waiting_takeover"
+        "waiting_takeover",
+        "waiting_confirm"
     ]
     private static let paletteHexes: [String] = [
         "#d9774b",

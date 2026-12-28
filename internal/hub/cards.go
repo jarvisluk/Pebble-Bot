@@ -478,6 +478,7 @@ func sanitizeCardPromptBlock(s string) string {
 
 type ChatCardCreateRequest struct {
 	Kind           string                  `json:"kind,omitempty"`
+	Code           string                  `json:"code,omitempty"`
 	Badge          string                  `json:"badge,omitempty"`
 	Title          string                  `json:"title"`
 	Description    string                  `json:"description,omitempty"`
@@ -618,7 +619,8 @@ func normalizeCardActionKind(raw string) (string, error) {
 		return "confirm", nil
 	}
 	switch kind {
-	case "confirm", "dismiss", "apply_settings", "set_desktop_worker", "update_bot_model", "set_default_models":
+	case "confirm", "dismiss", "apply_settings", "set_desktop_worker", "update_bot_model", "set_default_models",
+		"task_keep_waiting", "task_cancel", "task_redispatch", "task_resume":
 		return kind, nil
 	default:
 		return "", fmt.Errorf("invalid card action kind %q", raw)
@@ -655,6 +657,13 @@ func formatCardFallbackText(card state.ChatCard) string {
 func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload map[string]any, requireFull bool) error {
 	switch actionKind {
 	case "confirm", "dismiss", "apply_settings":
+		return nil
+	case "task_keep_waiting", "task_cancel", "task_redispatch", "task_resume":
+		if requireFull {
+			if tid, _ := cardPayloadString(payload, "taskId", "task_id"); tid == "" {
+				return fmt.Errorf("%s requires taskId", actionKind)
+			}
+		}
 		return nil
 	case "set_desktop_worker":
 		harnessKind, _ := cardPayloadString(payload, "harness", "desktopHarness")
@@ -921,7 +930,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		taskAlias, taskTitle, rippleID = h.lookupTaskAttribution(taskID)
 	}
 	cardID := newCardID()
-	card := state.ChatCard{ID: cardID, Kind: kind, Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
+	card := state.ChatCard{ID: cardID, Kind: kind, Code: strings.TrimSpace(req.Code), Badge: badge, Title: title, Description: description, Fields: fields, Settings: settingsItems, Options: options, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: continuePrompt, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
@@ -952,6 +961,43 @@ func (h *Hub) executeCardAction(ctx context.Context, botID string, action state.
 			return state.ChatCardStatusConfirmed, selectedOpt.Label, nil
 		}
 		return state.ChatCardStatusConfirmed, action.Label, nil
+	case "task_keep_waiting":
+		tid, _ := cardPayloadString(payload, "taskId", "task_id")
+		if tid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
+		}
+		if _, err := h.KeepWaitingTask(tid); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusConfirmed, "Kept waiting", nil
+	case "task_cancel":
+		tid, _ := cardPayloadString(payload, "taskId", "task_id")
+		if tid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
+		}
+		if _, err := h.CancelTask(tid); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusConfirmed, "Stopped", nil
+	case "task_redispatch":
+		tid, _ := cardPayloadString(payload, "taskId", "task_id")
+		if tid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
+		}
+		newTask, err := h.RedispatchTask(ctx, tid)
+		if err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusConfirmed, "Re-dispatched (" + newTask.ID + ")", nil
+	case "task_resume":
+		tid, _ := cardPayloadString(payload, "taskId", "task_id")
+		if tid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("taskId is required")
+		}
+		if _, err := h.ResumeInterruptedTask(ctx, tid); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusConfirmed, "Resumed", nil
 	case "set_desktop_worker":
 		harnessKind, hasHarness := cardPayloadString(payload, "harness", "desktopHarness")
 		model, _ := cardPayloadString(payload, "model", "desktopModel")

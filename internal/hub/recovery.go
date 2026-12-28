@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 30 * time.Minute, 2 * time.Second
+const maxAutoRecoveries, maxInFlightRecoveryAge, inFlightProgressMinStep = 2, 24 * time.Hour, 2 * time.Second
 
 var errTaskShutdownRecoverable = errors.New("task interrupted by hub shutdown; scheduled for recovery")
 
@@ -314,6 +314,7 @@ type inFlightRecoveryAction struct {
 }
 type startupRecoveryPlan struct {
 	actions      []inFlightRecoveryAction
+	queuedTasks  []state.BotTask
 	settledTasks []state.BotTask
 }
 
@@ -321,70 +322,89 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	if h == nil || h.store == nil {
 		return startupRecoveryPlan{}
 	}
-	rows, err := h.store.ListRunningInFlightRuns()
-	if err != nil || len(rows) == 0 {
-		settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(nil, "interrupted by hub restart")
-		_, _ = h.store.RecoverInFlightDeliveries()
-		return startupRecoveryPlan{settledTasks: settledTasks}
-	}
-	runnerRuns := make(map[string]runnerd.RunSummary)
-	if rc := h.RunnerClient(); rc != nil {
-		lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if listed, lErr := rc.ListRuns(lctx); lErr == nil {
-			for _, item := range listed {
-				runnerRuns[item.RunID] = item
-			}
-		}
-		lcancel()
-	}
 	botConfigured := make(map[string]bool, len(h.cfg.Bots))
 	for _, b := range h.cfg.Bots {
 		botConfigured[b.ID] = true
 	}
-	var actions []inFlightRecoveryAction
 	protectedTaskIDs, now := make(map[string]bool), h.now().UTC()
-	for _, row := range rows {
-		if !botConfigured[row.BotID] {
-			_ = h.store.DeleteInFlightRun(row.RunID)
-			continue
-		}
-		if _, liveInRunner := runnerRuns[row.RunID]; liveInRunner {
-			if row.OwnerKind == state.InFlightOwnerTask {
-				if tk, ok, _ := h.store.GetBotTask(row.OwnerID); ok && tk.Status != state.TaskStatusCancelled && tk.Status != state.TaskStatusCompleted && tk.Status != state.TaskStatusFailed {
-					protectedTaskIDs[row.OwnerID], actions = true, append(actions, inFlightRecoveryAction{row: row, attachMode: true})
-				} else {
-					h.clearInFlightRun(row.RunID, true)
+	var actions []inFlightRecoveryAction
+	rows, err := h.store.ListRunningInFlightRuns()
+	if err == nil && len(rows) > 0 {
+		runnerRuns := make(map[string]runnerd.RunSummary)
+		if rc := h.RunnerClient(); rc != nil {
+			lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			if listed, lErr := rc.ListRuns(lctx); lErr == nil {
+				for _, item := range listed {
+					runnerRuns[item.RunID] = item
 				}
-			} else {
-				actions = append(actions, inFlightRecoveryAction{row: row, attachMode: true})
 			}
-			continue
+			lcancel()
 		}
-		tooOld := false
-		if ts, tErr := time.Parse(time.RFC3339Nano, row.CreatedAt); tErr == nil && now.Sub(ts) > maxInFlightRecoveryAge {
-			tooOld = true
-		}
-		if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
-			if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
-				h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
-			}
-			continue
-		}
-		if row.OwnerKind == state.InFlightOwnerTask {
-			if tk, ok, _ := h.store.GetBotTask(row.OwnerID); !ok || tk.Status == state.TaskStatusCancelled || tk.Status == state.TaskStatusCompleted || tk.Status == state.TaskStatusFailed {
+		for _, row := range rows {
+			if !botConfigured[row.BotID] {
 				_ = h.store.DeleteInFlightRun(row.RunID)
 				continue
 			}
-			protectedTaskIDs[row.OwnerID] = true
+			if _, liveInRunner := runnerRuns[row.RunID]; liveInRunner {
+				if row.OwnerKind == state.InFlightOwnerTask {
+					if tk, ok, _ := h.store.GetBotTask(row.OwnerID); ok && tk.Status != state.TaskStatusCancelled && tk.Status != state.TaskStatusCompleted && tk.Status != state.TaskStatusFailed {
+						protectedTaskIDs[row.OwnerID], actions = true, append(actions, inFlightRecoveryAction{row: row, attachMode: true})
+					} else {
+						h.clearInFlightRun(row.RunID, true)
+					}
+				} else {
+					actions = append(actions, inFlightRecoveryAction{row: row, attachMode: true})
+				}
+				continue
+			}
+			tooOld := false
+			refTS := strings.TrimSpace(row.UpdatedAt)
+			if refTS == "" {
+				refTS = strings.TrimSpace(row.CreatedAt)
+			}
+			if ts, ok := parseTimestamp(refTS); ok && now.Sub(ts) > maxInFlightRecoveryAge {
+				tooOld = true
+			}
+			if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
+				if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
+					h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
+				}
+				continue
+			}
+			if row.OwnerKind == state.InFlightOwnerTask {
+				if tk, ok, _ := h.store.GetBotTask(row.OwnerID); !ok || tk.Status == state.TaskStatusCancelled || tk.Status == state.TaskStatusCompleted || tk.Status == state.TaskStatusFailed {
+					_ = h.store.DeleteInFlightRun(row.RunID)
+					continue
+				}
+				protectedTaskIDs[row.OwnerID] = true
+			}
+			nextCount, incErr := h.store.IncrementInFlightRunRecovery(row.RunID)
+			zzIf(incErr != nil, func() { nextCount = row.RecoveryCount + 1 })
+			row.RecoveryCount = nextCount
+			actions = append(actions, inFlightRecoveryAction{row: row, attachMode: false})
 		}
-		nextCount, incErr := h.store.IncrementInFlightRunRecovery(row.RunID)
-		zzIf(incErr != nil, func() { nextCount = row.RecoveryCount + 1 })
-		row.RecoveryCount = nextCount
-		actions = append(actions, inFlightRecoveryAction{row: row, attachMode: false})
+	}
+	var queuedTasks []state.BotTask
+	if !h.disableAutoRecovery {
+		if queued, qErr := h.store.ListBotTasks("", state.TaskListFilter{Status: state.TaskStatusQueued, Limit: 200}); qErr == nil {
+			for _, tk := range queued {
+				if protectedTaskIDs[tk.ID] || !botConfigured[tk.BotID] {
+					continue
+				}
+				if tk.Kind != state.TaskKindWorker && tk.Kind != state.TaskKindDesktop {
+					continue
+				}
+				if ts, ok := parseTimestamp(tk.CreatedAt); ok && now.Sub(ts) > maxInFlightRecoveryAge {
+					continue
+				}
+				protectedTaskIDs[tk.ID] = true
+				queuedTasks = append(queuedTasks, tk)
+			}
+		}
 	}
 	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
 	_, _ = h.store.RecoverInFlightDeliveries()
-	return startupRecoveryPlan{actions: actions, settledTasks: settledTasks}
+	return startupRecoveryPlan{actions: actions, queuedTasks: queuedTasks, settledTasks: settledTasks}
 }
 func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 	for _, act := range plan.actions {
@@ -394,6 +414,9 @@ func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
 		case state.InFlightOwnerTask:
 			h.resumeTaskFromInFlight(act.row, act.attachMode)
 		}
+	}
+	for _, tk := range plan.queuedTasks {
+		h.resumeQueuedTaskOnStartup(tk)
 	}
 	if h.disableAutoRecovery || h.isClosed() {
 		return
@@ -487,6 +510,82 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 		h.clearInFlightRun(row.RunID, attachMode)
 		return
 	}
+	if !attachMode {
+		if highRisk, riskReason := classifyTaskRecoveryRisk(task, row.Tools, row.PartialText); highRisk {
+			log.Printf("[tasks] pausing interrupted high-risk task=%s bot=%s reason=%s for user confirmation", task.ID, task.BotID, riskReason)
+			_ = h.store.DeleteInFlightRun(row.RunID)
+			h.pauseTaskForRecoveryConfirm(task, row.Tools, row.PartialText, riskReason)
+			return
+		}
+		if isRemoteAgentTask(task.Kind, task.DeviceID) {
+			if _, vErr := h.validateRemoteAgentNode(task.DeviceID); vErr != nil {
+				log.Printf("[tasks] remote device %s offline during startup recovery for task=%s; waiting up to %s", task.DeviceID, task.ID, h.effectiveRemoteRecoveryGrace())
+				h.GoBackground(func() {
+					if !h.waitForRemoteDeviceOnline(task.DeviceID, h.effectiveRemoteRecoveryGrace()) {
+						_ = h.store.DeleteInFlightRun(row.RunID)
+						if latest, ok, _ := h.store.GetBotTask(task.ID); ok && !state.IsTaskTerminalStatus(latest.Status) {
+							h.settleTaskDeviceOfflineAfterRestart(latest, row.Tools, row.PartialText)
+						}
+						return
+					}
+					h.launchRecoveredTaskFromInFlight(row, false)
+				})
+				return
+			}
+		}
+	}
+	h.launchRecoveredTaskFromInFlight(row, attachMode)
+}
+
+func (h *Hub) waitForRemoteDeviceOnline(deviceID string, grace time.Duration) bool {
+	if h == nil || strings.TrimSpace(deviceID) == "" {
+		return false
+	}
+	if _, err := h.validateRemoteAgentNode(deviceID); err == nil {
+		return true
+	}
+	if grace <= 0 {
+		return false
+	}
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
+	poll := time.NewTicker(min(250*time.Millisecond, max(20*time.Millisecond, grace/5)))
+	defer poll.Stop()
+	ctx := h.bgCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			_, err := h.validateRemoteAgentNode(deviceID)
+			return err == nil
+		case <-poll.C:
+			if h.isClosed() {
+				return false
+			}
+			if _, err := h.validateRemoteAgentNode(deviceID); err == nil {
+				return true
+			}
+		}
+	}
+}
+
+func (h *Hub) launchRecoveredTaskFromInFlight(row state.InFlightRun, attachMode bool) {
+	if h.store == nil || h.isClosed() {
+		return
+	}
+	task, ok, err := h.store.GetBotTask(row.OwnerID)
+	if err != nil || !ok {
+		_ = h.store.DeleteInFlightRun(row.RunID)
+		return
+	}
+	if task.Status == state.TaskStatusCancelled || task.Status == state.TaskStatusCompleted || task.Status == state.TaskStatusFailed {
+		h.clearInFlightRun(row.RunID, attachMode)
+		return
+	}
 	var atts []harness.Attachment
 	zzIf(strings.TrimSpace(row.AttachmentsJSON) != "" && row.AttachmentsJSON != "[]", func() { _ = json.Unmarshal([]byte(row.AttachmentsJSON), &atts) })
 	var meta taskInFlightMeta
@@ -512,7 +611,18 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 		zzIf(scopedDev == "", func() { scopedDev = strings.TrimSpace(task.DeviceID) })
 		revokeRestored = h.RestoreScopedTokenHash(meta.ScopedTokenHash, ScopedTokenClaims{BotID: task.BotID, TaskID: task.ID, TaskKind: task.Kind, DeviceID: scopedDev, Role: mcpRole, CanApprove: false})
 	}
-	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), started: true, req: req}
+	now := h.now().UTC()
+	task.RecoveryState = state.TaskRecoveryAutoResumed
+	task.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
+	task.CurrentAction = "resuming"
+	task.StalledAt = ""
+	task.StallAlertCardID = ""
+	_ = h.store.UpdateBotTask(task)
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+		"status":        task.Status,
+		"recoveryState": state.TaskRecoveryAutoResumed,
+	})
+	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), started: true, lastProgressAt: now, currentAction: "resuming", req: req}
 	h.tasksMu.Lock()
 	if h.activeTaskRunLocked(task.ID) != nil {
 		h.tasksMu.Unlock()
@@ -521,6 +631,8 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 	}
 	h.taskStateLocked(task.ID).run = run
 	h.tasksMu.Unlock()
+	h.hydrateTaskLiveState(&task)
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	h.taskWg.Add(1)
 	go func() {
 		if revokeRestored != nil {
@@ -528,6 +640,76 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 		}
 		h.runBotTask(run, task, prompt, req, meta.IsFollowUp, false, 0)
 	}()
+}
+
+func (h *Hub) resumeQueuedTaskOnStartup(task state.BotTask) {
+	if h.store == nil || h.isClosed() {
+		return
+	}
+	latest, ok, err := h.store.GetBotTask(task.ID)
+	if err != nil || !ok || latest.Status != state.TaskStatusQueued {
+		return
+	}
+	if highRisk, riskReason := classifyTaskRecoveryRisk(latest, nil, ""); highRisk {
+		log.Printf("[tasks] pausing queued high-risk task=%s bot=%s reason=%s for user confirmation", latest.ID, latest.BotID, riskReason)
+		h.pauseTaskForRecoveryConfirm(latest, nil, "", riskReason)
+		return
+	}
+	launch := func(tk state.BotTask) {
+		if h.isClosed() {
+			return
+		}
+		h.tasksMu.Lock()
+		if h.activeTaskRunLocked(tk.ID) != nil {
+			h.tasksMu.Unlock()
+			return
+		}
+		if !h.tryAddTask() {
+			h.tasksMu.Unlock()
+			return
+		}
+		now := h.now().UTC()
+		tk.RecoveryState = state.TaskRecoveryAutoResumed
+		tk.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
+		tk.CurrentAction = "resuming"
+		_ = h.store.UpdateBotTask(tk)
+		req := buildWakeTaskSpawnRequest(tk, tk.Prompt)
+		req.ProjectID = tk.ProjectID
+		if tk.Kind == state.TaskKindDesktop {
+			req.MCPRole = "computer_use"
+			h.attachRecoveredDesktopLease(tk, &req)
+		}
+		run := h.registerTaskRunLocked(tk, 0, req)
+		run.mu.Lock()
+		run.lastProgressAt = now
+		run.currentAction = "resuming"
+		run.mu.Unlock()
+		h.tasksMu.Unlock()
+		_, _ = h.store.AppendBotTaskEvent(tk.ID, tk.BotID, state.TaskEventStatus, map[string]any{
+			"status":        tk.Status,
+			"recoveryState": state.TaskRecoveryAutoResumed,
+		})
+		h.hydrateTaskLiveState(&tk)
+		h.broadcast(Event{Type: "task_updated", BotID: tk.BotID, Payload: tk})
+		go h.runBotTask(run, tk, tk.Prompt, req, false, false, 0)
+	}
+	if isRemoteAgentTask(latest.Kind, latest.DeviceID) {
+		if _, vErr := h.validateRemoteAgentNode(latest.DeviceID); vErr != nil {
+			h.GoBackground(func() {
+				if !h.waitForRemoteDeviceOnline(latest.DeviceID, h.effectiveRemoteRecoveryGrace()) {
+					if cur, ok, _ := h.store.GetBotTask(latest.ID); ok && !state.IsTaskTerminalStatus(cur.Status) {
+						h.settleTaskDeviceOfflineAfterRestart(cur, nil, "")
+					}
+					return
+				}
+				if cur, ok, _ := h.store.GetBotTask(latest.ID); ok && cur.Status == state.TaskStatusQueued {
+					launch(cur)
+				}
+			})
+			return
+		}
+	}
+	launch(latest)
 }
 func serializeBotInFlightRun(runID string, bot config.BotConfig, sessID, runtimeSessID string, turnNum int, userMsgID, prompt string, attachments []harness.Attachment, opts SendOptions, detached bool, recoveryCount int, meta botInFlightMeta) state.InFlightRun {
 	attJSON := "[]"

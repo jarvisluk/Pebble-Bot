@@ -7,7 +7,7 @@ struct StageTaskView: View {
     @State private var fallbackTask: BotTask?
     @State private var commands: [SlashCommandItem] = []
     @State private var pendingDrop: (seq: Int, urls: [URL])?
-    @State private var cancelling = false; @State private var resolvingTakeover = false
+    @State private var cancelling = false; @State private var recoveryBusy = false; @State private var resolvingTakeover = false
     @State private var diff: TaskDiffResult?
     @State private var diffLoading = false; @State private var diffErr = ""; @State private var landConflictFiles: [String] = []; @State private var landConflictBranch: String? = nil; @State private var rollingBack = false; @State private var landing = false; @State private var landMsg = ""; @State private var patchOpen = false; @State private var inspectorOpen = false
     @State private var mainWorktreeConfirm: WorktreeConfirmAction?
@@ -234,23 +234,31 @@ struct StageTaskView: View {
         let t = task; let running = t.map { isSubBotRunning($0.status) } ?? false; let cardFill = p.card; let displayName = t.map { subBotLabel($0) } ?? taskId; let liveTool = running ? hub.taskLiveChannel(taskId).activeTool : ""; let diffCount = diff?.files.count ?? 0; let items = streamItems
         VStack(spacing: 0) {
             let identityView = HStack(spacing: 10) {
-                BotAvatar(id: avatarSeed, size: 28, color: parentColorHex, busy: running, subBot: true)
+                BotAvatar(id: avatarSeed, size: 28, color: parentColorHex, busy: running && !(t?.isStalled ?? false), subBot: true)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(displayName).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
                         if let t {
-                            let vis = taskStatusVisual(t.status, palette: p)
-                            Tag(text: taskStatusText(t.status, hub: hub), bg: vis.bg, fg: vis.fg).fixedSize(horizontal: true, vertical: false)
+                            let vis = taskStatusVisual(t.status, stalled: t.isStalled, pendingSummary: t.isPendingSummary, palette: p)
+                            Tag(text: taskStatusText(t.status, stalled: t.isStalled, pendingSummary: t.isPendingSummary, hub: hub), bg: vis.bg, fg: vis.fg).fixedSize(horizontal: true, vertical: false)
+                            if t.recoveryState == "auto_resumed" {
+                                Tag(text: hub.t("taskResumedAfterRestart"), bg: p.s1, fg: p.text2).fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                     }
                     if let t {
                         let routing = taskRoutingDisplay(for: t.placement, nodes: hub.nodes, hub: hub); let dev = taskDeviceLabel(t.deviceId, hub: hub)
-                        let subtitle = !liveTool.isEmpty
-                            ? hub.t("taskRunningTool", ["tool": liveTool])
-                            : [t.role ?? taskKindText(t.kind, hub: hub), t.model ?? t.harness, routing?.isSplit == true ? nil : dev]
-                                .compactMap { $0 }
-                                .filter { !$0.isEmpty }.joined(separator: " · ")
-                        if !subtitle.isEmpty { Text(subtitle).font(AppFont.font(.caption)).foregroundStyle(!liveTool.isEmpty ? p.busy : p.mute).lineLimit(1) }
+                        let curAction = formatTaskCurrentAction(liveTool.isEmpty ? t.currentAction : liveTool, hub: hub)
+                        let progressAgo = t.status == "running" ? formatTaskProgressAgo(t.lastProgressAt ?? t.startedAt ?? t.createdAt, hub: hub) : ""
+                        let subtitle: String = {
+                            if t.status == "running" {
+                                return [curAction.isEmpty ? nil : hub.t("taskRunningTool", ["tool": curAction]), progressAgo.isEmpty ? nil : progressAgo, t.model ?? t.harness, routing?.isSplit == true ? nil : dev]
+                                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                            }
+                            return [t.role ?? taskKindText(t.kind, hub: hub), t.model ?? t.harness, routing?.isSplit == true ? nil : dev]
+                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                        }()
+                        if !subtitle.isEmpty { Text(subtitle).font(AppFont.font(.caption)).foregroundStyle(!liveTool.isEmpty ? p.busyInk : p.mute).lineLimit(1) }
                         if let routing { TaskRoutingInlineView(routing: routing) }
                     }
                 }
@@ -454,13 +462,70 @@ struct StageTaskView: View {
                             }
                         }
                         if let to = matchingTakeover { takeoverActionCard(to) }
+                        if let t, t.isStalled {
+                            let silentStr: String = {
+                                if let ref = t.lastProgressAt ?? t.startedAt ?? t.createdAt, let d = parseISO(ref) {
+                                    let mins = max(1, Int(Date().timeIntervalSince(d) / 60))
+                                    return mins >= 60 ? "\(mins / 60)h \(mins % 60)m" : "\(mins)m"
+                                }
+                                return "10m"
+                            }()
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(hub.t("taskStatus_stalled")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk)
+                                Text(hub.t("taskStalledBanner", ["time": silentStr])).font(AppFont.font(.secondary)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                                FlowLayout(spacing: 8) {
+                                    Button(hub.t("taskActionKeepWaiting")) {
+                                        guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
+                                        Task { defer { recoveryBusy = false }; do { fallbackTask = try await hub.keepWaitingTask(t.id) } catch { err = errText(error, hub.t("opFailed")) } }
+                                    }.buttonStyle(.bordered).controlSize(platformControlSize).disabled(recoveryBusy)
+                                    Button(hub.t("taskActionStop"), role: .destructive) {
+                                        feedbackCount += 1; cancelCurrentTask()
+                                    }.buttonStyle(.bordered).controlSize(platformControlSize).disabled(recoveryBusy || cancelling)
+                                    Button(hub.t("taskActionRedispatch")) {
+                                        guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
+                                        Task { defer { recoveryBusy = false }; do { let spawned = try await hub.redispatchTask(t.id); router.openTask(botId: botId, task: spawned) } catch { err = errText(error, hub.t("opFailed")) } }
+                                    }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: recoveryBusy, activeForeground: subPal.text).controlSize(platformControlSize).disabled(recoveryBusy)
+                                }
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.busy.opacity(p.dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
+                        }
+                        if let t, t.status == "waiting_confirm" {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(hub.t("cardTaskRecoveryConfirmTitle")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk)
+                                Text(hub.t("taskRecoveryConfirmBanner")).font(AppFont.font(.secondary)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                                if let sum = t.recoverySummary, !sum.isEmpty {
+                                    Text("\(hub.t("taskRecoverySummaryLabel")): \(sum)").font(AppFont.font(.caption)).foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                FlowLayout(spacing: 8) {
+                                    Button(hub.t("taskActionStop"), role: .destructive) {
+                                        feedbackCount += 1; cancelCurrentTask()
+                                    }.buttonStyle(.bordered).controlSize(platformControlSize).disabled(recoveryBusy || cancelling)
+                                    Button(hub.t("taskActionResume")) {
+                                        guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
+                                        Task { defer { recoveryBusy = false }; do { fallbackTask = try await hub.resumeInterruptedTask(t.id) } catch { err = errText(error, hub.t("opFailed")) } }
+                                    }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: recoveryBusy, activeForeground: subPal.text).controlSize(platformControlSize).disabled(recoveryBusy)
+                                }
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.busy.opacity(p.dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
+                        }
+                        if let t, t.recoveryState == "device_offline", t.status == "failed" {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(hub.t("cardTaskRecoveryOfflineTitle")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk)
+                                Text(hub.t("taskRecoveryOfflineBanner")).font(AppFont.font(.secondary)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                                if let sum = t.recoverySummary, !sum.isEmpty {
+                                    Text("\(hub.t("taskRecoverySummaryLabel")): \(sum)").font(AppFont.font(.caption)).foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                Button(hub.t("taskActionRedispatch")) {
+                                    guard !recoveryBusy else { return }; recoveryBusy = true; err = ""
+                                    Task { defer { recoveryBusy = false }; do { let spawned = try await hub.redispatchTask(t.id); router.openTask(botId: botId, task: spawned) } catch { err = errText(error, hub.t("opFailed")) } }
+                                }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: recoveryBusy, activeForeground: subPal.text).controlSize(platformControlSize).disabled(recoveryBusy)
+                            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.busy.opacity(p.dark ? 0.14 : 0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.busy.opacity(0.45), lineWidth: 0.75))
+                        }
                         if let t, t.status == "paused_quota" {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text((t.error ?? "").isEmpty ? hub.t("subBotQuotaPausedHint") : t.error!).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.pinkInk)
                                 Button(hub.t("subBotSwitchModelBtn")) { feedbackCount += 1; openSettingsTrigger += 1 }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(activeForeground: subPal.text)
                                 .controlSize(platformControlSize)
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        } else if let t, let e = t.error, !e.isEmpty,
+                        } else if let t, t.recoveryState != "device_offline", let e = t.error, !e.isEmpty,
                                   !items.contains(where: { if case let .error(_, txt, _) = $0 { return txt == e } else { return false } }) { StatusText(text: e) }
                         QueuedTrayView(
                             items: t?.queuedItems ?? [],

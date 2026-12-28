@@ -132,6 +132,12 @@ type activeTaskRun struct {
 	liveContextTokens             int
 	liveContextWindowTokens       int
 	lastUsageEmit                 time.Time
+	lastProgressAt                time.Time
+	currentAction                 string
+	stalledAt                     time.Time
+	stallAlertCardID              string
+	lastProgressPersist           time.Time
+	stallSnoozedUntil             time.Time
 	req                           TaskSpawnRequest
 	finishOnce, deliverOnce       sync.Once
 	activePauseGroup              *harness.TurnTimeoutPauseGroup
@@ -586,6 +592,7 @@ func (h *Hub) emitTaskLiveUsage(taskID string, usedTokens, windowTokens int) {
 	if !shouldBroadcast || h.store == nil {
 		return
 	}
+	h.recordTaskProgress(taskID, "")
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil || !ok || state.IsTaskTerminalStatus(task.Status) {
 		return
@@ -669,6 +676,21 @@ func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 			t.LastContextWindowTokens = liveWin
 		}
 	}
+	lp, act, sa, cardID := run.progressSnapshot()
+	if lp != "" {
+		t.LastProgressAt = lp
+	}
+	if act != "" {
+		t.CurrentAction = act
+	}
+	if sa != "" {
+		t.StalledAt = sa
+		if cardID != "" {
+			t.StallAlertCardID = cardID
+		}
+	} else if t.Status == state.TaskStatusRunning {
+		t.StalledAt = ""
+	}
 }
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	if t == nil {
@@ -681,6 +703,7 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 			applyTaskLiveSnapshot(t, run)
 		}
 	}
+	h.hydrateTaskPendingSummary(t)
 	h.hydrateTaskContextWindow(t)
 }
 func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
@@ -708,6 +731,7 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	} else {
 		h.tasksMu.Unlock()
 	}
+	h.hydrateTasksPendingSummary(tasks)
 	h.hydrateTasksContextWindow(tasks)
 }
 func (r *activeTaskRun) isCancelled() bool {
@@ -2381,11 +2405,17 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 		h.deleteTaskFrozenSysPromptLocked(taskID)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	oldAlertCardID := strings.TrimSpace(task.StallAlertCardID)
 	task.Status = state.TaskStatusCancelled
+	task.StalledAt = ""
+	task.StallAlertCardID = ""
 	zzSet(task.FinishedAt == "", &task.FinishedAt, now)
 	_ = h.store.UpdateBotTask(task)
 	_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, taskID)
 	h.tasksMu.Unlock()
+	if oldAlertCardID != "" {
+		h.resolveTaskSystemCard(oldAlertCardID, state.ChatCardStatusConfirmed, "stop", "Stop", "Task cancelled")
+	}
 	if cancelFn != nil {
 		cancelFn()
 	}
@@ -2709,6 +2739,18 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 		return
 	}
 	t.Status = nextStatus
+	if nextStatus == state.TaskStatusRunning {
+		now := h.now().UTC()
+		t.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
+		t.StalledAt = ""
+		if run := h.activeTaskRunLocked(taskID); run != nil {
+			run.mu.Lock()
+			run.lastProgressAt = now
+			run.stalledAt = time.Time{}
+			run.lastProgressPersist = now
+			run.mu.Unlock()
+		}
+	}
 	_ = h.store.UpdateBotTask(t)
 	h.tasksMu.Unlock()
 	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{"status": nextStatus})
@@ -3234,6 +3276,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	defer durableRun.close()
 	fence.durableRun = durableRun
 	if !isFollowUp && len(task.DependsOn) > 0 {
+		h.recordTaskProgress(task.ID, "waiting_deps")
 		if err := h.waitForTaskDependencies(taskCtx, task); err != nil {
 			dropped := run.markFinishing()
 			if run.isCancelled() || errors.Is(err, context.Canceled) {
@@ -3340,13 +3383,24 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				cancelledInMutate = true
 				return false
 			}
-			now := time.Now().UTC().Format(time.RFC3339Nano)
+			now := h.now().UTC().Format(time.RFC3339Nano)
 			if hasCur {
 				mergeExternalTaskFields(&task, cur)
 			}
 			task.Status = state.TaskStatusRunning
 			zzSet(task.StartedAt == "", &task.StartedAt, now)
+			task.LastProgressAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+			task.CurrentAction = "working"
+			task.StalledAt = ""
+			task.StallAlertCardID = ""
 			task.CheckpointRef = ""
+			run.mu.Lock()
+			run.lastProgressAt = h.now().UTC()
+			run.currentAction = "working"
+			run.stalledAt = time.Time{}
+			run.stallAlertCardID = ""
+			run.lastProgressPersist = run.lastProgressAt
+			run.mu.Unlock()
 			return true
 		})
 		if !committed {
@@ -3673,11 +3727,19 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		run.invokeOnFinished(task)
 		return
 	}
+	var completedAlertCardID string
 	committed, alreadyCancelled, cur := fence.commitFenced("completed", true, false, func(cur state.BotTask, hasCur bool) bool {
 		if !applyExternalOnTerminal(cur, hasCur) {
 			return false
 		}
+		if hasCur && cur.StallAlertCardID != "" {
+			completedAlertCardID = cur.StallAlertCardID
+		} else if task.StallAlertCardID != "" {
+			completedAlertCardID = task.StallAlertCardID
+		}
 		task.Status, task.Error = state.TaskStatusCompleted, ""
+		task.StalledAt, task.StallAlertCardID, task.CurrentAction = "", "", ""
+		task.LastProgressAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 		task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		return true
 	})
@@ -3687,6 +3749,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	}
 	if !committed {
 		return
+	}
+	if completedAlertCardID != "" {
+		h.resolveTaskSystemCard(completedAlertCardID, state.ChatCardStatusDismissed, "completed", "Completed", "Task completed")
 	}
 	durableRun.finishCompleted(task.Output)
 	h.CancelSecretsByTask(task.ID)
@@ -3791,6 +3856,7 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 	}
 }
 func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *activeTaskRun, req TaskSpawnRequest, hop int, dispatchSeq int64, preservedFollowUps int) bool {
+	var failedAlertCardID string
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
 		if cur.DispatchSeq != dispatchSeq {
@@ -3809,11 +3875,16 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 			return false
 		}
 		mergeExternalTaskFields(task, cur)
+		failedAlertCardID = strings.TrimSpace(cur.StallAlertCardID)
 	}
 	task.Status, task.Error = state.TaskStatusFailed, errMsg
+	task.StalledAt, task.StallAlertCardID = "", ""
 	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
+	if failedAlertCardID != "" {
+		h.resolveTaskSystemCard(failedAlertCardID, state.ChatCardStatusDismissed, "failed", "Failed", "Task ended with error")
+	}
 	if uErr != nil || !updated {
 		log.Printf("[tasks] fenced out persisting failed task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return false

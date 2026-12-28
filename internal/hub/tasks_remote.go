@@ -9,6 +9,7 @@ import (
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -455,6 +456,18 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	}
 	streamer := h.newTaskLiveStreamer(task, brainNodeID)
 	defer streamer.Close()
+	trackInFlight := h.store != nil && !req.ManagedDelivery && task.Kind == state.TaskKindWorker
+	runID := ""
+	var progressTracker *inFlightProgressTracker
+	if trackInFlight {
+		if strings.TrimSpace(req.InFlightRunID) != "" {
+			runID = strings.TrimSpace(req.InFlightRunID)
+		} else {
+			runID = makeTaskTurnRunID(task.ID, dispatchSeq)
+		}
+		_ = h.store.UpsertInFlightRun(serializeTaskInFlightRun(runID, *task, bot, task.RuntimeSessionID, dispatchSeq, prompt, attachments, req, req.Hop, isFollowUp, false, req.RecoveryCount, "", brainNodeID))
+		progressTracker = newInFlightProgressTracker(h.store, runID)
+	}
 	remoteBot := bot
 	remoteBot.Workspace = ""
 	remoteBot.Env = nil
@@ -463,6 +476,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: remoteBot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv,
 		OnText: func(chunk string) {
 			bridge.markStartedOnNode()
+			if progressTracker != nil {
+				progressTracker.onText(chunk)
+			}
 			if chunk != "" {
 				h.markTaskInitialRead(task, activeRun)
 				streamer.AppendText(chunk)
@@ -473,6 +489,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		},
 		OnToolUse: func(toolName string) {
 			bridge.markStartedOnNode()
+			if progressTracker != nil {
+				progressTracker.onTool(toolName)
+			}
 			if toolName != "" {
 				h.markTaskInitialRead(task, activeRun)
 				streamer.RecordTool(toolName)
@@ -545,6 +564,20 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	}
 	if res != nil && len(res.Tools) == 0 && len(tools) > 0 {
 		res.Tools = tools
+	}
+	if err != nil && trackInFlight && h.isClosed() && errors.Is(turnCtx.Err(), context.Canceled) {
+		explicitCancel := activeRun != nil && activeRun.isCancelled()
+		if !explicitCancel && h.shouldAutoRecoverShutdown(false, false, req.RecoveryCount) {
+			rtID := task.RuntimeSessionID
+			if res != nil && strings.TrimSpace(res.SessionID) != "" {
+				rtID = strings.TrimSpace(res.SessionID)
+			}
+			progressTracker.flush(rtID)
+			return nil, errTaskShutdownRecoverable
+		}
+	}
+	if trackInFlight {
+		h.clearInFlightRun(runID, false)
 	}
 	return res, err
 }
@@ -682,6 +715,12 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		return
 	}
 	t.Status, t.Error = state.TaskStatusFailed, errMsg
+	if errMsg == "remote device offline" {
+		t.RecoveryState = state.TaskRecoveryDeviceOffline
+		if t.RecoverySummary == "" {
+			t.RecoverySummary = buildTaskRecoverySummary(t, nil, "")
+		}
+	}
 	if t.FinishedAt == "" {
 		t.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
@@ -692,7 +731,8 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		return
 	}
 	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventError, map[string]any{"error": errMsg})
-	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg})
+	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg, "recoveryState": t.RecoveryState})
+	h.hydrateTaskLiveState(&t)
 	h.broadcast(Event{Type: "task_completed", BotID: t.BotID, Payload: t})
 	if t.RippleID != "" {
 		h.broadcastRippleUpdated(t.RippleID)

@@ -324,7 +324,20 @@ func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 	reg2.Register(th)
 	h2 := New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: th.Kind()}}}, s2, nil, reg2)
 	defer h2.Close()
-	settledList, failedCount, completedCount := tbVal(h2.ListTasks("ops", state.TaskListFilter{Limit: 20}))(t), 0, 0
+	// Queued tasks auto-resume on hub restart; wait for the resumed queued task to finish while orphan non-queued tasks without inflight runs settle to failed.
+	waitUntil(t, 3*time.Second, "stale-queued task should auto-resume and complete after Hub.New", func() bool {
+		list, err := h2.ListTasks("ops", state.TaskListFilter{Limit: 20})
+		if err != nil {
+			return false
+		}
+		for _, item := range list {
+			if item.Prompt == "stale-queued" {
+				return item.Status == state.TaskStatusCompleted
+			}
+		}
+		return false
+	})
+	settledList, failedCount, completedCount, resumedQueued := tbVal(h2.ListTasks("ops", state.TaskListFilter{Limit: 20}))(t), 0, 0, false
 	for _, item := range settledList {
 		switch item.Status {
 		case state.TaskStatusFailed:
@@ -332,11 +345,14 @@ func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 			tbFailIf(t, item.Error != "interrupted by hub restart" || item.FinishedAt == "", "unexpected settled task: %+v", item)
 		case state.TaskStatusCompleted:
 			completedCount++
+			if item.Prompt == "stale-queued" {
+				resumedQueued = item.RecoveryState == state.TaskRecoveryAutoResumed
+			}
 		default:
 			t.Fatalf("expected no non-terminal tasks after Hub.New, got %+v", item)
 		}
 	}
-	tbFailIf(t, failedCount != 5 || completedCount != 1, "expected 5 failed and 1 completed after startup settlement, got failed=%d completed=%d", failedCount, completedCount)
+	tbFailIf(t, failedCount != 4 || completedCount != 2 || !resumedQueued, "expected 4 failed, 2 completed (including auto-resumed queued task), got failed=%d completed=%d resumedQueued=%v", failedCount, completedCount, resumedQueued)
 	_ = store
 }
 func TestBotTaskApprovalsQuestionsAndCoordinatorRace(t *testing.T) {

@@ -517,6 +517,75 @@ func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusOK, task)
 }
+func (s *HTTPServer) handleKeepWaitingTask(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	if !ensureCoordinatorScoped(w, r, "keeping task waiting") {
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/keep-waiting", nil) {
+		return
+	}
+	task, err := s.hub.KeepWaitingTask(taskID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	s.hub.HydrateTaskPlacement(task)
+	writeJSON(w, http.StatusOK, task)
+}
+func (s *HTTPServer) handleRedispatchTask(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	if !ensureCoordinatorScoped(w, r, "redispatching tasks") {
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/redispatch", nil) {
+		return
+	}
+	task, err := s.hub.RedispatchTask(r.Context(), taskID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	s.hub.HydrateTaskPlacement(task)
+	writeJSON(w, http.StatusCreated, task)
+}
+func (s *HTTPServer) handleResumeTask(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	if !ensureCoordinatorScoped(w, r, "resuming tasks") {
+		return
+	}
+	taskID := r.PathValue("taskId")
+	if !s.ensureTaskOwned(w, r, taskID) {
+		return
+	}
+	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPost, "/api/tasks/"+url.PathEscape(taskID)+"/resume", nil) {
+		return
+	}
+	task, err := s.hub.ResumeInterruptedTask(r.Context(), taskID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	s.hub.HydrateTaskPlacement(task)
+	writeJSON(w, http.StatusOK, task)
+}
 func (s *HTTPServer) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})

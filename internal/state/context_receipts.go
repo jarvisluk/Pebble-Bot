@@ -266,6 +266,76 @@ func (s *Store) ListAllPendingTaskWakes() ([]PendingTaskWakeRow, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) HasPendingTaskWake(taskID string) (bool, error) {
+	if s == nil || s.reader() == nil {
+		return false, nil
+	}
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return false, nil
+	}
+	var one int
+	err := s.reader().QueryRow(`SELECT 1 FROM pending_task_wakes WHERE task_id = ? LIMIT 1`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) ListPendingTaskWakeIDs(taskIDs []string) (map[string]bool, error) {
+	if s == nil || s.reader() == nil || len(taskIDs) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, raw := range taskIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]bool, len(ids))
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := min(start+chunkSize, len(ids))
+		chunk := ids[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.reader().Query(`SELECT task_id FROM pending_task_wakes WHERE task_id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var tid string
+			if err := rows.Scan(&tid); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[tid] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 // WakeupRetryBackoff returns exponential backoff capped at 5 minutes: min(5m, 5s*2^(attempt-1)).
 func WakeupRetryBackoff(attempt int) time.Duration {
 	if attempt <= 1 {

@@ -1321,6 +1321,10 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 			Hop:        entry.hop,
 			EnqueuedAt: h.now().UTC().Format(state.FixedWidthUTCFormat),
 		})
+		if latest, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok {
+			h.hydrateTaskLiveState(&latest)
+			h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
+		}
 	}
 	if h.IsDraining() {
 		return
@@ -1547,6 +1551,12 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 		if h.store != nil {
 			_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
 			_ = h.store.MarkReceiptsInjected(taskIDs)
+			for _, tid := range taskIDs {
+				if latest, ok, gErr := h.store.GetBotTask(tid); gErr == nil && ok {
+					h.hydrateTaskLiveState(&latest)
+					h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
+				}
+			}
 		}
 	}()
 }

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, formatCloneAttributionLabel, formatTaskPlacement, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskTerminal, isTaskWaiting, resolveRemoteDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
+import assert from 'node:assert/strict'; import test from 'node:test'; import { blockedTasksForDock, canSendToTask, effectiveTaskStatusKey, effectiveTaskStatusTone, formatCloneAttributionLabel, formatTaskCurrentAction, formatTaskPlacement, formatTaskProgressAgo, isRippleIdle, isSplitPlacementMode, isSubBotBlocked, isSubBotLive, isSubBotRunning, isTaskActive, isTaskPendingSummary, isTaskStalled, isTaskTerminal, isTaskWaiting, resolveRemoteDeviceName, resolveTakeoverTarget, subBotComposerPlaceholder, subBotHeaderSummary, taskDisplayTitle, taskElapsedMs, taskRoutingModeKey, taskStatusTone, tasksForStageLauncher, upsertTaskList } from './tasks.ts'; import { translate } from './i18n.ts';
 test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
     { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' }, { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' }, { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
@@ -19,3 +19,33 @@ test('formatTaskPlacement formats same-peer and split routing modes in EN and zh
   const localEn = formatTaskPlacement({ deviceId: 'mac-studio', placement: { mode: 'local_same_peer', agentHostId: 'mac-studio', targetDeviceId: 'mac-studio' } }, nodes, tEn); assert.equal(localEn.isSplit, false); assert.equal(localEn.modeLabel, 'Direct'); assert.equal(localEn.agentHostLabel, 'Mac Studio'); assert.equal(localEn.targetDeviceLabel, 'Mac Studio'); const remoteEn = formatTaskPlacement({ deviceId: 'linux-gpu', placement: { mode: 'remote_same_peer', agentHostId: 'linux-gpu', targetDeviceId: 'linux-gpu' } }, nodes, tEn); assert.equal(remoteEn.isSplit, false); assert.equal(remoteEn.modeLabel, 'Direct on Target'); assert.equal(remoteEn.targetDeviceLabel, 'Linux-GPU'); assert.equal(remoteEn.summary, 'Linux-GPU'); const splitEn = formatTaskPlacement({ deviceId: 'linux-gpu', placement: { mode: 'split_git_sync', agentHostId: 'mac-studio', agentHostName: 'Mac Studio', targetDeviceId: 'linux-gpu', targetDeviceName: 'Linux-GPU', reason: 'target_missing_cli' } }, nodes, tEn); assert.equal(splitEn.isSplit, true); assert.equal(splitEn.modeLabel, 'Git Sync'); assert.equal(splitEn.summary, 'Runs on Mac Studio → Linux-GPU'); assert.equal(splitEn.reason, 'target_missing_cli'); const splitZh = formatTaskPlacement({ deviceId: 'linux-gpu', placement: { mode: 'split_remote_shell', agentHostId: 'mac-studio', targetDeviceId: 'linux-gpu' } }, nodes, tZh); assert.equal(splitZh.isSplit, true); assert.equal(splitZh.modeLabel, '远程 Shell 执行'); assert.equal(splitZh.summary, '在 Mac Studio 运行 → 操作 Linux-GPU'); const splitToolsZh = formatTaskPlacement({ deviceId: 'linux-gpu', placement: { mode: 'split_remote_tools', agentHostName: 'Mac Studio', targetDeviceName: 'Linux-GPU' } }, nodes, tZh); assert.equal(splitToolsZh.modeLabel, '远程工具执行'); assert.equal(splitToolsZh.summary, '在 Mac Studio 运行 → 操作 Linux-GPU');
 });
 test('upsertTaskList preserves existing placement when subsequent update omits placement', () => { const initial = [{ id: 't1', botId: 'b1', kind: 'worker', prompt: 'run', status: 'running', deviceId: 'linux-gpu', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', placement: { mode: 'split_git_sync', agentHostId: 'mac-studio', agentHostName: 'Mac Studio', targetDeviceId: 'linux-gpu', targetDeviceName: 'Linux-GPU' } }]; const updated = upsertTaskList(initial, { id: 't1', botId: 'b1', kind: 'worker', prompt: 'run', status: 'completed', deviceId: 'linux-gpu', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z' }); assert.equal(updated[0].status, 'completed'); assert.equal(updated[0].placement?.mode, 'split_git_sync'); assert.equal(updated[0].placement?.agentHostName, 'Mac Studio'); }); test('resolveTakeoverTarget prefers takeover target/deviceId and split placement targetDeviceId over brain deviceId', () => { const splitTask = { deviceId: 'predator-a0c1', placement: { mode: 'split_remote_tools', agentHostId: 'predator-a0c1', targetDeviceId: 'luks-macbook-pro' } }; assert.equal(resolveTakeoverTarget({ target: 'luks-macbook-pro', deviceId: 'predator-a0c1' }, splitTask), 'luks-macbook-pro'); assert.equal(resolveTakeoverTarget({ target: '  ', deviceId: 'luks-macbook-pro' }, splitTask), 'luks-macbook-pro'); assert.equal(resolveTakeoverTarget({ target: '', deviceId: undefined }, splitTask), 'luks-macbook-pro'); assert.equal(resolveTakeoverTarget(null, splitTask), 'luks-macbook-pro'); assert.equal(resolveTakeoverTarget(null, null), 'local'); });
+test('effectiveTaskStatusKey, tone, stalled dock priority, pending summary, and progress ago helpers cover all 5 transparent states', () => {
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+  const tEn = (k, vars) => translate('en', k, vars);
+  const base = { botId: 'b1', kind: 'worker', prompt: 'p', deviceId: 'local', delivery: 'wake', createdAt: '2026-12-28T10:00:00Z' };
+  const queued = { ...base, id: 'q1', status: 'queued' };
+  const active = { ...base, id: 'r1', status: 'running', lastProgressAt: '2026-12-28T10:08:00Z', currentAction: 'run_command' };
+  const stalled = { ...base, id: 's1', status: 'running', stalledAt: '2026-12-28T10:10:00Z' };
+  const confirm = { ...base, id: 'c1', status: 'waiting_confirm', recoveryState: 'needs_confirm' };
+  const pendingSum = { ...base, id: 'p1', status: 'completed', pendingSummary: true };
+  assert.equal(effectiveTaskStatusKey(queued), 'taskStatus_queued');
+  assert.equal(effectiveTaskStatusTone(queued), 'neu');
+  assert.equal(effectiveTaskStatusKey(active), 'taskStatus_running');
+  assert.equal(effectiveTaskStatusTone(active), 'ok');
+  assert.equal(isTaskStalled(stalled), true);
+  assert.equal(effectiveTaskStatusKey(stalled), 'taskStatus_stalled');
+  assert.equal(effectiveTaskStatusTone(stalled), 'warn');
+  assert.equal(isTaskWaiting('waiting_confirm'), true);
+  assert.equal(isSubBotBlocked('waiting_confirm'), true);
+  assert.equal(isSubBotBlocked('running', stalled.stalledAt), true);
+  assert.equal(isTaskPendingSummary(pendingSum), true);
+  assert.equal(effectiveTaskStatusKey(pendingSum), 'taskStatus_pending_summary');
+  assert.equal(effectiveTaskStatusTone(pendingSum), 'busy');
+  assert.deepEqual(blockedTasksForDock([queued, active, stalled, confirm, pendingSum]).map((x) => x.id), ['c1', 's1']);
+  assert.equal(formatTaskProgressAgo('2026-12-28T10:09:40Z', Date.parse('2026-12-28T10:10:00Z'), tZh), '刚刚有进展');
+  assert.equal(formatTaskProgressAgo('2026-12-28T10:08:00Z', Date.parse('2026-12-28T10:10:00Z'), tZh), '2m前有进展');
+  assert.equal(formatTaskProgressAgo('2026-12-28T10:08:00Z', Date.parse('2026-12-28T10:10:00Z'), tEn), 'Progress 2m ago');
+  assert.equal(formatTaskCurrentAction('waiting_deps', tEn), 'Waiting on prerequisites');
+  assert.equal(formatTaskCurrentAction('resuming', tZh), '正在恢复执行…');
+  assert.equal(formatTaskCurrentAction('working', tEn), '');
+});

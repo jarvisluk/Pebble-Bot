@@ -380,8 +380,9 @@ struct MessageBubble: View {
                                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
                                 let liveCh = hub.taskLiveChannel(tid)
                                 let cardState = liveCh.cardState
+                                let liveTask = liveCh.latestTask ?? hub.task(for: tid, botId: targetBotId)
                                 let statusRaw = cardState?.status ?? (ref.subtitle ?? "completed")
-                                let vis = taskStatusVisual(statusRaw, palette: p)
+                                let vis = taskStatusVisual(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, palette: p)
                                 let label = (ref.title ?? "").isEmpty ? (cardState?.displayTitle ?? tid) : ref.title!
                                 let seed: String = {
                                     if let st = cardState {
@@ -397,7 +398,7 @@ struct MessageBubble: View {
                                     HStack(spacing: 6) {
                                         BotAvatar(id: seed, size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
                                         Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                                        Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        Text(taskStatusText(statusRaw, stalled: liveTask?.isStalled == true, pendingSummary: liveTask?.isPendingSummary == true, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                         Spacer(minLength: 4)
                                         HStack(spacing: 2) {
                                             Text(hub.t("stageOpenAction"))

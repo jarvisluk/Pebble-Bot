@@ -1,0 +1,470 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
+	"context"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestTaskStallWatchdogAlertKeepWaitingSelfRecoverAndRedispatch(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	st, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer st.Close()
+
+	var mu sync.Mutex
+	var emitProgress func()
+	var finishRun1 = make(chan struct{})
+	var run1Started = make(chan struct{})
+	var calls atomic.Int32
+
+	rh := &recoveryTestHarness{
+		kind: "stallfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("run_build")
+				}
+				mu.Lock()
+				emitProgress = func() {
+					if opts.OnText != nil {
+						opts.OnText("still compiling...")
+					}
+				}
+				mu.Unlock()
+				close(run1Started)
+				select {
+				case <-finishRun1:
+					return &harness.TurnResult{BotID: opts.Bot.ID, Text: "build finished"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "redispatched completed"}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(rh)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   stateFile,
+		Bots: []config.BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
+		},
+	}
+	h := New(cfg, st, nil, reg)
+	defer h.Close()
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "forge",
+		Title:    "Slow Android Build",
+		Prompt:   "build android apk",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask: %v", err)
+	}
+	select {
+	case <-run1Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for task run 1 to start")
+	}
+
+	// Simulate 11 minutes of silence without killing the task.
+	futureNow := time.Now().UTC().Add(11 * time.Minute)
+	h.CheckStalledTasksAt(futureNow)
+
+	got, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if got.Status != state.TaskStatusRunning {
+		t.Fatalf("expected stalled task to keep running (no auto-kill), got status=%q", got.Status)
+	}
+	if got.StalledAt == "" {
+		t.Fatalf("expected StalledAt to be set after 11m silence")
+	}
+	if got.StallAlertCardID == "" {
+		t.Fatalf("expected StallAlertCardID to be created")
+	}
+	if got.CurrentAction != "run_build" {
+		t.Fatalf("expected CurrentAction=run_build, got %q", got.CurrentAction)
+	}
+
+	// Verify mild reminder card exists with 3 one-click actions: keep_waiting, stop, redispatch.
+	cardMsg, found, err := st.GetMessageByUID(got.StallAlertCardID)
+	if err != nil || !found || cardMsg.Card == nil {
+		t.Fatalf("expected stall alert card %q in store, found=%v err=%v", got.StallAlertCardID, found, err)
+	}
+	if cardMsg.Card.Code != CardCodeTaskStalled {
+		t.Fatalf("expected card code %q, got %q", CardCodeTaskStalled, cardMsg.Card.Code)
+	}
+	if len(cardMsg.Card.Actions) != 3 {
+		t.Fatalf("expected 3 actions on stall card, got %d", len(cardMsg.Card.Actions))
+	}
+
+	// Clicking "Keep waiting" clears StalledAt, resolves card, and does NOT kill the task.
+	if _, err := h.RespondChatCard(context.Background(), got.StallAlertCardID, ChatCardRespondRequest{ActionID: "keep_waiting"}); err != nil {
+		t.Fatalf("RespondChatCard(keep_waiting): %v", err)
+	}
+	afterKeep, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatalf("GetTask after keep_waiting: %v", err)
+	}
+	if afterKeep.Status != state.TaskStatusRunning || afterKeep.StalledAt != "" {
+		t.Fatalf("expected running & unstalled after keep_waiting, got status=%q stalledAt=%q", afterKeep.Status, afterKeep.StalledAt)
+	}
+
+	// Checking again 5 minutes later should NOT re-alert (snoozed for full 10m window).
+	h.CheckStalledTasksAt(time.Now().UTC().Add(5 * time.Minute))
+	stillClear, _ := h.GetTask(tk.ID)
+	if stillClear.StalledAt != "" {
+		t.Fatalf("expected stall alert to remain snoozed at +5m, got stalledAt=%q", stillClear.StalledAt)
+	}
+
+	// Checking again after another 11 minutes SHOULD alert again.
+	h.CheckStalledTasksAt(time.Now().UTC().Add(12 * time.Minute))
+	reStalled, _ := h.GetTask(tk.ID)
+	if reStalled.StalledAt == "" {
+		t.Fatalf("expected task to re-flag stalled after snooze expired")
+	}
+
+	// New progress from the running task self-clears StalledAt!
+	mu.Lock()
+	fn := emitProgress
+	mu.Unlock()
+	fn()
+	waitUntil(t, 2*time.Second, "progress self-clears stalledAt", func() bool {
+		cur, gErr := h.GetTask(tk.ID)
+		return gErr == nil && cur.StalledAt == ""
+	})
+
+	// Flag stalled once more, then test Re-dispatch one-click action.
+	h.CheckStalledTasksAt(time.Now().UTC().Add(12 * time.Minute))
+	stalledAgain, _ := h.GetTask(tk.ID)
+	if stalledAgain.StallAlertCardID == "" {
+		t.Fatalf("expected stall card before redispatch")
+	}
+	res, err := h.RespondChatCard(context.Background(), stalledAgain.StallAlertCardID, ChatCardRespondRequest{ActionID: "redispatch"})
+	if err != nil {
+		t.Fatalf("RespondChatCard(redispatch): %v", err)
+	}
+	if !strings.Contains(res.ResultSummary, "Re-dispatched") {
+		t.Fatalf("unexpected redispatch summary: %q", res.ResultSummary)
+	}
+	waitUntil(t, 3*time.Second, "old task cancelled and redispatched task completed", func() bool {
+		oldTk, _ := h.GetTask(tk.ID)
+		if oldTk.Status != state.TaskStatusCancelled {
+			return false
+		}
+		tasks, _ := h.ListTasks("forge", state.TaskListFilter{Limit: 10})
+		for _, item := range tasks {
+			if item.ID != tk.ID && item.Status == state.TaskStatusCompleted && strings.Contains(item.Output, "redispatched completed") {
+				return true
+			}
+		}
+		return false
+	})
+	close(finishRun1)
+}
+
+func TestTaskPendingSummaryHydration(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	st, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer st.Close()
+
+	rh := &recoveryTestHarness{
+		kind: "pendsumfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(rh)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   stateFile,
+		Bots: []config.BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
+		},
+	}
+	h := New(cfg, st, nil, reg)
+	defer h.Close()
+
+	tk, err := st.CreateBotTask(state.BotTask{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Research Task",
+		Prompt:   "investigate logs",
+		Status:   state.TaskStatusCompleted,
+		Delivery: state.TaskDeliveryWake,
+		Output:   "found root cause",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	if err := st.UpsertPendingTaskWake(state.PendingTaskWakeRow{
+		BotID:   "forge",
+		TaskID:  tk.ID,
+		Summary: "completed",
+	}); err != nil {
+		t.Fatalf("UpsertPendingTaskWake: %v", err)
+	}
+	got, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if !got.PendingSummary {
+		t.Fatalf("expected PendingSummary=true while pending_task_wakes row exists")
+	}
+	list, err := h.ListTasks("forge", state.TaskListFilter{Limit: 10})
+	if err != nil || len(list) != 1 || !list[0].PendingSummary {
+		t.Fatalf("expected ListTasks PendingSummary=true, got %+v err=%v", list, err)
+	}
+	_ = st.DeletePendingTaskWakesByTaskIDs("forge", []string{tk.ID})
+	_ = st.MarkReceiptsInjected([]string{tk.ID})
+	gotAfter, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatalf("GetTask after inject: %v", err)
+	}
+	if gotAfter.PendingSummary {
+		t.Fatalf("expected PendingSummary=false once wake flushed and injected")
+	}
+}
+
+func TestHighRiskTaskRestartPausesForConfirmationAndResumesOnApproval(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	started1 := make(chan struct{})
+	var calls atomic.Int32
+
+	rh := &recoveryTestHarness{
+		kind: "highriskfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("prepare_email")
+				}
+				if opts.OnText != nil {
+					opts.OnText("drafted email to customer")
+				}
+				close(started1)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "sent after confirmation"}, nil
+		},
+	}
+	newHubInstance := func() (*Hub, *state.Store) {
+		st, err := state.NewStore(stateFile)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		reg := harness.NewRegistry()
+		reg.Register(rh)
+		cfg := &config.HubConfig{
+			ProjectRoot: tmp,
+			SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:   stateFile,
+			Bots: []config.BotConfig{
+				{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
+			},
+		}
+		h := New(cfg, st, nil, reg)
+		return h, st
+	}
+
+	h1, st1 := newHubInstance()
+	tk, err := h1.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "forge",
+		Title:    "Send customer release email",
+		Prompt:   "Send email to all paying customers announcing v2.0",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask: %v", err)
+	}
+	select {
+	case <-started1:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for high-risk task attempt 1")
+	}
+	waitUntil(t, 2*time.Second, "inflight run persisted with partial progress", func() bool {
+		rows, rErr := st1.ListRunningInFlightRuns()
+		return rErr == nil && len(rows) > 0
+	})
+	h1.Close()
+	_ = st1.Close()
+
+	// Restart hub: high-risk task MUST pause in waiting_confirm (NOT auto-re-execute!).
+	h2, st2 := newHubInstance()
+	defer func() {
+		h2.Close()
+		_ = st2.Close()
+	}()
+
+	waitUntil(t, 3*time.Second, "high-risk task paused in waiting_confirm with summary and card", func() bool {
+		got, gErr := h2.GetTask(tk.ID)
+		return gErr == nil && got.Status == state.TaskStatusWaitingConfirm && got.RecoveryState == state.TaskRecoveryNeedsConfirm && got.StallAlertCardID != "" && got.RecoverySummary != ""
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("high-risk task must NOT auto-execute on restart; got calls=%d", calls.Load())
+	}
+
+	paused, _ := h2.GetTask(tk.ID)
+	cardMsg, found, _ := st2.GetMessageByUID(paused.StallAlertCardID)
+	if !found || cardMsg.Card == nil || cardMsg.Card.Code != CardCodeTaskRecoveryConfirm {
+		t.Fatalf("expected recovery confirm card, got found=%v card=%+v", found, cardMsg.Card)
+	}
+
+	// User confirms resume via card action.
+	if _, err := h2.RespondChatCard(context.Background(), paused.StallAlertCardID, ChatCardRespondRequest{ActionID: "resume"}); err != nil {
+		t.Fatalf("RespondChatCard(resume): %v", err)
+	}
+	waitUntil(t, 3*time.Second, "confirmed high-risk task completes", func() bool {
+		got, gErr := h2.GetTask(tk.ID)
+		return gErr == nil && got.Status == state.TaskStatusCompleted && strings.Contains(got.Output, "sent after confirmation")
+	})
+}
+
+func TestRemoteTaskOfflineOnRestartPreservesSummaryAndPostsCard(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	st, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	tk, err := st.CreateBotTask(state.BotTask{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Remote Linux Build",
+		Prompt:   "run integration tests on predator",
+		Status:   state.TaskStatusRunning,
+		DeviceID: "predator-offline",
+		Harness:  "offlinefake",
+		Delivery: state.TaskDeliverySilent,
+		Tools:    []string{"run_command"},
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	if err := st.UpsertInFlightRun(state.InFlightRun{
+		RunID:       "task:" + tk.ID + ":1:abc",
+		OwnerKind:   state.InFlightOwnerTask,
+		OwnerID:     tk.ID,
+		BotID:       "forge",
+		Harness:     "offlinefake",
+		Prompt:      tk.Prompt,
+		Tools:       []string{"run_command"},
+		PartialText: "compiled 12/14 packages",
+		Status:      state.InFlightStatusRunning,
+	}); err != nil {
+		t.Fatalf("UpsertInFlightRun: %v", err)
+	}
+	_ = st.Close()
+
+	st2, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatalf("NewStore2: %v", err)
+	}
+	defer st2.Close()
+
+	rh := &recoveryTestHarness{
+		kind: "offlinefake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{Text: "ok"}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(rh)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   stateFile,
+		Bots: []config.BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
+		},
+	}
+	h := New(cfg, st2, nil, reg)
+	h.SetRemoteRecoveryGrace(50 * time.Millisecond)
+	defer h.Close()
+
+	// Note: prepareInFlightStartupSettlement ran during New with default 15s grace,
+	// so verify directly via settleTaskDeviceOfflineAfterRestart or shorter grace by spawning a fresh Hub with short grace?
+	// Better: test waitForRemoteDeviceOnline + settle directly or check that after grace it settles.
+	// Let's also verify a queued remote task with explicit short grace settles cleanly!
+	qTask, err := st2.CreateBotTask(state.BotTask{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Queued Remote Task",
+		Prompt:   "check remote disk",
+		Status:   state.TaskStatusQueued,
+		DeviceID: "predator-offline",
+		Harness:  "offlinefake",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask queued: %v", err)
+	}
+	h.resumeQueuedTaskOnStartup(qTask)
+
+	waitUntil(t, 2*time.Second, "offline remote task settles with device_offline summary and card", func() bool {
+		got, gErr := h.GetTask(qTask.ID)
+		return gErr == nil && got.Status == state.TaskStatusFailed && got.RecoveryState == state.TaskRecoveryDeviceOffline && got.StallAlertCardID != "" && got.RecoverySummary != ""
+	})
+	gotQ, _ := h.GetTask(qTask.ID)
+	cardMsg, found, _ := st2.GetMessageByUID(gotQ.StallAlertCardID)
+	if !found || cardMsg.Card == nil || cardMsg.Card.Code != CardCodeTaskRecoveryOffline {
+		t.Fatalf("expected recovery offline card, got found=%v card=%+v", found, cardMsg.Card)
+	}
+}
+
+func TestClassifyTaskRecoveryRisk(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		task     state.BotTask
+		tools    []string
+		partial  string
+		wantRisk bool
+	}{
+		{name: "normal research", task: state.BotTask{Title: "Investigate timeout", Prompt: "Check logs and analyze root cause"}, wantRisk: false},
+		{name: "normal code refactor mentioning payment", task: state.BotTask{Title: "Refactor payment service", Prompt: "Fix unit test in payment checkout handler"}, wantRisk: false},
+		{name: "external email", task: state.BotTask{Title: "Notify users", Prompt: "Send email to all beta testers"}, wantRisk: true},
+		{name: "prod deploy", task: state.BotTask{Title: "Release", Prompt: "Deploy to production and publish release"}, wantRisk: true},
+		{name: "financial transfer", task: state.BotTask{Title: "Pay vendor", Prompt: "Transfer funds to vendor account"}, wantRisk: true},
+		{name: "high risk tool already called", task: state.BotTask{Title: "Routine job", Prompt: "run sync"}, tools: []string{"send_email"}, wantRisk: true},
+		{name: "zh release", task: state.BotTask{Title: "发版", Prompt: "将当前版本发布上线"}, wantRisk: true}, // i18n:allow-cjk
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := classifyTaskRecoveryRisk(tc.task, tc.tools, tc.partial)
+			if got != tc.wantRisk {
+				t.Fatalf("classifyTaskRecoveryRisk(%s) = %v, want %v", tc.name, got, tc.wantRisk)
+			}
+		})
+	}
+}

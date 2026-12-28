@@ -2038,6 +2038,9 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 		s.timer = time.AfterFunc(wait, s.Flush)
 	}
 	s.mu.Unlock()
+	if s.hub != nil && s.taskID != "" {
+		s.hub.recordTaskProgress(s.taskID, "")
+	}
 }
 func (s *taskLiveStreamer) Flush() {
 	if s == nil {
@@ -2107,6 +2110,9 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 	s.ops = append(s.ops, taskStreamOp{isTool: true, toolName: toolName, tools: append([]string(nil), s.formattedTools...), toolCount: s.toolTotal, createdAt: s.hub.now().UnixMilli()})
 	s.signalWriter()
 	s.mu.Unlock()
+	if s.hub != nil && s.taskID != "" {
+		s.hub.recordTaskProgress(s.taskID, toolName)
+	}
 }
 func (s *taskLiveStreamer) Close() []string {
 	if s == nil {

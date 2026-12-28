@@ -395,6 +395,9 @@ type Hub struct {
 	taskWg                                                       sync.WaitGroup
 	tasksMu                                                      sync.Mutex
 	tasks                                                        map[string]*taskRuntimeState
+	taskStallThreshold                                           time.Duration
+	taskStallTick                                                time.Duration
+	remoteRecoveryGrace                                          time.Duration
 	frozenSysPromptCount                                         int
 	inFlightWorktreeDirs                                         map[string]int
 	startupGCDone                                                chan struct{}
@@ -674,6 +677,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		}
 	}
 	h.startRippleWatchdog()
+	h.startTaskStallWatchdog()
 	h.startPendingDeliveryRecovery()
 	h.startWakeupRecovery()
 	h.startWorktreeGC()
