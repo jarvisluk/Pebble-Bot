@@ -17,6 +17,7 @@ var (
 	gitEmptyGitDirErr     error
 	gitBareGitDirErr      error
 	gitFileTemplates      = map[string]string{}
+	gitFileTemplateSHAs   = map[string]string{}
 	gitTemplateInitOnce   sync.Once
 	gitBareInitOnce       sync.Once
 	gitEmptyTemplateReady string
@@ -50,6 +51,7 @@ func cleanupGitFixtures() {
 	gitEmptyTemplateDir = ""
 	gitBareTemplateDir = ""
 	gitFileTemplates = map[string]string{}
+	gitFileTemplateSHAs = map[string]string{}
 	gitFixtureMu.Unlock()
 	if base != "" {
 		_ = os.RemoveAll(base)
@@ -216,6 +218,7 @@ func cloneCommittedSingleFileTemplate(tb testing.TB, dstDir, file, content strin
 	key := file + "\x00" + content
 	gitFixtureMu.Lock()
 	tpl, ok := gitFileTemplates[key]
+	cachedSHA := gitFileTemplateSHAs[key]
 	base := gitFixtureBaseDir
 	gitFixtureMu.Unlock()
 
@@ -241,13 +244,18 @@ func cloneCommittedSingleFileTemplate(tb testing.TB, dstDir, file, content strin
 			tplDir := filepath.Join(base, "file-tpl-"+sha)
 			gitFixtureMu.Lock()
 			if existing, exists := gitFileTemplates[key]; exists {
+				existingSHA := gitFileTemplateSHAs[key]
 				gitFixtureMu.Unlock()
 				_ = existing
+				if existingSHA != "" {
+					return existingSHA, true
+				}
 				return sha, true
 			}
 			if err := os.MkdirAll(tplDir, 0o755); err == nil {
 				if err := copyDirRecursive(dstDir, tplDir); err == nil {
 					gitFileTemplates[key] = tplDir
+					gitFileTemplateSHAs[key] = sha
 				}
 			}
 			gitFixtureMu.Unlock()
@@ -261,11 +269,18 @@ func cloneCommittedSingleFileTemplate(tb testing.TB, dstDir, file, content strin
 	if err := copyDirRecursive(tpl, dstDir); err != nil {
 		tb.Fatalf("copy committed git template to %s: %v", dstDir, err)
 	}
+	if cachedSHA != "" {
+		return cachedSHA, true
+	}
 	out, err := runFixtureGit(dstDir, "rev-parse", "HEAD")
 	if err != nil {
 		tb.Fatalf("git rev-parse HEAD: %v\n%s", err, string(out))
 	}
-	return string(trimBytes(out)), true
+	sha := string(trimBytes(out))
+	gitFixtureMu.Lock()
+	gitFileTemplateSHAs[key] = sha
+	gitFixtureMu.Unlock()
+	return sha, true
 }
 
 func trimBytes(b []byte) []byte {
