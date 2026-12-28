@@ -1115,34 +1115,54 @@ export function highlightMatchesInHtml(html: string, query: string, activeLineMa
       if (chunk.indexOf('&') === -1) {
         const lowerChunk = chunk.toLowerCase();
         if (lowerChunk.length === chunk.length) {
-          let pos = 0;
-          let idx = lowerChunk.indexOf(lowerQ, pos);
-          while (idx !== -1) {
-            out += chunk.slice(pos, idx);
-            const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
-            out += `<mark class="${cls}">${chunk.slice(idx, idx + qLen)}</mark>`;
-            firstInLine = false;
-            pos = idx + qLen;
-            idx = lowerChunk.indexOf(lowerQ, pos);
-          }
-          out += chunk.slice(pos);
-        } else {
-          // Safe fallback when lowercasing changes string length (e.g. U+0130).
-          let pos = 0;
-          while (pos < chunk.length) {
-            let k = 0;
-            while (pos + k < chunk.length && k < qLen && chunk[pos + k].toLowerCase() === lowerQ[k]) {
-              k += 1;
-            }
-            if (k === qLen) {
+          let idx = lowerChunk.indexOf(lowerQ, 0);
+          if (idx === -1) {
+            out += chunk;
+          } else {
+            let pos = 0;
+            while (idx !== -1) {
+              out += chunk.slice(pos, idx);
               const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
-              out += `<mark class="${cls}">${chunk.slice(pos, pos + qLen)}</mark>`;
+              out += `<mark class="${cls}">${chunk.slice(idx, idx + qLen)}</mark>`;
               firstInLine = false;
-              pos += qLen;
-            } else {
-              out += chunk[pos];
-              pos += 1;
+              pos = idx + qLen;
+              idx = lowerChunk.indexOf(lowerQ, pos);
             }
+            out += chunk.slice(pos);
+          }
+        } else {
+          // Case-fold map when lowercasing changes string length (e.g. U+0130 -> "i\u0307").
+          // Push one UTF-16 code unit per slot so decodedLower indices align with rawStarts/rawEnds.
+          const decodedChars: string[] = [];
+          const rawStarts: number[] = [];
+          const rawEnds: number[] = [];
+          const cLen = chunk.length;
+          for (let p = 0; p < cLen; p += 1) {
+            const lower = chunk[p].toLowerCase();
+            const rEnd = p + 1;
+            for (let c = 0; c < lower.length; c += 1) {
+              decodedChars.push(lower[c]);
+              rawStarts.push(p);
+              rawEnds.push(rEnd);
+            }
+          }
+          const decodedLower = decodedChars.join('');
+          let idx = decodedLower.indexOf(lowerQ, 0);
+          if (idx === -1) {
+            out += chunk;
+          } else {
+            let rawPos = 0;
+            while (idx !== -1 && idx + qLen <= rawEnds.length) {
+              const matchStart = rawStarts[idx];
+              const matchEnd = rawEnds[idx + qLen - 1];
+              out += chunk.slice(rawPos, matchStart);
+              const cls = firstInLine ? 'fp-find-hit is-current' : 'fp-find-hit';
+              out += `<mark class="${cls}">${chunk.slice(matchStart, matchEnd)}</mark>`;
+              firstInLine = false;
+              rawPos = matchEnd;
+              idx = decodedLower.indexOf(lowerQ, idx + qLen);
+            }
+            out += chunk.slice(rawPos);
           }
         }
       } else {
