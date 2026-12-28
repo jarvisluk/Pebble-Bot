@@ -440,6 +440,78 @@ func appendAgentEventJSON(dst []byte, e AgentEvent) ([]byte, bool) {
 	return append(dst, '}'), true
 }
 
+func appendProjectSyncNotifyPayloadJSON(dst []byte, p ProjectSyncNotifyPayload) ([]byte, bool) {
+	dst = append(dst, `{"projectId":`...)
+	dst = appendWSJSONString(dst, p.ProjectID)
+	if p.SourceNodeID != "" {
+		dst = append(dst, `,"sourceNodeId":`...)
+		dst = appendWSJSONString(dst, p.SourceNodeID)
+	}
+	if p.Source != "" {
+		dst = append(dst, `,"source":`...)
+		dst = appendWSJSONString(dst, p.Source)
+	}
+	if p.RefNamespace != "" {
+		dst = append(dst, `,"refNamespace":`...)
+		dst = appendWSJSONString(dst, p.RefNamespace)
+	}
+	if p.RelayMode != "" {
+		dst = append(dst, `,"relayMode":`...)
+		dst = appendWSJSONString(dst, p.RelayMode)
+	}
+	if p.RelayURL != "" {
+		dst = append(dst, `,"relayUrl":`...)
+		dst = appendWSJSONString(dst, p.RelayURL)
+	}
+	if p.CredEnvVar != "" {
+		dst = append(dst, `,"credEnvVar":`...)
+		dst = appendWSJSONString(dst, p.CredEnvVar)
+	}
+	if p.AutoPush != nil {
+		dst = append(dst, `,"autoPush":`...)
+		dst = strconv.AppendBool(dst, *p.AutoPush)
+	}
+	if p.AutoFetch != nil {
+		dst = append(dst, `,"autoFetch":`...)
+		dst = strconv.AppendBool(dst, *p.AutoFetch)
+	}
+	if p.IntervalSec != 0 {
+		dst = append(dst, `,"intervalSec":`...)
+		dst = strconv.AppendInt(dst, int64(p.IntervalSec), 10)
+	}
+	if p.ShadowWIP != nil {
+		dst = append(dst, `,"shadowWip":`...)
+		dst = strconv.AppendBool(dst, *p.ShadowWIP)
+	}
+	if p.ShadowWIPUntracked != nil {
+		dst = append(dst, `,"shadowWipUntracked":`...)
+		dst = strconv.AppendBool(dst, *p.ShadowWIPUntracked)
+	}
+	if p.AutoFastForward != "" {
+		dst = append(dst, `,"autoFastForward":`...)
+		dst = appendWSJSONString(dst, p.AutoFastForward)
+	}
+	if p.ExpectedRoot != "" {
+		dst = append(dst, `,"expectedRoot":`...)
+		dst = appendWSJSONString(dst, p.ExpectedRoot)
+	}
+	if len(p.UpdatedRefs) > 0 {
+		dst = append(dst, `,"updatedRefs":[`...)
+		for i, ref := range p.UpdatedRefs {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendWSJSONString(dst, ref)
+		}
+		dst = append(dst, ']')
+	}
+	if p.Timestamp != 0 {
+		dst = append(dst, `,"ts":`...)
+		dst = strconv.AppendInt(dst, p.Timestamp, 10)
+	}
+	return append(dst, '}'), true
+}
+
 func appendDesktopFastInputFrameJSON(dst []byte, f DesktopFastInputFrame) ([]byte, bool) {
 	dst = append(dst, '{')
 	if f.Slot != "" {
@@ -729,6 +801,24 @@ func marshalWSFrameTo(dst []byte, frameType string, payload any) ([]byte, error)
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
 				if out, ok := appendResultJSON(buf, *p); ok {
+					return append(out, '}'), nil
+				}
+			}
+		case ProjectSyncNotifyPayload:
+			buf := wsFrameBuf(dst, 192+len(frameType)+len(p.ProjectID)+len(p.SourceNodeID)+len(p.RelayURL))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `","payload":`...)
+			if out, ok := appendProjectSyncNotifyPayloadJSON(buf, p); ok {
+				return append(out, '}'), nil
+			}
+		case *ProjectSyncNotifyPayload:
+			if p != nil {
+				buf := wsFrameBuf(dst, 192+len(frameType)+len(p.ProjectID)+len(p.SourceNodeID)+len(p.RelayURL))
+				buf = append(buf, `{"type":"`...)
+				buf = append(buf, frameType...)
+				buf = append(buf, `","payload":`...)
+				if out, ok := appendProjectSyncNotifyPayloadJSON(buf, *p); ok {
 					return append(out, '}'), nil
 				}
 			}
@@ -1728,20 +1818,24 @@ func unmarshalRPCResult(data []byte) (Result, error) {
 }
 
 func marshalRawWSFrame(frame WSFrame) ([]byte, error) {
+	return appendRawWSFrameTo(nil, frame, false)
+}
+
+func appendRawWSFrameTo(dst []byte, frame WSFrame, trustValidJSON bool) ([]byte, error) {
 	if !isSafeWSJSONStringASCII(frame.Type) {
 		return json.Marshal(frame)
 	}
 	if len(frame.Payload) == 0 {
-		buf := make([]byte, 0, 11+len(frame.Type))
+		buf := wsFrameBuf(dst, 11+len(frame.Type))
 		buf = append(buf, `{"type":"`...)
 		buf = append(buf, frame.Type...)
 		buf = append(buf, `"}`...)
 		return buf, nil
 	}
-	if !json.Valid(frame.Payload) {
+	if !trustValidJSON && !json.Valid(frame.Payload) {
 		return json.Marshal(frame)
 	}
-	buf := make([]byte, 0, 22+len(frame.Type)+len(frame.Payload))
+	buf := wsFrameBuf(dst, 22+len(frame.Type)+len(frame.Payload))
 	buf = append(buf, `{"type":"`...)
 	buf = append(buf, frame.Type...)
 	buf = append(buf, `","payload":`...)
@@ -1846,11 +1940,21 @@ func unmarshalWSFrame(data []byte) (WSFrame, error) {
 }
 
 func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) error {
-	b, err := marshalRawWSFrame(frame)
+	bp := wsFrameBufPool.Get().(*[]byte)
+	b, err := appendRawWSFrameTo(*bp, frame, false)
 	if err != nil {
+		if cap(*bp) <= wsFrameBufMaxCap {
+			*bp = (*bp)[:0]
+			wsFrameBufPool.Put(bp)
+		}
 		return err
 	}
-	return w.writeBytesImmediate(ctx, b)
+	err = w.writeBytesImmediate(ctx, b)
+	if cap(b) <= wsFrameBufMaxCap {
+		*bp = b[:0]
+		wsFrameBufPool.Put(bp)
+	}
+	return err
 }
 func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payload any) error {
 	bp := wsFrameBufPool.Get().(*[]byte)
@@ -1918,6 +2022,7 @@ func (r *Registry) ServeWS(ctx context.Context, rawConn *websocket.Conn) {
 type pendingPromptFrame struct {
 	taskID    string
 	frame     WSFrame
+	wire      []byte
 	expiresAt time.Time
 }
 
@@ -1926,7 +2031,7 @@ var registryPendingPromptStore = struct {
 	byReg map[*Registry]map[string][]pendingPromptFrame
 }{byReg: make(map[*Registry]map[string][]pendingPromptFrame)}
 
-func (r *Registry) retainPendingPromptFrameLocked(nodeID, taskID string, frame WSFrame, grace time.Duration) {
+func (r *Registry) retainPendingPromptFrameLocked(nodeID, taskID string, frame WSFrame, wire []byte, grace time.Duration) {
 	ttl := grace + pendingPromptGraceBuffer
 	zzIf(grace <= 0, func() { ttl = defaultDisconnectGracePeriod + pendingPromptGraceBuffer })
 	now := time.Now()
@@ -1942,7 +2047,7 @@ func (r *Registry) retainPendingPromptFrameLocked(nodeID, taskID string, frame W
 	for _, pf := range existing {
 		zzIf(now.Before(pf.expiresAt), func() { kept = append(kept, pf) })
 	}
-	kept = append(kept, pendingPromptFrame{taskID: taskID, frame: frame, expiresAt: exp})
+	kept = append(kept, pendingPromptFrame{taskID: taskID, frame: frame, wire: wire, expiresAt: exp})
 	zzIf(len(kept) > maxPendingPromptFramesPerNode, func() { kept = append([]pendingPromptFrame(nil), kept[len(kept)-maxPendingPromptFramesPerNode:]...) })
 	byNode[nodeID] = kept
 	registryPendingPromptStore.mu.Unlock()
@@ -2099,7 +2204,13 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	}
 	wsc.markReady()
 	for i, pf := range pendingPrompts {
-		if werr := wsc.writeRawFrame(ctx, pf.frame); werr != nil {
+		var werr error
+		if len(pf.wire) > 0 {
+			werr = wsc.writeBytes(ctx, pf.wire)
+		} else {
+			werr = wsc.writeRawFrame(ctx, pf.frame)
+		}
+		if werr != nil {
 			r.requeuePendingPromptFrames(nodeID, pendingPrompts[i:])
 			r.handleWSDisconnect(nodeID, wsc)
 			return
@@ -2145,7 +2256,13 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			if json.Unmarshal(frame.Payload, &upd) == nil && strings.TrimSpace(upd.ID) == nodeID {
 				if _, _, _, _, latePrompts, _, chg, uerr := r.registerWSNode(upd, wsc, auth); uerr == nil {
 					for i, pf := range latePrompts {
-						if werr := wsc.writeRawFrame(connCtx, pf.frame); werr != nil {
+						var werr error
+						if len(pf.wire) > 0 {
+							werr = wsc.writeBytes(connCtx, pf.wire)
+						} else {
+							werr = wsc.writeRawFrame(connCtx, pf.frame)
+						}
+						if werr != nil {
 							r.requeuePendingPromptFrames(nodeID, latePrompts[i:])
 							return
 						}
@@ -2557,8 +2674,9 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 		nodeID string
 		wsc    *wsConn
 	}
+	var stackTargets [8]target
+	targets := stackTargets[:0]
 	r.mu.RLock()
-	var targets []target
 	for id, e := range r.nodes {
 		if id == exclude || e.ws == nil || !e.connected || e.info.IsIncompatible() {
 			continue
@@ -2578,10 +2696,21 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 	if len(targets) == 0 {
 		return 0
 	}
-	encoded, err := marshalWSFrame(FrameProjectSyncNotify, payload)
+	bp := wsFrameBufPool.Get().(*[]byte)
+	encoded, err := marshalWSFrameTo(*bp, FrameProjectSyncNotify, payload)
 	if err != nil {
+		if cap(*bp) <= wsFrameBufMaxCap {
+			*bp = (*bp)[:0]
+			wsFrameBufPool.Put(bp)
+		}
 		return 0
 	}
+	defer func() {
+		if cap(encoded) <= wsFrameBufMaxCap {
+			*bp = encoded[:0]
+			wsFrameBufPool.Put(bp)
+		}
+	}()
 	if len(targets) == 1 {
 		if err := targets[0].wsc.writeBytes(ctx, encoded); err == nil {
 			return 1
@@ -2982,7 +3111,7 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 	}
 }
 func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, payload any) {
-	frame, err := encodeWSFrame(frameType, payload)
+	wire, err := marshalWSFrame(frameType, payload)
 	if err != nil {
 		return
 	}
@@ -2994,17 +3123,17 @@ func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, p
 			var wsc *wsConn
 			zzIf(ok, func() { wsc = e.ws })
 			r.mu.Unlock()
-			zzIf(wsc != nil, func() { _ = wsc.writeRawFrame(context.Background(), frame) })
+			zzIf(wsc != nil, func() { _ = wsc.writeBytes(context.Background(), wire) })
 			return
 		}
 		wsc := e.ws
 		if wsc == nil {
-			zzIf(e.inGrace, func() { r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod) })
+			zzIf(e.inGrace, func() { r.retainPendingPromptFrameLocked(nodeID, taskID, WSFrame{Type: frameType}, wire, r.disconnectGracePeriod) })
 			r.mu.Unlock()
 			return
 		}
 		r.mu.Unlock()
-		if werr := wsc.writeRawFrame(context.Background(), frame); werr == nil {
+		if werr := wsc.writeBytes(context.Background(), wire); werr == nil {
 			return
 		}
 		r.mu.Lock()
@@ -3015,7 +3144,7 @@ func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, p
 			r.mu.Unlock()
 			continue
 		}
-		zzIf(ok2 && stillActive && (e2.inGrace || (e2.ws == wsc && r.disconnectGracePeriod > 0)), func() { r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod) })
+		zzIf(ok2 && stillActive && (e2.inGrace || (e2.ws == wsc && r.disconnectGracePeriod > 0)), func() { r.retainPendingPromptFrameLocked(nodeID, taskID, WSFrame{Type: frameType}, wire, r.disconnectGracePeriod) })
 		r.mu.Unlock()
 		return
 	}

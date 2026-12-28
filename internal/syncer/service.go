@@ -163,6 +163,7 @@ type Syncer struct {
 	peerPushMu,
 	peerPullMu map[string]*sync.Mutex
 	peerGzipOK                    map[string]bool
+	oversizedMu                   sync.RWMutex
 	peerOversizedSkip             map[peerOversizedSkipKey]peerOversizedSkipEntry
 	peerManifestCache             map[peerManifestCacheKey]peerManifestCacheEntry
 	peerPortableCache             map[string]peerPortableCacheEntry
@@ -464,8 +465,21 @@ func (s *Syncer) storeFileHash(rel string, size, mtimeUnix int64, sha string) {
 		return
 	}
 	s.fileHashMu.Lock()
-	if s.fileHashCache == nil || len(s.fileHashCache) >= fileHashCacheMaxEntries {
+	if s.fileHashCache == nil {
 		s.fileHashCache = make(map[string]fileHashCacheEntry, 256)
+	} else if _, exists := s.fileHashCache[rel]; !exists && len(s.fileHashCache) >= fileHashCacheMaxEntries {
+		// Evict a bounded batch (~1/8) instead of wiping the entire cache cliff.
+		evict := fileHashCacheMaxEntries / 8
+		if evict < 1 {
+			evict = 1
+		}
+		for k := range s.fileHashCache {
+			delete(s.fileHashCache, k)
+			evict--
+			if evict <= 0 {
+				break
+			}
+		}
 	}
 	s.fileHashCache[rel] = fileHashCacheEntry{
 		size:      size,
@@ -936,6 +950,14 @@ func (s *Syncer) recordAppliedRemotePortableETag(peerKey, etag string) {
 	s.mu.Unlock()
 }
 
+var syncerPortableHashBufPool = sync.Pool{
+	New: func() any {
+		b := new(bytes.Buffer)
+		b.Grow(4096)
+		return b
+	},
+}
+
 func computeStablePortableHash(bundle config.PortableBundle) string {
 	// Zero out volatile export-envelope fields (UpdatedAt is stamped with
 	// time.Now() on every ExportPortable call, and bots without a persisted
@@ -958,11 +980,24 @@ func computeStablePortableHash(bundle config.PortableBundle) string {
 			}
 		}
 	}
-	raw, err := json.Marshal(bundle)
+	buf := syncerPortableHashBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := json.NewEncoder(buf)
+	err := enc.Encode(bundle)
 	if err != nil {
+		if buf.Cap() <= 1<<20 {
+			syncerPortableHashBufPool.Put(buf)
+		}
 		return ""
 	}
+	raw := buf.Bytes()
+	if len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		raw = raw[:len(raw)-1]
+	}
 	sum := sha256.Sum256(raw)
+	if buf.Cap() <= 1<<20 {
+		syncerPortableHashBufPool.Put(buf)
+	}
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -1161,8 +1196,12 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 }
 
 func (s *Syncer) pullFilesAgainstManifest(ctx context.Context, cli *http.Client, base, tok, hostID string, store *state.Store, remoteManifest Manifest, localManifest *Manifest) (int, []string, error) {
-	verifiedDirs := make(map[string]bool, 16)
-	toApply := make([]FileEntry, 0)
+	var verifiedDirs map[string]bool
+	capHint := len(remoteManifest.Files)
+	if capHint > 64 {
+		capHint = 64
+	}
+	toApply := make([]FileEntry, 0, capHint)
 	forEachManifestCandidate(remoteManifest.Files, localManifest.Files, func(rf FileEntry, lf FileEntry, ok bool) {
 		if rf.UpdatedBy == "" {
 			rf.UpdatedBy = remoteManifest.HostID
@@ -1173,6 +1212,9 @@ func (s *Syncer) pullFilesAgainstManifest(ctx context.Context, cli *http.Client,
 			}
 		} else if rf.Deleted && store == nil {
 			return
+		}
+		if verifiedDirs == nil {
+			verifiedDirs = make(map[string]bool, 16)
 		}
 		if err := checkLocalFileOversized(s.cfg.ProjectRoot, rf.Path, verifiedDirs); errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
 			return
@@ -1526,7 +1568,12 @@ func (s *Syncer) PushToPeerWithOptions(ctx context.Context, client *http.Client,
 
 func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client, base, tok, hostID string, store *state.Store, localManifest *Manifest, remoteManifest Manifest) (int, []string, error) {
 	now := time.Now()
-	toPush := make([]FileEntry, 0)
+	capHint := len(localManifest.Files)
+	if capHint > 64 {
+		capHint = 64
+	}
+	toPush := make([]FileEntry, 0, capHint)
+	checkOversized := s.hasPeerOversizedSkips()
 	forEachManifestCandidate(localManifest.Files, remoteManifest.Files, func(lf, rf FileEntry, ok bool) {
 		if ok {
 			if fileEntryUpToDate(rf, lf) {
@@ -1535,7 +1582,7 @@ func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client,
 		} else if lf.Deleted && store == nil {
 			return
 		}
-		if s.isPeerFileOversizedSkipped(base, lf.Path, lf.SHA256, lf.Deleted, now) {
+		if checkOversized && s.isPeerFileOversizedSkipped(base, lf.Path, lf.SHA256, lf.Deleted, now) {
 			return
 		}
 		toPush = append(toPush, lf)
@@ -2455,22 +2502,37 @@ func (s *Syncer) recordPeerGzip(base string, resp *http.Response) {
 	s.mu.Unlock()
 }
 
+func (s *Syncer) hasPeerOversizedSkips() bool {
+	if s == nil {
+		return false
+	}
+	s.oversizedMu.RLock()
+	has := len(s.peerOversizedSkip) > 0
+	s.oversizedMu.RUnlock()
+	return has
+}
+
 func (s *Syncer) isPeerFileOversizedSkipped(base, relPath, sha256 string, deleted bool, now time.Time) bool {
 	if s == nil || base == "" || relPath == "" {
 		return false
 	}
 	key := peerOversizedSkipKey{peerBase: base, relPath: relPath}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.oversizedMu.RLock()
 	if s.peerOversizedSkip == nil {
+		s.oversizedMu.RUnlock()
 		return false
 	}
 	entry, ok := s.peerOversizedSkip[key]
+	s.oversizedMu.RUnlock()
 	if !ok {
 		return false
 	}
 	if !now.Before(entry.expiresAt) || entry.deleted != deleted || entry.sha256 != sha256 {
-		delete(s.peerOversizedSkip, key)
+		s.oversizedMu.Lock()
+		if cur, stillOK := s.peerOversizedSkip[key]; stillOK && (!now.Before(cur.expiresAt) || cur.deleted != deleted || cur.sha256 != sha256) {
+			delete(s.peerOversizedSkip, key)
+		}
+		s.oversizedMu.Unlock()
 		return false
 	}
 	return true
@@ -2481,8 +2543,8 @@ func (s *Syncer) recordPeerFileOversizedSkip(base, relPath, sha256 string, delet
 		return
 	}
 	key := peerOversizedSkipKey{peerBase: base, relPath: relPath}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.oversizedMu.Lock()
+	defer s.oversizedMu.Unlock()
 	if s.peerOversizedSkip == nil {
 		s.peerOversizedSkip = make(map[peerOversizedSkipKey]peerOversizedSkipEntry)
 	}
