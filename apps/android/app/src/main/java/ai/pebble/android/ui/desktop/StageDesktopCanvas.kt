@@ -61,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -326,8 +327,9 @@ internal fun StageDesktopCanvas(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val imeVisible = imeBottomPx > 0
+    val imeInsets = WindowInsets.ime
+    val imeBottomPx by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) } }
+    val imeVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     val isWindowFocused = LocalWindowInfo.current.isWindowFocused
     var hiddenFieldFocused by remember { mutableStateOf(false) }
     var wasImeVisibleForDesktop by remember { mutableStateOf(false) }
@@ -417,7 +419,8 @@ internal fun StageDesktopCanvas(
 
     Column(modifier = modifier.fillMaxSize().background(stageBg)) {
         val fullscreenCutoutModifier = if (isFullscreen) Modifier.displayCutoutPadding() else Modifier
-        if (store.activeDesktopTarget.temporary) {
+        val isTemporaryTarget by remember(store) { derivedStateOf { store.activeDesktopTarget.temporary } }
+        if (isTemporaryTarget) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

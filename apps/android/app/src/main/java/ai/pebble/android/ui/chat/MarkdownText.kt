@@ -34,6 +34,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,10 +75,24 @@ fun MarkdownText(
     color: Color? = null,
     useCache: Boolean = true,
     selectable: Boolean = true,
+    isStreaming: Boolean = false,
 ) {
     val p = LocalPalette.current
     val fg = color ?: p.text
-    val blocks = remember(text, L.lang, useCache) { MarkdownParser.parse(text, useCache = useCache) }
+    val langTag = L.lang
+    val blocks = remember(text, langTag, useCache) { MarkdownParser.parse(text, useCache = useCache) }
+    val closedCount = if (isStreaming) (blocks.size - 1).coerceAtLeast(0) else blocks.size
+    LaunchedEffect(blocks, p, fg, langTag, closedCount) {
+        if (closedCount > 0) {
+            MarkdownBlockCache.prewarmBlocksAsync(
+                blocks = blocks,
+                palette = p,
+                fg = fg,
+                langTag = langTag,
+                closedCount = closedCount,
+            )
+        }
+    }
     val parentUriHandler = LocalUriHandler.current
     val fileLinkHandler = LocalMarkdownFileLinkHandler.current
     val loopbackLinkHandler = LocalMarkdownLoopbackLinkHandler.current
@@ -102,13 +117,17 @@ fun MarkdownText(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val lastIdx = blocks.lastIndex
                 blocks.forEachIndexed { idx, block ->
-                    RenderMarkdownBlock(
-                        block = block,
-                        p = p,
-                        fg = fg,
-                        isFirst = idx == 0,
-                        useCache = useCache || idx < lastIdx,
-                    )
+                    val fp = remember(block) { fingerprintBlock(block) }
+                    key(fp, idx == 0) {
+                        RenderMarkdownBlock(
+                            block = block,
+                            p = p,
+                            fg = fg,
+                            isFirst = idx == 0,
+                            useCache = useCache || idx < lastIdx,
+                            isStreamingBlock = isStreaming && idx == lastIdx,
+                        )
+                    }
                 }
             }
         }
@@ -130,9 +149,10 @@ private fun RenderMarkdownBlock(
     fg: Color,
     isFirst: Boolean = true,
     useCache: Boolean,
+    isStreamingBlock: Boolean = false,
 ) {
     when (block) {
-        is MarkdownBlock.Code -> CodeCard(lang = block.lang, code = block.body)
+        is MarkdownBlock.Code -> CodeCard(lang = block.lang, code = block.body, isStreaming = isStreamingBlock)
         is MarkdownBlock.Math -> MathBlockView(expr = block.expr, color = fg)
         is MarkdownBlock.Details -> DetailsBlockView(summary = block.summary, initiallyOpen = block.isOpen) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -527,6 +547,7 @@ fun CodeCard(
     lang: String,
     code: String,
     modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
 ) {
     val p = LocalPalette.current
     val reducedMotion = rememberPebbleReducedMotion()
@@ -663,8 +684,12 @@ fun CodeCard(
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
         ) {
-            val highlighted = remember(code, lang, p) {
-                SyntaxHighlighter.highlight(code, lang, p)
+            val highlighted = remember(code, lang, p, isStreaming) {
+                if (isStreaming) {
+                    SyntaxHighlighter.highlightStreamingIncremental(code, lang, p)
+                } else {
+                    MarkdownBlockCache.getOrComputeCode(lang, code, p)
+                }
             }
             Text(
                 text = highlighted,

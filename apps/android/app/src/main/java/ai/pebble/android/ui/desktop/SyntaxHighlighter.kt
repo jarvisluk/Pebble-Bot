@@ -100,6 +100,16 @@ object SyntaxHighlighter {
     }
 
     private data class HighlightCacheKey(val lang: String, val paletteTag: Int, val code: String)
+    private data class StreamingPrefixEntry(
+        val lang: String,
+        val paletteTag: Int,
+        val prefix: String,
+        val annotated: AnnotatedString,
+    )
+
+    private const val MAX_STREAMING_PREFIX_ENTRIES = 8
+    private val streamingCacheLock = Any()
+    private val streamingCache = ArrayList<StreamingPrefixEntry>(MAX_STREAMING_PREFIX_ENTRIES)
 
     private val lineCacheLock = Any()
     private val lineCache = object : LinkedHashMap<HighlightCacheKey, AnnotatedString>(256, 0.75f, true) {
@@ -117,6 +127,7 @@ object SyntaxHighlighter {
     fun clearCache() {
         synchronized(lineCacheLock) { lineCache.clear() }
         synchronized(blockCacheLock) { blockCache.clear() }
+        synchronized(streamingCacheLock) { streamingCache.clear() }
     }
 
     private class CachedStyleState(
@@ -358,6 +369,180 @@ object SyntaxHighlighter {
             }
         }
         return ""
+    }
+
+    /**
+     * Incrementally highlights a streaming code block by reusing the already-highlighted
+     * prefix up to the last safe line boundary outside multiline strings/comments.
+     * Falls back to full [highlight] when the text is not a prefix append or when the
+     * language cannot be safely split.
+     */
+    fun highlightStreamingIncremental(code: String, rawLang: String, palette: PebblePalette): AnnotatedString {
+        if (code.isEmpty() || code.length > MAX_HIGHLIGHT_CHARS) return AnnotatedString(code)
+        val lang = LANG_ALIASES[rawLang] ?: normalizeLang(rawLang)
+        if (lang.isEmpty()) return AnnotatedString(code)
+        val palTag = resolvePaletteKey(palette)
+        val styles = stylesFor(palette, palTag)
+        val matched = synchronized(streamingCacheLock) {
+            var best: StreamingPrefixEntry? = null
+            for (i in streamingCache.indices) {
+                val e = streamingCache[i]
+                if (e.lang == lang && e.paletteTag == palTag &&
+                    code.length >= e.prefix.length &&
+                    code.startsWith(e.prefix) &&
+                    (best == null || e.prefix.length > best.prefix.length)
+                ) {
+                    best = e
+                }
+            }
+            best
+        }
+        val baseOffset = matched?.prefix?.length ?: 0
+        if (matched != null && baseOffset == code.length) {
+            return matched.annotated
+        }
+        val safeSplit = findSafeCodeSplitOffset(code, lang, baseOffset)
+        val prefixAnnotated: AnnotatedString
+        val prefixLen: Int
+        if (safeSplit > baseOffset) {
+            val delta = code.substring(baseOffset, safeSplit)
+            val deltaAnnotated = highlightNormalized(delta, lang, styles)
+            prefixAnnotated = if (matched != null && baseOffset > 0) {
+                buildAnnotatedString {
+                    append(matched.annotated)
+                    append(deltaAnnotated)
+                }
+            } else {
+                deltaAnnotated
+            }
+            prefixLen = safeSplit
+            val newPrefix = code.substring(0, safeSplit)
+            synchronized(streamingCacheLock) {
+                streamingCache.removeAll { it.lang == lang && it.paletteTag == palTag && newPrefix.startsWith(it.prefix) }
+                if (streamingCache.size >= MAX_STREAMING_PREFIX_ENTRIES) {
+                    streamingCache.removeAt(streamingCache.lastIndex)
+                }
+                streamingCache.add(0, StreamingPrefixEntry(lang, palTag, newPrefix, prefixAnnotated))
+            }
+        } else {
+            prefixAnnotated = matched?.annotated ?: AnnotatedString("")
+            prefixLen = baseOffset
+        }
+        if (prefixLen >= code.length) return prefixAnnotated
+        val tail = code.substring(prefixLen)
+        val tailAnnotated = highlightNormalized(tail, lang, styles)
+        return if (prefixLen == 0) {
+            tailAnnotated
+        } else {
+            buildAnnotatedString {
+                append(prefixAnnotated)
+                append(tailAnnotated)
+            }
+        }
+    }
+
+    private fun findSafeCodeSplitOffset(code: String, lang: String, startOffset: Int): Int {
+        val n = code.length
+        if (startOffset >= n) return startOffset
+        val isLineIndependent = lang == "yaml" || lang == "toml" || lang == "diff" ||
+            lang == "dockerfile" || lang == "makefile" || lang == "bash"
+        if (isLineIndependent) {
+            val lastNl = code.lastIndexOf('\n')
+            return if (lastNl >= startOffset) lastNl + 1 else startOffset
+        }
+        var safeSplit = startOffset
+        var i = startOffset
+        var inBlockComment = false
+        var inTripleDouble = false
+        var inTripleSingle = false
+        var inBacktick = false
+        while (i < n) {
+            val c = code[i]
+            if (inBlockComment) {
+                if (c == '*' && i + 1 < n && code[i + 1] == '/') {
+                    inBlockComment = false
+                    i += 2
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if (inTripleDouble) {
+                if (c == '\\' && i + 1 < n) { i += 2; continue }
+                if (c == '"' && i + 2 < n && code[i + 1] == '"' && code[i + 2] == '"') {
+                    inTripleDouble = false
+                    i += 3
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if (inTripleSingle) {
+                if (c == '\\' && i + 1 < n) { i += 2; continue }
+                if (c == '\'' && i + 2 < n && code[i + 1] == '\'' && code[i + 2] == '\'') {
+                    inTripleSingle = false
+                    i += 3
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if (inBacktick) {
+                if (c == '\\' && i + 1 < n) { i += 2; continue }
+                if (c == '`') inBacktick = false
+                i += 1
+                continue
+            }
+            if (c == '/' && i + 1 < n && code[i + 1] == '*') {
+                inBlockComment = true
+                i += 2
+                continue
+            }
+            if (c == '/' && i + 1 < n && code[i + 1] == '/') {
+                val nl = code.indexOf('\n', i + 2)
+                if (nl < 0) break
+                safeSplit = nl + 1
+                i = nl + 1
+                continue
+            }
+            if (lang == "python" && c == '#') {
+                val nl = code.indexOf('\n', i + 1)
+                if (nl < 0) break
+                safeSplit = nl + 1
+                i = nl + 1
+                continue
+            }
+            if (c == '"' && i + 2 < n && code[i + 1] == '"' && code[i + 2] == '"') {
+                inTripleDouble = true
+                i += 3
+                continue
+            }
+            if (c == '\'' && i + 2 < n && code[i + 1] == '\'' && code[i + 2] == '\'') {
+                inTripleSingle = true
+                i += 3
+                continue
+            }
+            if (c == '`') {
+                inBacktick = true
+                i += 1
+                continue
+            }
+            if (c == '"') {
+                i += 1
+                while (i < n) {
+                    if (code[i] == '\\' && i + 1 < n) { i += 2; continue }
+                    if (code[i] == '"') { i += 1; break }
+                    if (code[i] == '\n') break
+                    i += 1
+                }
+                continue
+            }
+            if (c == '\n') {
+                safeSplit = i + 1
+            }
+            i += 1
+        }
+        return safeSplit
     }
 
     fun highlight(code: String, rawLang: String, palette: PebblePalette): AnnotatedString {

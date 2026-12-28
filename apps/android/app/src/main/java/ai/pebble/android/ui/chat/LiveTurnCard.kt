@@ -776,11 +776,11 @@ private fun ProseTimelineBubble(
                 }
                 if (split.prefix.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MarkdownText(text = split.prefix, useCache = true)
-                        MarkdownText(text = split.tail, useCache = false)
+                        MarkdownText(text = split.prefix, useCache = true, isStreaming = false)
+                        MarkdownText(text = split.tail, useCache = false, isStreaming = true)
                     }
                 } else {
-                    MarkdownText(text = renderText, useCache = false)
+                    MarkdownText(text = renderText, useCache = false, isStreaming = true)
                 }
             } else {
                 MarkdownText(text = renderText, useCache = true)
