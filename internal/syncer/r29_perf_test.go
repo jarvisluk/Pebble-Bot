@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,13 +63,27 @@ func TestReadBoundedBodyPooled(t *testing.T) {
 }
 
 type failFirstCancelTransport struct {
-	started atomic.Int32
-	sawCtx  atomic.Int32
+	started      atomic.Int32
+	sawCtx       atomic.Int32
+	readyOnce    sync.Once
+	siblingReady chan struct{}
+}
+
+func newFailFirstCancelTransport() *failFirstCancelTransport {
+	return &failFirstCancelTransport{
+		siblingReady: make(chan struct{}),
+	}
 }
 
 func (rt *failFirstCancelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	n := rt.started.Add(1)
 	if n == 1 {
+		select {
+		case <-rt.siblingReady:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(2 * time.Second):
+		}
 		return &http.Response{
 			StatusCode:    http.StatusInternalServerError,
 			Header:        make(http.Header),
@@ -77,6 +92,7 @@ func (rt *failFirstCancelTransport) RoundTrip(req *http.Request) (*http.Response
 			Request:       req,
 		}, nil
 	}
+	rt.readyOnce.Do(func() { close(rt.siblingReady) })
 	select {
 	case <-req.Context().Done():
 		rt.sawCtx.Add(1)
@@ -95,7 +111,7 @@ func (rt *failFirstCancelTransport) RoundTrip(req *http.Request) (*http.Response
 func TestPullFilesAgainstManifest_CancelsSiblingsOnError(t *testing.T) {
 	root := t.TempDir()
 	s := &Syncer{cfg: &config.HubConfig{ProjectRoot: root}}
-	rt := &failFirstCancelTransport{}
+	rt := newFailFirstCancelTransport()
 	cli := &http.Client{Transport: rt}
 
 	remote := Manifest{HostID: "peer"}
@@ -139,7 +155,7 @@ func TestPushFilesAgainstManifest_CancelsSiblingsOnError(t *testing.T) {
 		})
 	}
 	s := &Syncer{cfg: &config.HubConfig{ProjectRoot: root}}
-	rt := &failFirstCancelTransport{}
+	rt := newFailFirstCancelTransport()
 	cli := &http.Client{Transport: rt}
 
 	start := time.Now()
