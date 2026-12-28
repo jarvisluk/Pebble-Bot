@@ -332,6 +332,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var noCloseBracketBefore = -1
     var noCloseParenBefore = -1
     var noCloseDollarBefore = -1
+    var noGtFrom = -1
     var unmatchedParenBase = -1
     var unmatchedParenLimit = -1
     var unmatchedParens: java.util.BitSet? = null
@@ -434,8 +435,13 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             val c1Lower = if (c1 in 'A'..'Z') (c1.code + 32).toChar() else c1
             if (c1Lower in 'a'..'z') {
                 val gtLimit = minOf(end, i + 514)
-                val rawGt = cleaned.indexOf('>', i + 2)
-                val gtIdx = if (rawGt in 0 until gtLimit) rawGt else -1
+                val gtIdx = if (noGtFrom >= 0 && i + 2 >= noGtFrom) {
+                    -1
+                } else {
+                    val rawGt = cleaned.indexOf('>', i + 2)
+                    if (rawGt < 0) noGtFrom = i + 2
+                    if (rawGt in 0 until gtLimit) rawGt else -1
+                }
                 if (gtIdx in 0 until end) {
                     if (c1Lower == 'b' && (cleaned[i + 2] == 'r' || cleaned[i + 2] == 'R')) {
                         if (matchBrTagEnd(cleaned, i, gtIdx)) { plainBuf.append('\n'); i = gtIdx + 1; continue }

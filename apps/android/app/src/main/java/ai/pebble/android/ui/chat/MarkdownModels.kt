@@ -223,7 +223,7 @@ object MarkdownParser {
         return res
     }
     private fun findSafeStreamingSplitOffset(cleaned: String, startOffset: Int): Int {
-        val n = cleaned.length; var pos = startOffset; var safeSplit = startOffset; var fenceChar = '\u0000'; var fenceLen = 0; var mathCloseDelim: String? = null; var inDetails = false
+        val n = cleaned.length; var pos = startOffset; var safeSplit = startOffset; var fenceChar = '\u0000'; var fenceLen = 0; var mathCloseDelim: String? = null; var inDetails = false; var detailsCloseIdx = -1
         while (pos < n) {
             val nl = cleaned.indexOf('\n', pos); if (nl == -1) break
             var s = pos; var e = nl
@@ -235,7 +235,7 @@ object MarkdownParser {
             } else if (mathCloseDelim != null) {
                 if (endsWithRange(cleaned, s, e, mathCloseDelim)) { mathCloseDelim = null }
             } else if (inDetails) {
-                if (s < e && indexOfTagIgnoreCase(cleaned, "</details>", s, e) >= 0) { inDetails = false }
+                if (detailsCloseIdx < nextPos) { inDetails = false; detailsCloseIdx = -1 }
             } else if (s == e) {
                 safeSplit = nextPos
             } else {
@@ -247,7 +247,12 @@ object MarkdownParser {
                     val closeDelim = if (c0 == '$') "$$" else "\\]"
                     if (!(e - s > 4 && endsWithRange(cleaned, s, e, closeDelim))) { mathCloseDelim = closeDelim }
                 } else if (c0 == '<') {
-                    if (matchDetailsOpenEnd(cleaned, s, e) >= 0 && indexOfTagIgnoreCase(cleaned, "</details>", s, e) < 0) { inDetails = true }
+                    val openEnd = matchDetailsOpenEnd(cleaned, s, e)
+                    if (openEnd >= 0) {
+                        val closeIdx = indexOfTagIgnoreCase(cleaned, "</details>", openEnd, n)
+                        if (closeIdx < 0) return safeSplit
+                        if (closeIdx >= nextPos) { inDetails = true; detailsCloseIdx = closeIdx }
+                    }
                 }
             }
             pos = nextPos
@@ -257,7 +262,6 @@ object MarkdownParser {
     private fun countLeadingChar(s: String, start: Int, end: Int, ch: Char): Int { var i = start; while (i < end && s[i] == ch) i++; return i - start }
     private fun isFenceCloseRange(s: String, start: Int, end: Int, ch: Char, minLen: Int): Boolean { if (end - start < minLen) return false; var i = start; while (i < end) { if (s[i] != ch) return false; i++ }; return true }
     private fun endsWithRange(s: String, start: Int, end: Int, suffix: String): Boolean { val len = suffix.length; if (end - start < len) return false; var i = 0; val base = end - len; while (i < len) { if (s[base + i] != suffix[i]) return false; i++ }; return true }
-    private fun hasCharInRange(s: String, start: Int, end: Int, ch: Char): Boolean { var i = start; while (i < end) { if (s[i] == ch) return true; i++ }; return false }
     private fun parseStreaming(cleaned: String, hasCrLf: Boolean = false, hasUnsafeTag: Boolean = false): List<MarkdownBlock> {
         var matchedIdx = -1
         var matchedEntry: StreamParseEntry? = null
@@ -377,6 +381,7 @@ object MarkdownParser {
         }
         var pos = 0
         var noDetailsClose = false
+        var nextPipeIdx = -2
         while (pos < n) {
             val lineEnd = nextLineEnd(pos)
             val nextPos = if (lineEnd < n) lineEnd + 1 else n
@@ -459,22 +464,12 @@ object MarkdownParser {
             if (c0 == '<' && !noDetailsClose) {
                 val openEnd = matchDetailsOpenEnd(cleaned, ts, te)
                 if (openEnd >= 0) {
-                    var closeLineEnd = -1
-                    var closeNextPos = -1
-                    var scan = pos
-                    while (scan < n) {
-                        val se = nextLineEnd(scan)
-                        val sNext = if (se < n) se + 1 else n
-                        if (indexOfTagIgnoreCase(cleaned, "</details>", scan, se) >= 0) {
-                            closeLineEnd = se
-                            closeNextPos = sNext
-                            break
-                        }
-                        scan = sNext
-                    }
-                    if (closeLineEnd < 0) {
+                    val closeIdx = indexOfTagIgnoreCase(cleaned, "</details>", openEnd, n)
+                    if (closeIdx < 0) {
                         noDetailsClose = true
                     } else {
+                        val closeLineEnd = nextLineEnd(closeIdx)
+                        val closeNextPos = if (closeLineEnd < n) closeLineEnd + 1 else n
                         flushPara(); flushList()
                         val isOpen = hasDetailsOpenAttr(cleaned, ts, openEnd)
                         val afterOpen = if (openEnd < te) cleaned.substring(openEnd, te) else ""
@@ -513,7 +508,14 @@ object MarkdownParser {
             if (c0 == '-' || c0 == '*' || c0 == '_' || c0 == '<') {
                 if (isRuleRange(cleaned, ts, te, c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); pos = nextPos; continue }
             }
-            val hasPipeInLine = if (nextPos < n) hasCharInRange(cleaned, ts, te, '|') else false
+            val hasPipeInLine = if (nextPos < n) {
+                if (nextPipeIdx != -1 && nextPipeIdx < ts) {
+                    nextPipeIdx = cleaned.indexOf('|', ts)
+                }
+                nextPipeIdx in ts until te
+            } else {
+                false
+            }
             if (hasPipeInLine) {
                 val alignEnd = nextLineEnd(nextPos)
                 val alignNext = if (alignEnd < n) alignEnd + 1 else n
@@ -530,9 +532,10 @@ object MarkdownParser {
                             val rts = trimStartIdx(cur, re)
                             val rte = trimEndIdx(rts, re)
                             if (rts == rte) break
-                            var rPipe = false
-                            for (k in rts until rte) { if (cleaned[k] == '|') { rPipe = true; break } }
-                            if (!rPipe) break
+                            if (nextPipeIdx != -1 && nextPipeIdx < rts) {
+                                nextPipeIdx = cleaned.indexOf('|', rts)
+                            }
+                            if (nextPipeIdx < 0 || nextPipeIdx >= rte) break
                             if (parseTableAlignmentsRange(cleaned, cur, re) != null) break
                             rows.add(splitTableCellsRange(cleaned, cur, re))
                             cur = rNext
