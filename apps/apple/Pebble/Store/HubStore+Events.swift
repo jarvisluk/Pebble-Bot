@@ -216,8 +216,11 @@ extension HubStore {
         if var steps = fresh.steps, !steps.isEmpty {
             for idx in steps.indices where steps[idx].seq <= 0 { steps[idx].seq = idx + 1 }; steps.sort { $0.seq < $1.seq }; fresh.steps = steps
         }
-        if (fresh.interimText ?? "").isEmpty, let t = fresh.text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
-            fresh.interimText = t; if (fresh.interimKind ?? "").isEmpty { fresh.interimKind = "prose" }; if (fresh.segmentSeq ?? 0) == 0 { fresh.segmentSeq = 1 }
+        if (fresh.interimText ?? "").isEmpty, let rawText = fresh.text, !rawText.isEmpty {
+            let t = fastTrimWhitespace(rawText)
+            if !t.isEmpty {
+                fresh.interimText = t; if (fresh.interimKind ?? "").isEmpty { fresh.interimKind = "prose" }; if (fresh.segmentSeq ?? 0) == 0 { fresh.segmentSeq = 1 }
+            }
         }
         setLiveTurn(botId, fresh)
     }
@@ -256,7 +259,10 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
-        let incomingClientId = isSyntheticLocalMessage(msg) ? "" : (msg.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let incomingClientId: String = {
+            guard !isSyntheticLocalMessage(msg), let raw = msg.clientMsgId, !raw.isEmpty else { return "" }
+            return fastTrimWhitespace(raw)
+        }()
         let matchedIdx: Int? = {
             guard let list = msgs[botId] else { return nil }
             if !msg.id.isEmpty, let byId = list.lastIndex(where: { $0.id == msg.id }) {
@@ -264,8 +270,8 @@ extension HubStore {
             }
             if !incomingClientId.isEmpty {
                 return list.lastIndex(where: {
-                    !isSyntheticLocalMessage($0) &&
-                    ($0.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == incomingClientId
+                    guard !isSyntheticLocalMessage($0), let raw = $0.clientMsgId, !raw.isEmpty else { return false }
+                    return fastTrimWhitespace(raw) == incomingClientId
                 })
             }
             return nil
@@ -616,10 +622,10 @@ extension HubStore {
                 let ctx = payload.contextTokens ?? 0
                 let win = payload.contextWindowTokens ?? 0
                 guard ctx > 0 || win > 0 else { break }
-                let payloadSid = (payload.sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let payloadSid = fastTrimWhitespace(payload.sessionId ?? "")
                 let curSess = bots[idx].session
-                let curId = (curSess?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let curSessionId = (curSess?.sessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let curId = fastTrimWhitespace(curSess?.id ?? "")
+                let curSessionId = fastTrimWhitespace(curSess?.sessionId ?? "")
                 let hasCurSid = !curId.isEmpty || !curSessionId.isEmpty
                 if !payloadSid.isEmpty && hasCurSid && curId != payloadSid && curSessionId != payloadSid {
                     break
@@ -912,9 +918,9 @@ extension HubStore {
             liveTurnHandoffTasks.removeValue(forKey: bid)?.cancel()
             flushPendingTurnChunks(for: bid)
             let nextAfterId = [payload.afterMessageId, payload.messageId]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .compactMap { $0.map(fastTrimWhitespace) }
                 .first { !$0.isEmpty }
-            let nextTurnId = (payload.turnId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextTurnId = fastTrimWhitespace(payload.turnId ?? "")
             guard nextAfterId != nil || !nextTurnId.isEmpty else { break }
             if let cur = liveTurns[bid] {
                 if !nextTurnId.isEmpty && isStaleLiveTurnEvent(current: cur, incomingTurnId: nextTurnId, incomingSessionId: payload.sessionId, incomingTurn: payload.turn) {

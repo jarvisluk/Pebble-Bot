@@ -125,12 +125,47 @@ enum MessageOutboxLogic {
         "cmsg_\(UUID().uuidString.lowercased())"
     }
 
+    @inline(__always)
+    private static func fastTrim(_ s: String) -> String {
+        let utf8 = s.utf8
+        guard !utf8.isEmpty else { return s }
+        @inline(__always)
+        func isASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0D) }
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+        let first = utf8[start]
+        let last = utf8[utf8.index(before: end)]
+        let firstIsWS = first < 0x80 ? isASCIIWS(first) : s.unicodeScalars[start].properties.isWhitespace
+        let lastIsWS = last < 0x80 ? isASCIIWS(last) : s.unicodeScalars[s.unicodeScalars.index(before: end)].properties.isWhitespace
+        if !firstIsWS && !lastIsWS { return s }
+        while start < end {
+            let b = utf8[start]
+            if b < 0x80 {
+                if isASCIIWS(b) { start = utf8.index(after: start) } else { break }
+            } else {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        while end > start {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b < 0x80 {
+                if isASCIIWS(b) { end = prev } else { break }
+            } else {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if start == end { return "" }
+        return String(utf8[start..<end]) ?? ""
+    }
+
     static func normalizedClientMsgId(of msg: ChatMessage) -> String? {
-        if let raw = msg.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            return raw
+        if let rawIn = msg.clientMsgId, !rawIn.isEmpty {
+            let raw = fastTrim(rawIn)
+            if !raw.isEmpty { return raw }
         }
         if msg.id.hasPrefix("local_") {
-            let tail = String(msg.id.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tail = fastTrim(String(msg.id.dropFirst(6)))
             return tail.isEmpty ? nil : tail
         }
         return nil
@@ -218,15 +253,15 @@ enum MessageOutboxLogic {
         serverSupportsClientMsgIDEcho: Bool = false
     ) -> Int? {
         guard !remote.isLocalOutboxPlaceholder, !isSyntheticLocalMessage(remote) else { return nil }
-        let rawCid = (remote.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCid = fastTrim(remote.clientMsgId ?? "")
         if !rawCid.isEmpty {
             let localId = OutboxEntry.localMessageId(for: rawCid)
-            return messages.firstIndex { m in
+            return messages.lastIndex { m in
                 m.id == localId || (m.isLocalOutboxPlaceholder && normalizedClientMsgId(of: m) == rawCid)
             }
         }
         if !remote.id.isEmpty,
-           let byServerId = messages.firstIndex(where: { $0.isLocalOutboxPlaceholder && $0.id == remote.id }) {
+           let byServerId = messages.lastIndex(where: { $0.isLocalOutboxPlaceholder && $0.id == remote.id }) {
             return byServerId
         }
         guard !serverSupportsClientMsgIDEcho, remote.role == "user" else { return nil }

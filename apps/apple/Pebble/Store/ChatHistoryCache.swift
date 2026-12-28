@@ -78,14 +78,48 @@ internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessa
     }
     list.append(msg)
 }
+@inline(__always)
+private func fastTrimCacheASCIIWS(_ s: String) -> String {
+    let utf8 = s.utf8
+    guard !utf8.isEmpty else { return s }
+    @inline(__always)
+    func isASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0D) }
+    var start = utf8.startIndex
+    var end = utf8.endIndex
+    let first = utf8[start]
+    let last = utf8[utf8.index(before: end)]
+    let firstIsWS = first < 0x80 ? isASCIIWS(first) : s.unicodeScalars[start].properties.isWhitespace
+    let lastIsWS = last < 0x80 ? isASCIIWS(last) : s.unicodeScalars[s.unicodeScalars.index(before: end)].properties.isWhitespace
+    if !firstIsWS && !lastIsWS { return s }
+    while start < end {
+        let b = utf8[start]
+        if b < 0x80 {
+            if isASCIIWS(b) { start = utf8.index(after: start) } else { break }
+        } else {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    while end > start {
+        let prev = utf8.index(before: end)
+        let b = utf8[prev]
+        if b < 0x80 {
+            if isASCIIWS(b) { end = prev } else { break }
+        } else {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    if start == end { return "" }
+    return String(utf8[start..<end]) ?? ""
+}
 func deduplicateDurableMessagesByClientMsgId(_ messages: [ChatMessage]) -> [ChatMessage] {
     guard messages.count > 1 else { return messages }
     var seen: [String: Int] = [:]
     var hasDup = false
     for (idx, m) in messages.enumerated() {
         guard !isSyntheticLocalMessage(m),
-              let raw = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { continue }
+              let rawIn = m.clientMsgId, !rawIn.isEmpty else { continue }
+        let raw = fastTrimCacheASCIIWS(rawIn)
+        guard !raw.isEmpty else { continue }
         if seen[raw] != nil {
             hasDup = true
             break
@@ -94,21 +128,24 @@ func deduplicateDurableMessagesByClientMsgId(_ messages: [ChatMessage]) -> [Chat
     }
     guard hasDup else { return messages }
     var indexByCid: [String: Int] = [:]
+    indexByCid.reserveCapacity(seen.count)
     var out: [ChatMessage] = []
     out.reserveCapacity(messages.count)
     for m in messages {
         if !isSyntheticLocalMessage(m),
-           let raw = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !raw.isEmpty {
-            if let existingPos = indexByCid[raw] {
-                var canon = out[existingPos]
-                if (canon.botReadAt ?? "").isEmpty, let readAt = m.botReadAt, !readAt.isEmpty { canon.botReadAt = readAt }
-                if canon.steered != true, m.steered == true { canon.steered = true }
-                if canon.replyTo == nil, let rt = m.replyTo { canon.replyTo = rt }
-                out[existingPos] = canon
-                continue
+           let rawIn = m.clientMsgId, !rawIn.isEmpty {
+            let raw = fastTrimCacheASCIIWS(rawIn)
+            if !raw.isEmpty {
+                if let existingPos = indexByCid[raw] {
+                    var canon = out[existingPos]
+                    if (canon.botReadAt ?? "").isEmpty, let readAt = m.botReadAt, !readAt.isEmpty { canon.botReadAt = readAt }
+                    if canon.steered != true, m.steered == true { canon.steered = true }
+                    if canon.replyTo == nil, let rt = m.replyTo { canon.replyTo = rt }
+                    out[existingPos] = canon
+                    continue
+                }
+                indexByCid[raw] = out.count
             }
-            indexByCid[raw] = out.count
         }
         out.append(m)
     }
@@ -129,7 +166,10 @@ func mergeFetchedMessages(
     var fetchedClientMsgIds = Set<String>()
     for m in dedupedFetched {
         if !m.id.isEmpty { fetchedIds.insert(m.id) }
-        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
+        if !isSyntheticLocalMessage(m), let rawCid = m.clientMsgId, !rawCid.isEmpty {
+            let cid = fastTrimCacheASCIIWS(rawCid)
+            if !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
+        }
     }
     var currentUpdatedById: [String: ChatMessage] = [:]
     if !updatedIds.isEmpty {

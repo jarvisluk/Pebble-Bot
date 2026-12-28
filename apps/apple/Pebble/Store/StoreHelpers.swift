@@ -2502,7 +2502,7 @@ func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> 
 }
 func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, collabMessageAt: ((Int) -> ChatMessage?)? = nil, live: LiveTurn?, isBusy: Bool, queuedCount: Int, isCompacting: Bool, deterministicAnchor: Bool = false) -> Int {
     guard !isCompacting else { return count }; let queued = max(0, queuedCount)
-    let targetAfterId = (live?.afterMessageId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let targetAfterId = fastTrimWhitespace(live?.afterMessageId ?? "")
     var afterBoundaryIdx = -1
     if !targetAfterId.isEmpty && count > 0 {
         for i in stride(from: count - 1, through: 0, by: -1) {
@@ -2525,11 +2525,16 @@ func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, colla
         let liveTurnNum = live.turn ?? 0; let hasTurn = liveTurnNum > 0
         let targetSession = live.sessionId ?? ""; func matchesSession(_ m: ChatMessage) -> Bool { targetSession.isEmpty || (m.sessionId ?? "") == targetSession }; func matchesSessionOrEmpty(_ m: ChatMessage) -> Bool { targetSession.isEmpty || (m.sessionId ?? "").isEmpty || (m.sessionId ?? "") == targetSession }
         func hasEarlierCurrentTurnEntry(before beforeIdx: Int) -> Bool { var i = beforeIdx - 1; while i >= 0 { if afterBoundaryIdx >= 0 && i <= afterBoundaryIdx { return true }; if let pm = messageAt(i) { guard pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card" else { return false }; guard matchesSessionOrEmpty(pm) else { return false }; if !hasTurn { return pm.role == "user" }; let pmTurn = pm.turn ?? 0; if pmTurn == liveTurnNum { return true }; if pm.role == "user" && (pmTurn > liveTurnNum || pmTurn == 0) { i -= 1; continue }; return false }; if let collabFirst = collabMessageAt?(i) { return hasTurn && matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum }; return false }; return false }
-        let startedDate = live.startedDate; var remainingQueued = queued
+        let startedMs: Int64? = {
+            if let sa = live.startedAt, sa > 0 { return sa }
+            if let d = live.startedDate { return Int64(d.timeIntervalSince1970 * 1000.0) }
+            return nil
+        }()
+        var remainingQueued = queued
         func isAtOrBeforeLiveStart(_ m: ChatMessage) -> Bool {
             if afterBoundaryIdx >= 0 || deterministicAnchor { return false }
-            guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }
-            return msgDate.timeIntervalSince(startedDate) <= 0
+            guard let startedMs, let msgMs = fastEpochMs(m.createdAt) else { return false }
+            return msgMs <= startedMs
         }
         var idx = count
         while idx > 0 {
@@ -2541,7 +2546,7 @@ func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, colla
                mTurn == liveTurnNum,
                matchesSession(m),
                !isAtOrBeforeLiveStart(m) { idx -= 1; continue }
-            if m.role == "user" { if m.steered == true { break }; if hasTurn && mTurn > liveTurnNum && matchesSession(m) { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue }; if (!hasTurn || mTurn == 0 || mTurn == liveTurnNum) && matchesSessionOrEmpty(m) { let afterLiveStart: Bool = { guard !deterministicAnchor, let startedDate, let msgDate = parseISO(m.createdAt) else { return false }; return msgDate.timeIntervalSince(startedDate) > 0.1 }(); let queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(before: idx - 1); if queuedByCount || afterLiveStart { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue } } }
+            if m.role == "user" { if m.steered == true { break }; if hasTurn && mTurn > liveTurnNum && matchesSession(m) { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue }; if (!hasTurn || mTurn == 0 || mTurn == liveTurnNum) && matchesSessionOrEmpty(m) { let afterLiveStart: Bool = { guard !deterministicAnchor, let startedMs, let msgMs = fastEpochMs(m.createdAt) else { return false }; return (msgMs - startedMs) > 100 }(); let queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(before: idx - 1); if queuedByCount || afterLiveStart { idx -= 1; if remainingQueued > 0 { remainingQueued -= 1 }; continue } } }
             break
         }
         return idx
