@@ -504,9 +504,6 @@ func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
 		{ID: "other", Name: "Other", Harness: "claude"},
 	}, nil)
 	defer h.Close()
-	// Use wall-clock time so GetContextStats' 30-day time.Now() cutoff does not drop
-	// rotations recorded by h.now() once the fixed newCacheTestHub date ages past 30 days.
-	h.setNowFunc(func() time.Time { return time.Now().UTC() })
 	defer closeRelease()
 
 	// Cross-bot private access must be denied.
@@ -674,9 +671,6 @@ func TestUniversalCompactExpandCompactedBlockSecurityAndModes(t *testing.T) {
 		{ID: "other", Name: "Other", Harness: "claude"},
 	}, nil)
 	defer h.Close()
-	// Use wall-clock time so GetContextStats' 30-day time.Now() cutoff does not drop
-	// rotations recorded by h.now() once the fixed newCacheTestHub date ages past 30 days.
-	h.setNowFunc(func() time.Time { return time.Now().UTC() })
 
 	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
 	tbMust(t, err)

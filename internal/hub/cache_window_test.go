@@ -106,7 +106,7 @@ func newCacheTestHub(t *testing.T, harnessImpl harness.Harness, bots []config.Bo
 	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "pebble.db"), MessagesDir: filepath.Join(tmp, "messages"), SessionContext: sc, Bots: bots}
 	h := New(cfg, store, msgStore, reg)
 	var clockMu sync.Mutex
-	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	h.setNowFunc(func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
