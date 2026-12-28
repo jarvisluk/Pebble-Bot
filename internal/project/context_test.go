@@ -116,7 +116,9 @@ func TestCollectProjectContextBudgetTruncation(t *testing.T) {
 func TestCollectProjectContextSurfacesDivergedAndWIPPeers(t *testing.T) {
 	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	nodeLocal := initTestRepo(t, map[string]string{"AGENTS.md": "# Rules\nKeep sync clean.\n"})
 	peerA := filepath.Join(t.TempDir(), "peerA")
 	peerB := filepath.Join(t.TempDir(), "peerB")

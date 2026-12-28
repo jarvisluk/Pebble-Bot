@@ -38,6 +38,9 @@ func mustChannelGit(t *testing.T, dir string, extraEnv []string, args ...string)
 }
 func initChannelRepo(t *testing.T, dir, file, content string) string {
 	t.Helper()
+	if sha, ok := cloneCommittedSingleFileTemplate(t, dir, file, content); ok {
+		return sha
+	}
 	tbMust(t, os.MkdirAll(dir, 0o755))
 	mustChannelGit(t, dir, nil, "init", "-b", "main")
 	tbMust(t, os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644))
@@ -99,8 +102,10 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 		t.Fatalf("expected server capability %q in %v", protocol.CapProjects, meta.Capabilities)
 	}
 	upstreamBare := filepath.Join(tmp, "upstream.git")
-	_ = os.MkdirAll(upstreamBare, 0o755)
-	mustChannelGit(t, upstreamBare, nil, "init", "--bare", "-b", "main")
+	if !cloneBareGitTemplate(t, upstreamBare) {
+		_ = os.MkdirAll(upstreamBare, 0o755)
+		mustChannelGit(t, upstreamBare, nil, "init", "--bare", "-b", "main")
+	}
 	localRepo := filepath.Join(tmp, "local-app")
 	rootSHA := initChannelRepo(t, localRepo, "README.md", "v1\n")
 	mustChannelGit(t, localRepo, nil, "remote", "add", "origin", upstreamBare)

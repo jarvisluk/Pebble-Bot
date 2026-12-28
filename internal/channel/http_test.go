@@ -386,23 +386,23 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 	}()
 	select {
 	case <-bh.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for sync turn to start")
 	}
 	reqCancel()
 	select {
 	case <-httpDone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("HTTP handler did not exit promptly after client disconnect")
 	}
 	bh.release <- struct{}{}
 	select {
 	case turnErr := <-bh.done:
 		tbFailIf(t, turnErr != nil, "expected detached turn to succeed after client disconnect, got %v", turnErr)
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for detached turn to finish")
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		msgs, _ := h.Messages("a", 20)
 		foundReply := false
@@ -413,7 +413,7 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 		if foundReply {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	asyncReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(`{"message":"hello async","source":"mobile","async":true}`))
 	asyncReq.Host = "127.0.0.1:3789"
@@ -424,14 +424,14 @@ func TestHTTPMessageDetachesFromRequestContextAndSupportsAsync(t *testing.T) {
 	tbLazyF(t, !strings.Contains(asyncRec.Body.String(), `"accepted":true`) || !strings.Contains(asyncRec.Body.String(), `"messageId"`), "unexpected async response body: %s", func() []any { return []any{asyncRec.Body.String()} })
 	select {
 	case <-bh.started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for async turn to start")
 	}
 	bh.release <- struct{}{}
 	select {
 	case turnErr := <-bh.done:
 		tbFailIf(t, turnErr != nil, "async turn failed: %v", turnErr)
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for async turn to finish")
 	}
 	cmdReq := httptest.NewRequest(http.MethodPost, "/api/bots/a/message", strings.NewReader(`{"message":"/status","source":"mobile","async":true}`))

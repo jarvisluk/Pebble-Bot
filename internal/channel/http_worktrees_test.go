@@ -14,15 +14,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func initChannelTestGitRepo(t *testing.T, dir string) {
 	t.Helper()
+	if _, ok := cloneCommittedSingleFileTemplate(t, dir, "shared.txt", "v1\n"); ok {
+		return
+	}
 	tbMust(t, os.MkdirAll(dir, 0o755))
 	run := func(args ...string) {
 		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, args...)...)
 		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@local", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@local")
 		out, err := cmd.CombinedOutput()
 		tbFailIf(t, err != nil, "git %v: %v\n%s", args, err, string(out))
@@ -79,13 +81,7 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 		Members []state.BotTask `json:"members"`
 	}
 	_ = json.Unmarshal(mRec.Body.Bytes(), &mDoc)
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if tk, _ := h.GetTask(mDoc.Members[0].ID); tk != nil && tk.Status == state.TaskStatusCompleted {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	_, _ = h.WaitTask(context.Background(), mDoc.Members[0].ID)
 	if diffRec := doReq(http.MethodGet, "/api/ripples/"+rip.ID+"/members/editor/diff", "master-secret", ""); diffRec.Code != http.StatusOK || !strings.Contains(diffRec.Body.String(), "shared.txt") {
 		t.Fatalf("GET member diff = %d %s", diffRec.Code, diffRec.Body.String())
 	}

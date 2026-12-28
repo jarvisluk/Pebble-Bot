@@ -24,12 +24,12 @@ func initTempGitRepo(tb testing.TB, dir, seed string) {
 			tb.Fatalf("git %v failed: %v\n%s", args, err, out)
 		}
 	}
-	run("init", "-b", "main")
-	run("config", "user.name", "Stress")
-	run("config", "user.email", "stress@example.com")
+	if !cloneEmptyGitTemplate(tb, dir) {
+		run("init", "-b", "main")
+	}
 	tbMust(tb, os.WriteFile(filepath.Join(dir, "README.md"), []byte(seed+"\n"), 0o644))
 	run("add", ".")
-	run("commit", "-m", "chore: init "+seed)
+	run("-c", "user.name=Stress", "-c", "user.email=stress@example.com", "commit", "-m", "chore: init "+seed)
 }
 func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.Hub, srvA *httptest.Server, repos []string) {
 	tb.Helper()
@@ -66,12 +66,10 @@ func setupPeerMirrorStressEnv(tb testing.TB, projectCount int) (hubA, hubB *hub.
 				initErrs[idx] = err
 				return
 			}
-			for _, args := range [][]string{
-				{"init", "-b", "main"},
-			} {
-				full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, args...)
+			if !cloneEmptyGitTemplate(tb, dir) {
+				full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-C", dir}, "init", "-b", "main")
 				if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
-					initErrs[idx] = fmt.Errorf("git %v: %v\n%s", args, err, out)
+					initErrs[idx] = fmt.Errorf("git init: %v\n%s", err, out)
 					return
 				}
 			}

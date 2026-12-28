@@ -25,7 +25,9 @@ func testRunGit(t *testing.T, dir string, args ...string) string {
 func initTestRepo(t *testing.T, initialFiles map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	testRunGit(t, dir, "init", "-b", "main")
+	if !cloneProjectEmptyGitTemplate(t, dir) {
+		testRunGit(t, dir, "init", "-b", "main")
+	}
 	for name, content := range initialFiles {
 		full := filepath.Join(dir, name)
 		tbMust(t, os.MkdirAll(filepath.Dir(full), 0o755))
@@ -85,7 +87,9 @@ func TestMirrorManagerEnsureDeleteAndPathTraversal(t *testing.T) {
 func TestMirrorUpstreamCloneFetchAndCredentialNonLeakage(t *testing.T) {
 	ctx, upRoot := context.Background(), t.TempDir()
 	upBare := filepath.Join(upRoot, "github-repo.git")
-	testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
+	if !cloneProjectBareGitTemplate(t, upBare) {
+		testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
+	}
 	testRunGit(t, upBare, "config", "http.receivepack", "true")
 	seed := initTestRepo(t, map[string]string{"README.md": "hello upstream\n"})
 	rootSHA := testRunGit(t, seed, "rev-parse", "HEAD")

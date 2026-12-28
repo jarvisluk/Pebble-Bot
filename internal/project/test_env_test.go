@@ -8,5 +8,8 @@ import (
 
 func TestMain(m *testing.M) {
 	testenv.ScrubHostEnv()
-	os.Exit(m.Run())
+	initProjectGitFixtureEnv()
+	code := m.Run()
+	cleanupProjectGitFixtures()
+	os.Exit(code)
 }

@@ -20,7 +20,9 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 		t.Fatalf("ComputeRefsDigest(non-git) = %v, want ErrNotGitRepo", err)
 	}
 	unborn := t.TempDir()
-	testRunGit(t, unborn, "init", "-b", "main")
+	if !cloneProjectEmptyGitTemplate(t, unborn) {
+		testRunGit(t, unborn, "init", "-b", "main")
+	}
 	if d, err := ComputeRefsDigest(ctx, unborn); err != nil || d != "" {
 		t.Fatalf("ComputeRefsDigest(unborn) = (%q, %v), want empty", d, err)
 	}
@@ -59,7 +61,9 @@ func TestProbeRepoAndDigestAndBusyLocks(t *testing.T) {
 func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 	t.Parallel()
 	ctx, extBare := context.Background(), filepath.Join(t.TempDir(), "ext-relay.git")
-	testRunGit(t, "", "init", "--bare", extBare)
+	if !cloneProjectBareGitTemplate(t, extBare) {
+		testRunGit(t, "", "init", "--bare", extBare)
+	}
 	nodeA, nodeB := initTestRepo(t, map[string]string{"file.txt": "v1\n"}), filepath.Join(t.TempDir(), "nodeB")
 	testRunGit(t, "", "clone", nodeA, nodeB)
 	const customNS = "refs/heads/pebble"
@@ -95,7 +99,9 @@ func TestExternalBareRelayAmendForcePushAndCustomNamespace(t *testing.T) {
 func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	repo := initTestRepo(t, map[string]string{"app.go": "package app\n// clean\n", ".env": "PLACEHOLDER=1\n", "config/bots.json": "{}\n", "opencode.json": "{}\n"})
 	_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n// dirty wip edit\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(repo, ".env"), []byte("API_KEY=super-secret-env\n"), 0o600)
@@ -126,7 +132,9 @@ func TestShadowWIPExcludesSensitiveAndUntrackedFiles(t *testing.T) {
 func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	nodeA := initTestRepo(t, map[string]string{"a.txt": "base\n"})
 	baseSHA := testRunGit(t, nodeA, "rev-parse", "HEAD")
 	testRunGit(t, nodeA, "branch", "dev")
@@ -182,7 +190,9 @@ func TestAutoFastForwardLevels0_1_2AndDivergenceSafety(t *testing.T) {
 func TestCheckoutProjectDualRemoteAndFallback(t *testing.T) {
 	t.Parallel()
 	ctx, upBare := context.Background(), filepath.Join(t.TempDir(), "upstream.git")
-	testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
+	if !cloneProjectBareGitTemplate(t, upBare) {
+		testRunGit(t, "", "init", "--bare", "-b", "main", upBare)
+	}
 	seed := initTestRepo(t, map[string]string{"readme.md": "upstream v1\n"})
 	rootSHA := testRunGit(t, seed, "rev-parse", "HEAD")
 	testRunGit(t, seed, "remote", "add", "origin", upBare)
@@ -253,7 +263,9 @@ func TestProbeRepoAndBusyOnLinkedWorktree(t *testing.T) {
 }
 func TestSecurityHardeningFSMonitorShadowWIPSubdirAndDFSwitch(t *testing.T) {
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	repo, marker := initTestRepo(t, map[string]string{"sub/work.go": "package sub\n// v1\n", ".env": "SAFE=1\n", "dir[1]/.env": "SAFE=2\n"}), filepath.Join(t.TempDir(), "fsmonitor-ran")
 	testRunGit(t, repo, "config", "core.fsmonitor", "sh -c 'touch "+marker+"'")
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.fsmonitor=sh -c \"touch "+marker+"\"'")
@@ -288,7 +300,9 @@ func TestSecurityHardeningFSMonitorShadowWIPSubdirAndDFSwitch(t *testing.T) {
 }
 func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "relay.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	seed := initTestRepo(t, map[string]string{"file.txt": "base\n"})
 	mainSHA := testRunGit(t, seed, "rev-parse", "HEAD")
 	testRunGit(t, seed, "checkout", "-b", "foo/bar")
@@ -322,7 +336,9 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
 	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	nodeA, nodeB := initTestRepo(t, map[string]string{"a.txt": "base\n"}), filepath.Join(t.TempDir(), "nodeB")
 	testRunGit(t, "", "clone", nodeA, nodeB)
 	testRunGit(t, nodeA, "checkout", "-b", "feat/auto-sync")
@@ -377,7 +393,9 @@ func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
 func TestShadowWIPIncludeUntrackedFiltersIgnoredSensitiveAndLargeFiles(t *testing.T) {
 	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 	repo := initTestRepo(t, map[string]string{
 		"app.go":     "package app\n// clean\n",
 		".gitignore": "ignored.log\nbuild/\n",
@@ -448,7 +466,9 @@ func TestShadowWIPIncludeUntrackedFiltersIgnoredSensitiveAndLargeFiles(t *testin
 func TestResolveLatestBranchRef(t *testing.T) {
 	t.Parallel()
 	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
-	testRunGit(t, "", "init", "--bare", bare)
+	if !cloneProjectBareGitTemplate(t, bare) {
+		testRunGit(t, "", "init", "--bare", bare)
+	}
 
 	nodeLocal := initTestRepo(t, map[string]string{"file.txt": "base\n"})
 	baseSHA := testRunGit(t, nodeLocal, "rev-parse", "HEAD")
