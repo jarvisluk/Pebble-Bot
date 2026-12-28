@@ -448,6 +448,8 @@ type Hub struct {
 	stageMu                                                      sync.RWMutex
 	latestStages                                                 map[string]*state.StageRef
 	stageGen                                                     map[string]uint64
+	composerPredMu                                               sync.Mutex
+	composerPreds                                                map[string]*composerPredState
 	botStatsMu                                                   sync.RWMutex
 	botStats                                                     map[string]botStatusStats
 	botStatsGen                                                  map[string]uint64
@@ -801,6 +803,7 @@ func (h *Hub) Close() {
 		taskBaseCancel()
 	}
 	h.cancelAllCacheProbes()
+	h.cancelAllComposerPredictionsSilent()
 	h.stopAllWakeupTimers()
 	h.cleanupTaskWakeCoalescer()
 	h.closeMCPCatalogCache()

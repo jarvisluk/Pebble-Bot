@@ -573,6 +573,7 @@ extension HubStore {
                 }
             }
             pushIncoming(bid, m)
+            _ = ComposerPredictionLogic.clearStaleOnMessage(m, in: &bots)
         case let .messageUpdated(bid, m): updateIncoming(bid, m)
         case let .liveUsage(payload):
             guard let bid = payload.botId, !bid.isEmpty, let idx = botIndex(for: bid) else { break }
@@ -603,6 +604,8 @@ extension HubStore {
                     bots[idx].session = sess
                 }
             }
+        case let .composerPrediction(pred):
+            _ = ComposerPredictionLogic.applyEvent(pred, to: &bots)
         case let .botStatus(st):
             flushPendingTurnChunks(for: st.id)
             let prevQueued = bot(for: st.id)?.queuedItems

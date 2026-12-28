@@ -72,6 +72,7 @@ export function createInitialState() {
     rippleDiffId: null,
     rippleTimelineOpen: false,
     defaultRunningSendMode: 'steer',
+    composerPredictionsEnabled: true,
     workspaceSandbox: true,
     hidIdleYield: true,
     isolatedBrowser: true,

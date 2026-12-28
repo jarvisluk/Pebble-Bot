@@ -227,6 +227,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                 onHeightPxChanged = { h -> if (h > 0 && h != composerHeightPx) { composerHeightPx = h } },
                 replyTo = replyingTo,
                 onCancelReply = { replyingTo = null },
+                allowComposerPrediction = true,
             )
             val searchOverlayVisible = searchActive && searchListVisible && searchQuery.isNotBlank(); val jumpBottomOffset by animateDpAsState(targetValue = with(density) { composerHeightPx.toDp() } + 4.dp, animationSpec = tween(durationMillis = 160), label = "jumpBtnOffset"); JumpToLatestButton(store = store, visible = didInitialScroll && !searchOverlayVisible && !isJumpingToLatest && shouldShowJumpToLatest(entriesBelow, newCount), count = newCount, onClick = ::jumpToLatest, modifier = Modifier .align(Alignment.BottomEnd) .padding(end = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar), bottom = jumpBottomOffset))
             androidx.compose.animation.AnimatedVisibility(visible = searchOverlayVisible, enter = fadeIn(tween(150)), exit = fadeOut(tween(120))) { ChatSearchResults(store = store, botName = botName, query = searchQuery.trim(), status = searchStatus, hits = searchHits, current = searchCurrent, onSelect = ::jumpToHit) }

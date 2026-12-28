@@ -513,6 +513,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	}
 	if !isSyntheticCompactSource(opts) {
 		h.cancelIdleCompactTimer(lane, "new_user_turn")
+		h.ClearComposerPrediction(botID)
 	}
 	slash := isSlashPrompt(prompt)
 	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {

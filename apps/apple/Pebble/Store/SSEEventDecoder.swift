@@ -86,6 +86,7 @@ enum DecodedSSEEvent {
     case message(botId: String, message: ChatMessage)
     case messageUpdated(botId: String, message: ChatMessage)
     case botStatus(BotStatus)
+    case composerPrediction(ComposerPrediction)
     case liveUsage(SSELiveUsagePayload)
     case toolUse(SSEToolUsePayload)
     case turnChunk(SSETurnChunkPayload, rawSegmentsData: Data?)
@@ -1175,6 +1176,10 @@ enum SSEEventDecoder {
             return decodeFrame(BotStatus.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botStatus(env.payload))
             }
+        case "composer_prediction":
+            return decodeFrame(ComposerPrediction.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .composerPrediction(env.payload))
+            }
         case "live_usage":
             return decodeFrame(SSELiveUsagePayload.self, from: rawData, using: decoder) { env in
                 DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .liveUsage(env.payload))
@@ -1382,7 +1387,7 @@ enum SSEEventDecoder {
 
     static func decode(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
         switch event {
-        case "message", "message_updated", "bot_status", "live_usage", "tool_use", "turn_chunk", "turn_plan", "bot_created", "bot_deleted", "bot_trash_updated":
+        case "message", "message_updated", "bot_status", "composer_prediction", "live_usage", "tool_use", "turn_chunk", "turn_plan", "bot_created", "bot_deleted", "bot_trash_updated":
             return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
         case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
             return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
@@ -1646,6 +1651,8 @@ struct SSEFrameParser {
             if bytesEqual(p, 14, "task_completed") { return "task_completed" }
         case 15:
             if bytesEqual(p, 15, "message_updated") { return "message_updated" }
+        case 19:
+            if bytesEqual(p, 19, "composer_prediction") { return "composer_prediction" }
         default:
             break
         }

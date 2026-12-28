@@ -969,8 +969,10 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
 		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
-		CoordinatorCanApprove:           cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
-		CoordinatorCanApproveUpdatedAt:  h.cfg.CoordinatorCanApproveUpdatedAt,
+		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
+		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
+		ComposerPredictionsEnabledUpdatedAt: h.cfg.ComposerPredictionsEnabledUpdatedAt,
 		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
 		Memory:                          cloneMemoryConfig(h.cfg.Memory),
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
@@ -1013,8 +1015,10 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
 		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
-		CoordinatorCanApprove:           cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
-		CoordinatorCanApproveUpdatedAt:  h.cfg.CoordinatorCanApproveUpdatedAt,
+		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
+		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
+		ComposerPredictionsEnabledUpdatedAt: h.cfg.ComposerPredictionsEnabledUpdatedAt,
 		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
 		Memory:                          cloneMemoryConfig(h.cfg.Memory),
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
@@ -1131,8 +1135,10 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
 		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
 		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
-		CoordinatorCanApprove:           cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
-		CoordinatorCanApproveUpdatedAt:  h.cfg.CoordinatorCanApproveUpdatedAt,
+		CoordinatorCanApprove:               cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:      h.cfg.CoordinatorCanApproveUpdatedAt,
+		ComposerPredictionsEnabled:          cloneBoolPtrHub(h.cfg.ComposerPredictionsEnabled),
+		ComposerPredictionsEnabledUpdatedAt: h.cfg.ComposerPredictionsEnabledUpdatedAt,
 		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
 		Memory:                          cloneMemoryConfig(h.cfg.Memory),
 		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
@@ -1328,6 +1334,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	defPermChanged := plan.Changes.DefaultPermissionMode
 	defRunSendChanged := plan.Changes.DefaultRunningSendMode
 	coordApproveChanged := plan.Changes.CoordinatorCanApprove
+	composerPredChanged := plan.Changes.ComposerPredictionsEnabled
 	bgModelChanged := plan.Changes.BackgroundModel
 	voicePolishModelChanged := plan.Changes.VoicePolishModel
 	voiceASRChanged := plan.Changes.VoiceASR
@@ -1502,6 +1509,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		rem.lane.waitStopped()
 		h.InvalidateBotStatusCache(rem.botID)
 		h.InvalidateBotCommandsCache(rem.botID)
+		h.deleteComposerPredictionState(rem.botID)
 		h.stageMu.Lock()
 		delete(h.latestStages, rem.botID)
 		if h.stageGen == nil {
@@ -1524,7 +1532,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 	if customHarnessesChanged {
 		harness.InvalidateDetectCache()
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged) {
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || subWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || composerPredChanged || memChanged || bgModelChanged || voicePolishModelChanged || voiceASRChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()
@@ -1604,6 +1612,9 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 				actor = "peer"
 			}
 			h.ScheduleConfigSnapshot("sync", actor, summarizePortableApplyResult(res))
+		}
+		if composerPredChanged && !h.ComposerPredictionsEnabled() {
+			h.ClearAllComposerPredictions()
 		}
 	}
 	return res, cfgSnap, nil

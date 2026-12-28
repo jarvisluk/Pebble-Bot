@@ -1375,4 +1375,60 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         hub.expandedBubbleIds.remove("msg-long-42")
         XCTAssertFalse(hub.expandedBubbleIds.contains("msg-long-42"))
     }
+
+    func testComposerPredictionLogicAndSSEDecode() throws {
+        var bots = [
+            BotStatus(
+                id: "alpha",
+                name: "Alpha",
+                busy: false,
+                queued: 0,
+                session: SessionRecord(id: "ses_1", sessionId: "ses_1")
+            )
+        ]
+
+        // 1. SSE decode of composer_prediction event
+        let raw = Data(#"{"seq":42,"type":"composer_prediction","botId":"alpha","payload":{"botId":"alpha","sessionId":"ses_1","messageId":"msg_2","text":"先部署 staging 验证","epoch":5}}"#.utf8)
+        let frame = SSEEventDecoder.decode(event: "composer_prediction", rawData: raw, decoder: JSONDecoder())
+        guard case let .composerPrediction(pred) = frame?.event else {
+            return XCTFail("expected composerPrediction SSE event, got \(String(describing: frame?.event))")
+        }
+        XCTAssertEqual(pred.botId, "alpha")
+        XCTAssertEqual(pred.text, "先部署 staging 验证")
+        XCTAssertEqual(pred.epoch, 5)
+
+        // 2. Apply event & resolve only when empty, enabled, idle, and matching latest assistant msg
+        XCTAssertTrue(ComposerPredictionLogic.applyEvent(pred, to: &bots))
+        let asstMsg = ChatMessage(id: "msg_2", botId: "alpha", sessionId: "ses_1", role: "assistant", text: "Deploy staging or prod?")
+        XCTAssertEqual(
+            ComposerPredictionLogic.resolve(
+                enabled: true, bot: bots[0], draft: "", attachmentCount: 0,
+                isBusy: false, queuedCount: 0, voiceBusy: false, latestVisibleMessage: asstMsg
+            ),
+            "先部署 staging 验证"
+        )
+        XCTAssertEqual(
+            ComposerPredictionLogic.resolve(
+                enabled: false, bot: bots[0], draft: "", attachmentCount: 0,
+                isBusy: false, queuedCount: 0, voiceBusy: false, latestVisibleMessage: asstMsg
+            ),
+            ""
+        )
+        XCTAssertEqual(
+            ComposerPredictionLogic.resolve(
+                enabled: true, bot: bots[0], draft: "a", attachmentCount: 0,
+                isBusy: false, queuedCount: 0, voiceBusy: false, latestVisibleMessage: asstMsg
+            ),
+            ""
+        )
+
+        // 3. Stale lower epoch ignored; newer empty prediction clears; user message clears
+        let stale = ComposerPrediction(botId: "alpha", sessionId: "ses_1", messageId: "msg_1", text: "old", epoch: 4)
+        XCTAssertFalse(ComposerPredictionLogic.applyEvent(stale, to: &bots))
+        XCTAssertEqual(bots[0].composerPrediction?.text, "先部署 staging 验证")
+
+        let userMsg = ChatMessage(id: "msg_3", botId: "alpha", sessionId: "ses_1", role: "user", text: "go ahead")
+        XCTAssertTrue(ComposerPredictionLogic.clearStaleOnMessage(userMsg, in: &bots))
+        XCTAssertNil(bots[0].composerPrediction)
+    }
 }

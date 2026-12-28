@@ -294,6 +294,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	}
 	h.InvalidateBotStatusCache(botID)
 	h.InvalidateBotCommandsCache(botID)
+	h.deleteComposerPredictionState(botID)
 	h.stageMu.Lock()
 	delete(h.latestStages, botID)
 	if h.stageGen == nil {

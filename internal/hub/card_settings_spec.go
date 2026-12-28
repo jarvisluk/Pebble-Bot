@@ -107,6 +107,8 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "enum", labelKey: "permDefaultMode", choices: permModeChoices}, nil
 	case "defaults.runningSendMode":
 		return cardSettingSpec{control: "enum", labelKey: "runningSendModeLabel", choices: runningSendModeChoices}, nil
+	case "defaults.composerPredictionsEnabled":
+		return cardSettingSpec{control: "bool", labelKey: "composerPredictionsLabel"}, nil
 	case "bot.harness":
 		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotHarness", allowEmpty: false, isBotScoped: true}, nil
 	case "bot.model":

@@ -1627,8 +1627,10 @@ type HubConfig struct {
 	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
 	CoordinatorCanApprove           *bool                   `json:"coordinatorCanApprove,omitempty"`
 	CoordinatorCanApproveUpdatedAt  string                  `json:"coordinatorCanApproveUpdatedAt,omitempty"`
-	StrictHarnessIsolation          *bool                   `json:"strictHarnessIsolation,omitempty"`
-	StrictHarnessIsolationUpdatedAt string                  `json:"strictHarnessIsolationUpdatedAt,omitempty"`
+	StrictHarnessIsolation              *bool                   `json:"strictHarnessIsolation,omitempty"`
+	StrictHarnessIsolationUpdatedAt     string                  `json:"strictHarnessIsolationUpdatedAt,omitempty"`
+	ComposerPredictionsEnabled          *bool                   `json:"composerPredictionsEnabled,omitempty"`
+	ComposerPredictionsEnabledUpdatedAt string                  `json:"composerPredictionsEnabledUpdatedAt,omitempty"`
 	DefaultModel                    string                  `json:"defaultModel,omitempty"`
 	DefaultModels                   map[string]string       `json:"defaultModels,omitempty"`
 	DefaultModelsUpdatedAt          string                  `json:"defaultModelsUpdatedAt,omitempty"`
@@ -1711,6 +1713,12 @@ func (c *HubConfig) EffectiveDefaultRunningSendMode() string {
 func (c *HubConfig) EffectiveStrictHarnessIsolation() bool {
 	if c != nil && c.StrictHarnessIsolation != nil {
 		return *c.StrictHarnessIsolation
+	}
+	return true
+}
+func (c *HubConfig) EffectiveComposerPredictionsEnabled() bool {
+	if c != nil && c.ComposerPredictionsEnabled != nil {
+		return *c.ComposerPredictionsEnabled
 	}
 	return true
 }

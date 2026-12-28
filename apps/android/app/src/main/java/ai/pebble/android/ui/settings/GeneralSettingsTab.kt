@@ -254,6 +254,24 @@ fun GeneralSettingsTab(store: PebbleStore) {
                     color = p.mute,
                     fontSize = PebbleFont.caption,
                 )
+                CardDivider()
+                val predictionsOn = store.settings?.composerPredictionsEnabled ?: true
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("composerPredictionsLabel"), color = p.text, fontSize = PebbleFont.body)
+                        Text(store.t("composerPredictionsDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                    PebbleSwitch(
+                        checked = predictionsOn,
+                        onCheckedChange = { next ->
+                            scope.launch { runCatching { store.setComposerPredictionsEnabled(next) } }
+                        },
+                    )
+                }
                 if (store.bots.isNotEmpty()) {
                     CardDivider()
                     PrimaryBotInlineRows(store = store)

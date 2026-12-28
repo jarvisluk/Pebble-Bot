@@ -283,6 +283,10 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 }
             }
             pushIncoming(bid, m)
+            val nextBots = clearStaleComposerPredictionOnMessage(bots, m)
+            if (nextBots !== bots) {
+                bots = nextBots
+            }
         }
         "message_updated" -> { val bid = p["botId"]?.asDisplayString() ?: return; val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return; updateIncoming(bid, m) }
         "live_usage" -> {
@@ -324,6 +328,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                         bots = bots.toMutableList().apply { this[idx] = existing.copy(session = nextSess) }
                     }
                 }
+            }
+        }
+        "composer_prediction" -> {
+            val pred = runCatching { HubJson.decodeFromJsonElement<ComposerPrediction>(p) }.getOrNull() ?: return
+            val nextBots = applyComposerPredictionEvent(bots, pred)
+            if (nextBots !== bots) {
+                bots = nextBots
             }
         }
         "bot_status" -> {

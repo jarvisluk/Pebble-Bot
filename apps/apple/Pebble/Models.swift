@@ -218,6 +218,14 @@ struct DeferredWakeup: Codable, Identifiable, Hashable {
 }
 struct WakeupsResp: Decodable { var wakeups: [DeferredWakeup]? }
 struct WakeupResp: Decodable { var wakeup: DeferredWakeup }
+struct ComposerPrediction: Codable, Hashable, Sendable {
+    var botId: String
+    var sessionId: String? = nil
+    var messageId: String? = nil
+    var text: String
+    var epoch: UInt64? = nil
+    var createdAt: String? = nil
+}
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
     var subagentHarness: String? = nil; var subagentModel: String? = nil
@@ -226,6 +234,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var workspaceSandbox: Bool? = nil
     var allowedProjects: [String]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var pendingWakeups: [DeferredWakeup]? = nil; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
     var lastMessage: ChatMessage? = nil
+    var composerPrediction: ComposerPrediction? = nil
     var routineErrorCount: Int?
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
@@ -586,7 +595,7 @@ struct SettingsData: Codable {
     var backgroundModel: BackgroundModelConfig? = nil
     var voicePolishModel: VoicePolishModelConfig? = nil
     var voiceAsr: VoiceASRConfig? = nil
-    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var strictHarnessIsolation: Bool?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
+    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var strictHarnessIsolation: Bool?; var composerPredictionsEnabled: Bool? = nil; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }

@@ -344,14 +344,41 @@ struct ChatComposerView: View {
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
     }
+    private var activeGhostPrediction: String {
+        guard onCustomSend == nil, onCustomSendAttachments == nil, runtimeOverride == nil else { return "" }
+        let enabled = hub.settings?.composerPredictionsEnabled ?? true
+        let latest = ComposerPredictionLogic.findLatestVisibleMessage(hub.msgs[botId])
+        return ComposerPredictionLogic.resolve(
+            enabled: enabled,
+            bot: currentBot,
+            draft: input,
+            attachmentCount: pendingAttachments.count,
+            isBusy: isBusy,
+            queuedCount: effectiveQueuedCount,
+            voiceBusy: voiceController.isBusy,
+            latestVisibleMessage: latest
+        )
+    }
+    private func acceptGhostPrediction() {
+        let ghost = activeGhostPrediction
+        guard !ghost.isEmpty else { return }
+        acDismissed = false
+        input = ghost
+        pendingCursorOffset = (ghost as NSString).length
+        focusRequestSeq += 1
+    }
     @ViewBuilder private func composerInputBar(hasContent: Bool, hasUploading: Bool) -> some View {
         let effectiveHarness = effectiveHarnessId; let botPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? currentBot?.permissionMode, harnessId: effectiveHarness)
+        let ghost = activeGhostPrediction
         VStack(spacing: 4) {
             HubComposerTextView(
                 text: $input,
                 placeholder: placeholderOverride ?? hub.t("msgBotPh", ["name": name]),
                 focusTrigger: focusRequestSeq,
                 pendingCursorOffset: $pendingCursorOffset,
+                ghostPrediction: ghost,
+                ghostAcceptLabel: hub.t("composerPredictionAccept"),
+                onAcceptGhostPrediction: ghost.isEmpty ? nil : { acceptGhostPrediction() },
                 canSubmit: { showStop || showResume || !hasUploading },
                 onSubmit: { altModifier in
                     if showStop {

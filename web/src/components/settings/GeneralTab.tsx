@@ -45,6 +45,7 @@ interface GeneralTabProps {
   bots: BotStatus[];
   primaryBotId: string;
   defaultRunningSendMode: RunningSendMode;
+  composerPredictionsEnabled: boolean;
   uiMode?: UIModeConfig;
   resolvedUiMode: ResolvedUIMode;
   selfHostId: string;
@@ -54,6 +55,7 @@ interface GeneralTabProps {
   onLangChange: (pref: LangPref) => void;
   onPrimaryBotChange: (botId: string) => Promise<void>;
   onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
+  onComposerPredictionsChange: (enabled: boolean) => Promise<void>;
   onConfirm: (dlg: ConfirmOptions) => void;
   onToast: (msg: string) => void;
 }
@@ -65,6 +67,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   bots,
   primaryBotId,
   defaultRunningSendMode,
+  composerPredictionsEnabled,
   uiMode,
   resolvedUiMode,
   selfHostId,
@@ -74,6 +77,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onLangChange,
   onPrimaryBotChange,
   onRunningSendModeChange,
+  onComposerPredictionsChange,
   onConfirm,
   onToast,
 }) => {
@@ -220,6 +224,24 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                 <option value="steer">{t('runningSendModeSteer')}</option>
                 <option value="queue">{t('runningSendModeQueue')}</option>
               </select>
+            </div>
+          </div>
+
+          <div className="set-row">
+            <div className="set-row-main">
+              <label htmlFor="sComposerPredictions" className="set-row-lbl">{t('composerPredictionsLabel')}</label>
+              <span className="set-row-sub">{t('composerPredictionsDesc')}</span>
+            </div>
+            <div className="set-row-ctrl">
+              <button
+                type="button"
+                id="sComposerPredictions"
+                data-testid="settings.general.composerPredictions"
+                role="switch"
+                aria-checked={composerPredictionsEnabled}
+                className={`sw${composerPredictionsEnabled ? ' on' : ''}`}
+                onClick={() => void onComposerPredictionsChange(!composerPredictionsEnabled)}
+              />
             </div>
           </div>
 

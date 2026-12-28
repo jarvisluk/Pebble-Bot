@@ -21,7 +21,8 @@ type PortableChangeFlags struct {
 	SessionContext         bool
 	DefaultPermissionMode  bool
 	DefaultRunningSendMode bool
-	CoordinatorCanApprove  bool
+	CoordinatorCanApprove      bool
+	ComposerPredictionsEnabled bool
 	Memory                 bool
 	BackgroundModel        bool
 	VoicePolishModel       bool
@@ -112,8 +113,10 @@ type PortableMergePlan struct {
 	nextDefPermAt         string
 	nextDefRunSend        string
 	nextDefRunSendAt      string
-	nextCoordApprove      *bool
-	nextCoordApproveAt    string
+	nextCoordApprove          *bool
+	nextCoordApproveAt        string
+	nextComposerPredictions   *bool
+	nextComposerPredictionsAt string
 	nextMem               *MemoryConfig
 	nextBGModel           *BackgroundModelConfig
 	nextVoicePolish       *BackgroundModelConfig
@@ -668,6 +671,17 @@ func PlanPortableMerge(cfg *HubConfig, bundle PortableBundle, opts PortableApply
 		plan.Result.Changed = true
 	}
 
+	nextComposerPred, nextComposerPredAt, composerPredChanged := applyPortableComposerPredictionsEnabled(
+		cfg.ComposerPredictionsEnabled, cfg.ComposerPredictionsEnabledUpdatedAt,
+		bundle.ComposerPredictionsEnabled, bundle.ComposerPredictionsEnabledUpdatedAt,
+		remoteHost, localHost,
+	)
+	if composerPredChanged {
+		plan.Changes.ComposerPredictionsEnabled = true
+		plan.nextComposerPredictions, plan.nextComposerPredictionsAt = nextComposerPred, nextComposerPredAt
+		plan.Result.Changed = true
+	}
+
 	if bundle.Memory != nil {
 		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory, remoteHost, localHost); memChanged {
 			plan.Changes.Memory = true
@@ -843,6 +857,9 @@ func (p *PortableMergePlan) ApplyToMemory(cfg *HubConfig) {
 	if p.Changes.CoordinatorCanApprove {
 		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(p.nextCoordApprove), p.nextCoordApproveAt
 	}
+	if p.Changes.ComposerPredictionsEnabled {
+		cfg.ComposerPredictionsEnabled, cfg.ComposerPredictionsEnabledUpdatedAt = cloneBoolPtr(p.nextComposerPredictions), p.nextComposerPredictionsAt
+	}
 	if p.Changes.Memory {
 		cfg.Memory = cloneMemoryConfigPlan(p.nextMem)
 	}
@@ -970,6 +987,9 @@ func (p *PortableMergePlan) ApplyToRaw(raw *HubConfig) error {
 	}
 	if p.Changes.CoordinatorCanApprove {
 		raw.CoordinatorCanApprove, raw.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(p.nextCoordApprove), p.nextCoordApproveAt
+	}
+	if p.Changes.ComposerPredictionsEnabled {
+		raw.ComposerPredictionsEnabled, raw.ComposerPredictionsEnabledUpdatedAt = cloneBoolPtr(p.nextComposerPredictions), p.nextComposerPredictionsAt
 	}
 	if p.Changes.Memory && p.nextMem != nil {
 		raw.Memory = applyMemoryPlanToRaw(raw.Memory, p.nextMem)
