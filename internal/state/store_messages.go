@@ -1422,11 +1422,25 @@ func (s *Store) ListCollabMessages(botID, peerID string, limit int) ([]ChatMessa
 		`
 		SELECT `+messageSelectCols+`
 		FROM messages
-		WHERE bot_id = ? AND role != 'internal' AND role IN ('bot_out', 'bot_in') AND (sender = ? OR recipient = ?)
+		WHERE id IN (
+			SELECT id FROM (
+				SELECT id FROM messages
+				WHERE bot_id = ? AND role IN ('bot_out', 'bot_in') AND sender = ?
+				ORDER BY created_at DESC, id DESC
+				LIMIT ?
+			)
+			UNION
+			SELECT id FROM (
+				SELECT id FROM messages
+				WHERE bot_id = ? AND role IN ('bot_out', 'bot_in') AND recipient = ?
+				ORDER BY created_at DESC, id DESC
+				LIMIT ?
+			)
+		)
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`,
-		botID, peerTag, peerTag, limit,
+		botID, peerTag, limit, botID, peerTag, limit, limit,
 	)
 	if err != nil {
 		return nil, err
