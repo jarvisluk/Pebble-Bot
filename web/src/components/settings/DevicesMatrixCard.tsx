@@ -1,3 +1,4 @@
+import '../../styles/features/tasks.css';
 import React, { useCallback, useEffect, useState } from 'react'; import { createPortal } from 'react-dom'; import type { ClusterStatus, ConfirmOptions, MeshPeerView, MeshStatus, ResolvedLang, SyncConflictDetail } from '../../types'; import { api, applyUpdate } from '../../lib/api';
 import { leaveMeshNetwork, reorderMeshDevices, setPeerScheduleMode } from '../../lib/apiMesh'; import { translate } from '../../lib/i18n'; import { ClusterJoinModal } from './ClusterJoinModal'; import { PeerDetailDrawer } from './PeerDetailDrawer';
 function isSemVerNewer(candidate?: string, current?: string): boolean {

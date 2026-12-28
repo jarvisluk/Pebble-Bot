@@ -1,3 +1,4 @@
+import '../../styles/features/tasks.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DeferredWakeup, QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
