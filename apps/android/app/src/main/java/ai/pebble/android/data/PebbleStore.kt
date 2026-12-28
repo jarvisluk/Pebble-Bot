@@ -757,10 +757,11 @@ class PebbleStore(context: Context) {
         val inMs = parseIsoInstant(msg.createdAt)?.toEpochMilli()
         val reconcileRes = reconcileIncomingMessageWithLocal(list, msg, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
         val didReplaceLocal = reconcileRes.replaced
+        val tailMsg = list.lastOrNull()
+        val tailMs = parseIsoInstant(tailMsg?.createdAt)?.toEpochMilli()
         val next: List<ChatMessage> = if (didReplaceLocal) {
             reconcileRes.messages
         } else {
-            val tailMs = parseIsoInstant(list.lastOrNull()?.createdAt)?.toEpochMilli()
             if (inMs != null && tailMs != null && inMs < tailMs) { val mutable = ArrayList<ChatMessage>(list.size + 1).apply { addAll(list) }; var idx = mutable.size; while (idx > 0) { val prevMs = parseIsoInstant(mutable[idx - 1].createdAt)?.toEpochMilli(); if (prevMs != null && prevMs <= inMs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { ArrayList<ChatMessage>(list.size + 1).apply { addAll(list); add(msg) } }
         }
         val nextIdSet = if (didReplaceLocal) {
@@ -789,7 +790,9 @@ class PebbleStore(context: Context) {
             }
         }
         if (msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal") {
-            val curLastMs = parseIsoInstant(last[botId]?.createdAt)?.toEpochMilli(); val existingLastIsNewer = curLastMs != null && inMs != null && curLastMs > inMs
+            val prevLast = last[botId]
+            val curLastMs = if (prevLast != null && tailMsg != null && prevLast.id == tailMsg.id) tailMs else parseIsoInstant(prevLast?.createdAt)?.toEpochMilli()
+            val existingLastIsNewer = curLastMs != null && inMs != null && curLastMs > inMs
             if (!existingLastIsNewer) { last[botId] = msg; if (!isSyntheticLocalMessage(msg)) { scheduleBotSnapshotPersist() } }
             if (activeChat != botId) { unread[botId] = (unread[botId] ?: 0) + 1 }
             if (msg.role == "assistant") {
@@ -918,13 +921,7 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
     fun pendingWakeupsFor(targetKind: String, targetId: String, fallback: List<DeferredWakeup>? = null): List<DeferredWakeup> {
         val key = wakeupKey(targetKind, targetId)
         val raw = wakeups[key] ?: fallback ?: if (targetKind == "bot") botById(targetId)?.pendingWakeups.orEmpty() else emptyList()
-        if (raw.isEmpty()) return emptyList()
-        for (item in raw) {
-            if (item.status.isNotBlank() && item.status != "pending") {
-                return raw.filter { it.status.isBlank() || it.status == "pending" }
-            }
-        }
-        return raw
+        return filterPendingWakeups(raw)
     }
     fun pendingWakeupCountFor(targetKind: String, targetId: String, fallback: List<DeferredWakeup>? = null): Int {
         val key = wakeupKey(targetKind, targetId)
@@ -938,8 +935,9 @@ suspend fun rollbackMemoryImport(snapshotId: String): MemoryImportRollbackResp =
     }
     internal fun applyWakeupsUpdate(targetKind: String, targetId: String, list: List<DeferredWakeup>) {
         if (targetKind.isBlank() || targetId.isBlank()) return
-        val pending = list.filter { it.status.isBlank() || it.status == "pending" }
-        wakeups[wakeupKey(targetKind, targetId)] = pending
+        val pending = filterPendingWakeups(list)
+        val wk = wakeupKey(targetKind, targetId)
+        if (wakeups[wk] != pending) wakeups[wk] = pending
         if (targetKind == "bot") {
             val bot = botById(targetId)
             if (bot != null && bot.pendingWakeups != pending) {

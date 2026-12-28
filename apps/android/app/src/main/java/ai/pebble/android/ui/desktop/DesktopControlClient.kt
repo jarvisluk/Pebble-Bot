@@ -252,6 +252,57 @@ private fun skipJsonWs(s: String, from: Int, end: Int): Int {
     return i
 }
 
+internal fun normalizeAsciiLowerTrimmed(raw: String, fallback: String = ""): String {
+    val n = raw.length
+    if (n == 0) return fallback
+    var needsChange = raw[0] <= ' ' || raw[n - 1] <= ' '
+    if (!needsChange) {
+        for (i in 0 until n) {
+            val c = raw[i]
+            if (c in 'A'..'Z') {
+                needsChange = true
+                break
+            }
+        }
+    }
+    if (!needsChange) return raw
+    return raw.trim().lowercase().ifEmpty { fallback }
+}
+
+private fun kindMatchesMouseUp(raw: String): Boolean {
+    val n = raw.length
+    if (n == 0) return false
+    if (raw[0] <= ' ' || raw[n - 1] <= ' ') {
+        val k = raw.trim()
+        return k.equals("up", ignoreCase = true) ||
+            k.equals("mouse_up", ignoreCase = true) ||
+            k.equals("mouseup", ignoreCase = true)
+    }
+    return when (n) {
+        2 -> raw.equals("up", ignoreCase = true)
+        7 -> raw.equals("mouseup", ignoreCase = true)
+        8 -> raw.equals("mouse_up", ignoreCase = true)
+        else -> false
+    }
+}
+
+private fun kindMatchesMouseDown(raw: String): Boolean {
+    val n = raw.length
+    if (n == 0) return false
+    if (raw[0] <= ' ' || raw[n - 1] <= ' ') {
+        val k = raw.trim()
+        return k.equals("down", ignoreCase = true) ||
+            k.equals("mouse_down", ignoreCase = true) ||
+            k.equals("mousedown", ignoreCase = true)
+    }
+    return when (n) {
+        4 -> raw.equals("down", ignoreCase = true)
+        9 -> raw.equals("mousedown", ignoreCase = true)
+        10 -> raw.equals("mouse_down", ignoreCase = true)
+        else -> false
+    }
+}
+
 internal fun tryParseHotControlMessage(text: String): DesktopControlMessage? {
     val n = text.length
     if (n < 14 || text.indexOf('\\') >= 0) return null
@@ -381,7 +432,7 @@ internal fun tryParseHotControlMessage(text: String): DesktopControlMessage? {
         "focus_editable" -> editableVal?.let { DesktopControlMessage.FocusEditable(id = idVal, editable = it) }
         "pong" -> DesktopControlMessage.Pong(ts = tsVal)
         "cursor_shape" -> DesktopControlMessage.CursorShape(
-            shape = (shapeVal ?: cursorVal ?: "default").trim().lowercase().ifEmpty { "default" },
+            shape = normalizeAsciiLowerTrimmed(shapeVal ?: cursorVal ?: "default", fallback = "default"),
         )
         else -> null
     }
@@ -820,8 +871,7 @@ class DesktopControlClient {
 
     internal companion object {
         fun pendingMoveActionForDiscrete(event: DesktopControlInputEvent): PendingMoveAction {
-            val k = event.kind.trim().lowercase()
-            if (k == "up" || k == "mouse_up" || k == "mouseup") return PendingMoveAction.FLUSH_BEFORE
+            if (kindMatchesMouseUp(event.kind)) return PendingMoveAction.FLUSH_BEFORE
             val hasCoord = event.x != null || event.nx != null
             return if (!hasCoord) PendingMoveAction.FLUSH_BEFORE else PendingMoveAction.DROP
         }
@@ -829,8 +879,7 @@ class DesktopControlClient {
 
     fun sendDiscreteInput(event: DesktopControlInputEvent): Long {
         val action = pendingMoveActionForDiscrete(event)
-        val kindLower = event.kind.trim().lowercase()
-        val isDown = kindLower == "down" || kindLower == "mouse_down" || kindLower == "mousedown"
+        val isDown = kindMatchesMouseDown(event.kind)
         var moveToFlush: DesktopControlInputEvent? = null
         var cancelScheduled = false
         val socket = synchronized(stateLock) {
@@ -1300,7 +1349,7 @@ class DesktopControlClient {
                         lastAckEditableSeq += 1
                     }
                 } else {
-                    val code = msg.code.trim().lowercase()
+                    val code = normalizeAsciiLowerTrimmed(msg.code)
                     if (code == DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED && !accessibilityDenied) {
                         accessibilityDenied = true
                     }
@@ -1351,7 +1400,7 @@ class DesktopControlClient {
                 }
             }
             is DesktopControlMessage.Error -> {
-                val code = msg.code.trim().lowercase()
+                val code = normalizeAsciiLowerTrimmed(msg.code)
                 when (code) {
                     DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED -> screenRecordingDenied = true
                     DesktopV2Protocol.ERR_ACCESSIBILITY_DENIED -> {
@@ -1376,7 +1425,7 @@ class DesktopControlClient {
                 }
             }
             is DesktopControlMessage.ClipboardData -> {
-                val code = msg.code.trim().lowercase()
+                val code = normalizeAsciiLowerTrimmed(msg.code)
                 if (!msg.ok && code == DesktopV2Protocol.ERR_CONTROL_HELD) {
                     inputWarningCode = code
                     inputWarningMessage = msg.error
