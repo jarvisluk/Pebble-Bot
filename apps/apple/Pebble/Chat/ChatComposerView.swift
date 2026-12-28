@@ -3,7 +3,7 @@ struct ChatComposerView: View {
     private struct ModelLoadTaskKey: Equatable { let harness: String; let rawModel: String }
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact
     @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
-    var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: (accent: Color, text: Color, soft: Color); var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
+    var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: BotPalette; var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
     @Binding var replyTo: MessageReplyTo?
     var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
@@ -17,7 +17,7 @@ struct ChatComposerView: View {
     @State private var voiceFeedbackSeq = 0
     @State private var voiceHoldActive = false
     init(
-        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
+        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: BotPalette, commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, contextTokensOverride: Int? = nil, contextWindowTokensOverride: Int? = nil, onCustomCompact: (() async throws -> Void)? = nil, allowRotate: Bool = true, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
     ) {
         self.botId = botId; self.name = name; self.isBusy = isBusy; self.inDesktopSidebar = inDesktopSidebar; self.pal = pal; self.commands = commands; self.pendingDrop = pendingDrop; self._sendErr = sendErr; self._replyTo = replyTo; self.runtimeOverride = runtimeOverride; self.draftKeyOverride = draftKeyOverride; self.placeholderOverride = placeholderOverride; self.openSettingsTrigger = openSettingsTrigger; self.supportsSteerOverride = supportsSteerOverride; self.queuedCountOverride = queuedCountOverride; self.queueHeldOverride = queueHeldOverride; self.queuedItemsOverride = queuedItemsOverride; self.wakeupTargetKind = wakeupTargetKind; self.wakeupTargetId = wakeupTargetId; self.contextTokensOverride = contextTokensOverride; self.contextWindowTokensOverride = contextWindowTokensOverride; self.onCustomCompact = onCustomCompact; self.allowRotate = allowRotate; self.onCustomSend = onCustomSend; self.onCustomSendAttachments = onCustomSendAttachments; self.onCustomStop = onCustomStop; self.onCustomResumeQueue = onCustomResumeQueue; self.onCustomSteerQueueItem = onCustomSteerQueueItem; self.onCustomEditQueueItem = onCustomEditQueueItem; self.onCustomDeleteQueueItem = onCustomDeleteQueueItem; self.onCustomUpdateRuntime = onCustomUpdateRuntime
@@ -255,7 +255,7 @@ struct ChatComposerView: View {
                 ComposerReplyPreviewBar(
                     reply: reply,
                     botName: name,
-                    accentColor: pal.accent,
+                    accentColor: pal.ink,
                     onCancel: {
                         withAnimation(.easeOut(duration: 0.14)) { replyTo = nil }
                     }
@@ -624,8 +624,8 @@ struct ChatComposerView: View {
             if composerDropTargeted {
                 ZStack {
                     RoundedRectangle(cornerRadius: 24, style: .continuous).fill(p.card.opacity(0.94))
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(pal.accent, lineWidth: 1.5)
-                    Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.accent)
+                    RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(pal.ink, lineWidth: 1.5)
+                    Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.ink)
                 }.padding(2).allowsHitTesting(false)
             }
         }

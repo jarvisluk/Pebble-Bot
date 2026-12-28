@@ -18,7 +18,7 @@ struct ActionCardView: View {
     private var explicitBadge: String? { sysCardCopy.badge }
     private var displayTitle: String { sysCardCopy.title }
     private var displayDescription: String? { sysCardCopy.description }
-    private var eyebrowText: String? { let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let parts = [origin.isEmpty ? nil : origin, explicitBadge].compactMap { $0 }; return parts.isEmpty ? nil : parts.joined(separator: " · ") }; private var botPalette: (accent: Color, text: Color, soft: Color) { let idx = hub.botIndex(for: botId) ?? 0; let botObj = hub.bot(for: botId); return p.bot(botId, idx, custom: botObj?.color) }
+    private var eyebrowText: String? { let alias = (card.taskAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let origin = !alias.isEmpty ? "@\(alias)" : (card.taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let parts = [origin.isEmpty ? nil : origin, explicitBadge].compactMap { $0 }; return parts.isEmpty ? nil : parts.joined(separator: " · ") }; private var botPalette: BotPalette { let idx = hub.botIndex(for: botId) ?? 0; let botObj = hub.bot(for: botId); return p.bot(botId, idx, custom: botObj?.color) }
     private var terminalDetail: String? { guard card.status == "confirmed" else { return nil }; if !settingsItems.isEmpty { let formatted = formatAppliedCardSettingsSummary(settingsItems, hub: hub); if !formatted.isEmpty { return formatted } }; let raw = (card.resultSummary ?? card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return raw.isEmpty ? nil : raw }; private func resolvedActionLabel(_ act: ChatCardAction) -> String { let lbl = act.label.trimmingCharacters(in: .whitespacesAndNewlines); if act.kind == "apply_settings" && lbl == "Apply" { return hub.t("cardApplyAction") }; if act.kind == "dismiss" && lbl == "Dismiss" { return hub.t("cardDismissAction") }; if act.kind == "task_keep_waiting" { return hub.t("taskActionKeepWaiting") }; if act.kind == "task_cancel" { return hub.t("taskActionStop") }; if act.kind == "task_redispatch" { return hub.t("taskActionRedispatch") }; if act.kind == "task_resume" { return hub.t("taskActionResume") }; return lbl }; private func resolvedFieldLabel(_ raw: String) -> String { guard let code = card.code, !code.isEmpty else { return raw }; switch raw.trimmingCharacters(in: .whitespacesAndNewlines) { case "Task": return hub.t("cardFieldTask"); case "Silent": return hub.t("cardFieldSilent"); case "Last action": return hub.t("cardFieldLastAction"); case "Reason": return hub.t("cardFieldReason"); case "Progress", "Summary": return hub.t("cardFieldProgress"); case "Device": return hub.t("cardFieldDevice"); default: return raw } }
     var body: some View {
         let pal = botPalette; let cardSurface = p.card
@@ -103,8 +103,8 @@ struct ActionCardView: View {
                                 } label: {
                                     HStack(alignment: .top, spacing: 9) {
                                         ZStack {
-                                            Circle().stroke(selected ? pal.accent : p.mute, lineWidth: 1.5).frame(width: 14, height: 14)
-                                            if selected { Circle().fill(pal.accent).frame(width: 7, height: 7) }
+                                            Circle().stroke(selected ? pal.ink : p.mute, lineWidth: 1.5).frame(width: 14, height: 14)
+                                            if selected { Circle().fill(pal.ink).frame(width: 7, height: 7) }
                                         }.padding(.top, 3).accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -138,7 +138,7 @@ struct ActionCardView: View {
             }
         }.onAppear { if selectedOpt.isEmpty { selectedOpt = card.selectedOption ?? options.first?.id ?? "" }; if draftValues.isEmpty && !settingsItems.isEmpty { draftValues = buildInitialCardSettingValues(settingsItems) } }.onChange(of: card.id) { _, _ in selectedOpt = card.selectedOption ?? options.first?.id ?? ""; draftValues = buildInitialCardSettingValues(settingsItems); localError = "" }.onChange(of: card.selectedOption) { _, next in if let next, !next.isEmpty { selectedOpt = next } }.onChange(of: card.status) { _, _ in localError = "" }.sensoryFeedback(.selection, trigger: selectSeq).sensoryFeedback(.impact(weight: .light), trigger: confirmSeq).sensoryFeedback(.error, trigger: errorSeq).accessibilityElement(children: .contain).accessibilityLabel(card.title)
     }
-    @ViewBuilder private func actionButtons(pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    @ViewBuilder private func actionButtons(pal: BotPalette) -> some View {
         let busy = submittingActionID != nil
         ForEach(actions) { act in
             let isThisBusy = submittingActionID == act.id; let label = isThisBusy ? hub.t("cardSubmitting") : resolvedActionLabel(act)

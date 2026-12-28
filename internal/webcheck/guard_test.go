@@ -161,7 +161,7 @@ func checkUndefinedCSSVars(files map[string]string) []string {
 	defRe := regexp.MustCompile(`(?:^|[;{\s])(--[a-zA-Z0-9_-]+)\s*:`)
 	propRe := regexp.MustCompile(`@property\s+(--[a-zA-Z0-9_-]+)`)
 	varRe := regexp.MustCompile(`var\(\s*(--[a-zA-Z0-9_-]+)\s*(,|\))`)
-	defined := map[string]bool{"--side-w": true, "--bot-accent": true, "--bot-accent-text": true, "--bot-accent-soft": true, "--bot-collab-bg-mix": true, "--bot-collab-ink-mix": true, "--bot-collab-ink-base": true, "--wails-draggable": true, "--scroll-fade-t": true, "--scroll-fade-b": true, "--composer-h": true, "--composer-fade": true, "--keyboard-h": true, "--cset-dir": true}
+	defined := map[string]bool{"--side-w": true, "--bot-accent": true, "--bot-accent-text": true, "--bot-bubble-bg": true, "--bot-bubble-text": true, "--bot-accent-soft": true, "--bot-collab-bg": true, "--bot-collab-ink": true, "--bot-bubble-link": true, "--bot-bubble-reply-bg": true, "--bot-bubble-reply-bar": true, "--bot-bubble-reply-ink": true, "--bot-bubble-reply-sub": true, "--bot-bubble-file-bg": true, "--bot-bubble-file-ink": true, "--bot-bubble-file-sub": true, "--wails-draggable": true, "--scroll-fade-t": true, "--scroll-fade-b": true, "--composer-h": true, "--composer-fade": true, "--keyboard-h": true, "--cset-dir": true}
 	for _, src := range files {
 		clean := stripCSSComments(src)
 		for _, m := range defRe.FindAllStringSubmatch(clean, -1) {

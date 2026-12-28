@@ -177,7 +177,7 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
@@ -260,19 +260,20 @@ struct MessageBubble: View {
                     .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
                 }
                 if showBubble {
+                    let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
                     let bubbleBody = VStack(alignment: .leading, spacing: 6) {
                         if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
                         if hasBody {
                             if !userImages.isEmpty {
                                 let linkIdx = hub.botIndex(for: botId) ?? 0
                                 let linkBot = hub.bot(for: botId)
-                                let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
-                                UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia)
+                                let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
                             } else {
-                                HubSelectablePlainText(text: msg.body)
+                                HubSelectablePlainText(text: msg.body, color: resolvedUserText)
                             }
                         }
-                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
+                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia) }
                     }.environment(\.messageActionCallbacks, actions)
                     if isFailed {
                         ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
@@ -749,17 +750,19 @@ struct UserImageThumbStrip: View {
     }
 }
 struct UserMessageInlineText: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var text: String; var images: [MessageMedia]; var linkColor: Color; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var text: String; var images: [MessageMedia]; var linkColor: Color; var textColor: Color? = nil; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    private var resolvedTextColor: Color { textColor ?? p.text }
     private var attributedContent: AttributedString {
+        let baseColor = resolvedTextColor
         let hasBracket = text.utf8.contains(0x5B)
         if images.isEmpty && !hasBracket {
             var plain = AttributedString(text)
-            plain.foregroundColor = p.text
+            plain.foregroundColor = baseColor
             return plain
         }
         var result = AttributedString()
         var referenced: Set<Int> = []
-        func appendPlain(_ s: String) { guard !s.isEmpty else { return }; var seg = AttributedString(s); seg.foregroundColor = p.text; result += seg }
+        func appendPlain(_ s: String) { guard !s.isEmpty else { return }; var seg = AttributedString(s); seg.foregroundColor = baseColor; result += seg }
         func appendLink(_ index: Int) { var seg = AttributedString(hub.t("inlineImageRef", ["n": index])); seg.link = URL(string: "pebble-img://\(index)"); seg.foregroundColor = linkColor; seg.underlineStyle = .single; seg.font = AppFont.font(.body, weight: .medium); result += seg }
         if hasBracket {
             let matches = scanInlineImageTokens(in: text)
@@ -782,6 +785,7 @@ struct UserMessageInlineText: View {
         HubSelectablePlainText(
             text: text,
             attributed: attributedContent,
+            color: resolvedTextColor,
             onOpenURL: { url in
                 if url.scheme == "pebble-img",
                    let host = url.host,
@@ -813,7 +817,7 @@ struct MessageMediaGrid: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     var media: [MessageMedia]?
-    var hideImages: Bool = false; var standalone: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    var hideImages: Bool = false; var standalone: Bool = false; var onUserBubble: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     var body: some View {
         let (rawImages, fileItems) = partitionMessageMedia(media); let imageItems = hideImages ? [] : rawImages
         if !imageItems.isEmpty {
@@ -845,33 +849,38 @@ struct MessageMediaGrid: View {
         }
         if !fileItems.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(fileItems) { file in FileAttachmentRow(file: file) }
+                ForEach(fileItems) { file in FileAttachmentRow(file: file, onUserBubble: onUserBubble) }
             }
         }
     }
 }
 private struct SharedFileURL: Identifiable { let id = UUID(); let url: URL }
 struct FileAttachmentRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var file: MessageMedia; @State private var loading = false
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var file: MessageMedia; var onUserBubble: Bool = false; @State private var loading = false
     @State private var shareItem: SharedFileURL?
     @State private var errMsg = ""; private var displayName: String { let n = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? file.id : n }
     private var sizeLabel: String {
         guard let bytes = file.size, bytes > 0 else { return "" }; return fastFormatByteCount(Int64(bytes))
     }
     var body: some View {
+        let onDarkUserBubble = onUserBubble && p.dark
+        let rowBg = onDarkUserBubble ? Color.black.opacity(0.22) : (onUserBubble ? Color.black.opacity(0.06) : p.s1)
+        let titleFg = onDarkUserBubble ? Color.white : p.text
+        let subFg = onDarkUserBubble ? Color.white.opacity(0.80) : p.mute
+        let iconFg = onDarkUserBubble ? Color.white.opacity(0.88) : p.text2
         VStack(alignment: .leading, spacing: 4) {
             Button { downloadAndShare() } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "doc.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.text2).accessibilityHidden(true)
+                    Image(systemName: "doc.fill").font(AppFont.font(.cardTitle)).foregroundStyle(iconFg).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(displayName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
-                        if !sizeLabel.isEmpty { Text(sizeLabel).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                        Text(displayName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(titleFg).lineLimit(1).truncationMode(.middle)
+                        if !sizeLabel.isEmpty { Text(sizeLabel).font(AppFont.font(.caption)).foregroundStyle(subFg) }
                     }
                     Spacer(minLength: 8)
                     if loading {
                         ProgressView().controlSize(platformProgressControlSize)
-                    } else { Image(systemName: "arrow.down.circle").font(AppFont.font(.cardTitle)).foregroundStyle(p.mute).accessibilityHidden(true) }
-                }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else { Image(systemName: "arrow.down.circle").font(AppFont.font(.cardTitle)).foregroundStyle(subFg).accessibilityHidden(true) }
+                }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).background(rowBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }.buttonStyle(PressStyle()).accessibilityLabel(sizeLabel.isEmpty ? displayName : "\(displayName), \(sizeLabel)").accessibilityHint(hub.t("openQuickLook")).disabled(loading)
             if !errMsg.isEmpty { Text(errMsg).font(AppFont.font(.caption)).foregroundStyle(p.danger) }
         }

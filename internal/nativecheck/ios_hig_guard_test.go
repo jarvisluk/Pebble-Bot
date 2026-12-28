@@ -3,6 +3,7 @@ package nativecheck
 import (
 	"fmt"
 	"github.com/jarvisluk/pebble-kit/checkkit"
+	"math"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -379,7 +380,14 @@ func checkThemeWCAGContrast(themeSrc string) []string {
 }
 func swiftContrastTextHex(hex string) string {
 	r, g, b, _ := checkkit.ParseHexColor(hex)
-	if lum := (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 255.0; lum > 0.62 {
+	srgb := func(c uint8) float64 {
+		v := float64(c) / 255.0
+		if v <= 0.04045 {
+			return v / 12.92
+		}
+		return math.Pow((v+0.055)/1.055, 2.4)
+	}
+	if lum := 0.2126*srgb(r) + 0.7152*srgb(g) + 0.0722*srgb(b); lum > 0.30 {
 		return "#171717"
 	}
 	return "#ffffff"

@@ -48,7 +48,7 @@ struct ChatView: View {
     }
     private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.projectedMessages(for: botId) }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: ListTailKey { ListTailKey(count: list.count, lastId: list.last?.id ?? "") }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { guard hub.cachedAttentionSnapshot().approvalBotIds.contains(botId) else { return [] }; return hub.approvals.filter { $0.botId == botId } }
     private var botQuestions: [PendingQuestion] { guard hub.cachedAttentionSnapshot().questionBotIds.contains(botId) else { return [] }; return hub.questions.filter { $0.botId == botId } }; private var botSecrets: [PendingSecretRequest] { guard hub.cachedAttentionSnapshot().secretBotIds.contains(botId) else { return [] }; return hub.secrets.filter { $0.botId == botId } }; private var pendingPromptCount: Int { botApprovals.count + botQuestions.count + botSecrets.count }
-    @ViewBuilder private func anchoredOverlayView(_ overlay: TimelineAnchoredOverlay, pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    @ViewBuilder private func anchoredOverlayView(_ overlay: TimelineAnchoredOverlay, pal: BotPalette) -> some View {
         switch overlay {
         case let .task(tk):
             HStack {
@@ -157,7 +157,7 @@ struct ChatView: View {
                 if let list = await cmdsFetch, !Task.isCancelled, commands != list { commands = list }
             }.hubDropAttachments(isTargeted: $chatDropTargeted) { urls in let seq = (pendingDrop?.seq ?? 0) + 1; pendingDrop = (seq, urls) }
             .overlay {
-                if chatDropTargeted { Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.accent).padding(.horizontal, 14).padding(.vertical, 8).background(p.card, in: Capsule()).overlay(Capsule().stroke(pal.accent, lineWidth: 1.5)).allowsHitTesting(false) }
+                if chatDropTargeted { Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.ink).padding(.horizontal, 14).padding(.vertical, 8).background(p.card, in: Capsule()).overlay(Capsule().stroke(pal.ink, lineWidth: 1.5)).allowsHitTesting(false) }
             }
             .hubSplitColumnSurface(inGlassColumn: inDesktopSidebar && !compactSheetSidebar, fallback: p.page).hubMarkdownFileLinks(botId: botId)
             .sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media) }
@@ -200,7 +200,7 @@ struct ChatView: View {
                 ))
         }
     }
-    @ViewBuilder private func topBanners(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    @ViewBuilder private func topBanners(_ pal: BotPalette) -> some View {
         let showConn = compact && !inDesktopSidebar && (hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting)); let showStandby = !inDesktopSidebar && hub.usingStandby; let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary; let takeover = hub.takeovers.first
         if showConn || showStandby || showTemp || takeover != nil {
             VStack(spacing: 0) {
@@ -243,7 +243,7 @@ struct ChatView: View {
             }
         }
     }
-    @ViewBuilder private func takeoverBannerRow(_ to: TakeoverRequest, pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    @ViewBuilder private func takeoverBannerRow(_ to: TakeoverRequest, pal: BotPalette) -> some View {
         let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let showBotSuffix = !botLabel.isEmpty && to.botId != botId; let title = showBotSuffix ? "\(hub.t("takeoverTitle")) · \(botLabel)" : hub.t("takeoverTitle"); let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
         VStack(alignment: .leading, spacing: 6) {
             HubAdaptiveBannerRow {
@@ -308,7 +308,7 @@ struct ChatView: View {
         if let target = hub.takeovers.first(where: { $0.botId == botId })?.target { toTarget = target } else if let dt = bot?.desktopTarget, !dt.isEmpty { toTarget = dt } else if let target = hub.takeovers.first?.target { toTarget = target } else { let active = hub.activeDesktopTarget.target; toTarget = active.isEmpty ? "local" : active }
         router.openDesktop(toTarget, botId: botId)
     }
-    private func bottomComposerDock(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    private func bottomComposerDock(_ pal: BotPalette) -> some View {
         rowActions.onWillSend = {
             cancelJumpToLatest()
             scrollCtl.isPinnedToBottom = true
@@ -333,7 +333,7 @@ struct ChatView: View {
         )
         .equatable()
     }
-    @ViewBuilder private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    @ViewBuilder private func thread(_ pal: BotPalette) -> some View {
         let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = effectiveUserQueuedCount(items: bot?.queuedItems ?? [], rawQueuedCount: bot?.queued ?? 0) > 0 || bot?.queueHeld == true || !hub.pendingWakeups(targetKind: "bot", targetId: botId).isEmpty
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botApprovals.isEmpty && botQuestions.isEmpty && botSecrets.isEmpty && trailingLiveStandaloneTasks(excluding: snapshot.stageTaskIds).isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
@@ -362,7 +362,7 @@ struct ChatView: View {
             }
         }
     }
-    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(entries: [CachedTimelineEntry], startIdx: Int, splitGlobalIdx: Int, beforeRows: ArraySlice<CachedTimelineRow>, afterRows: ArraySlice<CachedTimelineRow>, totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: BotPalette, composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let readUserMsgIds = hub.cachedReadUserMessageIds(for: botId, messages: list, liveTurn: bot?.isCompacting == true ? nil : hub.liveTurns[botId])
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let overlayPlan = groupTimelineOverlays(count: entries.count, entryDateAt: { idx in
@@ -442,7 +442,7 @@ struct ChatView: View {
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId, readUserMsgIds: readUserMsgIds, lang: lang, uiMode: uiMode, showCtxStats: showCtxStats).id(row.id)
                 }
                 ForEach(overlayPlan.trailing) { overlay in anchoredOverlayView(overlay, pal: pal) }
-                QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
+                QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, ink: pal.ink, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 Color.clear
                     .frame(height: 1).id("bottom")
@@ -620,7 +620,7 @@ struct ChatView: View {
                 } else if !list.isEmpty { performInitialBottomScroll() }
             }
     }
-    private func timelineRowView(_ row: CachedTimelineRow, pal: (accent: Color, text: Color, soft: Color), suppressedTaskIds: Set<String>, latestTurnMsgId: String?, readUserMsgIds: Set<String>, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
+    private func timelineRowView(_ row: CachedTimelineRow, pal: BotPalette, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, readUserMsgIds: Set<String>, lang: String, uiMode: ResolvedUIMode, showCtxStats: Bool) -> some View {
         let isFlashing = flashEntryId == row.entry.id
         let isMsgNextSteps: Bool
         let isRead: Bool
@@ -644,8 +644,9 @@ struct ChatView: View {
         return EquatableTimelineRow(
             row: row,
             isDark: p.dark,
-            soft: pal.soft,
-            accentColor: pal.accent,
+            soft: pal.bubbleBg,
+            bubbleText: pal.bubbleText,
+            accentColor: pal.ink,
             botId: botId,
             botName: name,
             botColor: bot?.color,
@@ -797,7 +798,7 @@ struct ChatView: View {
             guard !Task.isCancelled, botId == targetBot else { return }; isExpandingHistory = false
         }
     }
-    private func emptyState(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    private func emptyState(_ pal: BotPalette) -> some View {
         VStack(spacing: 10) {
             BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color, interactive: true)
             HStack(spacing: 8) {
@@ -948,7 +949,7 @@ internal struct ChatComposerDockView: View, Equatable {
     let isBusy: Bool
     let inDesktopSidebar: Bool
     let isDark: Bool
-    let pal: (accent: Color, text: Color, soft: Color)
+    let pal: BotPalette
     let commands: [SlashCommandItem]
     let pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
@@ -961,9 +962,7 @@ internal struct ChatComposerDockView: View, Equatable {
             && lhs.isBusy == rhs.isBusy
             && lhs.inDesktopSidebar == rhs.inDesktopSidebar
             && lhs.isDark == rhs.isDark
-            && lhs.pal.accent == rhs.pal.accent
-            && lhs.pal.text == rhs.pal.text
-            && lhs.pal.soft == rhs.pal.soft
+            && lhs.pal == rhs.pal
             && lhs.commands == rhs.commands
             && lhs.pendingDrop?.seq == rhs.pendingDrop?.seq
             && lhs.sendErr == rhs.sendErr
@@ -1004,6 +1003,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let row: CachedTimelineRow
     let isDark: Bool
     let soft: Color
+    let bubbleText: Color
     let accentColor: Color
     let botId: String
     let botName: String
@@ -1026,6 +1026,7 @@ internal struct EquatableTimelineRow: View, Equatable {
         lhs.row == rhs.row
             && lhs.isDark == rhs.isDark
             && lhs.soft == rhs.soft
+            && lhs.bubbleText == rhs.bubbleText
             && lhs.accentColor == rhs.accentColor
             && lhs.botId == rhs.botId
             && lhs.botName == rhs.botName
@@ -1064,6 +1065,7 @@ internal struct EquatableTimelineRow: View, Equatable {
                     MessageBubble(
                         msg: m,
                         soft: soft,
+                        bubbleText: bubbleText,
                         botId: botId,
                         botName: botName,
                         accentColor: accentColor,

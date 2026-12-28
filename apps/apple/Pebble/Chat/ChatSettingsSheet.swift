@@ -46,7 +46,7 @@ struct ChatSettingsSheet: View {
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
-    private var pal: (accent: Color, text: Color, soft: Color) { p.bot(botId, botIndex, custom: bot?.color) }
+    private var pal: BotPalette { p.bot(botId, botIndex, custom: bot?.color) }
     private var separatorColor: Color { Color.primary.opacity(p.dark ? 0.11 : 0.08) }
 
     private var snapshotKey: String { runtimeOverride?.id ?? botId }

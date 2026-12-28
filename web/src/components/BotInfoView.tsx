@@ -45,7 +45,7 @@ import {
 import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
 import { buildBotSessionContextPatch } from '../lib/sessionContextPatch';
-import { botColor, contrastText } from '../lib/theme';
+import { botColor, botThemeVars } from '../lib/theme';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
 import { ModelPickerField } from './ModelPickerField';
@@ -335,10 +335,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   ]);
 
   const botAccentStyle: React.CSSProperties | undefined = detail
-    ? ({
-        '--bot-accent': botColor(detail.id, bots, editColor),
-        '--bot-accent-text': contrastText(botColor(detail.id, bots, editColor)),
-      } as React.CSSProperties)
+    ? botThemeVars(botColor(detail.id, bots, editColor))
     : undefined;
 
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
@@ -666,7 +663,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const backTitle = backLabel || t('backToChat');
 
   return (
-    <div id="botInfoView" className="main-pane bot-info-page" style={botAccentStyle}>
+    <div id="botInfoView" className="main-pane bot-info-page" data-bot-scope={botAccentStyle ? '' : undefined} style={botAccentStyle}>
       <div className="bot-info-hd">
         <button
           type="button"

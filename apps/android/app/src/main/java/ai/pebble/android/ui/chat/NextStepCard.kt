@@ -208,7 +208,7 @@ private fun NextStepDecisionButton(
             ) {
                 Text(
                     text = store.t(if (isPrimary) "nextStepRecommended" else "nextStepAlternative"),
-                    color = if (isPrimary) pal.accent else p.mute,
+                    color = if (isPrimary) pal.collabInk else p.mute,
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -219,13 +219,13 @@ private fun NextStepDecisionButton(
                     CircularProgressIndicator(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 1.8.dp,
-                        color = if (isPrimary) pal.accent else p.text2,
+                        color = if (isPrimary) pal.collabInk else p.text2,
                     )
                 } else {
                     Icon(
                         painter = painterResource(PebbleIcons.ArrowForward),
                         contentDescription = null,
-                        tint = if (isPrimary) pal.accent else p.text2,
+                        tint = if (isPrimary) pal.collabInk else p.text2,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -257,11 +257,12 @@ private fun NextStepDecisionButton(
             onClick = onClick,
             enabled = enabled,
             shape = DecisionCardShape,
+            border = BorderStroke(1.dp, pal.collabInk.copy(alpha = if (p.dark) 0.34f else 0.26f)),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = pal.soft,
-                contentColor = pal.accent,
+                contentColor = pal.collabInk,
                 disabledContainerColor = pal.soft.copy(alpha = 0.55f),
-                disabledContentColor = pal.accent.copy(alpha = 0.55f),
+                disabledContentColor = pal.collabInk.copy(alpha = 0.55f),
             ),
             contentPadding = DecisionCardPadding,
             modifier = modifier,

@@ -30,12 +30,10 @@ struct NextStepCardView: View {
         return selectedId
     }
 
-    private var botColorMeta: (accent: Color, text: Color, soft: Color, ink: Color) {
+    private var botColorMeta: BotPalette {
         let idx = hub.botIndex(for: botId) ?? 0
         let botObj = hub.bot(for: botId)
-        let pal = p.bot(botId, idx, custom: botObj?.color)
-        let collab = p.botCollab(botId, idx, custom: botObj?.color)
-        return (pal.accent, pal.text, pal.soft, collab.ink)
+        return p.bot(botId, idx, custom: botObj?.color)
     }
 
     private var hasExplicitPrimary: Bool {
@@ -112,13 +110,13 @@ struct NextStepCardView: View {
     }
 
     @ViewBuilder
-    private func optionCard(_ opt: NextStepOption, index: Int, pal: (accent: Color, text: Color, soft: Color, ink: Color), stretchHeight: Bool) -> some View {
+    private func optionCard(_ opt: NextStepOption, index: Int, pal: BotPalette, stretchHeight: Bool) -> some View {
         let isSubmitting = submittingId != nil
         let primary = isPrimaryOption(opt, index: index)
         let isThisBusy = submittingId == opt.id
         let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let fillColor = primary ? pal.soft : (inSidebar ? p.s1 : p.card)
-        let strokeColor = primary ? pal.accent.opacity(p.dark ? 0.34 : 0.26) : p.s2
+        let strokeColor = primary ? pal.ink.opacity(p.dark ? 0.34 : 0.26) : p.s2
 
         Button {
             trigger(opt)
@@ -143,7 +141,7 @@ struct NextStepCardView: View {
     }
 
     @ViewBuilder
-    private func optionLabel(_ opt: NextStepOption, pal: (accent: Color, text: Color, soft: Color, ink: Color), isPrimary: Bool, isThisBusy: Bool) -> some View {
+    private func optionLabel(_ opt: NextStepOption, pal: BotPalette, isPrimary: Bool, isThisBusy: Bool) -> some View {
         let accentInk = isPrimary ? pal.ink : p.mute
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {

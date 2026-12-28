@@ -22,7 +22,7 @@ final class QueuedRevealController {
     func reset() { for task in itemTasks.values { task.cancel() }; itemTasks.removeAll(); summaryTask?.cancel(); summaryTask = nil; if !revealedIds.isEmpty { revealedIds.removeAll() }; if summaryRevealed { summaryRevealed = false } }
 }
 struct QueuedTrayView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var ink: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []
     var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?; var onFireWakeup: ((String) async throws -> Void)? = nil; var onCancelWakeup: ((String) async throws -> Void)? = nil
     @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var busyWakeupId: String? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
     private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
@@ -71,16 +71,17 @@ struct QueuedTrayView: View {
                     Task { do { try await onResume() } catch { errText = error.localizedDescription }; resuming = false }
                 }.buttonStyle(.borderedProminent)
                 .controlSize(platformControlSize)
-                .tint(accent).hubProminentForeground(disabled: resuming).disabled(resuming)
+                .tint(accent).hubProminentForeground(disabled: resuming, activeForeground: accentText).disabled(resuming)
             }
         }.padding(.horizontal, 12).padding(.vertical, 6).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(queueHeld ? p.busy.opacity(0.55) : p.s3, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
     }
     @ViewBuilder private func chatBubbleRowView(_ item: QueuedItem) -> some View {
         let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
+        let resolvedInk = ink ?? accent
         let fill: Color = isUser
-            ? (soft ?? accent.opacity(0.14)).opacity(0.55)
+            ? (soft ?? accent.opacity(0.14)).opacity(0.72)
             : p.card.opacity(0.65)
-        let stroke: Color = isUser ? accent.opacity(0.55) : p.s3
+        let stroke: Color = isUser ? resolvedInk.opacity(0.60) : p.s3
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
             ChatBubbleRowLayout(alignment: isUser ? .trailing : .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: isUser), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -90,7 +91,7 @@ struct QueuedTrayView: View {
                             Text(sourceLabel(for: item)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
                         }
                     }
-                    if let reply = item.replyTo { MessageReplyReferenceCard(reply: reply, botName: sourceLabel(for: item), accentColor: accent, onUserBubble: isUser) }
+                    if let reply = item.replyTo { MessageReplyReferenceCard(reply: reply, botName: sourceLabel(for: item), accentColor: resolvedInk, onUserBubble: false) }
                     if isEditing { inlineEditControls(itemId: item.id, isBusy: isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
                 }.padding(.horizontal, hPad).padding(.vertical, vPad).background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous)).overlay(RoundedRectangle(cornerRadius: radius, style: .continuous) .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
             }
@@ -106,7 +107,7 @@ struct QueuedTrayView: View {
         }
     }
     @ViewBuilder private func subBotRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.4) : p.s1.opacity(0.55); let stroke: Color = isUser ? accent.opacity(0.55) : p.s3
+        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let resolvedInk = ink ?? accent; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.65) : p.s1.opacity(0.55); let stroke: Color = isUser ? resolvedInk.opacity(0.60) : p.s3
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
@@ -127,7 +128,7 @@ struct QueuedTrayView: View {
             let saveDisabled = isBusy || editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button(hub.t("queueSaveEdit")) { commitEdit(itemId) }.buttonStyle(.borderedProminent)
                 .controlSize(platformControlSize)
-                .tint(accent).hubProminentForeground(disabled: saveDisabled).disabled(saveDisabled)
+                .tint(accent).hubProminentForeground(disabled: saveDisabled, activeForeground: accentText).disabled(saveDisabled)
             Button(hub.t("queueCancelEdit")) {
                 editingId = nil
                 editDraft = ""

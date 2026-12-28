@@ -229,7 +229,7 @@ internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp = if (inSidebar) Dp.U
     }
 }
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val hasActionMenu = onReply != null || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
@@ -289,10 +289,12 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     }
                 }
                 if (showBubble) {
+                    val resolvedUserText = bubbleText ?: if (p.dark) Color.White else p.text
+                    val userLinkColor = if (p.dark) resolvedUserText else linkColor
                     ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, leadingAccessory = failedRetryLeading) {
                         Box {
                             Surface(
-                                color = if (inSidebar && p.dark) p.s2 else soft,
+                                color = soft,
                                 shape = bubbleShape,
                                 modifier = Modifier.graphicsLayer { alpha = if (isSending) 0.78f else 1f }.then(
                                     if (userActionMenuEnabled) {
@@ -302,7 +304,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         )
                                     } else { Modifier }
                                 ),
-                            ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = linkColor, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia) } } }
+                            ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = userLinkColor, textColor = resolvedUserText, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = resolvedUserText, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia) } } }
                             if (userActionMenuEnabled) {
                                 MessageActionMenu(
                                     expanded = menuOpen,
@@ -720,8 +722,8 @@ internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String
         }
     }
 }
-@Composable internal fun UserMessageInlineText(store: PebbleStore, text: String, images: List<MessageMedia>, linkColor: Color, onPreviewMedia: (MessageMedia) -> Unit) {
-    val p = LocalPalette.current; val linkStyles = remember(linkColor) { TextLinkStyles(style = SpanStyle(color = linkColor, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)) }
+@Composable internal fun UserMessageInlineText(store: PebbleStore, text: String, images: List<MessageMedia>, linkColor: Color, onPreviewMedia: (MessageMedia) -> Unit, textColor: Color? = null) {
+    val p = LocalPalette.current; val resolvedTextColor = textColor ?: p.text; val linkStyles = remember(linkColor) { TextLinkStyles(style = SpanStyle(color = linkColor, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline)) }
     val annotated = remember(text, images, linkColor, store.resolvedLang, store.langRevision) {
         buildAnnotatedString {
             val referenced = mutableSetOf<Int>(); var cursor = 0
@@ -748,7 +750,7 @@ internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String
             if (unreferenced.isNotEmpty() && text.isNotBlank()) { if (!text.endsWith(" ") && !text.endsWith("\n")) { append(" ") }; unreferenced.forEachIndexed { pos, idx -> if (pos > 0) append(" "); val targetImg = images[idx - 1]; val label = store.t("inlineImageRef", mapOf("n" to idx)); withLink(LinkAnnotation.Clickable(tag = "img_$idx", styles = linkStyles, linkInteractionListener = { onPreviewMedia(targetImg) })) { append(label) } } }
         }
     }
-    Text(text = annotated, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f)
+    Text(text = annotated, color = resolvedTextColor, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f)
 }
 internal fun partitionMessageMedia(media: List<MessageMedia>?): Pair<List<MessageMedia>, List<MessageMedia>> {
     if (media.isNullOrEmpty()) return emptyList<MessageMedia>() to emptyList()
@@ -757,7 +759,7 @@ internal fun partitionMessageMedia(media: List<MessageMedia>?): Pair<List<Messag
     for (m in media) { if (m.isImage) imgs.add(m) else files.add(m) }
     return imgs to files
 }
-@Composable internal fun MediaGrid(store: PebbleStore, media: List<MessageMedia>, onPreviewMedia: (MessageMedia) -> Unit, hideImages: Boolean = false, standalone: Boolean = false) {
+@Composable internal fun MediaGrid(store: PebbleStore, media: List<MessageMedia>, onPreviewMedia: (MessageMedia) -> Unit, hideImages: Boolean = false, standalone: Boolean = false, onUserBubble: Boolean = false) {
     if (media.isEmpty()) return; val p = LocalPalette.current; val images = remember(media, hideImages) { if (hideImages) emptyList() else media.filter { it.isImage } }; val files = remember(media) { media.filterNot { it.isImage } }
     if (images.isNotEmpty()) {
         if (standalone && images.size == 1) {
@@ -792,7 +794,7 @@ internal fun partitionMessageMedia(media: List<MessageMedia>?): Pair<List<Messag
             }
         }
     }
-    if (files.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { files.forEach { file -> FileAttachmentRow(store = store, file = file) } } }
+    if (files.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { files.forEach { file -> FileAttachmentRow(store = store, file = file, onUserBubble = onUserBubble) } } }
 }
 private const val AUTH_MEDIA_CACHE_MAX_KB = 24 * 1024
 private val authMediaCache = object : android.util.LruCache<String, ImageBitmap>(AUTH_MEDIA_CACHE_MAX_KB) {
@@ -806,12 +808,17 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
     val loaded = bitmap
     if (loaded != null) { Image(bitmap = loaded, contentDescription = null, contentScale = contentScale, modifier = modifier) } else { Box(modifier = modifier.background(p.s1), contentAlignment = Alignment.Center) { if (failed) { Icon(painter = painterResource(PebbleIcons.Image), contentDescription = null, tint = p.mute, modifier = Modifier.size(22.dp)) } else { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = p.mute) } } }
 }
-@Composable private fun FileAttachmentRow(store: PebbleStore, file: MessageMedia) {
+@Composable private fun FileAttachmentRow(store: PebbleStore, file: MessageMedia, onUserBubble: Boolean = false) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var loading by remember { mutableStateOf(false) }; var errMsg by remember { mutableStateOf("") }; val displayName = file.name?.trim()?.takeIf { it.isNotEmpty() } ?: file.id
     val sizeLabel = remember(file.size) { ai.pebble.android.data.formatByteSize(file.size ?: 0L, includeGb = false) }
+    val onDarkUserBubble = onUserBubble && p.dark
+    val rowBg = if (onDarkUserBubble) Color.Black.copy(alpha = 0.22f) else if (onUserBubble) Color.Black.copy(alpha = 0.06f) else p.s1
+    val titleFg = if (onDarkUserBubble) Color.White else p.text
+    val subFg = if (onDarkUserBubble) Color.White.copy(alpha = 0.80f) else p.mute
+    val iconFg = if (onDarkUserBubble) Color.White.copy(alpha = 0.88f) else p.text2
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.s1)
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(rowBg)
                 .clickable(enabled = !loading) {
                     loading = true
                     errMsg = ""
@@ -831,7 +838,7 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = displayName, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (sizeLabel.isNotEmpty()) { Text(sizeLabel, color = p.mute, fontSize = PebbleFont.caption) } }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = p.mute) } else { Icon(painterResource(PebbleIcons.ArrowCircleDown), contentDescription = null, tint = p.mute, modifier = Modifier.size(20.dp)) } }
+        ) { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = iconFg, modifier = Modifier.size(18.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = displayName, color = titleFg, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (sizeLabel.isNotEmpty()) { Text(sizeLabel, color = subFg, fontSize = PebbleFont.caption) } }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = subFg) } else { Icon(painterResource(PebbleIcons.ArrowCircleDown), contentDescription = null, tint = subFg, modifier = Modifier.size(20.dp)) } }
         if (errMsg.isNotEmpty()) { Text(errMsg, color = p.danger, fontSize = PebbleFont.caption) }
     }
 }

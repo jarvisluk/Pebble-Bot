@@ -54,7 +54,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.co
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
                     listOf(true to store.t("questionYes"), false to store.t("questionNo")).forEach { (v, label) -> val active = boolValue == v
                         Column(
-                            modifier = Modifier.weight(1f).clip(PebbleDimens.rowShape).background(if (active) pal.soft else p.s1).border(width = if (active) 1.dp else 0.dp, color = if (active) pal.accent else Color.Transparent, shape = PebbleDimens.rowShape)
+                            modifier = Modifier.weight(1f).clip(PebbleDimens.rowShape).background(if (active) pal.soft else p.s1).border(width = if (active) 1.dp else 0.dp, color = if (active) pal.collabInk else Color.Transparent, shape = PebbleDimens.rowShape)
                                 .clickable(enabled = !submitting) { onBoolChange(v) }
                                 .padding(vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -66,7 +66,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.co
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     opts.forEach { opt -> val active = if (isMulti) { opt.value in multiValues } else { !customActive && singleValue == opt.value }
                         Column(
-                            modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape).background(if (active) pal.soft else p.s1).border(width = if (active) 1.dp else 0.dp, color = if (active) pal.accent else Color.Transparent, shape = PebbleDimens.rowShape)
+                            modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape).background(if (active) pal.soft else p.s1).border(width = if (active) 1.dp else 0.dp, color = if (active) pal.collabInk else Color.Transparent, shape = PebbleDimens.rowShape)
                                 .clickable(enabled = !submitting) { if (isMulti) { val next = multiValues.toMutableList(); if (opt.value in next) next.remove(opt.value) else next.add(opt.value); onMultiChange(next) } else { onCustomActiveChange(false); onSingleChange(opt.value) } }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),

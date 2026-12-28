@@ -22,11 +22,16 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
     val excerpt = if (singleLine.length > 200) singleLine.take(200) + "…" else singleLine; return MessageReplyTo(messageId = msg.id, role = msg.role, senderName = sender, excerpt = excerpt, quote = trimmedQuote.ifEmpty { null })
 }
 @Composable internal fun MessageReplyReferenceCard(store: PebbleStore, reply: MessageReplyTo, botName: String, accentColor: Color, onUserBubble: Boolean = false, onJump: ((String) -> Unit)? = null) {
-    val p = LocalPalette.current; val sender = resolveReplySenderLabel(reply, botName, store); val snippet = reply.displayExcerpt.ifEmpty { store.t("msgRepliedAttachment") }; val bg = if (onUserBubble) { p.text.copy(alpha = if (p.dark) 0.14f else 0.07f) } else { p.s1 }
+    val p = LocalPalette.current; val sender = resolveReplySenderLabel(reply, botName, store); val snippet = reply.displayExcerpt.ifEmpty { store.t("msgRepliedAttachment") }
+    val onDarkUserBubble = onUserBubble && p.dark
+    val bg = if (onDarkUserBubble) Color.Black.copy(alpha = 0.22f) else if (onUserBubble) Color.Black.copy(alpha = 0.06f) else p.s1
+    val barColor = if (onDarkUserBubble) Color.White.copy(alpha = 0.85f) else accentColor
+    val senderColor = if (onDarkUserBubble) Color.White else accentColor
+    val snippetColor = if (onDarkUserBubble) Color.White.copy(alpha = 0.85f) else p.text2
     val clickMod = if (onJump != null) {
         Modifier.clickable(onClickLabel = store.t("msgJumpToReplied"), onClick = { onJump(reply.messageId) })
     } else { Modifier }
-    Row(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(10.dp)) .background(bg) .then(clickMod) .padding(horizontal = 8.dp, vertical = 6.dp) .height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Box(modifier = Modifier .width(2.5.dp) .fillMaxHeight() .clip(RoundedCornerShape(2.dp)) .background(accentColor)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = sender, color = accentColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = snippet, color = p.text2, fontSize = PebbleFont.caption, lineHeight = PebbleFont.caption * 1.35f, maxLines = 2, overflow = TextOverflow.Ellipsis) } }
+    Row(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(10.dp)) .background(bg) .then(clickMod) .padding(horizontal = 8.dp, vertical = 6.dp) .height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Box(modifier = Modifier .width(2.5.dp) .fillMaxHeight() .clip(RoundedCornerShape(2.dp)) .background(barColor)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = sender, color = senderColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = snippet, color = snippetColor, fontSize = PebbleFont.caption, lineHeight = PebbleFont.caption * 1.35f, maxLines = 2, overflow = TextOverflow.Ellipsis) } }
 }
 @Composable internal fun ComposerReplyPreviewBar(store: PebbleStore, reply: MessageReplyTo, botName: String, accentColor: Color, onCancel: () -> Unit) {
     val p = LocalPalette.current; val sender = resolveReplySenderLabel(reply, botName, store); val snippet = reply.displayExcerpt.ifEmpty { store.t("msgRepliedAttachment") }

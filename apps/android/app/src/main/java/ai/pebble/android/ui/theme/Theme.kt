@@ -16,7 +16,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cbrt
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 const val PEBBLE_COLOR_HEX = "#7aaa98"
 val BotColors = listOf("#d9774b", "#e0a23a", "#7fa14a", PEBBLE_COLOR_HEX, "#5b8bb5", "#9a7bc0", "#c4605e")
@@ -154,19 +163,98 @@ fun mixHex(a: String, b: String, wa: Double): String {
     return String(chars)
 }
 
-fun contrastText(hex: String): Color {
-    val rgb = parseRgbPacked(hex)
+private fun srgbChannelToLinear(c: Int): Double {
+    val v = c / 255.0
+    return if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+}
+
+private fun linearChannelToSrgbByte(c: Double): Int {
+    val v = c.coerceIn(0.0, 1.0)
+    val s = if (v <= 0.0031308) 12.92 * v else 1.055 * v.pow(1.0 / 2.4) - 0.055
+    return (s * 255.0).roundToInt().coerceIn(0, 255)
+}
+
+private fun wcagRelativeLuminancePacked(rgb: Int): Double {
     val r = (rgb ushr 16) and 0xff
     val g = (rgb ushr 8) and 0xff
     val b = rgb and 0xff
-    val lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-    return if (lum > 0.62) CONTRAST_DARK_COLOR else CONTRAST_LIGHT_COLOR
+    return 0.2126 * srgbChannelToLinear(r) + 0.7152 * srgbChannelToLinear(g) + 0.0722 * srgbChannelToLinear(b)
+}
+
+private fun wcagContrastRatioPacked(rgbA: Int, rgbB: Int): Double {
+    val l1 = wcagRelativeLuminancePacked(rgbA)
+    val l2 = wcagRelativeLuminancePacked(rgbB)
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+}
+
+private fun rgbPackedToOklch(rgb: Int): DoubleArray {
+    val rl = srgbChannelToLinear((rgb ushr 16) and 0xff)
+    val gl = srgbChannelToLinear((rgb ushr 8) and 0xff)
+    val bl = srgbChannelToLinear(rgb and 0xff)
+    val l = 0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl
+    val m = 0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl
+    val s = 0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl
+    val l_ = cbrt(l)
+    val m_ = cbrt(m)
+    val s_ = cbrt(s)
+    val L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+    val a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+    val b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    val C = hypot(a, b)
+    var H = atan2(b, a) * 180.0 / PI
+    if (H < 0.0) H += 360.0
+    return doubleArrayOf(L, C, H)
+}
+
+private fun oklchToLinearRgb(L: Double, C: Double, H: Double): DoubleArray {
+    val rad = H * PI / 180.0
+    val a = C * cos(rad)
+    val b = C * sin(rad)
+    val l_ = L + 0.3963377774 * a + 0.2158037573 * b
+    val m_ = L - 0.1055613458 * a - 0.0638541728 * b
+    val s_ = L - 0.0894841775 * a - 1.2914855480 * b
+    val l = l_ * l_ * l_
+    val m = m_ * m_ * m_
+    val s = s_ * s_ * s_
+    return doubleArrayOf(
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    )
+}
+
+private fun inSrgbGamut(lin: DoubleArray): Boolean =
+    lin[0] >= -0.0005 && lin[0] <= 1.0005 && lin[1] >= -0.0005 && lin[1] <= 1.0005 && lin[2] >= -0.0005 && lin[2] <= 1.0005
+
+private fun oklchToPackedRgbGamut(L: Double, C: Double, H: Double): Int {
+    var lin = oklchToLinearRgb(L, C, H)
+    if (!inSrgbGamut(lin)) {
+        var lo = 0.0
+        var hi = C
+        repeat(18) {
+            val mid = (lo + hi) * 0.5
+            val cand = oklchToLinearRgb(L, mid, H)
+            if (inSrgbGamut(cand)) lo = mid else hi = mid
+        }
+        lin = oklchToLinearRgb(L, lo, H)
+    }
+    val r = linearChannelToSrgbByte(lin[0])
+    val g = linearChannelToSrgbByte(lin[1])
+    val b = linearChannelToSrgbByte(lin[2])
+    return (r shl 16) or (g shl 8) or b
+}
+
+fun contrastText(hex: String): Color {
+    val rgb = parseRgbPacked(hex)
+    return if (wcagRelativeLuminancePacked(rgb) > 0.30) CONTRAST_DARK_COLOR else CONTRAST_LIGHT_COLOR
 }
 
 @Immutable
 data class BotAccent(
     val accent: Color,
     val onAccent: Color,
+    val bubbleBg: Color,
+    val bubbleText: Color,
     val soft: Color,
     val collabBg: Color,
     val collabInk: Color,
@@ -174,17 +262,81 @@ data class BotAccent(
 
 private fun computeBotAccent(hex: String, dark: Boolean): BotAccent {
     val rgb = parseRgbPacked(hex)
-    val r = (rgb ushr 16) and 0xff
-    val g = (rgb ushr 8) and 0xff
-    val b = rgb and 0xff
-    val lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-    return BotAccent(
-        accent = colorFromPackedRgb(rgb),
-        onAccent = if (lum > 0.62) CONTRAST_DARK_COLOR else CONTRAST_LIGHT_COLOR,
-        soft = if (dark) mixRgbToColor(rgb, RGB_DARK_SOFT_BASE, 0.34) else mixRgbToColor(rgb, RGB_WHITE, 0.24),
-        collabBg = if (dark) mixRgbToColor(rgb, RGB_DARK_COLLAB_BASE, 0.28) else mixRgbToColor(rgb, RGB_WHITE, 0.16),
-        collabInk = if (dark) mixRgbToColor(rgb, RGB_WHITE, 0.72) else mixRgbToColor(rgb, RGB_DARK_COLLAB_BASE, 0.62),
-    )
+    val oklch = rgbPackedToOklch(rgb)
+    val L = oklch[0]
+    val C = oklch[1]
+    val H = oklch[2]
+    val chromatic = C > 0.02
+    if (dark) {
+        val bC = if (chromatic) min(C, 0.16) else C
+        val bL = min(max(L * 0.90, 0.46), 0.58)
+        var bubbleRgb = oklchToPackedRgbGamut(bL, bC, H)
+        if (wcagContrastRatioPacked(bubbleRgb, RGB_WHITE) < 4.6) {
+            var lo = 0.26
+            var hi = bL
+            repeat(18) {
+                val mid = (lo + hi) * 0.5
+                val cand = oklchToPackedRgbGamut(mid, bC, H)
+                if (wcagContrastRatioPacked(cand, RGB_WHITE) >= 4.6) lo = mid else hi = mid
+            }
+            bubbleRgb = oklchToPackedRgbGamut(lo, bC, H)
+        }
+        val dsC = if (chromatic) min(max(C * 0.40, 0.026), 0.056) else C * 0.3
+        val softRgb = oklchToPackedRgbGamut(0.285, dsC, H)
+        val dcBgC = if (chromatic) min(max(C * 0.36, 0.024), 0.052) else C * 0.3
+        val collabBgRgb = oklchToPackedRgbGamut(0.265, dcBgC, H)
+        val dcInkC = if (chromatic) min(max(C * 0.90, 0.055), 0.140) else C * 0.4
+        var collabInkRgb = oklchToPackedRgbGamut(0.79, dcInkC, H)
+        if (wcagContrastRatioPacked(collabInkRgb, collabBgRgb) < 5.8) {
+            var lo = 0.79
+            var hi = 0.96
+            repeat(16) {
+                val mid = (lo + hi) * 0.5
+                val cand = oklchToPackedRgbGamut(mid, dcInkC, H)
+                if (wcagContrastRatioPacked(cand, collabBgRgb) >= 5.8) hi = mid else lo = mid
+            }
+            collabInkRgb = oklchToPackedRgbGamut(hi, dcInkC, H)
+        }
+        val bubbleColor = colorFromPackedRgb(bubbleRgb)
+        return BotAccent(
+            accent = bubbleColor,
+            onAccent = CONTRAST_LIGHT_COLOR,
+            bubbleBg = bubbleColor,
+            bubbleText = CONTRAST_LIGHT_COLOR,
+            soft = colorFromPackedRgb(softRgb),
+            collabBg = colorFromPackedRgb(collabBgRgb),
+            collabInk = colorFromPackedRgb(collabInkRgb),
+        )
+    } else {
+        val accentRgb = if (L > 0.88) oklchToPackedRgbGamut(0.82, min(C, 0.16), H) else rgb
+        val onAccent = if (wcagRelativeLuminancePacked(accentRgb) > 0.30) CONTRAST_DARK_COLOR else CONTRAST_LIGHT_COLOR
+        val lbC = if (chromatic) min(max(C * 0.34, 0.022), 0.052) else C * 0.25
+        val bubbleRgb = oklchToPackedRgbGamut(0.918, lbC, H)
+        val lcBgC = if (chromatic) min(max(C * 0.26, 0.018), 0.038) else C * 0.25
+        val collabBgRgb = oklchToPackedRgbGamut(0.945, lcBgC, H)
+        val lcInkC = if (chromatic) min(max(C * 0.85, 0.055), 0.135) else C * 0.4
+        var collabInkRgb = oklchToPackedRgbGamut(0.46, lcInkC, H)
+        if (wcagContrastRatioPacked(collabInkRgb, collabBgRgb) < 5.5) {
+            var lo = 0.22
+            var hi = 0.46
+            repeat(16) {
+                val mid = (lo + hi) * 0.5
+                val cand = oklchToPackedRgbGamut(mid, lcInkC, H)
+                if (wcagContrastRatioPacked(cand, collabBgRgb) >= 5.5) lo = mid else hi = mid
+            }
+            collabInkRgb = oklchToPackedRgbGamut(lo, lcInkC, H)
+        }
+        val bubbleColor = colorFromPackedRgb(bubbleRgb)
+        return BotAccent(
+            accent = colorFromPackedRgb(accentRgb),
+            onAccent = onAccent,
+            bubbleBg = bubbleColor,
+            bubbleText = CONTRAST_DARK_COLOR,
+            soft = bubbleColor,
+            collabBg = colorFromPackedRgb(collabBgRgb),
+            collabInk = colorFromPackedRgb(collabInkRgb),
+        )
+    }
 }
 
 private val defaultDarkBotAccents: Array<BotAccent> = Array(BotColors.size) { i -> computeBotAccent(BotColors[i], dark = true) }

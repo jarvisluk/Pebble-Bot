@@ -382,7 +382,7 @@ onRemoveAttachment(att.id) },
                     modifier = Modifier.fillMaxWidth()
                         .clickable(interactionSource = cardTapInteraction, indication = null, onClick = focusComposer),
                 ) {
-                    if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.accent, onCancel = onCancelReply) }
+                    if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.collabInk, onCancel = onCancelReply) }
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.weight(1f)) {
                     BasicTextField(

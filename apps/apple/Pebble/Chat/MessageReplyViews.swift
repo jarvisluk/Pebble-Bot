@@ -64,14 +64,18 @@ struct MessageReplyReferenceCard: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var reply: MessageReplyTo; var botName: String; var accentColor: Color; var onUserBubble: Bool = false; var onJump: ((String) -> Void)? = nil
     var body: some View {
         let sender = resolveReplySenderLabel(reply: reply, botName: botName, hub: hub); let snippet = reply.displayExcerpt.isEmpty ? hub.t("msgRepliedAttachment") : reply.displayExcerpt
-        let fillColor = onUserBubble
-            ? Color.primary.opacity(p.dark ? 0.14 : 0.07)
-            : p.s1
+        let onDarkUserBubble = onUserBubble && p.dark
+        let fillColor = onDarkUserBubble
+            ? Color.black.opacity(0.22)
+            : (onUserBubble ? Color.black.opacity(0.06) : p.s1)
+        let barColor = onDarkUserBubble ? Color.white.opacity(0.85) : accentColor
+        let senderColor = onDarkUserBubble ? Color.white : accentColor
+        let snippetColor = onDarkUserBubble ? Color.white.opacity(0.85) : p.text2
         let inner = HStack(alignment: .top, spacing: 8) {
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(accentColor).frame(width: 2.5)
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous).fill(barColor).frame(width: 2.5)
             VStack(alignment: .leading, spacing: 2) {
-                Text(sender).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(accentColor).lineLimit(1)
-                Text(snippet).font(AppFont.font(.caption)).foregroundStyle(p.text2).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
+                Text(sender).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderColor).lineLimit(1)
+                Text(snippet).font(AppFont.font(.caption)).foregroundStyle(snippetColor).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8).padding(.vertical, 6).background(fillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         if let onJump { Button { onJump(reply.messageId) } label: { inner }.buttonStyle(PressStyle()).accessibilityLabel(hub.t("msgJumpToReplied")).accessibilityValue("\(sender): \(snippet)").help(hub.t("msgJumpToReplied")) } else { inner }

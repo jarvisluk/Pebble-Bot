@@ -600,9 +600,33 @@ export function initPebbleDemo(container, hooks) {
       </div>
     `;
   }
+  const DEMO_BOT_THEMES = {
+    '#7aaa98': { al: '#7aaa98', tl: '#171717', bl: '#d7e9e1', btl: '#171717', sl: '#d7e9e1', ad: '#507e6e', td: '#ffffff', bd: '#507e6e', btd: '#ffffff', sd: '#1b2c25' },
+    '#5b8bb5': { al: '#5b8bb5', tl: '#ffffff', bl: '#d5e6f6', btl: '#171717', sl: '#d5e6f6', ad: '#4978a1', td: '#ffffff', bd: '#4978a1', btd: '#ffffff', sd: '#1a2937' },
+    '#d9774b': { al: '#d9774b', tl: '#ffffff', bl: '#ffdbcc', btl: '#171717', sl: '#ffdbcc', ad: '#b95a2e', td: '#ffffff', bd: '#b95a2e', btd: '#ffffff', sd: '#3d1e10' },
+    '#9a7bc0': { al: '#9a7bc0', tl: '#ffffff', bl: '#e9def8', btl: '#171717', sl: '#e9def8', ad: '#8667ab', td: '#ffffff', bd: '#8667ab', btd: '#ffffff', sd: '#2c2239' },
+    '#7fa14a': { al: '#7fa14a', tl: '#171717', bl: '#dceacc', btl: '#171717', sl: '#dceacc', ad: '#5f7f27', td: '#ffffff', bd: '#5f7f27', btd: '#ffffff', sd: '#212c10' },
+    '#e0a23a': { al: '#e0a23a', tl: '#171717', bl: '#f6e0c2', btl: '#171717', sl: '#f6e0c2', ad: '#9e6b00', td: '#ffffff', bd: '#9e6b00', btd: '#ffffff', sd: '#372302' },
+    '#c4605e': { al: '#c4605e', tl: '#ffffff', bl: '#ffdad7', btl: '#171717', sl: '#ffdad7', ad: '#af4e4d', td: '#ffffff', bd: '#af4e4d', btd: '#ffffff', sd: '#3d1d1c' },
+  };
+  function applyDemoBotScope(el, hex) {
+    const key = String(hex || '#7aaa98').trim().toLowerCase();
+    const t = DEMO_BOT_THEMES[key] || DEMO_BOT_THEMES['#7aaa98'];
+    el.setAttribute('data-bot-scope', '');
+    el.style.setProperty('--bot-accent-l', t.al);
+    el.style.setProperty('--bot-accent-text-l', t.tl);
+    el.style.setProperty('--bot-bubble-bg-l', t.bl);
+    el.style.setProperty('--bot-bubble-text-l', t.btl);
+    el.style.setProperty('--bot-soft-l', t.sl);
+    el.style.setProperty('--bot-accent-d', t.ad);
+    el.style.setProperty('--bot-accent-text-d', t.td);
+    el.style.setProperty('--bot-bubble-bg-d', t.bd);
+    el.style.setProperty('--bot-bubble-text-d', t.btd);
+    el.style.setProperty('--bot-soft-d', t.sd);
+  }
   const ctx = { state, hooks, zh, pick, getActiveBot, renderChatColumn, renderBotSwitcher };
   function render() {
-    const bot = getActiveBot(); container.style.setProperty('--bot-accent', bot.color); const activeEl = document.activeElement; const focusedInput = activeEl && container.contains(activeEl) ? activeEl.getAttribute('data-input') : null; const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    const bot = getActiveBot(); applyDemoBotScope(container, bot.color); const activeEl = document.activeElement; const focusedInput = activeEl && container.contains(activeEl) ? activeEl.getAttribute('data-input') : null; const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
     container.innerHTML = `
       <div class="pb-app${state.sideCollapsed && state.view !== 'settings' ? ' side-collapsed' : ''}">
         ${state.mobileSideOpen ? '<div class="pb-side-backdrop" data-action="close-mobile-side"></div>' : ''}

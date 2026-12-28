@@ -20,7 +20,7 @@ import {
 import { harnessSelectionLabel } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
-import { botColor, contrastText } from '../lib/theme';
+import { botColor, botThemeVars } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
 import { BotRoutinesSection } from './bot-detail/BotRoutinesSection';
 import { BotTasksSection } from './bot-detail/BotTasksSection';
@@ -103,10 +103,7 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
   const thermal = hasDetailThermal ? computeCacheThermalState(liveSession, fallbackTtlSec, nowMs) : null;
 
   const botAccentStyle: React.CSSProperties | undefined = detail
-    ? ({
-        '--bot-accent': botColor(detail.id, bots, liveBot?.color || detail.color),
-        '--bot-accent-text': contrastText(botColor(detail.id, bots, liveBot?.color || detail.color)),
-      } as React.CSSProperties)
+    ? botThemeVars(botColor(detail.id, bots, liveBot?.color || detail.color))
     : undefined;
 
   const currentHarness = liveBot?.harness || detail?.harness || settings?.defaultHarness || 'opencode';
@@ -115,7 +112,7 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
   const desktopTarget = (liveBot?.desktopTarget || detail?.desktopTarget || 'local').trim();
 
   return (
-    <aside id="panel" className={`panel${open ? ' open' : ''}`} aria-label={t('botSidebar')} style={botAccentStyle}>
+    <aside id="panel" className={`panel${open ? ' open' : ''}`} aria-label={t('botSidebar')} data-bot-scope={botAccentStyle ? '' : undefined} style={botAccentStyle}>
       <div className="panel-hd">
         <h3 id="pTitle">{t('botSidebar')}</h3>
         <div className="side-acts">

@@ -17,7 +17,7 @@ struct StageTaskView: View {
     @State private var copiedId: String?
     @State private var openSettingsTrigger = 0; @State private var err = ""; @State private var stageDropTargeted = false; @State private var awayFromBottom = false; @State private var jumpToBottomSeq = 0; @State private var scrollCtl = HubChatScrollController(); @State private var visibleItemLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false
     @State private var expandResetTask: Task<Void, Never>?
-    @State private var feedbackCount = 0; @State private var copyFeedbackCount = 0; @ScaledMetric(relativeTo: .caption) private var gitStatusColWidth: CGFloat = 24; private var botIndex: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var parentPal: (accent: Color, text: Color, soft: Color) { p.bot(botId, max(0, botIndex), custom: bot?.color) }
+    @State private var feedbackCount = 0; @State private var copyFeedbackCount = 0; @ScaledMetric(relativeTo: .caption) private var gitStatusColWidth: CGFloat = 24; private var botIndex: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var parentPal: BotPalette { p.bot(botId, max(0, botIndex), custom: bot?.color) }
     private var task: BotTask? {
         hub.task(for: taskId, botId: botId) ?? fallbackTask
     }
@@ -37,7 +37,7 @@ struct StageTaskView: View {
         if let t = task { return subBotAvatarSeed(t) }; return taskId
     }
     private var parentColorHex: String { parentBotColorHex(botId, hub: hub) }
-    private var subPal: (accent: Color, text: Color, soft: Color) {
+    private var subPal: BotPalette {
         let idx = hub.botIndex(for: botId) ?? -1; let custom = hub.bot(for: botId)?.color; return p.bot(botId, idx, custom: custom)
     }
     private var runtimeOverride: ChatRuntimeOverride? {
@@ -536,6 +536,7 @@ struct StageTaskView: View {
                             accent: subPal.accent,
                             accentText: subPal.text,
                             soft: subPal.soft,
+                            ink: subPal.ink,
                             inSidebar: inWideStage,
                             subBotStyle: true,
                             wakeups: hub.pendingWakeups(targetKind: "task", targetId: taskId),
