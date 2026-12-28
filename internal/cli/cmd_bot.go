@@ -305,7 +305,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		return writeJSONOut(stdout, body)
 	case "message":
 		fs := newSubFlagSet("bot message", stderr, &co)
-		id, msg, async := fs.String("id", "", "target bot ID"), fs.String("message", "", "message text"), fs.Bool("async", false, "dispatch asynchronously as a background task")
+		id, msg, async, notifyUser := fs.String("id", "", "target bot ID"), fs.String("message", "", "message text"), fs.Bool("async", false, "dispatch asynchronously as a background task"), fs.Bool("notify-user", false, "ensure target bot's response is delivered visibly to the user in chat")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -318,7 +318,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return errors.New("--id and --message are required")
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: *id, Message: *msg, Async: *async})
+		body, err := c.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: *id, Message: *msg, Async: *async, NotifyUser: *notifyUser})
 		if err != nil {
 			return err
 		}

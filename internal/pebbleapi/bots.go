@@ -24,6 +24,7 @@ type SendMessageRequest struct {
 type BotMessageRequest struct {
 	BotID, Message string
 	Async          bool
+	NotifyUser     bool
 	Mode           string
 	Hop            *int
 }
@@ -121,13 +122,14 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	payload := map[string]any{"message": req.Message, "fromBotId": c.selfBotID, "hop": hop}
 	zzIf(c.taskID != "", func() { payload["fromTaskId"] = c.taskID })
 	zzIf(req.Async, func() { payload["async"] = true })
+	zzIf(req.NotifyUser, func() { payload["notifyUser"] = true })
 	if mode := strings.ToLower(strings.TrimSpace(req.Mode)); mode != "" {
 		payload["mode"] = mode
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
 }
 func (c *Client) SendMessage(ctx context.Context, req SendMessageRequest) ([]byte, error) {
-	if c.IsSubBotSession() {
+	if !c.CanSendOutboundMessage() {
 		return nil, errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
 	}
 	if err := c.Check(CapBotSend, "send_message"); err != nil {

@@ -152,6 +152,7 @@ type botQueuePayload struct {
 	Source      string                `json:"source,omitempty"`
 	FromBotID   string                `json:"fromBotId,omitempty"`
 	Hop         int                   `json:"hop,omitempty"`
+	NotifyUser  bool                  `json:"notifyUser,omitempty"`
 	ClientMsgID string                `json:"clientMsgId,omitempty"`
 	Media       []state.MessageMedia  `json:"media,omitempty"`
 	Attachments []harness.Attachment  `json:"attachments,omitempty"`
@@ -321,7 +322,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 		if strings.TrimSpace(p.Prompt) == "" && len(p.Attachments) == 0 {
 			continue
 		}
-		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), ForwardedFrom: cloneForwardedFrom(p.ForwardedFrom), displayText: p.DisplayText}, d.Mode
+		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, NotifyUser: p.NotifyUser, ClientMsgID: p.ClientMsgID, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), ForwardedFrom: cloneForwardedFrom(p.ForwardedFrom), displayText: p.DisplayText}, d.Mode
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
 		prio := d.Priority
 		if prio <= 0 {
@@ -634,7 +635,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	var itemID int64
 	persisted := false
 	if !fastStart && h.store != nil && !isSyntheticCompactSource(opts) {
-		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom)})})
+		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, NotifyUser: opts.NotifyUser, ClientMsgID: opts.ClientMsgID, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(opts.ForwardedFrom)})})
 		if enqErr != nil {
 			lane.queueMu.Unlock()
 			lane.enqueueMu.Unlock()
@@ -738,7 +739,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 	if target.job.prompt = text; strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
 	}
-	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom)}), target.toQueuedItem()
+	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, NotifyUser: target.job.opts.NotifyUser, ClientMsgID: target.job.opts.ClientMsgID, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo), ForwardedFrom: cloneForwardedFrom(target.job.opts.ForwardedFrom)}), target.toQueuedItem()
 	lane.queueMu.Unlock()
 	if persisted && h.store != nil {
 		if _, _, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetBot, botID, itemID, payload); err != nil {

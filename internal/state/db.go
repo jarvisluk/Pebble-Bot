@@ -1906,7 +1906,7 @@ func (s *Store) migrateLegacyIfNeeded() error {
 					if m.Role == "user" || (m.Role == "bot_in" && m.To == "") {
 						turn++
 						if title == "" {
-							title = firstLineSummary(m.Text, 120)
+							title = CleanAutoTitle(m.Text, 120)
 						}
 					}
 				} else if turn == 0 {

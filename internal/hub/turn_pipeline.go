@@ -1018,6 +1018,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	}
 
 	lane.turnSentCount.Store(0)
+	lane.turnCardCount.Store(0)
 	lane.turnSteeredByUser.Store(false)
 	lane.turnSentAfterUserSteer.Store(0)
 	lane.turnWorkAfterSend.Store(false)
@@ -1326,7 +1327,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 					switchedMidFlight = true
 				}
 				if !switchedMidFlight {
-					commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: pt.prompt}
+					commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: firstNonEmptyTrimmed(opts.displayText, pt.prompt)}
 				}
 				if pt.sess.ID != "" && bot.Harness != "" {
 					b := pt.binding
@@ -1369,7 +1370,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 				commitIn.DeleteInFlightRunID = pt.runID
 			}
 			if res != nil && res.SessionID != "" && res.SessionID != pt.effectiveRuntimeSessionID {
-				commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: pt.prompt}
+				commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: firstNonEmptyTrimmed(opts.displayText, pt.prompt)}
 				if pt.sess.ID != "" && bot.Harness != "" {
 					b := pt.binding
 					b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastModel, b.HostID, b.UpdatedAt = state.HarnessBindingOwnerSession, pt.sess.ID, bot.Harness, res.SessionID, bot.Model, pt.localHost, h.now().UTC().Format(state.FixedWidthUTCFormat)
@@ -1470,7 +1471,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			if strings.TrimSpace(opts.displayText) != "" {
 				summaryPrompt = opts.displayText
 			}
-			errMsg = fmt.Sprintf("Execution failed (%s): %v", firstLineSummary(summaryPrompt, 80), err)
+			errMsg = fmt.Sprintf("Execution failed (%s): %v", state.CleanAutoTitle(summaryPrompt, 80), err)
 		}
 		h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Tools: tools, Role: "system", From: "error", Text: errMsg})
 		h.LogDiag("warn", "harness", fmt.Sprintf("Session error detected; archiving session and retrying: %v", err), map[string]string{
@@ -1541,7 +1542,7 @@ func (h *Hub) handleTurnError(ctx context.Context, lane *botLane, bot config.Bot
 			commitIn.DeleteInFlightRunID = pt.runID
 		}
 		if !pt.modelSwitch.ModelChanged && res != nil && res.SessionID != "" && res.SessionID != pt.effectiveRuntimeSessionID {
-			commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: pt.prompt}
+			commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: firstNonEmptyTrimmed(opts.displayText, pt.prompt)}
 			if pt.sess.ID != "" && bot.Harness != "" {
 				b := pt.binding
 				b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastModel, b.HostID, b.UpdatedAt = state.HarnessBindingOwnerSession, pt.sess.ID, bot.Harness, res.SessionID, bot.Model, pt.localHost, h.now().UTC().Format(state.FixedWidthUTCFormat)
@@ -1663,7 +1664,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 	}
 	var turnUpd state.TurnRecordUpdate
 	if h.store != nil && pt.sess.ID != "" {
-		turnUpd = state.TurnRecordUpdate{PromptTitle: pt.prompt, CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: true}
+		turnUpd = state.TurnRecordUpdate{PromptTitle: firstNonEmptyTrimmed(opts.displayText, pt.prompt), CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: true}
 		if !harnessSwitchedMidFlight {
 			turnUpd.RuntimeSessionID, turnUpd.Harness, turnUpd.Provider, turnUpd.Model, turnUpd.InputTokens, turnUpd.CacheReadTokens, turnUpd.CacheWriteTokens, turnUpd.ContextTokens, turnUpd.ContextWindowTokens, turnUpd.ContextUnknown, turnUpd.CacheTTLSec = res.SessionID, bot.Harness, target.Provider, modelToSave, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, actualContextTokens, res.Usage.ContextWindowTokens, contextUnknown, detectedCacheTTLSec
 			if targetChanged && detectedCacheTTLSec <= 0 {
@@ -1830,8 +1831,24 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		appendMsgs       []state.ChatMessage
 	)
 	if opts.FromBotID != "" {
-		if strings.TrimSpace(res.Text) != "" {
+		trimmedText := strings.TrimSpace(res.Text)
+		if trimmedText != "" {
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+			if opts.NotifyUser && lane.turnSentCount.Load() == 0 && lane.turnCardCount.Load() == 0 && !isNoReplyMarker(trimmedText) && !IsLeakedControlTagFragment(trimmedText) {
+				finalText := trimmedText
+				if inv.liveSnap != nil {
+					if finalized, _ := inv.liveSnap.finalizeTurnTexts(res.Text); strings.TrimSpace(finalized) != "" {
+						finalText = strings.TrimSpace(finalized)
+					}
+				}
+				if finalText != "" && !isNoReplyMarker(finalText) && !IsLeakedControlTagFragment(finalText) {
+					var nextSteps *state.NextStepCard
+					if !pt.isSlashCmd {
+						finalText, nextSteps = extractNextStepCard(finalText)
+					}
+					appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+				}
+			}
 		}
 	} else {
 		sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()

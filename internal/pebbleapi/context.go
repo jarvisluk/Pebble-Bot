@@ -16,11 +16,11 @@ type Options struct {
 	HubURL, BotID, ConfigPath, Token, TokenFile, Role            string
 	CoordinatorCanApprove                                        *bool
 	Hop                                                          *int
-	TaskID, TaskKind, ProjectID, DeviceID, RippleID, RippleAlias string
+	TaskID, TaskKind, ReplyToBotID, ProjectID, DeviceID, RippleID, RippleAlias string
 }
 
 func ResolveOptions(explicit Options, cwd string) Options {
-	out := Options{HubURL: strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"), BotID: strings.TrimSpace(explicit.BotID), ConfigPath: strings.TrimSpace(explicit.ConfigPath), Token: strings.TrimSpace(explicit.Token), TokenFile: strings.TrimSpace(explicit.TokenFile), Role: strings.TrimSpace(explicit.Role), CoordinatorCanApprove: explicit.CoordinatorCanApprove, Hop: explicit.Hop, TaskID: strings.TrimSpace(explicit.TaskID), TaskKind: strings.TrimSpace(explicit.TaskKind), ProjectID: strings.TrimSpace(explicit.ProjectID), DeviceID: strings.TrimSpace(explicit.DeviceID), RippleID: strings.TrimSpace(explicit.RippleID), RippleAlias: strings.TrimSpace(explicit.RippleAlias)}
+	out := Options{HubURL: strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"), BotID: strings.TrimSpace(explicit.BotID), ConfigPath: strings.TrimSpace(explicit.ConfigPath), Token: strings.TrimSpace(explicit.Token), TokenFile: strings.TrimSpace(explicit.TokenFile), Role: strings.TrimSpace(explicit.Role), CoordinatorCanApprove: explicit.CoordinatorCanApprove, Hop: explicit.Hop, TaskID: strings.TrimSpace(explicit.TaskID), TaskKind: strings.TrimSpace(explicit.TaskKind), ReplyToBotID: strings.TrimSpace(explicit.ReplyToBotID), ProjectID: strings.TrimSpace(explicit.ProjectID), DeviceID: strings.TrimSpace(explicit.DeviceID), RippleID: strings.TrimSpace(explicit.RippleID), RippleAlias: strings.TrimSpace(explicit.RippleAlias)}
 	if out.HubURL == "" {
 		out.HubURL = strings.TrimRight(config.LookupEnv("PEBBLE_URL", "BOT_HUB_URL"), "/")
 	}
@@ -52,6 +52,9 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	}
 	if out.TaskKind == "" {
 		out.TaskKind = config.LookupEnv("PEBBLE_TASK_KIND", "")
+	}
+	if out.ReplyToBotID == "" {
+		out.ReplyToBotID = config.LookupEnv("PEBBLE_REPLY_TO_BOT_ID", "")
 	}
 	if out.ProjectID == "" {
 		out.ProjectID = config.LookupEnv("PEBBLE_PROJECT_ID", "")

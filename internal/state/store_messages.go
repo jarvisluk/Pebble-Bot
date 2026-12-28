@@ -272,7 +272,7 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	msg.ColdReason = ColdReason(coldReason)
 	var summary string
 	if msg.SessionID != "" && (msg.Role == "user" || (msg.Role == "bot_in" && msg.To == "")) {
-		summary = firstLineSummary(msg.Text, 120)
+		summary = CleanAutoTitle(msg.Text, 120)
 	}
 	return preparedMessageInsert{
 		msg:               msg,
@@ -460,7 +460,7 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	if _, err := tx.Exec(`UPDATE messages SET session_id = ?, turn = ? WHERE msg_uid = ?`, sessionID, turn, msgID); err != nil {
 		return err
 	}
-	if summary := firstLineSummary(text, 120); summary != "" {
+	if summary := CleanAutoTitle(text, 120); summary != "" {
 		_, _ = tx.Exec(
 			`
 			UPDATE sessions

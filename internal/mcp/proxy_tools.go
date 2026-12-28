@@ -100,7 +100,7 @@ func (s *Server) isToolAllowedForDiscovery(name string) bool {
 		return slices.Contains(VaultToolNames(), name)
 	}
 	if s.client != nil {
-		if s.client.IsSubBotSession() && name == "send_message" {
+		if !s.client.CanSendOutboundMessage() && name == "send_message" {
 			return false
 		}
 		if s.client.TaskID() != "" && isCoordinatorOnlyTool(name) {

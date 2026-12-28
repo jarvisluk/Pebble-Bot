@@ -1011,6 +1011,7 @@ var stageTerminalStrippedEnvKeys = map[string]bool{
 	"BOT_HUB_BOT_ID":                true,
 	"PEBBLE_TASK_ID":                true,
 	"PEBBLE_TASK_KIND":              true,
+	"PEBBLE_REPLY_TO_BOT_ID":        true,
 	"PEBBLE_API_TOKEN":              true,
 	"BOT_HUB_API_TOKEN":             true,
 	"PEBBLE_API_TOKEN_FILE":         true,

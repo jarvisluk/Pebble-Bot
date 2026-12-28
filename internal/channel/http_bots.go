@@ -443,6 +443,7 @@ type messageReq struct {
 	Source        string                      `json:"source,omitempty"`
 	MediaIDs      []string                    `json:"mediaIds,omitempty"`
 	Async         bool                        `json:"async,omitempty"`
+	NotifyUser    bool                        `json:"notifyUser,omitempty"`
 	Mode          string                      `json:"mode,omitempty"`
 	TargetHostID  string                      `json:"targetHostId,omitempty"`
 	ClientMsgID   string                      `json:"clientMsgId,omitempty"`
@@ -530,8 +531,9 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		if callerTaskID != "" {
 			workCtx = hub.WithCallerTaskID(workCtx, callerTaskID)
 		}
+		msgOpts := hub.MessageBotOptions{NotifyUser: req.NotifyUser}
 		if strings.EqualFold(strings.TrimSpace(req.Mode), hub.DeliveryModeSteer) {
-			receipt, err := s.hub.MessageBotSteer(workCtx, req.FromBotID, botID, req.Message, req.Hop)
+			receipt, err := s.hub.MessageBotSteerWithOptions(workCtx, req.FromBotID, botID, req.Message, req.Hop, msgOpts)
 			if err != nil {
 				if errors.Is(err, hub.ErrHubDraining) {
 					writeHubErr(w, err)
@@ -551,7 +553,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.Async {
-			task, err := s.hub.MessageBotAsync(workCtx, req.FromBotID, botID, req.Message, req.Hop)
+			task, err := s.hub.MessageBotAsyncWithOptions(workCtx, req.FromBotID, botID, req.Message, req.Hop, msgOpts)
 			if err != nil {
 				if errors.Is(err, hub.ErrHubDraining) {
 					writeHubErr(w, err)
@@ -564,7 +566,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res, err, disconnected := runDetached(s.hub, r.Context(), workCtx, func(ctx context.Context) (*harness.TurnResult, error) {
-			return s.hub.MessageBot(ctx, req.FromBotID, botID, req.Message, req.Hop)
+			return s.hub.MessageBotWithOptions(ctx, req.FromBotID, botID, req.Message, req.Hop, msgOpts)
 		})
 		if disconnected {
 			return

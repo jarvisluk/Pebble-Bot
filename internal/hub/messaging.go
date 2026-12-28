@@ -39,6 +39,7 @@ func NormalizeClientMsgID(raw string) (string, error) {
 type SendOptions struct {
 	Source, FromBotID        string
 	Hop                      int
+	NotifyUser               bool
 	MediaIDs                 []string
 	DeliveryMode             string
 	ClientMsgID              string
@@ -686,7 +687,7 @@ func (h *Hub) CollabMessages(botID, peerID string, limit int) ([]state.ChatMessa
 
 var ErrSubBotOutboundForbidden = errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
 
-func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
+func (h *Hub) taskCanSendOutbound(taskID string) (string, bool) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return "", false
@@ -695,11 +696,17 @@ func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
 	run := h.activeTaskRunLocked(taskID)
 	h.tasksMu.Unlock()
 	if run != nil {
-		return strings.TrimSpace(run.kind), true
+		kind := strings.TrimSpace(run.kind)
+		allowed := strings.EqualFold(kind, state.TaskKindRoutine) ||
+			(strings.EqualFold(kind, state.TaskKindWorker) && strings.TrimSpace(run.replyToBotID) != "" && strings.TrimSpace(run.rippleID) == "")
+		return kind, allowed
 	}
 	if h.store != nil {
 		if t, found, err := h.store.GetBotTask(taskID); err == nil && found {
-			return strings.TrimSpace(t.Kind), true
+			kind := strings.TrimSpace(t.Kind)
+			allowed := strings.EqualFold(kind, state.TaskKindRoutine) ||
+				(strings.EqualFold(kind, state.TaskKindWorker) && strings.TrimSpace(t.ReplyToBotID) != "" && strings.TrimSpace(t.RippleID) == "")
+			return kind, allowed
 		}
 	}
 	return "", false
@@ -715,6 +722,33 @@ func (h *Hub) TaskOutboundSentCount(taskID string) int {
 		return st.outboundSent
 	}
 	return 0
+}
+func (h *Hub) TaskCardSentCount(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if h == nil || taskID == "" {
+		return 0
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	if st := h.getTaskStateLocked(taskID); st != nil {
+		return st.cardSent
+	}
+	return 0
+}
+func (h *Hub) clearTaskDeliveryCounters(taskID string) {
+	taskID = strings.TrimSpace(taskID)
+	if h == nil || taskID == "" {
+		return
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	st := h.getTaskStateLocked(taskID)
+	if st == nil {
+		return
+	}
+	st.outboundSent = 0
+	st.cardSent = 0
+	h.gcTaskStateLocked(taskID)
 }
 func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
@@ -743,8 +777,8 @@ func (h *Hub) SendOutboundMessageForTask(botID, taskID, text string, images []Ou
 	if taskID == "" {
 		return h.sendOutboundMessage(botID, "", text, images, files...)
 	}
-	kind, ok := h.taskKindForOutbound(taskID)
-	if !ok || !strings.EqualFold(kind, state.TaskKindRoutine) {
+	_, allowed := h.taskCanSendOutbound(taskID)
+	if !allowed {
 		return state.ChatMessage{}, ErrSubBotOutboundForbidden
 	}
 	msg, err := h.sendOutboundMessage(botID, taskID, text, images, files...)
@@ -1253,7 +1287,23 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 	}
 	return nil, receipt, true, nil
 }
+type MessageBotOptions struct {
+	ReplyDelivery string
+	NotifyUser    bool
+}
+
+func buildCrossBotPrompt(fromBotID, message string, notifyUser bool) string {
+	from := strings.TrimSpace(fromBotID)
+	if notifyUser {
+		return fmt.Sprintf("[User-facing handoff from bot:%s]\n%s\n\n[User-facing handoff note: bot:%s marked this handoff as requiring user visibility or decision. Call `send_message` (or `send_card` for structured choices/confirmations) to reach the user directly in your chat, then return a brief plain-text confirmation to bot:%s. If you finish with plain text only without calling `send_message` or `send_card`, Pebble will also deliver your reply to the user's chat automatically.]", from, message, from, from)
+	}
+	return fmt.Sprintf("[Message from bot:%s]\n%s\n\n[Cross-bot routing note: your ordinary plain-text reply is sent ONLY back to bot:%s (it is not posted as a user chat reply and triggers no user notification). If this handoff asks you to report to, align with, or get a decision from the user, you MUST call `send_message` (or `send_card` for structured choices/confirmations) to notify the user directly in your chat, then return a brief plain-text confirmation to bot:%s. If this is purely an internal peer-to-peer exchange that does not need the user's attention, reply in plain text without calling `send_message`.]", from, message, from, from)
+}
+
 func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string, hop int) (*harness.TurnResult, error) {
+	return h.MessageBotWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{})
+}
+func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (*harness.TurnResult, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
@@ -1279,8 +1329,8 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
 		}
 	}
-	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)
-	res, err := h.Send(ctx, toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1})
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, opts.NotifyUser)
+	res, err := h.Send(ctx, toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: opts.NotifyUser, displayText: message})
 	if err != nil {
 		return nil, err
 	}
@@ -1292,6 +1342,9 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 	return res, nil
 }
 func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message string, hop int) (SendReceipt, error) {
+	return h.MessageBotSteerWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{})
+}
+func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (SendReceipt, error) {
 	if fromBotID == toBotID {
 		return SendReceipt{}, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
@@ -1316,13 +1369,16 @@ func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message s
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
 		}
 	}
-	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)
-	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, DeliveryMode: DeliveryModeSteer})
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, opts.NotifyUser)
+	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: opts.NotifyUser, DeliveryMode: DeliveryModeSteer, displayText: message})
 }
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
-	return h.MessageBotAsyncWithDelivery(ctx, fromBotID, toBotID, message, hop, state.TaskReplyDeliveryRecord)
+	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})
 }
 func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotID, message string, hop int, replyDelivery string) (*state.BotTask, error) {
+	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{ReplyDelivery: replyDelivery})
+}
+func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (*state.BotTask, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
@@ -1332,12 +1388,12 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 	if _, ok := h.GetBot(toBotID); !ok {
 		return nil, fmt.Errorf("target bot %q not found", toBotID)
 	}
-	replyMode := strings.ToLower(strings.TrimSpace(replyDelivery))
+	replyMode := strings.ToLower(strings.TrimSpace(opts.ReplyDelivery))
 	replyMode = cmp.Or(replyMode, state.TaskReplyDeliveryRecord)
 	switch replyMode {
 	case state.TaskReplyDeliveryRecord, state.TaskReplyDeliveryWake:
 	default:
-		return nil, fmt.Errorf("invalid replyDelivery %q (expected record or wake)", replyDelivery)
+		return nil, fmt.Errorf("invalid replyDelivery %q (expected record or wake)", opts.ReplyDelivery)
 	}
 	var fromSessID string
 	var fromTurn int
@@ -1359,8 +1415,16 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 		}
 		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
 	}
-	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)
-	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: fmt.Sprintf("Message from %s", fromBotID), Prompt: wrappedPrompt, Delivery: state.TaskDeliverySilent, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1})
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, opts.NotifyUser)
+	title := state.CleanAutoTitle(message, 80)
+	if title == "" {
+		title = fmt.Sprintf("Message from %s", fromBotID)
+	}
+	delivery := state.TaskDeliverySilent
+	if opts.NotifyUser {
+		delivery = state.TaskDeliveryReceipt
+	}
+	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1})
 }
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
 	lane, qJob, _, err := h.enqueueOrSteerBot(ctx, botID, prompt, opts, true, true)

@@ -372,10 +372,12 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-	goal, title := strings.TrimSpace(req.Goal), strings.TrimSpace(req.Title)
+	goal, title := strings.TrimSpace(req.Goal), state.CleanExplicitTitle(req.Title)
 	if title == "" {
 		if goal != "" {
-			title = firstLineSummary(goal, 72)
+			title = state.CleanAutoTitle(goal, 72)
+		} else if strings.TrimSpace(req.Title) != "" {
+			title = firstLineSummary(req.Title, 72)
 		} else {
 			title = "Ripple"
 		}
@@ -537,7 +539,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	hydrated := h.hydrateRipple(created, true)
 	h.broadcast(Event{Type: "ripple_created", BotID: botID, Payload: hydrated})
 	if req.OpenStage == nil || *req.OpenStage {
-		_, _ = h.OpenBotStage(botID, StageOpenPayload{Kind: "ripple", RippleID: created.ID, Title: created.Title, Subtitle: firstLineSummary(created.Goal, 80)})
+		_, _ = h.OpenBotStage(botID, StageOpenPayload{Kind: "ripple", RippleID: created.ID, Title: created.Title, Subtitle: state.CleanAutoTitle(created.Goal, 80)})
 	}
 	return &hydrated, nil
 }

@@ -90,6 +90,7 @@ type botLane struct {
 	stopOnce                                                                                                                         sync.Once
 	sessionGen                                                                                                                       atomic.Uint64
 	turnSentCount                                                                                                                    atomic.Int64
+	turnCardCount                                                                                                                    atomic.Int64
 	turnSteeredByUser                                                                                                                atomic.Bool
 	turnSentAfterUserSteer                                                                                                           atomic.Int64
 	turnWorkAfterSend                                                                                                                atomic.Bool

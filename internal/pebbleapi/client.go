@@ -70,7 +70,7 @@ type Client struct {
 	policy                                                       Policy
 	explicitCoordApprove                                         bool
 	hop                                                          int
-	taskID, taskKind, projectID, deviceID, rippleID, rippleAlias string
+	taskID, taskKind, replyToBotID, projectID, deviceID, rippleID, rippleAlias string
 	mu                                                           sync.Mutex
 	cachedAuth                                                   atomic.Pointer[cachedAuthEntry]
 }
@@ -113,7 +113,7 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 			}
 		}
 	}
-	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, tokenFile: tokenFile, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: sharedCRUDTransport}, longHTTPClient: &http.Client{Timeout: 0, Transport: sharedLongTransport}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(initToken), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
+	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, tokenFile: tokenFile, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: sharedCRUDTransport}, longHTTPClient: &http.Client{Timeout: 0, Transport: sharedLongTransport}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(initToken), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, replyToBotID: resolved.ReplyToBotID, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
 	if initToken != "" {
 		authHdr := "Bearer " + initToken
 		cli.cachedAuth.Store(&cachedAuthEntry{token: initToken, authHeader: authHdr, authHeaderSlice: []string{authHdr}, fileMtimeNano: initMtime, fileSize: initSize})
@@ -131,16 +131,23 @@ func (c *Client) Policy() Policy {
 	return p
 }
 func (c *Client) Hop() int            { return c.hop }
-func (c *Client) TaskID() string      { return c.taskID }
-func (c *Client) TaskKind() string    { return c.taskKind }
-func (c *Client) DeviceID() string    { return c.deviceID }
-func (c *Client) RippleID() string    { return c.rippleID }
-func (c *Client) RippleAlias() string { return c.rippleAlias }
+func (c *Client) TaskID() string       { return c.taskID }
+func (c *Client) TaskKind() string     { return c.taskKind }
+func (c *Client) ReplyToBotID() string { return c.replyToBotID }
+func (c *Client) DeviceID() string     { return c.deviceID }
+func (c *Client) RippleID() string     { return c.rippleID }
+func (c *Client) RippleAlias() string  { return c.rippleAlias }
 func (c *Client) IsSubBotSession() bool {
 	if c.taskID == "" {
 		return false
 	}
 	return !strings.EqualFold(c.taskKind, "routine")
+}
+func (c *Client) CanSendOutboundMessage() bool {
+	if !c.IsSubBotSession() {
+		return true
+	}
+	return strings.TrimSpace(c.replyToBotID) != "" && strings.TrimSpace(c.rippleID) == ""
 }
 func (c *Client) Check(cap Capability, actionLabel string) error {
 	return c.Policy().Check(cap, actionLabel)

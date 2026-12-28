@@ -111,12 +111,17 @@ func FormatQueuedDisplayText(kind, raw string) string {
 				return strings.Join(labels, " · ")
 			}
 		}
+		if cleaned, lbl := StripSystemPromptPrefixes(raw); cleaned != "" {
+			return cleaned
+		} else if lbl != "" {
+			return lbl
+		}
 		return raw
-	case QueuedKindBot:
-		if lines := strings.SplitN(raw, "\n", 2); len(lines) == 2 && strings.HasPrefix(strings.TrimSpace(lines[0]), "[Message from bot:") {
-			if body := strings.TrimSpace(lines[1]); body != "" {
-				return body
-			}
+	case QueuedKindBot, QueuedKindRoutine, QueuedKindRipple, QueuedKindSystem:
+		if cleaned, lbl := StripSystemPromptPrefixes(raw); cleaned != "" {
+			return cleaned
+		} else if lbl != "" {
+			return lbl
 		}
 		return raw
 	default:

@@ -119,8 +119,9 @@ type taskFollowUp struct {
 	ClientMsgID string
 }
 type activeTaskRun struct {
-	taskID, botID, kind, deviceID string
-	alias, title, rippleID        string
+	taskID, botID, kind, deviceID     string
+	alias, title, rippleID            string
+	replyToBotID                      string
 	hop                           int
 	cancel                        context.CancelFunc
 	done                          chan struct{}
@@ -167,6 +168,7 @@ type taskRuntimeState struct {
 	run               *activeTaskRun
 	frozenSysPrompt   *frozenTaskSysPrompt
 	outboundSent      int
+	cardSent          int
 	queueHeld         bool
 	waiters           []chan struct{}
 	remoteBridge      *remoteTaskBridge
@@ -179,6 +181,7 @@ func (s *taskRuntimeState) isEmpty() bool {
 	return s == nil || (s.run == nil &&
 		s.frozenSysPrompt == nil &&
 		s.outboundSent == 0 &&
+		s.cardSent == 0 &&
 		!s.queueHeld &&
 		len(s.waiters) == 0 &&
 		s.remoteBridge == nil &&
@@ -1134,13 +1137,16 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 		seenDeps[depID], deps = true, append(deps, depID)
 	}
-	title := strings.TrimSpace(req.Title)
+	title := state.CleanExplicitTitle(req.Title)
 	if title == "" {
 		if strings.TrimSpace(req.RoutineName) != "" {
 			title = strings.TrimSpace(req.RoutineName)
 		} else {
-			title = firstLineSummary(prompt, 80)
+			title = state.CleanAutoTitle(prompt, 80)
 		}
+	}
+	if title == "" {
+		title = firstLineSummary(req.Title, 80)
 	}
 	parentID := strings.TrimSpace(req.ParentTaskID)
 	if parentID == "" {
@@ -1442,6 +1448,7 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 	run := &activeTaskRun{
 		taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID,
 		alias: strings.TrimSpace(task.Alias), title: strings.TrimSpace(task.Title), rippleID: strings.TrimSpace(task.RippleID),
+		replyToBotID: strings.TrimSpace(task.ReplyToBotID),
 		hop: hop, cancel: cancel, done: make(chan struct{}), started: true, req: req,
 	}
 	h.taskStateLocked(task.ID).run = run
@@ -4061,6 +4068,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if task.Kind != "" {
 			remoteEnv["PEBBLE_TASK_KIND"] = task.Kind
 		}
+		if replyTo := strings.TrimSpace(task.ReplyToBotID); replyTo != "" {
+			remoteEnv["PEBBLE_REPLY_TO_BOT_ID"] = replyTo
+		}
 		if scopedDeviceID != "" {
 			remoteEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
 		} else if task.DeviceID != "" {
@@ -4252,6 +4262,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	effectiveProjectID := firstNonEmptyTrimmed(task.ProjectID, req.ProjectID)
 	extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"], extraEnv["PEBBLE_TASK_ID"], extraEnv["PEBBLE_TASK_KIND"], extraEnv["PEBBLE_DEVICE_ID"] = hubURL, bot.ID, strconv.Itoa(hop), task.ID, task.Kind, scopedDeviceID
+	if replyTo := strings.TrimSpace(task.ReplyToBotID); replyTo != "" {
+		extraEnv["PEBBLE_REPLY_TO_BOT_ID"] = replyTo
+	}
 	if hasPlacement {
 		applySplitPlacementEnv(extraEnv, placementRec)
 	}
@@ -4292,6 +4305,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		mcpEnv = make(map[string]string, 4)
 	}
 	mcpEnv["PEBBLE_TASK_ID"], mcpEnv["PEBBLE_TASK_KIND"] = task.ID, task.Kind
+	if replyTo := strings.TrimSpace(task.ReplyToBotID); replyTo != "" {
+		mcpEnv["PEBBLE_REPLY_TO_BOT_ID"] = replyTo
+	}
 	if scopedDeviceID != "" {
 		mcpEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
 	} else {
@@ -4855,7 +4871,7 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	zzSet(replyDelivery == "", &replyDelivery, state.TaskReplyDeliveryRecord)
 	if replyDelivery == state.TaskReplyDeliveryWake {
 		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
-			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s", task.BotID, task.ID, boundWakeOutput(replyText, task.ID))
+			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s\n\n[Cross-bot routing note: your ordinary plain-text reply is recorded ONLY to bot:%s (not shown as a user chat reply and triggers no user notification). Call `send_message` (or `send_card`) if you need to update or ask the user in chat; otherwise reply in plain text or `NO_REPLY`.]", task.BotID, task.ID, boundWakeOutput(replyText, task.ID), task.BotID)
 			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{Source: "bot_reply:" + task.ID, FromBotID: task.BotID, Hop: hop + 1, displayText: replyText}); err == nil {
 				if msgID != "" && (task.DurationMs > 0 || task.CostUSD > 0) {
 					h.updateMessageMeta(msgID, nil, task.DurationMs, task.CostUSD, 0, 0)
@@ -4898,6 +4914,9 @@ func (h *Hub) deliverTaskOutcomeOnce(run *activeTaskRun, task state.BotTask, hop
 			h.deliverTaskResult(task, hop)
 		}
 		h.deliverTaskBotReply(task, hop)
+		if !strings.EqualFold(strings.TrimSpace(task.Kind), state.TaskKindRoutine) {
+			h.clearTaskDeliveryCounters(task.ID)
+		}
 	}
 	if run != nil {
 		run.deliverOnce.Do(deliver)
@@ -5143,6 +5162,9 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 	if (task.Status == state.TaskStatusFailed || task.Status == state.TaskStatusCancelled) && shouldEmitTaskStageCard(task, false) {
 		return false
 	}
+	if task.Status == state.TaskStatusCompleted && (h.TaskOutboundSentCount(task.ID) > 0 || h.TaskCardSentCount(task.ID) > 0) {
+		return false
+	}
 	var text string
 	switch task.Status {
 	case state.TaskStatusCompleted:
@@ -5255,6 +5277,16 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"- Return your summary as plain text—Pebble routes it directly to @coordinator.",
 			"- For immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)`, `request_secret`, or `request_takeover` directly; after calling `send_card`, `request_takeover`, or a pending `request_secret`, end this turn so you resume once the user responds.",
 			"- Use `pebble ripple post` when you need to coordinate mid-run or ping a teammate, and `pebble task diff` / `pebble` CLI or available `pebble` MCP tools as needed.",
+		}, "\n")
+	case strings.TrimSpace(task.ReplyToBotID) != "":
+		fromBot := strings.TrimSpace(task.ReplyToBotID)
+		return strings.Join([]string{
+			"# Pebble Cross-Bot Handoff Guide",
+			fmt.Sprintf("- You are handling an asynchronous cross-bot request from `bot:%s` (`PEBBLE_TASK_ID` set).", fromBot),
+			fmt.Sprintf("- Your ordinary plain-text reply is routed ONLY back to `bot:%s`—the user does NOT see it in chat and receives no notification.", fromBot),
+			fmt.Sprintf("- If this handoff asks you to report to, align with, or get a decision/confirmation from the user, you MUST notify the user directly in this bot's chat via `send_message` (or `send_card(kind='confirm'|'choice', ...)` for structured decisions, `request_secret` for credentials, `request_takeover` for manual takeover), then return a brief plain-text confirmation for `bot:%s`.", fromBot),
+			"- If this is purely an internal peer-to-peer lookup or result handback that does not need the user's attention, reply directly in plain text without calling `send_message`.",
+			"- Stay focused on the assigned request; use `pebble` CLI or available `pebble` MCP tools (`send_message`, `send_card`, `recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, `request_takeover`, etc.) when needed.",
 		}, "\n")
 	default:
 		return strings.Join([]string{

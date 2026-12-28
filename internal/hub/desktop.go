@@ -1031,7 +1031,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	lines = append(lines, sharedRules...)
 	lines = append(lines, "", "Goal:", goal)
-	title := firstLineSummary(goal, 80)
+	title := state.CleanAutoTitle(goal, 80)
 	if app := strings.TrimSpace(req.App); app != "" {
 		title = app + ": " + title
 	} else if isBrowserMode {

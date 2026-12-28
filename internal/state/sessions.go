@@ -611,7 +611,7 @@ func recordTurnDetailTx(tx *sql.Tx, sessionID string, upd TurnRecordUpdate, loca
 	nextModel := nonEmpty(upd.Model, existing.Model)
 	nextTitle := existing.Title
 	if nextTitle == "" && upd.PromptTitle != "" {
-		nextTitle = firstLineSummary(upd.PromptTitle, 120)
+		nextTitle = CleanAutoTitle(upd.PromptTitle, 120)
 	}
 	nextTurns := existing.TurnCount
 	nextCacheRead := existing.LastCacheReadTokens

@@ -912,7 +912,7 @@ func (h *Hub) pauseTaskForRecoveryConfirm(task state.BotTask, tools []string, pa
 	}
 	summary := buildTaskRecoverySummary(task, tools, partialText)
 	if summary == "" {
-		summary = firstLineSummary(task.Prompt, 180)
+		summary = state.CleanAutoTitle(task.Prompt, 180)
 	}
 	var cardID string
 	if _, botExists := h.GetBot(task.BotID); botExists {
@@ -971,7 +971,7 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 	}
 	summary := buildTaskRecoverySummary(task, tools, partialText)
 	if summary == "" {
-		summary = firstLineSummary(task.Prompt, 180)
+		summary = state.CleanAutoTitle(task.Prompt, 180)
 	}
 	errMsg := fmt.Sprintf("Target device %q is offline and could not auto-resume after restart", firstNonEmptyTrimmed(task.DeviceID, "remote"))
 	var cardID string
