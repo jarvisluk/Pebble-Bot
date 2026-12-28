@@ -1,3 +1,4 @@
+import '../../styles/features/cards.css';
 import React, { useState } from 'react';
 import type { NextStepCard as NextStepCardData, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
