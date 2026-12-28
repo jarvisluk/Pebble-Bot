@@ -276,10 +276,8 @@ func ProxyConns(a, b net.Conn) {
 		zzIf(b != nil, func() { _ = b.Close() })
 		return
 	}
-	var wg sync.WaitGroup
-	wg.Add(2)
+	done := make(chan struct{})
 	pipe := func(dst, src net.Conn) {
-		defer wg.Done()
 		bp := proxyCopyBufPool.Get().(*[]byte)
 		_, _ = io.CopyBuffer(dst, src, *bp)
 		proxyCopyBufPool.Put(bp)
@@ -287,9 +285,12 @@ func ProxyConns(a, b net.Conn) {
 			_ = cw.CloseWrite()
 		}
 	}
-	go pipe(a, b)
-	go pipe(b, a)
-	wg.Wait()
+	go func() {
+		defer close(done)
+		pipe(a, b)
+	}()
+	pipe(b, a)
+	<-done
 	_ = a.Close()
 	_ = b.Close()
 }

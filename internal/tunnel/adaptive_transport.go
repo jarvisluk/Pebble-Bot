@@ -1009,7 +1009,7 @@ func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return resp, nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || req.Context().Err() != nil || isDirectTimeoutOrCancelErr(err) {
-		if usedDirect {
+		if usedDirect && !errors.Is(req.Context().Err(), context.Canceled) {
 			t.recordDirectFailure(usedLink, err)
 		}
 		return nil, err

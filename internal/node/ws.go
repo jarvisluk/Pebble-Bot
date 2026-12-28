@@ -64,9 +64,9 @@ func (r *Registry) emitNodeDiagLog(nodeID, nodeName string, entries []diaglog.En
 	if len(entries) == 0 {
 		return
 	}
-	r.mu.Lock()
+	r.mu.RLock()
 	fn := r.diagLogFn
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	zzIf(fn != nil, func() { fn(nodeID, nodeName, entries) })
 }
 
@@ -613,17 +613,37 @@ func appendResultJSON(dst []byte, r Result) ([]byte, bool) {
 	return append(dst, '}'), true
 }
 
+const wsFrameBufMaxCap = 64 << 10
+
+var wsFrameBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 512)
+		return &b
+	},
+}
+
+func wsFrameBuf(dst []byte, hint int) []byte {
+	if dst != nil {
+		return dst[:0]
+	}
+	return make([]byte, 0, hint)
+}
+
 func marshalWSFrame(frameType string, payload any) ([]byte, error) {
+	return marshalWSFrameTo(nil, frameType, payload)
+}
+
+func marshalWSFrameTo(dst []byte, frameType string, payload any) ([]byte, error) {
 	if isSafeWSJSONStringASCII(frameType) {
 		switch p := payload.(type) {
 		case nil:
-			buf := make([]byte, 0, 11+len(frameType))
+			buf := wsFrameBuf(dst, 11+len(frameType))
 			buf = append(buf, `{"type":"`...)
 			buf = append(buf, frameType...)
 			buf = append(buf, `"}`...)
 			return buf, nil
 		case WSPingPayload:
-			buf := make([]byte, 0, 64+len(frameType))
+			buf := wsFrameBuf(dst, 160+len(frameType))
 			buf = append(buf, `{"type":"`...)
 			buf = append(buf, frameType...)
 			buf = append(buf, `","payload":`...)
@@ -632,7 +652,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 			}
 		case *WSPingPayload:
 			if p != nil {
-				buf := make([]byte, 0, 64+len(frameType))
+				buf := wsFrameBuf(dst, 160+len(frameType))
 				buf = append(buf, `{"type":"`...)
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
@@ -641,7 +661,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 				}
 			}
 		case AgentEvent:
-			buf := make([]byte, 0, 96+len(frameType)+len(p.TaskID)+len(p.Chunk)+len(p.Text))
+			buf := wsFrameBuf(dst, 96+len(frameType)+len(p.TaskID)+len(p.Chunk)+len(p.Text))
 			buf = append(buf, `{"type":"`...)
 			buf = append(buf, frameType...)
 			buf = append(buf, `","payload":`...)
@@ -650,7 +670,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 			}
 		case *AgentEvent:
 			if p != nil {
-				buf := make([]byte, 0, 96+len(frameType)+len(p.TaskID)+len(p.Chunk)+len(p.Text))
+				buf := wsFrameBuf(dst, 96+len(frameType)+len(p.TaskID)+len(p.Chunk)+len(p.Text))
 				buf = append(buf, `{"type":"`...)
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
@@ -659,7 +679,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 				}
 			}
 		case DesktopFastInputFrame:
-			buf := make([]byte, 0, 128+len(frameType)+len(p.Slot)+len(p.Event.Text))
+			buf := wsFrameBuf(dst, 128+len(frameType)+len(p.Slot)+len(p.Event.Text))
 			buf = append(buf, `{"type":"`...)
 			buf = append(buf, frameType...)
 			buf = append(buf, `","payload":`...)
@@ -668,7 +688,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 			}
 		case *DesktopFastInputFrame:
 			if p != nil {
-				buf := make([]byte, 0, 128+len(frameType)+len(p.Slot)+len(p.Event.Text))
+				buf := wsFrameBuf(dst, 128+len(frameType)+len(p.Slot)+len(p.Event.Text))
 				buf = append(buf, `{"type":"`...)
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
@@ -677,7 +697,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 				}
 			}
 		case Command:
-			buf := make([]byte, 0, 64+len(frameType)+len(p.CallID)+len(p.Action)+len(p.Args))
+			buf := wsFrameBuf(dst, 64+len(frameType)+len(p.CallID)+len(p.Action)+len(p.Args))
 			buf = append(buf, `{"type":"`...)
 			buf = append(buf, frameType...)
 			buf = append(buf, `","payload":`...)
@@ -686,7 +706,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 			}
 		case *Command:
 			if p != nil {
-				buf := make([]byte, 0, 64+len(frameType)+len(p.CallID)+len(p.Action)+len(p.Args))
+				buf := wsFrameBuf(dst, 64+len(frameType)+len(p.CallID)+len(p.Action)+len(p.Args))
 				buf = append(buf, `{"type":"`...)
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
@@ -695,7 +715,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 				}
 			}
 		case Result:
-			buf := make([]byte, 0, 96+len(frameType)+len(p.CallID)+len(p.NodeID)+len(p.Output)+len(p.DataBase64)+len(p.Error))
+			buf := wsFrameBuf(dst, 96+len(frameType)+len(p.CallID)+len(p.NodeID)+len(p.Output)+len(p.DataBase64)+len(p.Error))
 			buf = append(buf, `{"type":"`...)
 			buf = append(buf, frameType...)
 			buf = append(buf, `","payload":`...)
@@ -704,7 +724,7 @@ func marshalWSFrame(frameType string, payload any) ([]byte, error) {
 			}
 		case *Result:
 			if p != nil {
-				buf := make([]byte, 0, 96+len(frameType)+len(p.CallID)+len(p.NodeID)+len(p.Output)+len(p.DataBase64)+len(p.Error))
+				buf := wsFrameBuf(dst, 96+len(frameType)+len(p.CallID)+len(p.NodeID)+len(p.Output)+len(p.DataBase64)+len(p.Error))
 				buf = append(buf, `{"type":"`...)
 				buf = append(buf, frameType...)
 				buf = append(buf, `","payload":`...)
@@ -1833,11 +1853,21 @@ func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) erro
 	return w.writeBytesImmediate(ctx, b)
 }
 func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payload any) error {
-	b, err := marshalWSFrame(frameType, payload)
+	bp := wsFrameBufPool.Get().(*[]byte)
+	b, err := marshalWSFrameTo(*bp, frameType, payload)
 	if err != nil {
+		if cap(*bp) <= wsFrameBufMaxCap {
+			*bp = (*bp)[:0]
+			wsFrameBufPool.Put(bp)
+		}
 		return err
 	}
-	return w.writeBytesImmediate(ctx, b)
+	err = w.writeBytesImmediate(ctx, b)
+	if cap(b) <= wsFrameBufMaxCap {
+		*bp = b[:0]
+		wsFrameBufPool.Put(bp)
+	}
+	return err
 }
 func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
 	if w.readyCh != nil {
@@ -2058,9 +2088,9 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	if prevWS != nil && prevWS != wsc {
 		go prevWS.closeNormal("replaced by new connection")
 	}
-	r.mu.Lock()
+	r.mu.RLock()
 	graceSec := int(r.disconnectGracePeriod.Seconds())
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	offer := r.currentUpdateOffer()
 	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: true, NodeID: nodeID, ProtocolVersion: protocol.CurrentProtocol, Version: offer.Version, MinNodeVersion: offer.MinNodeVersion, CompatStatus: info.CompatStatus, RequiredVersion: info.RequiredVersion, UpdateOffer: &offer, Capabilities: protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees, protocol.CapNodeSelfUpdate}), GracePeriodSec: graceSec}); err != nil {
 		r.requeuePendingPromptFrames(nodeID, pendingPrompts)
@@ -2173,9 +2203,9 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			var pushed ProjectSyncPushedPayload
 			if json.Unmarshal(frame.Payload, &pushed) == nil && strings.TrimSpace(pushed.ProjectID) != "" {
 				pushed.ProjectID, pushed.NodeID = strings.TrimSpace(pushed.ProjectID), nodeID
-				r.mu.Lock()
+				r.mu.RLock()
 				hook := r.hooks.OnProjectSyncPushed
-				r.mu.Unlock()
+				r.mu.RUnlock()
 				if hook != nil {
 					go hook(nodeID, pushed)
 				}
@@ -2196,12 +2226,12 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		case FrameDiagLog:
 			var payload DiagLogPayload
 			if json.Unmarshal(frame.Payload, &payload) == nil && len(payload.Entries) > 0 {
-				r.mu.Lock()
+				r.mu.RLock()
 				nodeName := nodeID
 				if e, ok := r.nodes[nodeID]; ok && strings.TrimSpace(e.info.Name) != "" {
 					nodeName = strings.TrimSpace(e.info.Name)
 				}
-				r.mu.Unlock()
+				r.mu.RUnlock()
 				r.emitNodeDiagLog(nodeID, nodeName, payload.Entries)
 			}
 		}
@@ -2773,22 +2803,12 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 			return evt, json.Unmarshal(data, &evt)
 		}
 		readSimpleStr := func() ([]byte, bool) {
-			if data[i] != '"' {
+			val, next, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
 				return nil, false
 			}
-			start := i + 1
-			j := start
-			for j < len(data) && data[j] != '"' {
-				if data[j] == '\\' || data[j] < 0x20 {
-					return nil, false
-				}
-				j++
-			}
-			if j >= len(data) {
-				return nil, false
-			}
-			i = j + 1
-			return data[start:j], true
+			i = next
+			return val, true
 		}
 		switch string(key) {
 		case "taskId":
@@ -2868,26 +2888,16 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 			}
 			out.Error = string(b)
 		case "dispatchSeq":
-			end, ok := scanWSJSONValue(data, i)
+			v, end, ok := parseWSJSONInt64(data, i)
 			if !ok {
-				var evt AgentEvent
-				return evt, json.Unmarshal(data, &evt)
-			}
-			v, err := strconv.ParseInt(string(data[i:end]), 10, 64)
-			if err != nil {
 				var evt AgentEvent
 				return evt, json.Unmarshal(data, &evt)
 			}
 			out.DispatchSeq = v
 			i = end
 		case "durationMs":
-			end, ok := scanWSJSONValue(data, i)
+			v, end, ok := parseWSJSONInt64(data, i)
 			if !ok {
-				var evt AgentEvent
-				return evt, json.Unmarshal(data, &evt)
-			}
-			v, err := strconv.ParseInt(string(data[i:end]), 10, 64)
-			if err != nil {
 				var evt AgentEvent
 				return evt, json.Unmarshal(data, &evt)
 			}
@@ -3011,16 +3021,16 @@ func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, p
 	}
 }
 func (r *Registry) handleAgentApprovalReq(nodeID string, req AgentApprovalRequest) {
-	r.mu.Lock()
+	r.mu.RLock()
 	task := r.agentTasks[req.TaskID]
 	if task == nil || task.nodeID != nodeID || !task.running {
 		reason := zzPick(task != nil && task.nodeID == nodeID && !task.running, "task is not running", "task does not belong to this node")
-		r.mu.Unlock()
+		r.mu.RUnlock()
 		_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentApprovalResp, AgentApprovalResponse{RequestID: req.RequestID, TaskID: req.TaskID, Error: reason, Response: harness.PermissionResponse{Decision: "reject", Reason: reason}})
 		return
 	}
 	handler, taskCtx := task.cb.OnApproval, task.ctx
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	respMsg := AgentApprovalResponse{RequestID: req.RequestID, TaskID: req.TaskID}
 	if handler == nil {
 		respMsg.Response = harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}
@@ -3035,16 +3045,16 @@ func (r *Registry) handleAgentApprovalReq(nodeID string, req AgentApprovalReques
 	r.sendOrQueuePromptResponse(nodeID, req.TaskID, FrameAgentApprovalResp, respMsg)
 }
 func (r *Registry) handleAgentQuestionReq(nodeID string, req AgentQuestionRequest) {
-	r.mu.Lock()
+	r.mu.RLock()
 	task := r.agentTasks[req.TaskID]
 	if task == nil || task.nodeID != nodeID || !task.running {
 		reason := zzPick(task != nil && task.nodeID == nodeID && !task.running, "task is not running", "task does not belong to this node")
-		r.mu.Unlock()
+		r.mu.RUnlock()
 		_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentQuestionResp, AgentQuestionResponse{RequestID: req.RequestID, TaskID: req.TaskID, Error: reason, Response: harness.QuestionResponse{Cancelled: true, Message: reason}})
 		return
 	}
 	handler, taskCtx := task.cb.OnQuestion, task.ctx
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	respMsg := AgentQuestionResponse{RequestID: req.RequestID, TaskID: req.TaskID}
 	if handler == nil {
 		respMsg.Response = harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}
