@@ -194,6 +194,7 @@ public struct PebbleSurfaceCard<Content: View>: View {
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(stroke, lineWidth: PebbleDesignTokens.Elevation.hairlineBorderWidth)
+                    .allowsHitTesting(false)
             )
     }
 }
