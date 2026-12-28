@@ -6,10 +6,13 @@ import {
   BUBBLE_COLLAPSE_CHAR_THRESHOLD,
   BUBBLE_COLLAPSE_MAX_HEIGHT_PX,
   BUBBLE_COLLAPSE_NEWLINE_THRESHOLD,
+  bubbleExpandKey,
   getSelectionTextInContainer,
   shouldCollapseBubbleText,
+  shouldCollapseMessage,
   shouldToggleBubbleOnBodyClick,
 } from './chatBubbleCollapse.ts';
+import { BOT_COLORS, deriveBotPalette, wcagContrast } from './theme.ts';
 
 function makeMockElement(tags) {
   const tagSet = new Set(tags.map((t) => t.toLowerCase()));
@@ -61,6 +64,27 @@ test('shouldCollapseBubbleText enforces 12 newline boundary', () => {
 test('shouldCollapseBubbleText collapses long routine reports', () => {
   const report = Array.from({ length: 18 }, (_, i) => `Line ${i + 1}: ASR metric ok`).join('\n');
   assert.equal(shouldCollapseBubbleText(report), true);
+});
+
+test('shouldCollapseMessage collapses settled assistant and user messages only', () => {
+  const longText = 'a'.repeat(451);
+  const twelveNewlines = Array.from({ length: 13 }, (_, i) => `L${i + 1}`).join('\n');
+  assert.equal(shouldCollapseMessage('assistant', longText), true);
+  assert.equal(shouldCollapseMessage('user', longText), true);
+  assert.equal(shouldCollapseMessage('user', twelveNewlines), true);
+  assert.equal(shouldCollapseMessage('user', 'short user prompt'), false);
+  assert.equal(shouldCollapseMessage('assistant', 'short reply'), false);
+  assert.equal(shouldCollapseMessage('assistant', longText, true), false);
+  assert.equal(shouldCollapseMessage('user', longText, true), false);
+  assert.equal(shouldCollapseMessage('system', longText), false);
+  assert.equal(shouldCollapseMessage('card', longText), false);
+  assert.equal(shouldCollapseMessage('agent_reply', longText), false);
+});
+
+test('bubbleExpandKey preserves clientMsgId for user messages and uses id otherwise', () => {
+  assert.equal(bubbleExpandKey({ id: 'srv-1', role: 'user', clientMsgId: 'cli-1' }), 'cli-1');
+  assert.equal(bubbleExpandKey({ id: 'u-2', role: 'user' }), 'u-2');
+  assert.equal(bubbleExpandKey({ id: 'a-1', role: 'assistant', clientMsgId: 'ignored' }), 'a-1');
 });
 
 test('shouldToggleBubbleOnBodyClick toggles on plain body click in both collapsed and expanded states', () => {
@@ -264,4 +288,49 @@ test('MessageRow and CollabPanel wire container-scoped selection and body click 
   assert.ok(chatViewSrc.includes('visible={isVisible}'), 'ChatView must pass visible={isVisible} to ChatMessageList');
   assert.ok(msgListSrc.includes('wasListVisibleRef'), 'ChatMessageList must resync scrollState and measureRev when returning visible');
   assert.ok(msgListSrc.includes('heightCacheRef.current.delete(id)'), 'ChatMessageList must invalidate height cache on bubble/reply toggle');
+
+  // User messages must share the same fold wrapper, sibling toggle button, and stable key wiring.
+  assert.ok(
+    rowSrc.includes("const collapsible = hasText && shouldCollapseMessage(m.role, m.text);"),
+    'MessageRow must evaluate collapsibility for user messages via shouldCollapseMessage',
+  );
+  assert.ok(
+    rowSrc.includes('bubbleExpandKey(m)'),
+    'MessageRow must key bubble expand toggles with stable bubbleExpandKey',
+  );
+  assert.ok(
+    msgListSrc.includes("m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false"),
+    'ChatMessageList must pass expanded state for both assistant and user messages using item.key',
+  );
+  // User bubble styles must override --bubble-bg and --bubble-fold-* tokens instead of inheriting assistant card colors.
+  const tokensCss = readFileSync(new URL('../styles/tokens.css', import.meta.url), 'utf8');
+  assert.ok(tokensCss.includes('--bot-bubble-fold-ink:'), 'tokens.css must define --bot-bubble-fold-ink');
+  assert.ok(tokensCss.includes('--bot-bubble-fold-underline:'), 'tokens.css must define --bot-bubble-fold-underline');
+  const meBubbleRule = cssSrc.match(/\.msg\.me\s+\.bubble\s*\{[^}]*\}/)?.[0] ?? '';
+  assert.ok(meBubbleRule.includes('--bubble-bg: var(--bot-bubble-bg)'), '.msg.me .bubble must set --bubble-bg to --bot-bubble-bg');
+  assert.ok(meBubbleRule.includes('--bubble-fold-ink: var(--bot-bubble-fold-ink)'), '.msg.me .bubble must set --bubble-fold-ink');
+  assert.ok(meBubbleRule.includes('--bubble-fold-underline: var(--bot-bubble-fold-underline)'), '.msg.me .bubble must set --bubble-fold-underline');
+});
+
+test('user bubble fold toggle ink meets WCAG AA contrast across all bot OKLCH palettes in light and dark mode', () => {
+  const blend = (fgHex, bgHex, alpha) => {
+    const parse = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+    const [fr, fg, fb] = parse(fgHex);
+    const [br, bg, bb] = parse(bgHex);
+    const mix = (a, b) => Math.round(a * alpha + b * (1 - alpha)).toString(16).padStart(2, '0');
+    return `#${mix(fr, br)}${mix(fg, bg)}${mix(fb, bb)}`;
+  };
+  for (const hex of [...BOT_COLORS, '#000000', '#ffffff', '#808080', '#ffd700', '#00ff88']) {
+    const light = deriveBotPalette(hex, false);
+    const dark = deriveBotPalette(hex, true);
+    const lightFoldInk = blend(light.bubbleText, light.bubbleBg, 0.76);
+    assert.ok(
+      wcagContrast(lightFoldInk, light.bubbleBg) >= 4.5,
+      `light user bubble fold toggle contrast too low for ${hex}: ${wcagContrast(lightFoldInk, light.bubbleBg).toFixed(2)}`,
+    );
+    assert.ok(
+      wcagContrast(dark.bubbleText, dark.bubbleBg) >= 4.5,
+      `dark user bubble fold toggle contrast too low for ${hex}: ${wcagContrast(dark.bubbleText, dark.bubbleBg).toFixed(2)}`,
+    );
+  }
 });

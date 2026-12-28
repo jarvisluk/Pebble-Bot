@@ -191,4 +191,19 @@ test('estimateVirtualItemHeight distinguishes collapsed vs expanded agent_reply 
   });
   assert.ok(collapsedLongAssistant <= 280, `expected collapsed assistant estimate <= 280, got ${collapsedLongAssistant}`);
   assert.ok(expandedLongAssistant > collapsedLongAssistant + 200);
+
+  const collapsedLongUser = estimateVirtualItemHeight({
+    kind: 'msg',
+    role: 'user',
+    textLength: 2000,
+    isBubbleExpanded: false,
+  });
+  const expandedLongUser = estimateVirtualItemHeight({
+    kind: 'msg',
+    role: 'user',
+    textLength: 2000,
+    isBubbleExpanded: true,
+  });
+  assert.ok(collapsedLongUser <= 280, `expected collapsed user estimate <= 280, got ${collapsedLongUser}`);
+  assert.ok(expandedLongUser > collapsedLongUser + 200);
 });

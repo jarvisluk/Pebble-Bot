@@ -545,7 +545,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             m.media?.length || 0,
             m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
             showStampFlags[i],
-            m.role === 'assistant' ? Boolean(expandedLongBubbles[m.id]) : false
+            m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false
           );
         }
       }
@@ -1337,7 +1337,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       canUseTerminal={canUseTerminal}
                       lang={lang}
                       isReplyOpen={m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false}
-                      isBubbleExpanded={m.role === 'assistant' ? Boolean(expandedLongBubbles[m.id]) : false}
+                      isBubbleExpanded={m.role === 'assistant' || m.role === 'user' ? Boolean(expandedLongBubbles[item.key]) : false}
                       onToggleBubbleExpand={handleToggleLongBubble}
                       hasStageTask={hasStageTask}
                       inferredRead={m.role === 'user' ? readUserMsgIds.has(m.id) : false}

@@ -1,7 +1,7 @@
 package ai.pebble.android
 
-import ai.pebble.android.ui.chat.shouldCollapseAssistantMessage
 import ai.pebble.android.ui.chat.shouldCollapseBubbleText
+import ai.pebble.android.ui.chat.shouldCollapseMessage
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,11 +30,13 @@ class MessageBubbleCollapseTest {
     }
 
     @Test
-    fun onlyLongAssistantMessagesCollapse() {
+    fun longAssistantAndUserMessagesCollapse() {
         val longText = "a".repeat(460)
-        assertTrue(shouldCollapseAssistantMessage("assistant", longText))
-        assertFalse(shouldCollapseAssistantMessage("assistant", "short reply"))
-        assertFalse(shouldCollapseAssistantMessage("user", longText))
-        assertFalse(shouldCollapseAssistantMessage("system", longText))
+        assertTrue(shouldCollapseMessage("assistant", longText))
+        assertTrue(shouldCollapseMessage("user", longText))
+        assertFalse(shouldCollapseMessage("assistant", "short reply"))
+        assertFalse(shouldCollapseMessage("user", "short user prompt"))
+        assertFalse(shouldCollapseMessage("system", longText))
+        assertFalse(shouldCollapseMessage("card", longText))
     }
 }

@@ -31,7 +31,10 @@ enum ChatSearchTests {
         let richMarkdown = "## Report\n\n- item 1\n- item 2\n- item 3\n\n```swift\nlet x = 1\nlet y = 2\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n"
         expectEqual(ChatBubbleFold.shouldCollapse(role: "assistant", text: richMarkdown, isLive: false), true, "long assistant markdown with list + code + table collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "assistant", text: String(repeating: "a", count: 451), isLive: true), false, "live streaming assistant never collapses")
-        expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: String(repeating: "a", count: 451), isLive: false), false, "user message never collapses")
+        expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: String(repeating: "a", count: 451), isLive: false), true, "long user message collapses")
+        expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: String(repeating: "x\n", count: 12) + "x", isLive: false), true, "12-newline user message collapses")
+        expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: "short user message", isLive: false), false, "short user message does not collapse")
+        expectEqual(ChatBubbleFold.shouldCollapse(role: "user", text: String(repeating: "a", count: 451), isLive: true), false, "live user message never collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "card", text: String(repeating: "a", count: 451), isLive: false), false, "card message never collapses")
         expectEqual(ChatBubbleFold.shouldCollapse(role: "system", text: String(repeating: "a", count: 451), isLive: false), false, "system message never collapses")
         expectEqual(ChatBubbleFold.shouldToggleOnPlainClick(clickCount: 1, hasModifier: false, hadSelectionBefore: false, hasSelectionAfter: false, clickedLink: false, dragDistance: 0), true, "clean single click toggles bubble")

@@ -1,6 +1,7 @@
 package ai.pebble.android
 
 import ai.pebble.android.data.ChatMessage
+import ai.pebble.android.data.MessageMedia
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.ui.chat.ChatMessageList
 import ai.pebble.android.ui.chat.CollabSheetView
@@ -65,6 +66,23 @@ class MessageBubbleCollapseUiTest {
         role = "assistant",
         text = text,
         createdAt = "2026-12-25T10:15:00Z",
+    )
+
+    private fun makeUserMessage(
+        id: String,
+        text: String,
+        media: List<MessageMedia>? = null,
+        clientMsgId: String? = null,
+    ): ChatMessage = ChatMessage(
+        id = id,
+        botId = "alpha",
+        sessionId = "ses-1",
+        turn = 1,
+        role = "user",
+        text = text,
+        media = media,
+        createdAt = "2026-12-28T10:15:00Z",
+        clientMsgId = clientMsgId,
     )
 
     private val longPlainText: String =
@@ -476,6 +494,215 @@ class MessageBubbleCollapseUiTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
 
         composeRule.onNodeWithTag("chat.bubble.expandToggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))
+    }
+
+    @Test
+    fun shortUserMessageDoesNotRenderFoldControls() {
+        val store = newStore()
+        composeRule.setContent {
+            PebbleTheme(dark = false) {
+                val pal = LocalPalette.current.bot("alpha", 0)
+                MessageBubble(
+                    store = store,
+                    msg = makeUserMessage("user-short-1", "Short question."),
+                    soft = pal.bubbleBg,
+                    bubbleText = pal.bubbleText,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.foldBody").assertDoesNotExist()
+        composeRule.onNodeWithTag("chat.bubble.expandToggle").assertDoesNotExist()
+    }
+
+    @Test
+    fun longUserMessageTogglesOnBodyTapAndButtonInDarkBotTheme() {
+        val store = newStore()
+        var expanded by mutableStateOf(false)
+        var toggleCount = 0
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                val pal = LocalPalette.current.bot("alpha", 4, "#5b8bb5")
+                MessageBubble(
+                    store = store,
+                    msg = makeUserMessage("user-long-1", longPlainText),
+                    soft = pal.bubbleBg,
+                    bubbleText = pal.bubbleText,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                    onReply = { _, _ -> },
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
+
+        // Tap body in collapsed state -> expands once.
+        composeRule.onNodeWithTag("chat.bubble.foldBody", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(1, toggleCount)
+        assertEquals(true, expanded)
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))
+
+        // Tap body in expanded state -> collapses once.
+        composeRule.onNodeWithTag("chat.bubble.foldBody", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(2, toggleCount)
+        assertEquals(false, expanded)
+
+        // Explicit button toggles once (never double-toggles).
+        composeRule.onNodeWithTag("chat.bubble.expandToggle").performClick()
+        composeRule.waitForIdle()
+        assertEquals(3, toggleCount)
+        assertEquals(true, expanded)
+    }
+
+    @Test
+    fun longUserMessageLongPressOpensActionMenuWithoutToggling() {
+        val store = newStore()
+        var expanded by mutableStateOf(false)
+        var toggleCount = 0
+
+        composeRule.setContent {
+            PebbleTheme(dark = false) {
+                val pal = LocalPalette.current.bot("alpha", 0, "#d9774b")
+                MessageBubble(
+                    store = store,
+                    msg = makeUserMessage("user-longpress-1", longPlainText),
+                    soft = pal.bubbleBg,
+                    bubbleText = pal.bubbleText,
+                    onPreviewMedia = {},
+                    botId = "alpha",
+                    botName = "Alpha",
+                    onReply = { _, _ -> },
+                    onSelectText = {},
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.foldBody", useUnmergedTree = true).performTouchInput {
+            longClick()
+        }
+        composeRule.waitForIdle()
+        assertEquals("Long press on user bubble must not toggle fold", 0, toggleCount)
+        assertEquals(false, expanded)
+        composeRule.onNodeWithText(store.t("msgReply")).assertIsDisplayed()
+    }
+
+    @Test
+    fun longUserMessageWithInlineImageLinkOpensPreviewWithoutTogglingFold() {
+        val store = newStore()
+        var expanded by mutableStateOf(true)
+        var toggleCount = 0
+        val previewed = mutableListOf<String>()
+        val img = MessageMedia(
+            id = "img-1",
+            kind = "image",
+            name = "screen.png",
+            mimeType = "image/png",
+            url = "/api/media/img-1",
+        )
+        val longWithImageRef = "[Image #1]\n\n$longPlainText"
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                val pal = LocalPalette.current.bot("alpha", 3, "#7aaa98")
+                MessageBubble(
+                    store = store,
+                    msg = makeUserMessage("user-img-1", longWithImageRef, media = listOf(img)),
+                    soft = pal.bubbleBg,
+                    bubbleText = pal.bubbleText,
+                    onPreviewMedia = { previewed.add(it.id) },
+                    botId = "alpha",
+                    botName = "Alpha",
+                    onReply = { _, _ -> },
+                    isBodyExpanded = expanded,
+                    onToggleBodyExpanded = {
+                        toggleCount += 1
+                        expanded = !expanded
+                    },
+                )
+            }
+        }
+
+        val refLabel = store.t("inlineImageRef", mapOf("n" to 1))
+        composeRule.onNodeWithText(refLabel, substring = true, useUnmergedTree = true).performTouchInput {
+            click(Offset(16f, 12f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("img-1"), previewed)
+        assertEquals("Inline image link click must not toggle user bubble fold", 0, toggleCount)
+        assertEquals(true, expanded)
+    }
+
+    @Test
+    fun userBubbleExpandedStatePersistsAcrossClientMsgIdReconciliation() {
+        val store = newStore()
+        var currentMsg by mutableStateOf(
+            makeUserMessage("local_outbox_1", longPlainText, clientMsgId = "cli-user-fold-1"),
+        )
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                val pal = LocalPalette.current.bot("alpha", 0)
+                val listState = rememberLazyListState()
+                ChatMessageList(
+                    store = store,
+                    botId = "alpha",
+                    bot = null,
+                    index = 0,
+                    botName = "Alpha",
+                    pal = pal,
+                    inDesktopSidebar = false,
+                    compact = true,
+                    listState = listState,
+                    timelineEntries = listOf(
+                        TimelineEntry.Message(
+                            msg = currentMsg,
+                            showStamp = false,
+                            stampText = "",
+                            switchedSide = false,
+                        ),
+                    ),
+                    botApprovals = emptyList(),
+                    botQuestions = emptyList(),
+                    sendErr = "",
+                    isEmptyMessages = false,
+                    onCollabClick = {},
+                    onPreviewMedia = {},
+                    onDismissKeyboard = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, store.expandedBubbleIds["cli-user-fold-1"])
+
+        // Simulate server ack reconciling local id -> server id while keeping clientMsgId.
+        currentMsg = currentMsg.copy(id = "srv_msg_99")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat.bubble.expandToggle")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))

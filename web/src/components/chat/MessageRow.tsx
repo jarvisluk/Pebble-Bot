@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { getSelectionTextInContainer, shouldCollapseBubbleText, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
+import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { bubbleExpandKey, getSelectionTextInContainer, shouldCollapseMessage, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
 import { isForwardableChatMessage, resolveUserSendStatusView } from '../../lib/chatOutbox';
 import { localizeRoutineReceiptText } from '../../lib/chatError';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => import('../ActionCard').then((m) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => import('./ChatErrorCard').then((m) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => import('../stage/StageJumpCard').then((m) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => import('./SubBotCard').then((m) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
@@ -71,7 +71,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const [localBubbleExpanded, setLocalBubbleExpanded] = useState(false);
   const effectiveBubbleExpanded = onToggleBubbleExpand ? Boolean(isBubbleExpanded) : localBubbleExpanded;
   const handleToggleBubble = () => {
-    if (onToggleBubbleExpand) onToggleBubbleExpand(m.id);
+    if (onToggleBubbleExpand) onToggleBubbleExpand(bubbleExpandKey(m));
     else setLocalBubbleExpanded((prev) => !prev);
   };
   const handleBubbleBodyClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -175,6 +175,8 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
       }
     }
     const hasText = hasNonWhitespace(m.text);
+    const collapsible = hasText && shouldCollapseMessage(m.role, m.text);
+    const collapsed = collapsible && !effectiveBubbleExpanded;
     const showBubble = hasText || userFiles.length > 0 || Boolean(m.replyTo);
     const sendView = resolveUserSendStatusView(m);
     const isSending = sendView.kind === 'sending';
@@ -241,7 +243,26 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
               <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`}>
                 {fwdTag}
                 {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
-                {hasText ? (hasUserImages ? (<UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}
+                {hasText ? (
+                  collapsible ? (
+                    <div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}>
+                      {hasUserImages ? (
+                        <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick}>
+                          <UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
+                        </div>
+                      ) : (
+                        <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+                      )}
+                      <button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}>
+                        <span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span>
+                      </button>
+                    </div>
+                  ) : hasUserImages ? (
+                    <UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
+                  ) : (
+                    <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+                  )
+                ) : null}
                 {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}
               </div>
             </div>
@@ -270,7 +291,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   if (m.role === 'assistant') {
     const rt = m.from && m.from.startsWith('routine:') ? (<div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>) : null; const taskStage = m.stage && m.stage.kind === 'task' && m.stage.taskId && !hasStageTask ? m.stage : null; const taskStageStatus = taskStage?.subtitle || 'completed'; const taskStageStatusKey = `taskStatus_${taskStageStatus}`; const taskStageStatusLabel = translate(lang, taskStageStatusKey) === taskStageStatusKey ? taskStageStatus : t(taskStageStatusKey);
     let assistantImages: MessageMedia[] = EMPTY_MEDIA; let assistantFiles: MessageMedia[] = EMPTY_MEDIA; if (m.media && m.media.length > 0) { for (let i = 0; i < m.media.length; i += 1) { const item = m.media[i]; if (isImageMedia(item)) { if (assistantImages === EMPTY_MEDIA) assistantImages = []; assistantImages.push(item); } else { if (assistantFiles === EMPTY_MEDIA) assistantFiles = []; assistantFiles.push(item); } } } const hasText = hasNonWhitespace(displayText); const hasBubbleContent = Boolean(m.replyTo) || hasText || assistantFiles.length > 0 || Boolean(taskStage);
-    const collapsible = hasText && shouldCollapseBubbleText(displayText);
+    const collapsible = hasText && shouldCollapseMessage(m.role, displayText);
     const collapsed = collapsible && !effectiveBubbleExpanded;
     const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
     const fwdBotName = m.forwardedFrom

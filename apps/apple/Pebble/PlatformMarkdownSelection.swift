@@ -189,7 +189,7 @@ struct HubSelectableMarkdownProse<Fallback: View>: View {
     #endif
 }
 struct HubSelectablePlainText: View {
-    @Environment(\.palette) private var p; @Environment(\.messageActionCallbacks) private var messageActions; var text: String; var attributed: AttributedString? = nil; var fontRole: AppFont.Role = .body; var monospaced: Bool = false; var color: Color? = nil; var onOpenURL: ((URL) -> Void)? = nil
+    @Environment(\.palette) private var p; @Environment(\.messageActionCallbacks) private var messageActions; @Environment(\.bubbleBodyPlainClickAction) private var bubbleBodyPlainClickAction; var text: String; var attributed: AttributedString? = nil; var fontRole: AppFont.Role = .body; var monospaced: Bool = false; var color: Color? = nil; var onOpenURL: ((URL) -> Void)? = nil
     var body: some View {
         #if os(macOS)
         let fg = color ?? p.text
@@ -212,6 +212,7 @@ struct HubSelectablePlainText: View {
             renderKey: renderKey,
             quoteBarColor: NSColor(p.s3),
             actions: messageActions,
+            onPlainClick: bubbleBodyPlainClickAction,
             onOpenURL: { url in
                 if let onOpenURL { onOpenURL(url) } else { NSWorkspace.shared.open(url) }
             }

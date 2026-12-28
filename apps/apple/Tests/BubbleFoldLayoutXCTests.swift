@@ -1436,6 +1436,150 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         XCTAssertFalse(hub.expandedBubbleIds.contains("msg-long-42"))
     }
 
+    func testLongUserMessageBubbleClampsHeightAndTogglesOnPlainClick() {
+        let longUserText = (1...18).map { "User log line \($0): detailed repro context for long user bubble folding." }.joined(separator: "\n")
+        let userMsg = ChatMessage(
+            id: "xctest-fold-user-1",
+            botId: "alpha",
+            sessionId: "ses-fold",
+            turn: 1,
+            role: "user",
+            from: nil,
+            to: nil,
+            text: longUserText,
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-28T10:15:00Z",
+            tools: nil,
+            durationMs: nil,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+        XCTAssertTrue(ChatBubbleFold.shouldCollapse(role: userMsg.role, text: userMsg.body, isLive: false))
+
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let router = Router(persistSelectedBot: false)
+        let maxBody = CGFloat(ChatBubbleFold.collapsedMaxHeight)
+        // Bubble chrome budget: vPad (20pt) + read receipt footer (~22pt + 6pt spacing)
+        let maxBubbleHeight = maxBody + 64
+
+        for (palette, palName) in [(Palette.light, "light"), (Palette.dark, "dark")] {
+            let botPal = palette.bot("alpha", 0, custom: "#5b8bb5")
+            for (width, compact, label) in [(CGFloat(700), false, "desktop"), (CGFloat(375), true, "compact")] {
+                let collapsedHost = NSHostingView(
+                    rootView: MessageBubble(
+                        msg: userMsg,
+                        soft: botPal.bubbleBg,
+                        bubbleText: botPal.bubbleText,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        isExpanded: false
+                    )
+                    .frame(width: width, alignment: .trailing)
+                    .environment(hub)
+                    .environment(router)
+                    .environment(\.palette, palette)
+                    .environment(\.hubCompact, compact)
+                )
+                collapsedHost.frame = NSRect(x: 0, y: 0, width: width, height: 1400)
+                collapsedHost.layoutSubtreeIfNeeded()
+                let collapsedH = collapsedHost.fittingSize.height
+
+                let expandedHost = NSHostingView(
+                    rootView: MessageBubble(
+                        msg: userMsg,
+                        soft: botPal.bubbleBg,
+                        bubbleText: botPal.bubbleText,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        isExpanded: true
+                    )
+                    .frame(width: width, alignment: .trailing)
+                    .environment(hub)
+                    .environment(router)
+                    .environment(\.palette, palette)
+                    .environment(\.hubCompact, compact)
+                )
+                expandedHost.frame = NSRect(x: 0, y: 0, width: width, height: 1400)
+                expandedHost.layoutSubtreeIfNeeded()
+                let expandedH = expandedHost.fittingSize.height
+
+                XCTAssertGreaterThanOrEqual(collapsedH, maxBody, "\(palName)/\(label): collapsed user bubble too small (\(collapsedH))")
+                XCTAssertLessThanOrEqual(collapsedH, maxBubbleHeight, "\(palName)/\(label): collapsed user bubble exceeded budget (\(collapsedH) > \(maxBubbleHeight))")
+                XCTAssertGreaterThan(expandedH, collapsedH + 140, "\(palName)/\(label): expanded user bubble must grow (\(collapsedH) -> \(expandedH))")
+            }
+        }
+
+        // Verify real macOS plain click on HubSelectablePlainText inside user MessageBubble toggles once,
+        // and clicking with active text selection does NOT toggle.
+        final class ToggleTracker {
+            var expanded = false
+            var count = 0
+        }
+        let tracker = ToggleTracker()
+        let darkPal = Palette.dark.bot("alpha", 0, custom: "#5b8bb5")
+
+        struct UserFoldHarness: View {
+            @State var expanded = false
+            let msg: ChatMessage
+            let pal: BotPalette
+            let tracker: ToggleTracker
+            var body: some View {
+                VStack(alignment: .trailing, spacing: 0) {
+                    MessageBubble(
+                        msg: msg,
+                        soft: pal.bubbleBg,
+                        bubbleText: pal.bubbleText,
+                        botId: "alpha",
+                        botName: "Alpha",
+                        isExpanded: expanded,
+                        onToggleExpand: {
+                            tracker.count += 1
+                            expanded.toggle()
+                            tracker.expanded = expanded
+                        }
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 700, alignment: .topTrailing)
+            }
+        }
+
+        let (window, host) = makeHostedWindow(width: 460, height: 700) {
+            UserFoldHarness(msg: userMsg, pal: darkPal, tracker: tracker)
+                .environment(hub)
+                .environment(router)
+                .environment(\.palette, Palette.dark)
+        }
+        defer { window.orderOut(nil) }
+
+        guard let userTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first else {
+            XCTFail("Expected HubSelectableNSTextView inside collapsible user MessageBubble")
+            return
+        }
+        dispatchLeftClick(in: window, atWindowPoint: userTV.convert(NSPoint(x: 16, y: 12), to: nil))
+        XCTAssertEqual(tracker.count, 1, "Collapsed user bubble plain click must expand once")
+        XCTAssertTrue(tracker.expanded)
+
+        host.layoutSubtreeIfNeeded()
+        let expandedTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first ?? userTV
+        dispatchLeftClick(in: window, atWindowPoint: expandedTV.convert(NSPoint(x: 16, y: 12), to: nil))
+        XCTAssertEqual(tracker.count, 2, "Expanded user bubble plain click must collapse once")
+        XCTAssertFalse(tracker.expanded)
+
+        host.layoutSubtreeIfNeeded()
+        let activeTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first ?? userTV
+        activeTV.setSelectedRange(NSRange(location: 0, length: 6))
+        dispatchLeftClick(in: window, atWindowPoint: activeTV.convert(NSPoint(x: 16, y: 12), to: nil))
+        XCTAssertEqual(tracker.count, 2, "Clicking user bubble with active selection must not toggle fold")
+        XCTAssertFalse(tracker.expanded)
+    }
+
     func testComposerPredictionLogicAndSSEDecode() throws {
         var bots = [
             BotStatus(

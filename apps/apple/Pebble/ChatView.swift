@@ -653,7 +653,7 @@ struct ChatView: View {
         if case let .message(m) = row.entry {
             isMsgNextSteps = m.nextSteps != nil
             isRead = m.role == "user" && readUserMsgIds.contains(m.id)
-            isExpanded = hub.expandedBubbleIds.contains(m.id)
+            isExpanded = hub.expandedBubbleIds.contains(row.entry.id)
             if m.role == "assistant", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, suppressedTaskIds.contains(tid) {
                 suppressedFooterTaskId = tid
             } else {
@@ -1109,7 +1109,7 @@ internal struct EquatableTimelineRow: View, Equatable {
                         onForward: canForward ? { target in actions.onForward?(target) } : nil,
                         onSelectText: { target in actions.onSelectText?(target) },
                         onJumpToMessage: { targetId in actions.onJumpToMessage?(targetId) },
-                        onToggleExpand: { actions.onToggleExpand?(m.id) },
+                        onToggleExpand: { actions.onToggleExpand?(row.entry.id) },
                         onRetryFailed: { target in actions.onRetryFailed?(target) },
                         onDeleteFailed: { target in actions.onDeleteFailed?(target) }
                     )

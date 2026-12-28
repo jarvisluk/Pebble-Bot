@@ -327,7 +327,7 @@ enum ChatBubbleFold {
     }
 
     static func shouldCollapse(role: String, text: String, isLive: Bool = false) -> Bool {
-        guard !isLive, role == "assistant" else { return false }
+        guard !isLive, role == "assistant" || role == "user" else { return false }
         return shouldCollapseText(text)
     }
 

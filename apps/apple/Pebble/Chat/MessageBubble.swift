@@ -87,15 +87,19 @@ private struct ChatBubbleSurface<Content: View>: View {
         }
     }
 }
-struct CollapsibleAssistantBody<BodyContent: View>: View {
+struct CollapsibleBubbleBody<BodyContent: View>: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     var isExpanded: Bool
+    var fadeColor: Color? = nil
+    var toggleColor: Color? = nil
+    var underlineColor: Color? = nil
     var onToggle: (() -> Void)?
     @ViewBuilder var content: () -> BodyContent
 
-    private var fadeColor: Color { p.card }
-    private var underlineColor: Color { p.text2.opacity(0.45) }
+    private var resolvedFadeColor: Color { fadeColor ?? p.card }
+    private var resolvedToggleColor: Color { toggleColor ?? p.text2 }
+    private var resolvedUnderlineColor: Color { underlineColor ?? resolvedToggleColor.opacity(0.45) }
 
     var body: some View {
         if !isExpanded {
@@ -108,10 +112,10 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
             .overlay(alignment: .bottom) {
                     LinearGradient(
                         stops: [
-                            .init(color: fadeColor.opacity(0), location: 0),
-                            .init(color: fadeColor.opacity(0.86), location: 0.55),
-                            .init(color: fadeColor, location: 0.82),
-                            .init(color: fadeColor, location: 1)
+                            .init(color: resolvedFadeColor.opacity(0), location: 0),
+                            .init(color: resolvedFadeColor.opacity(0.86), location: 0.55),
+                            .init(color: resolvedFadeColor, location: 0.82),
+                            .init(color: resolvedFadeColor, location: 1)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -125,16 +129,16 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
                     } label: {
                         Text(hub.t("expand"))
                             .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.text2)
-                            .underline(true, color: underlineColor)
+                            .foregroundStyle(resolvedToggleColor)
+                            .underline(true, color: resolvedUnderlineColor)
                             .padding(.leading, 28)
                             .padding(.top, 2)
                             .background(
                                 LinearGradient(
                                     stops: [
-                                        .init(color: fadeColor.opacity(0), location: 0),
-                                        .init(color: fadeColor.opacity(0.96), location: 0.36),
-                                        .init(color: fadeColor, location: 1)
+                                        .init(color: resolvedFadeColor.opacity(0), location: 0),
+                                        .init(color: resolvedFadeColor.opacity(0.96), location: 0.36),
+                                        .init(color: resolvedFadeColor, location: 1)
                                     ],
                                     startPoint: .leading,
                                     endPoint: .trailing
@@ -160,8 +164,8 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
                     } label: {
                         Text(hub.t("collapse"))
                             .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.text2)
-                            .underline(true, color: underlineColor)
+                            .foregroundStyle(resolvedToggleColor)
+                            .underline(true, color: resolvedUnderlineColor)
                             .padding(.leading, 12)
                             .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget, alignment: .trailing)
                             .contentShape(Rectangle())
@@ -174,6 +178,15 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
                 }
             }
         }
+    }
+}
+struct CollapsibleAssistantBody<BodyContent: View>: View {
+    var isExpanded: Bool
+    var onToggle: (() -> Void)?
+    @ViewBuilder var content: () -> BodyContent
+
+    var body: some View {
+        CollapsibleBubbleBody(isExpanded: isExpanded, onToggle: onToggle, content: content)
     }
 }
 struct MessageBubble: View {
@@ -267,17 +280,35 @@ struct MessageBubble: View {
                 }
                 if showBubble {
                     let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
+                    let canFold = hasBody && ChatBubbleFold.shouldCollapse(role: msg.role, text: msg.body)
+                    let userToggleColor = p.dark ? resolvedUserText : resolvedUserText.opacity(0.76)
+                    let userUnderlineColor = resolvedUserText.opacity(p.dark ? 0.58 : 0.42)
                     let bubbleBody = VStack(alignment: .leading, spacing: 6) {
                         if let fwd = msg.forwardedFrom { MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true) }
                         if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
                         if hasBody {
-                            if !userImages.isEmpty {
-                                let linkIdx = hub.botIndex(for: botId) ?? 0
-                                let linkBot = hub.bot(for: botId)
-                                let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
-                                UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
+                            let textBody = Group {
+                                if !userImages.isEmpty {
+                                    let linkIdx = hub.botIndex(for: botId) ?? 0
+                                    let linkBot = hub.bot(for: botId)
+                                    let linkColor = p.dark ? resolvedUserText : p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                    UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, textColor: resolvedUserText, onPreviewMedia: onPreviewMedia)
+                                } else {
+                                    HubSelectablePlainText(text: msg.body, color: resolvedUserText)
+                                }
+                            }
+                            if canFold {
+                                CollapsibleBubbleBody(
+                                    isExpanded: isExpanded,
+                                    fadeColor: soft,
+                                    toggleColor: userToggleColor,
+                                    underlineColor: userUnderlineColor,
+                                    onToggle: onToggleExpand
+                                ) {
+                                    textBody
+                                }
                             } else {
-                                HubSelectablePlainText(text: msg.body, color: resolvedUserText)
+                                textBody
                             }
                         }
                         if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
@@ -293,12 +324,14 @@ struct MessageBubble: View {
                             }
                         }
                         .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                        .accessibilityIdentifier("chat.message.user")
                     } else {
                         ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                             bubbleBody
                         }
                         .opacity(isSending ? 0.78 : 1.0)
                         .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                        .accessibilityIdentifier("chat.message.user")
                     }
                 }
                 if isSending {

@@ -42,7 +42,7 @@ export function estimateVirtualItemHeightRaw(
   const mCount = mediaCount || 0;
   const estLines = Math.max(1, Math.ceil(textLen / 52));
   const maxTextH =
-    role === 'assistant'
+    role === 'assistant' || role === 'user'
       ? isBubbleExpanded
         ? 1200
         : textLen >= 600
