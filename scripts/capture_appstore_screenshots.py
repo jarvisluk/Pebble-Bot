@@ -379,7 +379,7 @@ def customize_sandbox(sdir: Path, port: int, token: str, pebble_bin: Path, pid: 
     conn = sqlite3.connect(str(db_path))
     schema = regression_seed._LiveSchemaHelper(conn)
     try:
-        for tbl in ("messages", "sessions", "bot_tasks", "bot_task_events", "ripples", "ripple_posts", "bot_stage_latest", "memory_docs", "memory_chunks", "context_rotations"):
+        for tbl in ("messages", "sessions", "bot_tasks", "bot_task_events", "ripples", "ripple_posts", "bot_stage_latest", "memory_docs", "memory_chunks", "context_rotations", "turn_telemetry"):
             try:
                 conn.execute(f"DELETE FROM {tbl}")
             except sqlite3.OperationalError:

@@ -27,16 +27,37 @@ def _cleanup_cached_pebble_bin() -> None:
         _CACHED_PEBBLE_TMP.cleanup()
         _CACHED_PEBBLE_TMP = None
 atexit.register(_cleanup_cached_pebble_bin)
+def _worktree_binary_matches_repo(candidate: Path) -> bool:
+    try:
+        cand_root = candidate.resolve().parent.parent
+        repo_root = REPO_ROOT.resolve()
+        if cand_root == repo_root:
+            return True
+        h_repo = subprocess.run(["git", "-C", str(repo_root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        h_cand = subprocess.run(["git", "-C", str(cand_root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        if h_repo.returncode != 0 or h_cand.returncode != 0 or h_repo.stdout.strip() != h_cand.stdout.strip():
+            return False
+        for root in (repo_root, cand_root):
+            dirty = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", "cmd/", "internal/", "go.mod", "go.sum"], capture_output=True, text=True, check=False)
+            if dirty.returncode != 0 or dirty.stdout.strip():
+                return False
+        return True
+    except OSError:
+        return False
 def _resolve_or_build_pebble_bin() -> tuple[str, tempfile.TemporaryDirectory[str] | None]:
     global _CACHED_PEBBLE_BIN, _CACHED_PEBBLE_TMP
     if _CACHED_PEBBLE_BIN and os.path.isfile(_CACHED_PEBBLE_BIN) and os.access(_CACHED_PEBBLE_BIN, os.X_OK):
+        return _CACHED_PEBBLE_BIN, None
+    env_bin = os.environ.get("PEBBLE_TEST_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        _CACHED_PEBBLE_BIN = env_bin
         return _CACHED_PEBBLE_BIN, None
     local_bin = REPO_ROOT / "bin" / "pebble"
     if local_bin.is_file() and os.access(local_bin, os.X_OK):
         _CACHED_PEBBLE_BIN = str(local_bin)
         return _CACHED_PEBBLE_BIN, None
     found = rs._find_pebble_binary()
-    if found is not None:
+    if found is not None and _worktree_binary_matches_repo(found):
         _CACHED_PEBBLE_BIN = str(found)
         return _CACHED_PEBBLE_BIN, None
     go_bin = shutil.which("go")
@@ -120,7 +141,7 @@ class RegressionSeedTests(unittest.TestCase):
                 member_aliases = [r[0] for r in conn.execute("SELECT alias FROM bot_tasks WHERE ripple_id = 'rpl_regress_1' ORDER BY created_at ASC").fetchall()]; self.assertIn("parser", member_aliases)
                 self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM ripple_posts WHERE ripple_id = 'rpl_regress_1'").fetchone()[0], 3); self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM bot_tasks WHERE status = 'completed'").fetchone()[0], 1)
                 self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM routine_runs").fetchone()[0], 2); self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM cache_window_profiles").fetchone()[0], 2)
-                self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM cache_window_observations").fetchone()[0], 6); self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM context_rotations").fetchone()[0], 2)
+                self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM cache_window_observations").fetchone()[0], 6); self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM turn_telemetry WHERE passive_hit >= 0").fetchone()[0], 6); self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM context_rotations").fetchone()[0], 2)
                 self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM bot_stage_latest").fetchone()[0], 2); self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM memory_docs").fetchone()[0], 5)
                 self.assertGreaterEqual(conn.execute("SELECT COUNT(*) FROM memory_fts_uni").fetchone()[0], 5)
             finally: conn.close()
@@ -271,7 +292,7 @@ class SandboxEndToEndTests(unittest.TestCase):
             st_rpl, body_rpl, _ = self._http_json(f"{url}/api/ripples/rpl_regress_1", token=token); self.assertEqual(st_rpl, 200); self.assertEqual(body_rpl.get("status"), "active"); member_ids = [m.get("id") for m in body_rpl.get("members", [])]
             self.assertIn("tsk_regress_parser", member_ids); st_posts, body_posts, _ = self._http_json(f"{url}/api/ripples/rpl_regress_1/posts", token=token); self.assertEqual(st_posts, 200); self.assertGreaterEqual(len(body_posts.get("posts", [])), 3)
             st_set, body_set, _ = self._http_json(f"{url}/api/settings", token=token); self.assertEqual(st_set, 200); self.assertTrue(body_set["onboarding"]["completed"]); self.assertTrue(body_set["showContextStats"])
-            st_ctx, body_ctx, _ = self._http_json(f"{url}/api/context-stats", token=token); self.assertEqual(st_ctx, 200); self.assertGreaterEqual(body_ctx.get("rotationCount", 0), 2); self.assertGreaterEqual(body_ctx.get("cacheEvalCount", 0), 6)
+            st_ctx, body_ctx, _ = self._http_json(f"{url}/api/context-stats", token=token); self.assertEqual(st_ctx, 200); self.assertGreaterEqual(body_ctx.get("rotationCount", 0), 2); self.assertGreaterEqual(body_ctx.get("cacheEvalCount", 0), 6); self.assertGreaterEqual(body_ctx.get("cacheHitCount", 0), 5); self.assertGreaterEqual(len(body_ctx.get("harnessEvaluations") or []), 2); self.assertGreater(body_ctx.get("totalUsd", 0), 0)
             st_mem, body_mem, _ = self._http_json(f"{url}/api/memory/status", token=token); self.assertEqual(st_mem, 200); self.assertGreaterEqual(body_mem.get("docCount", 0), 5)
             st_files, body_files, _ = self._http_json(f"{url}/api/bots/assistant/files", token=token); self.assertEqual(st_files, 200); names = {e.get("name") for e in body_files.get("entries", [])}
             self.assertTrue({"README.md", "sample.go", "notes.txt"}.issubset(names))
