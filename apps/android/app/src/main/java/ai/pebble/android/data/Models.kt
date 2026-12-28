@@ -475,13 +475,77 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Immutable @Serializable data class PermissionOption(val id: String, val kind: String, val label: String, val description: String? = null)
 @Immutable @Serializable data class PendingApproval(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val deviceId: String? = null, val toolName: String, val kind: String? = null, val title: String? = null, val summary: String? = null, val rawInput: JsonObject? = null, val options: List<PermissionOption>? = null, val mode: String? = null, val createdAt: String? = null)
 @Immutable @Serializable data class TaskPlacementView(val mode: String = "", val agentHostId: String? = null, val agentHostName: String? = null, val targetDeviceId: String? = null, val targetDeviceName: String? = null, val reason: String? = null)
+private val TASK_WRAPPER_BRACKET_PREFIXES = listOf(
+    "[message from ", "[message from bot", "[user-facing handoff from ", "[user-facing handoff note:",
+    "[async reply from ", "[reply from ",
+    "[routine notification:", "[scheduled routine:", "[task completed:", "[task failed:",
+    "[task cancelled:", "[coalesced task completions", "[deferred wakeup", "[system note:",
+    "[cross-bot routing", "[cross-bot handoff", "[coordinator action:", "[coordinator note:",
+    "[previous session handoff note]", "[session handoff", "[supplemental project context]"
+)
+private val TASK_WRAPPER_PLAIN_PREFIXES = listOf("message from bot", "user-facing handoff from bot", "async reply from bot", "reply from bot")
+
+private fun stripTaskDisplayWrappers(raw: String): String {
+    var s = raw.trim()
+    if (s.isEmpty()) return ""
+    for (i in 0 until 8) {
+        if (s.isEmpty()) break
+        val lower = s.lowercase()
+        if (lower.startsWith("[pebble platform instructions]")) {
+            val end = lower.indexOf("[/pebble platform instructions]")
+            if (end >= 0) {
+                s = s.substring(end + "[/pebble platform instructions]".length).trimStart()
+                continue
+            }
+        }
+        if (lower.startsWith("<pebble_memory_snapshot")) {
+            val end = lower.indexOf("</pebble_memory_snapshot>")
+            if (end >= 0) {
+                s = s.substring(end + "</pebble_memory_snapshot>".length).trimStart()
+                continue
+            }
+        }
+        if (s.startsWith("[") && TASK_WRAPPER_BRACKET_PREFIXES.any { lower.startsWith(it) }) {
+            val end = s.indexOf(']')
+            if (end >= 0) {
+                s = s.substring(end + 1).trimStart().trimStart(':', '-', '\uFF1A', '\u2014', '\u2013', '|').trimStart()
+                continue
+            }
+        }
+        val plainPfx = TASK_WRAPPER_PLAIN_PREFIXES.firstOrNull { lower.startsWith(it) }
+        if (plainPfx != null) {
+            var rest = s.substring(plainPfx.length)
+            if (rest.startsWith(":")) {
+                var idx = 1
+                while (idx < rest.length && (rest[idx].isLetterOrDigit() || rest[idx] == '_' || rest[idx] == '-' || rest[idx] == '.')) idx++
+                rest = rest.substring(idx)
+            }
+            val trimmedRest = rest.trimStart(' ', '\t')
+            if (rest.isEmpty() || rest[0] == '\n' || rest[0] == '\r' || trimmedRest.isEmpty() || trimmedRest[0] in listOf(':', '-', '\uFF1A', '\u2014', '\u2013', '|')) {
+                s = trimmedRest.trimStart(':', '-', '\uFF1A', '\u2014', '\u2013', '|').trimStart()
+                continue
+            }
+        }
+        break
+    }
+    return s.trim()
+}
+
 @Immutable @Serializable data class BotTask(
     val id: String, val botId: String, val kind: String, val title: String? = null, val prompt: String = "", val status: String = "queued", val deviceId: String? = null, val placement: TaskPlacementView? = null, val harness: String? = null, val model: String? = null, val permissionMode: String? = null, val workdir: String? = null, val workspaceId: String? = null, val isolation: String? = null, val branch: String? = null, val worktreeBranch: String? = null, val baseRef: String? = null, val worktreePath: String? = null, val checkpointRef: String? = null, val delivery: String? = null, val dependsOn: List<String>? = null, val parentTaskId: String? = null, val rippleId: String? = null, val alias: String? = null, val role: String? = null, val groupName: String? = null, val lastReadSeq: Long? = null, val forkedFrom: String? = null, val routineId: String? = null, val routineName: String? = null, val trigger: String? = null, val slotKey: String? = null, val runtimeSessionId: String? = null, val output: String? = null, val liveText: String? = null, val error: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val costUsd: Double? = null, val inputTokens: Int? = null, val outputTokens: Int? = null, val createdAt: String? = null, val startedAt: String? = null, val finishedAt: String? = null, val injectedAt: String? = null, val lastProgressAt: String? = null, val currentAction: String? = null, val stalledAt: String? = null, val stallAlertCardId: String? = null, val recoveryState: String? = null, val recoverySummary: String? = null, val pendingSummary: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null,
     val appliedMode: String? = null, val queueItemId: Long? = null, val deduplicated: Boolean? = null,
     val lastContextTokens: Int? = null, val lastContextWindowTokens: Int? = null, val contextWindowTokens: Int? = null
 ) {
     val displayTitle: String
-        get() { val t = title.orEmpty().trim(); if (t.isNotEmpty()) return t; val rn = routineName.orEmpty().trim(); if (rn.isNotEmpty()) return rn; val line = prompt.lineSequence().firstOrNull().orEmpty().trim(); return if (line.length > 64) line.take(64) + "…" else line }
+        get() {
+            val rawTitle = title.orEmpty().trim()
+            val cleanedTitle = stripTaskDisplayWrappers(rawTitle).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            if (cleanedTitle.isNotEmpty()) return if (cleanedTitle.length > 64) cleanedTitle.take(64) + "…" else cleanedTitle
+            val rn = routineName.orEmpty().trim()
+            if (rn.isNotEmpty()) return rn
+            val line = stripTaskDisplayWrappers(prompt).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifEmpty { rawTitle.ifEmpty { id } }
+            return if (line.length > 64) line.take(64) + "…" else line
+        }
     val isStalled: Boolean
         get() = status == "running" && !stalledAt.isNullOrBlank()
     val isPendingSummary: Boolean

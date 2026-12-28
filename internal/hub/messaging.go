@@ -36,6 +36,22 @@ func NormalizeClientMsgID(raw string) (string, error) {
 	return id, nil
 }
 
+const (
+	CrossBotAudiencePeer = "peer"
+	CrossBotAudienceUser = "user"
+)
+
+func NormalizeCrossBotAudience(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", CrossBotAudiencePeer:
+		return CrossBotAudiencePeer, nil
+	case CrossBotAudienceUser:
+		return CrossBotAudienceUser, nil
+	default:
+		return "", fmt.Errorf("invalid audience %q (expected peer or user)", raw)
+	}
+}
+
 type SendOptions struct {
 	Source, FromBotID        string
 	Hop                      int
@@ -68,16 +84,31 @@ func isInternalSystemWakeupSource(opts SendOptions) bool {
 }
 
 func isSendMessageToolName(toolName string) bool {
+	return matchesToolBaseName(toolName, "send_message")
+}
+
+func matchesToolBaseName(toolName, base string) bool {
 	s := strings.ToLower(strings.TrimSpace(toolName))
 	if s == "" {
 		return false
 	}
-	return s == "send_message" ||
-		strings.HasSuffix(s, " send_message") ||
-		strings.HasSuffix(s, ":send_message") ||
-		strings.HasSuffix(s, "__send_message") ||
-		strings.HasSuffix(s, "/send_message") ||
-		strings.HasSuffix(s, ".send_message")
+	return s == base ||
+		strings.HasSuffix(s, " "+base) ||
+		strings.HasSuffix(s, ":"+base) ||
+		strings.HasSuffix(s, "__"+base) ||
+		strings.HasSuffix(s, "/"+base) ||
+		strings.HasSuffix(s, "."+base)
+}
+
+func hasUserHandoffOrDelegationTool(tools []string) bool {
+	for _, t := range tools {
+		for _, base := range []string{"send_message", "send_card", "request_secret", "request_takeover", "task_spawn", "desktop_task", "ripple_start"} {
+			if matchesToolBaseName(t, base) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isASCIIWhitespace(c byte) bool {
@@ -848,6 +879,7 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 		}
 		lane.turnMu.Unlock()
 		lane.turnSentCount.Add(1)
+		lane.turnCrossBotUserHandled.Store(true)
 		lane.turnWorkAfterSend.Store(false)
 		if lane.turnSteeredByUser.Load() {
 			lane.turnSentAfterUserSteer.Add(1)
@@ -1301,6 +1333,30 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 type MessageBotOptions struct {
 	ReplyDelivery string
 	NotifyUser    bool
+	Audience      string
+}
+
+func (h *Hub) markBotCrossBotUserHandled(botID string) {
+	if h == nil {
+		return
+	}
+	if botID = strings.TrimSpace(botID); botID == "" {
+		return
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane != nil {
+		lane.turnCrossBotUserHandled.Store(true)
+	}
+}
+
+func resolveCrossBotNotifyUser(opts MessageBotOptions) (bool, error) {
+	audience, err := NormalizeCrossBotAudience(opts.Audience)
+	if err != nil {
+		return false, err
+	}
+	return opts.NotifyUser || audience == CrossBotAudienceUser, nil
 }
 
 func buildCrossBotPrompt(fromBotID, message string, notifyUser bool) string {
@@ -1317,6 +1373,10 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (*harness.TurnResult, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
+	}
+	notifyUser, err := resolveCrossBotNotifyUser(opts)
+	if err != nil {
+		return nil, err
 	}
 	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return nil, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
@@ -1340,13 +1400,13 @@ func (h *Hub) MessageBotWithOptions(ctx context.Context, fromBotID, toBotID, mes
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
 		}
 	}
-	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, opts.NotifyUser)
-	res, err := h.Send(ctx, toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: opts.NotifyUser, displayText: message})
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
+	res, err := h.Send(ctx, toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, displayText: message})
 	if err != nil {
 		return nil, err
 	}
 	if fromBotID != "" {
-		if _, ok := h.GetBot(fromBotID); ok {
+		if _, ok := h.GetBot(fromBotID); ok && !isNoReplyMarker(res.Text) {
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_in", From: "bot:" + toBotID, To: "bot:" + fromBotID, Text: res.Text, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD})
 		}
 	}
@@ -1358,6 +1418,10 @@ func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message s
 func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (SendReceipt, error) {
 	if fromBotID == toBotID {
 		return SendReceipt{}, fmt.Errorf("bot %q cannot message itself", fromBotID)
+	}
+	notifyUser, err := resolveCrossBotNotifyUser(opts)
+	if err != nil {
+		return SendReceipt{}, err
 	}
 	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return SendReceipt{}, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
@@ -1380,8 +1444,8 @@ func (h *Hub) MessageBotSteerWithOptions(ctx context.Context, fromBotID, toBotID
 			h.appendMessage(state.ChatMessage{BotID: fromBotID, SessionID: fromSessID, Turn: fromTurn, Role: "bot_out", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
 		}
 	}
-	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, opts.NotifyUser)
-	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: opts.NotifyUser, DeliveryMode: DeliveryModeSteer, displayText: message})
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
+	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{Source: "bot:" + fromBotID, FromBotID: fromBotID, Hop: hop + 1, NotifyUser: notifyUser, DeliveryMode: DeliveryModeSteer, displayText: message})
 }
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
 	return h.MessageBotAsyncWithOptions(ctx, fromBotID, toBotID, message, hop, MessageBotOptions{ReplyDelivery: state.TaskReplyDeliveryRecord})
@@ -1392,6 +1456,10 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID, message string, hop int, opts MessageBotOptions) (*state.BotTask, error) {
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
+	}
+	notifyUser, err := resolveCrossBotNotifyUser(opts)
+	if err != nil {
+		return nil, err
 	}
 	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return nil, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
@@ -1426,13 +1494,13 @@ func (h *Hub) MessageBotAsyncWithOptions(ctx context.Context, fromBotID, toBotID
 		}
 		h.appendMessage(state.ChatMessage{BotID: toBotID, SessionID: toSessID, Turn: toTurn, Role: "bot_in", From: "bot:" + fromBotID, To: "bot:" + toBotID, Text: message})
 	}
-	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, opts.NotifyUser)
+	wrappedPrompt := buildCrossBotPrompt(fromBotID, message, notifyUser)
 	title := state.CleanAutoTitle(message, 80)
 	if title == "" {
 		title = fmt.Sprintf("Message from %s", fromBotID)
 	}
 	delivery := state.TaskDeliverySilent
-	if opts.NotifyUser {
+	if notifyUser {
 		delivery = state.TaskDeliveryReceipt
 	}
 	return h.SpawnTask(ctx, TaskSpawnRequest{BotID: toBotID, CallerBotID: fromBotID, Kind: state.TaskKindWorker, Title: title, Prompt: wrappedPrompt, Delivery: delivery, ReplyToBotID: strings.TrimSpace(fromBotID), ReplyDelivery: replyMode, Hop: hop + 1})

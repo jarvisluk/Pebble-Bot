@@ -1169,12 +1169,13 @@ func (s *Server) dispatchTool(ctx context.Context, name string, rawArgs json.Raw
 			Message    string `json:"message"`
 			Async      bool   `json:"async"`
 			NotifyUser bool   `json:"notifyUser"`
+			Audience   string `json:"audience"`
 			Mode       string `json:"mode"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "botId and message are required", true
 		}
-		body, err := s.client.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: args.BotID, Message: args.Message, Async: args.Async, NotifyUser: args.NotifyUser, Mode: args.Mode})
+		body, err := s.client.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: args.BotID, Message: args.Message, Async: args.Async, NotifyUser: args.NotifyUser, Audience: args.Audience, Mode: args.Mode})
 		if err != nil {
 			return err.Error(), true
 		}

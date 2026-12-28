@@ -94,6 +94,7 @@ type botLane struct {
 	turnSteeredByUser                                                                                                                atomic.Bool
 	turnSentAfterUserSteer                                                                                                           atomic.Int64
 	turnWorkAfterSend                                                                                                                atomic.Bool
+	turnCrossBotUserHandled                                                                                                          atomic.Bool
 	lastTurnDurationSec                                                                                                              atomic.Int64
 	turnMu                                                                                                                           sync.Mutex
 	activeSessionID                                                                                                                  string

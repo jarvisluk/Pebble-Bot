@@ -102,6 +102,21 @@ func TestCleanAutoTitleAndExplicitTitle(t *testing.T) {
 			raw:  "[Ripple Board Updates: Refactor Mesh (id=rpl_1)]\n@builder finished step 1",
 			want: "@builder finished step 1",
 		},
+		{
+			name: "nested platform instructions memory snapshot project context system note and cross-bot",
+			raw:  "[Pebble Platform Instructions]\n# Pebble Guide\n- line 1\n[/Pebble Platform Instructions]\n\n<pebble_memory_snapshot kind=\"reference-data\">\n## User Profile\n...\n</pebble_memory_snapshot>\n\n[Supplemental Project Context]\npath=/repo | branch=main | source=local\n\n### Conditional Project Rules\n- rule.md\n\n[System Note: New session started.]\n\n[Message from bot:flint]\n## 修复跨 Bot 协作标题",
+			want: "修复跨 Bot 协作标题",
+		},
+		{
+			name: "cross-bot routing audience footer stripped",
+			raw:  "[Message from bot:flint]\n请找 Junrong 拍板是否发版\n\n[Cross-bot routing (audience=user): bot:flint handed this off...\n- You MUST reach the user directly via `send_message`.\n- Then return a brief 1-line status ack.]",
+			want: "请找 Junrong 拍板是否发版",
+		},
+		{
+			name: "fullwidth colon plain bot prefix",
+			raw:  "message from bot：排查登录超时问题",
+			want: "排查登录超时问题",
+		},
 	}
 	for _, tc := range autoCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,6 +143,19 @@ func TestCleanAutoTitleAndExplicitTitle(t *testing.T) {
 		if got := CleanExplicitTitle(tc.raw); got != tc.want {
 			t.Errorf("CleanExplicitTitle(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
+	}
+
+	if got := CleanExplicitTitle("Message from flint", "flint"); got != "" {
+		t.Errorf("CleanExplicitTitle(Message from flint, flint) = %q, want empty", got)
+	}
+	if got := CleanExplicitTitle("Message from flint: Verify staging deploy", "flint"); got != "Verify staging deploy" {
+		t.Errorf("CleanExplicitTitle(Message from flint: Verify staging deploy, flint) = %q, want %q", got, "Verify staging deploy")
+	}
+	if got := CleanExplicitTitle("Message from customer about billing", "flint"); got != "Message from customer about billing" {
+		t.Errorf("CleanExplicitTitle(Message from customer about billing, flint) = %q, want preserved", got)
+	}
+	if !IsGenericSystemTitle("message from bot") || !IsGenericSystemTitle("Message from flint", "flint") || IsGenericSystemTitle("Message from customer", "flint") {
+		t.Errorf("IsGenericSystemTitle classification mismatch")
 	}
 }
 

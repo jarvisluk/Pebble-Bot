@@ -25,6 +25,7 @@ type BotMessageRequest struct {
 	BotID, Message string
 	Async          bool
 	NotifyUser     bool
+	Audience       string
 	Mode           string
 	Hop            *int
 }
@@ -123,6 +124,9 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	zzIf(c.taskID != "", func() { payload["fromTaskId"] = c.taskID })
 	zzIf(req.Async, func() { payload["async"] = true })
 	zzIf(req.NotifyUser, func() { payload["notifyUser"] = true })
+	if audience := strings.ToLower(strings.TrimSpace(req.Audience)); audience != "" {
+		payload["audience"] = audience
+	}
 	if mode := strings.ToLower(strings.TrimSpace(req.Mode)); mode != "" {
 		payload["mode"] = mode
 	}

@@ -1137,7 +1137,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 		seenDeps[depID], deps = true, append(deps, depID)
 	}
-	title := state.CleanExplicitTitle(req.Title)
+	title := state.CleanExplicitTitle(req.Title, callerBotID, replyToBotID)
 	if title == "" {
 		if strings.TrimSpace(req.RoutineName) != "" {
 			title = strings.TrimSpace(req.RoutineName)
@@ -1186,6 +1186,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	run.mu.Unlock()
 	run.divergenceNotice = divergenceNotice
 	h.tasksMu.Unlock()
+	if delivery == state.TaskDeliveryWake && replyToBotID == "" {
+		h.markBotCrossBotUserHandled(botID)
+	}
 	h.notifyDrainState()
 	setupCmd := strings.TrimSpace(req.SetupCmd)
 	if setupCmd == "" && strings.TrimSpace(req.RippleID) != "" {

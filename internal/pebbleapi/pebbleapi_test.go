@@ -131,9 +131,9 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 	defer api.Close()
 	hop, canApprove := 2, false
 	client := NewClient(Options{HubURL: api.URL, BotID: "assistant", ConfigPath: cfgPath, Token: "tok-stale", Hop: &hop, TaskID: "tsk_parent", DeviceID: "mac-mini", CoordinatorCanApprove: &canApprove})
-	tbMustf(t, tbDrop1(client.MessageBot(context.Background(), BotMessageRequest{BotID: "worker", Message: "run tests", Async: true})), "MessageBot failed: %v")
+	tbMustf(t, tbDrop1(client.MessageBot(context.Background(), BotMessageRequest{BotID: "worker", Message: "run tests", Async: true, NotifyUser: true, Audience: "user"})), "MessageBot failed: %v")
 	tbLazyF(t, authRetries.Load() != 1, "expected 1 401 retry before caching fresh token, got %d", func() []any { return []any{authRetries.Load()} })
-	tbFailIf(t, gotMsgBody["async"] != true || gotMsgBody["fromBotId"] != "assistant" || gotMsgBody["hop"] != float64(2), "unexpected MessageBot payload: %#v", gotMsgBody)
+	tbFailIf(t, gotMsgBody["async"] != true || gotMsgBody["fromBotId"] != "assistant" || gotMsgBody["hop"] != float64(2) || gotMsgBody["notifyUser"] != true || gotMsgBody["audience"] != "user", "unexpected MessageBot payload: %#v", gotMsgBody)
 	tbMustf(t, tbDrop1(client.OpenStage(context.Background(), StageOpenRequest{Kind: "file", Path: "README.md", Title: "Readme", AutoOpen: true})), "OpenStage failed: %v")
 	tbFailIf(t, gotStageBody["kind"] != "file" || gotStageBody["path"] != "README.md" || gotStageBody["autoOpen"] != true, "unexpected OpenStage payload: %#v", gotStageBody)
 	if cardRaw, err := client.SendCard(context.Background(), SendCardRequest{Kind: "config", Title: "Pick model"}); err != nil || !strings.Contains(string(cardRaw), `"card_1"`) {

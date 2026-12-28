@@ -988,7 +988,52 @@ struct BotTask: Codable, Identifiable, Hashable {
     var lastReadSeq: Int64?; var forkedFrom: String?; var routineId: String?; var routineName: String?; var trigger: String?; var slotKey: String?; var runtimeSessionId: String?; var output: String?; var liveText: String?; var error: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var createdAt: String?; var startedAt: String?; var finishedAt: String?
     var injectedAt: String?; var lastProgressAt: String? = nil; var currentAction: String? = nil; var stalledAt: String? = nil; var stallAlertCardId: String? = nil; var recoveryState: String? = nil; var recoverySummary: String? = nil; var pendingSummary: Bool? = nil; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var appliedMode: String?; var queueItemId: Int64?; var deduplicated: Bool? = nil
     var lastContextTokens: Int? = nil; var lastContextWindowTokens: Int? = nil; var contextWindowTokens: Int? = nil
-    var displayTitle: String { let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { return t }; let rn = (routineName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !rn.isEmpty { return rn }; let line = prompt.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? prompt; return line.count > 64 ? String(line.prefix(64)) + "…" : line }
+    private static func stripTaskDisplayWrappers(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        let bracketPrefixes = ["[message from ", "[message from bot", "[user-facing handoff from ", "[user-facing handoff note:", "[async reply from ", "[reply from ", "[routine notification:", "[scheduled routine:", "[task completed:", "[task failed:", "[task cancelled:", "[coalesced task completions", "[deferred wakeup", "[system note:", "[cross-bot routing", "[cross-bot handoff", "[coordinator action:", "[coordinator note:", "[previous session handoff note]", "[session handoff", "[supplemental project context]"]
+        let plainPrefixes = ["message from bot", "user-facing handoff from bot", "async reply from bot", "reply from bot"]
+        for _ in 0..<8 where !s.isEmpty {
+            let lower = s.lowercased()
+            if lower.hasPrefix("[pebble platform instructions]"), let range = lower.range(of: "[/pebble platform instructions]") {
+                s = String(s[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines); continue
+            }
+            if lower.hasPrefix("<pebble_memory_snapshot"), let range = lower.range(of: "</pebble_memory_snapshot>") {
+                s = String(s[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines); continue
+            }
+            if s.hasPrefix("["), bracketPrefixes.contains(where: { lower.hasPrefix($0) }), let end = s.firstIndex(of: "]") {
+                var rest = String(s[s.index(after: end)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                while let first = rest.first, ":-\u{FF1A}\u{2014}\u{2013}|".contains(first) { rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespaces) }
+                s = rest; continue
+            }
+            if let pfx = plainPrefixes.first(where: { lower.hasPrefix($0) }) {
+                var rest = String(s.dropFirst(pfx.count))
+                if rest.hasPrefix(":") {
+                    let afterColon = rest.dropFirst()
+                    let identEnd = afterColon.firstIndex(where: { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }) ?? afterColon.endIndex
+                    rest = String(afterColon[identEnd...])
+                }
+                let trimmedRest = rest.trimmingCharacters(in: .whitespaces)
+                if rest.isEmpty || rest.hasPrefix("\n") || rest.hasPrefix("\r") || trimmedRest.isEmpty || (trimmedRest.first.map { ":-\u{FF1A}\u{2014}\u{2013}|".contains($0) } ?? false) {
+                    var cleaned = trimmedRest
+                    while let first = cleaned.first, ":-\u{FF1A}\u{2014}\u{2013}|".contains(first) { cleaned = String(cleaned.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    s = cleaned; continue
+                }
+            }
+            break
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var displayTitle: String {
+        let rawTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedTitle = Self.stripTaskDisplayWrappers(rawTitle)
+        if !cleanedTitle.isEmpty { let line = cleanedTitle.split(separator: "\n", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? cleanedTitle; if !line.isEmpty { return line.count > 64 ? String(line.prefix(64)) + "…" : line } }
+        let rn = (routineName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !rn.isEmpty { return rn }
+        let cleanedPrompt = Self.stripTaskDisplayWrappers(prompt)
+        let line = cleanedPrompt.split(separator: "\n", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? (rawTitle.isEmpty ? id : rawTitle)
+        let resolved = line.isEmpty ? (rawTitle.isEmpty ? id : rawTitle) : line
+        return resolved.count > 64 ? String(resolved.prefix(64)) + "…" : resolved
+    }
     var isStalled: Bool { status == "running" && !(stalledAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var isPendingSummary: Bool { status == "completed" && pendingSummary == true }
     var isTerminal: Bool { status == "completed" || status == "failed" || status == "cancelled" }; var isWaiting: Bool { status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "waiting_confirm" || status == "paused_quota" }; var isStandingBy: Bool { status == "waiting" }; var isActive: Bool { !isTerminal }

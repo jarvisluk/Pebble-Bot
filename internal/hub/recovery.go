@@ -302,6 +302,7 @@ type botInFlightMeta struct {
 	PendingColdReason    state.ColdReason `json:"pendingColdReason,omitempty"`
 	HandoffKind          string           `json:"handoffKind,omitempty"`
 	TurnStartAt          string           `json:"turnStartAt,omitempty"`
+	NotifyUser           bool             `json:"notifyUser,omitempty"`
 }
 type taskInFlightMeta struct {
 	IsFollowUp      bool              `json:"isFollowUp,omitempty"`
@@ -450,9 +451,9 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 		var sr state.StageRef
 		zzIf(json.Unmarshal([]byte(row.StageJSON), &sr) == nil, func() { stageRef = &sr })
 	}
-	opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, Stage: stageRef, displayText: row.DisplayText}
 	var botMeta botInFlightMeta
 	zzIf(strings.TrimSpace(row.MetaJSON) != "" && row.MetaJSON != "{}", func() { _ = json.Unmarshal([]byte(row.MetaJSON), &botMeta) })
+	opts := SendOptions{Source: row.Source, FromBotID: row.FromBotID, Hop: row.Hop, NotifyUser: botMeta.NotifyUser, Stage: stageRef, displayText: row.DisplayText}
 	var revokeRestored func()
 	var restoredScopedTokenHash string
 	var restoredMeta botInFlightMeta

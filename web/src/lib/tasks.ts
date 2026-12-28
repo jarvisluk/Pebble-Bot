@@ -144,22 +144,71 @@ export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary {
     }
   }
   return out;
-} export function taskDisplayTitle(task: BotTask): string {
-  const title = (task.title || task.routineName || '').trim();
-  if (title) return title;
-  const trimmedPrompt = (task.prompt || '').trim();
-  let line: string;
-  if (!trimmedPrompt) {
-    line = task.id;
-  } else {
-    const nlIdx = trimmedPrompt.indexOf('\n');
-    if (nlIdx === -1) {
-      line = trimmedPrompt;
-    } else {
-      const end = nlIdx > 0 && trimmedPrompt.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
-      line = end > 0 ? trimmedPrompt.slice(0, end) : task.id;
-    }
+} const TASK_WRAPPER_BRACKET_RE = /^\[(?:message from\b|user-facing handoff from\b|user-facing handoff note:|async reply from\b|reply from\b|routine notification\b|scheduled routine\b|task (?:completed|failed|cancelled):|coalesced task completions\b|deferred wakeup\b|system note\b|cross-bot (?:routing|handoff)\b|coordinator (?:action|note):|previous session handoff note\]|session handoff\b|supplemental project context\])[^\]]*\]\s*(?:[:\uFF1A\-\u2014\u2013|]\s*)?/i;
+const TASK_WRAPPER_PLAIN_BOT_RE = /^(?:message from bot|user-facing handoff from bot|async reply from bot|reply from bot)(?::[a-z0-9_.-]+)?(?:\s*[:\uFF1A\-\u2014\u2013|]\s*|\s*\r?\n+|\s*$)/i;
+const TASK_WRAPPER_GENERIC_TITLE_RE = /^\[?(?:message from bot(?::[a-z0-9_.-]+)?|user-facing handoff from bot(?::[a-z0-9_.-]+)?|async reply from bot(?::[a-z0-9_.-]+)?|reply from bot(?::[a-z0-9_.-]+)?)\]?[\s:\uFF1A\-\u2014\u2013|]*$/i;
+
+function stripTaskDisplayWrappers(raw: string): string {
+  let s = raw.trim();
+  if (!s) return '';
+  const c0 = s.charCodeAt(0);
+  // Fast path for normal titles/prompts without system wrapper prefixes.
+  if (c0 !== 91 /* [ */ && c0 !== 60 /* < */ && c0 !== 77 /* M */ && c0 !== 109 /* m */ && c0 !== 65 /* A */ && c0 !== 97 /* a */ && c0 !== 82 /* R */ && c0 !== 114 /* r */ && c0 !== 85 /* U */ && c0 !== 117 /* u */) {
+    return s;
   }
+  for (let i = 0; i < 8 && s; i += 1) {
+    if (s.startsWith('[Pebble Platform Instructions]') || /^\[pebble platform instructions\]/i.test(s)) {
+      const end = s.toLowerCase().indexOf('[/pebble platform instructions]');
+      if (end >= 0) {
+        s = s.slice(end + '[/pebble platform instructions]'.length).trimStart();
+        continue;
+      }
+    }
+    if (/^<pebble_memory_snapshot\b/i.test(s)) {
+      const end = s.toLowerCase().indexOf('</pebble_memory_snapshot>');
+      if (end >= 0) {
+        s = s.slice(end + '</pebble_memory_snapshot>'.length).trimStart();
+        continue;
+      }
+    }
+    const nextBracket = s.replace(TASK_WRAPPER_BRACKET_RE, '');
+    if (nextBracket !== s) {
+      s = nextBracket.trimStart();
+      continue;
+    }
+    const nextPlain = s.replace(TASK_WRAPPER_PLAIN_BOT_RE, '');
+    if (nextPlain !== s) {
+      s = nextPlain.trimStart();
+      continue;
+    }
+    break;
+  }
+  return s.trim();
+}
+
+function firstMeaningfulTaskLine(raw: string): string {
+  const cleaned = stripTaskDisplayWrappers(raw);
+  if (!cleaned) return '';
+  const nlIdx = cleaned.indexOf('\n');
+  if (nlIdx === -1) return cleaned;
+  const end = nlIdx > 0 && cleaned.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+  if (end > 0) return cleaned.slice(0, end).trim();
+  for (const part of cleaned.split('\n')) {
+    const t = part.trim();
+    if (t) return t;
+  }
+  return '';
+}
+
+export function taskDisplayTitle(task: BotTask): string {
+  const rawTitle = (task.title || '').trim();
+  if (rawTitle && !TASK_WRAPPER_GENERIC_TITLE_RE.test(rawTitle)) {
+    const cleanTitle = firstMeaningfulTaskLine(rawTitle);
+    if (cleanTitle) return cleanTitle.length > 80 ? `${cleanTitle.slice(0, 77)}…` : cleanTitle;
+  }
+  const routineName = (task.routineName || '').trim();
+  if (routineName) return routineName;
+  const line = firstMeaningfulTaskLine(task.prompt || '') || rawTitle || task.id;
   return line.length > 80 ? `${line.slice(0, 77)}…` : line;
 } export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
 export function formatTaskPlacement(

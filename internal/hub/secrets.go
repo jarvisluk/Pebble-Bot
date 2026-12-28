@@ -775,6 +775,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		expiresAt = now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
 	}
 	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, ParentSecretID: parentSecretID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, VaultSave: vaultSave, DefaultSaveToVault: vaultSave == VaultSavePolicyDefaultOn, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano), OriginHost: strings.TrimSpace(h.HostID())}
+	if taskID == "" {
+		h.markBotCrossBotUserHandled(botCfg.ID)
+	}
 	waitCh := make(chan SecretRequestResult, 1)
 	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, updateVaultItemID: updateVaultItemID, createdAt: now, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
 	if useAsync {

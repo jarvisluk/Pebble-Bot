@@ -11,7 +11,97 @@ func hasFoldPrefix(s, prefix string) bool {
 }
 
 func isWrapperSeparator(b byte) bool {
-	return b == ':' || b == '-' || b == ' ' || b == '\t' || b == '\r' || b == '\n'
+	return b == ':' || b == '-' || b == '|' || b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func trimInlineHeaderSeparator(s string) string {
+	s = strings.TrimLeft(s, " \t\r\n")
+	for len(s) > 0 {
+		switch {
+		case s[0] == ':' || s[0] == '-' || s[0] == '|':
+			s = strings.TrimLeft(s[1:], " \t")
+		case strings.HasPrefix(s, "\uFF1A"): // fullwidth colon
+			s = strings.TrimLeft(s[len("\uFF1A"):], " \t")
+		case strings.HasPrefix(s, "\u2014"): // em dash
+			s = strings.TrimLeft(s[len("\u2014"):], " \t")
+		case strings.HasPrefix(s, "\u2013"): // en dash
+			s = strings.TrimLeft(s[len("\u2013"):], " \t")
+		case strings.HasPrefix(s, "\u00B7"): // middle dot
+			s = strings.TrimLeft(s[len("\u00B7"):], " \t")
+		default:
+			return strings.TrimLeft(s, " \t\r\n")
+		}
+	}
+	return s
+}
+
+func isMarkdownDividerLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < 3 {
+		return false
+	}
+	ch := trimmed[0]
+	if ch != '-' && ch != '*' && ch != '_' && ch != '=' {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != ch && trimmed[i] != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func stripLeadingTitleDecorations(s string) string {
+	rest := strings.TrimLeft(s, " \t\r\n")
+	for rest != "" {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		if isMarkdownDividerLine(line) {
+			if !hasNL {
+				return ""
+			}
+			rest = strings.TrimLeft(after, " \t\r\n")
+			continue
+		}
+		break
+	}
+	if strings.HasPrefix(rest, "#") {
+		i := 0
+		for i < len(rest) && rest[i] == '#' {
+			i++
+		}
+		if i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+			rest = strings.TrimLeft(rest[i+1:], " \t")
+		}
+	}
+	return rest
+}
+
+func stripLeadingSupplementalContext(s string) (string, bool) {
+	const header = "[Supplemental Project Context]"
+	if !hasFoldPrefix(s, header) {
+		return s, false
+	}
+	rest := strings.TrimLeft(s[len(header):], " \t\r\n")
+	if rest == "" {
+		return "", true
+	}
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		first := strings.TrimSpace(rest[:nl])
+		if hasFoldPrefix(first, "path=") {
+			rest = strings.TrimLeft(rest[nl+1:], " \t\r\n")
+		}
+	} else if hasFoldPrefix(strings.TrimSpace(rest), "path=") {
+		return "", true
+	}
+	if hasFoldPrefix(rest, "### Conditional Project Rules") {
+		if idx := strings.Index(rest, "\n\n"); idx >= 0 {
+			rest = strings.TrimLeft(rest[idx+2:], " \t\r\n")
+		} else {
+			return "", true
+		}
+	}
+	return rest, true
 }
 
 func skipLeadingBulletBlock(s string) string {
@@ -93,6 +183,19 @@ func stripOneLeadingSystemBlock(s string) (rest string, fallbackLabel string, st
 		return "", "", true
 	}
 
+	// 1b. Multi-line <pebble_memory_snapshot ...>...</pebble_memory_snapshot>
+	if hasFoldPrefix(trimmed, "<pebble_memory_snapshot") {
+		const endTag = "</pebble_memory_snapshot>"
+		if idx := strings.Index(strings.ToLower(trimmed), endTag); idx >= 0 {
+			return strings.TrimLeft(trimmed[idx+len(endTag):], " \t\r\n"), "", true
+		}
+	}
+
+	// 1c. [Supplemental Project Context] metadata + optional conditional rules list.
+	if rest, ok := stripLeadingSupplementalContext(trimmed); ok {
+		return rest, "", true
+	}
+
 	// 2. Multi-line [Re-dispatched from previous task ...]
 	if hasFoldPrefix(trimmed, "[Re-dispatched from previous task ") {
 		if end := strings.IndexByte(trimmed, ']'); end >= 0 {
@@ -112,7 +215,7 @@ func stripOneLeadingSystemBlock(s string) (rest string, fallbackLabel string, st
 				hasFoldPrefix(inner, "User-facing handoff from bot:") ||
 				hasFoldPrefix(inner, "Async reply from bot:") ||
 				hasFoldPrefix(inner, "Reply from bot:"):
-				return afterHeader, "", true
+				return trimInlineHeaderSeparator(afterHeader), "", true
 
 			case hasFoldPrefix(inner, "Scheduled Routine:"):
 				lbl := extractColonHeaderLabel(inner, "Scheduled Routine:")
@@ -162,8 +265,11 @@ func stripOneLeadingSystemBlock(s string) (rest string, fallbackLabel string, st
 				hasFoldPrefix(inner, "Coordinator action:") ||
 				hasFoldPrefix(inner, "Coordinator note:") ||
 				hasFoldPrefix(inner, "Coordinator Reminder:") ||
-				hasFoldPrefix(inner, "Cross-bot routing note:") ||
-				hasFoldPrefix(inner, "User-facing handoff note:"):
+				hasFoldPrefix(inner, "Cross-bot routing") ||
+				hasFoldPrefix(inner, "Cross-bot handoff") ||
+				hasFoldPrefix(inner, "User-facing handoff note:") ||
+				hasFoldPrefix(inner, "Previous session handoff note") ||
+				hasFoldPrefix(inner, "Session handoff"):
 				return afterHeader, "", true
 
 			case hasFoldPrefix(inner, "Ripple Board Updates:"):
@@ -207,22 +313,16 @@ func stripOneLeadingSystemBlock(s string) (rest string, fallbackLabel string, st
 				break
 			}
 			tail := after[i:]
-			if tail == "" || isWrapperSeparator(tail[0]) || strings.HasPrefix(tail, "—") || strings.HasPrefix(tail, "·") {
-				tail = strings.TrimLeft(tail, " \t\r\n:-")
-				tail = strings.TrimPrefix(tail, "—")
-				tail = strings.TrimPrefix(tail, "·")
-				return strings.TrimLeft(tail, " \t\r\n"), "", true
+			if tail == "" || isWrapperSeparator(tail[0]) || strings.HasPrefix(tail, "\uFF1A") || strings.HasPrefix(tail, "\u2014") || strings.HasPrefix(tail, "\u2013") || strings.HasPrefix(tail, "\u00B7") {
+				return trimInlineHeaderSeparator(tail), "", true
 			}
 		}
 	}
 	if hasFoldPrefix(trimmed, "message from bot") {
 		tail := trimmed[len("message from bot"):]
 		trimmedTail := strings.TrimLeft(tail, " \t")
-		if trimmedTail == "" || trimmedTail[0] == ':' || trimmedTail[0] == '-' || trimmedTail[0] == '\n' || trimmedTail[0] == '\r' || strings.HasPrefix(trimmedTail, "—") || strings.HasPrefix(trimmedTail, "·") {
-			trimmedTail = strings.TrimLeft(trimmedTail, " \t\r\n:-")
-			trimmedTail = strings.TrimPrefix(trimmedTail, "—")
-			trimmedTail = strings.TrimPrefix(trimmedTail, "·")
-			return strings.TrimLeft(trimmedTail, " \t\r\n"), "", true
+		if trimmedTail == "" || trimmedTail[0] == ':' || trimmedTail[0] == '-' || trimmedTail[0] == '|' || trimmedTail[0] == '\n' || trimmedTail[0] == '\r' || strings.HasPrefix(trimmedTail, "\uFF1A") || strings.HasPrefix(trimmedTail, "\u2014") || strings.HasPrefix(trimmedTail, "\u2013") || strings.HasPrefix(trimmedTail, "\u00B7") {
+			return trimInlineHeaderSeparator(trimmedTail), "", true
 		}
 	}
 
@@ -233,7 +333,8 @@ var trailingSystemNotePrefixes = []string{
 	"[Coordinator action:",
 	"[Coordinator note:",
 	"[Coordinator Reminder:",
-	"[Cross-bot routing note:",
+	"[Cross-bot routing",
+	"[Cross-bot handoff",
 	"[User-facing handoff note:",
 }
 
@@ -294,13 +395,89 @@ func StripSystemPromptPrefixes(raw string) (cleaned string, fallbackLabel string
 	return cur, fallbackLabel
 }
 
+// IsGenericSystemTitle reports whether title is purely a generic system/cross-bot
+// wrapper label (such as "message from bot", "Message from flint", or
+// "[Message from bot:flint]") with no meaningful task subject.
+func IsGenericSystemTitle(title string, extraBotIDs ...string) bool {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return true
+	}
+	if cleaned, _ := StripSystemPromptPrefixes(s); strings.TrimSpace(cleaned) == "" {
+		return true
+	}
+	norm := s
+	if strings.HasPrefix(norm, "[") && strings.HasSuffix(norm, "]") && len(norm) >= 2 {
+		norm = strings.TrimSpace(norm[1 : len(norm)-1])
+	}
+	norm = strings.TrimRight(norm, " \t:-\uFF1A\u2014\u2013|")
+	lower := strings.ToLower(strings.TrimSpace(norm))
+	if lower == "" {
+		return true
+	}
+	switch lower {
+	case "message from bot", "async reply from bot", "reply from bot", "user-facing handoff from bot",
+		"routine notification", "scheduled routine",
+		"task completed", "task failed", "task cancelled",
+		"deferred wakeup", "system note", "pebble platform instructions":
+		return true
+	}
+	for _, botID := range extraBotIDs {
+		id := strings.ToLower(strings.TrimSpace(botID))
+		if id == "" {
+			continue
+		}
+		if lower == "message from "+id || lower == "message from bot:"+id ||
+			lower == "async reply from "+id || lower == "async reply from bot:"+id ||
+			lower == "reply from "+id || lower == "reply from bot:"+id ||
+			lower == "user-facing handoff from "+id || lower == "user-facing handoff from bot:"+id {
+			return true
+		}
+	}
+	return false
+}
+
+// StripSenderTitlePrefix removes an unbracketed sender prefix referencing one of
+// the known botIDs (e.g. "Message from flint: Verify deploy" -> "Verify deploy"),
+// without affecting unrelated prose like "Message from customer: ...".
+func StripSenderTitlePrefix(title string, botIDs ...string) string {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, rawID := range botIDs {
+		id := strings.ToLower(strings.TrimSpace(rawID))
+		if id == "" {
+			continue
+		}
+		for _, pfx := range []string{"message from " + id, "async reply from " + id, "reply from " + id, "user-facing handoff from " + id} {
+			if strings.HasPrefix(lower, pfx) {
+				rest := s[len(pfx):]
+				if rest == "" || isWrapperSeparator(rest[0]) || strings.HasPrefix(rest, "\uFF1A") || strings.HasPrefix(rest, "\u2014") || strings.HasPrefix(rest, "\u2013") {
+					return trimInlineHeaderSeparator(rest)
+				}
+			}
+		}
+	}
+	return s
+}
+
 // CleanExplicitTitle strips leading Pebble system wrapper prefixes from a caller-provided
-// title. If the title consisted solely of a system wrapper (e.g. "[Message from bot:prism]"
-// or "message from bot"), it returns "" so the caller can fall back to deriving a title
-// from the prompt body.
-func CleanExplicitTitle(raw string) string {
-	cleaned, _ := StripSystemPromptPrefixes(raw)
-	return strings.TrimSpace(cleaned)
+// title. If the title consisted solely of a system wrapper (e.g. "[Message from bot:prism]",
+// "message from bot", or "Message from <callerBotID>"), it returns "" so the caller can
+// fall back to deriving a title from the prompt body.
+func CleanExplicitTitle(raw string, extraBotIDs ...string) string {
+	if IsGenericSystemTitle(raw, extraBotIDs...) {
+		return ""
+	}
+	candidate := StripSenderTitlePrefix(raw, extraBotIDs...)
+	cleaned, _ := StripSystemPromptPrefixes(candidate)
+	cleaned = strings.TrimSpace(stripLeadingTitleDecorations(cleaned))
+	if cleaned == "" || IsGenericSystemTitle(cleaned, extraBotIDs...) {
+		return ""
+	}
+	return cleaned
 }
 
 // CleanAutoTitle derives a single-line user-visible title (capped at max runes)
@@ -313,8 +490,8 @@ func CleanAutoTitle(raw string, max int) string {
 		return ""
 	}
 	cleaned, fallbackLabel := StripSystemPromptPrefixes(raw)
-	if cleaned != "" {
-		return firstLineSummary(cleaned, max)
+	if stripped := stripLeadingTitleDecorations(cleaned); stripped != "" {
+		return firstLineSummary(stripped, max)
 	}
 	if fallbackLabel != "" {
 		return firstLineSummary(fallbackLabel, max)
