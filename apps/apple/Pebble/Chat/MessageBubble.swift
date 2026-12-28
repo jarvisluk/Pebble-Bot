@@ -273,7 +273,7 @@ struct MessageBubble: View {
                                 HubSelectablePlainText(text: msg.body, color: resolvedUserText)
                             }
                         }
-                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia) }
+                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }) }
                     }.environment(\.messageActionCallbacks, actions)
                     if isFailed {
                         ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
@@ -375,7 +375,7 @@ struct MessageBubble: View {
                                     bodyView
                                 }
                             }
-                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
+                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }) }
                             if !hasImages && !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                             if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
                                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
@@ -433,7 +433,7 @@ struct MessageBubble: View {
         case "agent_reply":
             if hub.resolvedUIMode.chatFlag("tools") {
                 let actions = makeActionCallbacks()
-                AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
+                AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
             } else {
                 EmptyView()
             }
@@ -447,7 +447,7 @@ struct MessageBubble: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if showCollabHeader { let peerDisplay = hub.bot(for: peerId)?.displayName ?? peerId; Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink) }
                             if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                            if !peerFiles.isEmpty { MessageMediaGrid(media: peerFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
+                            if !peerFiles.isEmpty { MessageMediaGrid(media: peerFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }) }
                         }
                     }
                 }
@@ -494,7 +494,7 @@ struct MessageBubble: View {
     }
 }
 struct AgentReplyBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var botId: String = ""; var inSidebar: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; private var expanded: Bool { hub.expandedAgentReplyIds.contains(msg.id) }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var botId: String = ""; var inSidebar: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onOpenMediaInStage: ((MessageMedia) -> Void)? = nil; private var expanded: Bool { hub.expandedAgentReplyIds.contains(msg.id) }
     private func toggleExpanded() { if hub.expandedAgentReplyIds.contains(msg.id) { hub.expandedAgentReplyIds.remove(msg.id) } else { hub.expandedAgentReplyIds.insert(msg.id) } }
     private func pillLabelAndMeta() -> (label: String, meta: String) {
         let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }
@@ -549,7 +549,7 @@ struct AgentReplyBubble: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                        MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia)
+                        MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: onOpenMediaInStage)
                         if !footer.isEmpty { Text(footer.joined(separator: " · ")).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true) }
                     }.padding(.leading, 12).padding(.vertical, 4).overlay(alignment: .leading) { Rectangle().fill(p.s2).frame(width: 2) }.padding(.leading, 6).transition(.opacity)
                 }
@@ -817,7 +817,7 @@ struct MessageMediaGrid: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     var media: [MessageMedia]?
-    var hideImages: Bool = false; var standalone: Bool = false; var onUserBubble: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    var hideImages: Bool = false; var standalone: Bool = false; var onUserBubble: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onOpenMediaInStage: ((MessageMedia) -> Void)? = nil
     var body: some View {
         let (rawImages, fileItems) = partitionMessageMedia(media); let imageItems = hideImages ? [] : rawImages
         if !imageItems.isEmpty {
@@ -849,16 +849,17 @@ struct MessageMediaGrid: View {
         }
         if !fileItems.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(fileItems) { file in FileAttachmentRow(file: file, onUserBubble: onUserBubble) }
+                ForEach(fileItems) { file in FileAttachmentRow(file: file, onUserBubble: onUserBubble, onOpenInStage: onOpenMediaInStage) }
             }
         }
     }
 }
 private struct SharedFileURL: Identifiable { let id = UUID(); let url: URL }
 struct FileAttachmentRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var file: MessageMedia; var onUserBubble: Bool = false; @State private var loading = false
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var file: MessageMedia; var onUserBubble: Bool = false; var onOpenInStage: ((MessageMedia) -> Void)? = nil; @State private var loading = false
     @State private var shareItem: SharedFileURL?
     @State private var errMsg = ""; private var displayName: String { let n = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? file.id : n }
+    private var opensInStage: Bool { file.isHTMLAttachment && onOpenInStage != nil }
     private var sizeLabel: String {
         guard let bytes = file.size, bytes > 0 else { return "" }; return fastFormatByteCount(Int64(bytes))
     }
@@ -869,9 +870,15 @@ struct FileAttachmentRow: View {
         let subFg = onDarkUserBubble ? Color.white.opacity(0.80) : p.mute
         let iconFg = onDarkUserBubble ? Color.white.opacity(0.88) : p.text2
         VStack(alignment: .leading, spacing: 4) {
-            Button { downloadAndShare() } label: {
+            Button {
+                if opensInStage {
+                    onOpenInStage?(file)
+                } else {
+                    downloadAndShare()
+                }
+            } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "doc.fill").font(AppFont.font(.cardTitle)).foregroundStyle(iconFg).accessibilityHidden(true)
+                    Image(systemName: opensInStage ? "doc.richtext" : "doc.fill").font(AppFont.font(.cardTitle)).foregroundStyle(iconFg).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(displayName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(titleFg).lineLimit(1).truncationMode(.middle)
                         if !sizeLabel.isEmpty { Text(sizeLabel).font(AppFont.font(.caption)).foregroundStyle(subFg) }
@@ -879,9 +886,9 @@ struct FileAttachmentRow: View {
                     Spacer(minLength: 8)
                     if loading {
                         ProgressView().controlSize(platformProgressControlSize)
-                    } else { Image(systemName: "arrow.down.circle").font(AppFont.font(.cardTitle)).foregroundStyle(subFg).accessibilityHidden(true) }
+                    } else { Image(systemName: opensInStage ? "arrow.up.right" : "arrow.down.circle").font(AppFont.font(.cardTitle)).foregroundStyle(subFg).accessibilityHidden(true) }
                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).background(rowBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }.buttonStyle(PressStyle()).accessibilityLabel(sizeLabel.isEmpty ? displayName : "\(displayName), \(sizeLabel)").accessibilityHint(hub.t("openQuickLook")).disabled(loading)
+            }.buttonStyle(PressStyle()).accessibilityLabel(sizeLabel.isEmpty ? displayName : "\(displayName), \(sizeLabel)").accessibilityHint(hub.t(opensInStage ? "stageOpenAction" : "openQuickLook")).disabled(loading)
             if !errMsg.isEmpty { Text(errMsg).font(AppFont.font(.caption)).foregroundStyle(p.danger) }
         }
         #if os(iOS)
@@ -901,7 +908,10 @@ struct FileAttachmentRow: View {
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-files-\(safeId)", isDirectory: true); try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let dst = dir.appendingPathComponent(fname, isDirectory: false); guard dst.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path + "/") else { throw HubError(message: hub.t("downloadFailed")) }; try data.write(to: dst, options: .atomic)
                 shareItem = SharedFileURL(url: dst)
                 #endif
-            } catch { errMsg = hub.t("downloadFailed") }
+            } catch {
+                ClientDiagnosticsLogger.shared.log("error", category: "media", "attachment download failed", fields: ["mediaId": file.id, "error": error.localizedDescription])
+                errMsg = hub.t("downloadFailed")
+            }
             loading = false
         }
     }

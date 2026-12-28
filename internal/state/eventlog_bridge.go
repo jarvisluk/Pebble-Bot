@@ -842,7 +842,7 @@ func (b *EventLogBridge) ReplayMediaBlobEvents(
 						outcomes[j.idx].failed = true
 						continue
 					}
-					writeErr := writeMediaBlobAtomic(dir, j.target, rc)
+					writeErr := WriteMediaBlobAtomic(dir, j.target, rc)
 					if _ = rc.Close(); writeErr != nil {
 						outcomes[j.idx].failed = true
 						continue
@@ -1083,7 +1083,10 @@ func SortEventsByHLC(events []eventlog.Event) []eventlog.Event {
 	})
 	return sorted
 }
-func writeMediaBlobAtomic(dir, target string, src io.Reader) error {
+func WriteMediaBlobAtomic(dir, target string, src io.Reader) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
 	tmpFile, err := os.CreateTemp(dir, ".media-*")
 	if err != nil {
 		return err

@@ -177,3 +177,110 @@ func TestMeshMediaBlobReplayRejectsPathTraversal(t *testing.T) {
 		t.Fatalf("hub.db must never be overwritten by media.blob replay")
 	}
 }
+func TestHandleMediaOnDemandPeerAndEventLogMaterialization(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	hostA, _, tsA := newStarterMeshTestServer(t, "host-a-tok")
+	hostB, srvB, tsB := newStarterMeshTestServer(t, "host-b-tok")
+	htmlDoc := []byte("<!DOCTYPE html><html><body><h1>Motion Preview</h1><script>window.__ok=1;</script></body></html>")
+	outBody, _ := json.Marshal(map[string]any{
+		"text":  "preview ready",
+		"files": []map[string]any{{"dataBase64": base64.StdEncoding.EncodeToString(htmlDoc), "filename": "pebble-chat-motion-preview.html"}},
+	})
+	code, rawMsg := doMeshTestAPI(t, tsA.URL, "host-a-tok", http.MethodPost, "/api/bots/assistant/outbound", string(outBody))
+	tbFailIf(t, code != http.StatusOK, "POST outbound status=%d body=%s", code, string(rawMsg))
+	var sentMsg state.ChatMessage
+	tbMustf(t, json.Unmarshal(rawMsg, &sentMsg), "decode outbound message: %v")
+	if len(sentMsg.Media) != 1 || !strings.HasSuffix(sentMsg.Media[0].ID, ".html") {
+		t.Fatalf("expected 1 .html media, got %+v", sentMsg.Media)
+	}
+	mediaID := sentMsg.Media[0].ID
+
+	// Configure peer without running mesh sync yet: Host B has neither the file nor the media.blob event.
+	tbMustf(t, hostB.UpsertClusterPeer(config.SyncPeerConfig{ID: "host-a", Label: "Host A", URL: tsA.URL, Token: "host-a-tok", Priority: 10}), "UpsertClusterPeer: %v")
+	if _, err := os.Stat(filepath.Join(hostB.MediaDir(), mediaID)); !os.IsNotExist(err) {
+		t.Fatalf("expected %s not yet on Host B before on-demand fetch", mediaID)
+	}
+
+	// 1. On-demand GET /api/media/{id} on Host B falls back to Host A (?localOnly=1) and materializes locally.
+	req := tbVal(http.NewRequest(http.MethodGet, tsB.URL+"/api/media/"+mediaID, nil))(t)
+	req.Header.Set("Authorization", "Bearer host-b-tok")
+	resp := tbVal((&http.Client{Timeout: 10 * time.Second}).Do(req))(t)
+	gotBody := tbVal(io.ReadAll(resp.Body))(t)
+	_ = resp.Body.Close()
+	tbFailIf(t, resp.StatusCode != http.StatusOK, "on-demand GET /api/media status=%d body=%s", resp.StatusCode, string(gotBody))
+	tbFailIf(t, !bytes.Equal(gotBody, htmlDoc), "on-demand HTML body mismatch: got %q", string(gotBody))
+	tbFailIf(t, resp.Header.Get("Content-Security-Policy") != "sandbox", "expected CSP sandbox on HTML media, got %q", resp.Header.Get("Content-Security-Policy"))
+	tbFailIf(t, !strings.Contains(resp.Header.Get("Content-Disposition"), "attachment"), "expected attachment disposition on HTML media, got %q", resp.Header.Get("Content-Disposition"))
+	diskBytes, err := os.ReadFile(filepath.Join(hostB.MediaDir(), mediaID))
+	tbFailIf(t, err != nil || !bytes.Equal(diskBytes, htmlDoc), "expected materialized file on Host B disk: err=%v", err)
+
+	// 2. Sync mesh eventlog so Host B has media.blob + CAS blob, then remove disk file and test localOnly=1 CAS recovery.
+	hostA.RegisterDeviceMeshPeer("host-b", hostB.MeshNode().PeerID(), hostB.MeshNode().LocalAddr().String())
+	codeSync, syncRaw := doMeshTestAPI(t, tsB.URL, "host-b-tok", http.MethodPost, "/api/mesh/sync", `{"hostId":"host-a"}`)
+	tbFailIf(t, codeSync != http.StatusOK, "mesh sync failed: %d %s", codeSync, string(syncRaw))
+	// Ensure CAS blob exists locally on Host B by seeding from Host A blob if sync skipped because file existed.
+	if evs, qerr := hostB.EventLog().QueryStream(ctx, state.MediaStreamID(mediaID), eventlog.HLC{}, 0); qerr == nil && len(evs) > 0 {
+		if ep, derr := eventlog.DecodeEntityPayload(evs[len(evs)-1].Payload); derr == nil {
+			var rec state.MediaBlobRecord
+			if json.Unmarshal(ep.Data, &rec) == nil {
+				if h, herr := eventlog.ParseBlobHash(rec.BlobHash); herr == nil {
+					_, _ = hostB.MeshSync().FetchBlob(ctx, hostA.MeshNode().PeerID(), h)
+				}
+			}
+		}
+	}
+	tbMust(t, os.Remove(filepath.Join(hostB.MediaDir(), mediaID)))
+	srvB.mediaServeCache.delete(mediaServeCacheKey{mediaID: mediaID, thumbSize: 0})
+	codeLocal, localBody := doMeshTestAPI(t, tsB.URL, "host-b-tok", http.MethodGet, "/api/media/"+mediaID+"?localOnly=1", "")
+	tbFailIf(t, codeLocal != http.StatusOK || !bytes.Equal(localBody, htmlDoc), "localOnly CAS recovery failed: status=%d len=%d", codeLocal, len(localBody))
+}
+func TestReplayMeshEventLogDoesNotOrphanLaggingMediaCursor(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	hostA, _, _ := newStarterMeshTestServer(t, "host-a-tok")
+	hostB, srvB, _ := newStarterMeshTestServer(t, "host-b-tok")
+	hostA.RegisterDeviceMeshPeer("host-b", hostB.MeshNode().PeerID(), hostB.MeshNode().LocalAddr().String())
+	hostB.RegisterDeviceMeshPeer("host-a", hostA.MeshNode().PeerID(), hostA.MeshNode().LocalAddr().String())
+
+	htmlBytes := []byte("<html><body>Recovered Blob</body></html>")
+	refA, err := hostA.EventLog().PutBlob(ctx, "text/html; charset=utf-8", bytes.NewReader(htmlBytes))
+	tbMust(t, err)
+	mediaID := "med_1798439999001_aabbccdd.html"
+	recJSON, _ := json.Marshal(state.MediaBlobRecord{
+		MediaID:    mediaID,
+		BlobHash:   refA.Hex(),
+		MimeType:   "text/html; charset=utf-8",
+		Size:       refA.Size,
+		OriginHost: hostA.HostID(),
+	})
+	mediaPayload := tbVal(eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: mediaID, OriginHost: hostA.HostID(), Data: recJSON}))(t)
+	mediaEv, err := hostB.EventLog().AppendLocal(ctx, state.MediaStreamID(mediaID), state.EventKindMediaBlob, mediaPayload)
+	tbMust(t, err)
+
+	// Simulate Round 1 where media.blob arrived but fetch failed (mediaCursor lags behind msgCursor).
+	oldCursor := predecessorHLC(mediaEv.HLC)
+	tbMust(t, hostB.Store().SetMetaBatch(map[string]string{
+		metaKeyEventLogMsgHLC:   formatHLCMeta(mediaEv.HLC),
+		metaKeyEventLogTaskHLC:  formatHLCMeta(mediaEv.HLC),
+		metaKeyEventLogMediaHLC: formatHLCMeta(oldCursor),
+	}))
+
+	// Round 2 receives a newer unrelated message event in stats.ReceivedEvents (no media.blob in this batch).
+	msgJSON, _ := json.Marshal(state.ChatMessage{ID: "msg_after_1", BotID: "assistant", Role: "assistant", Text: "follow-up", OriginHost: hostA.HostID(), CreatedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat)})
+	msgPayload := tbVal(eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: "msg_after_1", OriginHost: hostA.HostID(), Data: msgJSON}))(t)
+	msgEv, err := hostB.EventLog().AppendLocal(ctx, state.MessageStreamID("assistant"), state.EventKindMsgAppended, msgPayload)
+	tbMust(t, err)
+
+	replayed, err := srvB.replayMeshEventLog(ctx, hostA.MeshNode().PeerID(), eventlog.ReconcileStats{
+		Received:       1,
+		MinReceivedHLC: msgEv.HLC,
+		ReceivedEvents: []eventlog.Event{msgEv},
+	})
+	tbMust(t, err)
+	tbFailIf(t, replayed.MediaBlobsMaterialized != 1, "expected lagging media.blob to be materialized instead of orphaned, got %+v", replayed)
+	got, err := os.ReadFile(filepath.Join(hostB.MediaDir(), mediaID))
+	tbFailIf(t, err != nil || !bytes.Equal(got, htmlBytes), "expected recovered media file on disk: err=%v got=%q", err, string(got))
+}

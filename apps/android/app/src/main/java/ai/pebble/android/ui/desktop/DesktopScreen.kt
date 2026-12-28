@@ -27,7 +27,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     }
     val stageBotKey = resolvedBotId.orEmpty().ifEmpty { "__global__" }
     val currentBot = resolvedBotId?.let { store.botById(it) }
-    val stageState = remember(router.botStages, stageBotKey, store.langRevision, canUseFiles) { val raw = router.botStages[stageBotKey] ?: BotStageState(); val filtered = if (canUseFiles) raw else raw.copy(tabs = raw.tabs.filter { it.kind != StageKind.FILES && it.kind != StageKind.FILE }); StageStateOps.ensureNonEmpty(filtered, newTabTitle = store.t("stageNewTab")) }
+    val stageState = remember(router.botStages, stageBotKey, store.langRevision, canUseFiles) { val raw = router.botStages[stageBotKey] ?: BotStageState(); val filtered = if (canUseFiles) raw else raw.copy(tabs = raw.tabs.filter { it.kind != StageKind.FILES && (it.kind != StageKind.FILE || it.isMediaFile) }); StageStateOps.ensureNonEmpty(filtered, newTabTitle = store.t("stageNewTab")) }
     val activeTab = stageState.activeTab; val activeKind = if (standalone) { if (standaloneGridMode) StageKind.DESKTOP_GRID else StageKind.DESKTOP } else { activeTab?.kind ?: StageKind.NEW }; var target by remember(initialTarget) { mutableStateOf(initialTarget.ifEmpty { "local" }) }; var streaming by remember { mutableStateOf(true) }; var preset by remember { mutableStateOf("auto") }; var targetFps by remember { mutableIntStateOf(store.prefs.getInt("desktop_target_fps", 0).let { if (it in setOf(15, 30, 60, 120)) it else 0 }) }; var showText by remember { mutableStateOf(false) }; var draft by remember { mutableStateOf("") }
     var inputMode by remember { val raw = store.prefs.getString("desktop_pointer_mode", "direct"); mutableStateOf(if (raw == "trackpad") DesktopInputMode.TRACKPAD else DesktopInputMode.DIRECT_TOUCH) }
     var audioEnabled by remember { mutableStateOf(false) }
@@ -483,6 +483,8 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     onOpenDir = { dirPath -> val closingId = activeTab?.id
                                         router.openStage(botId = stageBotKey, tab = StageStateOps.filesTab(title = store.t("stageFilesTab"), path = dirPath), replaceNew = false); if (closingId != null && closingId != "files") { router.closeStageTab(stageBotKey, closingId) }
                                     },
+                                    mediaUrl = if (activeTab?.isMediaFile == true) activeTab.url else null,
+                                    mediaTitle = if (activeTab?.isMediaFile == true) activeTab.title else null,
                                 )
                                 StageKind.DESKTOP -> StageDesktopCanvas(
                                     store = store,
@@ -705,6 +707,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                             onOpenDesktop = { dest -> target = dest; router.openDesktop(dest, botId = resolvedBotId)
                                             },
                                             onOpenRipple = { rid -> router.openRippleById(resolvedBotId.orEmpty(), rid) },
+                                            onOpenMediaInStage = { media -> router.openStage(botId = stageBotKey, tab = StageStateOps.mediaFileTab(media = media, botId = resolvedBotId), replaceNew = false) },
                                         )
                                     }
                                 }

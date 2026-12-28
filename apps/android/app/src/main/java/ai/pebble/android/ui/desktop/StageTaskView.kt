@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; i
     @Immutable data class ErrorItem(override val id: String, val text: String, override val createdAt: String?) : SubBotStreamItem
 }
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class) @Composable
-internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, inWideStage: Boolean, onOpenDesktop: (String) -> Unit, onOpenRipple: (String) -> Unit = {}, modifier: Modifier = Modifier) {
+internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, inWideStage: Boolean, onOpenDesktop: (String) -> Unit, onOpenRipple: (String) -> Unit = {}, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, modifier: Modifier = Modifier) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val context = LocalContext.current; val botIndex = store.botIndexOf(botId); val bot = store.bots.getOrNull(botIndex); val parentPal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color); var fallbackTask by remember(botId, taskId) { mutableStateOf<BotTask?>(null) }; val draftKey = taskDraftKey(taskId); val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }; var sending by remember(botId, taskId) { mutableStateOf(false) }; var cancelling by remember(botId, taskId) { mutableStateOf(false) }; var recoveryBusy by remember(botId, taskId) { mutableStateOf(false) }; var resolvingTakeover by remember(botId, taskId) { mutableStateOf(false) }; var diff by remember(botId, taskId) { mutableStateOf<TaskDiffResult?>(null) }; var diffLoading by remember(botId, taskId) { mutableStateOf(false) }; var diffErr by remember(botId, taskId) { mutableStateOf("") }; var landConflicts by remember(botId, taskId) { mutableStateOf<List<String>>(emptyList()) }; var landConflictBranch by remember(botId, taskId) { mutableStateOf<String?>(null) }; var diffRefreshSeq by remember(botId, taskId) { mutableIntStateOf(0) }; var rollingBack by remember(botId, taskId) { mutableStateOf(false) }; var landing by remember(botId, taskId) { mutableStateOf(false) }; var landMsg by remember(botId, taskId) { mutableStateOf("") }; var patchOpen by remember(botId, taskId) { mutableStateOf(false) }
     var inspectorOpen by remember(botId, taskId) { mutableStateOf(false) }; var showLandConfirm by remember(botId, taskId) { mutableStateOf(false) }; var landRemoveWorktree by remember(botId, taskId) { mutableStateOf(true) }; var showRollbackConfirm by remember(botId, taskId) { mutableStateOf(false) }; var rollbackRemoveWorktree by remember(botId, taskId) { mutableStateOf(false) }; var expandedSteps by remember(botId, taskId) { mutableStateOf<Set<String>>(emptySet()) }; var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }; var mentions by remember(botId, taskId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }; var dismissedForText by remember(botId, taskId) { mutableStateOf<String?>(null) }
     val pendingAttachments = remember(draftKey) { mutableStateListOf<PendingAttachment>().apply { addAll(store.getChatDraftAttachments(draftKey)) } }
@@ -149,6 +149,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                                 onToggleSteps = { expandedSteps = if (item.id in expandedSteps) expandedSteps - item.id else expandedSteps + item.id },
                                 onCopyAssistant = { text -> copyToClipboard(context, text); copiedId = item.id; scope.launch { delay(1200); if (copiedId == item.id) copiedId = null } },
                                 onPreviewMedia = { previewMedia = it },
+                                onOpenMediaInStage = onOpenMediaInStage,
                                 onRetryFailed = { cid -> store.retryFailedTaskMessage(taskId, cid) },
                                 onDeleteFailed = { cid -> store.deleteFailedTaskMessage(taskId, cid) },
                             )
@@ -517,7 +518,7 @@ internal fun buildLiveTaskSteps(events: List<BotTaskEvent>, fallbackTools: List<
     return steps
 }
 private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr = (payload as? JsonObject)?.get("media") as? JsonArray ?: return emptyList(); return arr.mapNotNull { elem -> val obj = elem as? JsonObject ?: return@mapNotNull null; val id = obj["id"]?.asDisplayString().orEmpty(); val url = obj["url"]?.asDisplayString().orEmpty(); if (id.isEmpty() && url.isEmpty()) return@mapNotNull null; MessageMedia(id = id.ifEmpty { url }, kind = obj["kind"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, url = url.ifEmpty { "/api/media/$id" }, mimeType = obj["mimeType"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, name = obj["name"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, alt = obj["alt"]?.asDisplayString()?.takeIf { it.isNotEmpty() }, size = obj["size"]?.jsonPrimitive?.longOrNull) } }
-@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
+@Composable private fun SubBotStreamItemRow(store: PebbleStore, item: SubBotStreamItem, collabInk: androidx.compose.ui.graphics.Color, isStepExpanded: Boolean, isCopied: Boolean, onToggleSteps: () -> Unit, onCopyAssistant: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenMediaInStage: ((MessageMedia) -> Unit)? = null, onRetryFailed: ((String) -> Unit)? = null, onDeleteFailed: ((String) -> Unit)? = null) {
     val p = LocalPalette.current
     when (item) {
         is SubBotStreamItem.UserMsg -> {
@@ -565,7 +566,7 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
                             if (ts.isNotEmpty()) { Text(text = ts, color = p.mute, fontSize = PebbleFont.caption) }
                         }
                         if (hasText) { SelectionContainer { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = item.text, images = userImages, linkColor = collabInk, onPreviewMedia = onPreviewMedia) } else { Text(text = item.text, color = p.text, fontSize = PebbleFont.body) } } }
-                        if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia) }
+                        if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenMediaInStage) }
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -632,7 +633,7 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
         is SubBotStreamItem.AssistantMsg -> {
             Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (item.text.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(ai.pebble.android.ui.chat.LocalMarkdownMessageContext provides ai.pebble.android.ui.chat.MarkdownMessageContext(role = "assistant")) { MarkdownText(text = item.text) } }
-                if (item.media.isNotEmpty()) { MediaGrid(store = store, media = item.media, onPreviewMedia = onPreviewMedia) }; val ts = formatShortTime(item.createdAt)
+                if (item.media.isNotEmpty()) { MediaGrid(store = store, media = item.media, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenMediaInStage) }; val ts = formatShortTime(item.createdAt)
                 if (ts.isNotEmpty() || item.text.isNotEmpty()) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { if (ts.isNotEmpty()) { Text(text = ts, color = p.mute, fontSize = PebbleFont.caption) }; if (item.text.isNotEmpty()) { TextButton(onClick = { onCopyAssistant(item.text) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(text = store.t(if (isCopied) "copied" else "copy"), color = p.mute, fontSize = PebbleFont.caption) } } } }
             }
         }

@@ -480,6 +480,41 @@ const RETRYABLE_TUNNEL_CODES = new Set(['tunnel_bad_gateway', 'tunnel_timeout', 
 export interface UploadAttachmentOptions { signal?: AbortSignal; onProgress?: (pct: number) => void; chunkThresholdBytes?: number; skipDedup?: boolean; timeoutMs?: number; maxAttempts?: number; retryBaseDelayMs?: number; forceChunked?: boolean; }
 export type UploadAttachmentResult = { media: MessageMedia; workspacePath?: string; deduplicated?: boolean; };
 export function mediaThumbUrl(rawUrl: string, size = 480): string { if (!rawUrl || !rawUrl.startsWith('/api/media/')) return rawUrl; const sep = rawUrl.includes('?') ? '&' : '?'; return `${rawUrl}${sep}thumb=${size}`; }
+export async function fetchMediaText(mediaUrl: string, signal?: AbortSignal): Promise<{ text: string; size: number; mimeType: string; }> {
+  const clean = (mediaUrl || '').trim();
+  if (!clean.startsWith('/api/media/')) {
+    throw new APIError('invalid media url', 400);
+  }
+  await waitForSilentReconnectIfNeeded();
+  const reqInit: RequestInit = { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string>, signal };
+  let res: Response;
+  try {
+    res = await fetch(clean, reqInit);
+  } catch (err) {
+    reportApiFailure('GET', clean, undefined, err);
+    throw err;
+  }
+  if (res.status === 401 && isLoopbackWindowOrigin()) {
+    if (await refreshLoopbackSessionCookie()) {
+      res = await fetch(clean, reqInit);
+    }
+  }
+  if (res.status === 401) {
+    unauthorizedHandler?.();
+    throw new APIError('unauthorized', 401);
+  }
+  if (!res.ok) {
+    let data: unknown = undefined;
+    try { data = await res.json(); } catch { data = undefined; }
+    const apiErr = buildAPIError(res.status, data);
+    reportApiFailure('GET', clean, res.status, undefined, apiErr.message);
+    throw apiErr;
+  }
+  const buf = await res.arrayBuffer();
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+  const mimeType = res.headers.get('Content-Type') || 'text/html; charset=utf-8';
+  return { text, size: buf.byteLength, mimeType };
+}
 export function isRetryableUploadError(err: unknown): boolean {
   if (isAbortError(err)) return false;
   if (err instanceof APIError) {

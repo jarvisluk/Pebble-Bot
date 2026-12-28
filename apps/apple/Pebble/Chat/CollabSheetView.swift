@@ -1,6 +1,6 @@
 import SwiftUI; private func cleanCollabDisplayText(_ raw: String) -> String { let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard trimmed.hasPrefix("[") else { return trimmed }; guard let nl = trimmed.firstIndex(of: "\n") else { return trimmed }; let header = String(trimmed[..<nl]); if (header.hasPrefix("[Message from bot:") || header.hasPrefix("[Async reply from bot:")) && header.hasSuffix("]") { let rest = String(trimmed[trimmed.index(after: nl)...]).trimmingCharacters(in: .whitespacesAndNewlines); if !rest.isEmpty { return rest } }; return trimmed }; private func isLongCollabBody(_ text: String) -> Bool { if text.count > 260 { return true }; var lines = 0; for ch in text where ch == "\n" { lines += 1; if lines >= 6 { return true } }; return false }
 struct CollabPillRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var peerId: String; var items: [ChatMessage]; @State private var showDetail = false; @State private var hasExpandedItem = false; private var peerIdx: Int { hub.botIndex(for: peerId) ?? -1 }; private var peerBot: BotStatus? { peerIdx >= 0 ? hub.bots[peerIdx] : nil }; private var peerName: String { peerBot?.displayName ?? peerId }; private var popoverHeight: CGFloat { if hasExpandedItem { return 540 }; let count = items.count; if count <= 1 { return 260 }; if count == 2 { return 380 }; if count <= 4 { return 440 }; return 500 }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var peerId: String; var items: [ChatMessage]; @State private var showDetail = false; @State private var hasExpandedItem = false; private var peerIdx: Int { hub.botIndex(for: peerId) ?? -1 }; private var peerBot: BotStatus? { peerIdx >= 0 ? hub.bots[peerIdx] : nil }; private var peerName: String { peerBot?.displayName ?? peerId }; private var popoverHeight: CGFloat { if hasExpandedItem { return 540 }; let count = items.count; if count <= 1 { return 260 }; if count == 2 { return 380 }; if count <= 4 { return 440 }; return 500 }
     var body: some View {
         let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
         Button {
@@ -13,14 +13,15 @@ struct CollabPillRow: View {
             }.padding(.horizontal, 12).padding(.vertical, 7).background(peerCollab.bg, in: Capsule()).hubCompactPillHitTarget()
         }.buttonStyle(PressStyle()).hubMacScrollSafeClick(peerId.isEmpty ? nil : { showDetail = true }).accessibilityIdentifier("chat.collab.pill.\(peerId)")
         .popover(isPresented: $showDetail) {
-            CollabSheetView(botId: botId, peerId: peerId, initialItems: items, onExpandedChange: { hasExpandedItem = $0 }, onClose: { showDetail = false }).frame(width: compact ? nil : 480, height: compact ? nil : popoverHeight).environment(hub)
+            CollabSheetView(botId: botId, peerId: peerId, initialItems: items, onExpandedChange: { hasExpandedItem = $0 }, onClose: { showDetail = false }, onOpenMediaInStage: { m in showDetail = false; router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false, fromPresentedSheet: true) }).frame(width: compact ? nil : 480, height: compact ? nil : popoverHeight).environment(hub)
+            .environment(router)
             .environment(\.palette, p).environment(\.hubCompact, compact).environment(\.colorScheme, p.dark ? .dark : .light).presentationCompactAdaptation(.sheet)
         }.onChange(of: showDetail) { _, open in if !open { hasExpandedItem = false } }
     }
 }
 struct CollabSheetView: View {
     private struct CollabLoadTaskKey: Equatable { let botId: String; let peerId: String }
-    @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var peerId: String; var initialItems: [ChatMessage] = []; var onExpandedChange: ((Bool) -> Void)? = nil; var onClose: (() -> Void)? = nil; @State private var history: [ChatMessage] = []; @State private var loading = false
+    @Environment(\.dismiss) private var dismiss; @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var peerId: String; var initialItems: [ChatMessage] = []; var onExpandedChange: ((Bool) -> Void)? = nil; var onClose: (() -> Void)? = nil; var onOpenMediaInStage: ((MessageMedia) -> Void)? = nil; @State private var history: [ChatMessage] = []; @State private var loading = false
     @State private var previewMedia: MessageMedia?
     @State private var expandedIds: Set<String> = []; private var botIdx: Int { hub.botIndex(for: botId) ?? 0 }; private var peerIdx: Int { hub.botIndex(for: peerId) ?? 0 }; private var botObj: BotStatus? { hub.bot(for: botId) }; private var peerObj: BotStatus? { hub.bot(for: peerId) }; private var botName: String { botObj?.displayName ?? botId }; private var peerName: String { peerObj?.displayName ?? peerId }; private var surface: Color { p.dark ? p.card : p.page }; private var items: [ChatMessage] { let peerTag = "bot:\(peerId)"; var map: [String: ChatMessage] = [:]; for m in initialItems { map[m.id] = m }; for m in history { map[m.id] = m }; for m in (hub.msgs[botId] ?? []) where (m.role == "bot_out" || m.role == "bot_in") && (m.from == peerTag || m.to == peerTag) { map[m.id] = m }; return map.values.sorted { ($0.createdAt ?? "") < ($1.createdAt ?? "") } }; private func shouldShowStamp(at idx: Int, list: [ChatMessage]) -> String? { guard let cur = list[idx].createdAt, !cur.isEmpty else { return nil }; if idx == 0 { let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }; if let prev = list[idx - 1].createdAt, let d1 = parseISO(prev), let d2 = parseISO(cur), d2.timeIntervalSince(d1) <= 300 { return nil }; let s = fastFormatStamp(cur); return s.isEmpty ? nil : s }
     var body: some View {
@@ -54,7 +55,8 @@ struct CollabSheetView: View {
                                     onToggleExpand: {
                                         withAnimation(.easeOut(duration: 0.18)) { if expandedIds.contains(m.id) { expandedIds.remove(m.id) } else { expandedIds.insert(m.id) }; onExpandedChange?(!expandedIds.isEmpty) }
                                     },
-                                    onPreviewMedia: { previewMedia = $0 }
+                                    onPreviewMedia: { previewMedia = $0 },
+                                    onOpenMediaInStage: onOpenMediaInStage
                                 ).id(m.id)
                             }
                         }
@@ -67,7 +69,7 @@ struct CollabSheetView: View {
     }
 }
 struct CollabEntryRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var msg: ChatMessage; var isOut: Bool; var senderId: String; var senderIdx: Int; var senderObj: BotStatus?; var senderName: String; var targetName: String; var accentInk: Color; var surface: Color; var expanded: Bool; var onToggleExpand: () -> Void; var onPreviewMedia: (MessageMedia) -> Void; @State private var copied = false; @State private var copySeq = 0; private var displayText: String { cleanCollabDisplayText(msg.body) }; private var collapsible: Bool { isLongCollabBody(displayText) }; private var clamped: Bool { collapsible && !expanded }; private var cardBg: Color { p.dark ? p.s1 : p.card }; private var fadeColor: Color { isOut ? cardBg : surface }; private var metaText: String { let clock = formatClockTime(msg.createdAt); let dur = formatDurationMs(msg.durationMs); let cost = (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : ""; return [clock, dur, cost].filter { !$0.isEmpty }.joined(separator: " · ") }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var msg: ChatMessage; var isOut: Bool; var senderId: String; var senderIdx: Int; var senderObj: BotStatus?; var senderName: String; var targetName: String; var accentInk: Color; var surface: Color; var expanded: Bool; var onToggleExpand: () -> Void; var onPreviewMedia: (MessageMedia) -> Void; var onOpenMediaInStage: ((MessageMedia) -> Void)? = nil; @State private var copied = false; @State private var copySeq = 0; private var displayText: String { cleanCollabDisplayText(msg.body) }; private var collapsible: Bool { isLongCollabBody(displayText) }; private var clamped: Bool { collapsible && !expanded }; private var cardBg: Color { p.dark ? p.s1 : p.card }; private var fadeColor: Color { isOut ? cardBg : surface }; private var metaText: String { let clock = formatClockTime(msg.createdAt); let dur = formatDurationMs(msg.durationMs); let cost = (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : ""; return [clock, dur, cost].filter { !$0.isEmpty }.joined(separator: " · ") }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -111,7 +113,7 @@ struct CollabEntryRow: View {
                                 .hubCollapsibleBodyTap(bodyToggle)
                         }
                     }
-                    if let media = msg.media, !media.isEmpty { MessageMediaGrid(media: media, onPreviewMedia: onPreviewMedia) }
+                    if let media = msg.media, !media.isEmpty { MessageMediaGrid(media: media, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: onOpenMediaInStage) }
                     if collapsible {
                         Button(action: onToggleExpand) {
                             HStack(spacing: 4) {

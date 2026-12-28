@@ -688,7 +688,7 @@ private fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean) {
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
-                settings.javaScriptEnabled = true
+                settings.javaScriptEnabled = !isSvg
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.domStorageEnabled = false
@@ -698,7 +698,8 @@ private fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean) {
                 settings.displayZoomControls = false
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        return request?.url?.toString().orEmpty() != "about:blank"
+                        val url = request?.url?.toString().orEmpty()
+                        return !(url == "about:blank" || url.startsWith("about:blank#"))
                     }
                 }
                 loadDataWithBaseURL("about:blank", wrapped, "text/html", "utf-8", null)

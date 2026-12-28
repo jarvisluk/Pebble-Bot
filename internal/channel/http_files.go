@@ -1,9 +1,12 @@
 package channel
 
 import (
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,12 +24,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 const (
 	mediaServeCacheMaxEntries    = 256
 	mediaServeCacheMaxTotalBytes = 16 << 20
 	mediaServeCacheMaxFileBytes  = 256 << 10
+	onDemandMediaMaxBytes        = 50 << 20
+	onDemandMediaFetchTimeout    = 8 * time.Second
 
 	wsFileContentCacheMaxEntries    = 128
 	wsFileContentCacheMaxTotalBytes = 8 << 20
@@ -246,13 +253,134 @@ func (s *HTTPServer) validMediaTicket(mediaID, ticket string) bool {
 	}
 	return true
 }
+func (s *HTTPServer) ensureMediaFileOnDemand(ctx context.Context, mediaID string, allowPeerHTTP bool) bool {
+	if s == nil || s.hub == nil {
+		return false
+	}
+	id := strings.TrimSpace(mediaID)
+	if !state.IsSafeMediaBlobID(id) {
+		return false
+	}
+	mediaDir := strings.TrimSpace(s.hub.MediaDir())
+	if mediaDir == "" {
+		return false
+	}
+	if _, _, err := s.hub.ResolveMediaFile(id); err == nil {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ok, _, _ := s.mediaEnsureSF.Do(ctx, id, func() (bool, error) {
+		if _, _, err := s.hub.ResolveMediaFile(id); err == nil {
+			return true, nil
+		}
+		target := filepath.Join(mediaDir, id)
+		fetchCtx, cancel := context.WithTimeout(ctx, onDemandMediaFetchTimeout)
+		defer cancel()
+
+		// Step 1: Check local eventlog stream for media:<id> and materialize from local CAS or fetch via MeshSync.
+		if evLog := s.hub.EventLog(); evLog != nil {
+			if evs, qerr := evLog.QueryStream(fetchCtx, state.MediaStreamID(id), eventlog.HLC{}, 0); qerr == nil && len(evs) > 0 {
+				for i := len(evs) - 1; i >= 0; i-- {
+					ev := evs[i]
+					if ev.Kind != state.EventKindMediaBlob {
+						continue
+					}
+					ep, derr := eventlog.DecodeEntityPayload(ev.Payload)
+					if derr != nil {
+						continue
+					}
+					var rec state.MediaBlobRecord
+					if uerr := json.Unmarshal(ep.Data, &rec); uerr != nil {
+						continue
+					}
+					hash, herr := eventlog.ParseBlobHash(rec.BlobHash)
+					if herr != nil {
+						continue
+					}
+					rc, _, gerr := evLog.GetBlob(fetchCtx, hash)
+					if errors.Is(gerr, eventlog.ErrBlobNotFound) {
+						var preferredPeer mesh.PeerID
+						if host := strings.TrimSpace(rec.OriginHost); host != "" {
+							if pid, resolved := s.hub.ResolveDeviceMeshPeer(host); resolved && !pid.IsZero() {
+								preferredPeer = pid
+							}
+						}
+						if ferr := s.fetchBlobFromMeshPeers(fetchCtx, preferredPeer, hash); ferr == nil {
+							rc, _, gerr = evLog.GetBlob(fetchCtx, hash)
+						}
+					}
+					if gerr == nil && rc != nil {
+						werr := state.WriteMediaBlobAtomic(mediaDir, target, rc)
+						_ = rc.Close()
+						if werr == nil {
+							return true, nil
+						}
+					}
+					break
+				}
+			}
+		}
+
+		// Step 2: Peer HTTP fallback (with ?localOnly=1 to prevent proxy loops) when
+		// the message arrived ahead of eventlog media.blob reconciliation.
+		if !allowPeerHTTP {
+			return false, nil
+		}
+		for _, peer := range s.configuredPeerHosts() {
+			if fetchCtx.Err() != nil {
+				break
+			}
+			cli, base, tok, cleanup, derr := s.dialPeerHTTP(fetchCtx, peer, onDemandMediaFetchTimeout)
+			if derr != nil {
+				continue
+			}
+			reqURL := strings.TrimRight(base, "/") + "/api/media/" + url.PathEscape(id) + "?localOnly=1"
+			req, rerr := http.NewRequestWithContext(fetchCtx, http.MethodGet, reqURL, nil)
+			if rerr != nil {
+				cleanup()
+				continue
+			}
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			resp, serr := cli.Do(req)
+			if serr != nil {
+				cleanup()
+				continue
+			}
+			if resp.StatusCode == http.StatusOK {
+				limited := io.LimitReader(resp.Body, onDemandMediaMaxBytes+1)
+				data, readErr := io.ReadAll(limited)
+				_ = resp.Body.Close()
+				cleanup()
+				if readErr == nil && len(data) > 0 && int64(len(data)) <= onDemandMediaMaxBytes {
+					if werr := state.WriteMediaBlobAtomic(mediaDir, target, bytes.NewReader(data)); werr == nil {
+						return true, nil
+					}
+				}
+				continue
+			}
+			_ = resp.Body.Close()
+			cleanup()
+		}
+		return false, nil
+	})
+	return ok
+}
 func (s *HTTPServer) handleMediaTicket(w http.ResponseWriter, r *http.Request) {
 	mediaID := r.PathValue("id")
 	if _, _, err := s.hub.ResolveMediaFile(mediaID); err != nil {
-		status := http.StatusNotFound
-		zzSet(strings.Contains(err.Error(), "invalid"), &status, http.StatusBadRequest)
-		writeJSON(w, status, map[string]any{"error": err.Error()})
-		return
+		if errors.Is(err, os.ErrNotExist) && s.ensureMediaFileOnDemand(r.Context(), mediaID, true) {
+			_, _, err = s.hub.ResolveMediaFile(mediaID)
+		}
+		if err != nil {
+			status := http.StatusNotFound
+			zzSet(strings.Contains(err.Error(), "invalid"), &status, http.StatusBadRequest)
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	rb := make([]byte, 16)
 	if _, err := rand.Read(rb); err != nil {
@@ -335,6 +463,13 @@ func (s *HTTPServer) handleMedia(w http.ResponseWriter, r *http.Request) {
 			filePath, mimeType, err = s.hub.ResolveMediaThumbnail(mediaID, thumbSize)
 		} else {
 			filePath, mimeType, err = s.hub.ResolveMediaFile(mediaID)
+		}
+		if errors.Is(err, os.ErrNotExist) && s.ensureMediaFileOnDemand(r.Context(), mediaID, queryParamFast(rawQ, "localOnly") != "1") {
+			if isThumb {
+				filePath, mimeType, err = s.hub.ResolveMediaThumbnail(mediaID, thumbSize)
+			} else {
+				filePath, mimeType, err = s.hub.ResolveMediaFile(mediaID)
+			}
 		}
 		if err != nil {
 			status := http.StatusNotFound

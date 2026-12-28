@@ -100,6 +100,20 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
             kind == "file" -> false
             else -> mimeType?.startsWith("image/") == true
         }
+    val isHtmlAttachment: Boolean
+        get() {
+            if (isImage) return false
+            val cleanId = id.trim()
+            val cleanUrl = url.trim()
+            if (cleanId.isEmpty() || cleanId.startsWith("pending_") || !cleanUrl.startsWith("/api/media/")) return false
+            val mimeBase = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (mimeBase == "text/html" || mimeBase == "application/xhtml+xml") return true
+            val candidates = listOf(name.orEmpty(), cleanUrl.substringBefore('?'), cleanId)
+            return candidates.any { raw ->
+                val lower = raw.trim().lowercase()
+                lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")
+            }
+        }
     fun thumbUrl(size: Int = 480): String { if (!url.startsWith("/api/media/")) return url; val sep = if (url.contains("?")) "&" else "?"; return "$url${sep}thumb=$size" }
 }
 @Immutable @Serializable data class ChatCardField(val label: String, val value: String, val mono: Boolean? = null)
@@ -650,7 +664,7 @@ enum class StageKind(val raw: String) {
             }
         }
 }
-@Immutable data class StageTab(val id: String, val kind: StageKind, val rawKind: String, val title: String, val subtitle: String? = null, val botId: String? = null, val path: String? = null, val url: String? = null, val resourceUri: String? = null, val target: String? = null, val taskId: String? = null, val rippleId: String? = null, val terminalId: String? = null, val closable: Boolean = true) { val isDesktop: Boolean get() = kind == StageKind.DESKTOP }
+@Immutable data class StageTab(val id: String, val kind: StageKind, val rawKind: String, val title: String, val subtitle: String? = null, val botId: String? = null, val path: String? = null, val url: String? = null, val resourceUri: String? = null, val target: String? = null, val taskId: String? = null, val rippleId: String? = null, val terminalId: String? = null, val closable: Boolean = true) { val isDesktop: Boolean get() = kind == StageKind.DESKTOP; val isMediaFile: Boolean get() = kind == StageKind.FILE && url?.trim().orEmpty().startsWith("/api/media/") }
 @Immutable @Serializable data class TerminalSession(val id: String = "", val botId: String = "", val taskId: String? = null, val title: String = "", val target: String = "local", val targetName: String? = null, val cwd: String = "", val shell: String = "", val status: String = "running", val exitCode: Int? = null, val cols: Int = 80, val rows: Int = 24, val createdAt: String = "", val lastActivityAt: String = "")
 @Immutable @Serializable data class TerminalTarget(val id: String = "", val name: String = "", val local: Boolean = false, val kind: String = "", val os: String? = null, val arch: String? = null, val online: Boolean = true) {
     val displayName: String get() = name.takeIf { it.isNotBlank() } ?: id

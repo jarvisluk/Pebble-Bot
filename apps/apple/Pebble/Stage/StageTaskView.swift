@@ -176,7 +176,7 @@ struct StageTaskView: View {
                         }
                     }
                     if !userFiles.isEmpty {
-                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 })
+                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false) })
                     }
                     if isFailed {
                         Button {
@@ -381,7 +381,7 @@ struct StageTaskView: View {
                                                 } else { Text(text).font(AppFont.font(.body)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                                             }
                                             if !userFiles.isEmpty {
-                                                MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 })
+                                                MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false) })
                                             }
                                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     } else { Text(clock.isEmpty ? who : "\(who) · \(clock)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
@@ -427,7 +427,7 @@ struct StageTaskView: View {
                                             } : nil)
                                     }
                                     if !media.isEmpty {
-                                        MessageMediaGrid(media: media, onPreviewMedia: { previewMedia = $0 })
+                                        MessageMediaGrid(media: media, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false) })
                                     }
                                     let clock = fastFormatShortTime(createdAt)
                                     if !clock.isEmpty || !text.isEmpty {

@@ -4077,7 +4077,7 @@ private final class PlatformPreviewWebDelegate: NSObject, WKNavigationDelegate {
             return
         }
         let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "about" && (url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc") {
+        if scheme == "about" && (url.absoluteString == "about:blank" || url.absoluteString.hasPrefix("about:blank#") || url.absoluteString == "about:srcdoc") {
             decisionHandler(.allow)
             return
         }
@@ -4108,6 +4108,7 @@ private func makePlatformPreviewWebView(coordinator: PlatformPreviewWebDelegate,
     let prefs = WKWebpagePreferences()
     prefs.allowsContentJavaScript = allowScripts
     config.defaultWebpagePreferences = prefs
+    config.preferences.javaScriptCanOpenWindowsAutomatically = false
     config.websiteDataStore = .nonPersistent()
     let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: config)
     webView.navigationDelegate = coordinator
@@ -4151,7 +4152,12 @@ private struct PlatformHTMLPreviewRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {
-        if context.coordinator.lastHTML != html {
+        let scriptsChanged = context.coordinator.delegate.allowScripts != allowScripts
+        if scriptsChanged {
+            context.coordinator.delegate.allowScripts = allowScripts
+            nsView.configuration.defaultWebpagePreferences.allowsContentJavaScript = allowScripts
+        }
+        if scriptsChanged || context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
             nsView.loadHTMLString(html, baseURL: nil)
         }
@@ -4178,7 +4184,12 @@ private struct PlatformHTMLPreviewRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        if context.coordinator.lastHTML != html {
+        let scriptsChanged = context.coordinator.delegate.allowScripts != allowScripts
+        if scriptsChanged {
+            context.coordinator.delegate.allowScripts = allowScripts
+            uiView.configuration.defaultWebpagePreferences.allowsContentJavaScript = allowScripts
+        }
+        if scriptsChanged || context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
             uiView.loadHTMLString(html, baseURL: nil)
         }

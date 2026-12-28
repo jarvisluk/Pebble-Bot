@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ResolvedLang, WorkspaceFileContent } from '../../types';
 import {
+  fetchMediaText,
   fetchWorkspaceFileContent,
   requestWorkspaceFileTicket,
   workspaceFileRawURL,
@@ -11,6 +12,8 @@ import { FilePreviewContent, resolveEffectivePreviewKind } from '../FilePreviewC
 interface StageFilePreviewPaneProps {
   botId: string;
   filePath: string;
+  mediaUrl?: string;
+  mediaTitle?: string;
   lang: ResolvedLang;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
@@ -30,6 +33,8 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
   ({
     botId,
     filePath,
+    mediaUrl,
+    mediaTitle,
     lang,
     isFullscreen = false,
     onToggleFullscreen,
@@ -38,6 +43,9 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
     onToast,
   }) => {
     const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+    const cleanMediaUrl = (mediaUrl || '').trim();
+    const isMediaAttachment = cleanMediaUrl.startsWith('/api/media/');
+    const displayPath = isMediaAttachment ? ((mediaTitle || '').trim() || filePath || 'preview.html') : filePath;
     const [preview, setPreview] = useState<WorkspaceFileContent | null>(null);
     const [loading, setLoading] = useState(false);
     const [loadingFull, setLoadingFull] = useState(false);
@@ -47,6 +55,39 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
 
     const loadFile = useCallback(
       async (maxBytes?: number) => {
+        if (isMediaAttachment) {
+          const seq = ++seqRef.current;
+          setLoading(true);
+          setErr('');
+          setRawUrl('');
+          try {
+            const res = await fetchMediaText(cleanMediaUrl);
+            if (seq !== seqRef.current) return;
+            const doc: WorkspaceFileContent = {
+              botId,
+              path: displayPath,
+              name: displayPath,
+              size: res.size,
+              modTime: '',
+              mimeType: res.mimeType || 'text/html; charset=utf-8',
+              kind: 'html',
+              content: res.text,
+              truncated: false,
+            };
+            const effective = resolveEffectivePreviewKind(doc, displayPath);
+            setPreview({ ...doc, kind: effective });
+          } catch (e) {
+            if (seq !== seqRef.current) return;
+            setPreview(null);
+            setErr(e instanceof Error ? e.message : translate(lang, 'downloadFailed'));
+          } finally {
+            if (seq === seqRef.current) {
+              setLoading(false);
+              setLoadingFull(false);
+            }
+          }
+          return;
+        }
         if (!botId || !filePath) return;
         const seq = ++seqRef.current;
         if (maxBytes) setLoadingFull(true);
@@ -85,7 +126,7 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
           }
         }
       },
-      [botId, filePath, lang, onOpenDir, onToast]
+      [botId, cleanMediaUrl, displayPath, filePath, isMediaAttachment, lang, onOpenDir, onToast]
     );
 
     useEffect(() => {
@@ -93,7 +134,7 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
       setErr('');
       setRawUrl('');
       setLoadingFull(false);
-      if (!botId || !filePath) {
+      if (!isMediaAttachment && (!botId || !filePath)) {
         seqRef.current += 1;
         setLoading(false);
         return;
@@ -102,10 +143,22 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
       return () => {
         seqRef.current += 1;
       };
-    }, [botId, filePath, loadFile]);
+    }, [botId, cleanMediaUrl, filePath, isMediaAttachment, loadFile]);
 
     const handleDownload = useCallback(async () => {
       try {
+        if (isMediaAttachment) {
+          const fileName = preview?.name || displayPath || 'preview.html';
+          const sep = cleanMediaUrl.includes('?') ? '&' : '?';
+          const url = `${cleanMediaUrl}${sep}download=1&name=${encodeURIComponent(fileName)}`;
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          return;
+        }
         const targetPath = preview?.path || filePath;
         const tk = await requestWorkspaceFileTicket(botId, targetPath);
         const canonicalPath = tk.path || targetPath;
@@ -120,7 +173,7 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
       } catch (e) {
         onToast(e instanceof Error ? e.message : t('failed'));
       }
-    }, [botId, filePath, preview?.name, preview?.path, onToast, lang]);
+    }, [botId, cleanMediaUrl, displayPath, filePath, isMediaAttachment, preview?.name, preview?.path, onToast, lang]);
 
     const handleCopyPath = async () => {
       try {
@@ -136,16 +189,20 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
         <div className="ws-preview-col stage-file-card">
           {!isFullscreen && (
             <div className="ws-preview-hd">
-              <div className="ws-preview-title" title={filePath}>
-                {filePath}
+              <div className="ws-preview-title" title={displayPath}>
+                {displayPath}
               </div>
               <div className="ws-preview-acts">
-                <button type="button" className="btn" onClick={() => onQuotePath(filePath)}>
-                  {t('insertToChat')}
-                </button>
-                <button type="button" className="btn" onClick={() => void handleCopyPath()}>
-                  {t('copyPath')}
-                </button>
+                {!isMediaAttachment && (
+                  <>
+                    <button type="button" className="btn" onClick={() => onQuotePath(filePath)}>
+                      {t('insertToChat')}
+                    </button>
+                    <button type="button" className="btn" onClick={() => void handleCopyPath()}>
+                      {t('copyPath')}
+                    </button>
+                  </>
+                )}
                 <button type="button" className="btn" onClick={() => void handleDownload()}>
                   {t('downloadFile')}
                 </button>
@@ -225,12 +282,12 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
             ) : preview ? (
               <FilePreviewContent
                 preview={preview}
-                filePath={filePath}
+                filePath={displayPath}
                 rawUrl={rawUrl}
                 lang={lang}
                 loadingFull={loadingFull}
                 onDownload={() => void handleDownload()}
-                onLoadFullFile={() => void loadFile(FULL_FILE_MAX_BYTES)}
+                onLoadFullFile={isMediaAttachment ? undefined : () => void loadFile(FULL_FILE_MAX_BYTES)}
                 onToast={onToast}
               />
             ) : null}

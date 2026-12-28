@@ -140,6 +140,11 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                 botId = botId,
                 peerId = peerId,
                 onClose = { scope.launch { runCatching { collabSheetState.hide() }; collabPeerId = null } },
+                onOpenMediaInStage = { media ->
+                    scope.launch { runCatching { collabSheetState.hide() }; collabPeerId = null }
+                    val displayName = media.name?.trim()?.takeIf { it.isNotEmpty() } ?: media.id
+                    onOpenStageRef(botId, StageRef(id = "media:${media.id}", kind = "file", title = displayName, subtitle = media.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = media.url))
+                },
             )
         }
     }

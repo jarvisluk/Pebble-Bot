@@ -1347,7 +1347,7 @@ final class Router {
     }
     func stripFileTabs(newTabTitle: String) {
         for (bid, st) in botStages {
-            let filtered = st.tabs.filter { $0.kind != .files && $0.kind != .file }
+            let filtered = st.tabs.filter { $0.kind != .files && ($0.kind != .file || $0.isMediaFile) }
             if filtered.count != st.tabs.count {
                 var next = st; next.tabs = filtered
                 botStages[bid] = StageStateOps.ensureNonEmpty(next, newTabTitle: newTabTitle)

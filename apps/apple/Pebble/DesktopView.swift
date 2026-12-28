@@ -511,10 +511,12 @@ struct DesktopView: View {
                         router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
                     }
                 ).id("files:\(resolvedBotId):\(activeTab.id)")
-            } else if activeTab.kind == .file, hub.supports("stage.files") {
+            } else if activeTab.kind == .file, (activeTab.isMediaFile || hub.supports("stage.files")) {
                 StageFilePreviewView(
                     botId: resolvedBotId,
                     filePath: activeTab.path ?? "",
+                    mediaAttachmentURL: activeTab.isMediaFile ? activeTab.url : nil,
+                    mediaTitle: activeTab.isMediaFile ? activeTab.title : nil,
                     inWideStage: false,
                     isFullscreen: isFileFullscreen,
                     onToggleFullscreen: { setFileFullscreen(!isFileFullscreen) },

@@ -154,6 +154,8 @@ type HTTPServer struct {
 	meshReplayLastGen                                   uint64
 	meshReplayInit                                      bool
 	meshReplayWantMedia                                 bool
+	meshReplayMediaDirty                                bool
+	mediaEnsureSF                                       singleflightGroup[string, bool]
 	mediaTicketsMu                                      sync.RWMutex
 	mediaTickets                                        map[string]mediaTicket
 	fileTicketsMu                                       sync.RWMutex

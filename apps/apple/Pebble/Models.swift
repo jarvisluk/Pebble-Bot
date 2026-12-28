@@ -241,6 +241,22 @@ struct BotStatus: Codable, Identifiable, Hashable {
 struct MessageMedia: Codable, Identifiable, Hashable {
     var id: String; var kind: String?; var url: String; var mimeType: String?; var name: String?; var alt: String?; var size: Int64?
     var isImage: Bool { if kind == "image" { return true }; if kind == "file" { return false }; return mimeType?.hasPrefix("image/") ?? false }
+    var isHTMLAttachment: Bool {
+        if isImage { return false }
+        let cleanID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, !cleanID.hasPrefix("pending_"), cleanURL.hasPrefix("/api/media/") else { return false }
+        if let rawMime = mimeType {
+            let base = rawMime.split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+            if base == "text/html" || base == "application/xhtml+xml" { return true }
+        }
+        let candidates = [name ?? "", cleanURL.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanURL, cleanID]
+        for raw in candidates {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.hasSuffix(".html") || lower.hasSuffix(".htm") || lower.hasSuffix(".xhtml") { return true }
+        }
+        return false
+    }
     func thumbURL(_ size: Int = 480) -> String { guard url.hasPrefix("/api/media/") else { return url }; let sep = url.contains("?") ? "&" : "?"; return "\(url)\(sep)thumb=\(size)" }
 }
 struct ChatCardField: Codable, Hashable { var label: String; var value: String; var mono: Bool? }
@@ -1135,6 +1151,7 @@ struct StageRef: Codable, Hashable, Identifiable {
 struct StageTab: Identifiable, Hashable {
     var id: String; var kind: StageKind; var rawKind: String; var title: String; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?
     var closable: Bool = true
+    var isMediaFile: Bool { kind == .file && (url?.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/api/media/") ?? false) }
 }
 struct StageOpenEvent: Decodable, Equatable { var id: String?; var kind: String; var title: String?; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?; var closable: Bool?; var autoOpen: Bool?; var createdAt: String? }
 struct TerminalSession: Codable, Hashable, Identifiable { var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String }

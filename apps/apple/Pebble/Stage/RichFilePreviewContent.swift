@@ -547,7 +547,7 @@ struct RichFilePreviewContent: View {
             imageRenderer
         case "html":
             if mode == .rendered {
-                PlatformHTMLPreviewView(html: rawText, allowScripts: false)
+                PlatformHTMLPreviewView(html: rawText, allowScripts: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 sourceCodeRenderer
