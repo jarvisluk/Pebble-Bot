@@ -330,12 +330,30 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var unclosedHtmlMask = 0
     var minMissingTickRun = Int.MAX_VALUE
     var noCloseBracketBefore = -1
+    var cachedCloseBracketFrom = -1
+    var cachedCloseBracketIdx = -1
     var noCloseParenBefore = -1
     var noCloseDollarBefore = -1
+    var noCloseInlineMathBefore = -1
     var noGtFrom = -1
+    var cachedGtFrom = -1
+    var cachedGtIdx = -1
     var unmatchedParenBase = -1
     var unmatchedParenLimit = -1
     var unmatchedParens: java.util.BitSet? = null
+    fun findCloseBracket(afterB: Int): Int {
+        if (afterB in cachedCloseBracketFrom..cachedCloseBracketIdx) {
+            return cachedCloseBracketIdx
+        }
+        val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
+        if (closeB >= 0) {
+            cachedCloseBracketFrom = afterB
+            cachedCloseBracketIdx = closeB
+        } else {
+            noCloseBracketBefore = -(closeB + 1)
+        }
+        return closeB
+    }
     fun matchParen(openP: Int): Int {
         val cache = unmatchedParens
         if (cache != null && openP in unmatchedParenBase until unmatchedParenLimit && cache.get(openP - unmatchedParenBase)) {
@@ -383,14 +401,15 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     while (i < end) {
         val ch = cleaned[i]
         if (ch == '\\' && i + 1 < end && cleaned[i + 1] == '(') {
-            if ((unclosedMask and UNCLOSED_INLINE_MATH) == 0) {
+            if ((unclosedMask and UNCLOSED_INLINE_MATH) == 0 && (noCloseInlineMathBefore < 0 || i >= noCloseInlineMathBefore)) {
                 val closeIdx = cleaned.indexOf("\\)", i + 2)
                 if (closeIdx < 0 || closeIdx >= end) {
                     unclosedMask = unclosedMask or UNCLOSED_INLINE_MATH
                 } else if (closeIdx >= i + 3) {
-                    var hasNewline = false
-                    for (k in (i + 2) until closeIdx) { if (cleaned[k] == '\n') { hasNewline = true; break } }
-                    if (!hasNewline) {
+                    val nlIdx = cleaned.indexOf('\n', i + 2)
+                    if (nlIdx in 0 until closeIdx) {
+                        noCloseInlineMathBefore = nlIdx + 1
+                    } else {
                         flushPlain()
                         val expr = cleaned.substring(i + 2, closeIdx)
                         withStyle(mathPadSpan()) { append(" ") }
@@ -438,8 +457,18 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val gtIdx = if (noGtFrom >= 0 && i + 2 >= noGtFrom) {
                     -1
                 } else {
-                    val rawGt = cleaned.indexOf('>', i + 2)
-                    if (rawGt < 0) noGtFrom = i + 2
+                    val rawGt = if (i + 2 in cachedGtFrom..cachedGtIdx) {
+                        cachedGtIdx
+                    } else {
+                        cleaned.indexOf('>', i + 2).also {
+                            if (it < 0) {
+                                noGtFrom = i + 2
+                            } else {
+                                cachedGtFrom = i + 2
+                                cachedGtIdx = it
+                            }
+                        }
+                    }
                     if (rawGt in 0 until gtLimit) rawGt else -1
                 }
                 if (gtIdx in 0 until end) {
@@ -525,7 +554,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (ch == '!' && i + 1 < end && cleaned[i + 1] == '[') {
             val afterB = i + 2
             if (noCloseBracketBefore < 0 || afterB >= noCloseBracketBefore) {
-                val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
+                val closeB = findCloseBracket(afterB)
                 if (closeB >= 0) {
                     val openP = closeB + 1
                     if (openP < end && cleaned[openP] == '(' && (noCloseParenBefore < 0 || openP >= noCloseParenBefore)) {
@@ -544,8 +573,6 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             continue
                         }
                     }
-                } else {
-                    noCloseBracketBefore = -(closeB + 1)
                 }
             }
         }
@@ -574,7 +601,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (ch == '[') {
             val afterB = i + 1
             if (noCloseBracketBefore < 0 || afterB >= noCloseBracketBefore) {
-                val closeB = findSingleCharOrLineStop(cleaned, afterB, end, ']')
+                val closeB = findCloseBracket(afterB)
                 if (closeB >= 0) {
                     val openP = closeB + 1
                     if (openP < end && cleaned[openP] == '(' && (noCloseParenBefore < 0 || openP >= noCloseParenBefore)) {
@@ -591,8 +618,6 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                             }
                         }
                     }
-                } else {
-                    noCloseBracketBefore = -(closeB + 1)
                 }
             }
         }
