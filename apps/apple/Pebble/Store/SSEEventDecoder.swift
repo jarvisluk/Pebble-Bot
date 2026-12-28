@@ -76,7 +76,7 @@ struct SSETaskToolUsePayload: Decodable {
         self.taskId = taskId; self.tool = tool; self.botId = botId; self.tools = tools; self.seq = seq; self.createdAt = createdAt
     }
     private enum CodingKeys: String, CodingKey { case taskId, tool, botId, tools, seq, createdAt }
-    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); taskId = try? c.decodeIfPresent(String.self, forKey: .taskId); tool = try? c.decodeIfPresent(String.self, forKey: .tool); botId = try? c.decodeIfPresent(String.self, forKey: .botId); tools = try? c.decodeIfPresent([String].self, forKey: .tools); seq = try? c.decodeIfPresent(Int64.self, forKey: .seq); if let s = try? c.decodeIfPresent(String.self, forKey: .createdAt) { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); if trimmed.isEmpty { createdAt = nil } else if let ms = Int64(trimmed), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = trimmed } } else if let ms = decodeFlexibleEpochMs(from: c, forKey: .createdAt), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = nil } }
+    init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); taskId = try? c.decodeIfPresent(String.self, forKey: .taskId); tool = try? c.decodeIfPresent(String.self, forKey: .tool); botId = try? c.decodeIfPresent(String.self, forKey: .botId); tools = try? c.decodeIfPresent([String].self, forKey: .tools); seq = try? c.decodeIfPresent(Int64.self, forKey: .seq); if let s = try? c.decodeIfPresent(String.self, forKey: .createdAt) { let trimmed = fastTrimWhitespace(s); if trimmed.isEmpty { createdAt = nil } else if let ms = Int64(trimmed), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = trimmed } } else if let ms = decodeFlexibleEpochMs(from: c, forKey: .createdAt), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = nil } }
 }
 struct SSEWakeupUpdatedPayload: Decodable {
     var targetKind: String?; var targetId: String?; var wakeups: [DeferredWakeup]?
@@ -610,6 +610,7 @@ enum SSEEventDecoder {
                 i &+= 1
                 let start = i
                 var hasEscape = false
+                var closed = false
                 while i < n {
                     let b = ptr[i]
                     if b == 0x22 {
@@ -618,13 +619,14 @@ enum SSEEventDecoder {
                         if !hasEscape {
                             return String(decoding: UnsafeBufferPointer(start: ptr + start, count: end - start), as: UTF8.self)
                         }
+                        closed = true
                         break
                     }
-                    if b == 0x5C { hasEscape = true; i &+= 2; continue }
+                    if b == 0x5C { hasEscape = true; i &+= 2; if i > n { return nil }; continue }
                     if b < 0x20 { return nil }
                     i &+= 1
                 }
-                guard hasEscape else { return nil }
+                guard closed && hasEscape else { return nil }
                 let end = i - 1
                 var out: [UInt8] = []
                 out.reserveCapacity(end - start)
@@ -904,6 +906,7 @@ enum SSEEventDecoder {
                 i &+= 1
                 let start = i
                 var hasEscape = false
+                var closed = false
                 while i < n {
                     let b = ptr[i]
                     if b == 0x22 {
@@ -912,13 +915,14 @@ enum SSEEventDecoder {
                         if !hasEscape {
                             return String(decoding: UnsafeBufferPointer(start: ptr + start, count: end - start), as: UTF8.self)
                         }
+                        closed = true
                         break
                     }
-                    if b == 0x5C { hasEscape = true; i &+= 2; continue }
+                    if b == 0x5C { hasEscape = true; i &+= 2; if i > n { return nil }; continue }
                     if b < 0x20 { return nil }
                     i &+= 1
                 }
-                guard hasEscape else { return nil }
+                guard closed && hasEscape else { return nil }
                 let end = i - 1
                 var out: [UInt8] = []
                 out.reserveCapacity(end - start)
@@ -1113,7 +1117,7 @@ enum SSEEventDecoder {
                             if !sawPayload || !allowEnvelope { out.createdAt = nil }
                         } else if ptr[i] == 0x22 {
                             guard let s = parseString() else { return false }
-                            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmed = fastTrimWhitespace(s)
                             let resolved: String?
                             if trimmed.isEmpty { resolved = nil }
                             else if let ms = Int64(trimmed), ms > 0 { resolved = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) }
@@ -1355,8 +1359,8 @@ enum SSEEventDecoder {
             }
         case "wakeup_updated":
             return decodeFrame(SSEWakeupUpdatedPayload.self, from: rawData, using: decoder) { env in
-                let kind = (env.payload.targetKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let tid = (env.payload.targetId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let kind = fastTrimWhitespace(env.payload.targetKind ?? "")
+                let tid = fastTrimWhitespace(env.payload.targetId ?? "")
                 guard !kind.isEmpty, !tid.isEmpty else {
                     return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
                 }

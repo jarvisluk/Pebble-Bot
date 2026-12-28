@@ -418,8 +418,7 @@ private final class LiveTurnDerivedMemo {
             return (sortedSteps, statusLabel)
         }
         let sorted = live.sortedSteps
-        let chips = aggregateToolChips(steps: sorted, fallbackTools: live.tools)
-        let semantic = formatToolSummary(chips, t: t)
+        let semantic = formatToolSummary(steps: sorted, fallbackTools: live.tools, t: t)
         let label: String
         if !semantic.isEmpty {
             label = semantic

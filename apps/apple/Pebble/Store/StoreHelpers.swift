@@ -2256,6 +2256,39 @@ func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -
     }
     return out
 }
+private func formatToolSummaryCounts(readCount: Int, editCount: Int, runCount: Int, searchCount: Int, otherCount: Int, t: (String, [String: String]) -> String) -> String {
+    var parts: [String] = []
+    parts.reserveCapacity(5)
+    if readCount > 0 { parts.append(readCount == 1 ? t("toolSummaryReadOne", [:]) : t("toolSummaryRead", ["count": "\(readCount)"])) }
+    if editCount > 0 { parts.append(editCount == 1 ? t("toolSummaryEditOne", [:]) : t("toolSummaryEdit", ["count": "\(editCount)"])) }
+    if runCount > 0 { parts.append(runCount == 1 ? t("toolSummaryRunOne", [:]) : t("toolSummaryRun", ["count": "\(runCount)"])) }
+    if searchCount > 0 { parts.append(searchCount == 1 ? t("toolSummarySearchOne", [:]) : t("toolSummarySearch", ["count": "\(searchCount)"])) }
+    if otherCount > 0 { parts.append(otherCount == 1 ? t("toolSummaryOtherOne", [:]) : t("toolSummaryOther", ["count": "\(otherCount)"])) }
+    guard !parts.isEmpty else { return "" }
+    let joined = parts.joined(separator: t("toolSummaryListSep", [:]))
+    guard let first = joined.first else { return joined }
+    return String(first).uppercased() + joined.dropFirst()
+}
+func formatToolSummary(steps: [LiveTurnStep], fallbackTools: [String]? = nil, t: (String, [String: String]) -> String) -> String {
+    if !steps.isEmpty {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(min(steps.count, 16))
+        for step in steps {
+            guard let raw = step.tool, !raw.isEmpty else { continue }
+            counts[raw, default: 0] &+= 1
+        }
+        guard !counts.isEmpty else { return "" }
+        var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0
+        for (raw, count) in counts {
+            let name = normalizeToolLabel(raw)
+            guard !name.isEmpty else { continue }
+            switch classifyToolName(name) { case .read: readCount &+= count; case .edit: editCount &+= count; case .run: runCount &+= count; case .search: searchCount &+= count; case .other: otherCount &+= count }
+        }
+        return formatToolSummaryCounts(readCount: readCount, editCount: editCount, runCount: runCount, searchCount: searchCount, otherCount: otherCount, t: t)
+    }
+    guard let fallbackTools, !fallbackTools.isEmpty else { return "" }
+    return formatToolSummary(fallbackTools, t: t)
+}
 func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> String) -> String {
     guard let tools, !tools.isEmpty else { return "" }; var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0
     for item in tools {
@@ -2269,7 +2302,7 @@ func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> Stri
         guard !name.isEmpty else { continue }
         switch classifyToolName(name) { case .read: readCount += count; case .edit: editCount += count; case .run: runCount += count; case .search: searchCount += count; case .other: otherCount += count }
     }
-    var parts: [String] = []; if readCount > 0 { parts.append(readCount == 1 ? t("toolSummaryReadOne", [:]) : t("toolSummaryRead", ["count": "\(readCount)"])) }; if editCount > 0 { parts.append(editCount == 1 ? t("toolSummaryEditOne", [:]) : t("toolSummaryEdit", ["count": "\(editCount)"])) }; if runCount > 0 { parts.append(runCount == 1 ? t("toolSummaryRunOne", [:]) : t("toolSummaryRun", ["count": "\(runCount)"])) }; if searchCount > 0 { parts.append(searchCount == 1 ? t("toolSummarySearchOne", [:]) : t("toolSummarySearch", ["count": "\(searchCount)"])) }; if otherCount > 0 { parts.append(otherCount == 1 ? t("toolSummaryOtherOne", [:]) : t("toolSummaryOther", ["count": "\(otherCount)"])) }; guard !parts.isEmpty else { return "" }; let joined = parts.joined(separator: t("toolSummaryListSep", [:])); guard let first = joined.first else { return joined }; return String(first).uppercased() + joined.dropFirst()
+    return formatToolSummaryCounts(readCount: readCount, editCount: editCount, runCount: runCount, searchCount: searchCount, otherCount: otherCount, t: t)
 }
 @inline(__always)
 func formatFixed1(_ value: Double) -> String {
@@ -2466,25 +2499,44 @@ func liveTurnHasOutput(_ live: LiveTurn?) -> Bool {
 func computeReadUserMessageIds(messages: [ChatMessage], liveTurn: LiveTurn?) -> Set<String> {
     guard !messages.isEmpty else { return [] }
     var readIds: Set<String> = []
+    readIds.reserveCapacity(messages.count / 2 + 1)
     let liveHasOutput = liveTurnHasOutput(liveTurn)
-    let liveSession = fastTrimWhitespace(liveTurn?.sessionId ?? "")
+    let liveSession: String = {
+        guard liveHasOutput, let raw = liveTurn?.sessionId, !raw.isEmpty else { return "" }
+        return fastTrimWhitespace(raw)
+    }()
     let liveTurnNum = liveTurn?.turn ?? 0
     var seenReplySessions: Set<String> = []
     var seenReplyAnySession = false
     for idx in stride(from: messages.count - 1, through: 0, by: -1) {
         let m = messages[idx]
         if m.role == "assistant" || m.role == "agent_reply" {
-            let sid = fastTrimWhitespace(m.sessionId ?? "")
-            if !sid.isEmpty { seenReplySessions.insert(sid) } else { seenReplyAnySession = true }
+            if !seenReplyAnySession {
+                if let rawSid = m.sessionId, !rawSid.isEmpty {
+                    let sid = fastTrimWhitespace(rawSid)
+                    if !sid.isEmpty { seenReplySessions.insert(sid) } else { seenReplyAnySession = true }
+                } else {
+                    seenReplyAnySession = true
+                }
+            }
             continue
         }
         guard m.role == "user", !m.id.isEmpty, m.sendStatus == nil else { continue }
-        if !fastTrimWhitespace(m.botReadAt ?? "").isEmpty {
+        if let rawReadAt = m.botReadAt, !rawReadAt.isEmpty, !fastTrimWhitespace(rawReadAt).isEmpty {
             readIds.insert(m.id)
             continue
         }
-        let sid = fastTrimWhitespace(m.sessionId ?? "")
-        let hasLaterReply = seenReplyAnySession || (sid.isEmpty ? !seenReplySessions.isEmpty : seenReplySessions.contains(sid))
+        if seenReplyAnySession {
+            readIds.insert(m.id)
+            continue
+        }
+        let sid: String
+        if let rawSid = m.sessionId, !rawSid.isEmpty {
+            sid = fastTrimWhitespace(rawSid)
+        } else {
+            sid = ""
+        }
+        let hasLaterReply = sid.isEmpty ? !seenReplySessions.isEmpty : seenReplySessions.contains(sid)
         if hasLaterReply {
             readIds.insert(m.id)
             continue
@@ -3049,6 +3101,8 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     var raw: [RawLiveTimelineEntry] = []
     raw.reserveCapacity(archivedSegments.count + steps.count + 1)
     var archivedSeqs: Set<Int>? = archivedSegments.isEmpty ? nil : Set<Int>(minimumCapacity: archivedSegments.count)
+    var lastArchivedKind: String? = nil
+    var lastArchivedText: String? = nil
     for seg in archivedSegments {
         let trimmed = fastTrimWhitespace(seg.text)
         guard !trimmed.isEmpty else { continue }
@@ -3059,6 +3113,8 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
             ? seg
             : LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order)
         raw.append(.segment(seg: cleanSeg, isStreaming: false, isTailFallback: false))
+        lastArchivedKind = normKind
+        lastArchivedText = trimmed
     }
     for step in steps {
         let rawTool = step.tool ?? ""
@@ -3081,9 +3137,8 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
             let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
             let dupBySeq = (live.segmentSeq ?? 0) > 0 && (archivedSeqs?.contains(activeSeq) == true)
             let dupByLast: Bool = {
-                guard let last = archivedSegments.last else { return false }
-                let lastKind = isThoughtKind(last.kind) ? "thought" : "prose"
-                return lastKind == activeKind && fastTrimWhitespace(last.text) == activeText
+                guard let lastKind = lastArchivedKind, let lastText = lastArchivedText else { return false }
+                return lastKind == activeKind && lastText == activeText
             }()
             if !dupBySeq && !dupByLast {
                 let activeOrder = (live.interimOrder ?? 0) > 0 ? live.interimOrder : nil
@@ -3115,22 +3170,26 @@ func buildLiveTimeline(for live: LiveTurn, preSortedSteps: [LiveTurnStep]? = nil
     var items: [LiveTimelineItem] = []
     items.reserveCapacity(archivedSegments.count + 4)
     var pendingTools: [LiveTurnStep] = []
+    var toolOrder: [String] = []
+    var toolCounts: [String: Int] = [:]
     func flushTools(isTail: Bool) {
         guard !pendingTools.isEmpty else { return }
         // Steps in pendingTools already have non-empty normalized tool labels.
-        var order: [String] = []
-        order.reserveCapacity(min(pendingTools.count, 16))
-        var counts: [String: Int] = [:]
-        counts.reserveCapacity(min(pendingTools.count, 16))
+        toolOrder.removeAll(keepingCapacity: true)
+        toolCounts.removeAll(keepingCapacity: true)
+        if toolOrder.capacity < min(pendingTools.count, 16) {
+            toolOrder.reserveCapacity(min(pendingTools.count, 16))
+            toolCounts.reserveCapacity(min(pendingTools.count, 16))
+        }
         for step in pendingTools {
             let name = step.tool ?? ""
             guard !name.isEmpty else { continue }
-            if counts[name] == nil { order.append(name) }
-            counts[name, default: 0] &+= 1
+            if toolCounts[name] == nil { toolOrder.append(name) }
+            toolCounts[name, default: 0] &+= 1
         }
-        guard !order.isEmpty else { pendingTools.removeAll(keepingCapacity: true); return }
-        let chips = order.map { name -> String in
-            let n = counts[name] ?? 1
+        guard !toolOrder.isEmpty else { pendingTools.removeAll(keepingCapacity: true); return }
+        let chips = toolOrder.map { name -> String in
+            let n = toolCounts[name] ?? 1
             return n > 1 ? "\(name) \u{00d7}\(n)" : name
         }
         let firstSeq = pendingTools.first?.seq ?? items.count

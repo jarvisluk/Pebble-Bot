@@ -173,8 +173,52 @@ struct BotListLayoutState: Equatable {
         if let res = haystack.utf8.withContiguousStorageIfAvailable(scan) { return res }
         return Array(haystack.utf8).withUnsafeBufferPointer(scan)
     }
+    private static func fastTrimLowerQuery(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        let u = raw.utf8
+        var start = u.startIndex
+        var end = u.endIndex
+        while start < end {
+            let b = u[start]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { start = u.index(after: start) }
+            else if b >= 0x80 { return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            else { break }
+        }
+        while end > start {
+            let prev = u.index(before: end)
+            let b = u[prev]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { end = prev }
+            else if b >= 0x80 { return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            else { break }
+        }
+        guard start < end else { return "" }
+        var needsLower = false
+        var allASCII = true
+        var i = start
+        while i < end {
+            let b = u[i]
+            if b >= 0x80 { allASCII = false; break }
+            if b >= 0x41 && b <= 0x5A { needsLower = true }
+            i = u.index(after: i)
+        }
+        if !allASCII {
+            return String(raw[start..<end]).lowercased()
+        }
+        if !needsLower {
+            return (start == u.startIndex && end == u.endIndex) ? raw : String(raw[start..<end])
+        }
+        var out: [UInt8] = []
+        out.reserveCapacity(u.distance(from: start, to: end))
+        i = start
+        while i < end {
+            let b = u[i]
+            out.append((b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b)
+            i = u.index(after: i)
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
     func resolve(bots: [BotStatus], lastTimestamps: [String: String], sortMode: BotSortMode, query: String) -> ResolvedBotList {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = Self.fastTrimLowerQuery(query)
         var indexed: [ResolvedBotItem] = []
         indexed.reserveCapacity(bots.count)
         if !q.isEmpty {
@@ -186,7 +230,7 @@ struct BotListLayoutState: Equatable {
             var matched: [ResolvedBotItem] = []
             for (idx, b) in bots.enumerated() {
                 if Self.containsCaseInsensitive(b.displayName, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) ||
-                    Self.containsCaseInsensitive(b.trimmedTag, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) ||
+                    (b.tag.map { Self.containsCaseInsensitive($0, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) } ?? false) ||
                     Self.containsCaseInsensitive(b.id, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) ||
                     (b.description.map { Self.containsCaseInsensitive($0, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) } ?? false) {
                     matched.append(ResolvedBotItem(rawIndex: idx, bot: b))

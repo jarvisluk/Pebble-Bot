@@ -237,7 +237,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var lastMessage: ChatMessage? = nil
     var composerPrediction: ComposerPrediction? = nil
     var routineErrorCount: Int?
-    var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
+    var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { guard let tag, !tag.isEmpty else { return "" }; let u = tag.utf8; if let f = u.first, let l = u.last, f > 0x20 && f < 0x80 && l > 0x20 && l < 0x80 { return tag }; return tag.trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
 }
 struct MessageMedia: Codable, Identifiable, Hashable {
     var id: String; var kind: String?; var url: String; var mimeType: String?; var name: String?; var alt: String?; var size: Int64?
