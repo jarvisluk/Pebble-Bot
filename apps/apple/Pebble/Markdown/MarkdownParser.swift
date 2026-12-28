@@ -133,6 +133,7 @@ extension MarkdownText {
         parsedCache.removeAllObjects()
         streamParseCache.clear()
         clearInlineCache()
+        clearMathRenderCache()
     }
     @inline(__always)
     private static func containsUTF8Byte(_ s: String, _ target: UInt8) -> Bool {

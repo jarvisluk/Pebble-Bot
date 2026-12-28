@@ -97,6 +97,14 @@ struct PreviewAndMarkdownInlinePerfTests {
         let unmatchedImgsOut = String(MarkdownText.buildInlineAttributed(unmatchedImgs, palette: palette, baseColor: palette.text, colorTag: 1, useCache: false).characters)
         expect(unmatchedImgsOut == unmatchedImgs, "unmatched image parens preserved verbatim")
 
+        let unmatchedLinksWithClose = String(repeating: "[x](y ", count: 800) + ")"
+        let unmatchedLinksWithCloseOut = String(MarkdownText.buildInlineAttributed(unmatchedLinksWithClose, palette: palette, baseColor: palette.text, colorTag: 1, useCache: false).characters)
+        expect(unmatchedLinksWithCloseOut == unmatchedLinksWithClose, "unmatched link parens with trailing ')' preserved verbatim")
+
+        let unmatchedImgsWithClose = String(repeating: "![x](y ", count: 800) + ")"
+        let unmatchedImgsWithCloseOut = String(MarkdownText.buildInlineAttributed(unmatchedImgsWithClose, palette: palette, baseColor: palette.text, colorTag: 1, useCache: false).characters)
+        expect(unmatchedImgsWithCloseOut == unmatchedImgsWithClose, "unmatched image parens with trailing ')' preserved verbatim")
+
         let nextLineLink = MarkdownText.buildInlineAttributed("[x](y\n[docs](https://example.com)", palette: palette, baseColor: palette.text, colorTag: 1, useCache: false)
         expect(nextLineLink.runs.contains { $0.link?.absoluteString == "https://example.com" }, "link on next line after unmatched paren still links")
 

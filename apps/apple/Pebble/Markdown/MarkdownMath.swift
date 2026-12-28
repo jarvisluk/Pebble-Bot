@@ -66,10 +66,20 @@ private struct MathRenderCacheKey: Hashable {
 private let mathRenderCacheLock = NSLock()
 private var mathRenderCache: [MathRenderCacheKey: AttributedString] = [:]
 private let mathRenderCacheLimit = 1024
-internal func resetMathRenderCacheForTesting() {
+internal func clearMathRenderCache() {
     mathRenderCacheLock.lock()
     mathRenderCache.removeAll(keepingCapacity: true)
     mathRenderCacheLock.unlock()
+}
+internal func hasCachedMathRender(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false) -> Bool {
+    let key = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, color: baseColor)
+    mathRenderCacheLock.lock()
+    let hit = mathRenderCache[key] != nil
+    mathRenderCacheLock.unlock()
+    return hit
+}
+internal func resetMathRenderCacheForTesting() {
+    clearMathRenderCache()
 }
 @inline(__always) private func isASCIILetterByte(_ b: UInt8) -> Bool {
     (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)

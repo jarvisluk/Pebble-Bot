@@ -299,8 +299,38 @@ extension MarkdownText {
         return false
     }
     private static func findClosingHTMLTagUTF8(_ u: String.UTF8View, from start: String.Index, tagBytes: [UInt8]) -> (closeStart: String.Index, closeEnd: String.Index)? {
-        let end = u.endIndex
         let tagLen = tagBytes.count
+        if tagLen > 0, let fast: (Int, Int)? = u.withContiguousStorageIfAvailable({ buf -> (Int, Int)? in
+            guard let base = buf.baseAddress else { return nil }
+            let n = buf.count
+            var pos = u.distance(from: u.startIndex, to: start)
+            while pos < n {
+                guard let hit = memchr(base.advanced(by: pos), 0x3C /* < */, n - pos) else { return nil }
+                let idx = UnsafePointer<UInt8>(hit.assumingMemoryBound(to: UInt8.self)) - base
+                let afterLt = idx &+ 1
+                if afterLt < n && base[afterLt] == 0x2F /* / */ {
+                    let p = afterLt &+ 1
+                    let closeGt = p &+ tagLen
+                    if closeGt < n && base[closeGt] == 0x3E /* > */ {
+                        var matched = true
+                        for k in 0..<tagLen {
+                            if asciiLowerByte(base[p &+ k]) != tagBytes[k] { matched = false; break }
+                        }
+                        if matched {
+                            return (idx, closeGt &+ 1)
+                        }
+                    }
+                }
+                pos = afterLt
+            }
+            return nil
+        }) {
+            if let (cs, ce) = fast {
+                return (u.index(u.startIndex, offsetBy: cs), u.index(u.startIndex, offsetBy: ce))
+            }
+            return nil
+        }
+        let end = u.endIndex
         var j = start
         while j < end {
             if u[j] == 0x3C /* < */ {
@@ -499,6 +529,30 @@ extension MarkdownText {
         var noCloseBracketBefore: String.Index? = nil
         // Index up to which no closing ')' exists on the current line (avoids O(N^2) rescan on unmatched '(' runs).
         var noCloseParenBefore: String.Index? = nil
+        // Lazily computed per-line '(' -> ')' match map when a line contains ')' yet has unmatched '(' opens.
+        var lineParenCacheRange: Range<String.Index>? = nil
+        var lineParenMatches: [String.Index: String.Index] = [:]
+        @inline(__always)
+        func resolveMatchingParen(openIdx: String.Index) -> String.Index? {
+            if let range = lineParenCacheRange, range.contains(openIdx) {
+                return lineParenMatches[openIdx]
+            }
+            if let stop = noCloseParenBefore, openIdx < stop {
+                return nil
+            }
+            let parenScan = findMatchingParenWithCloseTrackUTF8(src, u, openIdx: openIdx)
+            if let found = parenScan.found {
+                return found
+            }
+            if let stop = parenScan.noCloseParenBefore {
+                noCloseParenBefore = stop
+            } else {
+                let built = buildLineParenMatchMapUTF8(src, u, from: openIdx)
+                lineParenCacheRange = openIdx..<built.lineEnd
+                lineParenMatches = built.matches
+            }
+            return nil
+        }
         @inline(__always)
         func commitPlainRun(upTo limit: String.Index) {
             if let start = plainRunStart {
@@ -700,10 +754,8 @@ extension MarkdownText {
                         let scan = findSingleByteWithLineStopUTF8(src, u, from: afterBracket, target: 0x5D /* ] */)
                         if let closeB = scan.found {
                             let afterCloseB = u.index(after: closeB)
-                            if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */,
-                               noCloseParenBefore == nil || afterCloseB >= noCloseParenBefore! {
-                                let parenScan = findMatchingParenWithCloseTrackUTF8(src, u, openIdx: afterCloseB)
-                                if let closeP = parenScan.found {
+                            if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */ {
+                                if let closeP = resolveMatchingParen(openIdx: afterCloseB) {
                                     var altStart = afterBracket
                                     var altEnd = closeB
                                     while altStart < altEnd && isWhitespaceAt(src, u, altStart) { altStart = u[altStart] < 0x80 ? u.index(after: altStart) : src.index(after: altStart) }
@@ -731,8 +783,6 @@ extension MarkdownText {
                                     result.append(imgAttr)
                                     i = u.index(after: closeP)
                                     continue
-                                } else if let stop = parenScan.noCloseParenBefore {
-                                    noCloseParenBefore = stop
                                 }
                             }
                         } else {
@@ -776,10 +826,8 @@ extension MarkdownText {
                     let scan = findSingleByteWithLineStopUTF8(src, u, from: i1, target: 0x5D /* ] */)
                     if let closeB = scan.found {
                         let afterCloseB = u.index(after: closeB)
-                        if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */,
-                           noCloseParenBefore == nil || afterCloseB >= noCloseParenBefore! {
-                            let parenScan = findMatchingParenWithCloseTrackUTF8(src, u, openIdx: afterCloseB)
-                            if let closeP = parenScan.found {
+                        if afterCloseB < end && u[afterCloseB] == 0x28 /* ( */ {
+                            if let closeP = resolveMatchingParen(openIdx: afterCloseB) {
                                 let label = String(src[i1..<closeB])
                                 let rawTarget = String(src[u.index(after: afterCloseB)..<closeP])
                                 let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget)
@@ -795,8 +843,6 @@ extension MarkdownText {
                                     i = u.index(after: closeP)
                                     continue
                                 }
-                            } else if let stop = parenScan.noCloseParenBefore {
-                                noCloseParenBefore = stop
                             }
                         }
                     } else {
@@ -1093,6 +1139,34 @@ extension MarkdownText {
             i = u.index(after: i)
         }
         return (nil, sawClose ? nil : end)
+    }
+    private static func buildLineParenMatchMapUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index) -> (lineEnd: String.Index, matches: [String.Index: String.Index]) {
+        let end = u.endIndex
+        var matches: [String.Index: String.Index] = [:]
+        var stack: [String.Index] = []
+        var i = start
+        while i < end {
+            let b = u[i]
+            if b == 0x5C /* \ */ {
+                let next = u.index(after: i)
+                if next < end {
+                    i = u[next] < 0x80 ? u.index(after: next) : src.index(after: next)
+                    continue
+                }
+            }
+            if b == 0x0A /* \n */ {
+                return (u.index(after: i), matches)
+            }
+            if b == 0x28 /* ( */ {
+                stack.append(i)
+            } else if b == 0x29 /* ) */ {
+                if let open = stack.popLast() {
+                    matches[open] = i
+                }
+            }
+            i = u.index(after: i)
+        }
+        return (end, matches)
     }
     private static func findClosingDelimUTF8(_ src: String, _ u: String.UTF8View, from start: String.Index, delimByte: UInt8, count: Int, checkWord: Bool) -> String.Index? {
         let startOffset = u.distance(from: u.startIndex, to: start)
