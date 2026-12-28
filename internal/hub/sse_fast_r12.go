@@ -276,6 +276,8 @@ func appendEventSuffixFast(dst []byte, evt Event) ([]byte, bool) {
 		} else {
 			dst = appendTaskToolUsePayloadJSON(dst, p)
 		}
+	case nil:
+		dst = append(dst, "null"...)
 	case map[string]any:
 		var ok bool
 		dst, ok = appendSimpleMapJSON(dst, p)

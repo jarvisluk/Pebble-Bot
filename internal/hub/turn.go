@@ -782,11 +782,16 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 	return formatSeedMessageLineInLocation(m, time.Local)
 }
 func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) string {
-	var ts string
+	var tsBuf [32]byte
+	var tsBytes []byte
 	if parsed, ok := parseTimestamp(m.CreatedAt); ok {
-		ts = formatMessageTimestamp(parsed, loc)
+		if loc == nil {
+			loc = time.Local
+		}
+		tsBytes = parsed.In(loc).AppendFormat(tsBuf[:0], "01-02 15:04 MST")
 	}
 	speaker := m.Role
+	speakerPrefix := ""
 	switch m.Role {
 	case "agent_reply":
 		speaker = "assistant"
@@ -796,23 +801,44 @@ func formatSeedMessageLineInLocation(m state.ChatMessage, loc *time.Location) st
 		}
 	case "bot_out":
 		if m.To != "" {
-			speaker = "assistant->" + m.To
+			speakerPrefix = "assistant->"
+			speaker = m.To
 		}
 	}
-	toolsSuffix := ""
-	if summary := formatCompactToolSummary(m.Tools); summary != "" {
-		toolsSuffix = " [tools: " + summary + "]"
-	}
+	toolSummary := formatCompactToolSummary(m.Tools)
 	text := collapseLargeFencedBlocksForSeed(strings.TrimSpace(m.Text), seedFencedBlockMaxRunes)
 	if strings.HasPrefix(strings.TrimSpace(m.From), "routine:") {
 		text = compactRoutineTextForContext(text)
 	} else {
 		text = truncateRunes(text, seedMessageMaxRunes)
 	}
-	if ts != "" {
-		return fmt.Sprintf("- [%s] %s%s: %s", ts, speaker, toolsSuffix, text)
+	n := 4 + len(speakerPrefix) + len(speaker) + len(text)
+	if len(tsBytes) > 0 {
+		n += 3 + len(tsBytes)
 	}
-	return fmt.Sprintf("- %s%s: %s", speaker, toolsSuffix, text)
+	if toolSummary != "" {
+		n += 10 + len(toolSummary)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteString("- ")
+	if len(tsBytes) > 0 {
+		b.WriteByte('[')
+		b.Write(tsBytes)
+		b.WriteString("] ")
+	}
+	if speakerPrefix != "" {
+		b.WriteString(speakerPrefix)
+	}
+	b.WriteString(speaker)
+	if toolSummary != "" {
+		b.WriteString(" [tools: ")
+		b.WriteString(toolSummary)
+		b.WriteByte(']')
+	}
+	b.WriteString(": ")
+	b.WriteString(text)
+	return b.String()
 }
 
 const (
@@ -935,6 +961,7 @@ func collapseLargeFencedBlocksForSeed(s string, maxBlockRunes int) string {
 		return s
 	}
 	var out strings.Builder
+	var numBuf [20]byte
 	rest := s
 	for {
 		start := strings.Index(rest, "```")
@@ -958,11 +985,13 @@ func collapseLargeFencedBlocksForSeed(s string, maxBlockRunes int) string {
 		}
 		blockContent := body[:end]
 		if n := utf8.RuneCountInString(blockContent); n > maxBlockRunes {
+			out.WriteString("```")
 			if lang != "" {
-				fmt.Fprintf(&out, "```%s\n[omitted %d chars of output]\n```", lang, n)
-			} else {
-				fmt.Fprintf(&out, "```\n[omitted %d chars of output]\n```", n)
+				out.WriteString(lang)
 			}
+			out.WriteString("\n[omitted ")
+			out.Write(strconv.AppendInt(numBuf[:0], int64(n), 10))
+			out.WriteString(" chars of output]\n```")
 		} else {
 			out.WriteString(rest[start : start+3+nl+1+end+3])
 		}
@@ -990,6 +1019,7 @@ func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars
 	}
 	var keptRev []string
 	used := 0
+	totalBytes := len(header)
 	for i := len(msgs) - 1; i >= 0; i-- {
 		line := formatSeedMessageLine(msgs[i])
 		need := utf8.RuneCountInString(line)
@@ -998,22 +1028,27 @@ func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars
 		}
 		if used+need > budget {
 			if len(keptRev) == 0 {
-				keptRev = append(keptRev, truncateRunes(line, budget))
+				trunc := truncateRunes(line, budget)
+				keptRev = append(keptRev, trunc)
+				totalBytes += 1 + len(trunc)
 			}
 			break
 		}
 		keptRev = append(keptRev, line)
+		totalBytes += 1 + len(line)
 		used += need
 	}
 	if len(keptRev) == 0 {
 		return "", 0
 	}
-	lines := make([]string, 0, len(keptRev)+1)
-	lines = append(lines, header)
+	var b strings.Builder
+	b.Grow(totalBytes)
+	b.WriteString(header)
 	for i := len(keptRev) - 1; i >= 0; i-- {
-		lines = append(lines, keptRev[i])
+		b.WriteByte('\n')
+		b.WriteString(keptRev[i])
 	}
-	return strings.Join(lines, "\n"), len(keptRev)
+	return b.String(), len(keptRev)
 }
 
 type harnessHandoffKind int
@@ -1898,7 +1933,7 @@ func formatToolCounts(order []string, counts map[string]int) []string {
 	out := make([]string, 0, len(order))
 	for _, name := range order {
 		if n := counts[name]; n > 1 {
-			out = append(out, fmt.Sprintf("%s×%d", name, n))
+			out = append(out, name+"×"+strconv.Itoa(n))
 		} else {
 			out = append(out, name)
 		}

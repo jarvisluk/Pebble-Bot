@@ -557,7 +557,8 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	if header == "" {
 		header = "[Recent conversation window]"
 	}
-	budget := maxChars - utf8.RuneCountInString(header) - 1
+	headerLen := utf8.RuneCountInString(header)
+	budget := maxChars - headerLen - 1
 	if budget <= 0 {
 		return "", 0
 	}
@@ -651,12 +652,14 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	}
 	outLines := make([]string, 0, selectedCount+2)
 	outLines = append(outLines, header)
+	selectedChars := headerLen
 	var omittedIDs []string
 	var omittedMsgs []state.ChatMessage
 	omittedInWindow := 0
 	for i, m := range candidates {
 		if selected[i] {
 			outLines = append(outLines, lines[i])
+			selectedChars += 1 + lens[i]
 			continue
 		}
 		omittedInWindow++
@@ -669,8 +672,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 		totalOmitted += opts.TotalBefore - len(candidates)
 	}
 	if totalOmitted > 0 {
-		currentLen := utf8.RuneCountInString(strings.Join(outLines, "\n"))
-		if remain := maxChars - currentLen - 1; remain > 40 {
+		if remain := maxChars - selectedChars - 1; remain > 40 {
 			pointer := formatOmittedHandoffCatalogInLocation(opts.SessionID, totalOmitted, omittedMsgs, omittedIDs, remain, opts.Loc)
 			if utf8.RuneCountInString(pointer) > remain {
 				pointer = truncateRunes(pointer, remain)
@@ -699,21 +701,48 @@ func formatOmittedHandoffCatalogInLocation(sessionID string, totalOmitted int, o
 		if isHandoffUserRole(m.Role) {
 			role = "User"
 		}
-		ts := ""
+		var tsBuf [32]byte
+		var tsBytes []byte
 		if parsed, ok := parseTimestamp(m.CreatedAt); ok {
-			ts = "[" + formatMessageTimestamp(parsed, loc) + "] "
+			l := loc
+			if l == nil {
+				l = time.Local
+			}
+			tsBytes = parsed.In(l).AppendFormat(tsBuf[:0], "01-02 15:04 MST")
 		}
 		summary := firstLineSummary(txt, handoffCatalogEntryMaxRune)
-		toolPart := ""
-		if summary := formatCompactToolSummary(m.Tools); summary != "" {
-			toolPart = " | tools: " + summary
+		toolSummary := formatCompactToolSummary(m.Tools)
+		n := 4 + len(role) + len(summary)
+		if len(tsBytes) > 0 {
+			n += 3 + len(tsBytes)
 		}
-		idPart := ""
+		if toolSummary != "" {
+			n += 10 + len(toolSummary)
+		}
 		if m.ID != "" {
-			idPart = " (id=" + m.ID + ")"
+			n += 5 + len(m.ID)
 		}
-		line := fmt.Sprintf("- %s%s: %s%s%s", ts, role, summary, toolPart, idPart)
-		entries = append(entries, line)
+		var lb strings.Builder
+		lb.Grow(n)
+		lb.WriteString("- ")
+		if len(tsBytes) > 0 {
+			lb.WriteByte('[')
+			lb.Write(tsBytes)
+			lb.WriteString("] ")
+		}
+		lb.WriteString(role)
+		lb.WriteString(": ")
+		lb.WriteString(summary)
+		if toolSummary != "" {
+			lb.WriteString(" | tools: ")
+			lb.WriteString(toolSummary)
+		}
+		if m.ID != "" {
+			lb.WriteString(" (id=")
+			lb.WriteString(m.ID)
+			lb.WriteByte(')')
+		}
+		entries = append(entries, lb.String())
 	}
 	if len(entries) == 0 {
 		return base
