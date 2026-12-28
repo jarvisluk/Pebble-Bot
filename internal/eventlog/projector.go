@@ -606,24 +606,24 @@ func deterministicProjectConflictID(projectID, existingRoot, incomingRoot string
 	h := blake2b.Sum256([]byte(strings.TrimSpace(projectID) + "|" + strings.ToLower(strings.TrimSpace(existingRoot)) + "|" + strings.ToLower(strings.TrimSpace(incomingRoot)) + "|" + hex.EncodeToString(incomingEventID[:])))
 	return "prjcf_" + hex.EncodeToString(h[:8])
 }
-func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) error {
+func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) (bool, error) {
 	entityType, ok := projectedEntityType(ev.Kind)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	payload, err := DecodeEntityPayload(ev.Payload)
 	zzIf(err != nil, func() { payload = EntityPayload{Data: ev.Payload} })
 	entityID := payload.EntityID
 	zzIf(entityID == "", func() { entityID = deriveEntityID(entityType, ev.StreamID) })
 	if entityID == "" {
-		return nil
+		return false, nil
 	}
 	zzIf(strings.HasSuffix(ev.Kind, ".deleted") || strings.HasSuffix(ev.Kind, ".tombstone"), func() { payload.Deleted = true })
 	inRoot, inOrigin, inData := strings.ToLower(strings.TrimSpace(payload.RootCommit)), strings.TrimSpace(payload.OriginHost), payload.Data
 	zzIf(inData == nil, func() { inData = []byte{} })
 	cur, exists, err := loadEntityTx(ctx, tx, entityType, entityID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !exists {
 		delInt := zzPick(payload.Deleted, 1, 0)
@@ -637,7 +637,7 @@ func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) error {
 		`,
 			entityType, entityID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer[:], ev.ID[:], inOrigin, inRoot, delInt, inData,
 		)
-		return err
+		return err == nil, err
 	}
 	if entityType == EntityTypeProject && cur.RootCommit != "" && inRoot != "" && !strings.EqualFold(cur.RootCommit, inRoot) {
 		conflictID := deterministicProjectConflictID(entityID, cur.RootCommit, inRoot, ev.ID)
@@ -653,7 +653,7 @@ func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) error {
 		`,
 			conflictID, entityID, cur.RootCommit, inRoot, cur.EventID[:], ev.ID[:], cur.AuthorPeer[:], ev.AuthorPeer[:], cur.OriginHost, inOrigin, ev.HLC.PhysicalMs, ev.HLC.Logical, inData, time.Now().UTC().UnixMilli(),
 		)
-		return err
+		return false, err
 	}
 	cmp := ev.HLC.Compare(cur.HLC)
 	if cmp < 0 {
@@ -661,13 +661,13 @@ func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) error {
 			_, err := tx.ExecContext(ctx, `
 				UPDATE lww_entities SET root_commit = ? WHERE entity_type = ? AND entity_id = ?
 			`, inRoot, entityType, entityID)
-			return err
+			return err == nil, err
 		}
-		return nil
+		return false, nil
 	}
 	if cmp == 0 {
 		if !(payload.Deleted && !cur.Deleted) {
-			return nil
+			return false, nil
 		}
 	}
 	nextRoot := inRoot
@@ -683,7 +683,7 @@ func projectEventTx(ctx context.Context, tx *sql.Tx, ev Event) error {
 	`,
 		ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer[:], ev.ID[:], inOrigin, nextRoot, delInt, inData, entityType, entityID,
 	)
-	return err
+	return err == nil, err
 }
 func scanEntityRow(scanner interface{ Scan(...any) error }) (EntityState, error) {
 	var st EntityState
@@ -737,14 +737,16 @@ type cachedEntityState struct {
 }
 
 type batchProjector struct {
-	tx           *sql.Tx
-	assumeEmpty  bool
-	cache        map[entityKey]*cachedEntityState
-	order        []entityKey
-	selectStmt   *sql.Stmt
-	insertStmt   *sql.Stmt
-	updateStmt   *sql.Stmt
-	conflictStmt *sql.Stmt
+	tx               *sql.Tx
+	assumeEmpty      bool
+	deferConflicts   bool
+	pendingConflicts []ProjectConflict
+	cache            map[entityKey]*cachedEntityState
+	order            []entityKey
+	selectStmt       *sql.Stmt
+	insertStmt       *sql.Stmt
+	updateStmt       *sql.Stmt
+	conflictStmt     *sql.Stmt
 }
 
 func newBatchProjector(tx *sql.Tx, assumeEmpty bool) *batchProjector {
@@ -806,10 +808,10 @@ func (bp *batchProjector) getOrLoad(ctx context.Context, key entityKey) (*cached
 	return ent, nil
 }
 
-func (bp *batchProjector) project(ctx context.Context, ev Event) error {
+func (bp *batchProjector) project(ctx context.Context, ev Event) (bool, error) {
 	entityType, ok := projectedEntityType(ev.Kind)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	payload, err := DecodeEntityPayload(ev.Payload)
 	if err != nil {
@@ -820,7 +822,7 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) error {
 		entityID = deriveEntityID(entityType, ev.StreamID)
 	}
 	if entityID == "" {
-		return nil
+		return false, nil
 	}
 	if strings.HasSuffix(ev.Kind, ".deleted") || strings.HasSuffix(ev.Kind, ".tombstone") {
 		payload.Deleted = true
@@ -834,7 +836,7 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) error {
 	key := entityKey{entityType: entityType, entityID: entityID}
 	ent, err := bp.getOrLoad(ctx, key)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ent.exists {
 		ent.state = EntityState{
@@ -850,10 +852,29 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) error {
 		}
 		ent.exists = true
 		ent.dirty = true
-		return nil
+		return true, nil
 	}
 	cur := ent.state
 	if entityType == EntityTypeProject && cur.RootCommit != "" && inRoot != "" && !strings.EqualFold(cur.RootCommit, inRoot) {
+		conflictID := deterministicProjectConflictID(entityID, cur.RootCommit, inRoot, ev.ID)
+		if bp.deferConflicts {
+			bp.pendingConflicts = append(bp.pendingConflicts, ProjectConflict{
+				ConflictID:      conflictID,
+				ProjectID:       entityID,
+				ExistingRoot:    cur.RootCommit,
+				IncomingRoot:    inRoot,
+				ExistingEventID: cur.EventID,
+				IncomingEventID: ev.ID,
+				ExistingAuthor:  cur.AuthorPeer,
+				IncomingAuthor:  ev.AuthorPeer,
+				ExistingOrigin:  cur.OriginHost,
+				IncomingOrigin:  inOrigin,
+				IncomingHLC:     ev.HLC,
+				IncomingData:    append([]byte(nil), inData...),
+				CreatedMs:       time.Now().UTC().UnixMilli(),
+			})
+			return false, nil
+		}
 		if bp.conflictStmt == nil {
 			st, err := bp.tx.PrepareContext(ctx, `
 				INSERT OR IGNORE INTO project_conflicts(
@@ -864,11 +885,10 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) error {
 				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
 			`)
 			if err != nil {
-				return err
+				return false, err
 			}
 			bp.conflictStmt = st
 		}
-		conflictID := deterministicProjectConflictID(entityID, cur.RootCommit, inRoot, ev.ID)
 		_, err := bp.conflictStmt.ExecContext(
 			ctx,
 			conflictID, entityID, cur.RootCommit, inRoot,
@@ -876,19 +896,20 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) error {
 			cur.OriginHost, inOrigin, ev.HLC.PhysicalMs, ev.HLC.Logical,
 			inData, time.Now().UTC().UnixMilli(),
 		)
-		return err
+		return false, err
 	}
 	cmp := ev.HLC.Compare(cur.HLC)
 	if cmp < 0 {
 		if entityType == EntityTypeProject && cur.RootCommit == "" && inRoot != "" {
 			ent.state.RootCommit = inRoot
 			ent.dirty = true
+			return true, nil
 		}
-		return nil
+		return false, nil
 	}
 	if cmp == 0 {
 		if !(payload.Deleted && !cur.Deleted) {
-			return nil
+			return false, nil
 		}
 	}
 	nextRoot := inRoot
@@ -907,10 +928,39 @@ func (bp *batchProjector) project(ctx context.Context, ev Event) error {
 		Data:       inData,
 	}
 	ent.dirty = true
-	return nil
+	return true, nil
 }
 
 func (bp *batchProjector) flush(ctx context.Context) error {
+	if len(bp.pendingConflicts) > 0 {
+		if bp.conflictStmt == nil {
+			st, err := bp.tx.PrepareContext(ctx, `
+				INSERT OR IGNORE INTO project_conflicts(
+					conflict_id, project_id, existing_root, incoming_root,
+					existing_event_id, incoming_event_id, existing_author, incoming_author,
+					existing_origin, incoming_origin, incoming_hlc_ms, incoming_hlc_seq,
+					incoming_data, resolved, created_ms
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+			`)
+			if err != nil {
+				return err
+			}
+			bp.conflictStmt = st
+		}
+		for i := range bp.pendingConflicts {
+			c := &bp.pendingConflicts[i]
+			if _, err := bp.conflictStmt.ExecContext(
+				ctx,
+				c.ConflictID, c.ProjectID, c.ExistingRoot, c.IncomingRoot,
+				c.ExistingEventID[:], c.IncomingEventID[:], c.ExistingAuthor[:], c.IncomingAuthor[:],
+				c.ExistingOrigin, c.IncomingOrigin, c.IncomingHLC.PhysicalMs, c.IncomingHLC.Logical,
+				c.IncomingData, c.CreatedMs,
+			); err != nil {
+				return err
+			}
+		}
+		bp.pendingConflicts = nil
+	}
 	for _, key := range bp.order {
 		ent := bp.cache[key]
 		if ent == nil || !ent.dirty || !ent.exists {
@@ -1199,36 +1249,52 @@ func (l *Log) RebuildProjections(ctx context.Context) error {
 	rows, err := tx.QueryContext(
 		ctx,
 		`
-		SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
+		SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload
 		FROM events
+		WHERE kind LIKE 'bot.%'
+		   OR kind LIKE 'project.%'
+		   OR kind LIKE 'msg.%'
+		   OR kind LIKE 'task.%'
+		   OR kind LIKE 'compaction_block.%'
 		ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC
 	`,
 	)
 	if err != nil {
 		return err
 	}
-	var all []Event
-	var idBytes, peerBytes sql.RawBytes
+	bp := newBatchProjector(tx, true)
+	bp.deferConflicts = true
+	defer bp.Close()
+	var (
+		ev        Event
+		idBytes   sql.RawBytes
+		peerBytes sql.RawBytes
+		hlcSeq    int64
+	)
 	for rows.Next() {
-		ev, err := scanEventRows(rows, &idBytes, &peerBytes)
-		if err != nil {
+		ev.Payload = nil
+		if err := rows.Scan(&idBytes, &ev.StreamID, &ev.HLC.PhysicalMs, &hlcSeq, &peerBytes, &ev.Kind, &ev.Payload); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		all = append(all, ev)
+		if len(idBytes) != 32 || len(peerBytes) != 32 {
+			_ = rows.Close()
+			return fmt.Errorf("corrupt event key lengths: id=%d peer=%d", len(idBytes), len(peerBytes))
+		}
+		copy(ev.ID[:], idBytes)
+		copy(ev.AuthorPeer[:], peerBytes)
+		ev.HLC.Logical = uint32(hlcSeq)
+		ev.HLC.Peer = ev.AuthorPeer
+		if _, err := bp.project(ctx, ev); err != nil {
+			_ = rows.Close()
+			return err
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
 		return err
 	}
 	_ = rows.Close()
-	bp := newBatchProjector(tx, true)
-	defer bp.Close()
-	for _, ev := range all {
-		if err := bp.project(ctx, ev); err != nil {
-			return err
-		}
-	}
 	if err := bp.flush(ctx); err != nil {
 		return err
 	}

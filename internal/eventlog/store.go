@@ -171,17 +171,20 @@ func SignEvent(priv ed25519.PrivateKey, streamID string, hlc HLC, kind string, p
 	if len(priv) != ed25519.PrivateKeySize {
 		return Event{}, ErrInvalidPrivateKey
 	}
-	streamID = strings.TrimSpace(streamID)
-	kind = strings.TrimSpace(kind)
-	if streamID == "" || kind == "" {
-		return Event{}, fmt.Errorf("%w: stream_id and kind must be non-empty", ErrInvalidEvent)
-	}
 	pub, ok := priv.Public().(ed25519.PublicKey)
 	if !ok || len(pub) != ed25519.PublicKeySize {
 		return Event{}, ErrInvalidPrivateKey
 	}
 	var author [32]byte
 	copy(author[:], pub)
+	return signEventWithPeer(priv, author, streamID, hlc, kind, payload)
+}
+func signEventWithPeer(priv ed25519.PrivateKey, author [32]byte, streamID string, hlc HLC, kind string, payload []byte) (Event, error) {
+	streamID = strings.TrimSpace(streamID)
+	kind = strings.TrimSpace(kind)
+	if streamID == "" || kind == "" {
+		return Event{}, fmt.Errorf("%w: stream_id and kind must be non-empty", ErrInvalidEvent)
+	}
 	hlc.Peer = author
 	payloadCopy := make([]byte, len(payload))
 	copy(payloadCopy, payload)
@@ -428,6 +431,7 @@ type Log struct {
 	subs           map[uint64]*subscriber
 	closeMu        sync.Mutex
 	closed         bool
+	closedAtomic   atomic.Bool
 	eventCount     atomic.Int64
 	localAppendGen atomic.Uint64
 	idIdx          idIndex
@@ -614,6 +618,7 @@ func (l *Log) Close() error {
 		return nil
 	}
 	l.closed = true
+	l.closedAtomic.Store(true)
 	l.closeMu.Unlock()
 	l.subMu.Lock()
 	for id, sub := range l.subs {
@@ -635,13 +640,7 @@ func (l *Log) Close() error {
 	return closeErr
 }
 func (l *Log) ensureOpen() error {
-	if l == nil {
-		return ErrLogClosed
-	}
-	l.closeMu.Lock()
-	closed := l.closed
-	l.closeMu.Unlock()
-	if closed {
+	if l == nil || l.closedAtomic.Load() {
 		return ErrLogClosed
 	}
 	return nil
@@ -701,7 +700,7 @@ func (l *Log) AppendLocal(ctx context.Context, streamID, kind string, payload []
 		return Event{}, err
 	}
 	hlc := l.clock.Now()
-	ev, err := SignEvent(l.privKey, streamID, hlc, kind, payload)
+	ev, err := signEventWithPeer(l.privKey, l.peerID, streamID, hlc, kind, payload)
 	if err != nil {
 		return Event{}, err
 	}
@@ -725,7 +724,7 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 	signed := make([]Event, len(items))
 	for i, item := range items {
 		hlc := l.clock.Now()
-		ev, err := SignEvent(l.privKey, item.StreamID, hlc, item.Kind, item.Payload)
+		ev, err := signEventWithPeer(l.privKey, l.peerID, item.StreamID, hlc, item.Kind, item.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -747,6 +746,7 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 	bp := newBatchProjector(tx, false)
 	defer bp.Close()
 	newlyInserted := make([]Event, 0, len(signed))
+	anyProjected := false
 	for _, ev := range signed {
 		payload := ev.Payload
 		if payload == nil {
@@ -763,8 +763,12 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 		if affected == 0 {
 			continue
 		}
-		if err := bp.project(ctx, ev); err != nil {
+		projected, err := bp.project(ctx, ev)
+		if err != nil {
 			return nil, fmt.Errorf("project local event %s: %w", ev.IDHex(), err)
+		}
+		if projected {
+			anyProjected = true
 		}
 		newlyInserted = append(newlyInserted, ev)
 	}
@@ -775,7 +779,9 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 		return nil, fmt.Errorf("commit local event batch tx: %w", err)
 	}
 	if len(newlyInserted) > 0 {
-		l.invalidateEntityCache()
+		if anyProjected {
+			l.invalidateEntityCache()
+		}
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
@@ -923,6 +929,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	bp := newBatchProjector(tx, false)
 	defer bp.Close()
 	var newlyInserted []Event
+	anyProjected := false
 	for _, ev := range newEvents {
 		if _, err := l.clock.Observe(ev.HLC); err != nil {
 			return nil, err
@@ -942,8 +949,12 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		if affected == 0 {
 			continue
 		}
-		if err := bp.project(ctx, ev); err != nil {
+		projected, err := bp.project(ctx, ev)
+		if err != nil {
 			return nil, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
+		}
+		if projected {
+			anyProjected = true
 		}
 		newlyInserted = append(newlyInserted, ev)
 	}
@@ -954,7 +965,9 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		return nil, fmt.Errorf("commit event batch tx: %w", err)
 	}
 	if len(newlyInserted) > 0 {
-		l.invalidateEntityCache()
+		if anyProjected {
+			l.invalidateEntityCache()
+		}
 		l.eventCount.Add(int64(len(newlyInserted)))
 		l.localAppendGen.Add(1)
 		ids := make([][32]byte, len(newlyInserted))
@@ -1015,13 +1028,16 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 			return false, err
 		}
 	}
-	if err := projectEventTx(ctx, tx, ev); err != nil {
+	projected, err := projectEventTx(ctx, tx, ev)
+	if err != nil {
 		return false, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit event tx: %w", err)
 	}
-	l.invalidateEntityCache()
+	if projected {
+		l.invalidateEntityCache()
+	}
 	l.eventCount.Add(1)
 	l.idIdx.add(ev.ID)
 	return true, nil
