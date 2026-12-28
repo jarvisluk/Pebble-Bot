@@ -2,6 +2,7 @@ package state
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -206,6 +207,19 @@ func (s *MessageStore) Append(msg ChatMessage) (ChatMessage, error) {
 	}
 	return msg, nil
 }
+func safeJSONLNeedle(s string) ([]byte, bool) {
+	if s == "" {
+		return nil, false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return nil, false
+		}
+	}
+	return []byte(s), true
+}
+
 func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,9 +231,44 @@ func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 		return nil, err
 	}
 	defer f.Close()
-	var all []ChatMessage
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	if limit > 0 {
+		ring := make([]ChatMessage, limit)
+		head, count := 0, 0
+		for sc.Scan() {
+			raw := sc.Bytes()
+			if len(raw) == 0 {
+				continue
+			}
+			var m ChatMessage
+			if err := json.Unmarshal(raw, &m); err != nil {
+				continue
+			}
+			if m.Role == "internal" {
+				continue
+			}
+			ring[head] = m
+			head++
+			if head == limit {
+				head = 0
+			}
+			if count < limit {
+				count++
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return nil, err
+		}
+		if count < limit {
+			return ring[:count], nil
+		}
+		out := make([]ChatMessage, limit)
+		n := copy(out, ring[head:])
+		copy(out[n:], ring[:head])
+		return out, nil
+	}
+	var all []ChatMessage
 	for sc.Scan() {
 		raw := sc.Bytes()
 		if len(raw) == 0 {
@@ -234,8 +283,8 @@ func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 		}
 		all = append(all, m)
 	}
-	if limit > 0 && len(all) > limit {
-		all = all[len(all)-limit:]
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 	return all, nil
 }
@@ -250,11 +299,16 @@ func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessag
 		return nil, err
 	}
 	defer f.Close()
-	peerTag, out, sc := "bot:"+peerID, []ChatMessage{}, bufio.NewScanner(f)
+	peerTag := "bot:" + peerID
+	peerNeedle, hasNeedle := safeJSONLNeedle(peerTag)
+	out, sc := []ChatMessage{}, bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		raw := sc.Bytes()
 		if len(raw) == 0 {
+			continue
+		}
+		if hasNeedle && !bytes.Contains(raw, peerNeedle) {
 			continue
 		}
 		var m ChatMessage
@@ -264,6 +318,9 @@ func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessag
 		if (m.Role == "bot_out" || m.Role == "bot_in") && (m.From == peerTag || m.To == peerTag) {
 			out = append(out, m)
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
@@ -286,11 +343,15 @@ func (s *MessageStore) FindByClientMsgID(botID, clientMsgID string) (string, boo
 		return "", false
 	}
 	defer f.Close()
+	needle, hasNeedle := safeJSONLNeedle(clientMsgID)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		raw := sc.Bytes()
 		if len(raw) == 0 {
+			continue
+		}
+		if hasNeedle && !bytes.Contains(raw, needle) {
 			continue
 		}
 		var m ChatMessage

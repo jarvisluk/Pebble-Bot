@@ -1383,9 +1383,89 @@ func sliceCompactionMessages(all []ChatMessage, offset, limit int) []ChatMessage
 	return out
 }
 
+type messageAnchor struct {
+	sessionID string
+	createdAt string
+	rowID     int64
+}
+
+func (s *Store) messageAnchorsBatch(leaves []CompactionBlock) map[string]messageAnchor {
+	seen := make(map[string]struct{}, len(leaves)*2)
+	uids := make([]string, 0, len(leaves)*2)
+	for _, leaf := range leaves {
+		if strings.TrimSpace(leaf.SessionID) == "" {
+			continue
+		}
+		for _, uid := range [2]string{leaf.FromMsgID, leaf.ToMsgID} {
+			uid = strings.TrimSpace(uid)
+			if uid == "" {
+				continue
+			}
+			if _, ok := seen[uid]; ok {
+				continue
+			}
+			seen[uid] = struct{}{}
+			uids = append(uids, uid)
+		}
+	}
+	if len(uids) == 0 {
+		return nil
+	}
+	out := make(map[string]messageAnchor, len(uids))
+	const chunkSize = 500
+	for start := 0; start < len(uids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uids) {
+			end = len(uids)
+		}
+		chunk := uids[start:end]
+		ph := strings.Repeat("?,", len(chunk))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(chunk))
+		for i, u := range chunk {
+			args[i] = u
+		}
+		rows, err := s.reader().Query(
+			`SELECT msg_uid, session_id, created_at, id FROM messages WHERE msg_uid IN (`+ph+`)`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var uid, sid, createdAt string
+			var rowID int64
+			if rows.Scan(&uid, &sid, &createdAt, &rowID) == nil {
+				out[uid] = messageAnchor{sessionID: sid, createdAt: createdAt, rowID: rowID}
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
+}
+
 func (s *Store) loadCompactionBlockMessagesCold(block CompactionBlock) ([]ChatMessage, error) {
 	leaves := s.collectLeafCompactionBlocks(block, map[string]bool{})
-	orClauses := make([]string, 0, len(leaves))
+	var anchors map[string]messageAnchor
+	if len(leaves) > 1 {
+		anchors = s.messageAnchorsBatch(leaves)
+	}
+	lookupAnchor := func(sid, msgUID string) (string, int64, bool) {
+		uid := strings.TrimSpace(msgUID)
+		if uid == "" {
+			return "", 0, false
+		}
+		if len(leaves) > 1 {
+			a, ok := anchors[uid]
+			if !ok || a.sessionID != sid {
+				return "", 0, false
+			}
+			return a.createdAt, a.rowID, true
+		}
+		return s.messageAnchorInSession(sid, uid)
+	}
+
+	clauses := make([]string, 0, len(leaves))
 	args := make([]any, 0, len(leaves)*7)
 
 	for _, leaf := range leaves {
@@ -1396,35 +1476,34 @@ func (s *Store) loadCompactionBlockMessagesCold(block CompactionBlock) ([]ChatMe
 		subConds := []string{"session_id = ?"}
 		subArgs := []any{sid}
 
-		if fromTS, fromID, ok := s.messageAnchorInSession(sid, leaf.FromMsgID); ok {
+		if fromTS, fromID, ok := lookupAnchor(sid, leaf.FromMsgID); ok {
 			subConds = append(subConds, "(created_at, id) >= (?, ?)")
 			subArgs = append(subArgs, fromTS, fromID)
 		}
-		if toTS, toID, ok := s.messageAnchorInSession(sid, leaf.ToMsgID); ok {
+		if toTS, toID, ok := lookupAnchor(sid, leaf.ToMsgID); ok {
 			subConds = append(subConds, "(created_at, id) <= (?, ?)")
 			subArgs = append(subArgs, toTS, toID)
 		}
 
 		if len(subConds) == 1 {
-			orClauses = append(orClauses, subConds[0])
+			clauses = append(clauses, subConds[0])
 		} else {
-			orClauses = append(orClauses, "("+strings.Join(subConds, " AND ")+")")
+			clauses = append(clauses, "("+strings.Join(subConds, " AND ")+")")
 		}
 		args = append(args, subArgs...)
 	}
 
-	if len(orClauses) == 0 {
+	if len(clauses) == 0 {
 		return []ChatMessage{}, nil
 	}
 
-	var whereSQL string
-	if len(orClauses) == 1 {
-		whereSQL = "role NOT IN ('internal', 'context_rotation') AND " + orClauses[0]
+	var selectSQL string
+	if len(clauses) == 1 {
+		selectSQL = `SELECT ` + messageSelectCols + ` FROM messages WHERE role NOT IN ('internal', 'context_rotation') AND ` + clauses[0] + ` ORDER BY created_at ASC, id ASC`
 	} else {
-		whereSQL = "role NOT IN ('internal', 'context_rotation') AND (" + strings.Join(orClauses, " OR ") + ")"
+		// Keep MULTI-INDEX OR (deduplicates by rowid) rather than UNION (deduplicates across all selected columns).
+		selectSQL = `SELECT ` + messageSelectCols + ` FROM messages WHERE role NOT IN ('internal', 'context_rotation') AND (` + strings.Join(clauses, " OR ") + `) ORDER BY created_at ASC, id ASC`
 	}
-
-	selectSQL := `SELECT ` + messageSelectCols + ` FROM messages WHERE ` + whereSQL + ` ORDER BY created_at ASC, id ASC`
 	rows, err := s.reader().Query(selectSQL, args...)
 	if err != nil {
 		return nil, err
