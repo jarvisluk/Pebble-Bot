@@ -506,7 +506,7 @@ func newWatchdogTestHub(t *testing.T, rh harness.Harness) (*Hub, *state.Store, *
 			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
 		},
 	}
-	clk := &watchdogTestClock{now: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)}
+	clk := &watchdogTestClock{now: time.Now().UTC().Truncate(time.Second)}
 	h := New(cfg, st, nil, reg)
 	fn := clk.Now
 	h.nowFunc.Store(&fn)
