@@ -117,18 +117,48 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		bot.Workspace = tmpDir
 	}
 	var platPath string
+	var sysPromptAppend string
 	if !isTextOnly && !isComputerUse {
 		platPath = h.platformInstructionsPath()
+		skipWS := isTextOnly || isComputerUse
+		injectUser := h.shouldInjectSharedUserMDInPrompt(bot.Harness, bot.Workspace, true, skipWS)
+		switch fastLowerTrimHub(bot.Harness) {
+		case "opencode":
+			// OpenCode loads _shared/PEBBLE.md and _shared/USER.md from bot.Workspace/opencode.json.
+			// Only inject USER.md via SystemPromptAppend if opencode.json does not already include it.
+			if injectUser {
+				sysPromptAppend = formatSharedUserRulesBlock(h.SharedUserMD())
+			}
+		case "agy":
+			// AGY loads .agents/rules/user-prefs.md natively when synced above; only inject via
+			// SystemPromptAppend if syncing user-prefs.md failed.
+			if injectUser {
+				var parts []string
+				if plat := readStatCachedInstructionFile(platPath); plat != "" {
+					parts = append(parts, plat)
+				}
+				if userBlock := formatSharedUserRulesBlock(h.SharedUserMD()); userBlock != "" {
+					parts = append(parts, userBlock)
+				}
+				sysPromptAppend = strings.Join(parts, "\n\n")
+			}
+		default:
+			var parts []string
+			if plat := readStatCachedInstructionFile(platPath); plat != "" {
+				parts = append(parts, plat)
+			}
+			if injectUser {
+				if userBlock := formatSharedUserRulesBlock(h.SharedUserMD()); userBlock != "" {
+					parts = append(parts, userBlock)
+				}
+			}
+			sysPromptAppend = strings.Join(parts, "\n\n")
+		}
 	}
 	effectivePrompt := prompt
 	if !isTextOnly && !strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		if snap := h.buildMemorySnapshot(ctx, bot, min(h.memorySnapshotMaxChars(), 4000)); snap != "" {
 			effectivePrompt = snap + "\n\n" + effectivePrompt
-		}
-	}
-	if !isTextOnly && bot.Harness == "dsh" && platPath != "" {
-		if raw, err := os.ReadFile(platPath); err == nil && len(raw) > 0 {
-			effectivePrompt = strings.TrimSpace(string(raw)) + "\n\n" + effectivePrompt
 		}
 	}
 	var scopedTok string
@@ -203,7 +233,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	var toolOrder []string
 	toolCounts := make(map[string]int)
 	res, err := harness.RunTurnWithRedaction(runCtx, runner, harness.RunOptions{
-		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), PermissionMode: permMode, PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
+		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, InheritHostConfig: !h.StrictHarnessIsolation(), PermissionMode: permMode, PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
 		OnToolUse: func(toolName string) {
 			if toolName != "" {
 				toolMu.Lock()

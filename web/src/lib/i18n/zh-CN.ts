@@ -2937,6 +2937,8 @@ export const zhCN: Record<string, string> = {
   uploadFailed: '附件上传失败',
   uploading: '上传中…',
   useCustomModel: '使用「{model}」',
+  userMdCharCount: '{chars} / {max} 字',
+  userMdOverLimitWarn: '全局规则已超过建议长度（{chars} / {max} 字）。系统会将其完整注入所有引擎与子任务且不再静默截断，建议精简并将单 Bot 或项目细节移至 AGENTS.md 或记忆库。',
   userMdPh: '记录你的常用偏好、身份背景或全局约定…',
   vaultActionDelete: '删除',
   vaultActionEdit: '编辑',

@@ -1087,9 +1087,6 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	botCopy.PermissionMode, botCopy.TimeoutSec = effectiveMode, timeoutSec
 	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventStatus, Status: "running"}, false)
 	effectivePrompt := prompt
-	if runner.Kind() == "dsh" && task.systemPromptAppend != "" && sessionID == "" {
-		effectivePrompt = task.systemPromptAppend + "\n\n" + effectivePrompt
-	}
 	const agentChunkBatchDelay = 30 * time.Millisecond
 	const agentChunkBatchBytes = 512
 	var chunkMu sync.Mutex

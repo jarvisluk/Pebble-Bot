@@ -4189,12 +4189,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					appendParts = append(appendParts, splitInstr)
 				}
 			}
-			if !inBotWorkspace {
-				origBot := bot
-				origBot.Workspace = origWorkspace
-				if botCtx := strings.TrimSpace(h.buildRemoteContextSummary(origBot, isComputerUse)); botCtx != "" {
-					appendParts = append(appendParts, botCtx)
+			if h.shouldInjectSharedUserMDInPrompt(bot.Harness, bot.Workspace, inBotWorkspace, skipWorkspaceWrites) {
+				if userBlock := formatSharedUserRulesBlock(h.SharedUserMD()); userBlock != "" {
+					appendParts = append(appendParts, userBlock)
 				}
+			}
+			if !inBotWorkspace {
 				if contract := extractSubagentContractSection(origWorkspace, maxSubagentContractRunes); contract != "" {
 					appendParts = append(appendParts, contract)
 					subagentContractIncluded = true

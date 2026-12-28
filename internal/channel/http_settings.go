@@ -452,6 +452,7 @@ type settingsResponseDTO struct {
 	DefaultModel           string                            `json:"defaultModel"`
 	DefaultModels          map[string]string                 `json:"defaultModels"`
 	SharedUserMD           string                            `json:"sharedUserMd"`
+	SharedUserMDStats      hub.SharedUserMDStats             `json:"sharedUserMdStats"`
 	Memory                 hub.RedactedMemoryConfig          `json:"memory"`
 	SessionContext         *config.SessionContextConfig      `json:"sessionContext"`
 	ShowContextStats       bool                              `json:"showContextStats"`
@@ -558,6 +559,7 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 		DefaultModel:           defaultModel,
 		DefaultModels:          defaultModels,
 		SharedUserMD:           s.hub.SharedUserMD(),
+		SharedUserMDStats:      s.hub.SharedUserMDStats(),
 		Memory:                 memCfg,
 		SessionContext:         sessionCtx,
 		ShowContextStats:       sessionCtx.ShouldShowContextStats(),

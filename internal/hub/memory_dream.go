@@ -41,7 +41,7 @@ type ProjectDreamResult struct {
 }
 
 const (
-	dreamMaxUserMDRunes      = 3000
+	dreamMaxUserMDRunes      = 16000
 	dreamMaxAgentsMDRunes    = 3000
 	dreamMaxRoutineSummaries = 20
 	dreamRoutinePromptRunes  = 180

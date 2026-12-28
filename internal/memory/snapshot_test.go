@@ -42,15 +42,15 @@ func TestSnapshotBudgetNormalization_NoTailTruncation(t *testing.T) {
 
 	for _, maxChars := range []int{2000, 4000, 8000} {
 		// Verify normalized allocations never exceed bodyBudget.
-		u, g, p, b, d := allocateSnapshotBudgets(maxChars, true)
-		if sum := u + g + p + b + d; sum > maxChars {
+		g, p, b, d := allocateSnapshotBudgets(maxChars, true)
+		if sum := g + p + b + d; sum > maxChars {
 			t.Fatalf("with project maxChars=%d: budget sum %d > %d", maxChars, sum, maxChars)
 		}
-		u2, g2, p2, b2, d2 := allocateSnapshotBudgets(maxChars, false)
+		g2, p2, b2, d2 := allocateSnapshotBudgets(maxChars, false)
 		if p2 != 0 {
 			t.Fatalf("without project expected projectBudget=0, got %d", p2)
 		}
-		if sum := u2 + g2 + p2 + b2 + d2; sum > maxChars {
+		if sum := g2 + p2 + b2 + d2; sum > maxChars {
 			t.Fatalf("without project maxChars=%d: budget sum %d > %d", maxChars, sum, maxChars)
 		}
 
@@ -64,8 +64,10 @@ func TestSnapshotBudgetNormalization_NoTailTruncation(t *testing.T) {
 		if len([]rune(snap)) > maxChars {
 			t.Fatalf("maxChars=%d: snapshot len %d exceeds maxChars", maxChars, len([]rune(snap)))
 		}
+		if strings.Contains(snap, "## User Profile") {
+			t.Fatalf("maxChars=%d: snapshot must not inject or truncate _shared/USER.md:\n%s", maxChars, snap)
+		}
 		for _, want := range []string{
-			"## User Profile",
 			"## Global Memory",
 			"## Project Memory (pebble)",
 			"## Bot Memory (alpha)",

@@ -3,6 +3,8 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -33,7 +35,7 @@ type AgyHarness struct {
 }
 type agyProc struct {
 	*lineProc
-	binary, workspace, model, effort, sessionID, permissionMode, hostAuthFP string
+	binary, workspace, model, effort, sessionID, permissionMode, hostAuthFP, rulesDigest string
 	envFP                                                       poolEnvFingerprint
 	prevInput, prevOutput, prevCacheRead, prevCacheWrite        int
 	hasUsageBaseline                                            bool
@@ -387,6 +389,44 @@ func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 	h.acpSupportedMeta[bin] = newBinaryProbeMeta(bin, time.Now())
 	h.acpProbeMu.Unlock()
 }
+const agyUserPrefsRuleHeader = "---\ntrigger: always_on\ndescription: \"Shared user preferences and reply style (_shared/USER.md)\"\n---\n\n"
+
+// SyncAgyUserPrefsRule keeps <workspace>/.agents/rules/user-prefs.md in sync with
+// the full shared user rules content (or removes it when content is empty).
+func SyncAgyUserPrefsRule(workspace, content string) error {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return nil
+	}
+	rulesDir := filepath.Join(ws, ".agents", "rules")
+	userRulePath := filepath.Join(rulesDir, "user-prefs.md")
+	trimmed := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	if trimmed == "" {
+		if err := os.Remove(userRulePath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		return err
+	}
+	want := agyUserPrefsRuleHeader + trimmed + "\n"
+	if cur, err := os.ReadFile(userRulePath); err == nil && string(cur) == want {
+		return nil
+	}
+	return os.WriteFile(userRulePath, []byte(want), 0o644)
+}
+
+func agyWorkspaceRulesDigest(opts RunOptions) string {
+	if shouldAvoidWorkspaceMutation(opts) || strings.TrimSpace(opts.PlatformInstructionsPath) == "" {
+		return ""
+	}
+	plat := readPlatformInstructions(opts.PlatformInstructionsPath)
+	userMD := readPlatformInstructions(filepath.Join(filepath.Dir(opts.PlatformInstructionsPath), config.SharedUserMDFilename))
+	sum := sha256.Sum256([]byte(plat + "\x00" + userMD))
+	return hex.EncodeToString(sum[:8])
+}
+
 func writeAgyRulesFile(agentsDir string, opts RunOptions) error {
 	rulesDir := filepath.Join(agentsDir, "rules")
 	writeRule := func(filename, header, raw string) error {
@@ -409,17 +449,9 @@ func writeAgyRulesFile(agentsDir string, opts RunOptions) error {
 		_ = os.Remove(filepath.Join(rulesDir, "bot-hub.md"))
 	}
 	if opts.PlatformInstructionsPath != "" {
-		userMDPath := filepath.Join(filepath.Dir(opts.PlatformInstructionsPath), "USER.md")
-		userRulePath := filepath.Join(rulesDir, "user-prefs.md")
-		if raw := readPlatformInstructions(userMDPath); raw != "" {
-			const header = "---\ntrigger: always_on\ndescription: \"Shared user preferences and reply style (_shared/USER.md)\"\n---\n\n"
-			if err := writeRule("user-prefs.md", header, raw); err != nil {
-				return err
-			}
-		} else {
-			if err := os.Remove(userRulePath); err != nil && !os.IsNotExist(err) {
-				return err
-			}
+		userMDPath := filepath.Join(filepath.Dir(opts.PlatformInstructionsPath), config.SharedUserMDFilename)
+		if err := SyncAgyUserPrefsRule(filepath.Dir(agentsDir), readPlatformInstructions(userMDPath)); err != nil {
+			return err
 		}
 	}
 	return nil

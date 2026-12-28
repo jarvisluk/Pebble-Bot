@@ -75,7 +75,8 @@ func TestFrozenSnapshotFirstTurnOnlyClaudeEnvAndRoutineRecursionGuard(t *testing
 	capH.mu.Lock()
 	defer capH.mu.Unlock()
 	tbLazyF(t, len(capH.calls) != 6, "expected 6 harness calls, got %d", func() []any { return []any{len(capH.calls)} })
-	tbLazyF(t, !strings.Contains(capH.calls[0].Prompt, "<pebble_memory_snapshot") || !strings.Contains(capH.calls[0].Prompt, "Prefers terse Go code."), "expected Frozen Snapshot on Turn 1, got:\n%s", func() []any { return []any{capH.calls[0].Prompt} })
+	tbLazyF(t, !strings.Contains(capH.calls[0].Prompt, "<pebble_memory_snapshot") || strings.Contains(capH.calls[0].Prompt, "Prefers terse Go code."), "expected Frozen Snapshot on Turn 1 without duplicating USER.md, got:\n%s", func() []any { return []any{capH.calls[0].Prompt} })
+	tbLazyF(t, !strings.Contains(capH.calls[0].SystemPromptAppend, "Prefers terse Go code."), "expected full USER.md in Turn 1 SystemPromptAppend, got:\n%s", func() []any { return []any{capH.calls[0].SystemPromptAppend} })
 	tbFailIf(t, capH.calls[0].ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1", "expected CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 on bot a, got %v", capH.calls[0].ExtraEnv)
 	tbLazyF(t, strings.Contains(capH.calls[1].Prompt, "<pebble_memory_snapshot"), "Turn 2 must NOT re-inject Frozen Snapshot:\n%s", func() []any { return []any{capH.calls[1].Prompt} })
 	if _, exists := capH.calls[2].ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; exists {

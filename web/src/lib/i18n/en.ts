@@ -2937,6 +2937,8 @@ export const en: Record<string, string> = {
   uploadFailed: 'Attachment upload failed',
   uploading: 'Uploading…',
   useCustomModel: 'Use "{model}"',
+  userMdCharCount: '{chars} / {max} chars',
+  userMdOverLimitWarn: 'Global rules exceed the recommended {max}-char limit ({chars} chars). Full content is injected into every engine and subtask without truncation; trim or move bot/project details to AGENTS.md or memory.',
   userMdPh: 'Your global preferences, background, and shared rules…',
   vaultActionDelete: 'Delete',
   vaultActionEdit: 'Edit',

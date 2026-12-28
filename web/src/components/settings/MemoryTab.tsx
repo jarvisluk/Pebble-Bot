@@ -99,6 +99,9 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   const userMdDirty = Boolean(
     settings && userMdTouched && sharedUserMd.replace(/\s+$/, '') !== baseUserMd.replace(/\s+$/, ''),
   );
+  const userMdRecMax = settings?.sharedUserMdStats?.recommendedMax || 4000;
+  const userMdChars = Array.from(sharedUserMd.trim()).length;
+  const userMdOverLimit = userMdChars > userMdRecMax;
   const anyDirty = userMdDirty || memConfigDirty;
 
   useEffect(() => {
@@ -499,7 +502,17 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
                 setSharedUserMd(nextVal);
               }}
             />
+            {userMdChars > 0 && (
+              <div className={`set-char-meta${userMdOverLimit ? ' warn' : ''}`}>
+                {t('userMdCharCount', { chars: userMdChars, max: userMdRecMax })}
+              </div>
+            )}
           </div>
+          {userMdOverLimit && (
+            <div className="set-warn-banner" role="status">
+              {t('userMdOverLimitWarn', { chars: userMdChars, max: userMdRecMax })}
+            </div>
+          )}
           {userMdErr && <div className="msg-err">{userMdErr}</div>}
         </section>
 

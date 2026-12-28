@@ -242,18 +242,18 @@ func TestSnapshotCacheInvalidationAndConcurrency(t *testing.T) {
 	opts := SnapshotOpts{BotID: "alpha", MaxChars: 4000, Now: fixedNow}
 	s1, err := ms.BuildSnapshot(ctx, opts)
 	tbMust(t, err)
-	tbFailIf(t, !strings.Contains(s1, "USER_V1_MARKER") || !strings.Contains(s1, "GLOBAL_V1_MARKER"), "unexpected initial snapshot: %s", s1)
+	tbFailIf(t, !strings.Contains(s1, "GLOBAL_V1_MARKER") || strings.Contains(s1, "USER_V1_MARKER"), "unexpected initial snapshot: %s", s1)
 
 	// Second call hits snapshotCache and returns identical output.
 	s2, err := ms.BuildSnapshot(ctx, opts)
 	tbMust(t, err)
 	tbFailIf(t, s2 != s1, "cached snapshot diverged")
 
-	// External edit to _shared/USER.md must immediately invalidate snapshotCache.
+	// External edit to _shared/USER.md does not enter or invalidate memory snapshotCache.
 	tbMust(t, os.WriteFile(userPath, []byte("USER_V2_UPDATED_MARKER"), 0o644))
 	s3, err := ms.BuildSnapshot(ctx, opts)
 	tbMust(t, err)
-	tbFailIf(t, !strings.Contains(s3, "USER_V2_UPDATED_MARKER") || strings.Contains(s3, "USER_V1_MARKER"), "USER.md update not reflected: %s", s3)
+	tbFailIf(t, s3 != s1 || strings.Contains(s3, "USER_V2_UPDATED_MARKER"), "USER.md must not leak into memory snapshot: %s", s3)
 
 	// WriteIndex must immediately invalidate snapshotCache.
 	_, err = ms.WriteIndex(ctx, ScopeGlobal, "", "# Global\n- GLOBAL_V2_MARKER\n")

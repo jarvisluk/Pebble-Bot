@@ -2937,6 +2937,8 @@ export const ja: Record<string, string> = {
   uploadFailed: '添付ファイルのアップロードに失敗しました',
   uploading: 'アップロード中…',
   useCustomModel: '「{model}」を使用',
+  userMdCharCount: '{chars} / {max} 文字',
+  userMdOverLimitWarn: 'グローバルルールが推奨上限（{chars} / {max} 文字）を超えています。すべてのエンジンとサブタスクに省略せず全文注入されるため、簡潔に整理するか AGENTS.md・メモリへ移すことを推奨します。',
   userMdPh: '全般的な好み、背景情報、共通ルールなどを入力…',
   vaultActionDelete: '削除',
   vaultActionEdit: '編集',

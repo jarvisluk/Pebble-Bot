@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.settings
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.MemoryConfig; import ai.pebble.android.data.MemoryIndexDoc; import ai.pebble.android.data.MemoryList; import ai.pebble.android.data.MemoryStatusResp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.errText; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun MemorySettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
@@ -96,8 +96,37 @@ fun MemorySettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String
         return
     }
     if (router.memorySubTab == MemorySubTab.PROFILE) {
+        val trimmedUserMd = userMd.trim()
+        val userMdChars = trimmedUserMd.codePointCount(0, trimmedUserMd.length)
+        val userMdRecMax = (store.settings?.sharedUserMdStats?.recommendedMax ?: 4000).coerceAtLeast(1)
+        val userMdOverLimit = userMdChars > userMdRecMax
         SectionHeader(store.t("globalSharedMem"))
-        SectionCard { Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { OutlinedTextField(value = userMd, onValueChange = { next -> if (next != userMd) { userMd = next; userMdTouched = true; onSaved("") } }, placeholder = { Text(store.t("userMdPh")) }, minLines = 4, maxLines = 16, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("_shared/USER.md", color = p.mute, fontSize = PebbleFont.secondary, fontFamily = MonoFont, modifier = Modifier.weight(1f)); Button(onClick = { scope.launch { saveUserMd() } }, enabled = userMdDirty && !userMdSaving && busy.isEmpty(), colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { if (userMdSaving) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.onAccent) } else { Text(store.t("save"), fontSize = PebbleFont.secondary) } } } } }
+        SectionCard {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = userMd, onValueChange = { next -> if (next != userMd) { userMd = next; userMdTouched = true; onSaved("") } }, placeholder = { Text(store.t("userMdPh")) }, minLines = 4, maxLines = 16, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                if (userMdOverLimit) {
+                    Text(
+                        store.t("userMdOverLimitWarn", mapOf("chars" to "$userMdChars", "max" to "$userMdRecMax")),
+                        color = p.busyInk,
+                        fontSize = PebbleFont.secondary,
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("_shared/USER.md", color = p.mute, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
+                    if (userMdChars > 0) {
+                        Text(
+                            store.t("userMdCharCount", mapOf("chars" to "$userMdChars", "max" to "$userMdRecMax")),
+                            color = if (userMdOverLimit) p.busyInk else p.mute,
+                            fontSize = PebbleFont.secondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    Button(onClick = { scope.launch { saveUserMd() } }, enabled = userMdDirty && !userMdSaving && busy.isEmpty(), colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { if (userMdSaving) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.onAccent) } else { Text(store.t("save"), fontSize = PebbleFont.secondary) } }
+                }
+            }
+        }
         SectionHeader(store.t("memIndexTitle"))
         SectionCard { Column(modifier = Modifier.padding(14.dp)) { MemoryIndexCollapsible(store = store, title = store.t("memIndexTitle"), pathFallback = "_shared/memory/MEMORY.md", doc = indexDoc, content = indexText, dirty = indexDirty, saving = indexSaving, accent = p.accent, onAccent = p.onAccent, onContentChange = { indexText = it; indexTouched = true; onSaved("") }, onSave = { scope.launch { saveIndex() } }) } }
         return

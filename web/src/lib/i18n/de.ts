@@ -2937,6 +2937,8 @@ export const de: Record<string, string> = {
   uploadFailed: 'Anhang-Upload fehlgeschlagen',
   uploading: 'Wird hochgeladen…',
   useCustomModel: '„{model}“ verwenden',
+  userMdCharCount: '{chars} / {max} Zeichen',
+  userMdOverLimitWarn: 'Globale Regeln überschreiten die empfohlene Länge ({chars} / {max} Zeichen). Der vollständige Inhalt wird ungekürzt in jede Engine und Unteraufgabe eingefügt; kürze ihn oder verschiebe Bot-/Projektdetails nach AGENTS.md oder in den Speicher.',
   userMdPh: 'Deine globalen Vorlieben, Hintergründe und gemeinsamen Regeln…',
   vaultActionDelete: 'Löschen',
   vaultActionEdit: 'Bearbeiten',

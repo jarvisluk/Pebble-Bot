@@ -542,6 +542,11 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		return nil, "", false, false, fmt.Errorf("save config: %w", flushErr)
 	}
 	summary = buildAppliedSettingsSummary(resolved)
+	if hasUserMD {
+		if st := EvaluateSharedUserMD(userMDVal); st.OverLimit {
+			summary += fmt.Sprintf("\nWarning: _shared/USER.md is %d chars (recommended <= %d, ~%d tokens). Full content is injected into every engine and subtask; consider trimming.", st.Chars, st.RecommendedMax, st.EstimatedTokens)
+		}
+	}
 	return resolved, summary, mutatedBots, mutatedSettings, nil
 }
 func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {

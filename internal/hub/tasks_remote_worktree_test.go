@@ -164,7 +164,8 @@ func TestRemoteBotTaskLifecycleApprovalsFollowUpAndCancel(t *testing.T) {
 	firstOpts := seenOpts[0]
 	mu.Unlock()
 	tbLazyF(t, strings.Contains(firstOpts.Prompt, "Ops specialist for remote builds"), "remote worker prompt must not leak parent AGENTS.md, got:\n%s", func() []any { return []any{firstOpts.Prompt} })
-	tbLazyF(t, !strings.Contains(firstOpts.Prompt, "Prefer concise outputs"), "expected non-private USER.md in remote ContextSummary, got:\n%s", func() []any { return []any{firstOpts.Prompt} })
+	tbLazyF(t, strings.Contains(firstOpts.Prompt, "Prefer concise outputs"), "USER.md must not be duplicated in remote ContextSummary prompt, got:\n%s", func() []any { return []any{firstOpts.Prompt} })
+	tbLazyF(t, !strings.Contains(firstOpts.SystemPromptAppend, "Prefer concise outputs"), "expected full USER.md in remote SystemPromptAppend, got:\n%s", func() []any { return []any{firstOpts.SystemPromptAppend} })
 	tbLazyF(t, !strings.Contains(firstOpts.SystemPromptAppend, "# Pebble Sub-bot Worker Guide") || strings.Contains(firstOpts.SystemPromptAppend, "always the Coordinator"), "expected subtaskPlatformInstructions in remote SystemPromptAppend, got %q", func() []any { return []any{firstOpts.SystemPromptAppend} })
 	tbFailIf(t, firstOpts.ExtraEnv["PEBBLE_URL"] != "http://127.0.0.1:3799", "expected MCPHubURL propagated to remote PEBBLE_URL, got %v", firstOpts.ExtraEnv)
 	tbFailIf(t, firstOpts.ExtraEnv["AGENT_BROWSER_SESSION"] != "bot-ops", "expected AGENT_BROWSER_SESSION=bot-ops propagated to remote worker, got %v", firstOpts.ExtraEnv)
@@ -448,7 +449,9 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 	time.Sleep(25 * time.Millisecond)
 	tbMust(t, os.WriteFile(filepath.Join(h.cfg.Bots[0].Workspace, "AGENTS.md"), []byte("Parent Coordinator Persona Must Not Leak"), 0o644))
 	tbMust(t, os.MkdirAll(h.cfg.SharedDir, 0o755))
-	tbMust(t, os.WriteFile(filepath.Join(h.cfg.SharedDir, "USER.md"), []byte("Shared User Prefs"), 0o644))
+	const remoteTailSentinel = "REMOTE_USER_MD_TAIL_SENTINEL_PAST_4500_RUNES"
+	longRemoteUserMD := "Shared User Prefs\n" + strings.Repeat("Keep remote workers aligned with global safety rules.\n", 90) + remoteTailSentinel + "\n"
+	tbMust(t, os.WriteFile(filepath.Join(h.cfg.SharedDir, "USER.md"), []byte(longRemoteUserMD), 0o644))
 	remTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "remote ripple slice", DeviceID: "remote-rpl-node", RippleID: "rpl_remote_1", Alias: "builder", Role: state.TaskRoleWorker, Delivery: state.TaskDeliverySilent})
 	tbFailIf(t, err != nil, "SpawnTask remote ripple failed: %v", err)
 	doneRem, err := h.WaitTask(context.Background(), remTask.ID)
@@ -459,15 +462,15 @@ func TestSubtaskIsolationEnvBrowserSessionPromptsAndRemoteRipple(t *testing.T) {
 	tbFailNowIf(t, !gotRem.SkipWorkspaceWrites, "expected SkipWorkspaceWrites=true on remote ripple worker")
 	tbLazyF(t, strings.Contains(gotRem.Prompt, "Parent Coordinator Persona Must Not Leak"), "remote ripple worker leaked parent AGENTS.md:\n%s", func() []any { return []any{gotRem.Prompt} })
 	tbLazyF(t, !strings.Contains(gotRem.SystemPromptAppend, "# Pebble Ripple Member Guide"), "expected remote ripple worker SystemPromptAppend to contain Ripple Member Guide, got %q", func() []any { return []any{gotRem.SystemPromptAppend} })
+	tbFailIf(t, strings.Count(gotRem.SystemPromptAppend, remoteTailSentinel) != 1, "expected full untruncated USER.md once in remote SystemPromptAppend, count=%d", strings.Count(gotRem.SystemPromptAppend, remoteTailSentinel))
+	tbFailIf(t, strings.Contains(gotRem.Prompt, remoteTailSentinel), "expected USER.md not duplicated in remote Prompt ContextSummary")
 	for k, want := range map[string]string{"PEBBLE_TASK_KIND": state.TaskKindWorker, "PEBBLE_DEVICE_ID": "remote-rpl-node", "PEBBLE_RIPPLE_ID": "rpl_remote_1", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": state.TaskRoleWorker} {
 		tbFailIf(t, gotRem.ExtraEnv[k] != want, "remote ExtraEnv[%q] = %q, want %q", k, gotRem.ExtraEnv[k], want)
 		tbFailIf(t, gotRem.MCPEnv[k] != want, "remote MCPEnv[%q] = %q, want %q", k, gotRem.MCPEnv[k], want)
 	}
 	tbFailIf(t, gotRem.ExtraEnv["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1", "expected remote CLAUDE_CODE_DISABLE_AUTO_MEMORY=1, got %+v", gotRem.ExtraEnv)
 	nonPrivateBot := config.BotConfig{Workspace: h.cfg.Bots[0].Workspace, Description: "Secret Bot Description"}
-	if got := h.buildRemoteContextSummary(nonPrivateBot, false); strings.Contains(got, "Parent Coordinator Persona") || strings.Contains(got, "Secret Bot Description") || !strings.Contains(got, "Shared User Prefs") {
-		t.Fatalf("unexpected non-private buildRemoteContextSummary: %q", got)
-	}
+	tbGotEq(t, h.buildRemoteContextSummary(nonPrivateBot, false), "", "expected empty buildRemoteContextSummary now that USER.md travels via SystemPromptAppend, got %q")
 	privateBot := nonPrivateBot
 	privateBot.PrivateSessions = true
 	tbGotEq(t, h.buildRemoteContextSummary(privateBot, false), "", "expected empty buildRemoteContextSummary for PrivateSessions bot, got %q")

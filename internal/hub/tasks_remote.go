@@ -233,12 +233,8 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 	}
 }
 func (h *Hub) buildRemoteContextSummary(bot config.BotConfig, isComputerUse bool) string {
-	if isComputerUse || bot.PrivateSessions {
-		return ""
-	}
-	if userMD := truncateRunesSummary(h.SharedUserMD(), 1000); userMD != "" {
-		return "User Preferences (_shared/USER.md):\n" + userMD
-	}
+	// Shared global rules (_shared/USER.md) are now injected in full via SystemPromptAppend
+	// (never truncated into ContextSummary) across all remote tasks.
 	return ""
 }
 
@@ -415,6 +411,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	if !isComputerUse && task != nil {
 		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
 			sysPromptParts = append(sysPromptParts, plat)
+		}
+		if userBlock := formatSharedUserRulesBlock(h.SharedUserMD()); userBlock != "" {
+			sysPromptParts = append(sysPromptParts, userBlock)
 		}
 		if contract := extractSubagentContractSection(bot.Workspace, maxSubagentContractRunes); contract != "" {
 			sysPromptParts = append(sysPromptParts, contract)

@@ -50,7 +50,10 @@ struct SettingsMemoryTab: View {
             }.onChange(of: hub.settings?.sharedUserMd) { _, _ in syncUserMd() }.onChange(of: hub.settings?.memory) { _, _ in syncMemoryConfig(); if initialLoaded && hub.isConnected { Task { await loadStatus() } } }.onChange(of: cfgEmbedMode) { _, mode in if mode == "local" && effectiveLocalEmbed == nil && hub.isConnected { Task { _ = try? await hub.fetchLocalEmbedStatus() } } }.onChange(of: effectiveLocalEmbed?.install?.active == true) { wasInstalling, nowInstalling in if nowInstalling { embedExpanded = true }; if wasInstalling && !nowInstalling { let installErr = (effectiveLocalEmbed?.install?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if installErr.isEmpty { Task { _ = try? await hub.loadSettings(); await reloadAll(); syncLocalEmbedPostInstall() } } } }.onChange(of: anyDirty) { _, dirty in if dirty { registerHandlers() } else { router.updateSettingsDirty(for: .memory, dirty: false) } }.sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
     private var sharedUserSection: some View {
-        Section {
+        let recMax = max(hub.settings?.sharedUserMdStats?.recommendedMax ?? 4000, 1)
+        let charCount = userMd.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
+        let overLimit = charCount > recMax
+        return Section {
             HubMultilineTextEditor(
                 text: Binding(get: { userMd }, set: { guard $0 != userMd else { return }; userMd = $0; userMdTouched = true; saved = "" }),
                 placeholder: hub.t("userMdPh"),
@@ -58,8 +61,21 @@ struct SettingsMemoryTab: View {
                 minHeight: 200,
                 maxHeight: 320
             )
+            if overLimit {
+                Label(hub.t("userMdOverLimitWarn", ["chars": "\(charCount)", "max": "\(recMax)"]), systemImage: "exclamationmark.triangle.fill")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.busyInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Text("_shared/USER.md").font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary); Spacer()
+                Text("_shared/USER.md").font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
+                if charCount > 0 {
+                    Text(hub.t("userMdCharCount", ["chars": "\(charCount)", "max": "\(recMax)"]))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(overLimit ? p.busyInk : p.mute)
+                        .monospacedDigit()
+                }
+                Spacer()
                 Button { Task { _ = await saveSharedUserMd() } } label: { HubLoadingLabel(loading: userMdSaving) { Text(hub.t("save")) } }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !userMdDirty || !busy.isEmpty || userMdSaving)
                 .controlSize(platformControlSize)
                 .disabled(!userMdDirty || !busy.isEmpty || userMdSaving)

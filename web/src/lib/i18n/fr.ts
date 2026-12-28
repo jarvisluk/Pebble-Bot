@@ -2937,6 +2937,8 @@ export const fr: Record<string, string> = {
   uploadFailed: 'Échec de l\'envoi de pièce jointe',
   uploading: 'Envoi…',
   useCustomModel: 'Utiliser « {model} »',
+  userMdCharCount: '{chars} / {max} caractères',
+  userMdOverLimitWarn: 'Les règles globales dépassent la limite recommandée ({chars} / {max} caractères). Le contenu complet est injecté sans troncature dans chaque moteur et sous-tâche ; réduisez-le ou déplacez les détails par bot/projet dans AGENTS.md ou la mémoire.',
   userMdPh: 'Vos préférences globales, contexte et règles partagées…',
   vaultActionDelete: 'Supprimer',
   vaultActionEdit: 'Modifier',

@@ -19,7 +19,7 @@ type agyACPProc struct {
 	*acpClient
 	binary                                string
 	skipPerms                             bool
-	agent, geminiDir, tempDir, hostAuthFP string
+	agent, geminiDir, tempDir, hostAuthFP, rulesDigest string
 	cleanOnce                             sync.Once
 }
 
@@ -123,6 +123,7 @@ func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions
 	agent := strings.TrimSpace(bot.Agent)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	hostAuthFP := agyHostAuthFingerprint(opts)
+	rulesDigest := agyWorkspaceRulesDigest(opts)
 	return h.acpPool.acquireObserved(bot.ID, func(p *agyACPProc) (bool, string, string) {
 		if p.binary != bin {
 			return false, "binary_changed", ""
@@ -138,6 +139,9 @@ func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions
 		}
 		if p.hostAuthFP != hostAuthFP {
 			return false, "host_auth_changed", ""
+		}
+		if rulesDigest != "" && p.rulesDigest != rulesDigest {
+			return false, "instructions_updated", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
 			diff := diffPoolEnvFingerprint(p.envFP, envFP)
@@ -184,7 +188,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts)}
+	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir, hostAuthFP: agyHostAuthFingerprint(opts), rulesDigest: agyWorkspaceRulesDigest(opts)}
 	ap.allowUnadvertisedModelSet = true
 	ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	if err := ap.initialize(ctx); err != nil {

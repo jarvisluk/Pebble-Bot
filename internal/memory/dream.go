@@ -41,7 +41,7 @@ type DreamCompactionBlock struct {
 	CreatedAt string
 }
 const (
-	dreamPromptMaxUserMDRunes   = 3000
+	dreamPromptMaxUserMDRunes   = 16000
 	dreamPromptMaxAgentsMDRunes = 3000
 )
 

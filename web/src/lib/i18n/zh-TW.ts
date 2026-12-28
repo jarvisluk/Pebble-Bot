@@ -2937,6 +2937,8 @@ export const zhTW: Record<string, string> = {
   uploadFailed: '附件上傳失敗',
   uploading: '上傳中…',
   useCustomModel: '使用「{model}」',
+  userMdCharCount: '{chars} / {max} 字',
+  userMdOverLimitWarn: '全域規則已超過建議長度（{chars} / {max} 字）。系統會將其完整注入所有引擎與子任務且不再靜默截斷，建議精簡並將單 Bot 或專案細節移至 AGENTS.md 或記憶庫。',
   userMdPh: '記錄你的常用偏好、身分背景或全域約定…',
   vaultActionDelete: '刪除',
   vaultActionEdit: '編輯',

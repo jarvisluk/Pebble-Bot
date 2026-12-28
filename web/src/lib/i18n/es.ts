@@ -2937,6 +2937,8 @@ export const es: Record<string, string> = {
   uploadFailed: 'Error al subir adjunto',
   uploading: 'Subiendo…',
   useCustomModel: 'Usar "{model}"',
+  userMdCharCount: '{chars} / {max} caracteres',
+  userMdOverLimitWarn: 'Las reglas globales superan el límite recomendado ({chars} / {max} caracteres). El contenido completo se inyecta sin recortes en todos los motores y subtareas; redúcelo o mueve los detalles de cada bot/proyecto a AGENTS.md o a la memoria.',
   userMdPh: 'Tus preferencias globales, contexto y reglas compartidas…',
   vaultActionDelete: 'Eliminar',
   vaultActionEdit: 'Editar',

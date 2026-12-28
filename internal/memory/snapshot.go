@@ -64,7 +64,7 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 	canCache := false
 	if s.db != nil {
 		diskSnap = s.diskCache.Load()
-		if diskSnap != nil && diskSnap.userMDTracked {
+		if diskSnap != nil {
 			canCache = true
 			y, m, d := now.Date()
 			cacheKey = snapshotCacheKey{
@@ -110,9 +110,6 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		kind    string
 	}
 	var rawSections []snapshotSectionSpec
-	if userMD := s.readSharedUserMD(); userMD != "" {
-		rawSections = append(rawSections, snapshotSectionSpec{header: "## User Profile\n", content: userMD, kind: "user"})
-	}
 	if globalSummary := s.renderGlobalSnapshotSection(ctx, dedupExternal); globalSummary != "" {
 		rawSections = append(rawSections, snapshotSectionSpec{header: "## Global Memory\n", content: globalSummary, kind: "global"})
 	}
@@ -140,14 +137,12 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		}
 	}
 	contentBudget := max(bodyBudget-headerOverhead, 0)
-	userBudget, globalBudget, projectBudget, botBudget, dailyBudget := allocateSnapshotBudgets(contentBudget, hasProject)
+	globalBudget, projectBudget, botBudget, dailyBudget := allocateSnapshotBudgets(contentBudget, hasProject)
 
 	var sections []string
 	for _, sec := range rawSections {
 		var budget int
 		switch sec.kind {
-		case "user":
-			budget = userBudget
 		case "global":
 			budget = globalBudget
 		case "project":
@@ -197,17 +192,6 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		s.vecCacheMu.Unlock()
 	}
 	return result, nil
-}
-func (s *Store) readSharedUserMD() string {
-	safeAbs, _, err := s.resolveSafeReadPath("_shared/USER.md", ScopeGlobal, "", "")
-	if err != nil {
-		return ""
-	}
-	raw, err := os.ReadFile(safeAbs)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(strings.ReplaceAll(string(raw), "\r\n", "\n"))
 }
 func (s *Store) renderGlobalSnapshotSection(ctx context.Context, omitImportedGlobal bool) string {
 	if idxDoc, err := s.ReadIndex(ctx, ScopeGlobal, ""); err == nil && strings.TrimSpace(idxDoc.Content) != "" {
@@ -349,32 +333,29 @@ func pruneEmptyMarkdownSections(lines []string) string {
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
-func allocateSnapshotBudgets(bodyBudget int, hasProject bool) (userBudget, globalBudget, projectBudget, botBudget, dailyBudget int) {
+func allocateSnapshotBudgets(bodyBudget int, hasProject bool) (globalBudget, projectBudget, botBudget, dailyBudget int) {
 	if bodyBudget <= 0 {
-		return 0, 0, 0, 0, 0
+		return 0, 0, 0, 0
 	}
 	if hasProject {
-		userBudget = max(240, bodyBudget*16/100)
-		globalBudget = max(300, bodyBudget*20/100)
-		projectBudget = max(360, bodyBudget*26/100)
-		botBudget = max(340, bodyBudget*24/100)
-		dailyBudget = max(200, bodyBudget*14/100)
+		globalBudget = max(300, bodyBudget*24/100)
+		projectBudget = max(360, bodyBudget*30/100)
+		botBudget = max(340, bodyBudget*30/100)
+		dailyBudget = max(200, bodyBudget*16/100)
 	} else {
-		userBudget = max(300, bodyBudget*20/100)
-		globalBudget = max(420, bodyBudget*28/100)
+		globalBudget = max(420, bodyBudget*36/100)
 		projectBudget = 0
-		botBudget = max(540, bodyBudget*36/100)
-		dailyBudget = max(240, bodyBudget*16/100)
+		botBudget = max(540, bodyBudget*46/100)
+		dailyBudget = max(240, bodyBudget*18/100)
 	}
-	sum := userBudget + globalBudget + projectBudget + botBudget + dailyBudget
+	sum := globalBudget + projectBudget + botBudget + dailyBudget
 	if sum > bodyBudget {
-		userBudget = userBudget * bodyBudget / sum
 		globalBudget = globalBudget * bodyBudget / sum
 		projectBudget = projectBudget * bodyBudget / sum
 		botBudget = botBudget * bodyBudget / sum
 		dailyBudget = dailyBudget * bodyBudget / sum
 	}
-	return userBudget, globalBudget, projectBudget, botBudget, dailyBudget
+	return globalBudget, projectBudget, botBudget, dailyBudget
 }
 func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Time) (string, time.Time, time.Time) {
 	dayStart := now.UTC().Truncate(24 * time.Hour)

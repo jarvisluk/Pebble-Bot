@@ -183,7 +183,11 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/settings":
 			gotSettingsQuery, gotSettingsPatch = r.URL.RawQuery, map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&gotSettingsPatch)
-			_, _ = w.Write([]byte(`{"dryRun":true,"valid":true}`))
+			if rawUser, ok := gotSettingsPatch["sharedUserMd"].(string); ok && len(rawUser) > 4000 {
+				_, _ = w.Write([]byte(`{"sharedUserMdStats":{"chars":4500,"recommendedMax":4000,"estimatedTokens":1500,"overLimit":true}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"dryRun":true,"valid":true}`))
+			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/desktop/targets":
 			_, _ = w.Write([]byte(`{"targets":[{"id":"local","name":"本机桌面"}]}`))
 		default:
@@ -227,6 +231,9 @@ func TestCLISettingsAndGuardrails(t *testing.T) {
 		t.Fatalf("settings set clear failed: code=%d err=%s", code, errOut)
 	}
 	tbFailIf(t, gotSettingsQuery != "" || gotSettingsPatch["defaultModel"] != "" || gotSettingsPatch["desktopHarness"] != "" || gotSettingsPatch["desktopModel"] != "", "unexpected clear settings payload/query: query=%q payload=%#v", gotSettingsQuery, gotSettingsPatch)
+	if _, errOut, code := run("settings", "set", "--shared-user-md", strings.Repeat("x", 4500)); code != 0 || !strings.Contains(errOut, "warning: _shared/USER.md is 4500 chars") {
+		t.Fatalf("expected non-blocking over-limit warning on stderr, got code=%d err=%q", code, errOut)
+	}
 	badSettingsCases := [][]string{{"settings", "set"}, {"settings", "set", "--default-harness", ""}, {"settings", "set", "--default-model", ""}, {"settings", "set", "--default-model", "m1", "--clear-default-model"}, {"settings", "set", "--harness-model", "opencode="}, {"settings", "set", "--harness-model", "opencode=m1", "--clear-harness-model", "opencode"}, {"settings", "set", "--desktop-model", ""}, {"settings", "set", "--desktop-model", "m1", "--clear-desktop-model"}}
 	for _, tc := range badSettingsCases {
 		if _, _, code := run(tc...); code == 0 {

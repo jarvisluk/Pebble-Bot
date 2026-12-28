@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const localSetupCompletedMetaKey = "local_setup_completed"
@@ -800,6 +802,29 @@ func (h *Hub) HasAnyConversation() bool {
 	}
 	return false
 }
+type SharedUserMDStats struct {
+	Chars           int  `json:"chars"`
+	RecommendedMax  int  `json:"recommendedMax"`
+	EstimatedTokens int  `json:"estimatedTokens"`
+	OverLimit       bool `json:"overLimit"`
+}
+
+func EvaluateSharedUserMD(content string) SharedUserMDStats {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	chars := utf8.RuneCountInString(trimmed)
+	estTokens := state.EstimateMixedTextTokens(trimmed)
+	return SharedUserMDStats{
+		Chars:           chars,
+		RecommendedMax:  config.SharedUserMDSoftLimitRunes,
+		EstimatedTokens: estTokens,
+		OverLimit:       chars > config.SharedUserMDSoftLimitRunes,
+	}
+}
+
+func (h *Hub) SharedUserMDStats() SharedUserMDStats {
+	return EvaluateSharedUserMD(h.SharedUserMD())
+}
+
 func (h *Hub) SharedUserMD() string {
 	h.lanesMu.RLock()
 	sharedDir := h.cfg.SharedDir
@@ -807,7 +832,7 @@ func (h *Hub) SharedUserMD() string {
 	if sharedDir == "" {
 		return ""
 	}
-	raw, err := os.ReadFile(filepath.Join(sharedDir, "USER.md"))
+	raw, err := os.ReadFile(filepath.Join(sharedDir, config.SharedUserMDFilename))
 	if err != nil {
 		return ""
 	}
@@ -827,7 +852,7 @@ func (h *Hub) SetSharedUserMD(content string) error {
 	if trimmed != "" {
 		trimmed += "\n"
 	}
-	userMDPath := filepath.Join(sharedDir, "USER.md")
+	userMDPath := filepath.Join(sharedDir, config.SharedUserMDFilename)
 	prevRaw, prevErr := os.ReadFile(userMDPath)
 	prevTrimmed := ""
 	if prevErr == nil {
@@ -844,22 +869,40 @@ func (h *Hub) SetSharedUserMD(content string) error {
 		return err
 	}
 	type laneEntry struct {
-		botID string
-		lane  *botLane
+		botID     string
+		workspace string
+		harness   string
+		lane      *botLane
 	}
 	h.lanesMu.RLock()
 	lanes := make([]laneEntry, 0, len(h.lanes))
 	for botID, lane := range h.lanes {
-		lanes = append(lanes, laneEntry{botID: botID, lane: lane})
+		lanes = append(lanes, laneEntry{botID: botID, workspace: lane.bot.Workspace, harness: lane.bot.Harness, lane: lane})
 	}
 	h.lanesMu.RUnlock()
+	hasUserContent := strings.TrimSpace(trimmed) != ""
 	for _, entry := range lanes {
+		if ws := strings.TrimSpace(entry.workspace); ws != "" {
+			_ = config.SyncOpenCodeUserMDInstruction(ws, hasUserContent)
+			if strings.EqualFold(strings.TrimSpace(entry.harness), "agy") {
+				_ = harness.SyncAgyUserPrefsRule(ws, trimmed)
+			} else if _, serr := os.Stat(filepath.Join(ws, ".agents", "rules")); serr == nil {
+				_ = harness.SyncAgyUserPrefsRule(ws, trimmed)
+			}
+		}
 		h.cancelIdleCompactTimer(entry.lane, "instructions_updated")
 		if h.store != nil {
 			if sess, ok := h.store.Get(entry.botID); ok && sess.ID != "" {
 				_ = h.store.SetPendingColdReason(entry.botID, sess.ID, state.ColdReasonInstructionsUpdated)
 			}
 		}
+	}
+	if stats := EvaluateSharedUserMD(trimmed); stats.OverLimit {
+		h.LogDiag("warn", "instructions", "shared_user_md_over_limit", map[string]string{
+			"chars":           strconv.Itoa(stats.Chars),
+			"recommendedMax":  strconv.Itoa(stats.RecommendedMax),
+			"estimatedTokens": strconv.Itoa(stats.EstimatedTokens),
+		})
 	}
 	h.broadcast(Event{Type: "settings_changed"})
 	h.notifyLocalSyncChange("files", "")

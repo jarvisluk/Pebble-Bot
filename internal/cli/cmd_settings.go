@@ -3,6 +3,7 @@ package cli
 import (
 	"bot-hub/internal/pebbleapi"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -231,6 +232,19 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		body, err := c.UpdateSettings(ctx, payload, !*force, *dryRun)
 		if err != nil {
 			return err
+		}
+		if hasUserMD && !*dryRun {
+			var resp struct {
+				SharedUserMDStats *struct {
+					Chars           int  `json:"chars"`
+					RecommendedMax  int  `json:"recommendedMax"`
+					EstimatedTokens int  `json:"estimatedTokens"`
+					OverLimit       bool `json:"overLimit"`
+				} `json:"sharedUserMdStats"`
+			}
+			if json.Unmarshal(body, &resp) == nil && resp.SharedUserMDStats != nil && resp.SharedUserMDStats.OverLimit {
+				fmt.Fprintf(stderr, "warning: _shared/USER.md is %d chars (recommended <= %d, ~%d tokens); full content is injected into every engine and subtask — consider trimming\n", resp.SharedUserMDStats.Chars, resp.SharedUserMDStats.RecommendedMax, resp.SharedUserMDStats.EstimatedTokens)
+			}
 		}
 		return writeJSONOut(stdout, body)
 	case "snapshots":

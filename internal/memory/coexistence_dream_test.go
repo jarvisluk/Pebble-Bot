@@ -111,7 +111,7 @@ func TestMagpieDetectImportAndCoexistenceSnapshot(t *testing.T) {
 	snapAuto, err := ms.BuildSnapshot(ctx, SnapshotOpts{BotID: "ops", Harness: "claude", PrivateSessions: true, Coexistence: CoexistenceAuto, MaxChars: 4000, Now: now})
 	tbMust(t, err)
 	tbFailIf(t, !strings.HasPrefix(snapAuto, `<pebble_memory_snapshot kind="reference-data">`) || !strings.HasSuffix(snapAuto, `</pebble_memory_snapshot>`), "snapshot missing wrapper tags:\n%s", snapAuto)
-	tbFailIf(t, !strings.Contains(snapAuto, "Timezone: UTC+8") || !strings.Contains(snapAuto, nativeGlobal.Item.Title), "snapshot missing USER.md or native global item:\n%s", snapAuto)
+	tbFailIf(t, !strings.Contains(snapAuto, nativeGlobal.Item.Title) || strings.Contains(snapAuto, "Timezone: UTC+8"), "snapshot missing native global item or unexpectedly duplicated USER.md:\n%s", snapAuto)
 	tbFailIf(t, strings.Contains(snapAuto, "Prefer short direct replies"), "expected global magpie_import item to be omitted under auto coexistence:\n%s", snapAuto)
 	tbFailIf(t, !strings.Contains(snapAuto, "Canary Rollout") || strings.Contains(snapAuto, "Ancient Task"), "unexpected 48h daily headings in snapshot:\n%s", snapAuto)
 	tbFailIf(t, !strings.Contains(snapAuto, "privateSessions=true") || !strings.Contains(snapAuto, "external memory tools are read-only"), "expected private coexistence boundary directive in snapshot:\n%s", snapAuto)

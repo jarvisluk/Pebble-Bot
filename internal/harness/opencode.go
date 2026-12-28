@@ -472,11 +472,16 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			_ = json.Unmarshal(raw, &doc)
 		}
 	}
-	const relPlatInstr, legacyRelPlatInstr = "_shared/" + config.PlatformInstructionsFilename, "_shared/" + config.LegacyPlatformInstructionsFilename
+	const relPlatInstr, legacyRelPlatInstr, relUserInstr = "_shared/" + config.PlatformInstructionsFilename, "_shared/" + config.LegacyPlatformInstructionsFilename, "_shared/" + config.SharedUserMDFilename
 	platPath, hasPlatFile := strings.TrimSpace(opts.PlatformInstructionsPath), false
+	userMDPath, hasUserMDFile := "", false
 	if platPath != "" {
 		if info, serr := os.Stat(platPath); serr == nil && !info.IsDir() {
 			hasPlatFile = true
+		}
+		candUser := filepath.Join(filepath.Dir(platPath), config.SharedUserMDFilename)
+		if rawUser, uerr := os.ReadFile(candUser); uerr == nil && strings.TrimSpace(string(rawUser)) != "" {
+			userMDPath, hasUserMDFile = candUser, true
 		}
 	}
 	if externalOrIsolated := shouldAvoidWorkspaceMutation(opts); !textOnly && (sysAppend != "" || hasTaskID) {
@@ -490,7 +495,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		} else {
 			doc["instructions"] = []string{}
 		}
-	} else if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && hasPlatFile)) {
+	} else if !opts.ProbeMode && !textOnly && !isComputerUse && (loadedFromConfigWS || (externalOrIsolated && (hasPlatFile || hasUserMDFile))) {
 		var nextInstr []string
 		seenInstr := map[string]bool{}
 		addInstr := func(p string) {
@@ -513,6 +518,12 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 					addInstr(platPath)
 					continue
 				}
+				if trimmed == relUserInstr && externalOrIsolated {
+					if hasUserMDFile {
+						addInstr(userMDPath)
+					}
+					continue
+				}
 				if loadedFromConfigWS && !filepath.IsAbs(trimmed) && opts.Bot.Workspace != "" {
 					if _, serr := os.Stat(filepath.Join(opts.Bot.Workspace, trimmed)); os.IsNotExist(serr) {
 						cand := filepath.Join(opts.ConfigWorkspace, trimmed)
@@ -527,6 +538,9 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		}
 		if hasPlatFile && externalOrIsolated {
 			addInstr(platPath)
+		}
+		if hasUserMDFile && externalOrIsolated {
+			addInstr(userMDPath)
 		}
 		if len(nextInstr) > 0 {
 			doc["instructions"] = nextInstr

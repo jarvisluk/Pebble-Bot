@@ -48,14 +48,43 @@ func TestSettingsPreserveDefaultsAndDeleteBotRoute(t *testing.T) {
 		t.Fatalf("PUT /api/settings failed: %d %s", rec.Code, rec.Body.String())
 	}
 	var got struct {
-		DefaultHarness string            `json:"defaultHarness"`
-		DefaultModel   string            `json:"defaultModel"`
-		DefaultModels  map[string]string `json:"defaultModels"`
-		SharedUserMD   string            `json:"sharedUserMd"`
+		DefaultHarness    string            `json:"defaultHarness"`
+		DefaultModel      string            `json:"defaultModel"`
+		DefaultModels     map[string]string `json:"defaultModels"`
+		SharedUserMD      string            `json:"sharedUserMd"`
+		SharedUserMDStats struct {
+			Chars           int  `json:"chars"`
+			RecommendedMax  int  `json:"recommendedMax"`
+			EstimatedTokens int  `json:"estimatedTokens"`
+			OverLimit       bool `json:"overLimit"`
+		} `json:"sharedUserMdStats"`
 	}
 	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	tbFailIf(t, got.DefaultHarness != "claude" || got.DefaultModel != "global-model" || got.DefaultModels["claude"] != "claude-sonnet", "expected defaults preserved, got harness=%q model=%q models=%v", got.DefaultHarness, got.DefaultModel, got.DefaultModels)
 	tbFailIf(t, got.SharedUserMD != "# User\nNotes\n", "unexpected sharedUserMd: %q", got.SharedUserMD)
+	tbFailIf(t, got.SharedUserMDStats.RecommendedMax != config.SharedUserMDSoftLimitRunes || got.SharedUserMDStats.OverLimit || got.SharedUserMDStats.Chars != len([]rune("# User\nNotes")), "unexpected sharedUserMdStats: %+v", got.SharedUserMDStats)
+	overContent := strings.Repeat("Rule line.\n", 450)
+	overBody, _ := json.Marshal(map[string]string{"sharedUserMd": overContent})
+	reqOver := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewReader(overBody))
+	reqOver.Host = "127.0.0.1:3789"
+	recOver := httptest.NewRecorder()
+	mux.ServeHTTP(recOver, reqOver)
+	tbFailIf(t, recOver.Code != http.StatusOK, "PUT over-limit sharedUserMd failed: %d %s", recOver.Code, recOver.Body.String())
+	got = struct {
+		DefaultHarness    string            `json:"defaultHarness"`
+		DefaultModel      string            `json:"defaultModel"`
+		DefaultModels     map[string]string `json:"defaultModels"`
+		SharedUserMD      string            `json:"sharedUserMd"`
+		SharedUserMDStats struct {
+			Chars           int  `json:"chars"`
+			RecommendedMax  int  `json:"recommendedMax"`
+			EstimatedTokens int  `json:"estimatedTokens"`
+			OverLimit       bool `json:"overLimit"`
+		} `json:"sharedUserMdStats"`
+	}{}
+	tbMust(t, json.Unmarshal(recOver.Body.Bytes(), &got))
+	tbFailIf(t, got.SharedUserMD != overContent, "over-limit sharedUserMd must not be truncated")
+	tbFailIf(t, !got.SharedUserMDStats.OverLimit || got.SharedUserMDStats.Chars <= config.SharedUserMDSoftLimitRunes, "expected overLimit=true, got %+v", got.SharedUserMDStats)
 	delB := httptest.NewRequest(http.MethodDelete, "/api/bots/b", nil)
 	delB.Host = "127.0.0.1:3789"
 	recB := httptest.NewRecorder()

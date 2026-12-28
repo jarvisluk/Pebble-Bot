@@ -2049,45 +2049,139 @@ func formatSingleCompactedBlock(b state.CompactionBlock) string {
 	return out.String()
 }
 
-type cachedPlatAppend struct {
+type cachedInstructionFile struct {
 	modUnixNano int64
 	size        int64
-	combined    string
+	content     string
 }
 
-var platAppendCache sync.Map // map[string]cachedPlatAppend
+var instructionFileCache sync.Map // map[string]cachedInstructionFile
+
+func readStatCachedInstructionFile(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		instructionFileCache.Delete(path)
+		return ""
+	}
+	modNano, sz := info.ModTime().UnixNano(), info.Size()
+	if v, ok := instructionFileCache.Load(path); ok {
+		if c := v.(cachedInstructionFile); c.modUnixNano == modNano && c.size == sz {
+			return c.content
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	instructionFileCache.Store(path, cachedInstructionFile{modUnixNano: modNano, size: sz, content: trimmed})
+	return trimmed
+}
+
+func formatSharedUserRulesBlock(userMD string) string {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(userMD, "\r\n", "\n"))
+	if trimmed == "" {
+		return ""
+	}
+	return "User Preferences (_shared/USER.md):\n" + trimmed
+}
+
+func (h *Hub) sharedUserMDPath(platPath string) string {
+	if h != nil && h.cfg != nil {
+		h.lanesMu.RLock()
+		sharedDir := strings.TrimSpace(h.cfg.SharedDir)
+		h.lanesMu.RUnlock()
+		if sharedDir != "" {
+			return filepath.Join(sharedDir, config.SharedUserMDFilename)
+		}
+	}
+	if platPath = strings.TrimSpace(platPath); platPath != "" {
+		return filepath.Join(filepath.Dir(platPath), config.SharedUserMDFilename)
+	}
+	return ""
+}
+
+func (h *Hub) readSharedUserMDCached(platPath string) string {
+	return readStatCachedInstructionFile(h.sharedUserMDPath(platPath))
+}
+
+// shouldInjectSharedUserMDInPrompt determines whether full _shared/USER.md must be
+// injected via SystemPromptAppend for a turn, or whether the harness natively loads
+// it from the bot workspace (AGY .agents/rules/user-prefs.md or OpenCode opencode.json)
+// so we never duplicate it in context.
+func (h *Hub) shouldInjectSharedUserMDInPrompt(harnessKind, workspace string, inBotWorkspace, skipWorkspaceWrites bool) bool {
+	if !inBotWorkspace || strings.TrimSpace(workspace) == "" {
+		return true
+	}
+	userMD := h.SharedUserMD()
+	hasContent := strings.TrimSpace(userMD) != ""
+	switch fastLowerTrimHub(harnessKind) {
+	case "agy":
+		if !skipWorkspaceWrites {
+			if err := harness.SyncAgyUserPrefsRule(workspace, userMD); err == nil {
+				return false
+			}
+		} else if !hasContent {
+			return false
+		}
+		return true
+	case "opencode":
+		if !skipWorkspaceWrites {
+			_ = config.SyncOpenCodeUserMDInstruction(workspace, hasContent)
+		}
+		if !hasContent {
+			return false
+		}
+		return !config.OpenCodeWorkspaceIncludesUserMD(workspace)
+	default:
+		return true
+	}
+}
 
 func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath string, _, _, _ bool) string {
+	userMD := h.readSharedUserMDCached(platPath)
+	userBlock := formatSharedUserRulesBlock(userMD)
 	switch fastLowerTrimHub(bot.Harness) {
 	case "opencode":
 		// Preserve OpenCode server pooling (non-empty SystemPromptAppend triggers isolated server mode).
-		return ""
-	case "claude", "agy":
-		return pebbleCompactionSystemDoctrine
-	default:
-		// Codex and ACP harnesses (including dsh) use SystemPromptAppend instead of PlatformInstructionsPath when non-empty;
-		// combine PEBBLE.md with the 3-line doctrine so platform instructions are never lost.
-		if platPath != "" {
-			if info, err := os.Stat(platPath); err == nil && !info.IsDir() {
-				modNano := info.ModTime().UnixNano()
-				sz := info.Size()
-				if v, ok := platAppendCache.Load(platPath); ok {
-					if c := v.(cachedPlatAppend); c.modUnixNano == modNano && c.size == sz {
-						return c.combined
-					}
-				}
-				if raw, rerr := os.ReadFile(platPath); rerr == nil {
-					trimmed := strings.TrimSpace(string(raw))
-					combined := pebbleCompactionSystemDoctrine
-					if len(trimmed) > 0 {
-						combined = trimmed + "\n\n" + pebbleCompactionSystemDoctrine
-					}
-					platAppendCache.Store(platPath, cachedPlatAppend{modUnixNano: modNano, size: sz, combined: combined})
-					return combined
-				}
+		// Full _shared/USER.md is loaded natively via workspace opencode.json instructions.
+		hasUserMD := userBlock != ""
+		if ws := strings.TrimSpace(bot.Workspace); ws != "" {
+			if config.OpenCodeWorkspaceIncludesUserMD(ws) != hasUserMD {
+				_ = config.SyncOpenCodeUserMDInstruction(ws, hasUserMD)
 			}
+			if !hasUserMD || config.OpenCodeWorkspaceIncludesUserMD(ws) {
+				return ""
+			}
+		} else if !hasUserMD {
+			return ""
 		}
+		return userBlock
+	case "agy":
+		// AGY loads full _shared/USER.md natively via .agents/rules/user-prefs.md (trigger: always_on).
 		return pebbleCompactionSystemDoctrine
+	case "claude":
+		// Claude loads PEBBLE.md + AGENTS.md via CLAUDE.md, and receives full _shared/USER.md once via --append-system-prompt.
+		if userBlock == "" {
+			return pebbleCompactionSystemDoctrine
+		}
+		return pebbleCompactionSystemDoctrine + "\n\n" + userBlock
+	default:
+		// Codex, Pi, Dsh, and ACP harnesses use SystemPromptAppend instead of PlatformInstructionsPath when non-empty;
+		// combine PEBBLE.md, the 3-line compaction doctrine, and full _shared/USER.md so all instructions are injected once.
+		parts := make([]string, 0, 3)
+		if plat := readStatCachedInstructionFile(platPath); plat != "" {
+			parts = append(parts, plat)
+		}
+		parts = append(parts, pebbleCompactionSystemDoctrine)
+		if userBlock != "" {
+			parts = append(parts, userBlock)
+		}
+		return strings.Join(parts, "\n\n")
 	}
 }
 

@@ -628,6 +628,12 @@ struct RoutineTimezoneSummary: Codable, Hashable {
     var pinned: [RoutineTimezoneCount]? = nil
     var defaultTimezoneOffsetSec: Int = 0
 }
+struct SharedUserMDStats: Codable, Equatable {
+    var chars: Int?
+    var recommendedMax: Int?
+    var estimatedTokens: Int?
+    var overLimit: Bool?
+}
 struct SettingsData: Codable {
     var primaryBotId: String?
     var pinnedBots: [String]? = nil; var pinnedBotsUpdatedAt: String? = nil
@@ -636,7 +642,7 @@ struct SettingsData: Codable {
     var backgroundModel: BackgroundModelConfig? = nil
     var voicePolishModel: VoicePolishModelConfig? = nil
     var voiceAsr: VoiceASRConfig? = nil
-    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultTimezone: String? = nil; var defaultTimezoneUpdatedAt: String? = nil; var routineTimezones: RoutineTimezoneSummary? = nil; var strictHarnessIsolation: Bool?; var composerPredictionsEnabled: Bool? = nil; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
+    var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultTimezone: String? = nil; var defaultTimezoneUpdatedAt: String? = nil; var routineTimezones: RoutineTimezoneSummary? = nil; var strictHarnessIsolation: Bool?; var composerPredictionsEnabled: Bool? = nil; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var sharedUserMdStats: SharedUserMDStats? = nil; var harnesses: [HarnessInfo]?; var customHarnesses: [CustomHarnessConfig]? = nil; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var uiMode: UIModeConfig? = nil; var resolvedUiMode: ResolvedUIMode? = nil
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }

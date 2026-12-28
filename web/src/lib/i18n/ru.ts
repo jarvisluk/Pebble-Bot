@@ -2937,6 +2937,8 @@ export const ru: Record<string, string> = {
   uploadFailed: 'Ошибка загрузки вложения',
   uploading: 'Загрузка…',
   useCustomModel: 'Выбрать «{model}»',
+  userMdCharCount: '{chars} / {max} симв.',
+  userMdOverLimitWarn: 'Глобальные правила превышают рекомендуемый лимит ({chars} / {max} симв.). Полный текст передаётся во все движки и подзадачи без усечения; сократите его или перенесите детали бота/проекта в AGENTS.md или память.',
   userMdPh: 'Ваши глобальные предпочтения, контекст и общие правила…',
   vaultActionDelete: 'Удалить',
   vaultActionEdit: 'Изменить',

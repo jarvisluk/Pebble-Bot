@@ -45,10 +45,10 @@ func TestProjectScopeCRUDIndexSnapshotAndACL(t *testing.T) {
 	tbFailIf(t, !strings.Contains(mainSnap, "## Bot Memory (dev)") || !strings.Contains(mainSnap, "## Global Memory"), "main bot snapshot missing expected sections:\n%s", mainSnap)
 	tbFailIf(t, strings.Contains(mainSnap, "Goose migrations") || strings.Contains(mainSnap, "fly.io") || strings.Contains(mainSnap, "## Project Memory"), "main bot snapshot must not dump project memory details:\n%s", mainSnap)
 	workerSnap := tbVal(ms.BuildSnapshot(ctx, SnapshotOpts{ProjectID: "alpha"}))(t, "BuildSnapshot project worker: %v")
-	for _, want := range []string{"## User Profile", "## Global Memory", "## Project Memory (alpha)", "Goose migrations", "Migrated schema v4"} {
+	for _, want := range []string{"## Global Memory", "## Project Memory (alpha)", "Goose migrations", "Migrated schema v4"} {
 		tbFailIf(t, !strings.Contains(workerSnap, want), "project worker snapshot missing %q:\n%s", want, workerSnap)
 	}
-	for _, forbid := range []string{"## Bot Memory", "coordinator answers", "fly.io"} {
+	for _, forbid := range []string{"## User Profile", "## Bot Memory", "coordinator answers", "fly.io"} {
 		tbFailIf(t, strings.Contains(workerSnap, forbid), "project worker snapshot leaked %q:\n%s", forbid, workerSnap)
 	}
 }

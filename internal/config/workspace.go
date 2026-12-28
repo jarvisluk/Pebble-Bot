@@ -9,7 +9,19 @@ import (
 	"strings"
 )
 
-const MCPServerName, LegacyMCPServerName, PlatformInstructionsFilename, LegacyPlatformInstructionsFilename, ScopedTokenPrefix = "pebble", "bot-hub", "PEBBLE.md", "BOT_HUB.md", "pbl_s_"
+const MCPServerName, LegacyMCPServerName, PlatformInstructionsFilename, LegacyPlatformInstructionsFilename, SharedUserMDFilename, ScopedTokenPrefix = "pebble", "bot-hub", "PEBBLE.md", "BOT_HUB.md", "USER.md", "pbl_s_"
+
+// SharedUserMDSoftLimitRunes is the recommended healthy length threshold for _shared/USER.md.
+// Exceeding it triggers a proactive reminder across UI/CLI/cards without silently truncating content.
+const SharedUserMDSoftLimitRunes = 4000
+
+func HasNonEmptySharedUserMD(sharedDir string) bool {
+	if strings.TrimSpace(sharedDir) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(sharedDir, SharedUserMDFilename))
+	return err == nil && strings.TrimSpace(string(raw)) != ""
+}
 
 func LookupEnv(primary, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(primary)); v != "" {
@@ -166,6 +178,8 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 	doc["mcp"] = mcpMap
 	const platInstr = "_shared/" + PlatformInstructionsFilename
 	const legacyPlatInstr = "_shared/" + LegacyPlatformInstructionsFilename
+	const userPrefsInstr = "_shared/" + SharedUserMDFilename
+	includeUserPrefs := HasNonEmptySharedUserMD(cfg.SharedDir)
 	var nextInstr []string
 	seenInstr := map[string]bool{}
 	if rawList, ok := doc["instructions"].([]any); ok {
@@ -174,7 +188,7 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 			if !ok {
 				continue
 			}
-			if trimmed := strings.TrimSpace(s); trimmed == "" || trimmed == legacyPlatInstr || seenInstr[s] {
+			if trimmed := strings.TrimSpace(s); trimmed == "" || trimmed == legacyPlatInstr || trimmed == userPrefsInstr || seenInstr[s] {
 				continue
 			}
 			seenInstr[s], nextInstr = true, append(nextInstr, s)
@@ -182,6 +196,9 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 	}
 	if !seenInstr[platInstr] {
 		nextInstr = append(nextInstr, platInstr)
+	}
+	if includeUserPrefs && !seenInstr[userPrefsInstr] {
+		nextInstr = append(nextInstr, userPrefsInstr)
 	}
 	doc["instructions"] = nextInstr
 	out, err := json.MarshalIndent(doc, "", "  ")
@@ -196,6 +213,92 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		return nil
 	}
 	return writeFileAtomic0600(bot.Workspace, ".opencode-*.tmp", ocPath, out)
+}
+
+// SyncOpenCodeUserMDInstruction updates an existing workspace opencode.json's
+// instructions array to include or omit "_shared/USER.md". It is a no-op if
+// opencode.json does not exist or is already in the desired state.
+func SyncOpenCodeUserMDInstruction(workspace string, include bool) error {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return nil
+	}
+	ocPath := filepath.Join(ws, "opencode.json")
+	prevRaw, err := os.ReadFile(ocPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	doc := map[string]any{"$schema": "https://opencode.ai/config.json"}
+	if len(prevRaw) > 0 {
+		if uerr := json.Unmarshal(prevRaw, &doc); uerr != nil {
+			return nil
+		}
+	}
+	const userPrefsInstr = "_shared/" + SharedUserMDFilename
+	var nextInstr []string
+	seenInstr := map[string]bool{}
+	if rawList, ok := doc["instructions"].([]any); ok {
+		for _, item := range rawList {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			trimmed := strings.TrimSpace(s)
+			if trimmed == "" || trimmed == userPrefsInstr || seenInstr[s] {
+				continue
+			}
+			seenInstr[s], nextInstr = true, append(nextInstr, s)
+		}
+	}
+	if include {
+		nextInstr = append(nextInstr, userPrefsInstr)
+	}
+	doc["instructions"] = nextInstr
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	if string(prevRaw) == string(out) {
+		return nil
+	}
+	return writeFileAtomic0600(ws, ".opencode-*.tmp", ocPath, out)
+}
+
+// OpenCodeWorkspaceIncludesUserMD reports whether workspace/opencode.json
+// explicitly lists "_shared/USER.md" in its instructions array and the target
+// file is readable from workspace.
+func OpenCodeWorkspaceIncludesUserMD(workspace string) bool {
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(ws, "opencode.json"))
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var doc struct {
+		Instructions []string `json:"instructions"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	const userPrefsInstr = "_shared/" + SharedUserMDFilename
+	found := false
+	for _, item := range doc.Instructions {
+		if strings.TrimSpace(item) == userPrefsInstr {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(ws, "_shared", SharedUserMDFilename))
+	return err == nil && !info.IsDir()
 }
 
 func writeFileAtomic0600(dir, pattern, target string, data []byte) error {

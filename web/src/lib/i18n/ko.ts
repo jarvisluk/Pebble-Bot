@@ -2937,6 +2937,8 @@ export const ko: Record<string, string> = {
   uploadFailed: '첨부 파일 업로드 실패',
   uploading: '업로드 중…',
   useCustomModel: '"{model}" 사용',
+  userMdCharCount: '{chars} / {max}자',
+  userMdOverLimitWarn: '전역 규칙이 권장 길이({chars} / {max}자)를 초과했습니다. 모든 엔진과 하위 작업에 잘림 없이 전체 주입되므로 간결하게 줄이거나 봇·프로젝트 세부 규칙은 AGENTS.md 또는 메모리로 옮기는 것이 좋습니다.',
   userMdPh: '전역 기본 설정, 배경 정보 및 공통 규칙을 입력하세요…',
   vaultActionDelete: '삭제',
   vaultActionEdit: '편집',
