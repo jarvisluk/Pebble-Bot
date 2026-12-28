@@ -1437,7 +1437,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
     }
 
     func testLongUserMessageBubbleClampsHeightAndTogglesOnPlainClick() {
-        let longUserText = (1...18).map { "User log line \($0): detailed repro context for long user bubble folding." }.joined(separator: "\n")
+        let longUserText = (1...24).map { "User log line \($0): detailed repro context for long user bubble folding." }.joined(separator: "\n")
         let userMsg = ChatMessage(
             id: "xctest-fold-user-1",
             botId: "alpha",
