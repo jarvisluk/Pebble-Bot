@@ -66,14 +66,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.ModelOptionChoice
+import ai.pebble.android.data.ModelOptionDescriptor
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.RoutineItem
 import ai.pebble.android.data.applyBotSessionContextPatch
 import ai.pebble.android.data.computeContextFillState
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.getModelCatalogIndex
+import ai.pebble.android.data.resolveActiveThinkingMatch
+import ai.pebble.android.data.resolveEffectiveHarnessDefaultModel
 import ai.pebble.android.ui.chat.BotTasksBlock
 import ai.pebble.android.ui.chat.ContextUsageDetailBlock
+import ai.pebble.android.ui.chat.isThinkingOptionId
+import ai.pebble.android.ui.chat.preserveThinkingOptionsForHarness
 import ai.pebble.android.ui.chat.rememberContextThermal
+import ai.pebble.android.ui.chat.resolveVisibleOptionDescriptors
 import ai.pebble.android.ui.settings.HarnessModelInputWithMenu
 import ai.pebble.android.ui.settings.SettingsTab
 import ai.pebble.android.ui.theme.BotAppearancePicker
@@ -273,6 +281,8 @@ fun BotInfoSheet(
     var editInst by remember(botId) { mutableStateOf("") }
     var editHarness by remember(botId) { mutableStateOf("") }
     var editModel by remember(botId) { mutableStateOf("") }
+    var editModelOptions by remember(botId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var openModelOptionMenuId by remember(botId) { mutableStateOf<String?>(null) }
     var editSubagentHarness by remember(botId) { mutableStateOf("") }
     var editSubagentModel by remember(botId) { mutableStateOf("") }
     var editPrivate by remember(botId) { mutableStateOf(false) }
@@ -311,9 +321,16 @@ fun BotInfoSheet(
         store.t("botRecentMessagesPh", mapOf("n" to globalN))
     }
 
+    fun normalizeBotModelOptions(opts: Map<String, String>?): Map<String, String> =
+        opts.orEmpty().entries.mapNotNull { (k, v) ->
+            val nk = k.trim()
+            val nv = v.trim()
+            if (nk.isNotEmpty() && nv.isNotEmpty()) nk to nv else null
+        }.toMap()
+
     val dirty = remember(
         active, detail, store.settings, editName, editTag, editDesc, editAvatar, editColor,
-        editHarness, editModel, editSubagentHarness, editSubagentModel, editPrivate, editRecentMessages, editDesktopTarget,
+        editHarness, editModel, editModelOptions, editSubagentHarness, editSubagentModel, editPrivate, editRecentMessages, editDesktopTarget,
         editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst,
         editRestrictProjects, editAllowedProjects, editEnvRefs, canBindDesktop, canIsolateBrowser,
     ) {
@@ -321,6 +338,8 @@ fun BotInfoSheet(
         val effectiveEditPerm = store.clampPermissionMode(editPermMode, editHarness)
         val effectiveEditSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
         val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
+        val baseModelOptions = normalizeBotModelOptions(active?.modelOptions)
+        val effectiveModelOptions = normalizeBotModelOptions(editModelOptions)
         val baseRecent = active?.sessionContext?.recentMessages?.toString().orEmpty()
         val baseAllowed = active?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
@@ -334,6 +353,7 @@ fun BotInfoSheet(
                 editColor != active.color.orEmpty() ||
                 editHarness != active.harness.orEmpty() ||
                 editModel.trim() != baseModel ||
+                effectiveModelOptions != baseModelOptions ||
                 editSubagentHarness.trim() != active.subagentHarness.orEmpty().trim() ||
                 editSubagentModel.trim() != active.subagentModel.orEmpty().trim() ||
                 editPrivate != (active.privateSessions == true) ||
@@ -395,6 +415,7 @@ fun BotInfoSheet(
         editColor = d.color.orEmpty()
         editHarness = d.harness.orEmpty()
         editModel = (if (d.modelInherited == true) "" else d.model.orEmpty()).trim()
+        editModelOptions = normalizeBotModelOptions(d.modelOptions)
         editSubagentHarness = d.subagentHarness.orEmpty().trim()
         editSubagentModel = d.subagentModel.orEmpty().trim()
         editInst = d.instructions.orEmpty()
@@ -426,6 +447,7 @@ fun BotInfoSheet(
         editColor = src?.color.orEmpty()
         editHarness = src?.harness.orEmpty()
         editModel = (if (src?.modelInherited == true) "" else src?.model.orEmpty()).trim()
+        editModelOptions = normalizeBotModelOptions(src?.modelOptions)
         editSubagentHarness = src?.subagentHarness.orEmpty().trim()
         editSubagentModel = src?.subagentModel.orEmpty().trim()
         editInst = detail?.instructions.orEmpty()
@@ -464,6 +486,7 @@ fun BotInfoSheet(
                 "color" to editColor,
                 "harness" to editHarness,
                 "model" to editModel.trim(),
+                "modelOptions" to normalizeBotModelOptions(editModelOptions),
                 "subagentHarness" to editSubagentHarness.trim(),
                 "subagentModel" to editSubagentModel.trim(),
                 "instructions" to editInst,
@@ -814,6 +837,9 @@ fun BotInfoSheet(
                                     if (!store.supportsNativeSandbox(nextH)) {
                                         editWorkspaceSandbox = false
                                     }
+                                    val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == nextH }?.modelOptions.orEmpty()
+                                    editModelOptions = preserveThinkingOptionsForHarness(editModelOptions, nextDescs)
+                                    openModelOptionMenuId = null
                                 }
                                 editModel = nextM
                             },
@@ -827,6 +853,95 @@ fun BotInfoSheet(
                                 color = p.mute,
                                 fontSize = PebbleFont.caption,
                             )
+                        }
+                        val editHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == editHarness }
+                        val fallbackDefModel = resolveEffectiveHarnessDefaultModel(
+                            editHarness,
+                            store.settings,
+                            if (editHarness == active?.harness.orEmpty()) active?.model.orEmpty().trim() else "",
+                        )
+                        val activeThinkingMatch = remember(store.settings, editHarness, editModel, fallbackDefModel, store.modelsGeneration) {
+                            resolveActiveThinkingMatch(
+                                draftHarness = editHarness,
+                                draftModel = editModel,
+                                orderedHarnesses = store.settings?.harnesses.orEmpty(),
+                                allowDefault = true,
+                                unifiedHarnessMode = true,
+                                defaultModelRaw = fallbackDefModel,
+                                settings = store.settings,
+                                catalogIndexFor = { hId -> getModelCatalogIndex(store.models[hId], store.modelNames[hId]) },
+                            )
+                        }
+                        val visibleModelOptions = remember(editHarnessInfo, activeThinkingMatch) {
+                            resolveVisibleOptionDescriptors(editHarnessInfo?.modelOptions.orEmpty(), activeThinkingMatch)
+                        }
+                        val knownThinkingLevels = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+                        visibleModelOptions.forEach { opt: ModelOptionDescriptor ->
+                            val keyName = "modelOption_${opt.id}"
+                            val translated = store.t(keyName)
+                            val optLabel = if (translated != keyName) translated else if (isThinkingOptionId(opt.id)) store.t("thinkingLevel") else opt.label?.takeIf { it.isNotBlank() } ?: opt.id
+                            if (opt.kind == "boolean") {
+                                val checked = editModelOptions[opt.id]?.lowercase() == "true"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(text = optLabel, color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                    PebbleSwitch(
+                                        checked = checked,
+                                        enabled = !saving,
+                                        onCheckedChange = { on ->
+                                            editModelOptions = if (on) editModelOptions + (opt.id to "true") else editModelOptions - opt.id
+                                        },
+                                    )
+                                }
+                            } else {
+                                val thinkingOpt = isThinkingOptionId(opt.id)
+                                fun choiceLbl(c: ModelOptionChoice): String {
+                                    if (thinkingOpt) {
+                                        val low = c.value.trim().lowercase()
+                                        if (low in knownThinkingLevels) return store.t("thinkingLevel_$low")
+                                    }
+                                    return c.label?.takeIf { it.isNotBlank() } ?: c.value
+                                }
+                                val curVal = editModelOptions[opt.id].orEmpty()
+                                val curChoice = opt.choices.orEmpty().firstOrNull { it.value == curVal }
+                                val curLabel = if (curVal.isEmpty()) store.t("defaultModelLabel") else if (curChoice != null) choiceLbl(curChoice) else curVal
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(text = optLabel, color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                    Box {
+                                        TextButton(onClick = { openModelOptionMenuId = opt.id }) {
+                                            Text(text = curLabel, color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                                            Spacer(Modifier.width(2.dp))
+                                            Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = optLabel, tint = p.mute, modifier = Modifier.size(16.dp))
+                                        }
+                                        DropdownMenu(expanded = openModelOptionMenuId == opt.id, onDismissRequest = { openModelOptionMenuId = null }, containerColor = p.card) {
+                                            DropdownMenuItem(
+                                                text = { Text(text = store.t("defaultModelLabel"), color = p.text, fontSize = PebbleFont.body, fontWeight = if (curVal.isEmpty()) FontWeight.SemiBold else FontWeight.Normal) },
+                                                trailingIcon = if (curVal.isEmpty()) {
+                                                    { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp)) }
+                                                } else { null },
+                                                onClick = { editModelOptions = editModelOptions - opt.id; openModelOptionMenuId = null },
+                                            )
+                                            opt.choices.orEmpty().forEach { choice ->
+                                                val isSel = curVal == choice.value
+                                                DropdownMenuItem(
+                                                    text = { Text(text = choiceLbl(choice), color = p.text, fontSize = PebbleFont.body, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal) },
+                                                    trailingIcon = if (isSel) {
+                                                        { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp)) }
+                                                    } else { null },
+                                                    onClick = { editModelOptions = editModelOptions + (opt.id to choice.value); openModelOptionMenuId = null },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         CardDivider()
                         val hasSubOverride = editSubagentHarness.trim().isNotEmpty() || editSubagentModel.trim().isNotEmpty()

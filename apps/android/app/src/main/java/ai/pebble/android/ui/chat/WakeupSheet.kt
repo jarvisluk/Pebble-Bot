@@ -192,6 +192,11 @@ internal fun WakeupSheet(
                 selected = mode,
                 onSelect = { mode = it; err = "" },
             )
+            Text(
+                text = store.t("wakeupScopeHint"),
+                color = p.mute,
+                fontSize = PebbleFont.caption,
+            )
 
             if (mode == "dep") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

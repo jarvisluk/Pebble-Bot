@@ -721,14 +721,17 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			pt.buildMetrics.memorySnapshot = true
 		}
 	}
-	if attempt == 0 && !pt.isSlashCmd && h.store != nil && pt.sess.TurnCount >= 1 && pt.rotatedPrevSessionID == "" && (pt.crossHostSuperseded || pt.modelSwitch.ForceFreshRuntime || pt.isModelSwitchHandoff) {
-		if preClearContextTokens >= coldResetRotationRecordMinTokens {
+	isHarnessSwitch := pt.sess.Harness != "" && !strings.EqualFold(strings.TrimSpace(pt.sess.Harness), strings.TrimSpace(bot.Harness))
+	if attempt == 0 && !pt.isSlashCmd && h.store != nil && pt.sess.TurnCount >= 1 && pt.rotatedPrevSessionID == "" && (isHarnessSwitch || pt.crossHostSuperseded || pt.modelSwitch.ForceFreshRuntime || pt.isModelSwitchHandoff) {
+		if isHarnessSwitch || preClearContextTokens >= coldResetRotationRecordMinTokens {
 			coldResetReason := "model_switched"
-			if pt.crossHostSuperseded {
+			if isHarnessSwitch {
+				coldResetReason = "harness_switched"
+			} else if pt.crossHostSuperseded {
 				coldResetReason = "cross_host_superseded"
 			}
 			coldResetTarget := pt.modelSwitch.NextTarget
-			if coldResetTarget.Harness == "" {
+			if coldResetTarget.Harness == "" || isHarnessSwitch {
 				coldResetTarget = cachewindow.NormalizeTarget(bot.Harness, pt.sess.Provider, pt.sess.Model, bot.Model)
 			}
 			h.lanesMu.RLock()
@@ -753,6 +756,10 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				}
 			}
 			estSeed := estBase + estimateColdResetSeedTokens(seedBlock, trimmedMem, prompt)
+			prevTokForDiv := preClearContextTokens
+			if prevTokForDiv <= 0 {
+				prevTokForDiv = pt.prevContextTokens
+			}
 			coldResetRotRec := state.ContextRotationRecord{
 				ID:                  state.NewContextRotationID(),
 				BotID:               bot.ID,
@@ -762,7 +769,7 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				Provider:            coldResetTarget.Provider,
 				Model:               coldResetTarget.Model,
 				Reason:              coldResetReason,
-				PrevContextTokens:   preClearContextTokens,
+				PrevContextTokens:   prevTokForDiv,
 				SeedMessages:        seedCount,
 				SeedChars:           seedChars,
 				MemorySnapshotChars: memChars,
@@ -770,8 +777,10 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 				CreatedAt:           pt.turnStart.UTC().Format(time.RFC3339Nano),
 			}
 			h.rotationLedger().RecordPreTurnRotation(coldResetRotRec, pt.sess.ID, pt.sess.TurnCount, retryState.userMsgID, pt.turnStart)
-			lane.setInFlightSeedContext(pt.sess.ID, estSeed)
-			clearedSessionContext = false
+			if pt.handoffKind == handoffSeed || clearedSessionContext {
+				lane.setInFlightSeedContext(pt.sess.ID, estSeed)
+				clearedSessionContext = false
+			}
 			h.emitStatus(lane)
 		}
 	}

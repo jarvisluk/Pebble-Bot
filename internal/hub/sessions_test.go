@@ -303,3 +303,79 @@ func TestNewSlashCommandAndManualRotationDivider(t *testing.T) {
 	tbMust(t, err)
 	tbFailIf(t, stats.CompletedRotationCount != 0 || stats.NegativeSavingsCount != 0, "manual rotation must not skew completed/negative savings stats: %+v", stats)
 }
+
+type cmdFilterStubHarness struct {
+	cmds []harness.SlashCommand
+}
+
+func (c *cmdFilterStubHarness) Kind() string                             { return "cmdfilterstub" }
+func (c *cmdFilterStubHarness) Label() string                            { return "CmdFilterStub" }
+func (c *cmdFilterStubHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (c *cmdFilterStubHarness) Close()                                   {}
+func (c *cmdFilterStubHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_cmd_1", Text: "ok"}, nil
+}
+func (c *cmdFilterStubHarness) ListCommands(_ context.Context, _ config.BotConfig) ([]harness.SlashCommand, error) {
+	return c.cmds, nil
+}
+
+func TestListBotCommandsFiltersConflictsAndStatusShowsEffectiveModel(t *testing.T) {
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "pebble.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&cmdFilterStubHarness{
+		cmds: []harness.SlashCommand{
+			{Name: "clear", Description: "Clear engine session", Source: "harness"},
+			{Name: "model", Description: "Switch engine model", Source: "harness"},
+			{Name: "memory", Description: "Engine memory", Source: "harness"},
+			{Name: "schedule", Description: "Engine schedule", Source: "harness"},
+			{Name: "session", Description: "Engine session", Source: "harness"},
+			{Name: "review", Description: "Code review", Source: "harness"},
+			{Name: "memory", Description: "User memory skill", Source: "skill"},
+			{Name: "deploy", Description: "Deploy workflow", Source: "workflow"},
+		},
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "pebble.db"),
+		DefaultHarness: "cmdfilterstub",
+		DefaultModels:  map[string]string{"cmdfilterstub": "claude-sonnet-4-6"},
+		Bots:           []config.BotConfig{{ID: "a", Name: "Bot A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "cmdfilterstub"}},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(h.Close)
+
+	cmds, err := h.ListBotCommands(context.Background(), "a")
+	tbMust(t, err)
+	byKey := make(map[string]harness.SlashCommand, len(cmds))
+	for _, c := range cmds {
+		byKey[c.Source+":"+c.Name] = c
+	}
+	tbFailIf(t, byKey["hub:new"].Name == "", "expected hub:new in slash menu")
+	tbFailIf(t, byKey["hub:reset"].Name == "", "expected hub:reset in slash menu")
+	tbFailIf(t, byKey["hub:compact"].Name == "", "expected hub:compact in slash menu")
+	tbFailIf(t, byKey["hub:clear"].Name != "", "did not expect hub:clear in slash menu")
+	tbFailIf(t, byKey["harness:clear"].Name != "", "expected harness:clear to be filtered")
+	tbFailIf(t, byKey["harness:model"].Name != "", "expected harness:model to be filtered")
+	tbFailIf(t, byKey["harness:memory"].Name != "", "expected harness:memory to be filtered")
+	tbFailIf(t, byKey["harness:schedule"].Name != "", "expected harness:schedule to be filtered")
+	tbFailIf(t, byKey["harness:session"].Name != "", "expected harness:session to be filtered")
+	tbFailIf(t, byKey["harness:review"].Name == "", "expected non-conflicting harness:review to remain")
+	tbFailIf(t, byKey["skill:memory"].Name == "", "expected user skill:memory to never be filtered")
+	tbFailIf(t, byKey["workflow:deploy"].Name == "", "expected user workflow:deploy to remain")
+
+	// /status should show real effective engine and model, never "(opencode default)".
+	statusRes, err := h.HandleInput(context.Background(), "a", "/status", SendOptions{})
+	tbMust(t, err)
+	tbFailIf(t, statusRes == nil || strings.Contains(statusRes.Text, "opencode default"), "stale default model leaked into /status: %+v", statusRes)
+	tbFailIf(t, !strings.Contains(statusRes.Text, "Engine: cmdfilterstub"), "expected Engine line in /status: %s", statusRes.Text)
+	tbFailIf(t, !strings.Contains(statusRes.Text, "Model: claude-sonnet-4-6"), "expected real effective model in /status: %s", statusRes.Text)
+
+	// /clear remains backward-compatible when typed directly even though hidden from suggestions.
+	clearRes, err := h.HandleInput(context.Background(), "a", "/clear", SendOptions{})
+	tbMust(t, err)
+	tbFailIf(t, clearRes == nil || clearRes.Text == "", "expected direct /clear compatibility to keep working")
+}

@@ -29,7 +29,6 @@ struct ChatSettingsSheet: View {
     @State private var draftModelOptions: [String: String] = [:]
     @State private var draftPermMode = "auto"
     @State private var draftWorkspaceSandbox = false
-    @State private var draftAutoRotate = false
     @State private var saving = false
     @State private var err = ""
     @State private var successFeedback = 0
@@ -58,8 +57,7 @@ struct ChatSettingsSheet: View {
         fallbackModel: String,
         modelOptions: [String: String],
         permMode: String,
-        workspaceSandbox: Bool,
-        autoRotate: Bool
+        workspaceSandbox: Bool
     ) {
         let current = bot
         let rawHarness = (runtimeOverride?.harness ?? current?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -75,8 +73,7 @@ struct ChatSettingsSheet: View {
         let resolvedPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? current?.permissionMode, harnessId: resolvedHarness)
         let normOpts = normalizedOptions(current?.modelOptions)
         let sandbox = current?.workspaceSandbox ?? false
-        let autoRotate = resolvedAutoRotate(for: resolvedHarness)
-        return (resolvedHarness, explicitModel, fallbackModel, normOpts, resolvedPerm, sandbox, autoRotate)
+        return (resolvedHarness, explicitModel, fallbackModel, normOpts, resolvedPerm, sandbox)
     }
 
     private var effectiveOrigHarness: String {
@@ -141,12 +138,6 @@ struct ChatSettingsSheet: View {
             if !nk.isEmpty && !nv.isEmpty { out[nk] = nv }
         }
         return out
-    }
-
-    private func resolvedAutoRotate(for harnessId: String) -> Bool {
-        let h = harnessId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !h.isEmpty, let v = hub.settings?.sessionContext?.harnessAutoRotate?[h] { return v }
-        return hub.settings?.sessionContext?.autoRotate == true
     }
 
     private func optionLabel(_ opt: ModelOptionDescriptor) -> String {
@@ -222,8 +213,6 @@ struct ChatSettingsSheet: View {
         let optionDescriptors = visibleOptionDescriptors
         let showPermPicker = supportedPermModes.count > 1
         let showSandboxToggle = runtimeOverride == nil
-        let curDraftHarness = effectiveDraftHarness
-        let showAutoRotateToggle = runtimeOverride == nil && !curDraftHarness.isEmpty
         ModelPickerSheet(
             title: hub.t("chatSettings"),
             harnesses: orderedHarnesses,
@@ -246,7 +235,6 @@ struct ChatSettingsSheet: View {
                 draftModel = nextM
                 if harnessChanged {
                     draftModelOptions = preservedThinkingOptions(for: nextH, from: draftModelOptions)
-                    draftAutoRotate = resolvedAutoRotate(for: nextH)
                 }
                 draftPermMode = hub.clampPermissionMode(draftPermMode, harnessId: nextH)
                 if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
@@ -324,21 +312,6 @@ struct ChatSettingsSheet: View {
                     .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 40 : 0, alignment: .leading)
                     .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 6 : 11)
                 }
-                if showAutoRotateToggle {
-                    if !optionDescriptors.isEmpty || showPermPicker || showSandboxToggle {
-                        Rectangle().fill(separatorColor).frame(height: 0.5).padding(.leading, 16)
-                    }
-                    let hLabel = hub.harnessInfo(draftHarness)?.title ?? draftHarness
-                    VStack(alignment: .leading, spacing: 3) {
-                        Toggle(hub.t("harnessAutoRotate"), isOn: $draftAutoRotate).tint(p.sageInk)
-                        Text(hub.t("harnessAutoRotateHint", ["harness": hLabel]))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 40 : 0, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 6 : 11)
-                }
             }
         }
         .onAppear { seedDraftIfNeeded() }
@@ -370,7 +343,6 @@ struct ChatSettingsSheet: View {
         draftModelOptions = snap.modelOptions
         draftPermMode = snap.permMode
         draftWorkspaceSandbox = snap.workspaceSandbox
-        draftAutoRotate = snap.autoRotate
         err = ""
     }
 
@@ -393,23 +365,14 @@ struct ChatSettingsSheet: View {
             let cleanSandbox = draftHarnessSupportsSandbox && draftWorkspaceSandbox
             if cleanSandbox != origWorkspaceSandbox { body["workspaceSandbox"] = cleanSandbox }
         }
-        let origAutoRotate = resolvedAutoRotate(for: cleanHarness)
-        let autoRotateChanged = runtimeOverride == nil && !cleanHarness.isEmpty && draftAutoRotate != origAutoRotate
-        if body.isEmpty && !autoRotateChanged { dismiss(); return }
+        if body.isEmpty { dismiss(); return }
         err = ""
         saving = true
         do {
-            if !body.isEmpty {
-                if let onCustomSave {
-                    try await onCustomSave(body)
-                } else {
-                    try await hub.updateBot(botId, body)
-                }
-            }
-            if autoRotateChanged {
-                var nextMap = hub.settings?.sessionContext?.harnessAutoRotate ?? [:]
-                nextMap[cleanHarness] = draftAutoRotate
-                try await hub.saveSessionContext(["harnessAutoRotate": nextMap])
+            if let onCustomSave {
+                try await onCustomSave(body)
+            } else {
+                try await hub.updateBot(botId, body)
             }
             sendErr = ""
             saving = false

@@ -18,6 +18,7 @@ struct BotInfoSheet: View {
     @State private var appearOpen = false
     @State private var editHarness = ""
     @State private var editModel = ""
+    @State private var editModelOptions: [String: String] = [:]
     @State private var editSubagentHarness = ""
     @State private var editSubagentModel = ""
     @State private var editInst = ""
@@ -58,6 +59,80 @@ struct BotInfoSheet: View {
         return info.supportsNativeSandbox
     }
     private var effectiveWorkspaceSandbox: Bool { editHarnessSupportsSandbox && editWorkspaceSandbox }
+    private static let thinkingOptionIds: Set<String> = ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"]
+    private static let knownThinkingLevels: Set<String> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    private static let defaultThinkingOptionDescriptor = ModelOptionDescriptor(
+        id: "effort",
+        label: "Thinking level",
+        kind: "select",
+        choices: ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map { ModelOptionChoice(value: $0, label: nil) },
+        defaultValue: nil
+    )
+    private func isThinkingOption(_ id: String) -> Bool {
+        Self.thinkingOptionIds.contains(id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+    private func normalizedModelOptions(_ opts: [String: String]?) -> [String: String] {
+        var out: [String: String] = [:]
+        guard let opts else { return out }
+        for (k, v) in opts {
+            let nk = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nv = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !nk.isEmpty && !nv.isEmpty { out[nk] = nv }
+        }
+        return out
+    }
+    private func preservedThinkingOptions(for nextHarness: String, from prevOptions: [String: String]) -> [String: String] {
+        var activeLevel = ""
+        for (k, v) in prevOptions where isThinkingOption(k) {
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { activeLevel = trimmed; break }
+        }
+        guard !activeLevel.isEmpty else { return [:] }
+        let nextAll = hub.harnessInfo(nextHarness)?.modelOptions ?? []
+        let targetDesc = nextAll.first(where: { isThinkingOption($0.id) }) ?? Self.defaultThinkingOptionDescriptor
+        let choices = targetDesc.choices ?? []
+        if !choices.isEmpty {
+            guard let matched = choices.first(where: { $0.value.caseInsensitiveCompare(activeLevel) == .orderedSame }) else { return [:] }
+            return [targetDesc.id: matched.value]
+        }
+        return [targetDesc.id: activeLevel]
+    }
+    private func modelOptionLabel(_ opt: ModelOptionDescriptor) -> String {
+        let key = "modelOption_\(opt.id)"
+        let tr = hub.t(key)
+        if tr != key { return tr }
+        if isThinkingOption(opt.id) { return hub.t("thinkingLevel") }
+        return (opt.label ?? "").isEmpty ? opt.id : opt.label!
+    }
+    private func modelOptionChoiceLabel(_ choice: ModelOptionChoice, isThinking: Bool) -> String {
+        if isThinking {
+            let low = choice.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if Self.knownThinkingLevels.contains(low) { return hub.t("thinkingLevel_\(low)") }
+        }
+        return (choice.label ?? "").isEmpty ? choice.value : choice.label!
+    }
+    private var visibleModelOptionDescriptors: [ModelOptionDescriptor] {
+        let all = hub.harnessInfo(editHarness)?.modelOptions ?? []
+        let ensured = all.contains(where: { isThinkingOption($0.id) }) ? all : ([Self.defaultThinkingOptionDescriptor] + all)
+        let fallbackRaw = resolveEffectiveHarnessDefaultModel(
+            harnessId: editHarness,
+            settings: hub.settings,
+            fallbackModel: editHarness == (active?.harness ?? "") ? (active?.model ?? "") : ""
+        )
+        let hasSuffixThinking = resolveActiveThinkingMatch(
+            draftHarness: editHarness,
+            draftModel: editModel,
+            orderedHarnesses: hub.settings?.harnesses ?? [],
+            allowDefault: true,
+            unifiedHarnessMode: true,
+            defaultModelRaw: fallbackRaw,
+            settings: hub.settings,
+            catalogIndexFor: { hub.cachedModelCatalogIndex(for: $0) }
+        ) != nil
+        return ensured.filter { !(hasSuffixThinking && isThinkingOption($0.id)) }
+    }
+    private var effectiveModelOptions: [String: String] { normalizedModelOptions(editModelOptions) }
+    private var originalModelOptions: [String: String] { normalizedModelOptions(active?.modelOptions) }
     private var isModelInherited: Bool { editModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var inheritedModelHintText: String {
         let base = hub.t("botInheritedFromGlobal")
@@ -81,6 +156,7 @@ struct BotInfoSheet: View {
             || editColor != (a.color ?? "")
             || editHarness != (a.harness ?? "")
             || editModel.trimmingCharacters(in: .whitespaces) != baseModel
+            || effectiveModelOptions != originalModelOptions
             || editSubagentHarness.trimmingCharacters(in: .whitespaces) != (a.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
             || editSubagentModel.trimmingCharacters(in: .whitespaces) != (a.subagentModel ?? "").trimmingCharacters(in: .whitespaces)
             || editPrivate != (a.privateSessions ?? false)
@@ -408,6 +484,7 @@ struct BotInfoSheet: View {
                             if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
                                 editWorkspaceSandbox = false
                             }
+                            editModelOptions = preservedThinkingOptions(for: nextH, from: editModelOptions)
                             if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
                         },
                         onError: { err = $0 }
@@ -418,6 +495,29 @@ struct BotInfoSheet: View {
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ForEach(visibleModelOptionDescriptors, id: \.id) { opt in
+                if opt.kind == "boolean" {
+                    Toggle(
+                        modelOptionLabel(opt),
+                        isOn: Binding(
+                            get: { (editModelOptions[opt.id] ?? "").lowercased() == "true" },
+                            set: { if $0 { editModelOptions[opt.id] = "true" } else { editModelOptions.removeValue(forKey: opt.id) } }
+                        )
+                    )
+                    .tint(p.sageInk)
+                } else {
+                    let thinkingOpt = isThinkingOption(opt.id)
+                    let menuOptions: [(String, String)] = [("", hub.t("defaultModelLabel"))] + (opt.choices ?? []).map { ($0.value, modelOptionChoiceLabel($0, isThinking: thinkingOpt)) }
+                    HubMenuPicker(
+                        title: modelOptionLabel(opt),
+                        selection: Binding(
+                            get: { editModelOptions[opt.id] ?? "" },
+                            set: { if $0.isEmpty { editModelOptions.removeValue(forKey: opt.id) } else { editModelOptions[opt.id] = $0 } }
+                        ),
+                        options: menuOptions
+                    )
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -625,6 +725,7 @@ struct BotInfoSheet: View {
         editColor = src?.color ?? ""
         editHarness = src?.harness ?? ""
         editModel = (src?.modelInherited == true ? "" : (src?.model ?? "")).trimmingCharacters(in: .whitespaces)
+        editModelOptions = normalizedModelOptions(src?.modelOptions)
         editSubagentHarness = (src?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
         editSubagentModel = (src?.subagentModel ?? "").trimmingCharacters(in: .whitespaces)
         editInst = detail?.instructions ?? ""
@@ -662,6 +763,7 @@ struct BotInfoSheet: View {
         editColor = d.color ?? ""
         editHarness = d.harness ?? ""
         editModel = (d.modelInherited == true ? "" : (d.model ?? "")).trimmingCharacters(in: .whitespaces)
+        editModelOptions = normalizedModelOptions(d.modelOptions)
         editSubagentHarness = (d.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
         editSubagentModel = (d.subagentModel ?? "").trimmingCharacters(in: .whitespaces)
         editInst = d.instructions ?? ""
@@ -715,6 +817,7 @@ struct BotInfoSheet: View {
                     "color": editColor,
                     "harness": editHarness,
                     "model": editModel.trimmingCharacters(in: .whitespaces),
+                    "modelOptions": effectiveModelOptions,
                     "subagentHarness": editSubagentHarness.trimmingCharacters(in: .whitespaces),
                     "subagentModel": editSubagentModel.trimmingCharacters(in: .whitespaces),
                     "instructions": editInst,

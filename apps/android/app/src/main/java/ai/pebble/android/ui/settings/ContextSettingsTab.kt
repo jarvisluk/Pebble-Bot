@@ -44,8 +44,7 @@ fun ContextSettingsTab(
     var fallbackTtlSecText by remember { mutableStateOf(currentBaseFallbackTtlSec().toString()) }
     var contextWindowTokensText by remember { mutableStateOf(currentBaseContextWindowTokensText()) }
     var autoCompactThresholdPctText by remember { mutableStateOf(currentBaseAutoCompactThresholdPct().toString()) }
-    var numericTouched by remember { mutableStateOf(false) }
-    var toggleSaving by remember { mutableStateOf(false) }
+    var formTouched by remember { mutableStateOf(false) }
     var clearingOverrides by remember { mutableStateOf(false) }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
     var advancedExpanded by remember { mutableStateOf(false) }
@@ -60,23 +59,6 @@ fun ContextSettingsTab(
                 .filter { it.key.trim().isNotEmpty() }
                 .sortedBy { it.key }
                 .map { (id, enabled) -> Triple(id.trim(), labels[id.trim()] ?: id.trim(), enabled) }
-        }
-    }
-
-    fun saveToggleInstant(field: String, value: Boolean, revert: () -> Unit) {
-        if (saving || toggleSaving) return
-        toggleSaving = true
-        onError("")
-        onSaved("")
-        scope.launch {
-            try {
-                store.saveSessionContextPatch(mapOf(field to value))
-            } catch (e: Throwable) {
-                revert()
-                onError(errText(e, store.t("saveFailed")))
-            } finally {
-                toggleSaving = false
-            }
         }
     }
 
@@ -107,10 +89,10 @@ fun ContextSettingsTab(
 
     fun sync() {
         if (store.settings == null) return
-        autoRotate = currentBaseAutoRotate()
-        preExpiryWarmCompact = currentBasePreExpiryWarmCompact()
-        showContextStats = currentBaseShowContextStats()
-        if (!numericTouched) {
+        if (!formTouched) {
+            autoRotate = currentBaseAutoRotate()
+            preExpiryWarmCompact = currentBasePreExpiryWarmCompact()
+            showContextStats = currentBaseShowContextStats()
             recentMessagesText = currentBaseRecentMessages().toString()
             minRotateTokensText = currentBaseMinRotateTokens().toString()
             seedMaxCharsText = currentBaseSeedMaxChars().toString()
@@ -121,8 +103,11 @@ fun ContextSettingsTab(
     }
 
     val dirty = run {
-        if (store.settings == null || !numericTouched) return@run false
-        recentMessagesText.trim() != currentBaseRecentMessages().toString() ||
+        if (store.settings == null || !formTouched) return@run false
+        autoRotate != currentBaseAutoRotate() ||
+            preExpiryWarmCompact != currentBasePreExpiryWarmCompact() ||
+            showContextStats != currentBaseShowContextStats() ||
+            recentMessagesText.trim() != currentBaseRecentMessages().toString() ||
             minRotateTokensText.trim() != currentBaseMinRotateTokens().toString() ||
             seedMaxCharsText.trim() != currentBaseSeedMaxChars().toString() ||
             fallbackTtlSecText.trim() != currentBaseFallbackTtlSec().toString() ||
@@ -161,6 +146,10 @@ fun ContextSettingsTab(
         val baseWindowText = currentBaseContextWindowTokensText()
         val baseThreshold = currentBaseAutoCompactThresholdPct()
         val patch = mutableMapOf<String, Any?>()
+
+        if (autoRotate != currentBaseAutoRotate()) patch["autoRotate"] = autoRotate
+        if (preExpiryWarmCompact != currentBasePreExpiryWarmCompact()) patch["preExpiryWarmCompact"] = preExpiryWarmCompact
+        if (showContextStats != currentBaseShowContextStats()) patch["showContextStats"] = showContextStats
 
         val rmRaw = recentMessagesText.trim()
         if (rmRaw != baseRecent.toString()) {
@@ -228,7 +217,7 @@ fun ContextSettingsTab(
             if (patch.isNotEmpty()) {
                 store.saveSessionContextPatch(patch)
             }
-            numericTouched = false
+            formTouched = false
             sync()
             router.updateSettingsDirty(SettingsTab.CONTEXT, false)
             onSaved(store.t("settingsSaved"))
@@ -261,7 +250,7 @@ fun ContextSettingsTab(
             dirty = dirty,
             save = { saveAll() },
             discard = {
-                numericTouched = false
+                formTouched = false
                 sync()
             },
         )
@@ -307,7 +296,7 @@ fun ContextSettingsTab(
                         val filtered = next.filter { it.isDigit() }.take(7)
                         if (filtered != contextWindowTokensText) {
                             contextWindowTokensText = filtered
-                            numericTouched = true
+                            formTouched = true
                             onSaved("")
                         }
                     },
@@ -344,7 +333,7 @@ fun ContextSettingsTab(
                         val filtered = next.filter { it.isDigit() }.take(2)
                         if (filtered != autoCompactThresholdPctText) {
                             autoCompactThresholdPctText = filtered
-                            numericTouched = true
+                            formTouched = true
                             onSaved("")
                         }
                     },
@@ -375,11 +364,13 @@ fun ContextSettingsTab(
                     Text(text = store.t("sessionCtxAutoRotate"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                     PebbleSwitch(
                         checked = autoRotate,
-                        enabled = !saving && !toggleSaving,
+                        enabled = !saving,
                         onCheckedChange = { next ->
-                            val prev = autoRotate
-                            autoRotate = next
-                            saveToggleInstant("autoRotate", next) { autoRotate = prev }
+                            if (next != autoRotate) {
+                                autoRotate = next
+                                formTouched = true
+                                onSaved("")
+                            }
                         },
                     )
                 }
@@ -432,11 +423,13 @@ fun ContextSettingsTab(
                     Text(text = store.t("sessionContextPreExpiryWarmCompact"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                     PebbleSwitch(
                         checked = preExpiryWarmCompact,
-                        enabled = !saving && !toggleSaving,
+                        enabled = !saving,
                         onCheckedChange = { next ->
-                            val prev = preExpiryWarmCompact
-                            preExpiryWarmCompact = next
-                            saveToggleInstant("preExpiryWarmCompact", next) { preExpiryWarmCompact = prev }
+                            if (next != preExpiryWarmCompact) {
+                                preExpiryWarmCompact = next
+                                formTouched = true
+                                onSaved("")
+                            }
                         },
                     )
                 }
@@ -452,11 +445,13 @@ fun ContextSettingsTab(
                     Text(text = store.t("sessionCtxShowStats"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                     PebbleSwitch(
                         checked = showContextStats,
-                        enabled = !saving && !toggleSaving,
+                        enabled = !saving,
                         onCheckedChange = { next ->
-                            val prev = showContextStats
-                            showContextStats = next
-                            saveToggleInstant("showContextStats", next) { showContextStats = prev }
+                            if (next != showContextStats) {
+                                showContextStats = next
+                                formTouched = true
+                                onSaved("")
+                            }
                         },
                     )
                 }
@@ -494,7 +489,7 @@ fun ContextSettingsTab(
                                 val filtered = next.filter { it.isDigit() }.take(3)
                                 if (filtered != recentMessagesText) {
                                     recentMessagesText = filtered
-                                    numericTouched = true
+                                    formTouched = true
                                     onSaved("")
                                 }
                             },
@@ -517,7 +512,7 @@ fun ContextSettingsTab(
                                 val filtered = next.filter { it.isDigit() }.take(7)
                                 if (filtered != minRotateTokensText) {
                                     minRotateTokensText = filtered
-                                    numericTouched = true
+                                    formTouched = true
                                     onSaved("")
                                 }
                             },
@@ -540,7 +535,7 @@ fun ContextSettingsTab(
                                 val filtered = next.filter { it.isDigit() }.take(7)
                                 if (filtered != seedMaxCharsText) {
                                     seedMaxCharsText = filtered
-                                    numericTouched = true
+                                    formTouched = true
                                     onSaved("")
                                 }
                             },
@@ -562,7 +557,7 @@ fun ContextSettingsTab(
                                 val filtered = next.filter { it.isDigit() }.take(6)
                                 if (filtered != fallbackTtlSecText) {
                                     fallbackTtlSecText = filtered
-                                    numericTouched = true
+                                    formTouched = true
                                     onSaved("")
                                 }
                             },

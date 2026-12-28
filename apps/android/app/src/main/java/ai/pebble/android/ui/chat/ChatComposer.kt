@@ -46,6 +46,14 @@ internal fun BoxScope.ChatComposer(
     val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty(); val showMentionAC = activeMentionRange != null && mentions.isNotEmpty()
     val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }
     val isSlashDraft by remember(textFieldState) { derivedStateOf { textFieldState.text.trimStart().startsWith("/") } }
+    val isImmediateSlashDraft by remember(textFieldState) {
+        derivedStateOf {
+            val trimmed = textFieldState.text.toString().trimStart()
+            if (!trimmed.startsWith("/")) return@derivedStateOf false
+            val cmd = trimmed.drop(1).takeWhile { !it.isWhitespace() }.lowercase()
+            cmd in setOf("status", "new", "reset", "clear", "bots", "mode", "project", "ripple")
+        }
+    }
     val sendableAtts = ai.pebble.android.data.sendableAttachments(pendingAttachments); val hasContent = hasText || sendableAtts.isNotEmpty(); val hasUploading = ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments); val effectiveHarness = bot?.harness.orEmpty().trim().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }; val activePermMode = store.clampPermissionMode(bot?.permissionMode, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(bot?.harness)?.title?.takeIf { it.isNotBlank() } ?: bot?.harness?.trim()?.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) { if (effectiveHarness.isNotEmpty() && store.isConnected && rawEffectiveModel.isNotEmpty() && store.models[effectiveHarness].isNullOrEmpty()) { runCatching { store.loadModels(effectiveHarness) } } }
     if (chatSettingsOpen) { ChatSettingsSheet(store = store, botId = bot?.id ?: botId, bot = bot, pal = pal, onDismiss = { chatSettingsOpen = false }, onCustomSave = onCustomUpdateRuntime) }
@@ -186,25 +194,71 @@ internal fun BoxScope.ChatComposer(
                         }
                     } else if (activeMentionRange != null) {
                         val range = activeMentionRange.first
-                        itemsIndexed(mentions.take(12), key = { _, m -> m.id }) { _, item -> Row(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable { onDismissAutocomplete()
-val before = textFieldState.text.toString().substring(0, range.first)
-onUpdateInput("$before@${item.value} ") }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = if (item.kind == "file") item.value else "@${item.value}", fontFamily = MonoFont, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.description.isNullOrEmpty() && item.description != item.value) { Text(item.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-                                TagPill(
-                                    text = when (item.kind) {
-                                        "bot" -> store.t("mentionBot")
-                                        "agent" -> store.t("mentionAgent")
-                                        else -> store.t("mentionFile")
-                                    },
-                                    bg = p.s1,
-                                    fg = p.text2,
+                        val visibleMentions = mentions.take(12)
+                        val collabMentions = visibleMentions.filter { it.kind != "file" }
+                        val fileMentions = visibleMentions.filter { it.kind == "file" }
+                        if (collabMentions.isNotEmpty()) {
+                            item(key = "mention-group-collab") {
+                                Text(
+                                    text = store.t("mentionGroupCollab"),
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                                 )
+                            }
+                            itemsIndexed(collabMentions, key = { _, m -> m.id }) { _, item ->
+                                val kindLbl = if (item.kind == "bot") store.t("mentionBot") else store.t("mentionAgent")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onDismissAutocomplete()
+                                            val before = textFieldState.text.toString().substring(0, range.first)
+                                            onUpdateInput("$before@${item.value} ")
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(text = "@${item.value}", fontFamily = MonoFont, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (!item.description.isNullOrEmpty() && item.description != item.value) { Text(item.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    }
+                                    TagPill(text = "$kindLbl \u00b7 ${store.t("mentionActionCollab")}", bg = p.s1, fg = p.text2)
+                                }
+                            }
+                        }
+                        if (fileMentions.isNotEmpty()) {
+                            if (collabMentions.isNotEmpty()) {
+                                item(key = "mention-group-sep") { HorizontalDivider(color = p.s2, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) }
+                            }
+                            item(key = "mention-group-files") {
+                                Text(
+                                    text = store.t("mentionGroupFiles"),
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                            itemsIndexed(fileMentions, key = { _, m -> m.id }) { _, item ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onDismissAutocomplete()
+                                            val before = textFieldState.text.toString().substring(0, range.first)
+                                            onUpdateInput("$before@${item.value} ")
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(text = item.value, fontFamily = MonoFont, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (!item.description.isNullOrEmpty() && item.description != item.value) { Text(item.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    }
+                                    TagPill(text = store.t("mentionActionFile"), bg = p.s1, fg = p.text2)
+                                }
                             }
                         }
                     }
@@ -293,7 +347,7 @@ onRemoveAttachment(att.id) },
                         }
                     }
                 }
-            val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
+            val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent && !isImmediateSlashDraft; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
             VoiceRecordingHud(
                 store = store,
                 state = voiceState,
@@ -399,7 +453,7 @@ onRemoveAttachment(att.id) },
                         Box {
                             IconButton(
                                 onClick = { canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context); attachMenuOpen = true },
-                            ) { Icon(painter = painterResource(PebbleIcons.Add), contentDescription = store.t("attachFile"), tint = p.text2, modifier = Modifier.size(scaledIconDp(20.dp))) }
+                            ) { Icon(painter = painterResource(PebbleIcons.Add), contentDescription = store.t("composerMoreActions"), tint = p.text2, modifier = Modifier.size(scaledIconDp(20.dp))) }
                             if (attachMenuOpen) {
                                 DropdownMenu(expanded = true, onDismissRequest = { attachMenuOpen = false }, containerColor = p.card) {
                                     DropdownMenuItem(
@@ -421,7 +475,12 @@ onRemoveAttachment(att.id) },
                                     }
                                     HorizontalDivider(color = p.s2)
                                     DropdownMenuItem(
-                                        text = { Text(store.t("wakeupMenuLabel"), color = p.text, fontSize = PebbleFont.body) },
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(store.t("wakeupMenuLabel"), color = p.text, fontSize = PebbleFont.body)
+                                                Text(store.t("wakeupMenuDesc"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        },
                                         leadingIcon = { Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2) },
                                         onClick = { attachMenuOpen = false; wakeupSheetOpen = true },
                                     )
@@ -431,6 +490,8 @@ onRemoveAttachment(att.id) },
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
                             if (showContextRing && store.resolvedUIMode.chatFlag("contextCache")) { ComposerContextRing(store = store, botId = botId, bot = bot, contextBotId = contextBotId, running = running, onCompactNow = onCompactNow, allowRotate = allowRotate, onError = onError) }
                             val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, store.langRevision) { resolveComposerThinkingLabel(compactDisplay.thinkingLevel, bot?.modelOptions, store::t) }
+                            val defaultPermMode = store.settings?.defaultPermissionMode?.trim().orEmpty().ifEmpty { "auto" }
+                            val showNonDefaultPerm = activePermMode == "plan" || (activePermMode == "ask" && defaultPermMode != "ask")
                             TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .semantics { contentDescription = store.t("chatSettings") } .testTag("chat.composer.modelTrigger")) {
                                 SubcomposeLayout { constraints ->
                                     val maxW = constraints.maxWidth
@@ -440,7 +501,7 @@ onRemoveAttachment(att.id) },
                                             if (effectiveHarness.isNotEmpty()) { HarnessIcon(id = effectiveHarness, size = 16.dp, modifier = Modifier.padding(end = 6.dp)) }
                                             Text(text = compactDisplay.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                                             if (activeThinkingLabel != null) { Text(text = activeThinkingLabel, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 6.dp)) }
-                                            if (activePermMode == "plan") { Surface(color = p.lilac, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_plan"), color = p.lilacInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
+                                            if (showNonDefaultPerm) { Surface(color = if (activePermMode == "plan") p.lilac else p.s1, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_$activePermMode"), color = if (activePermMode == "plan") p.lilacInk else p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
                                             Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier .padding(start = 2.dp) .size(scaledIconDp(16.dp)))
                                         }
                                     }.first().measure(unbounded)
@@ -451,7 +512,7 @@ onRemoveAttachment(att.id) },
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     if (effectiveHarness.isNotEmpty()) { HarnessIcon(id = effectiveHarness, size = 16.dp, modifier = Modifier.padding(end = 6.dp)) }
                                                     Text(text = compactDisplay.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-                                                    if (activePermMode == "plan") { Surface(color = p.lilac, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_plan"), color = p.lilacInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
+                                                    if (showNonDefaultPerm) { Surface(color = if (activePermMode == "plan") p.lilac else p.s1, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_$activePermMode"), color = if (activePermMode == "plan") p.lilacInk else p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
                                                     Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier .padding(start = 2.dp) .size(scaledIconDp(16.dp)))
                                                 }
                                             }.first().measure(unbounded)

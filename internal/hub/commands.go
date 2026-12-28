@@ -16,6 +16,51 @@ import (
 
 const botCommandsCacheTTL = 15 * time.Second
 
+// conflictingHarnessBuiltinCommands lists engine-native slash commands (source="harness")
+// that collide with Pebble's own first-class UI/features (models, memory, routines/schedules,
+// session management, permissions, auth, settings) and should be hidden from the slash menu.
+// User-installed skills and workflows (source="skill"|"workflow") are never filtered.
+var conflictingHarnessBuiltinCommands = map[string]bool{
+	"clear":       true,
+	"model":       true,
+	"models":      true,
+	"thinking":    true,
+	"memory":      true,
+	"memories":    true,
+	"schedule":    true,
+	"cron":        true,
+	"routine":     true,
+	"routines":    true,
+	"automation":  true,
+	"session":     true,
+	"sessions":    true,
+	"resume":      true,
+	"fork":        true,
+	"tree":        true,
+	"login":       true,
+	"logout":      true,
+	"settings":    true,
+	"config":      true,
+	"permissions": true,
+	"mcp":         true,
+	"agents":      true,
+	"subagents":   true,
+	"plan":        true,
+	"cost":        true,
+	"usage":       true,
+	"context":     true,
+	"exit":        true,
+	"quit":        true,
+	"bye":         true,
+	"upgrade":     true,
+	"update":      true,
+	"doctor":      true,
+	"hotkeys":     true,
+	"reload":      true,
+	"export":      true,
+	"teamwork":    true,
+}
+
 type botCommandsCacheEntry struct {
 	cacheKey  string
 	commands  []harness.SlashCommand
@@ -86,7 +131,17 @@ func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harn
 		return cmds, etag, nil
 	}
 	h.cmdCacheMu.RUnlock()
-	hubBuiltins, hubSet := []harness.SlashCommand{{Name: "ripple", Description: "Show active Ripple status, or explicitly start a Ripple", ArgumentHint: "[task]", Source: "hub"}, {Name: "status", Description: "Show current session status and cost", Source: "hub"}, {Name: "bots", Description: "List all bots", Source: "hub"}, {Name: "mode", Description: "View or switch permission mode", ArgumentHint: "[auto|ask|plan]", Source: "hub"}, {Name: "project", Description: "View or bind focused project context", ArgumentHint: "[project[@node]|off]", Source: "hub"}, {Name: "ask", Description: "Delegate a task to another bot", ArgumentHint: "<bot> <message>", Source: "hub"}, {Name: "new", Description: "Rotate context and start a new session", Source: "hub"}, {Name: "reset", Description: "Archive current session and start fresh", Source: "hub"}, {Name: "clear", Description: "Clear active session with zero handoff and start fresh", Source: "hub"}}, map[string]harness.SlashCommand{}
+	hubBuiltins, hubSet := []harness.SlashCommand{
+		{Name: "ripple", Description: "Show active Ripple status, or explicitly start a Ripple", ArgumentHint: "[task]", Source: "hub"},
+		{Name: "status", Description: "Show current session status, model, and cost", Source: "hub"},
+		{Name: "compact", Description: "Compress current session context", ArgumentHint: "[focus]", Source: "hub"},
+		{Name: "new", Description: "Gently rotate context and start a new session", Source: "hub"},
+		{Name: "reset", Description: "Stop active work and reset session fresh", Source: "hub"},
+		{Name: "mode", Description: "View or switch permission mode", ArgumentHint: "[auto|ask|plan]", Source: "hub"},
+		{Name: "project", Description: "View or bind focused project context", ArgumentHint: "[project[@node]|off]", Source: "hub"},
+		{Name: "bots", Description: "List all bots", Source: "hub"},
+		{Name: "ask", Description: "Delegate a task to another bot", ArgumentHint: "<bot> <message>", Source: "hub"},
+	}, map[string]harness.SlashCommand{}
 	for _, c := range hubBuiltins {
 		hubSet[c.Name] = c
 	}
@@ -103,18 +158,23 @@ func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harn
 	seen, out := make(map[string]bool), make([]harness.SlashCommand, 0, len(harnessCmds)+len(hubBuiltins))
 	for _, c := range harnessCmds {
 		name := strings.TrimPrefix(strings.TrimSpace(c.Name), "/")
-		if name == "" || seen[name] {
+		lowName := strings.ToLower(name)
+		if name == "" || seen[lowName] {
 			continue
 		}
-		if _, isHub := hubSet[name]; isHub {
+		if _, isHub := hubSet[lowName]; isHub {
 			continue
 		}
-		c.Name, seen[name] = name, true
+		if c.Source == "harness" && conflictingHarnessBuiltinCommands[lowName] {
+			continue
+		}
+		c.Name, seen[lowName] = name, true
 		out = append(out, c)
 	}
 	for _, c := range hubBuiltins {
-		if !seen[c.Name] {
-			seen[c.Name], out = true, append(out, c)
+		lowName := strings.ToLower(c.Name)
+		if !seen[lowName] {
+			seen[lowName], out = true, append(out, c)
 		}
 	}
 	etag := computeBotCommandsETag(botID, cacheKey, out)

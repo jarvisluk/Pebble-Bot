@@ -179,13 +179,6 @@ internal fun ChatSettingsSheet(
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
-    fun resolvedAutoRotateFor(h: String): Boolean {
-        val k = h.trim()
-        if (k.isNotEmpty()) {
-            store.settings?.sessionContext?.harnessAutoRotate?.get(k)?.let { return it }
-        }
-        return store.settings?.sessionContext?.autoRotate == true
-    }
 
     val initialSeed = remember(
         botId,
@@ -212,9 +205,7 @@ internal fun ChatSettingsSheet(
     var draftModelOptions by remember(botId) { mutableStateOf(initialModelOptions) }
     var draftPermMode by remember(botId) { mutableStateOf(initialPermMode) }
     var draftWorkspaceSandbox by remember(botId) { mutableStateOf(initialWorkspaceSandbox) }
-    var draftAutoRotate by remember(botId) { mutableStateOf(resolvedAutoRotateFor(initialHarness)) }
     var userTouchedDraft by remember(botId) { mutableStateOf(false) }
-    var userTouchedAutoRotate by remember(botId) { mutableStateOf(false) }
     var saving by remember(botId) { mutableStateOf(false) }
     var err by remember(botId) { mutableStateOf("") }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -230,14 +221,6 @@ internal fun ChatSettingsSheet(
             if (draftModelOptions != initialSeed.modelOptions) draftModelOptions = initialSeed.modelOptions
             if (draftPermMode != initialPermMode) draftPermMode = initialPermMode
             if (draftWorkspaceSandbox != initialSeed.workspaceSandbox) draftWorkspaceSandbox = initialSeed.workspaceSandbox
-            if (!userTouchedAutoRotate && store.settings != null) {
-                draftAutoRotate = resolvedAutoRotateFor(initialSeed.harness)
-            }
-        }
-    }
-    LaunchedEffect(store.settings, draftHarness) {
-        if (!userTouchedAutoRotate && store.settings != null) {
-            draftAutoRotate = resolvedAutoRotateFor(draftHarness)
         }
     }
 
@@ -302,7 +285,6 @@ internal fun ChatSettingsSheet(
     }
 
     val showSandboxOption = onCustomSave == null
-    val showAutoRotateOption = onCustomSave == null && draftHarness.isNotEmpty()
     val sandboxSupported = store.supportsNativeSandbox(draftHarness)
     val effectiveDraftSandbox = if (sandboxSupported) draftWorkspaceSandbox else false
 
@@ -324,9 +306,7 @@ internal fun ChatSettingsSheet(
         currentModelOptions = currentBotModelOptions,
         nextModelOptions = draftModelOptions,
     )
-    val origAutoRotate = resolvedAutoRotateFor(draftHarness)
-    val autoRotateChanged = showAutoRotateOption && userTouchedAutoRotate && draftAutoRotate != origAutoRotate
-    val hasChanges = pendingPatch.isNotEmpty() || autoRotateChanged
+    val hasChanges = pendingPatch.isNotEmpty()
 
     fun save(
         finalHarness: String = draftHarness,
@@ -334,8 +314,6 @@ internal fun ChatSettingsSheet(
         finalOptions: Map<String, String> = draftModelOptions,
         finalPerm: String = effectiveDraftPerm,
         finalSandbox: Boolean = effectiveDraftSandbox,
-        finalAutoRotate: Boolean = draftAutoRotate,
-        finalAutoRotateTouched: Boolean = userTouchedAutoRotate,
     ) {
         if (saving) return
         val cleanH = finalHarness.trim()
@@ -354,26 +332,15 @@ internal fun ChatSettingsSheet(
             currentModelOptions = currentBotModelOptions,
             nextModelOptions = finalOptions,
         )
-        val autoRotateDirty = onCustomSave == null &&
-            cleanH.isNotEmpty() &&
-            finalAutoRotateTouched &&
-            finalAutoRotate != resolvedAutoRotateFor(cleanH)
-        if (patch.isEmpty() && !autoRotateDirty) { onDismiss(); return }
+        if (patch.isEmpty()) { onDismiss(); return }
         err = ""
         saving = true
         scope.launch {
             try {
-                if (patch.isNotEmpty()) {
-                    if (onCustomSave != null) {
-                        onCustomSave(patch)
-                    } else {
-                        store.updateBot(botId, patch)
-                    }
-                }
-                if (autoRotateDirty) {
-                    val nextMap = store.settings?.sessionContext?.harnessAutoRotate.orEmpty().toMutableMap()
-                    nextMap[cleanH] = finalAutoRotate
-                    store.saveSessionContextPatch(mapOf("harnessAutoRotate" to nextMap))
+                if (onCustomSave != null) {
+                    onCustomSave(patch)
+                } else {
+                    store.updateBot(botId, patch)
                 }
                 onDismiss()
             } catch (e: Throwable) {
@@ -384,7 +351,7 @@ internal fun ChatSettingsSheet(
         }
     }
 
-    val optionsSlot: (@Composable () -> Unit)? = if (visibleOptionDescriptors.isNotEmpty() || supportedModes.size > 1 || showSandboxOption || showAutoRotateOption) {
+    val optionsSlot: (@Composable () -> Unit)? = if (visibleOptionDescriptors.isNotEmpty() || supportedModes.size > 1 || showSandboxOption) {
         {
             var hasPrevOpt = false
             visibleOptionDescriptors.forEach { opt ->
@@ -515,34 +482,6 @@ internal fun ChatSettingsSheet(
                 }
                 hasPrevOpt = true
             }
-            if (showAutoRotateOption) {
-                if (hasPrevOpt) {
-                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2)
-                }
-                val hLabel = draftHarnessInfo?.title ?: draftHarness
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(text = store.t("harnessAutoRotate"), color = p.text, fontSize = PebbleFont.body)
-                        Text(
-                            text = store.t("harnessAutoRotateHint", mapOf("harness" to hLabel)),
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                        )
-                    }
-                    PebbleSwitch(
-                        checked = draftAutoRotate,
-                        enabled = !saving,
-                        onCheckedChange = {
-                            userTouchedAutoRotate = true
-                            draftAutoRotate = it
-                        },
-                    )
-                }
-            }
         }
     } else null
 
@@ -573,8 +512,6 @@ internal fun ChatSettingsSheet(
                 permMenuOpen = false
                 val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == cleanH }?.modelOptions.orEmpty()
                 draftModelOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
-                userTouchedAutoRotate = false
-                draftAutoRotate = resolvedAutoRotateFor(cleanH)
             }
             draftHarness = cleanH
             draftModel = cleanM
@@ -588,18 +525,12 @@ internal fun ChatSettingsSheet(
             val cleanH = finalH.trim()
             val cleanM = finalM.trim()
             var nextOptions = draftModelOptions
-            var nextAutoRotate = draftAutoRotate
-            var nextAutoRotateTouched = userTouchedAutoRotate
             if (cleanH != draftHarness) {
                 openOptionMenuId = null
                 permMenuOpen = false
                 val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == cleanH }?.modelOptions.orEmpty()
                 nextOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
-                nextAutoRotateTouched = false
-                nextAutoRotate = resolvedAutoRotateFor(cleanH)
                 draftModelOptions = nextOptions
-                userTouchedAutoRotate = false
-                draftAutoRotate = nextAutoRotate
             }
             val nextPerm = store.clampPermissionMode(draftPermMode, cleanH)
             val nextSandbox = if (store.supportsNativeSandbox(cleanH)) draftWorkspaceSandbox else false
@@ -613,8 +544,6 @@ internal fun ChatSettingsSheet(
                 finalOptions = nextOptions,
                 finalPerm = nextPerm,
                 finalSandbox = nextSandbox,
-                finalAutoRotate = nextAutoRotate,
-                finalAutoRotateTouched = nextAutoRotateTouched,
             )
         },
         headerOptions = optionsSlot,

@@ -1,4 +1,5 @@
 package ai.pebble.android.ui.bots
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilterChip; import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier
@@ -149,6 +150,7 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
     var model by remember(routineId) { mutableStateOf(initial.model) }
     var prompt by remember(routineId) { mutableStateOf(initial.prompt) }
     var enabled by remember(routineId) { mutableStateOf(initial.enabled) }
+    var advancedExpanded by remember(routineId) { mutableStateOf(false) }
     var saving by remember(routineId) { mutableStateOf(false) }
     var err by remember(routineId) { mutableStateOf("") }
     val activeBotId = (if (routine == null && allowBotSelection) selectedBotId else botId).trim(); val selectedBot = store.bots.firstOrNull { it.id == activeBotId }; val botHarness = selectedBot?.harness?.trim().orEmpty(); val botModel = selectedBot?.model?.trim().orEmpty()
@@ -222,91 +224,135 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
                 RoutineMode.INTERVAL -> OutlinedTextField(value = every, onValueChange = { every = it }, placeholder = { Text(store.t("rtEveryPh")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); RoutineMode.DAILY -> OutlinedTextField(value = daily, onValueChange = { daily = it }, placeholder = { Text(store.t("rtDailyPh")) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); RoutineMode.CRON -> OutlinedTextField(value = cron, onValueChange = { cron = it }, placeholder = { Text(store.t("rtCronPh")) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); RoutineMode.ONCE -> OutlinedTextField(value = runAt, onValueChange = { runAt = it }, label = { Text(store.t("rtRunAt"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("rtRunAtPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
                 RoutineMode.WEBHOOK -> Unit
             }
-            if (mode == RoutineMode.DAILY || mode == RoutineMode.CRON || mode == RoutineMode.ONCE) { OutlinedTextField(value = timezone, onValueChange = { timezone = it }, label = { Text(store.t("rtTimezone"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("rtTimezonePh"), fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
-            if (mode != RoutineMode.WEBHOOK) { OutlinedTextField(value = watchCommand, onValueChange = { watchCommand = it }, label = { Text(store.t("rtWatchCommand"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("rtWatchCommandPh"), fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); if (watchCommand.trim().isNotEmpty()) { OutlinedTextField(value = watchTimeoutSec, onValueChange = { watchTimeoutSec = it }, label = { Text(store.t("rtWatchTimeoutSec"), fontSize = PebbleFont.caption) }, placeholder = { Text("30", fontFamily = MonoFont, fontSize = PebbleFont.secondary) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) } }
-            if (mode != RoutineMode.WEBHOOK) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtAllowWebhook"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = webhookTrigger, onCheckedChange = { webhookTrigger = it }) } }
-            if (mode == RoutineMode.WEBHOOK || webhookTrigger) { OutlinedTextField(value = secret, onValueChange = { secret = it }, enabled = !clearSecret, placeholder = { Text(if (secretSet && !clearSecret) store.t("rtWebhookSecretSetPh") else store.t("rtWebhookSecretPh")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); if (secretSet) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtWebhookClearSecret"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = clearSecret, onCheckedChange = { clearSecret = it; if (it) secret = "" }) } } }
-            OutlinedTextField(value = webhookUrl, onValueChange = { webhookUrl = it }, placeholder = { Text(store.t("rtWebhookUrlPh"), fontFamily = MonoFont) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); val delivs = listOf("receipt" to store.t("rtDeliveryReceipt"), "notify" to store.t("rtDeliveryNotify"), "none" to store.t("rtDeliveryNone"))
-            ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = delivs, selected = delivery, onSelect = { delivery = it })
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(store.t("rtPermMode"), color = p.text2, fontSize = PebbleFont.secondary); val rtPerms = listOf("" to store.t("rtPermFollow"), "auto" to store.t("permMode_auto"), "plan" to store.t("permMode_plan"))
-                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = rtPerms, selected = permMode, onSelect = { permMode = it })
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(store.t("rtOnErrorLabel"), color = p.text2, fontSize = PebbleFont.secondary); val rtOnErrors = listOf("notify" to store.t("rtOnErrorNotify"), "triage" to store.t("rtOnErrorTriage"), "auto_heal" to store.t("rtOnErrorAutoHeal"))
-                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = rtOnErrors, selected = onError, onSelect = { onError = it })
-            }
-            val targetDeviceOptions = remember(store.clusterStatus, targetDevice, store.langRevision) { routineTargetDeviceOptions(store, targetDevice) }
-            val currentTargetDeviceLabel = targetDeviceOptions.firstOrNull { it.first == targetDevice.trim() }?.second ?: targetDevice.trim().ifEmpty { store.t("rtTargetDeviceAuto") }
-            SectionCard {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
-                                .clickable { targetDeviceMenuOpen = true }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(store.t("rtTargetDevice"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                            Text(currentTargetDeviceLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
-                        }
-                        DropdownMenu(expanded = targetDeviceMenuOpen, onDismissRequest = { targetDeviceMenuOpen = false }, containerColor = p.card) {
-                            targetDeviceOptions.forEach { (id, lbl) ->
-                                DropdownMenuItem(
-                                    text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
-                                    trailingIcon = if (targetDevice.trim() == id) {
-                                        { Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp)) }
-                                    } else { null },
-                                    onClick = { targetDevice = id; targetDeviceMenuOpen = false },
-                                )
-                            }
-                        }
-                    }
-                    if (targetDevice.trim().isNotEmpty() || failoverPolicy != "auto") {
-                        CardDivider()
-                        Text(store.t("rtFailoverPolicy"), color = p.text2, fontSize = PebbleFont.secondary)
-                        val failoverOptions = listOf("auto" to store.t("rtFailoverAuto"), "primary_only" to store.t("rtFailoverPrimaryOnly"))
-                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = failoverOptions, selected = failoverPolicy, onSelect = { failoverPolicy = it })
-                    }
-                }
-            }
-            SectionCard {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HarnessModelInputWithMenu(
-                        harness = harness,
-                        model = model,
-                        placeholder = store.t("rtModelPh"),
-                        store = store,
-                        onSelect = { nextH, nextM -> harness = nextH; model = nextM },
-                        label = store.t("statModel"),
-                        title = store.t("statModel"),
-                        allowFollowParent = true,
-                        followParentLabel = followBotLabel,
-                        followParentSub = botModel,
-                    )
-                }
-            }
-            SectionCard {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = requiresBinsText, onValueChange = { requiresBinsText = it }, label = { Text(store.t("rtRequiresBins"), fontSize = PebbleFont.secondary) }, placeholder = { Text(store.t("rtRequiresBinsPh"), fontSize = PebbleFont.secondary) }, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, color = p.text), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = setupCommand, onValueChange = { setupCommand = it }, label = { Text(store.t("rtSetupCommand"), fontSize = PebbleFont.secondary) }, placeholder = { Text(store.t("rtSetupCommandPh"), fontSize = PebbleFont.secondary) }, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, color = p.text), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = workloadKey, onValueChange = { workloadKey = it }, label = { Text(store.t("rtWorkloadKey"), fontSize = PebbleFont.secondary) }, placeholder = { Text(store.t("rtWorkloadKeyPh"), fontSize = PebbleFont.secondary) }, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, color = p.text), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
-                }
-            }
-            if (store.supports("vault") || envRefs.isNotEmpty()) {
-                VaultEnvRefsSection(
-                    store = store,
-                    selectedRefs = envRefs,
-                    saving = saving,
-                    onToggleRef = { refId, checked ->
-                        envRefs = if (checked) normalizeVaultEnvRefs(envRefs + refId) else envRefs.filterNot { it == refId }
-                    },
-                )
+            if (mode == RoutineMode.WEBHOOK) {
+                OutlinedTextField(value = secret, onValueChange = { secret = it }, enabled = !clearSecret, placeholder = { Text(if (secretSet && !clearSecret) store.t("rtWebhookSecretSetPh") else store.t("rtWebhookSecretPh")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                if (secretSet) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtWebhookClearSecret"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = clearSecret, onCheckedChange = { clearSecret = it; if (it) secret = "" }) } }
             }
             OutlinedTextField(value = prompt, onValueChange = { prompt = it }, placeholder = { Text(store.t("rtPromptPh")) }, minLines = 3, maxLines = 10, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtEnabled"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = enabled, onCheckedChange = { enabled = it }) }
+            val advancedConfiguredCount = listOf(
+                (mode == RoutineMode.DAILY || mode == RoutineMode.CRON || mode == RoutineMode.ONCE) && timezone.trim().isNotEmpty(),
+                mode != RoutineMode.WEBHOOK && watchCommand.trim().isNotEmpty(),
+                mode != RoutineMode.WEBHOOK && webhookTrigger,
+                webhookUrl.trim().isNotEmpty(),
+                delivery != "receipt",
+                permMode.isNotEmpty(),
+                targetDevice.trim().isNotEmpty(),
+                failoverPolicy != "auto",
+                onError != "notify",
+                envRefs.isNotEmpty(),
+                requiresBinsText.trim().isNotEmpty(),
+                setupCommand.trim().isNotEmpty(),
+                workloadKey.trim().isNotEmpty(),
+                harness.trim().isNotEmpty() || model.trim().isNotEmpty(),
+            ).count { it }
+            SectionCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
+                        .clickable { advancedExpanded = !advancedExpanded }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = store.t("rtAdvancedSettings"), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (advancedConfiguredCount > 0) {
+                        ai.pebble.android.ui.theme.TagPill(text = store.t("rtAdvancedConfigured", mapOf("n" to advancedConfiguredCount)), bg = p.s1, fg = p.text2)
+                    }
+                    Icon(
+                        painter = painterResource(if (advancedExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                        contentDescription = store.t("rtAdvancedSettings"),
+                        tint = p.mute,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            AnimatedVisibility(visible = advancedExpanded) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (mode == RoutineMode.DAILY || mode == RoutineMode.CRON || mode == RoutineMode.ONCE) { OutlinedTextField(value = timezone, onValueChange = { timezone = it }, label = { Text(store.t("rtTimezone"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("rtTimezonePh"), fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
+                    if (mode != RoutineMode.WEBHOOK) { OutlinedTextField(value = watchCommand, onValueChange = { watchCommand = it }, label = { Text(store.t("rtWatchCommand"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("rtWatchCommandPh"), fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); if (watchCommand.trim().isNotEmpty()) { OutlinedTextField(value = watchTimeoutSec, onValueChange = { watchTimeoutSec = it }, label = { Text(store.t("rtWatchTimeoutSec"), fontSize = PebbleFont.caption) }, placeholder = { Text("30", fontFamily = MonoFont, fontSize = PebbleFont.secondary) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) } }
+                    if (mode != RoutineMode.WEBHOOK) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtAllowWebhook"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = webhookTrigger, onCheckedChange = { webhookTrigger = it }) } }
+                    if (mode != RoutineMode.WEBHOOK && webhookTrigger) { OutlinedTextField(value = secret, onValueChange = { secret = it }, enabled = !clearSecret, placeholder = { Text(if (secretSet && !clearSecret) store.t("rtWebhookSecretSetPh") else store.t("rtWebhookSecretPh")) }, visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); if (secretSet) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtWebhookClearSecret"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = clearSecret, onCheckedChange = { clearSecret = it; if (it) secret = "" }) } } }
+                    OutlinedTextField(value = webhookUrl, onValueChange = { webhookUrl = it }, placeholder = { Text(store.t("rtWebhookUrlPh"), fontFamily = MonoFont) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); val delivs = listOf("receipt" to store.t("rtDeliveryReceipt"), "notify" to store.t("rtDeliveryNotify"), "none" to store.t("rtDeliveryNone"))
+                    ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = delivs, selected = delivery, onSelect = { delivery = it })
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(store.t("rtPermMode"), color = p.text2, fontSize = PebbleFont.secondary); val rtPerms = listOf("" to store.t("rtPermFollow"), "auto" to store.t("permMode_auto"), "plan" to store.t("permMode_plan"))
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = rtPerms, selected = permMode, onSelect = { permMode = it })
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(store.t("rtOnErrorLabel"), color = p.text2, fontSize = PebbleFont.secondary); val rtOnErrors = listOf("notify" to store.t("rtOnErrorNotify"), "triage" to store.t("rtOnErrorTriage"), "auto_heal" to store.t("rtOnErrorAutoHeal"))
+                        ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = rtOnErrors, selected = onError, onSelect = { onError = it })
+                    }
+                    val targetDeviceOptions = remember(store.clusterStatus, targetDevice, store.langRevision) { routineTargetDeviceOptions(store, targetDevice) }
+                    val currentTargetDeviceLabel = targetDeviceOptions.firstOrNull { it.first == targetDevice.trim() }?.second ?: targetDevice.trim().ifEmpty { store.t("rtTargetDeviceAuto") }
+                    SectionCard {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
+                                        .clickable { targetDeviceMenuOpen = true }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(store.t("rtTargetDevice"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                                    Text(currentTargetDeviceLabel, color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                                }
+                                DropdownMenu(expanded = targetDeviceMenuOpen, onDismissRequest = { targetDeviceMenuOpen = false }, containerColor = p.card) {
+                                    targetDeviceOptions.forEach { (id, lbl) ->
+                                        DropdownMenuItem(
+                                            text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                            trailingIcon = if (targetDevice.trim() == id) {
+                                                { Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp)) }
+                                            } else { null },
+                                            onClick = { targetDevice = id; targetDeviceMenuOpen = false },
+                                        )
+                                    }
+                                }
+                            }
+                            if (targetDevice.trim().isNotEmpty() || failoverPolicy != "auto") {
+                                CardDivider()
+                                Text(store.t("rtFailoverPolicy"), color = p.text2, fontSize = PebbleFont.secondary)
+                                val failoverOptions = listOf("auto" to store.t("rtFailoverAuto"), "primary_only" to store.t("rtFailoverPrimaryOnly"))
+                                ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = failoverOptions, selected = failoverPolicy, onSelect = { failoverPolicy = it })
+                            }
+                        }
+                    }
+                    SectionCard {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HarnessModelInputWithMenu(
+                                harness = harness,
+                                model = model,
+                                placeholder = store.t("rtModelPh"),
+                                store = store,
+                                onSelect = { nextH, nextM -> harness = nextH; model = nextM },
+                                label = store.t("statModel"),
+                                title = store.t("statModel"),
+                                allowFollowParent = true,
+                                followParentLabel = followBotLabel,
+                                followParentSub = botModel,
+                            )
+                        }
+                    }
+                    SectionCard {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = requiresBinsText, onValueChange = { requiresBinsText = it }, label = { Text(store.t("rtRequiresBins"), fontSize = PebbleFont.secondary) }, placeholder = { Text(store.t("rtRequiresBinsPh"), fontSize = PebbleFont.secondary) }, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, color = p.text), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = setupCommand, onValueChange = { setupCommand = it }, label = { Text(store.t("rtSetupCommand"), fontSize = PebbleFont.secondary) }, placeholder = { Text(store.t("rtSetupCommandPh"), fontSize = PebbleFont.secondary) }, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, color = p.text), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = workloadKey, onValueChange = { workloadKey = it }, label = { Text(store.t("rtWorkloadKey"), fontSize = PebbleFont.secondary) }, placeholder = { Text(store.t("rtWorkloadKeyPh"), fontSize = PebbleFont.secondary) }, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, color = p.text), singleLine = true, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    if (store.supports("vault") || envRefs.isNotEmpty()) {
+                        VaultEnvRefsSection(
+                            store = store,
+                            selectedRefs = envRefs,
+                            saving = saving,
+                            onToggleRef = { refId, checked ->
+                                envRefs = if (checked) normalizeVaultEnvRefs(envRefs + refId) else envRefs.filterNot { it == refId }
+                            },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(16.dp))
         }
     }
