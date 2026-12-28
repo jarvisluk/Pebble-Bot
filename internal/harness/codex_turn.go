@@ -345,7 +345,10 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					}
 				}
 			}
+		case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+			TouchTurnTimeout(ctx)
 		case "item/completed":
+			TouchTurnTimeout(ctx)
 			var pld struct {
 				ThreadID string `json:"threadId"`
 				TurnID   string `json:"turnId"`
@@ -862,6 +865,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 				}
 				switch evt.Type {
 				case "item.updated", "item.completed":
+					TouchTurnTimeout(ctx)
 					if evt.Item != nil {
 						switch evt.Item.Type {
 						case "agent_message":

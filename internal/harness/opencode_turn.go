@@ -455,6 +455,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 			}
 		case "session.text.ended":
+			TouchTurnTimeout(ctx)
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			steerTracker.markStepBoundary()
@@ -479,6 +480,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 			}
 		case "session.tool.output", "session.tool.completed", "session.tool.success", "session.tool.failed":
+			TouchTurnTimeout(ctx)
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			timing.onToolEnd(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)))
@@ -487,6 +489,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			emitOpenCodeTodos(d.Todos, opts.OnPlan)
 		case "session.step.ended":
+			TouchTurnTimeout(ctx)
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			markStepBoundary()

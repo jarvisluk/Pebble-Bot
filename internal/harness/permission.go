@@ -53,22 +53,40 @@ func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (cont
 	turnCtx, _, cancel := prepareTurnTimeout(ctx, opts)
 	return turnCtx, cancel
 }
+// NewTurnTimeout creates a pausable turn timeout context matching harness turn
+// semantics: short timeouts (< 60s, typically tests or explicit short caps)
+// stay fixed budgets via NewPausableTimeout, while standard timeouts (>= 60s)
+// use NewIdlePausableTimeout so actively progressing turns extend up to
+// max(4*timeout, 2h) via TouchTurnTimeout.
+func NewTurnTimeout(ctx context.Context, timeoutSec int) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeoutSec <= 0 {
+		return context.WithCancel(ctx)
+	}
+	idleBudget := time.Duration(timeoutSec) * time.Second
+	if timeoutSec < idleExtendMinTimeoutSec {
+		return NewPausableTimeout(ctx, idleBudget)
+	}
+	maxBudget := idleBudget * 4
+	if capDur := time.Duration(maxTurnTimeoutCapSec) * time.Second; maxBudget < capDur {
+		maxBudget = capDur
+	}
+	return NewIdlePausableTimeout(ctx, idleBudget, maxBudget)
+}
+
 func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, RunOptions, context.CancelFunc) {
 	eff := effectiveTurnTimeoutSec(opts.Bot.TimeoutSec, opts)
 	if eff <= 0 {
 		return ctx, opts, func() {}
 	}
 	opts.Bot.TimeoutSec = eff
-	idleBudget := time.Duration(eff) * time.Second
 	if eff < idleExtendMinTimeoutSec {
-		turnCtx, cancel := NewPausableTimeout(ctx, idleBudget)
+		turnCtx, cancel := NewTurnTimeout(ctx, eff)
 		return turnCtx, opts, cancel
 	}
-	maxBudget := idleBudget * 4
-	if capDur := time.Duration(maxTurnTimeoutCapSec) * time.Second; maxBudget < capDur {
-		maxBudget = capDur
-	}
-	turnCtx, cancel := NewIdlePausableTimeout(ctx, idleBudget, maxBudget)
+	turnCtx, cancel := NewTurnTimeout(ctx, eff)
 	touch, origText := func() { TouchTurnTimeout(turnCtx) }, opts.OnText
 	opts.OnText = func(chunk string) {
 		touch()

@@ -616,28 +616,35 @@ func (h *Hub) launchRecoveredTaskFromInFlight(row state.InFlightRun, attachMode 
 		revokeRestored = h.RestoreScopedTokenHash(meta.ScopedTokenHash, ScopedTokenClaims{BotID: task.BotID, TaskID: task.ID, TaskKind: task.Kind, DeviceID: scopedDev, Role: mcpRole, CanApprove: false})
 	}
 	now := h.now().UTC()
-	task.RecoveryState = state.TaskRecoveryAutoResumed
-	task.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
-	task.CurrentAction = "resuming"
-	task.StalledAt = ""
-	task.StallAlertCardID = ""
-	_ = h.store.UpdateBotTask(task)
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status":        task.Status,
-		"recoveryState": state.TaskRecoveryAutoResumed,
-	})
-	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: meta.Hop, done: make(chan struct{}), started: true, lastProgressAt: now, currentAction: "resuming", req: req}
 	h.tasksMu.Lock()
 	if h.activeTaskRunLocked(task.ID) != nil {
 		h.tasksMu.Unlock()
 		zzIf(revokeRestored != nil, func() { revokeRestored() })
 		return
 	}
-	h.taskStateLocked(task.ID).run = run
+	if !h.tryAddTask() {
+		h.tasksMu.Unlock()
+		zzIf(revokeRestored != nil, func() { revokeRestored() })
+		return
+	}
+	task.RecoveryState = state.TaskRecoveryAutoResumed
+	task.LastProgressAt = now.Format(state.FixedWidthUTCFormat)
+	task.CurrentAction = "resuming"
+	task.StalledAt = ""
+	task.StallAlertCardID = ""
+	_ = h.store.UpdateBotTask(task)
+	run := h.registerTaskRunLocked(task, meta.Hop, req)
+	run.mu.Lock()
+	run.lastProgressAt = now
+	run.currentAction = "resuming"
+	run.mu.Unlock()
 	h.tasksMu.Unlock()
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
+		"status":        task.Status,
+		"recoveryState": state.TaskRecoveryAutoResumed,
+	})
 	h.hydrateTaskLiveState(&task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
-	h.taskWg.Add(1)
 	go func() {
 		if revokeRestored != nil {
 			defer revokeRestored()

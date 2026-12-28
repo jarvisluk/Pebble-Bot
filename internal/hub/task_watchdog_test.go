@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -466,5 +467,289 @@ func TestClassifyTaskRecoveryRisk(t *testing.T) {
 				t.Fatalf("classifyTaskRecoveryRisk(%s) = %v, want %v", tc.name, got, tc.wantRisk)
 			}
 		})
+	}
+}
+
+type watchdogTestClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *watchdogTestClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *watchdogTestClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+func newWatchdogTestHub(t *testing.T, rh harness.Harness) (*Hub, *state.Store, *watchdogTestClock) {
+	t.Helper()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	st, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(rh)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   stateFile,
+		Bots: []config.BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
+		},
+	}
+	clk := &watchdogTestClock{now: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)}
+	h := New(cfg, st, nil, reg)
+	fn := clk.Now
+	h.nowFunc.Store(&fn)
+	t.Cleanup(h.Close)
+	return h, st, clk
+}
+
+func TestTaskFailurePreservesLastProgressAndAction(t *testing.T) {
+	t.Parallel()
+	failCh := make(chan struct{})
+	toolSentCh := make(chan struct{})
+	rh := &recoveryTestHarness{
+		kind: "failprogressfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("xcodebuild test")
+			}
+			close(toolSentCh)
+			<-failCh
+			return nil, errors.New("read mesh turn frame: timeout: no recent network activity")
+		},
+	}
+	h, st, clk := newWatchdogTestHub(t, rh)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Remote build test",
+		Prompt:   "run xcodebuild",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask: %v", err)
+	}
+	select {
+	case <-toolSentCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for tool event")
+	}
+	// Advance clock past persist interval and emit another tool event so
+	// lastProgressAt moves strictly ahead of startedAt.
+	clk.Advance(2 * time.Minute)
+	h.recordTaskProgress(tk.ID, "xcodebuild -scheme PebbleMac")
+	expectedProg := clk.Now().UTC().Format(state.FixedWidthUTCFormat)
+	close(failCh)
+
+	waitUntil(t, 3*time.Second, "task reaches failed status", func() bool {
+		cur, gErr := h.GetTask(tk.ID)
+		return gErr == nil && cur.Status == state.TaskStatusFailed
+	})
+
+	saved, ok, err := st.GetBotTask(tk.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetBotTask: ok=%v err=%v", ok, err)
+	}
+	if saved.LastProgressAt != expectedProg {
+		t.Fatalf("expected LastProgressAt=%q preserved on failure, got %q (startedAt=%q)", expectedProg, saved.LastProgressAt, saved.StartedAt)
+	}
+	if saved.CurrentAction != "xcodebuild -scheme PebbleMac" {
+		t.Fatalf("expected CurrentAction preserved on failure, got %q", saved.CurrentAction)
+	}
+}
+
+func TestTaskThoughtAndPlanPreventFalseStallAlert(t *testing.T) {
+	t.Parallel()
+	step1 := make(chan struct{})
+	step2 := make(chan struct{})
+	release := make(chan struct{})
+	rh := &recoveryTestHarness{
+		kind: "thoughtfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			<-step1
+			if opts.OnThought != nil {
+				opts.OnThought("deep reasoning...")
+			}
+			<-step2
+			if opts.OnPlan != nil {
+				opts.OnPlan(harness.PlanProgress{Done: 1, Total: 3, Current: "Running tests"})
+			}
+			<-release
+			return &harness.TurnResult{Text: "done"}, nil
+		},
+	}
+	h, _, clk := newWatchdogTestHub(t, rh)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Deep thinking worker",
+		Prompt:   "think carefully",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "task running", func() bool {
+		cur, gErr := h.GetTask(tk.ID)
+		return gErr == nil && cur.Status == state.TaskStatusRunning
+	})
+
+	clk.Advance(8 * time.Minute)
+	close(step1)
+	waitUntil(t, 2*time.Second, "thought updated lastProgressAt", func() bool {
+		run := h.lookupTaskRun(tk.ID)
+		if run == nil {
+			return false
+		}
+		lp, _, _, _ := run.progressSnapshot()
+		return lp >= clk.Now().UTC().Add(-time.Second).Format(state.FixedWidthUTCFormat)
+	})
+
+	clk.Advance(6 * time.Minute)
+	h.CheckStalledTasksAt(clk.Now())
+	cur, _ := h.GetTask(tk.ID)
+	if cur.StalledAt != "" {
+		t.Fatalf("expected no stall alert after OnThought progress, got stalledAt=%q", cur.StalledAt)
+	}
+
+	close(step2)
+	waitUntil(t, 2*time.Second, "plan updated currentAction", func() bool {
+		run := h.lookupTaskRun(tk.ID)
+		if run == nil {
+			return false
+		}
+		_, act, _, _ := run.progressSnapshot()
+		return act == "Running tests"
+	})
+	close(release)
+	waitUntil(t, 3*time.Second, "task completed", func() bool {
+		got, gErr := h.GetTask(tk.ID)
+		return gErr == nil && got.Status == state.TaskStatusCompleted
+	})
+}
+
+func TestOfflineRemoteTaskSettlementWakesDependentTask(t *testing.T) {
+	t.Parallel()
+	rh := &recoveryTestHarness{
+		kind: "depwakefake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{Text: "should not run"}, nil
+		},
+	}
+	h, st, _ := newWatchdogTestHub(t, rh)
+
+	depTask, err := st.CreateBotTask(state.BotTask{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Offline parent task",
+		Prompt:   "run on offline mac",
+		Status:   state.TaskStatusRunning,
+		DeviceID: "offline-peer",
+		Harness:  rh.Kind(),
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask parent: %v", err)
+	}
+	child, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     "forge",
+		Kind:      state.TaskKindWorker,
+		Title:     "Dependent child task",
+		Prompt:    "wait for parent",
+		DependsOn: []string{depTask.ID},
+		Delivery:  state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask child: %v", err)
+	}
+	waitUntil(t, 2*time.Second, "child waiting on dependency", func() bool {
+		run := h.lookupTaskRun(child.ID)
+		if run == nil {
+			return false
+		}
+		_, act, _, _ := run.progressSnapshot()
+		return act == "waiting_deps"
+	})
+
+	h.settleTaskDeviceOfflineAfterRestart(depTask, nil, "")
+
+	waitUntil(t, 3*time.Second, "child wakes up and fails after parent settles offline", func() bool {
+		cur, gErr := h.GetTask(child.ID)
+		return gErr == nil && cur.Status == state.TaskStatusFailed && strings.Contains(cur.Error, "dependency task")
+	})
+}
+
+func TestLaunchRecoveredTaskFromInFlightInitializesCancelAndMetadata(t *testing.T) {
+	t.Parallel()
+	startedCh := make(chan struct{})
+	cancelledCh := make(chan struct{})
+	rh := &recoveryTestHarness{
+		kind: "recovermetafake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			close(startedCh)
+			<-ctx.Done()
+			close(cancelledCh)
+			return nil, ctx.Err()
+		},
+	}
+	h, st, _ := newWatchdogTestHub(t, rh)
+
+	tk, err := st.CreateBotTask(state.BotTask{
+		BotID:    "forge",
+		Kind:     state.TaskKindWorker,
+		Title:    "Recovered ripple member",
+		Prompt:   "keep running",
+		Status:   state.TaskStatusRunning,
+		Harness:  rh.Kind(),
+		Alias:    "audit-worker",
+		RippleID: "rpl_test_1",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	row := state.InFlightRun{
+		RunID:     "task:" + tk.ID + ":1:abc",
+		OwnerKind: state.InFlightOwnerTask,
+		OwnerID:   tk.ID,
+		BotID:     tk.BotID,
+		Harness:   rh.Kind(),
+		Prompt:    tk.Prompt,
+		Status:    state.InFlightStatusRunning,
+	}
+	h.launchRecoveredTaskFromInFlight(row, false)
+
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("recovered task did not start")
+	}
+	run := h.lookupTaskRun(tk.ID)
+	if run == nil {
+		t.Fatal("expected activeTaskRun for recovered task")
+	}
+	if run.alias != "audit-worker" || run.title != "Recovered ripple member" || run.rippleID != "rpl_test_1" {
+		t.Fatalf("recovered run metadata missing: alias=%q title=%q rippleID=%q", run.alias, run.title, run.rippleID)
+	}
+	if _, err := h.CancelTask(tk.ID); err != nil {
+		t.Fatalf("CancelTask on recovered task: %v", err)
+	}
+	select {
+	case <-cancelledCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("recovered task was not cancelled")
 	}
 }

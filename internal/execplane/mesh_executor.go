@@ -24,7 +24,17 @@ import (
 )
 
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
-const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error"
+const defaultMeshTurnKeepaliveInterval = 15 * time.Second
+const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping"
+
+var meshTurnKeepaliveIntervalNs atomic.Int64
+
+func effectiveMeshTurnKeepaliveInterval() time.Duration {
+	if ns := meshTurnKeepaliveIntervalNs.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return defaultMeshTurnKeepaliveInterval
+}
 
 var meshTurnCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
 var meshTurnCBORDec, _ = cbor.DecOptions{MaxArrayElements: 16384, MaxMapPairs: 4096}.DecMode()
@@ -601,13 +611,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	s.wg.Add(1)
 	defer s.wg.Done()
 	turnBase, _ := harness.WithTurnTimeoutPauseGroup(ctx)
-	var turnCtx context.Context
-	var turnCancel context.CancelFunc
-	if start.TimeoutSec > 0 {
-		turnCtx, turnCancel = harness.NewPausableTimeout(turnBase, time.Duration(start.TimeoutSec)*time.Second)
-	} else {
-		turnCtx, turnCancel = context.WithCancel(turnBase)
-	}
+	turnCtx, turnCancel := harness.NewTurnTimeout(turnBase, start.TimeoutSec)
 	defer turnCancel()
 	runKey, entry := meshTurnRunKey(remotePeer, taskID), &activeMeshTurn{dispatchSeq: start.DispatchSeq, cancel: turnCancel}
 	var prevCancel context.CancelFunc
@@ -644,6 +648,8 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				return
 			}
 			switch f.Kind {
+			case meshTurnFramePing:
+				continue
 			case meshTurnFrameCancel:
 				if f.DispatchSeq == 0 || start.DispatchSeq == 0 || f.DispatchSeq == start.DispatchSeq {
 					turnCancel()
@@ -751,11 +757,24 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	mcpHubURL := sanitizeRemoteMCPHubURL(start.MCPHubURL)
 	req := TurnRequest{
 		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: "", Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: effWorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
-		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: mcpHubURL, ExtraEnv: filteredExtraEnv, TimeoutSec: start.TimeoutSec, OnText: func(chunk string) { chunkBatcher.Append(chunk) },
+		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: mcpHubURL, ExtraEnv: filteredExtraEnv, TimeoutSec: start.TimeoutSec,
+		OnText: func(chunk string) {
+			harness.TouchTurnTimeout(turnCtx)
+			chunkBatcher.Append(chunk)
+		},
+		OnThought: func(chunk string) {
+			if chunk != "" {
+				harness.TouchTurnTimeout(turnCtx)
+			}
+		},
+		OnPlan: func(plan harness.PlanProgress) {
+			harness.TouchTurnTimeout(turnCtx)
+		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameToolUse, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: toolName})
 		},
@@ -763,12 +782,14 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			if usedTokens <= 0 {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameUsage, TaskID: taskID, DispatchSeq: start.DispatchSeq, ContextTokens: usedTokens, ContextWindowTokens: windowTokens})
 		},
 		OnStatus: func(status string) {
 			if status == "" {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: status})
 		},
@@ -776,6 +797,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			if ref == "" {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: ref})
 		},
@@ -843,7 +865,31 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		},
 	}
 	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "running"})
+	keepaliveStop, keepaliveDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(keepaliveDone)
+		interval := effectiveMeshTurnKeepaliveInterval()
+		if interval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-keepaliveStop:
+				return
+			case <-turnCtx.Done():
+				return
+			case <-ticker.C:
+				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: start.DispatchSeq}); err != nil {
+					return
+				}
+			}
+		}
+	}()
 	res, runErr := s.local.RunTurn(turnCtx, req)
+	close(keepaliveStop)
+	<-keepaliveDone
 	chunkBatcher.Flush()
 	if runErr != nil {
 		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: runErr.Error()})
@@ -932,11 +978,26 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	turnDone, cancelDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(cancelDone)
-		select {
-		case <-ctx.Done():
-			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: req.DispatchSeq, Text: "context canceled"})
-			_ = stream.Close()
-		case <-turnDone:
+		var ticker *time.Ticker
+		var tickC <-chan time.Time
+		if interval := effectiveMeshTurnKeepaliveInterval(); interval > 0 {
+			ticker = time.NewTicker(interval)
+			tickC = ticker.C
+			defer ticker.Stop()
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: req.DispatchSeq, Text: "context canceled"})
+				_ = stream.Close()
+				return
+			case <-turnDone:
+				return
+			case <-tickC:
+				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: req.DispatchSeq}); err != nil {
+					return
+				}
+			}
 		}
 	}()
 	defer func() {
@@ -973,6 +1034,9 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			continue
 		}
 		switch f.Kind {
+		case meshTurnFramePing:
+			// Transport keepalive only; do not mark task started or emit progress.
+			continue
 		case meshTurnFrameChunk:
 			markStarted()
 			if f.Text != "" {

@@ -1106,7 +1106,11 @@ func runACPPromptLoop(ctx context.Context, cfg acpPromptLoopConfig) (acpPromptRe
 		if cfg.Updates == nil || cfg.Acc == nil {
 			return
 		}
-		for _, ev := range cfg.Updates.drain() {
+		drained := cfg.Updates.drain()
+		if len(drained) > 0 {
+			TouchTurnTimeout(ctx)
+		}
+		for _, ev := range drained {
 			switch {
 			case ev.Fast != nil:
 				cfg.Acc.applyFastChunk(ev.Fast.Kind, ev.Fast.IsThought, ev.Fast.MessageID, ev.Fast.Text)

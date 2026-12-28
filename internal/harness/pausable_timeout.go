@@ -340,7 +340,16 @@ func (d *pausableDeadline) resume() {
 		}
 		d.pauseStart = time.Time{}
 	}
-	zzIf(d.idleBudget > 0 && d.maxRemaining < d.remaining, func() { d.remaining = d.maxRemaining })
+	if d.idleBudget > 0 {
+		// Completing a paused interactive wait (approval/question/takeover) is
+		// an explicit progress event, so grant a fresh idle window capped by
+		// maxRemaining rather than firing immediately on pre-pause idle time.
+		if d.maxRemaining <= 0 {
+			d.remaining = 0
+		} else {
+			d.remaining = min(d.idleBudget, d.maxRemaining)
+		}
+	}
 	if d.remaining <= 0 {
 		changed, stopParent := d.finishLocked(context.DeadlineExceeded), d.stopParent
 		d.stopParent = nil

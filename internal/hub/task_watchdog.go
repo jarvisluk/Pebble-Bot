@@ -1029,4 +1029,5 @@ func (h *Hub) settleTaskDeviceOfflineAfterRestart(task state.BotTask, tools []st
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
+	h.notifyTaskWaiters(task.ID)
 }

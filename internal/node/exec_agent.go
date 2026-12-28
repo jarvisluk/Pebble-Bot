@@ -1008,7 +1008,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		return
 	}
 	turnBase, _ := harness.WithTurnTimeoutPauseGroup(baseCtx)
-	turnCtx, cancel := harness.NewPausableTimeout(turnBase, time.Duration(timeoutSec)*time.Second)
+	turnCtx, cancel := harness.NewTurnTimeout(turnBase, timeoutSec)
 	defer cancel()
 	task.mu.Lock()
 	if dispatchSeq > 0 && task.latestDispatchSeq > dispatchSeq {
@@ -1121,6 +1121,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			if chunk == "" || !isCurrentTurn() {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			var immediate string
 			chunkMu.Lock()
 			chunkBuf.WriteString(chunk)
@@ -1139,10 +1140,21 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 				a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventChunk, Chunk: immediate}, false)
 			}
 		},
+		OnThought: func(chunk string) {
+			if chunk != "" && isCurrentTurn() {
+				harness.TouchTurnTimeout(turnCtx)
+			}
+		},
+		OnPlan: func(_ harness.PlanProgress) {
+			if isCurrentTurn() {
+				harness.TouchTurnTimeout(turnCtx)
+			}
+		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" || !isCurrentTurn() {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			flushChunks()
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventToolUse, ToolName: toolName}, false)
 		},
@@ -1150,6 +1162,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			if usedTokens <= 0 || !isCurrentTurn() {
 				return
 			}
+			harness.TouchTurnTimeout(turnCtx)
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventUsage, Usage: &harness.Usage{ContextUsedTokens: usedTokens, ContextWindowTokens: windowTokens}}, false)
 		},
 		OnPermission: func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {

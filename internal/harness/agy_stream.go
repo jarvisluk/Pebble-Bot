@@ -209,6 +209,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				if su == nil {
 					continue
 				}
+				TouchTurnTimeout(ctx)
 				zzIf(su.ConversationID != "", func() { partial.SessionID, p.sessionID = su.ConversationID, su.ConversationID })
 				switch su.StepType {
 				case "agent_response":

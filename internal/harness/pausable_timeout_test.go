@@ -161,3 +161,112 @@ func TestPrepareTurnTimeoutUpdatesBotTimeoutAndWrapsProgress(t *testing.T) {
 	wrapped.OnPlan(PlanProgress{Done: 1, Total: 2, Current: "build"})
 	tbFailIf(t, gotText != "hi" || gotThought != "thinking" || gotTool != "exec" || gotPlan.Current != "build", "wrapped callbacks did not forward: text=%q thought=%q tool=%q plan=%+v", gotText, gotThought, gotTool, gotPlan)
 }
+
+func TestIdlePausableTimeoutResumeGrantsFreshIdleWindow(t *testing.T) {
+	t.Parallel()
+	// Idle budget 120ms, max cap 600ms. Consume ~80ms before pause, then pause
+	// and resume: after resume, the turn should get a fresh 120ms idle window
+	// instead of expiring after the remaining ~40ms.
+	ctx, cancel := NewIdlePausableTimeout(context.Background(), 120*time.Millisecond, 600*time.Millisecond)
+	defer cancel()
+	time.Sleep(80 * time.Millisecond) // archcheck:allow: intentional idle-window progression before pause
+	resume := PauseTurnTimeout(ctx)
+	time.Sleep(60 * time.Millisecond) // archcheck:allow: intentional pause-window dwell
+	resume()
+	// 65ms after resume exceeds the old ~40ms remaining, so it must still be alive.
+	time.Sleep(65 * time.Millisecond) // archcheck:allow: intentional post-resume idle-window check
+	if ctx.Err() != nil {
+		t.Fatalf("expected fresh idle window after resume, expired early: %v", ctx.Err())
+	}
+	select {
+	case <-ctx.Done():
+		tbLazyF(t, !errors.Is(ctx.Err(), context.DeadlineExceeded), "expected DeadlineExceeded, got %v", func() []any { return []any{ctx.Err()} })
+	case <-time.After(time.Second):
+		t.Fatal("expected idle timeout to expire eventually after resume")
+	}
+}
+
+func TestNewTurnTimeoutIdleExtendVsShortFixed(t *testing.T) {
+	t.Parallel()
+	shortCtx, shortCancel := NewTurnTimeout(context.Background(), 1)
+	defer shortCancel()
+	if dl, ok := shortCtx.Deadline(); !ok || time.Until(dl) > 2*time.Second {
+		t.Fatalf("expected short fixed timeout <= 2s, ok=%v rem=%v", ok, time.Until(dl))
+	}
+	longCtx, longCancel := NewTurnTimeout(context.Background(), 120)
+	defer longCancel()
+	d, ok := longCtx.Value(pausableDeadlineCtxKey{}).(*pausableDeadline)
+	if !ok || d == nil {
+		t.Fatal("expected pausableDeadline in NewTurnTimeout(120)")
+	}
+	d.mu.Lock()
+	idleBudget, maxRem := d.idleBudget, d.maxRemaining
+	d.mu.Unlock()
+	if idleBudget != 120*time.Second || maxRem != time.Duration(maxTurnTimeoutCapSec)*time.Second {
+		t.Fatalf("unexpected budgets: idle=%v max=%v", idleBudget, maxRem)
+	}
+}
+
+func TestACPPromptLoopToolUpdateTouchesTurnTimeout(t *testing.T) {
+	t.Parallel()
+	// Reproduces the slate 900s timeout bug: repeated tool_call_update events
+	// for an already-seen toolCallId (which do not fire OnToolUse/OnText) must
+	// still refresh the idle turn timeout via TouchTurnTimeout.
+	// Use generous windows for -race stability: idle=240ms, max=1500ms.
+	ctx, cancel := NewIdlePausableTimeout(context.Background(), 240*time.Millisecond, 1500*time.Millisecond)
+	defer cancel()
+
+	// Create a dummy lineProc backed by channels (no child process needed).
+	pr, pw := make(chan []byte, 32), make(chan struct{})
+	lp := &lineProc{
+		lines:  pr,
+		done:   pw,
+		stop:   make(chan struct{}),
+		stdin:  &nopWriteCloser{},
+		stderr: &tailWriter{},
+	}
+	updates := newRPCMuxEventQueue()
+	mux := newRPCMux(lp, "test-acp", nil, func(msg rpcMessage) {
+		m := msg
+		updates.push(rpcMuxEvent{Msg: &m})
+	}, nil)
+	acc := &acpTurnAccumulator{}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := runACPPromptLoop(ctx, acpPromptLoopConfig{
+			Mux:          mux,
+			SessionID:    "sess-1",
+			LogPrefix:    "test-acp",
+			PromptBlocks: []map[string]any{{"type": "text", "text": "run long tool"}},
+			Acc:          acc,
+			Updates:      updates,
+		})
+		doneCh <- err
+	}()
+
+	// Emit initial tool_call, then repeated tool_call_update heartbeats every
+	// 90ms spanning 450ms (> 240ms idleBudget), then finish the prompt.
+	pr <- []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"schedule","status":"in_progress"}}}`)
+	for i := 0; i < 5; i++ {
+		time.Sleep(90 * time.Millisecond) // archcheck:allow: intentional idle-timeout extension spacing
+		if ctx.Err() != nil {
+			t.Fatalf("turn timed out at update %d despite tool_call_update activity: %v", i, ctx.Err())
+		}
+		pr <- []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"in_progress"}}}`)
+	}
+	pr <- []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"completed"}}}`)
+	pr <- []byte(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`)
+
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("runACPPromptLoop failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for runACPPromptLoop")
+	}
+	close(pr)
+	close(pw)
+	<-mux.Done()
+}

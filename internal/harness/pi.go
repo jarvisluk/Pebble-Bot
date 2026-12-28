@@ -1786,7 +1786,10 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 						opts.OnToolUse(name)
 					}
 				}
+			case "tool_execution_update":
+				TouchTurnTimeout(ctx)
 			case "tool_execution_end":
+				TouchTurnTimeout(ctx)
 				timing.onToolEnd(evt.ToolCallID)
 				if openToolCount > 0 {
 					openToolCount--
@@ -1797,16 +1800,19 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			case "plan_update", "todo_update":
 				emitPiPlan(evt, opts.OnPlan)
 			case "auto_retry_start":
+				TouchTurnTimeout(ctx)
 				if msg := strings.TrimSpace(evt.ErrorMessage); msg != "" {
 					lastErr = msg
 				}
 			case "auto_retry_end":
+				TouchTurnTimeout(ctx)
 				if !evt.Success {
 					if msg := strings.TrimSpace(evt.FinalError); msg != "" {
 						lastErr = msg
 					}
 				}
 			case "message_end":
+				TouchTurnTimeout(ctx)
 				var m piEventMessage
 				if len(evt.Message) == 0 || json.Unmarshal(evt.Message, &m) != nil {
 					continue

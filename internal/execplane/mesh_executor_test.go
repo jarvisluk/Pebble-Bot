@@ -436,3 +436,105 @@ func (c *captureTurnExecutor) RunShell(ctx context.Context, req ShellRequest) (*
 func (c *captureTurnExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
 	return c.local.InspectCapabilities(ctx)
 }
+
+func TestMeshTurnKeepaliveFramesSurviveQuietTurnWithoutFalseProgress(t *testing.T) {
+	prevInterval := meshTurnKeepaliveIntervalNs.Swap(int64(25 * time.Millisecond))
+	t.Cleanup(func() { meshTurnKeepaliveIntervalNs.Store(prevInterval) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	clientNode, serverNode := newTestMeshPair(t)
+
+	releaseTurn := make(chan struct{})
+	startedTurn := make(chan struct{})
+	reg := harness.NewRegistry()
+	reg.Register(&stubHarness{
+		kind: "claude",
+		fn: func(tctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			close(startedTurn)
+			select {
+			case <-releaseTurn:
+			case <-tctx.Done():
+				return nil, tctx.Err()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "quiet-done"}, nil
+		},
+	})
+	localExec := NewLocalExecutor(LocalExecutorConfig{PeerID: "local", Harnesses: reg})
+	srv := NewMeshTurnServer(localExec, func(_ mesh.PeerID, _ *MeshTurnStartReq) (MeshTurnAuthPolicy, error) {
+		return MeshTurnAuthPolicy{}, nil
+	})
+	srv.AttachToNode(serverNode)
+	t.Cleanup(srv.Close)
+
+	remoteExec := NewMeshRemoteExecutor("peer-b", serverNode.PeerID(), clientNode, nil)
+	var mu sync.Mutex
+	var chunks, tools, statuses []string
+	type turnOutcome struct {
+		res *harness.TurnResult
+		err error
+	}
+	outCh := make(chan turnOutcome, 1)
+	go func() {
+		res, err := remoteExec.RunTurn(ctx, TurnRequest{
+			TaskID: "task-mesh-keepalive", DispatchSeq: 1,
+			Bot:        config.BotConfig{ID: "bot-1", Harness: "claude"},
+			TimeoutSec: 120,
+			Prompt:     "quiet build",
+			OnText: func(c string) {
+				mu.Lock()
+				chunks = append(chunks, c)
+				mu.Unlock()
+			},
+			OnToolUse: func(tl string) {
+				mu.Lock()
+				tools = append(tools, tl)
+				mu.Unlock()
+			},
+			OnStatus: func(st string) {
+				mu.Lock()
+				statuses = append(statuses, st)
+				mu.Unlock()
+			},
+		})
+		outCh <- turnOutcome{res: res, err: err}
+	}()
+
+	select {
+	case <-startedTurn:
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote turn did not start")
+	}
+	// Let several bidirectional keepalive ping intervals pass while the remote turn is silent.
+	keepaliveWait := time.NewTimer(110 * time.Millisecond)
+	defer keepaliveWait.Stop()
+	<-keepaliveWait.C
+	close(releaseTurn)
+
+	var out turnOutcome
+	select {
+	case out = <-outCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote turn did not finish")
+	}
+	tbFailIf(t, out.err != nil || out.res == nil || out.res.Text != "quiet-done", "unexpected result: res=%+v err=%v", out.res, out.err)
+	mu.Lock()
+	defer mu.Unlock()
+	tbFailIf(t, len(chunks) != 0 || len(tools) != 0, "keepalive ping must not synthesize text/tool progress: chunks=%v tools=%v", chunks, tools)
+	tbFailIf(t, len(statuses) != 1 || statuses[0] != "running", "expected only single running status, got %v", statuses)
+}
+
+func TestMeshTurnFastPingEncodeDecodeRoundTrip(t *testing.T) {
+	t.Parallel()
+	var buf strings.Builder
+	fw := &meshTurnFrameWriter{w: &bufWriter{sb: &buf}}
+	want := meshTurnFrame{Kind: meshTurnFramePing, TaskID: "tsk-1", DispatchSeq: 42}
+	tbMustf(t, fw.WriteFrame(want), "WriteFrame ping: %v")
+	got, err := readMeshTurnFrame(strings.NewReader(buf.String()))
+	tbMustf(t, err, "readMeshTurnFrame ping: %v")
+	tbFailIf(t, got.Kind != meshTurnFramePing || got.TaskID != "tsk-1" || got.DispatchSeq != 42, "unexpected ping round-trip: %+v", got)
+}
+
+type bufWriter struct{ sb *strings.Builder }
+
+func (w *bufWriter) Write(p []byte) (int, error) { return w.sb.Write(p) }

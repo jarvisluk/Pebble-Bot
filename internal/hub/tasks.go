@@ -1398,6 +1398,40 @@ func mergeExternalTaskFields(dst *state.BotTask, cur state.BotTask) {
 	if dst.CheckpointRef == "" {
 		dst.CheckpointRef = cur.CheckpointRef
 	}
+	if cur.LastProgressAt != "" && (dst.LastProgressAt == "" || cur.LastProgressAt >= dst.LastProgressAt) {
+		dst.LastProgressAt = cur.LastProgressAt
+		if cur.CurrentAction != "" {
+			dst.CurrentAction = cur.CurrentAction
+		}
+	} else if dst.CurrentAction == "" && cur.CurrentAction != "" {
+		dst.CurrentAction = cur.CurrentAction
+	}
+	if dst.StalledAt == "" && cur.StalledAt != "" {
+		dst.StalledAt = cur.StalledAt
+	}
+	if dst.StallAlertCardID == "" && cur.StallAlertCardID != "" {
+		dst.StallAlertCardID = cur.StallAlertCardID
+	}
+	if dst.RecoveryState == "" && cur.RecoveryState != "" {
+		dst.RecoveryState = cur.RecoveryState
+	}
+	if dst.RecoverySummary == "" && cur.RecoverySummary != "" {
+		dst.RecoverySummary = cur.RecoverySummary
+	}
+}
+func mergeRunProgressIntoTask(dst *state.BotTask, run *activeTaskRun) {
+	if dst == nil || run == nil {
+		return
+	}
+	lp, act, _, _ := run.progressSnapshot()
+	if lp != "" && (dst.LastProgressAt == "" || lp >= dst.LastProgressAt) {
+		dst.LastProgressAt = lp
+		if act != "" {
+			dst.CurrentAction = act
+		}
+	} else if dst.CurrentAction == "" && act != "" {
+		dst.CurrentAction = act
+	}
 }
 func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRequest) *activeTaskRun {
 	baseCtx := h.taskBaseCtx
@@ -2406,6 +2440,7 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	oldAlertCardID := strings.TrimSpace(task.StallAlertCardID)
+	mergeRunProgressIntoTask(&task, activeRun)
 	task.Status = state.TaskStatusCancelled
 	task.StalledAt = ""
 	task.StallAlertCardID = ""
@@ -3774,15 +3809,22 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	run.invokeOnFinished(task)
 }
 func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req TaskSpawnRequest, dispatchSeq int64) {
+	var cancelledAlertCardID string
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
 		mergeExternalTaskFields(task, cur)
+		cancelledAlertCardID = strings.TrimSpace(cur.StallAlertCardID)
 	}
+	mergeRunProgressIntoTask(task, run)
+	task.StalledAt, task.StallAlertCardID = "", ""
 	if task.Status = state.TaskStatusCancelled; task.FinishedAt == "" {
 		task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
+	if cancelledAlertCardID != "" {
+		h.resolveTaskSystemCard(cancelledAlertCardID, state.ChatCardStatusConfirmed, "stop", "Stop", "Task cancelled")
+	}
 	if uErr != nil || !updated {
 		log.Printf("[tasks] fenced out persisting cancelled task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return
@@ -3877,6 +3919,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 		mergeExternalTaskFields(task, cur)
 		failedAlertCardID = strings.TrimSpace(cur.StallAlertCardID)
 	}
+	mergeRunProgressIntoTask(task, run)
 	task.Status, task.Error = state.TaskStatusFailed, errMsg
 	task.StalledAt, task.StallAlertCardID = "", ""
 	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -4455,6 +4498,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 							req.OnText(chunk)
 						}
 					},
+					OnThought: func(chunk string) {
+						if chunk != "" {
+							h.recordTaskProgress(task.ID, "")
+						}
+					},
+					OnPlan: func(plan harness.PlanProgress) {
+						h.recordTaskProgress(task.ID, plan.Current)
+					},
 					OnUsage: onTaskUsage,
 					OnSteerConsumed: func() {
 						h.markTaskSteeredRead(task, activeRun)
@@ -4495,6 +4546,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					if req.OnText != nil {
 						req.OnText(chunk)
 					}
+				},
+				OnThought: func(chunk string) {
+					if chunk != "" {
+						h.recordTaskProgress(task.ID, "")
+					}
+				},
+				OnPlan: func(plan harness.PlanProgress) {
+					h.recordTaskProgress(task.ID, plan.Current)
 				},
 				OnUsage: onTaskUsage,
 				OnSteerConsumed: func() {

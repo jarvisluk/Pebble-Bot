@@ -1154,6 +1154,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					}
 				case "message_stop":
+					TouchTurnTimeout(ctx)
 					if len(openTools) == 0 && (len(texts) > 0 || streamedTextBuf.Len() > 0) {
 						sawTerminalAssistantNoTool = true
 					}
@@ -1250,6 +1251,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if evt.Message != nil {
 					for _, c := range evt.Message.Content {
 						if c.Type == "tool_result" {
+							TouchTurnTimeout(ctx)
 							delete(openTools, strings.TrimSpace(c.ToolUseID))
 							timing.onToolEnd(c.ToolUseID)
 						}
