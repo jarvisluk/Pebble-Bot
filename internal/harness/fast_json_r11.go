@@ -607,7 +607,7 @@ func decodePiStreamDelta(line []byte) (isThought bool, delta string, ok bool) {
 	}
 	i++
 	isMsgUpdate := false
-	var ameSlice []byte
+	hasAME := false
 	first := true
 	for {
 		i = skipJSONWS(line, i)
@@ -643,13 +643,11 @@ func decodePiStreamDelta(line []byte) (isThought bool, delta string, ok bool) {
 			isMsgUpdate = true
 			i = nxt
 		case "assistantMessageEvent":
-			start := i
-			nxt, sOK := skipFastJSONValue(line, i)
-			if !sOK {
+			th, d, nxt, pOK := decodePiAssistantMessageEventAt(line, i)
+			if !pOK {
 				return false, "", false
 			}
-			ameSlice = line[start:nxt]
-			i = nxt
+			isThought, delta, hasAME, i = th, d, true, nxt
 		default:
 			nxt, sOK := skipFastJSONValue(line, i)
 			if !sOK {
@@ -658,46 +656,51 @@ func decodePiStreamDelta(line []byte) (isThought bool, delta string, ok bool) {
 			i = nxt
 		}
 	}
-	if !isMsgUpdate || len(ameSlice) == 0 || skipJSONWS(line, i) != n {
+	if !isMsgUpdate || !hasAME || skipJSONWS(line, i) != n {
 		return false, "", false
 	}
-	ai := skipJSONWS(ameSlice, 0)
-	if ai >= len(ameSlice) || ameSlice[ai] != '{' {
-		return false, "", false
+	return isThought, delta, true
+}
+
+func decodePiAssistantMessageEventAt(buf []byte, i int) (isThought bool, delta string, next int, ok bool) {
+	n := len(buf)
+	ai := skipJSONWS(buf, i)
+	if ai >= n || buf[ai] != '{' {
+		return false, "", 0, false
 	}
 	ai++
 	matchedKind := false
-	first = true
+	first := true
 	for {
-		ai = skipJSONWS(ameSlice, ai)
-		if ai >= len(ameSlice) {
-			return false, "", false
+		ai = skipJSONWS(buf, ai)
+		if ai >= n {
+			return false, "", 0, false
 		}
-		if ameSlice[ai] == '}' {
+		if buf[ai] == '}' {
 			ai++
 			break
 		}
 		if !first {
-			if ameSlice[ai] != ',' {
-				return false, "", false
+			if buf[ai] != ',' {
+				return false, "", 0, false
 			}
-			ai = skipJSONWS(ameSlice, ai+1)
+			ai = skipJSONWS(buf, ai+1)
 		}
 		first = false
-		key, next, keyOK := scanJSONKey(ameSlice, ai)
+		key, nxtKey, keyOK := scanJSONKey(buf, ai)
 		if !keyOK {
-			return false, "", false
+			return false, "", 0, false
 		}
-		ai = skipJSONWS(ameSlice, next)
-		if ai >= len(ameSlice) || ameSlice[ai] != ':' {
-			return false, "", false
+		ai = skipJSONWS(buf, nxtKey)
+		if ai >= n || buf[ai] != ':' {
+			return false, "", 0, false
 		}
-		ai = skipJSONWS(ameSlice, ai+1)
+		ai = skipJSONWS(buf, ai+1)
 		switch string(key) {
 		case "type":
-			raw, nxt, hasEsc, sOK := scanJSONStringRaw(ameSlice, ai)
+			raw, nxt, hasEsc, sOK := scanJSONStringRaw(buf, ai)
 			if !sOK || hasEsc {
-				return false, "", false
+				return false, "", 0, false
 			}
 			switch string(raw) {
 			case "text_delta":
@@ -705,44 +708,52 @@ func decodePiStreamDelta(line []byte) (isThought bool, delta string, ok bool) {
 			case "thinking_delta", "reasoning_delta":
 				isThought, matchedKind = true, true
 			default:
-				return false, "", false
+				return false, "", 0, false
 			}
 			ai = nxt
 		case "delta":
-			val, nxt, sOK := decodeFastJSONString(ameSlice, ai)
+			val, nxt, sOK := decodeFastJSONString(buf, ai)
 			if !sOK {
-				return false, "", false
+				return false, "", 0, false
 			}
 			delta = val
 			ai = nxt
 		default:
-			nxt, sOK := skipFastJSONValue(ameSlice, ai)
+			nxt, sOK := skipFastJSONValue(buf, ai)
 			if !sOK {
-				return false, "", false
+				return false, "", 0, false
 			}
 			ai = nxt
 		}
 	}
-	if !matchedKind || skipJSONWS(ameSlice, ai) != len(ameSlice) {
-		return false, "", false
+	if !matchedKind {
+		return false, "", 0, false
 	}
-	return isThought, delta, true
+	return isThought, delta, ai, true
 }
 
 // decodeCodexDeltaParams parses Codex app-server item/agentMessage/delta and
 // item/reasoning/*Delta JSON params without encoding/json reflection.
 func decodeCodexDeltaParams(buf []byte) (threadID, itemID, delta string, ok bool) {
-	n := len(buf)
-	i := skipJSONWS(buf, 0)
-	if i >= n || buf[i] != '{' {
+	threadID, itemID, delta, next, ok := decodeCodexDeltaParamsAt(buf, 0)
+	if !ok || skipJSONWS(buf, next) != len(buf) {
 		return "", "", "", false
+	}
+	return threadID, itemID, delta, true
+}
+
+func decodeCodexDeltaParamsAt(buf []byte, i int) (threadID, itemID, delta string, next int, ok bool) {
+	n := len(buf)
+	i = skipJSONWS(buf, i)
+	if i >= n || buf[i] != '{' {
+		return "", "", "", 0, false
 	}
 	i++
 	first := true
 	for {
 		i = skipJSONWS(buf, i)
 		if i >= n {
-			return "", "", "", false
+			return "", "", "", 0, false
 		}
 		if buf[i] == '}' {
 			i++
@@ -750,49 +761,46 @@ func decodeCodexDeltaParams(buf []byte) (threadID, itemID, delta string, ok bool
 		}
 		if !first {
 			if buf[i] != ',' {
-				return "", "", "", false
+				return "", "", "", 0, false
 			}
 			i = skipJSONWS(buf, i+1)
 		}
 		first = false
-		key, next, keyOK := scanJSONKey(buf, i)
+		key, nxtKey, keyOK := scanJSONKey(buf, i)
 		if !keyOK {
-			return "", "", "", false
+			return "", "", "", 0, false
 		}
-		i = skipJSONWS(buf, next)
+		i = skipJSONWS(buf, nxtKey)
 		if i >= n || buf[i] != ':' {
-			return "", "", "", false
+			return "", "", "", 0, false
 		}
 		i = skipJSONWS(buf, i+1)
 		switch string(key) {
 		case "threadId":
 			val, nxt, sOK := decodeFastJSONString(buf, i)
 			if !sOK {
-				return "", "", "", false
+				return "", "", "", 0, false
 			}
 			threadID, i = val, nxt
 		case "itemId":
 			val, nxt, sOK := decodeFastJSONString(buf, i)
 			if !sOK {
-				return "", "", "", false
+				return "", "", "", 0, false
 			}
 			itemID, i = val, nxt
 		case "delta":
 			val, nxt, sOK := decodeFastJSONString(buf, i)
 			if !sOK {
-				return "", "", "", false
+				return "", "", "", 0, false
 			}
 			delta, i = val, nxt
 		default:
 			nxt, sOK := skipFastJSONValue(buf, i)
 			if !sOK {
-				return "", "", "", false
+				return "", "", "", 0, false
 			}
 			i = nxt
 		}
 	}
-	if skipJSONWS(buf, i) != n {
-		return "", "", "", false
-	}
-	return threadID, itemID, delta, true
+	return threadID, itemID, delta, i, true
 }

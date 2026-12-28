@@ -239,6 +239,14 @@ func appendEventSuffixFast(dst []byte, evt Event) ([]byte, bool) {
 		dst = append(dst, `,"reason":`...)
 		dst = appendJSONStringSSE(dst, p.Reason)
 		dst = append(dst, '}')
+	case liveUsagePayload:
+		dst = appendLiveUsagePayloadJSON(dst, &p)
+	case *liveUsagePayload:
+		if p == nil {
+			dst = append(dst, "null"...)
+		} else {
+			dst = appendLiveUsagePayloadJSON(dst, p)
+		}
 	case map[string]any:
 		var ok bool
 		dst, ok = appendSimpleMapJSON(dst, p)
@@ -349,6 +357,31 @@ func appendLiveToolUseDetailPayloadJSON(dst []byte, p *liveToolUseDetailPayload)
 	if p.Plan != nil {
 		dst = append(dst, `,"plan":`...)
 		dst = appendLiveTurnPlanJSON(dst, p.Plan)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendLiveUsagePayloadJSON(dst []byte, p *liveUsagePayload) []byte {
+	dst = append(dst, `{"botId":`...)
+	dst = appendJSONStringSSE(dst, p.BotID)
+	if p.TurnID != "" {
+		dst = append(dst, `,"turnId":`...)
+		dst = appendJSONStringSSE(dst, p.TurnID)
+	}
+	if p.SessionID != "" {
+		dst = append(dst, `,"sessionId":`...)
+		dst = appendJSONStringSSE(dst, p.SessionID)
+	}
+	if p.Turn != 0 {
+		dst = append(dst, `,"turn":`...)
+		dst = strconv.AppendInt(dst, int64(p.Turn), 10)
+	}
+	dst = append(dst, `,"contextTokens":`...)
+	dst = strconv.AppendInt(dst, int64(p.ContextTokens), 10)
+	if p.ContextWindowTokens != 0 {
+		dst = append(dst, `,"contextWindowTokens":`...)
+		dst = strconv.AppendInt(dst, int64(p.ContextWindowTokens), 10)
 	}
 	dst = append(dst, '}')
 	return dst

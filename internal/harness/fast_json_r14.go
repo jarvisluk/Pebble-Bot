@@ -43,7 +43,7 @@ func decodeCodexStreamLineFast(line []byte) (method, threadID, itemID, delta str
 		return "", "", "", "", false
 	}
 	i++
-	var paramsSlice []byte
+	var hasParams bool
 	for {
 		i = skipJSONWS(line, i)
 		if i >= len(line) {
@@ -103,13 +103,11 @@ func decodeCodexStreamLineFast(line []byte) (method, threadID, itemID, delta str
 				return "", "", "", "", false
 			}
 		case "params":
-			valStart := i
-			vNext, vOK := skipFastJSONValue(line, i)
-			if !vOK {
+			tid, iid, d, vNext, pOK := decodeCodexDeltaParamsAt(line, i)
+			if !pOK {
 				return "", "", "", "", false
 			}
-			paramsSlice = line[valStart:vNext]
-			i = vNext
+			threadID, itemID, delta, hasParams, i = tid, iid, d, true, vNext
 		default:
 			vNext, vOK := skipFastJSONValue(line, i)
 			if !vOK {
@@ -134,11 +132,7 @@ func decodeCodexStreamLineFast(line []byte) (method, threadID, itemID, delta str
 		}
 		return "", "", "", "", false
 	}
-	if method == "" || len(paramsSlice) == 0 {
-		return "", "", "", "", false
-	}
-	threadID, itemID, delta, ok = decodeCodexDeltaParams(paramsSlice)
-	if !ok {
+	if method == "" || !hasParams {
 		return "", "", "", "", false
 	}
 	return method, threadID, itemID, delta, true

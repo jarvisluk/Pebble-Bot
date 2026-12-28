@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -32,12 +31,6 @@ const (
 	maxCardActionIDLen       = 64
 	maxCardActionLabelLen    = 80
 	maxCardSettings          = 64
-)
-
-var (
-	markdownLinkTargetRe = regexp.MustCompile(`\]\(([^)]+)\)`)
-	htmlAttrURLRe        = regexp.MustCompile(`(?i)\b(?:href|src)\s*=\s*["']?\s*([^"'\s>]+)`)
-	dataURISchemeRe      = regexp.MustCompile(`(?i)^data:(?:[a-z0-9.+-]+/[a-z0-9.+-]+|,|;)`)
 )
 
 func isASCIISpace(b byte) bool {
@@ -110,31 +103,208 @@ func isRoleHeaderLine(line string) bool {
 	return j < len(rest) && (rest[j] == ':' || rest[j] == ']')
 }
 
-func stripControlAndSpaceLower(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(unicode.ToLower(r))
+func isDataURISchemeAfterColon(raw string, start int) bool {
+	// Matches (?i)^(?:[a-z0-9.+-]+/[a-z0-9.+-]+|,|;) after skipping space/control chars.
+	isMIMEChar := func(r rune) bool {
+		return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '+' || r == '-'
 	}
-	return b.String()
+	i := start
+	nextRune := func() (rune, bool) {
+		for i < len(raw) {
+			b := raw[i]
+			if b < 0x80 {
+				i++
+				if b <= 0x20 || b == 0x7f {
+					continue
+				}
+				if b >= 'A' && b <= 'Z' {
+					b += 'a' - 'A'
+				}
+				return rune(b), true
+			}
+			r, size := utf8.DecodeRuneInString(raw[i:])
+			i += size
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				continue
+			}
+			return unicode.ToLower(r), true
+		}
+		return 0, false
+	}
+	r, ok := nextRune()
+	if !ok {
+		return false
+	}
+	if r == ',' || r == ';' {
+		return true
+	}
+	if !isMIMEChar(r) {
+		return false
+	}
+	for {
+		r, ok = nextRune()
+		if !ok {
+			return false
+		}
+		if r == '/' {
+			break
+		}
+		if !isMIMEChar(r) {
+			return false
+		}
+	}
+	r, ok = nextRune()
+	return ok && isMIMEChar(r)
+}
+
+func matchSchemeRest(raw string, start int, rest string) (int, bool) {
+	i := start
+	for k := 0; k < len(rest); k++ {
+		var r rune
+		found := false
+		for i < len(raw) {
+			b := raw[i]
+			if b < 0x80 {
+				i++
+				if b <= 0x20 || b == 0x7f {
+					continue
+				}
+				if b >= 'A' && b <= 'Z' {
+					b += 'a' - 'A'
+				}
+				r, found = rune(b), true
+				break
+			}
+			rn, size := utf8.DecodeRuneInString(raw[i:])
+			i += size
+			if unicode.IsSpace(rn) || unicode.IsControl(rn) {
+				continue
+			}
+			r, found = unicode.ToLower(rn), true
+			break
+		}
+		if !found || r != rune(rest[k]) {
+			return 0, false
+		}
+	}
+	return i, true
 }
 
 func isDangerousURLScheme(raw string, strictData bool) bool {
 	if raw == "" || strings.IndexByte(raw, ':') < 0 {
 		return false
 	}
-	norm := stripControlAndSpaceLower(raw)
-	if strings.HasPrefix(norm, "javascript:") || strings.HasPrefix(norm, "vbscript:") {
-		return true
+	i := 0
+	var first rune
+	found := false
+	for i < len(raw) {
+		b := raw[i]
+		if b < 0x80 {
+			i++
+			if b <= 0x20 || b == 0x7f {
+				continue
+			}
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			first, found = rune(b), true
+			break
+		}
+		rn, size := utf8.DecodeRuneInString(raw[i:])
+		i += size
+		if unicode.IsSpace(rn) || unicode.IsControl(rn) {
+			continue
+		}
+		first, found = unicode.ToLower(rn), true
+		break
 	}
-	if strings.HasPrefix(norm, "data:") {
+	if !found {
+		return false
+	}
+	switch first {
+	case 'j':
+		_, ok := matchSchemeRest(raw, i, "avascript:")
+		return ok
+	case 'v':
+		_, ok := matchSchemeRest(raw, i, "bscript:")
+		return ok
+	case 'd':
+		after, ok := matchSchemeRest(raw, i, "ata:")
+		if !ok {
+			return false
+		}
 		if strictData {
 			return true
 		}
-		return dataURISchemeRe.MatchString(norm)
+		return isDataURISchemeAfterColon(raw, after)
+	default:
+		return false
+	}
+}
+
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func hasDangerousMarkdownLinkTarget(val string) bool {
+	for pos := 0; pos < len(val); {
+		idx := strings.Index(val[pos:], "](")
+		if idx < 0 {
+			return false
+		}
+		start := pos + idx + 2
+		end := strings.IndexByte(val[start:], ')')
+		if end < 0 {
+			return false
+		}
+		if end > 0 && isDangerousURLScheme(val[start:start+end], true) {
+			return true
+		}
+		pos = start + end + 1
+	}
+	return false
+}
+
+func hasDangerousHTMLAttrURL(val string) bool {
+	n := len(val)
+	for pos := 0; pos < n; {
+		eq := strings.IndexByte(val[pos:], '=')
+		if eq < 0 {
+			return false
+		}
+		eqIdx := pos + eq
+		nameEnd := eqIdx
+		for nameEnd > 0 && isASCIISpace(val[nameEnd-1]) {
+			nameEnd--
+		}
+		matched := false
+		if nameEnd >= 4 && hasFoldPrefix(val[nameEnd-4:nameEnd], "href") && (nameEnd == 4 || !isWordByte(val[nameEnd-5])) {
+			matched = true
+		} else if nameEnd >= 3 && hasFoldPrefix(val[nameEnd-3:nameEnd], "src") && (nameEnd == 3 || !isWordByte(val[nameEnd-4])) {
+			matched = true
+		}
+		if matched {
+			j := eqIdx + 1
+			for j < n && isASCIISpace(val[j]) {
+				j++
+			}
+			if j < n && (val[j] == '"' || val[j] == '\'') {
+				j++
+			}
+			for j < n && isASCIISpace(val[j]) {
+				j++
+			}
+			start := j
+			for j < n && val[j] != '"' && val[j] != '\'' && val[j] != '>' && !isASCIISpace(val[j]) {
+				j++
+			}
+			if j > start && isDangerousURLScheme(val[start:j], true) {
+				return true
+			}
+			pos = j
+			continue
+		}
+		pos = eqIdx + 1
 	}
 	return false
 }
@@ -153,19 +323,11 @@ func validateCardTextReason(val string, maxLen int, strictData bool) string {
 	if isDangerousURLScheme(val, strictData) {
 		return "contains a disallowed URL scheme"
 	}
-	if strings.Contains(val, "](") {
-		for _, m := range markdownLinkTargetRe.FindAllStringSubmatch(val, -1) {
-			if len(m) > 1 && isDangerousURLScheme(m[1], true) {
-				return "contains a disallowed URL scheme in link"
-			}
-		}
+	if strings.Contains(val, "](") && hasDangerousMarkdownLinkTarget(val) {
+		return "contains a disallowed URL scheme in link"
 	}
-	if strings.IndexByte(val, '=') >= 0 {
-		for _, m := range htmlAttrURLRe.FindAllStringSubmatch(val, -1) {
-			if len(m) > 1 && isDangerousURLScheme(m[1], true) {
-				return "contains a disallowed URL scheme in attribute"
-			}
-		}
+	if strings.IndexByte(val, '=') >= 0 && hasDangerousHTMLAttrURL(val) {
+		return "contains a disallowed URL scheme in attribute"
 	}
 	return ""
 }
