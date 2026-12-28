@@ -35,6 +35,7 @@ func TestR4ReadIndexCacheAndInvalidation(t *testing.T) {
 	if _, err := ms.WriteIndex(ctx, ScopeBot, "alpha", "# Alpha\n\n- v1\n"); err != nil {
 		t.Fatal(err)
 	}
+	backdateMemoryTree(t, wsDir)
 	if _, err := ms.SyncFromDisk(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +87,7 @@ func TestR4ReadIndexCacheAndInvalidation(t *testing.T) {
 	}
 
 	// Sync again, warm cache, then modify externally on disk.
+	backdateMemoryTree(t, wsDir)
 	if _, err := ms.SyncFromDisk(ctx); err != nil {
 		t.Fatal(err)
 	}

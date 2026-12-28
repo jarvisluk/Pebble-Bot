@@ -12,7 +12,31 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
+
+// backdateMemoryTree shifts mtimes of all files and directories under root
+// outside racyMtimeWindow() so SyncFromDisk/ensureSynced deterministically
+// populates diskCache even on fast Linux filesystems without sleeping.
+func backdateMemoryTree(t testing.TB, root string) {
+	t.Helper()
+	var paths []string
+	if err := filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		paths = append(paths, path)
+		return nil
+	}); err != nil {
+		t.Fatalf("backdateMemoryTree walk %s: %v", root, err)
+	}
+	past := time.Now().Add(-time.Second)
+	for i := len(paths) - 1; i >= 0; i-- {
+		if err := os.Chtimes(paths[i], past, past); err != nil {
+			t.Fatalf("backdateMemoryTree chtimes %s: %v", paths[i], err)
+		}
+	}
+}
 
 func newFileBackedTestStore(t *testing.T, cfg Config) (*Store, *state.Store, string) {
 	t.Helper()
@@ -131,6 +155,7 @@ func TestFastSyncDetectsExternalCreateEditDeleteImmediately(t *testing.T) {
 	ms, _, wsDir := newFileBackedTestStore(t, Config{})
 	ctx := context.Background()
 	tbMust(t, tbDrop1(ms.Save(ctx, SaveReq{Scope: ScopeBot, BotID: "alpha", Kind: KindFact, Title: "Seed Note", Text: "Initial baseline memory note for alpha."})))
+	backdateMemoryTree(t, wsDir)
 	warmRes, err := ms.Search(ctx, SearchOpts{Scope: ScopeAll, Query: "baseline"})
 	tbFailIf(t, err != nil || len(warmRes.Items) != 1, "warmup Search failed: res=%+v err=%v", warmRes, err)
 	tbFailNowIf(t, ms.diskCache.Load() == nil, "expected warmup Search to populate diskCache")
