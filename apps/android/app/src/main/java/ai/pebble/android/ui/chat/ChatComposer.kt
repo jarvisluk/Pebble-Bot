@@ -431,6 +431,8 @@ onRemoveAttachment(att.id) },
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
                             if (showContextRing && store.resolvedUIMode.chatFlag("contextCache")) { ComposerContextRing(store = store, botId = botId, bot = bot, contextBotId = contextBotId, running = running, onCompactNow = onCompactNow, allowRotate = allowRotate, onError = onError) }
                             val activeThinkingLabel = remember(compactDisplay.thinkingLevel, bot?.modelOptions, store.langRevision) { resolveComposerThinkingLabel(compactDisplay.thinkingLevel, bot?.modelOptions, store::t) }
+                            val defaultPermMode = store.settings?.defaultPermissionMode?.trim().orEmpty().ifEmpty { "auto" }
+                            val showNonDefaultPerm = activePermMode == "plan" || (activePermMode == "ask" && defaultPermMode != "ask")
                             TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .semantics { contentDescription = store.t("chatSettings") } .testTag("chat.composer.modelTrigger")) {
                                 SubcomposeLayout { constraints ->
                                     val maxW = constraints.maxWidth
@@ -440,7 +442,7 @@ onRemoveAttachment(att.id) },
                                             if (effectiveHarness.isNotEmpty()) { HarnessIcon(id = effectiveHarness, size = 16.dp, modifier = Modifier.padding(end = 6.dp)) }
                                             Text(text = compactDisplay.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                                             if (activeThinkingLabel != null) { Text(text = activeThinkingLabel, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 6.dp)) }
-                                            if (activePermMode == "plan") { Surface(color = p.lilac, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_plan"), color = p.lilacInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
+                                            if (showNonDefaultPerm) { Surface(color = if (activePermMode == "plan") p.lilac else p.s1, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_$activePermMode"), color = if (activePermMode == "plan") p.lilacInk else p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
                                             Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier .padding(start = 2.dp) .size(scaledIconDp(16.dp)))
                                         }
                                     }.first().measure(unbounded)
@@ -451,7 +453,7 @@ onRemoveAttachment(att.id) },
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     if (effectiveHarness.isNotEmpty()) { HarnessIcon(id = effectiveHarness, size = 16.dp, modifier = Modifier.padding(end = 6.dp)) }
                                                     Text(text = compactDisplay.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-                                                    if (activePermMode == "plan") { Surface(color = p.lilac, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_plan"), color = p.lilacInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
+                                                    if (showNonDefaultPerm) { Surface(color = if (activePermMode == "plan") p.lilac else p.s1, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_$activePermMode"), color = if (activePermMode == "plan") p.lilacInk else p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
                                                     Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier .padding(start = 2.dp) .size(scaledIconDp(16.dp)))
                                                 }
                                             }.first().measure(unbounded)

@@ -604,7 +604,7 @@ func (s *Store) BackfillPendingRotationAndDivider(botID, newSessionID string, ac
 		newSessionID,
 		actualFirstTurnContextTokens,
 		[]string{"manual", "checkpoint_session", "pebble_compact"},
-		[]string{"auto_compact", "model_switched", "cross_host_superseded"},
+		[]string{"auto_compact", "model_switched", "harness_switched", "cross_host_superseded"},
 	)
 }
 func (s *Store) backfillPendingRotationAndDivider(botID, newSessionID string, actualFirstTurnContextTokens int, crossSessionReasons, sameSessionReasons []string) (ChatMessage, bool, error) {

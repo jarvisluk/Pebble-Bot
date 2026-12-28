@@ -21,8 +21,17 @@ import { api, fetchProjects, fetchVaultItems, updateBot } from '../lib/api';
 import {
   ALL_PERMISSION_MODES,
   clampPermissionMode,
+  ensureThinkingOptionDescriptors,
+  formatThinkingLevelLabel,
   harnessSupportsNativeSandbox,
+  isThinkingOptionId,
+  modelOptionsEqual,
+  normalizeModelOptionsMap,
+  preserveThinkingOptionForHarness,
+  resolveActiveThinkingMatch,
   resolveDefaultModel,
+  resolveEffectiveHarnessDefaultModel,
+  resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
 } from '../lib/composerModel';
 import {
@@ -138,6 +147,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editPrivate, setEditPrivate] = useState(false);
   const [editHarness, setEditHarness] = useState('opencode');
   const [editModel, setEditModel] = useState('');
+  const [editModelOptions, setEditModelOptions] = useState<Record<string, string>>({});
   const [editSubagentHarness, setEditSubagentHarness] = useState('');
   const [editSubagentModel, setEditSubagentModel] = useState('');
   const [editDesktopTarget, setEditDesktopTarget] = useState('');
@@ -251,6 +261,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const origAllowedProjectsKey = normalizeAllowedProjects(detail?.allowedProjects).join('\u0000');
   const origEnvRefsKey = normalizeEnvRefs(detail?.envRefs).join('\u0000');
   const origRequiresBinsKey = normalizeBinList(detail?.requiresBins).join('\u0000');
+  const origModelOptionsKey = JSON.stringify(normalizeModelOptionsMap(detail?.modelOptions));
 
   const syncFromDetail = useCallback(() => {
     if (!detail) return;
@@ -262,6 +273,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     setEditPrivate(Boolean(detail.privateSessions));
     setEditHarness(detail.harness || settings?.defaultHarness || 'opencode');
     setEditModel((detail.modelInherited ? '' : detail.model || '').trim());
+    setEditModelOptions(normalizeModelOptionsMap(detail.modelOptions));
     setEditSubagentHarness((detail.subagentHarness || '').trim());
     setEditSubagentModel((detail.subagentModel || '').trim());
     setEditDesktopTarget(detail.desktopTarget || '');
@@ -304,6 +316,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     detail?.privateSessions,
     detail?.harness,
     detail?.model,
+    origModelOptionsKey,
     detail?.subagentHarness,
     detail?.subagentModel,
     detail?.modelInherited,
@@ -330,6 +343,9 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
 
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
   const origHarness = detail?.harness || settings?.defaultHarness || 'opencode';
+  const origModelOptions = normalizeModelOptionsMap(detail?.modelOptions);
+  const effectiveModelOptions = normalizeModelOptionsMap(editModelOptions);
+  const modelOptionsChanged = !modelOptionsEqual(origModelOptions, effectiveModelOptions);
   const origSubagentHarness = (detail?.subagentHarness || '').trim();
   const origSubagentModel = (detail?.subagentModel || '').trim();
   const origPermissionMode = clampPermissionMode(detail?.permissionMode || 'auto', ALL_PERMISSION_MODES);
@@ -365,6 +381,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         editPrivate !== Boolean(detail.privateSessions) ||
         editHarness !== origHarness ||
         editModel.trim() !== origModel ||
+        modelOptionsChanged ||
         editSubagentHarness.trim() !== origSubagentHarness ||
         editSubagentModel.trim() !== origSubagentModel ||
         (canBindDesktop && editDesktopTarget !== (detail.desktopTarget || '')) ||
@@ -415,6 +432,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         color: editColor,
         harness: editHarness,
         model: editModel.trim(),
+        modelOptions: effectiveModelOptions,
         subagentHarness: editSubagentHarness.trim(),
         subagentModel: editSubagentModel.trim(),
         instructions: editInst,
@@ -458,6 +476,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     editColor,
     editHarness,
     editModel,
+    effectiveModelOptions,
     editSubagentHarness,
     editSubagentModel,
     editInst,
@@ -508,6 +527,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses) && editWorkspaceSandbox) {
           setEditWorkspaceSandbox(false);
         }
+        setEditModelOptions((prev) => preserveThinkingOptionForHarness(prev, nextH, settings?.harnesses));
         void onLoadModels(nextH);
       }
     },
@@ -978,6 +998,86 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                         onLoadModels={onLoadModels}
                       />
                     </div>
+                    {(() => {
+                      const fallbackDefModel = resolveEffectiveHarnessDefaultModel(
+                        editHarness,
+                        settings,
+                        editHarness === origHarness ? detail.model || '' : ''
+                      );
+                      const hasSuffixThinking = Boolean(
+                        resolveActiveThinkingMatch({
+                          draftHarness: editHarness,
+                          draftModel: editModel,
+                          harnesses: settings?.harnesses || [],
+                          allowDefault: true,
+                          unifiedHarnessMode: true,
+                          defaultRowModel: fallbackDefModel,
+                          settings,
+                          models,
+                          modelNames,
+                        })
+                      );
+                      const descriptors = ensureThinkingOptionDescriptors(
+                        resolveHarnessModelOptions(editHarness, settings?.harnesses)
+                      ).filter((opt) => !(hasSuffixThinking && isThinkingOptionId(opt.id)));
+                      if (descriptors.length === 0) return null;
+                      return descriptors.map((opt) => {
+                        const ctrlId = `peModelOpt-${opt.id}`;
+                        const keyName = `modelOption_${opt.id}`;
+                        const translated = t(keyName);
+                        const optLabel =
+                          translated !== keyName ? translated : isThinkingOptionId(opt.id) ? t('thinkingLevel') : opt.label || opt.id;
+                        if (opt.kind === 'boolean') {
+                          const checked = (editModelOptions[opt.id] || '').toLowerCase() === 'true';
+                          return (
+                            <div key={opt.id} className="stack6">
+                              <label className="perm self-start">
+                                <input
+                                  id={ctrlId}
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setEditModelOptions((prev) => {
+                                      const next = { ...prev };
+                                      if (e.target.checked) next[opt.id] = 'true';
+                                      else delete next[opt.id];
+                                      return next;
+                                    })
+                                  }
+                                />
+                                <span>{optLabel}</span>
+                              </label>
+                            </div>
+                          );
+                        }
+                        const curVal = editModelOptions[opt.id] || '';
+                        const thinkingOpt = isThinkingOptionId(opt.id);
+                        return (
+                          <div key={opt.id} className="fld">
+                            <label htmlFor={ctrlId}>{optLabel}</label>
+                            <select
+                              id={ctrlId}
+                              value={curVal}
+                              onChange={(e) =>
+                                setEditModelOptions((prev) => {
+                                  const next = { ...prev };
+                                  if (e.target.value) next[opt.id] = e.target.value;
+                                  else delete next[opt.id];
+                                  return next;
+                                })
+                              }
+                            >
+                              <option value="">{t('defaultModelLabel')}</option>
+                              {(opt.choices || []).map((c) => (
+                                <option key={c.value} value={c.value}>
+                                  {thinkingOpt ? formatThinkingLevelLabel(c.value, t) : c.label || c.value}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      });
+                    })()}
                     <div className="fld">
                       <div className="bot-fld-hd">
                         <label htmlFor="peSubagentModel">{t('subagentDefaultModel')}</label>

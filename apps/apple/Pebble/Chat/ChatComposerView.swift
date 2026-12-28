@@ -435,20 +435,22 @@ struct ChatComposerView: View {
                     return nil
                 }()
                 let modelHelpText = [modelDisplay.label, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
+                let defaultPerm = (hub.settings?.defaultPermissionMode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
+                let showNonDefaultPerm = botPerm == "plan" || (botPerm == "ask" && defaultPerm != "ask")
                 Button { showChatSettings = true } label: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
                             Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
                             if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
-                            if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
+                            if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
                             Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                         }
                         if activeThinkingLabel != nil {
                             HStack(spacing: 6) {
                                 if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
                                 Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
-                                if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
+                                if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
                                 Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                             }
                         }

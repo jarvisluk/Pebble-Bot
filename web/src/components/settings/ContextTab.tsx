@@ -78,6 +78,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   const [scContextWindowTokens, setScContextWindowTokens] = useState('');
   const [scAutoCompactThresholdPct, setScAutoCompactThresholdPct] = useState(String(DEFAULT_AUTO_COMPACT_THRESHOLD_PCT));
   const [touchedFields, setTouchedFields] = useState({
+    scAutoRotate: false,
+    scPreExpiryWarmCompact: false,
+    scShowContextStats: false,
     scRecentMessages: false,
     scMinRotateTokens: false,
     scSeedMaxChars: false,
@@ -104,29 +107,20 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   }, [settings?.sessionContext?.harnessAutoRotate, settings?.harnesses]);
 
   const handleToggleSwitch = useCallback(
-    async (field: 'autoRotate' | 'preExpiryWarmCompact' | 'showContextStats', nextVal: boolean) => {
-      if (field === 'autoRotate') setScAutoRotate(nextVal);
-      else if (field === 'preExpiryWarmCompact') setScPreExpiryWarmCompact(nextVal);
-      else setScShowContextStats(nextVal);
+    (field: 'autoRotate' | 'preExpiryWarmCompact' | 'showContextStats', nextVal: boolean) => {
       setErr('');
-      try {
-        const next = await api<SettingsData>('/api/settings', {
-          method: 'PUT',
-          body: { sessionContext: { [field]: nextVal } },
-        });
-        onSettingsUpdated(next);
-        onToast(t('saved'));
-      } catch (e) {
-        if (field === 'autoRotate') setScAutoRotate(!nextVal);
-        else if (field === 'preExpiryWarmCompact') setScPreExpiryWarmCompact(!nextVal);
-        else setScShowContextStats(!nextVal);
-        if (e instanceof Error && e.message !== 'unauthorized') {
-          setErr(e.message);
-          onToast(e.message);
-        }
+      if (field === 'autoRotate') {
+        setScAutoRotate(nextVal);
+        setTouchedFields((prev) => ({ ...prev, scAutoRotate: true }));
+      } else if (field === 'preExpiryWarmCompact') {
+        setScPreExpiryWarmCompact(nextVal);
+        setTouchedFields((prev) => ({ ...prev, scPreExpiryWarmCompact: true }));
+      } else {
+        setScShowContextStats(nextVal);
+        setTouchedFields((prev) => ({ ...prev, scShowContextStats: true }));
       }
     },
-    [onSettingsUpdated, onToast, t],
+    [],
   );
 
   const handleClearHarnessAutoRotateOverride = useCallback(
@@ -181,6 +175,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
   const isDirty = useMemo(() => {
     if (!settings) return false;
+    if (touchedFields.scAutoRotate && scAutoRotate !== baseline.scAutoRotate) return true;
+    if (touchedFields.scPreExpiryWarmCompact && scPreExpiryWarmCompact !== baseline.scPreExpiryWarmCompact) return true;
+    if (touchedFields.scShowContextStats && scShowContextStats !== baseline.scShowContextStats) return true;
     if (touchedFields.scRecentMessages && scRecentMessages.trim() !== baseline.scRecentMessages) return true;
     if (touchedFields.scMinRotateTokens && scMinRotateTokens.trim() !== baseline.scMinRotateTokens) return true;
     if (touchedFields.scSeedMaxChars && scSeedMaxChars.trim() !== baseline.scSeedMaxChars) return true;
@@ -191,6 +188,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   }, [
     settings,
     touchedFields,
+    scAutoRotate,
+    scPreExpiryWarmCompact,
+    scShowContextStats,
     scRecentMessages,
     scMinRotateTokens,
     scSeedMaxChars,
@@ -213,6 +213,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
   const resetDrafts = useCallback(() => {
     setTouchedFields({
+      scAutoRotate: false,
+      scPreExpiryWarmCompact: false,
+      scShowContextStats: false,
       scRecentMessages: false,
       scMinRotateTokens: false,
       scSeedMaxChars: false,
@@ -234,9 +237,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
 
   useEffect(() => {
     if (!settings) return;
-    setScAutoRotate(baseline.scAutoRotate);
-    setScPreExpiryWarmCompact(baseline.scPreExpiryWarmCompact);
-    setScShowContextStats(baseline.scShowContextStats);
+    if (!touchedFields.scAutoRotate) setScAutoRotate(baseline.scAutoRotate);
+    if (!touchedFields.scPreExpiryWarmCompact) setScPreExpiryWarmCompact(baseline.scPreExpiryWarmCompact);
+    if (!touchedFields.scShowContextStats) setScShowContextStats(baseline.scShowContextStats);
     if (!touchedFields.scRecentMessages) setScRecentMessages(baseline.scRecentMessages);
     if (!touchedFields.scMinRotateTokens) setScMinRotateTokens(baseline.scMinRotateTokens);
     if (!touchedFields.scSeedMaxChars) setScSeedMaxChars(baseline.scSeedMaxChars);
@@ -279,6 +282,9 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         onSettingsUpdated(next);
       }
       setTouchedFields({
+        scAutoRotate: false,
+        scPreExpiryWarmCompact: false,
+        scShowContextStats: false,
         scRecentMessages: false,
         scMinRotateTokens: false,
         scSeedMaxChars: false,
@@ -429,7 +435,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 role="switch"
                 aria-checked={scAutoRotate}
                 className={`sw${scAutoRotate ? ' on' : ''}`}
-                onClick={() => void handleToggleSwitch('autoRotate', !scAutoRotate)}
+                onClick={() => handleToggleSwitch('autoRotate', !scAutoRotate)}
               />
             </div>
             {harnessAutoRotateOverrides.length > 0 && (
@@ -480,7 +486,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 role="switch"
                 aria-checked={scPreExpiryWarmCompact}
                 className={`sw${scPreExpiryWarmCompact ? ' on' : ''}`}
-                onClick={() => void handleToggleSwitch('preExpiryWarmCompact', !scPreExpiryWarmCompact)}
+                onClick={() => handleToggleSwitch('preExpiryWarmCompact', !scPreExpiryWarmCompact)}
               />
             </div>
             <div className="hint">{t('sessionContextPreExpiryWarmCompactDesc')}</div>
@@ -492,7 +498,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
                 role="switch"
                 aria-checked={scShowContextStats}
                 className={`sw${scShowContextStats ? ' on' : ''}`}
-                onClick={() => void handleToggleSwitch('showContextStats', !scShowContextStats)}
+                onClick={() => handleToggleSwitch('showContextStats', !scShowContextStats)}
               />
             </div>
             <div className="hint">{t('sessionContextShowStatsHint')}</div>

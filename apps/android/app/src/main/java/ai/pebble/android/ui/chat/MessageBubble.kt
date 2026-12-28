@@ -536,7 +536,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             }
         }
         "card" -> { val card = msg.card; if (card != null) { val targetBotId = msg.botId?.takeIf { it.isNotBlank() } ?: botId; Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) { ActionCardView(store = store, card = card, botId = targetBotId, inSidebar = inSidebar, modifier = Modifier.testTag("chat.message.card")) } } }
-        "context_rotation" -> { if (!store.resolvedUIMode.chatFlag("thinking") || (!store.showContextStatsInChatFor(botId) && msg.rotation?.reason != "auto_compact" && msg.rotation?.reason != "manual")) return; ContextRotationDivider(store = store, msg = msg, modifier = modifier) } else -> {
+        "context_rotation" -> { ContextRotationDivider(store = store, msg = msg, botId = botId, modifier = modifier) } else -> {
             if (msg.from == "command") { ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) { Surface(color = p.card, shape = bubbleShape) { SelectionContainer { Text(text = msg.body, fontFamily = MonoFont, fontSize = PebbleFont.body, color = p.text, modifier = Modifier.padding(horizontal = hPad, vertical = vPad)) } } } } else if (msg.from == "error") {
                 val errStage = msg.stage; val errTaskId = errStage?.taskId?.takeIf { it.isNotBlank() }
                 ChatErrorCard(
@@ -626,8 +626,8 @@ internal fun localizedColdReason(t: (String, Map<String, Any>) -> String, raw: S
     val label = t(key, emptyMap()).trim()
     return if (label.isNotEmpty() && label != key) label else ""
 }
-internal fun formatReplyContextMeta(store: PebbleStore, msg: ChatMessage): List<String> = formatReplyContextMeta(store::t, msg)
-internal fun formatReplyContextMeta(t: (String, Map<String, Any>) -> String, msg: ChatMessage): List<String> = buildList { val ctxTokens = msg.contextTokens ?: 0; if (ctxTokens > 0) { add(t("msgCtxTokens", mapOf("tokens" to formatCompactTokens(ctxTokens)))) }; val hitRate = msg.cacheHitRate; if (hitRate != null) { if (hitRate > 0.0) { add(t("msgCacheHit", mapOf("pct" to formatPercent(hitRate)))) } else { val coldLabel = t("msgCacheCold", emptyMap()); val reasonLabel = localizedColdReason(t, msg.coldReason); add(if (reasonLabel.isNotEmpty()) "$coldLabel \u00b7 $reasonLabel" else coldLabel) } } }
+internal fun formatReplyContextMeta(store: PebbleStore, msg: ChatMessage): List<String> = formatReplyContextMeta(store::t, msg, includeColdReason = store.resolvedUIMode.chatFlag("devChips"))
+internal fun formatReplyContextMeta(t: (String, Map<String, Any>) -> String, msg: ChatMessage, includeColdReason: Boolean = true): List<String> = buildList { val ctxTokens = msg.contextTokens ?: 0; if (ctxTokens > 0) { add(t("msgCtxTokens", mapOf("tokens" to formatCompactTokens(ctxTokens)))) }; val hitRate = msg.cacheHitRate; if (hitRate != null) { if (hitRate > 0.0) { add(t("msgCacheHit", mapOf("pct" to formatPercent(hitRate)))) } else { val coldLabel = t("msgCacheCold", emptyMap()); val reasonLabel = if (includeColdReason) localizedColdReason(t, msg.coldReason) else ""; add(if (reasonLabel.isNotEmpty()) "$coldLabel \u00b7 $reasonLabel" else coldLabel) } } }
 private fun matchInlineImageTokenAt(s: String, start: Int): Long {
     val n = s.length
     if (start >= n || s[start] != '[') return -1L

@@ -369,11 +369,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       if (
         entry.kind === 'msg' &&
         (entry.msg.role === 'internal' ||
-          (entry.msg.role === 'agent_reply' && agentReplyFlags?.[i] !== 1) ||
-          (entry.msg.role === 'context_rotation' &&
-            !showContextStats &&
-            entry.msg.rotation?.reason !== 'auto_compact' &&
-            entry.msg.rotation?.reason !== 'manual'))
+          (entry.msg.role === 'agent_reply' && agentReplyFlags?.[i] !== 1))
       ) {
         continue;
       }
@@ -964,10 +960,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return map;
   }, [ripples]);
   const hasVisibleMessages = useMemo(
-    () =>
-      trailingLiveTasks.length > 0 ||
-      messages.some((m) => m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact' || m.rotation?.reason === 'manual'),
-    [messages, showContextStats, trailingLiveTasks.length]
+    () => trailingLiveTasks.length > 0 || messages.some((m) => m.role !== 'internal'),
+    [messages, trailingLiveTasks.length]
   );
   const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveMeta);
   const latestActiveAssistantId = useMemo(() => {

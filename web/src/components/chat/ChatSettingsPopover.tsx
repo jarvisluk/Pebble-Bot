@@ -13,7 +13,6 @@ import {
   resolveActiveThinkingOption,
   resolveEffectiveHarnessDefaultModel,
   resolveExplicitBotModel,
-  resolveHarnessAutoRotate,
   resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
 } from '../../lib/composerModel';
@@ -27,7 +26,6 @@ export interface BotRuntimePatch {
   modelOptions?: Record<string, string>;
   permissionMode?: PermissionMode;
   workspaceSandbox?: boolean;
-  harnessAutoRotate?: Record<string, boolean>;
 }
 
 interface ChatSettingsPopoverProps {
@@ -64,7 +62,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const permSelectId = useId();
   const sandboxCheckId = useId();
-  const autoRotateCheckId = useId();
   const optIdPrefix = useId();
   const popRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
@@ -84,9 +81,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     clampPermissionMode(activeBot.permissionMode, resolveHarnessPermissionModes(origHarness, effectiveHarnesses))
   );
   const [draftWorkspaceSandbox, setDraftWorkspaceSandbox] = useState(() => Boolean(activeBot.workspaceSandbox));
-  const [draftAutoRotate, setDraftAutoRotate] = useState(() =>
-    resolveHarnessAutoRotate(origHarness, settings?.sessionContext)
-  );
   const [saving, setSaving] = useState(false);
 
   const draftHarnessRef = useRef(draftHarness);
@@ -109,7 +103,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     setDraftModelOptions(normalizeModelOptionsMap(activeBot.modelOptions));
     setDraftPermMode(clampPermissionMode(activeBot.permissionMode, origModes));
     setDraftWorkspaceSandbox(Boolean(activeBot.workspaceSandbox));
-    setDraftAutoRotate(resolveHarnessAutoRotate(origHarness, settings?.sessionContext));
     setSaving(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeBot.id]);
@@ -179,10 +172,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     () => ensureThinkingOptionDescriptors(resolveHarnessModelOptions(draftHarness, effectiveHarnesses)),
     [draftHarness, effectiveHarnesses]
   );
-  const draftHarnessLabel = useMemo(
-    () => effectiveHarnesses?.find((h) => h.id === draftHarness)?.label || draftHarness,
-    [effectiveHarnesses, draftHarness]
-  );
 
   const effectiveFallbackDefaultModel = useMemo(
     () =>
@@ -227,9 +216,8 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         setDraftWorkspaceSandbox(false);
       }
       setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, cleanHarness, effectiveHarnesses));
-      setDraftAutoRotate(resolveHarnessAutoRotate(cleanHarness, settings?.sessionContext));
     },
-    [effectiveHarnesses, settings?.sessionContext]
+    [effectiveHarnesses]
   );
 
   const handleConfirm = async (nextHarness: string, nextModel: string) => {
@@ -263,15 +251,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         patch.workspaceSandbox = nextSandbox;
       }
     }
-    if (nextHarness) {
-      const origAutoRotate = resolveHarnessAutoRotate(nextHarness, settings?.sessionContext);
-      if (draftAutoRotate !== origAutoRotate) {
-        patch.harnessAutoRotate = {
-          ...(settings?.sessionContext?.harnessAutoRotate || {}),
-          [nextHarness]: draftAutoRotate,
-        };
-      }
-    }
     if (Object.keys(patch).length === 0) {
       onClose();
       return;
@@ -296,7 +275,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   );
 
   const extraOptions =
-    visibleOptionDescriptors.length > 0 || draftAvailableModes.length > 1 || allowWorkspaceSandbox || Boolean(draftHarness) ? (
+    visibleOptionDescriptors.length > 0 || draftAvailableModes.length > 1 || allowWorkspaceSandbox ? (
       <>
         {visibleOptionDescriptors.map((opt: ModelOptionDescriptor) => {
           const ctrlId = `${optIdPrefix}-${opt.id}`;
@@ -397,24 +376,6 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
             <div className="cset-opt-hint">
               {draftSandboxSupported ? t('botWorkspaceSandboxHint') : t('botWorkspaceSandboxUnsupported')}
             </div>
-          </div>
-        )}
-        {draftHarness && (
-          <div className="cset-opt-col">
-            <div className="cset-opt-row">
-              <label htmlFor={autoRotateCheckId} className="cset-opt-lbl">
-                {t('harnessAutoRotate')}
-              </label>
-              <input
-                id={autoRotateCheckId}
-                type="checkbox"
-                className="cset-opt-check"
-                checked={draftAutoRotate}
-                disabled={saving}
-                onChange={(e) => setDraftAutoRotate(e.target.checked)}
-              />
-            </div>
-            <div className="cset-opt-hint">{t('harnessAutoRotateHint', { harness: draftHarnessLabel })}</div>
           </div>
         )}
       </>

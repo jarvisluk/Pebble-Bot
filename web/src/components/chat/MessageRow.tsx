@@ -90,44 +90,62 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const showTools = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.tools ?? true);
   const showThinking = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.thinking ?? true);
   const showSubagents = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
+  const showDevChips = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.devChips ?? false);
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && isReplyOpen && Boolean(m.text)) || (m.role === 'user' && Boolean(m.text && m.text.trim()) && !hasUserImages); const hasFencedCode = needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~'))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]);
   const metaFoot = useMemo(() => {
-    if (m.role !== 'assistant' && m.role !== 'agent_reply') { return { toolCount: 0, durText: '', baseFoot: '', ctxFoot: '', costFoot: '' }; } const toolCount = countToolCalls(m.tools); const durText = formatDurationMs(m.durationMs); const tpsText = formatTokenSpeed(m.outputTokens, m.durationMs, m.generationDurationMs); const clockTime = formatClockTime(m.createdAt); const baseFoot = showUsageMetrics ? [clockTime, toolCount > 0 ? translate(lang, 'msgToolCalls', { count: toolCount }) : '', durText ? translate(lang, 'msgDuration', { dur: durText }) : '', tpsText ? translate(lang, 'msgTps', { tps: tpsText }) : ''] .filter(Boolean) .join(' · ') : clockTime; const ctxParts: string[] = []; if (showContextStats && showContextCache) { if ((m.contextTokens || 0) > 0) { ctxParts.push(translate(lang, 'msgCtxTokens', { tokens: formatTokenCount(m.contextTokens) })); } const hitPct = clampPercent(m.cacheHitRate); if (hitPct !== null) { if (hitPct > 0) { ctxParts.push(translate(lang, 'msgCacheHitPct', { pct: hitPct })); } else { const coldKey = coldReasonKey(m.coldReason); ctxParts.push(coldKey ? `${translate(lang, 'msgCacheCold')} · ${translate(lang, coldKey)}` : translate(lang, 'msgCacheCold')); } } } const ctxFoot = ctxParts.join(' · '); const costFoot = showUsageMetrics && m.costUsd ? `$${Number(m.costUsd).toFixed(4)}` : '';
+    if (m.role !== 'assistant' && m.role !== 'agent_reply') { return { toolCount: 0, durText: '', baseFoot: '', ctxFoot: '', costFoot: '' }; } const toolCount = countToolCalls(m.tools); const durText = formatDurationMs(m.durationMs); const tpsText = formatTokenSpeed(m.outputTokens, m.durationMs, m.generationDurationMs); const clockTime = formatClockTime(m.createdAt); const baseFoot = showUsageMetrics ? [clockTime, toolCount > 0 ? translate(lang, 'msgToolCalls', { count: toolCount }) : '', durText ? translate(lang, 'msgDuration', { dur: durText }) : '', tpsText ? translate(lang, 'msgTps', { tps: tpsText }) : ''] .filter(Boolean) .join(' · ') : clockTime; const ctxParts: string[] = []; if (showContextStats && showContextCache) { if ((m.contextTokens || 0) > 0) { ctxParts.push(translate(lang, 'msgCtxTokens', { tokens: formatTokenCount(m.contextTokens) })); } const hitPct = clampPercent(m.cacheHitRate); if (hitPct !== null) { if (hitPct > 0) { ctxParts.push(translate(lang, 'msgCacheHitPct', { pct: hitPct })); } else { const coldKey = showDevChips ? coldReasonKey(m.coldReason) : null; ctxParts.push(coldKey ? `${translate(lang, 'msgCacheCold')} · ${translate(lang, coldKey)}` : translate(lang, 'msgCacheCold')); } } } const ctxFoot = ctxParts.join(' · '); const costFoot = showUsageMetrics && m.costUsd ? `$${Number(m.costUsd).toFixed(4)}` : '';
     return { toolCount, durText, baseFoot, ctxFoot, costFoot };
-  }, [m.role, m.createdAt, m.tools, m.durationMs, m.generationDurationMs, m.outputTokens, m.contextTokens, m.cacheHitRate, m.coldReason, m.costUsd, showContextStats, showUsageMetrics, showContextCache, lang]);
+  }, [m.role, m.createdAt, m.tools, m.durationMs, m.generationDurationMs, m.outputTokens, m.contextTokens, m.cacheHitRate, m.coldReason, m.costUsd, showContextStats, showUsageMetrics, showContextCache, showDevChips, lang]);
   const stampEl = stampLabel ? <div className="stamp">{stampLabel}</div> : null;
   if (m.role === 'context_rotation') {
-    if (!showThinking) return null;
     const rot = m.rotation;
     const disp = rot ? formatRotationDisplay(rot) : null;
     const isAutoCompact = Boolean(disp?.isAutoCompact);
     const isManualRotate = Boolean(disp?.isManual);
     const isCompactHandoff = Boolean(disp?.isCompactHandoff);
+    const isHarnessSwitch = rot?.reason === 'harness_switched';
+    const isModelSwitch = rot?.reason === 'model_switched';
     const hasAfter = Boolean(disp?.hasAfter);
+    const showDividerMetrics = showContextCache || showContextStats;
+    const showDebugTelemetry = showDevChips || showContextStats;
     const reasonKey = rotationReasonKey(rot?.reason); const reasonText = reasonKey ? t(reasonKey) : (rot?.reason ? rot.reason.replace(/_/g, ' ') : t('ctxRotCleanStart'));
     let summaryText = m.text || t('ctxRotCleanStart');
     let savedBadge = '';
     if (rot && disp) {
-      if (isAutoCompact) {
-        summaryText = hasAfter ? t('ctxCompactDividerSummary', { from: disp.fromStr, to: disp.toStr }) : t('ctxCompactDividerPending', { from: disp.fromStr });
-        if (hasAfter && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
+      if (isHarnessSwitch) {
+        const engineLabel = (rot.harness || '').trim();
+        const base = engineLabel ? `${reasonText} · ${engineLabel}` : reasonText;
+        summaryText = showDividerMetrics && disp.transition ? `${base} · ${disp.transition}` : base;
+      } else if (isModelSwitch) {
+        const modelTag = (rot.model || '').trim();
+        const base = modelTag ? `${reasonText} · ${modelTag}` : reasonText;
+        summaryText = showDividerMetrics && disp.transition ? `${base} · ${disp.transition}` : base;
+      } else if (isAutoCompact) {
+        summaryText = showDividerMetrics
+          ? (hasAfter ? t('ctxCompactDividerSummary', { from: disp.fromStr, to: disp.toStr }) : t('ctxCompactDividerPending', { from: disp.fromStr }))
+          : reasonText;
+        if (showDividerMetrics && hasAfter && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
       } else if (isManualRotate) {
-        summaryText = rot.prevContextTokens > 0 ? t('ctxRotManualDividerSummary', { from: disp.fromStr, to: disp.toStr }) : t('ctxRotManualDividerEmpty');
-        if (disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
+        summaryText = showDividerMetrics && rot.prevContextTokens > 0
+          ? t('ctxRotManualDividerSummary', { from: disp.fromStr, to: disp.toStr })
+          : t('ctxRotManualDividerEmpty');
+        if (showDividerMetrics && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
       } else if (isCompactHandoff) {
-        summaryText = disp.transition ? `${reasonText} · ${disp.transition}` : reasonText;
-        if (hasAfter && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
-      } else if (rot.prevContextTokens > 0) {
+        summaryText = showDividerMetrics && disp.transition ? `${reasonText} · ${disp.transition}` : reasonText;
+        if (showDividerMetrics && hasAfter && disp.savedTokens > 0) { savedBadge = `-${formatTokenCount(disp.savedTokens)}`; }
+      } else if (showDividerMetrics && rot.prevContextTokens > 0) {
         summaryText = hasAfter && disp.savedTokens > 0
           ? t('ctxRotDividerSummarySaved', { from: disp.fromStr, to: disp.toStr, saved: formatTokenCount(disp.savedTokens) })
           : t('ctxRotDividerSummary', { from: disp.fromStr, to: disp.toStr });
+      } else {
+        summaryText = reasonText;
       }
     }
     const hitProbPct = rot ? clampPercent(rot.hitProb) : null;
-    const showIdleTtl = Boolean(rot && (rot.idleSec > 0 || rot.effectiveTtlSec > 0));
-    const showHitProb = Boolean(rot && !isAutoCompact && !isManualRotate && hitProbPct !== null && (rot.hitProb > 0 || showIdleTtl));
-    const showSeed = Boolean(rot && !isAutoCompact && !isManualRotate && (rot.seedMessages > 0 || rot.seedChars > 0));
-    const showMemory = Boolean(rot && !isAutoCompact && !isManualRotate && rot.memorySnapshotChars > 0);
+    const showIdleTtl = Boolean(showDebugTelemetry && rot && (rot.idleSec > 0 || rot.effectiveTtlSec > 0));
+    const showHitProb = Boolean(showDebugTelemetry && rot && !isAutoCompact && !isManualRotate && hitProbPct !== null && (rot.hitProb > 0 || showIdleTtl));
+    const showSeed = Boolean(showDebugTelemetry && rot && !isAutoCompact && !isManualRotate && (rot.seedMessages > 0 || rot.seedChars > 0));
+    const showMemory = Boolean(showDebugTelemetry && rot && !isAutoCompact && !isManualRotate && rot.memorySnapshotChars > 0);
     const modelLabel = rot ? [rot.harness, rot.provider, rot.model].filter(Boolean).join(' / ') : '';
     return (
       <>
