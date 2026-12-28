@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, beginSilentReconnectGate, buildAPIError, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import { readFileSync } from 'node:fs'; import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, beginSilentReconnectGate, buildAPIError, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchDesktopTargets, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -486,4 +486,30 @@ test('checkAuthStatus returns reconnect on peer_token_mismatch without calling u
   assert.equal(reconnectCalls, 1);
   const parsed = buildAPIError(502, { code: 'peer_unauthorized' });
   assert.equal(isPeerTokenMismatchError(parsed), true);
+});
+
+test('fetchDesktopTargets and fetchProjects read targets/projects fields for ActionCardSettings', async (t) => {
+  const seen = [];
+  mockFetch(t, async (path) => {
+    seen.push(path);
+    if (path === '/api/desktop/targets') {
+      return jsonResponse({ targets: [{ id: 'local', name: 'predator', hostId: 'local' }], items: [{ id: 'wrong', name: 'wrong' }] });
+    }
+    if (path === '/api/projects') {
+      return jsonResponse({ projects: [{ config: { id: 'pebble', name: 'Pebble' }, mounts: [{ nodeId: 'local', nodeName: 'predator', online: true, path: '/repo' }] }], items: [{ config: { id: 'wrong' } }] });
+    }
+    return jsonResponse({ error: `unexpected ${path}` }, 500);
+  });
+
+  const targets = await fetchDesktopTargets();
+  assert.deepEqual(targets, [{ id: 'local', name: 'predator', hostId: 'local' }]);
+  const projects = await fetchProjects({ includeMirror: false });
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0].config.id, 'pebble');
+  assert.deepEqual(seen, ['/api/desktop/targets', '/api/projects']);
+
+  const src = readFileSync(new URL('../components/ActionCardSettings.tsx', import.meta.url), 'utf8');
+  assert.ok(src.includes('fetchDesktopTargets()'), 'ActionCardSettings must load desktop targets via fetchDesktopTargets()');
+  assert.ok(src.includes('fetchProjects({ includeMirror: false })'), 'ActionCardSettings must load projects via fetchProjects({ includeMirror: false })');
+  assert.equal(src.includes('res.items'), false, 'ActionCardSettings must not read .items from targets/projects endpoints');
 });
