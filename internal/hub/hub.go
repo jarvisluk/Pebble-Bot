@@ -393,7 +393,7 @@ type Hub struct {
 	taskBaseCtx                                                  context.Context
 	taskBaseCancel                                               context.CancelFunc
 	taskWg                                                       sync.WaitGroup
-	tasksMu                                                      sync.Mutex
+	tasksMu                                                      sync.RWMutex
 	tasks                                                        map[string]*taskRuntimeState
 	taskStallThreshold                                           time.Duration
 	taskStallTick                                                time.Duration

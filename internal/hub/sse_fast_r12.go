@@ -148,7 +148,20 @@ func appendSimpleMapJSON(dst []byte, m map[string]any) ([]byte, bool) {
 	for k := range m {
 		keys = append(keys, k)
 	}
-	slices.Sort(keys)
+	if n <= 12 {
+		// Insertion sort avoids generic slices.Sort overhead on small maps.
+		for i := 1; i < len(keys); i++ {
+			k := keys[i]
+			j := i - 1
+			for j >= 0 && keys[j] > k {
+				keys[j+1] = keys[j]
+				j--
+			}
+			keys[j+1] = k
+		}
+	} else {
+		slices.Sort(keys)
+	}
 	dst = append(dst, '{')
 	for i, k := range keys {
 		if i > 0 {
@@ -246,6 +259,22 @@ func appendEventSuffixFast(dst []byte, evt Event) ([]byte, bool) {
 			dst = append(dst, "null"...)
 		} else {
 			dst = appendLiveUsagePayloadJSON(dst, p)
+		}
+	case taskChunkPayload:
+		dst = appendTaskChunkPayloadJSON(dst, &p)
+	case *taskChunkPayload:
+		if p == nil {
+			dst = append(dst, "null"...)
+		} else {
+			dst = appendTaskChunkPayloadJSON(dst, p)
+		}
+	case taskToolUsePayload:
+		dst = appendTaskToolUsePayloadJSON(dst, &p)
+	case *taskToolUsePayload:
+		if p == nil {
+			dst = append(dst, "null"...)
+		} else {
+			dst = appendTaskToolUsePayloadJSON(dst, p)
 		}
 	case map[string]any:
 		var ok bool
@@ -382,6 +411,56 @@ func appendLiveUsagePayloadJSON(dst []byte, p *liveUsagePayload) []byte {
 	if p.ContextWindowTokens != 0 {
 		dst = append(dst, `,"contextWindowTokens":`...)
 		dst = strconv.AppendInt(dst, int64(p.ContextWindowTokens), 10)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendTaskChunkPayloadJSON(dst []byte, p *taskChunkPayload) []byte {
+	dst = append(dst, `{"taskId":`...)
+	dst = appendJSONStringSSE(dst, p.TaskID)
+	dst = append(dst, `,"botId":`...)
+	dst = appendJSONStringSSE(dst, p.BotID)
+	dst = append(dst, `,"kind":`...)
+	dst = appendJSONStringSSE(dst, p.Kind)
+	dst = append(dst, `,"chunk":`...)
+	dst = appendJSONStringSSE(dst, p.Chunk)
+	dst = append(dst, `,"seq":`...)
+	dst = strconv.AppendInt(dst, p.Seq, 10)
+	dst = append(dst, `,"createdAt":`...)
+	dst = strconv.AppendInt(dst, p.CreatedAt, 10)
+	dst = append(dst, `,"startedAt":`...)
+	dst = strconv.AppendInt(dst, p.StartedAt, 10)
+	if p.DeviceID != "" {
+		dst = append(dst, `,"deviceId":`...)
+		dst = appendJSONStringSSE(dst, p.DeviceID)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
+func appendTaskToolUsePayloadJSON(dst []byte, p *taskToolUsePayload) []byte {
+	dst = append(dst, `{"taskId":`...)
+	dst = appendJSONStringSSE(dst, p.TaskID)
+	dst = append(dst, `,"botId":`...)
+	dst = appendJSONStringSSE(dst, p.BotID)
+	dst = append(dst, `,"kind":`...)
+	dst = appendJSONStringSSE(dst, p.Kind)
+	dst = append(dst, `,"tool":`...)
+	dst = appendJSONStringSSE(dst, p.Tool)
+	dst = append(dst, `,"seq":`...)
+	dst = strconv.AppendInt(dst, p.Seq, 10)
+	dst = append(dst, `,"createdAt":`...)
+	dst = strconv.AppendInt(dst, p.CreatedAt, 10)
+	dst = append(dst, `,"startedAt":`...)
+	dst = strconv.AppendInt(dst, p.StartedAt, 10)
+	dst = append(dst, `,"tools":`...)
+	dst = appendStringSliceJSON(dst, p.Tools)
+	dst = append(dst, `,"toolCount":`...)
+	dst = strconv.AppendInt(dst, int64(p.ToolCount), 10)
+	if p.DeviceID != "" {
+		dst = append(dst, `,"deviceId":`...)
+		dst = appendJSONStringSSE(dst, p.DeviceID)
 	}
 	dst = append(dst, '}')
 	return dst

@@ -647,9 +647,9 @@ func (h *Hub) lookupTaskRun(taskID string) *activeTaskRun {
 	if taskID == "" {
 		return nil
 	}
-	h.tasksMu.Lock()
+	h.tasksMu.RLock()
 	run := h.activeTaskRunLocked(taskID)
-	h.tasksMu.Unlock()
+	h.tasksMu.RUnlock()
 	return run
 }
 func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
@@ -712,7 +712,7 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	}
 	h.HydrateTasksPlacement(tasks)
 	h.hydrateTasksQueueState(tasks)
-	h.tasksMu.Lock()
+	h.tasksMu.RLock()
 	if len(h.tasks) > 0 {
 		var runs []*activeTaskRun
 		var idxs []int
@@ -724,12 +724,12 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 				runs, idxs = append(runs, r), append(idxs, i)
 			}
 		}
-		h.tasksMu.Unlock()
+		h.tasksMu.RUnlock()
 		for j, r := range runs {
 			applyTaskLiveSnapshot(&tasks[idxs[j]], r)
 		}
 	} else {
-		h.tasksMu.Unlock()
+		h.tasksMu.RUnlock()
 	}
 	h.hydrateTasksPendingSummary(tasks)
 	h.hydrateTasksContextWindow(tasks)
@@ -2720,9 +2720,9 @@ func (h *Hub) waitTaskRunStopped(taskID string, timeout time.Duration) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return
 	}
-	h.tasksMu.Lock()
+	h.tasksMu.RLock()
 	run := h.activeTaskRunLocked(taskID)
-	h.tasksMu.Unlock()
+	h.tasksMu.RUnlock()
 	if run == nil {
 		return
 	}

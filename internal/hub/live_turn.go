@@ -1933,7 +1933,36 @@ type taskLiveStreamer struct {
 	formattedTools                []string
 	fallbackSeq                   int64
 	ops                           []taskStreamOp
+	opsBuf                        []taskStreamOp
 	writerWake, writerDone        chan struct{}
+}
+
+// taskChunkPayload is the strongly-typed SSE payload for task_chunk events,
+// enabling zero-reflection JSON encoding and avoiding per-event map allocations.
+type taskChunkPayload struct {
+	TaskID    string `json:"taskId"`
+	BotID     string `json:"botId"`
+	Kind      string `json:"kind"`
+	Chunk     string `json:"chunk"`
+	Seq       int64  `json:"seq"`
+	CreatedAt int64  `json:"createdAt"`
+	StartedAt int64  `json:"startedAt"`
+	DeviceID  string `json:"deviceId,omitempty"`
+}
+
+// taskToolUsePayload is the strongly-typed SSE payload for task_tool_use events,
+// enabling zero-reflection JSON encoding and avoiding per-event map allocations.
+type taskToolUsePayload struct {
+	TaskID    string   `json:"taskId"`
+	BotID     string   `json:"botId"`
+	Kind      string   `json:"kind"`
+	Tool      string   `json:"tool"`
+	Seq       int64    `json:"seq"`
+	CreatedAt int64    `json:"createdAt"`
+	StartedAt int64    `json:"startedAt"`
+	Tools     []string `json:"tools"`
+	ToolCount int      `json:"toolCount"`
+	DeviceID  string   `json:"deviceId,omitempty"`
 }
 
 func (h *Hub) newTaskLiveStreamer(task *state.BotTask, deviceID string) *taskLiveStreamer {
@@ -1960,11 +1989,18 @@ func (s *taskLiveStreamer) writerLoop() {
 	for {
 		s.mu.Lock()
 		ops := s.ops
-		s.ops = nil
+		s.ops = s.opsBuf[:0]
+		s.opsBuf = nil
 		closed := s.closed
 		s.mu.Unlock()
 		if len(ops) > 0 {
 			s.persistAndBroadcastBatch(ops)
+			clear(ops)
+			s.mu.Lock()
+			if cap(ops) <= 256 && cap(s.opsBuf) == 0 {
+				s.opsBuf = ops[:0]
+			}
+			s.mu.Unlock()
 			continue
 		}
 		if closed {
@@ -2033,17 +2069,29 @@ func (s *taskLiveStreamer) persistAndBroadcastBatch(ops []taskStreamOp) {
 			seq = s.fallbackSeq
 		}
 		if op.isTool {
-			payload := map[string]any{"taskId": s.taskID, "botId": s.botID, "kind": s.kind, "tool": op.toolName, "seq": seq, "createdAt": op.createdAt, "startedAt": s.startedAt, "tools": op.tools, "toolCount": op.toolCount}
-			if s.deviceID != "" {
-				payload["deviceId"] = s.deviceID
-			}
-			s.hub.broadcast(Event{Type: "task_tool_use", BotID: s.botID, Payload: payload})
+			s.hub.broadcast(Event{Type: "task_tool_use", BotID: s.botID, Payload: taskToolUsePayload{
+				TaskID:    s.taskID,
+				BotID:     s.botID,
+				Kind:      s.kind,
+				Tool:      op.toolName,
+				Seq:       seq,
+				CreatedAt: op.createdAt,
+				StartedAt: s.startedAt,
+				Tools:     op.tools,
+				ToolCount: op.toolCount,
+				DeviceID:  s.deviceID,
+			}})
 		} else {
-			payload := map[string]any{"taskId": s.taskID, "botId": s.botID, "kind": s.kind, "chunk": op.chunk, "seq": seq, "createdAt": op.createdAt, "startedAt": s.startedAt}
-			if s.deviceID != "" {
-				payload["deviceId"] = s.deviceID
-			}
-			s.hub.broadcast(Event{Type: "task_chunk", BotID: s.botID, Payload: payload})
+			s.hub.broadcast(Event{Type: "task_chunk", BotID: s.botID, Payload: taskChunkPayload{
+				TaskID:    s.taskID,
+				BotID:     s.botID,
+				Kind:      s.kind,
+				Chunk:     op.chunk,
+				Seq:       seq,
+				CreatedAt: op.createdAt,
+				StartedAt: s.startedAt,
+				DeviceID:  s.deviceID,
+			}})
 		}
 	}
 }
