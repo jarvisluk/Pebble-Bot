@@ -10,7 +10,8 @@ import type {
   TailcatStatus,
   TailscaleStatus,
 } from '../../types';
-import { api, APIError, fetchMeshStatus } from '../../lib/api';
+import { api, APIError } from '../../lib/api';
+import { fetchMeshStatus } from '../../lib/apiMesh';
 import { translate } from '../../lib/i18n';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
 import { DevicesMatrixCard } from './DevicesMatrixCard';

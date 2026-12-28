@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { polishVoiceTranscript, transcribeVoiceAudio } from '../lib/api';
+import { polishVoiceTranscript, transcribeVoiceAudio } from '../lib/apiExtra';
 import {
   blobToWav16kHz,
   loadWebVoicePrefs,

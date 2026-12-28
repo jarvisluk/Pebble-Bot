@@ -6,12 +6,8 @@ import type {
   ResolvedLang,
   SettingsData,
 } from '../../types';
-import {
-  deleteIntranetForward,
-  fetchIntranetServices,
-  updateIntranetSettings,
-  upsertIntranetForward,
-} from '../../lib/api';
+import { fetchIntranetServices } from '../../lib/api';
+import { deleteIntranetForward, updateIntranetSettings, upsertIntranetForward } from '../../lib/apiMesh';
 import { translate } from '../../lib/i18n';
 interface IntranetForwardsCardProps {
   active: boolean; peers: MeshPeerView[]; settings?: SettingsData | null; clientSameHost?: boolean; lang: ResolvedLang; onToast: (msg: string) => void; onSettingsUpdated?: (s: SettingsData) => void;

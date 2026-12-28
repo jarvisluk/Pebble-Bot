@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { BotStatus, ChatMessage, ResolvedLang } from '../../types';
-import { forwardBotMessage } from '../../lib/api';
+import { forwardBotMessage } from '../../lib/apiExtra';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
 

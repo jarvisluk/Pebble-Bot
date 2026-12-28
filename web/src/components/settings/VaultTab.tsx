@@ -18,20 +18,8 @@ import type {
   VaultStatus,
   VaultUpsertInput,
 } from '../../types';
-import {
-  APIError,
-  createVaultItem,
-  deleteVaultItem,
-  exportVaultItems,
-  fetchVaultItems,
-  fetchVaultOTP,
-  fetchVaultStatus,
-  importVaultItems,
-  installVaultExternalAgent,
-  revealVaultItem,
-  updateVaultConfig,
-  updateVaultItem,
-} from '../../lib/api';
+import { APIError } from '../../lib/api';
+import { createVaultItem, deleteVaultItem, exportVaultItems, fetchVaultItems, fetchVaultOTP, fetchVaultStatus, importVaultItems, installVaultExternalAgent, revealVaultItem, updateVaultConfig, updateVaultItem } from '../../lib/apiVault';
 import { translate } from '../../lib/i18n';
 import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
 

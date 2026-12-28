@@ -1,7 +1,8 @@
 import '../styles/features/panel-settings.css';
 import React, { useEffect, useState } from 'react';
 import type { BotStatus, CreateBotRequest, PermissionMode, ProjectSummary, ResolvedLang, SettingsData } from '../types';
-import { createBot, fetchProjects } from '../lib/api';
+import { createBot } from '../lib/apiExtra';
+import { fetchProjects } from '../lib/apiProjects';
 import { clampPermissionMode, harnessSupportsNativeSandbox, resolveDefaultModel, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { installedHarnesses } from '../lib/harnesses';
 import { translate } from '../lib/i18n';

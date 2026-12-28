@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { BotStatus, BotTask, DeferredWakeup, ResolvedLang, WakeupWaitTarget } from '../../types';
-import { createWakeup } from '../../lib/api';
+import { createWakeup } from '../../lib/apiExtra';
 import { translate } from '../../lib/i18n';
 import { isTaskTerminal, subBotLabel } from '../../lib/tasks';
 

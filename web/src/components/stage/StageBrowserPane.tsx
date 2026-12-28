@@ -8,12 +8,8 @@ import type {
   ResolvedLang,
   StageTab,
 } from '../../types';
-import {
-  APIError,
-  createIntranetSession,
-  fetchIntranetServices,
-  upsertIntranetForward,
-} from '../../lib/api';
+import { APIError, fetchIntranetServices } from '../../lib/api';
+import { createIntranetSession, upsertIntranetForward } from '../../lib/apiMesh';
 import { translate } from '../../lib/i18n'; import { normalizeBrowserPath, parseBrowserTabPortAndPath } from '../../lib/stageTabs'; import { StageIcon } from './StageIcon';
 interface StageBrowserPaneProps {
   tab: StageTab;

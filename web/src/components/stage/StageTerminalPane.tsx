@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { ResolvedLang, TerminalSession, TerminalTarget } from '../../types';
-import { handbackTerminal, terminalWSUrl } from '../../lib/api';
+import { handbackTerminal, terminalWSUrl } from '../../lib/apiStage';
 import { translate } from '../../lib/i18n';
 import { TerminalWriteBatcher, decodeBase64Bytes } from '../../lib/terminalWriteBatcher';
 import { useSoftKeyboard } from '../../hooks/useSoftKeyboard';

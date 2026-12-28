@@ -401,7 +401,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       out.push({ entry, key, vrole, origIdx: i });
     }
     return out;
-  }, [timelineItems, showContextStats]);
+  }, [timelineItems]);
 
   const showStampFlags = useMemo(() => {
     const flags = new Array<boolean>(renderEntries.length);
@@ -1315,6 +1315,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               );
               const hasNextSteps = m.role === 'assistant' && Boolean(m.nextSteps);
               const isLatestActiveAssistant = hasNextSteps && m.id === latestActiveAssistantId;
+              const forwardedBotName = m.forwardedFrom
+                ? (botById.get(m.forwardedFrom.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId)
+                : undefined;
 
               return (
                 <React.Fragment key={item.key}>
@@ -1348,7 +1351,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onRetryFailedMessage={onRetryFailedMessage}
                       onJumpToMessage={onJumpToMessage}
                       onOpenStageRef={onOpenStageRef}
-                      bots={isSubStageRow || Boolean(m.forwardedFrom) ? bots : undefined}
+                      bots={isSubStageRow ? bots : undefined}
+                      forwardedBotName={forwardedBotName}
                       stageTask={stageTask}
                       stageRipple={isSubStageRow && m.stage?.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
                       tasks={isRippleStageRow ? tasks : undefined}

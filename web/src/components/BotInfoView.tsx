@@ -17,7 +17,10 @@ import type {
   SettingsTab,
   VaultItemSummary,
 } from '../types';
-import { api, fetchProjects, fetchVaultItems, updateBot } from '../lib/api';
+import { api } from '../lib/api';
+import { fetchProjects } from '../lib/apiProjects';
+import { fetchVaultItems } from '../lib/apiVault';
+import { updateBot } from '../lib/apiExtra';
 import {
   ALL_PERMISSION_MODES,
   clampPermissionMode,

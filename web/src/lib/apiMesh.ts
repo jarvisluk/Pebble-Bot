@@ -1,0 +1,35 @@
+import { api } from './api.ts';
+import type {
+  ClusterJoinPreviewRequest,
+  ClusterJoinPreviewResponse,
+  ClusterJoinRequest,
+  ClusterJoinResponse,
+  IntranetCreateSessionResponse,
+  IntranetForwardView,
+  MeshStatus,
+  SettingsData,
+} from '../types';
+
+export async function fetchMeshStatus(): Promise<MeshStatus> { return api<MeshStatus>('/api/mesh/status'); }
+
+export async function updateDesktopSharing(patch: { allowPeerView?: boolean; allowPeerControl?: boolean; }): Promise<SettingsData> { return api<SettingsData>('/api/settings', { method: 'PUT', body: { desktop: patch } }); }
+
+export async function updateIntranetSettings(patch: { allowPeerAccess: boolean; }): Promise<SettingsData> { return api<SettingsData>('/api/settings', { method: 'PUT', body: { intranet: patch } }); }
+
+export async function createIntranetSession(req: { target: string; port: number; url?: string; path?: string; }): Promise<IntranetCreateSessionResponse> { return api<IntranetCreateSessionResponse>('/api/intranet/sessions', { method: 'POST', body: req }); }
+
+export async function upsertIntranetForward(req: { id?: string; name?: string; target: string; remotePort: number; localPort: number; enabled?: boolean; }): Promise<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }> { if (req.id) { return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>(`/api/intranet/forwards/${encodeURIComponent(req.id)}`, { method: 'PATCH', body: req }); } return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>('/api/intranet/forwards', { method: 'POST', body: req }); }
+
+export async function deleteIntranetForward(id: string): Promise<{ ok: boolean; forwards: IntranetForwardView[]; }> { return api<{ ok: boolean; forwards: IntranetForwardView[]; }>(`/api/intranet/forwards/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
+
+export async function setIntranetPortHidden(port: number, hidden: boolean): Promise<{ ok: boolean; hiddenPorts: number[]; }> { return api<{ ok: boolean; hiddenPorts: number[]; }>('/api/intranet/hidden-ports', { method: 'POST', body: { port, hidden } }); }
+
+export async function reorderMeshDevices(deviceOrder: string[], onDemandDevices?: string[]): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api('/api/mesh/devices/order', { method: 'POST', body: onDemandDevices !== undefined ? { deviceOrder, onDemandDevices } : { deviceOrder } }); }
+
+export async function setPeerScheduleMode(peerId: string, mode: 'auto' | 'on_demand'): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api(`/api/mesh/devices/${encodeURIComponent(peerId)}/schedule`, { method: 'POST', body: { mode } }); }
+
+export async function leaveMeshNetwork(): Promise<{ ok: boolean; roleState: string; disconnectedPeers?: number; removedSyncPeers?: number; removedNodes?: number; removedMobileClients?: number; revokedInvites?: number; clearedJoinRequests?: number; mesh?: MeshStatus; }> { return api('/api/mesh/leave', { method: 'POST', body: {} }); }
+
+export async function previewClusterJoin(req: ClusterJoinPreviewRequest): Promise<ClusterJoinPreviewResponse> { return api<ClusterJoinPreviewResponse>('/api/cluster/join/preview', { method: 'POST', body: req }); }
+
+export async function executeClusterJoin(req: ClusterJoinRequest): Promise<ClusterJoinResponse> { return api<ClusterJoinResponse>('/api/cluster/join', { method: 'POST', body: req }); }

@@ -7,7 +7,8 @@ import type {
   ResolvedLang,
   SettingsData,
 } from '../../types';
-import { APIError, api, updateDesktopSharing } from '../../lib/api';
+import { APIError, api } from '../../lib/api';
+import { updateDesktopSharing } from '../../lib/apiMesh';
 import { installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { ModelPickerField } from '../ModelPickerField';

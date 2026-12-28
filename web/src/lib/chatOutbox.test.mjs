@@ -5,10 +5,9 @@ import {
   APIError,
   SEND_MESSAGE_TIMEOUT_MS,
   isAttachmentExpiredError,
-  postRippleBoard,
   sendBotMessage,
-  sendToTask,
 } from './api.ts';
+import { postRippleBoard, sendToTask } from './apiStage.ts';
 import { areMessagesEquivalent, mergeCachedWithInMemory, prepareMessagesForCache } from './chatCache.ts';
 import {
   ChatOutboxStore,

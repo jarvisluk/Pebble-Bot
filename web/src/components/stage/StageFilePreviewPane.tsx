@@ -1,11 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ResolvedLang, WorkspaceFileContent } from '../../types';
-import {
-  fetchMediaText,
-  fetchWorkspaceFileContent,
-  requestWorkspaceFileTicket,
-  workspaceFileRawURL,
-} from '../../lib/api';
+import { fetchMediaText } from '../../lib/api';
+import { fetchWorkspaceFileContent, requestWorkspaceFileTicket, workspaceFileRawURL } from '../../lib/apiStage';
 import { translate } from '../../lib/i18n';
 import { FilePreviewContent, resolveEffectivePreviewKind } from '../FilePreviewContent';
 

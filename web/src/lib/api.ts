@@ -465,7 +465,7 @@ export async function fetchBotMessages(
   const { res } = await fetchWithUnifiedMiddleware(path, 'GET', () => ({ method: 'GET', headers, cache: 'no-store', signal: opts.signal }), { signal: opts.signal });
   const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true };
 }
-export async function fetchCollabMessages<T = unknown>(botId: string, peerId: string, limit = 200): Promise<T[]> { const data = await api<{ messages?: T[]; }>(`/api/bots/${encodeURIComponent(botId)}/collab/${encodeURIComponent(peerId)}?limit=${limit}`); return data.messages || []; } const BOT_COMMANDS_TTL_MS = 15_000; interface BotCommandsCacheEntry { commands: SlashCommandItem[]; etag: string; expiresAt: number; } const botCommandsCache = new Map<string, BotCommandsCacheEntry>(); const botCommandsInFlight = new Map<string, Promise<SlashCommandItem[]>>(); export function clearBotCommandsCache(botId?: string): void { if (!botId) { botCommandsCache.clear(); botCommandsInFlight.clear(); return; } botCommandsCache.delete(botId); botCommandsInFlight.delete(botId); }
+ const BOT_COMMANDS_TTL_MS = 15_000; interface BotCommandsCacheEntry { commands: SlashCommandItem[]; etag: string; expiresAt: number; } const botCommandsCache = new Map<string, BotCommandsCacheEntry>(); const botCommandsInFlight = new Map<string, Promise<SlashCommandItem[]>>(); export function clearBotCommandsCache(botId?: string): void { if (!botId) { botCommandsCache.clear(); botCommandsInFlight.clear(); return; } botCommandsCache.delete(botId); botCommandsInFlight.delete(botId); }
 export async function fetchBotCommands(
   botId: string, opts: { force?: boolean; } = {}
 ): Promise<SlashCommandItem[]> {
@@ -563,7 +563,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
-function createAttemptSignal(outerSignal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; timedOut: () => boolean; cleanup: () => void; } {
+export function createAttemptSignal(outerSignal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; timedOut: () => boolean; cleanup: () => void; } {
   const ctrl = new AbortController();
   let didTimeout = false;
   const onOuterAbort = () => { ctrl.abort(outerSignal?.reason); };
@@ -578,7 +578,7 @@ function createAttemptSignal(outerSignal: AbortSignal | undefined, timeoutMs: nu
     cleanup: () => { if (timer !== null) clearTimeout(timer); outerSignal?.removeEventListener('abort', onOuterAbort); },
   };
 }
-async function handleUpload401Response(res: Response): Promise<never> {
+export async function handleUpload401Response(res: Response): Promise<never> {
   let data: unknown = undefined;
   try { data = await res.json(); } catch { data = undefined; }
   const apiErr = buildAPIError(401, data, res.headers);
@@ -589,7 +589,7 @@ async function handleUpload401Response(res: Response): Promise<never> {
   unauthorizedHandler?.();
   throw apiErr;
 }
-async function fetchWithLoopbackAuthRetry(path: string, makeInit: () => RequestInit): Promise<Response> {
+export async function fetchWithLoopbackAuthRetry(path: string, makeInit: () => RequestInit): Promise<Response> {
   await waitForSilentReconnectIfNeeded();
   let res = await fetch(path, makeInit());
   if (res.status === 401 && isLoopbackWindowOrigin()) {
@@ -865,16 +865,8 @@ export async function uploadBotAttachment(
     throw err;
   }
 }
-export async function fetchWorkspaceFiles(botId: string, path = '', showHidden = false): Promise<WorkspaceListResult> { const qs = new URLSearchParams(); if (path) qs.set('path', path); if (showHidden) qs.set('showHidden', '1'); const q = qs.toString(); return api<WorkspaceListResult>(`/api/bots/${encodeURIComponent(botId)}/files${q ? `?${q}` : ''}`); } export async function fetchWorkspaceFileContent(botId: string, path: string, maxBytes?: number): Promise<WorkspaceFileContent> { const qs = new URLSearchParams({ path }); if (typeof maxBytes === 'number' && maxBytes > 0) qs.set('maxBytes', String(maxBytes)); return api<WorkspaceFileContent>(`/api/bots/${encodeURIComponent(botId)}/files/content?${qs.toString()}`); } export async function requestWorkspaceFileTicket(botId: string, path: string): Promise<{ ticket: string; path: string; expiresIn: number; }> { return api<{ ticket: string; path: string; expiresIn: number; }>(`/api/bots/${encodeURIComponent(botId)}/files/ticket`, { method: 'POST', body: { path } }); }
-export function workspaceFileRawURL(botId: string, path: string, ticket: string, download = false): string { const qs = new URLSearchParams({ path, ticket }); if (download) qs.set('download', '1'); return `/api/bots/${encodeURIComponent(botId)}/files/raw?${qs.toString()}`; } export async function fetchUpdateStatus(): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update'); } export async function checkForUpdates(): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/check', { method: 'POST', body: {} }); } export async function saveUpdateConfig(patch: { autoCheck?: boolean; autoApply?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string; proxy?: string; }): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/config', { method: 'PATCH', body: patch }); } export async function applyUpdate(opts: { version?: string; channel?: string; proxy?: string; drainTimeoutSec?: number; fromPeer?: string; } = {}): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/apply', { method: 'POST', body: opts }); }
-export async function cancelUpdate(): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/cancel', { method: 'POST', body: {} }); } export async function fetchAllRoutines(bots?: BotStatus[]): Promise<RoutineItem[]> { try { const data = await api<{ routines?: RoutineItem[]; }>('/api/routines'); return data.routines || []; } catch (err) { if (!isUnsupportedCapabilityError(err) || !bots || bots.length === 0) { throw err; } const perBot = await Promise.all(bots.map(async (b) => { try { const d = await api<{ routines?: RoutineItem[]; }>(`/api/bots/${encodeURIComponent(b.id)}/routines`); return (d.routines || []).map((rt) => ({ ...rt, botId: rt.botId || b.id, botName: rt.botName || b.name || b.id })); } catch { return [] as RoutineItem[]; } })); return perBot.flat(); } }
-export async function ackRoutineError(botId: string, routineId: string, clear = false): Promise<{ ok?: boolean; routine?: RoutineItem; }> { return api<{ ok?: boolean; routine?: RoutineItem; }>(`/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(routineId)}/ack-error`, { method: 'POST', body: clear ? { clear: true } : {} }); } export async function ackAllRoutineErrors(botId: string): Promise<{ ok?: boolean; acked?: number; }> { return api<{ ok?: boolean; acked?: number; }>(`/api/bots/${encodeURIComponent(botId)}/routines/ack-errors`, { method: 'POST', body: {} }); } export async function fetchNodes(): Promise<NodeInfo[]> { const data = await api<{ nodes?: NodeInfo[]; }>('/api/nodes'); return data.nodes || []; } export async function patchNodePriority(nodeId: string, patch: { priorityTier?: PriorityTier | string; priorityWeight?: number; }): Promise<NodeInfo> { return api<NodeInfo>(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', body: patch }); } export async function fetchMeshStatus(): Promise<MeshStatus> { return api<MeshStatus>('/api/mesh/status'); }
-export async function updateLocalNodeSettings(patch: { priorityTier?: PriorityTier | string; priorityWeight?: number; }): Promise<SettingsData> { return api<SettingsData>('/api/settings', { method: 'PUT', body: { node: patch } }); } export async function updateDesktopSharing(patch: { allowPeerView?: boolean; allowPeerControl?: boolean; }): Promise<SettingsData> { return api<SettingsData>('/api/settings', { method: 'PUT', body: { desktop: patch } }); } export async function updateIntranetSettings(patch: { allowPeerAccess: boolean; }): Promise<SettingsData> { return api<SettingsData>('/api/settings', { method: 'PUT', body: { intranet: patch } }); } export async function fetchIntranetServices(force = false): Promise<IntranetServicesResponse> { return api<IntranetServicesResponse>(`/api/intranet/services${force ? '?force=1' : ''}`); } export async function createIntranetSession(req: { target: string; port: number; url?: string; path?: string; }): Promise<IntranetCreateSessionResponse> { return api<IntranetCreateSessionResponse>('/api/intranet/sessions', { method: 'POST', body: req }); }
-export async function upsertIntranetForward(req: { id?: string; name?: string; target: string; remotePort: number; localPort: number; enabled?: boolean; }): Promise<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }> { if (req.id) { return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>(`/api/intranet/forwards/${encodeURIComponent(req.id)}`, { method: 'PATCH', body: req }); } return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[]; }>('/api/intranet/forwards', { method: 'POST', body: req }); } export async function deleteIntranetForward(id: string): Promise<{ ok: boolean; forwards: IntranetForwardView[]; }> { return api<{ ok: boolean; forwards: IntranetForwardView[]; }>(`/api/intranet/forwards/${encodeURIComponent(id)}`, { method: 'DELETE' }); } export async function setIntranetPortHidden(port: number, hidden: boolean): Promise<{ ok: boolean; hiddenPorts: number[]; }> { return api<{ ok: boolean; hiddenPorts: number[]; }>('/api/intranet/hidden-ports', { method: 'POST', body: { port, hidden } }); }
-export async function reorderMeshDevices(deviceOrder: string[], onDemandDevices?: string[]): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api('/api/mesh/devices/order', { method: 'POST', body: onDemandDevices !== undefined ? { deviceOrder, onDemandDevices } : { deviceOrder } }); } export async function setPeerScheduleMode(peerId: string, mode: 'auto' | 'on_demand'): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string; }> { return api(`/api/mesh/devices/${encodeURIComponent(peerId)}/schedule`, { method: 'POST', body: { mode } }); } export async function leaveMeshNetwork(): Promise<{ ok: boolean; roleState: string; disconnectedPeers?: number; removedSyncPeers?: number; removedNodes?: number; removedMobileClients?: number; revokedInvites?: number; clearedJoinRequests?: number; mesh?: MeshStatus; }> { return api('/api/mesh/leave', { method: 'POST', body: {} }); }
-export async function fetchBotTasks(botId: string, opts: { kind?: string; status?: string; limit?: number; } = {}): Promise<BotTask[]> { const qs = new URLSearchParams(); if (opts.kind) qs.set('kind', opts.kind); if (opts.status) qs.set('status', opts.status); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); const data = await api<{ tasks?: BotTask[]; }>(`/api/bots/${encodeURIComponent(botId)}/tasks${q ? `?${q}` : ''}`); return data.tasks || []; } export async function spawnBotTask(botId: string, req: SpawnTaskRequest): Promise<BotTask> { return api<BotTask>(`/api/bots/${encodeURIComponent(botId)}/tasks`, { method: 'POST', body: req }); } export async function fetchTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}`); }
-export async function fetchTaskEvents(taskId: string, opts: { afterSeq?: number; limit?: number; excludeChunks?: boolean; } = {}): Promise<BotTaskEvent[]> { const qs = new URLSearchParams(); if (typeof opts.afterSeq === 'number' && opts.afterSeq > 0) { qs.set('afterSeq', String(opts.afterSeq)); } if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); if (opts.excludeChunks) qs.set('excludeChunks', '1'); const q = qs.toString(); const data = await api<{ events?: BotTaskEvent[]; }>(`/api/tasks/${encodeURIComponent(taskId)}/events${q ? `?${q}` : ''}`); return data.events || []; }
-export interface SendBotMessageRequest {
+   export async function fetchUpdateStatus(): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update'); } export async function checkForUpdates(): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/check', { method: 'POST', body: {} }); } export async function saveUpdateConfig(patch: { autoCheck?: boolean; autoApply?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string; proxy?: string; }): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/config', { method: 'PATCH', body: patch }); } export async function applyUpdate(opts: { version?: string; channel?: string; proxy?: string; drainTimeoutSec?: number; fromPeer?: string; } = {}): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/apply', { method: 'POST', body: opts }); }
+export async function cancelUpdate(): Promise<UpdateStatus> { return api<UpdateStatus>('/api/update/cancel', { method: 'POST', body: {} }); }   export async function fetchNodes(): Promise<NodeInfo[]> { const data = await api<{ nodes?: NodeInfo[]; }>('/api/nodes'); return data.nodes || []; } export async function patchNodePriority(nodeId: string, patch: { priorityTier?: PriorityTier | string; priorityWeight?: number; }): Promise<NodeInfo> { return api<NodeInfo>(`/api/nodes/${encodeURIComponent(nodeId)}`, { method: 'PATCH', body: patch }); } export async function updateLocalNodeSettings(patch: { priorityTier?: PriorityTier | string; priorityWeight?: number; }): Promise<SettingsData> { return api<SettingsData>('/api/settings', { method: 'PUT', body: { node: patch } }); }   export async function fetchIntranetServices(force = false): Promise<IntranetServicesResponse> { return api<IntranetServicesResponse>(`/api/intranet/services${force ? '?force=1' : ''}`); }     export async function fetchBotTasks(botId: string, opts: { kind?: string; status?: string; limit?: number; } = {}): Promise<BotTask[]> { const qs = new URLSearchParams(); if (opts.kind) qs.set('kind', opts.kind); if (opts.status) qs.set('status', opts.status); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); const data = await api<{ tasks?: BotTask[]; }>(`/api/bots/${encodeURIComponent(botId)}/tasks${q ? `?${q}` : ''}`); return data.tasks || []; } export async function spawnBotTask(botId: string, req: SpawnTaskRequest): Promise<BotTask> { return api<BotTask>(`/api/bots/${encodeURIComponent(botId)}/tasks`, { method: 'POST', body: req }); } export interface SendBotMessageRequest {
   message: string;
   source?: string;
   async?: boolean;
@@ -893,7 +885,7 @@ export interface SendBotMessageResponse {
   queueItemId?: number;
   deduplicated?: boolean;
 }
-function generateClientMsgId(): string {
+export function generateClientMsgId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `cmsg_${crypto.randomUUID().toLowerCase()}`;
   }
@@ -954,105 +946,11 @@ export interface ForwardBotMessageResponse {
   deduplicated?: boolean;
   forwardedFrom?: import('../types').MessageForwardedFrom;
 }
-export async function forwardBotMessage(
-  sourceBotId: string,
-  messageId: string,
-  req: ForwardBotMessageRequest,
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<ForwardBotMessageResponse> {
-  const effectiveClientMsgId = req.clientMsgId?.trim() || generateClientMsgId();
-  const body: Record<string, unknown> = {
-    targetBotId: req.targetBotId,
-    source: req.source ?? 'web',
-    async: req.async ?? true,
-    clientMsgId: effectiveClientMsgId,
-  };
-  if (req.note && req.note.trim()) body.note = req.note.trim();
-  if (req.mode) body.mode = req.mode;
-  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
-  const attempt = createAttemptSignal(opts.signal, timeoutMs);
-  try {
-    return await api<ForwardBotMessageResponse>(
-      `/api/bots/${encodeURIComponent(sourceBotId)}/messages/${encodeURIComponent(messageId)}/forward`,
-      {
-        method: 'POST',
-        body,
-        idempotencyKey: effectiveClientMsgId,
-        signal: attempt.signal,
-      },
-    );
-  } catch (err) {
-    if (attempt.timedOut()) {
-      throw new APIError('Request timed out', 408, 'send_timeout');
-    }
-    throw err;
-  } finally {
-    attempt.cleanup();
-  }
-}
-export async function sendToTask(
-  taskId: string,
-  message: string,
-  mediaIds?: string[],
-  mode?: 'steer' | 'queue',
-  opts: { clientMsgId?: string; timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<BotTask & { appliedMode?: string; queueItemId?: number; deduplicated?: boolean; }> {
-  const body: { message: string; mediaIds?: string[]; mode?: string; clientMsgId?: string; } = { message };
-  if (mediaIds && mediaIds.length > 0) { body.mediaIds = mediaIds; }
-  if (mode) { body.mode = mode; }
-  if (opts.clientMsgId) { body.clientMsgId = opts.clientMsgId; }
-  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
-  const attempt = createAttemptSignal(opts.signal, timeoutMs);
-  try {
-    return await api<BotTask & { appliedMode?: string; queueItemId?: number; deduplicated?: boolean; }>(`/api/tasks/${encodeURIComponent(taskId)}/send`, { method: 'POST', body, signal: attempt.signal });
-  } catch (err) {
-    if (attempt.timedOut()) {
-      throw new APIError('Request timed out', 408, 'send_timeout');
-    }
-    throw err;
-  } finally {
-    attempt.cleanup();
-  }
-} export async function deleteBotQueueItem(botId: string, itemId: number): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'DELETE' }); } export async function updateBotQueueItem(botId: string, itemId: number, text: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'PATCH', body: { text } }); }
-export async function steerBotQueueItem(botId: string, itemId: number): Promise<{ appliedMode?: string; queueItemId?: number; messageId?: string; }> { return api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}/steer`, { method: 'POST' }); } export async function resumeBotQueue(botId: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/resume`, { method: 'POST' }); } export async function deleteTaskQueueItem(taskId: string, itemId: number): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}`, { method: 'DELETE' }); } export async function updateTaskQueueItem(taskId: string, itemId: number, text: string): Promise<{ task: BotTask; }> { return api<{ task: BotTask; }>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}`, { method: 'PATCH', body: { text } }); }
-export async function steerTaskQueueItem(taskId: string, itemId: number): Promise<BotTask & { appliedMode?: string; }> { return api<BotTask & { appliedMode?: string; }>(`/api/tasks/${encodeURIComponent(taskId)}/queue/${itemId}/steer`, { method: 'POST' }); } export async function resumeTaskQueue(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/queue/resume`, { method: 'POST' }); } export async function updateTask(taskId: string, patch: { harness?: string; model?: string; permissionMode?: string; }): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: patch }); } export async function cancelTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }); } export async function keepWaitingTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/keep-waiting`, { method: 'POST' }); } export async function redispatchTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/redispatch`, { method: 'POST' }); } export async function resumeTask(taskId: string): Promise<BotTask> { return api<BotTask>(`/api/tasks/${encodeURIComponent(taskId)}/resume`, { method: 'POST' }); } export async function fetchTaskDiff(taskId: string): Promise<TaskDiffResult> { return api<TaskDiffResult>(`/api/tasks/${encodeURIComponent(taskId)}/diff`); }
-export async function rollbackTask(taskId: string, removeWorktree = false): Promise<TaskRollbackResult> { return api<TaskRollbackResult>(`/api/tasks/${encodeURIComponent(taskId)}/rollback`, { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }); } export async function landTask(taskId: string, removeWorktree = false): Promise<TaskLandResult> { return api<TaskLandResult>(`/api/tasks/${encodeURIComponent(taskId)}/land`, { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }); } export async function fetchBotRipples(botId: string, opts: { status?: string; limit?: number; } = {}): Promise<Ripple[]> { const qs = new URLSearchParams(); if (opts.status) qs.set('status', opts.status); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); const data = await api<{ ripples?: Ripple[]; }>(`/api/bots/${encodeURIComponent(botId)}/ripples${q ? `?${q}` : ''}`); return data.ripples || []; } export async function fetchRipple(rippleId: string): Promise<Ripple> { return api<Ripple>(`/api/ripples/${encodeURIComponent(rippleId)}`); }
-export async function createRipple(botId: string, req: { title?: string; goal: string; maxTurns?: number; workdir?: string; targetBranch?: string; setupCmd?: string; }): Promise<Ripple> { return api<Ripple>(`/api/bots/${encodeURIComponent(botId)}/ripples`, { method: 'POST', body: req }); } export async function updateRipple(rippleId: string, patch: { title?: string; goal?: string; status?: string; summary?: string; cleanupWorktrees?: boolean; }): Promise<Ripple> { return api<Ripple>(`/api/ripples/${encodeURIComponent(rippleId)}`, { method: 'PATCH', body: patch }); } export async function addRippleMembers(rippleId: string, req: { alias: string; role?: string; brief: string; harness?: string; model?: string; isolation?: string; workdir?: string; setupCmd?: string; forkFrom?: string; }): Promise<BotTask[]> { const data = await api<{ members?: BotTask[]; }>(`/api/ripples/${encodeURIComponent(rippleId)}/members`, { method: 'POST', body: req }); return data.members || []; }
-export async function fetchRipplePosts(rippleId: string, opts: { afterSeq?: number; limit?: number; member?: string; } = {}): Promise<RipplePost[]> { const qs = new URLSearchParams(); if (typeof opts.afterSeq === 'number' && opts.afterSeq > 0) qs.set('afterSeq', String(opts.afterSeq)); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); if (opts.member) qs.set('member', opts.member); const q = qs.toString(); const data = await api<{ posts?: RipplePost[]; }>(`/api/ripples/${encodeURIComponent(rippleId)}/posts${q ? `?${q}` : ''}`); return data.posts || []; } export async function postRippleBoard(
-  rippleId: string,
-  req: { body: string; kind?: string; authorKind?: string; authorAlias?: string; mentions?: string[]; },
-  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
-): Promise<RipplePost> {
-  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
-  const attempt = createAttemptSignal(opts.signal, timeoutMs);
-  try {
-    return await api<RipplePost>(`/api/ripples/${encodeURIComponent(rippleId)}/posts`, { method: 'POST', body: req, signal: attempt.signal });
-  } catch (err) {
-    if (attempt.timedOut()) {
-      throw new APIError('Request timed out', 408, 'send_timeout');
-    }
-    throw err;
-  } finally {
-    attempt.cleanup();
-  }
-}
-export async function switchRippleMemberModel(rippleId: string, alias: string, req: { harness?: string; model?: string; reason?: string; resume?: boolean; }): Promise<BotTask> { return api<BotTask>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/model`, { method: 'POST', body: req }); } export async function landRippleMember(rippleId: string, alias: string, removeWorktree = false): Promise<TaskLandResult> { return api<TaskLandResult>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/land`, { method: 'POST', body: { removeWorktree: Boolean(removeWorktree) } }); } export async function retireRippleMember(rippleId: string, alias: string, force = false): Promise<BotTask> { return api<BotTask>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/retire`, { method: 'POST', body: { force: Boolean(force) } }); } export async function fetchCacheWindows(): Promise<CacheWindowsResponse> { return api<CacheWindowsResponse>('/api/cache-windows'); }
-export async function startCacheProbe(req: { harness: string; provider?: string; model: string; botId?: string; }): Promise<CacheProbeJob> { return api<CacheProbeJob>('/api/cache-windows/probe', { method: 'POST', body: req }); } export async function cancelCacheProbe(profileKey: string): Promise<{ cancelled: boolean; }> { return api<{ cancelled: boolean; }>('/api/cache-windows/probe/cancel', { method: 'POST', body: { profileKey } }); } export async function deleteCacheWindowProfile(profileKey: string): Promise<{ deleted: boolean; }> { return api<{ deleted: boolean; }>('/api/cache-windows/profile/delete', { method: 'POST', body: { profileKey } }); }
-export async function fetchContextStats(opts: { botId?: string; days?: number; limit?: number; } = {}): Promise<ContextStatsSummary> { const qs = new URLSearchParams(); if (opts.botId) qs.set('botId', opts.botId); if (typeof opts.days === 'number' && opts.days > 0) qs.set('days', String(opts.days)); if (typeof opts.limit === 'number' && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); return api<ContextStatsSummary>(`/api/context-stats${q ? `?${q}` : ''}`); } export async function fetchDesktopTargets(): Promise<DesktopTarget[]> { const data = await api<{ targets?: DesktopTarget[]; }>('/api/desktop/targets'); return data.targets || []; } export async function fetchProjects(opts: { includeMirror?: boolean; } = {}): Promise<ProjectSummary[]> { const path = opts.includeMirror === false ? '/api/projects' : '/api/projects?include=mirror'; const data = await api<{ projects?: ProjectSummary[]; }>(path); return data.projects || []; } export async function fetchProject(projectId: string): Promise<ProjectSummary> { return api<ProjectSummary>(`/api/projects/${encodeURIComponent(projectId)}`); } export async function createProject(req: CreateProjectRequest): Promise<ProjectSummary> { return api<ProjectSummary>('/api/projects', { method: 'POST', body: req }); }
-export async function updateProject(projectId: string, patch: UpdateProjectRequest): Promise<ProjectSummary> { return api<ProjectSummary>(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body: patch }); } export async function deleteProject(projectId: string, opts: { deleteMirror?: boolean; } = {}): Promise<{ deleted?: boolean; ok?: boolean; }> { const qs = new URLSearchParams(); if (opts.deleteMirror) qs.set('deleteMirror', 'true'); const q = qs.toString(); return api<{ deleted?: boolean; ok?: boolean; }>(`/api/projects/${encodeURIComponent(projectId)}${q ? `?${q}` : ''}`, { method: 'DELETE' }); } export async function attachProject(projectId: string, req: AttachProjectRequest): Promise<ProjectSummary> { return api<ProjectSummary>(`/api/projects/${encodeURIComponent(projectId)}/attach`, { method: 'POST', body: req }); } export async function checkoutProject(projectId: string, req: CheckoutProjectRequest): Promise<ProjectCheckoutResult> { return api<ProjectCheckoutResult>(`/api/projects/${encodeURIComponent(projectId)}/checkout`, { method: 'POST', body: req }); }
-export async function syncProject(projectId: string, req: SyncProjectRequest = {}): Promise<ProjectSyncResponse> { return api<ProjectSyncResponse>(`/api/projects/${encodeURIComponent(projectId)}/sync`, { method: 'POST', body: req }); } export async function fetchProjectStatus(projectId: string): Promise<ProjectStatus> { return api<ProjectStatus>(`/api/projects/${encodeURIComponent(projectId)}/status`); } export async function fetchProjectLog(projectId: string, ref: string, limit = 20): Promise<ProjectLogResponse> { const qs = new URLSearchParams({ ref }); if (typeof limit === 'number' && limit > 0) qs.set('limit', String(limit)); return api<ProjectLogResponse>(`/api/projects/${encodeURIComponent(projectId)}/log?${qs.toString()}`); }
-export async function fetchProjectDiff(projectId: string, fromRef: string, toRef: string, maxBytes?: number): Promise<ProjectDiffResult> { const qs = new URLSearchParams({ from: fromRef, to: toRef }); if (typeof maxBytes === 'number' && maxBytes > 0) qs.set('maxBytes', String(maxBytes)); return api<ProjectDiffResult>(`/api/projects/${encodeURIComponent(projectId)}/diff?${qs.toString()}`); } export async function createBot(req: CreateBotRequest): Promise<BotStatus> { return api<BotStatus>('/api/bots', { method: 'POST', body: req }); } export async function updateBot(botId: string, patch: BotUpdate): Promise<BotStatus> { return api<BotStatus>(`/api/bots/${encodeURIComponent(botId)}`, { method: 'PATCH', body: patch }); } export async function previewClusterJoin(req: ClusterJoinPreviewRequest): Promise<ClusterJoinPreviewResponse> { return api<ClusterJoinPreviewResponse>('/api/cluster/join/preview', { method: 'POST', body: req }); }
-export async function executeClusterJoin(req: ClusterJoinRequest): Promise<ClusterJoinResponse> { return api<ClusterJoinResponse>('/api/cluster/join', { method: 'POST', body: req }); } export async function listTerminalTargets(): Promise<TerminalTarget[]> { const res = await api<{ targets?: TerminalTarget[]; }>('/api/terminals/targets'); return res.targets || []; } export async function listBotTerminals(botId: string): Promise<TerminalSession[]> { const res = await api<{ terminals?: TerminalSession[]; }>(`/api/bots/${encodeURIComponent(botId)}/terminals`); return res.terminals || []; } export async function createBotTerminal(botId: string, req: { taskId?: string; title?: string; target?: string; cwd?: string; cols?: number; rows?: number; command?: string; } = {}): Promise<TerminalSession> { const res = await api<{ terminal: TerminalSession; }>(`/api/bots/${encodeURIComponent(botId)}/terminals`, { method: 'POST', body: req }); return res.terminal; }
-export async function runBotTerminalCommand(botId: string, req: { command: string; terminalId?: string; taskId?: string; target?: string; cols?: number; rows?: number; }): Promise<TerminalSession> { const res = await api<{ terminal: TerminalSession; }>(`/api/bots/${encodeURIComponent(botId)}/terminals/run`, { method: 'POST', body: req }); return res.terminal; } export async function handbackTerminal(termId: string, req: { selection?: string; note?: string; } = {}): Promise<HandbackTerminalResponse> { return api<HandbackTerminalResponse>(`/api/terminals/${encodeURIComponent(termId)}/handback`, { method: 'POST', body: req }); } export async function deleteTerminal(termId: string): Promise<void> { await api(`/api/terminals/${encodeURIComponent(termId)}`, { method: 'DELETE' }); } export function terminalWSUrl(termId: string): string { const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'; return `${proto}//${window.location.host}/api/terminals/${encodeURIComponent(termId)}/ws?proto=${CLIENT_PROTOCOL}`; }
-export async function fetchVaultStatus(): Promise<import('../types').VaultStatus> { return api<import('../types').VaultStatus>('/api/vault/status'); } export async function updateVaultConfig(patch: { externalAgentEnabled?: boolean; sshAgentSockEnabled?: boolean; }): Promise<import('../types').VaultStatus> { return api<import('../types').VaultStatus>('/api/vault/config', { method: 'POST', body: patch }); } export async function installVaultExternalAgent(): Promise<import('../types').VaultInstallAgentResult> { return api<import('../types').VaultInstallAgentResult>('/api/vault/install-agent', { method: 'POST', body: {} }); } export async function fetchVaultItems(kind = '', q = ''): Promise<import('../types').VaultItemSummary[]> { const qs = new URLSearchParams(); if (kind && kind !== 'all') qs.set('kind', kind); if (q.trim()) qs.set('q', q.trim()); const suffix = qs.toString() ? `?${qs.toString()}` : ''; const data = await api<{ items?: import('../types').VaultItemSummary[]; }>(`/api/vault/items${suffix}`); return data.items || []; }
-export async function createVaultItem(input: import('../types').VaultUpsertInput): Promise<import('../types').VaultItemSummary> { const data = await api<{ item: import('../types').VaultItemSummary; }>('/api/vault/items', { method: 'POST', body: input }); return data.item; } export async function updateVaultItem(id: string, input: Partial<import('../types').VaultUpsertInput>): Promise<import('../types').VaultItemSummary> { const data = await api<{ item: import('../types').VaultItemSummary; }>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'PATCH', body: input }); return data.item; } export async function deleteVaultItem(id: string): Promise<void> { await api(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'DELETE' }); } export async function revealVaultItem(id: string): Promise<import('../types').VaultRevealedItem> { return api<import('../types').VaultRevealedItem>(`/api/vault/items/${encodeURIComponent(id)}/reveal`, { method: 'POST', body: {} }); }
-export async function importVaultItems(body: import('../types').VaultImportRequest): Promise<import('../types').VaultImportResult> { return api<import('../types').VaultImportResult>('/api/vault/import', { method: 'POST', body }); } export async function exportVaultItems(body: import('../types').VaultExportRequest): Promise<import('../types').VaultExportResult> { return api<import('../types').VaultExportResult>('/api/vault/export', { method: 'POST', body }); } export async function fetchVaultOTP(req: import('../types').VaultOTPRequest): Promise<import('../types').VaultOTPResult> { return api<import('../types').VaultOTPResult>('/api/vault/otp', { method: 'POST', body: req }); }
-export async function fetchBotPreflight(botId: string): Promise<import('../types').RuntimePreflightResult> { return api<import('../types').RuntimePreflightResult>(`/api/bots/${encodeURIComponent(botId)}/preflight`); }
-export async function runBotBootstrap(botId: string, opts?: { force?: boolean; setupCommand?: string }): Promise<import('../types').RuntimeBootstrapResult> { return api<import('../types').RuntimeBootstrapResult>(`/api/bots/${encodeURIComponent(botId)}/bootstrap`, { method: 'POST', body: opts || {} }); }
-export async function fetchRoutinePreflight(botId: string, routineId: string): Promise<import('../types').RuntimePreflightResult> { return api<import('../types').RuntimePreflightResult>(`/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(routineId)}/preflight`); }
+ export async function deleteBotQueueItem(botId: string, itemId: number): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'DELETE' }); } export async function updateBotQueueItem(botId: string, itemId: number, text: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}`, { method: 'PATCH', body: { text } }); }
+export async function steerBotQueueItem(botId: string, itemId: number): Promise<{ appliedMode?: string; queueItemId?: number; messageId?: string; }> { return api(`/api/bots/${encodeURIComponent(botId)}/queue/${itemId}/steer`, { method: 'POST' }); } export async function resumeBotQueue(botId: string): Promise<void> { await api(`/api/bots/${encodeURIComponent(botId)}/queue/resume`, { method: 'POST' }); }           export async function fetchBotRipples(botId: string, opts: { status?: string; limit?: number; } = {}): Promise<Ripple[]> { const qs = new URLSearchParams(); if (opts.status) qs.set('status', opts.status); if (opts.limit && opts.limit > 0) qs.set('limit', String(opts.limit)); const q = qs.toString(); const data = await api<{ ripples?: Ripple[]; }>(`/api/bots/${encodeURIComponent(botId)}/ripples${q ? `?${q}` : ''}`); return data.ripples || []; } export async function createRipple(botId: string, req: { title?: string; goal: string; maxTurns?: number; workdir?: string; targetBranch?: string; setupCmd?: string; }): Promise<Ripple> { return api<Ripple>(`/api/bots/${encodeURIComponent(botId)}/ripples`, { method: 'POST', body: req }); } export async function updateRipple(rippleId: string, patch: { title?: string; goal?: string; status?: string; summary?: string; cleanupWorktrees?: boolean; }): Promise<Ripple> { return api<Ripple>(`/api/ripples/${encodeURIComponent(rippleId)}`, { method: 'PATCH', body: patch }); }  export async function switchRippleMemberModel(rippleId: string, alias: string, req: { harness?: string; model?: string; reason?: string; resume?: boolean; }): Promise<BotTask> { return api<BotTask>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/model`, { method: 'POST', body: req }); }  export async function retireRippleMember(rippleId: string, alias: string, force = false): Promise<BotTask> { return api<BotTask>(`/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/retire`, { method: 'POST', body: { force: Boolean(force) } }); }                export async function listTerminalTargets(): Promise<TerminalTarget[]> { const res = await api<{ targets?: TerminalTarget[]; }>('/api/terminals/targets'); return res.targets || []; } export async function listBotTerminals(botId: string): Promise<TerminalSession[]> { const res = await api<{ terminals?: TerminalSession[]; }>(`/api/bots/${encodeURIComponent(botId)}/terminals`); return res.terminals || []; } export async function createBotTerminal(botId: string, req: { taskId?: string; title?: string; target?: string; cwd?: string; cols?: number; rows?: number; command?: string; } = {}): Promise<TerminalSession> { const res = await api<{ terminal: TerminalSession; }>(`/api/bots/${encodeURIComponent(botId)}/terminals`, { method: 'POST', body: req }); return res.terminal; }
+export async function runBotTerminalCommand(botId: string, req: { command: string; terminalId?: string; taskId?: string; target?: string; cols?: number; rows?: number; }): Promise<TerminalSession> { const res = await api<{ terminal: TerminalSession; }>(`/api/bots/${encodeURIComponent(botId)}/terminals/run`, { method: 'POST', body: req }); return res.terminal; }  export async function deleteTerminal(termId: string): Promise<void> { await api(`/api/terminals/${encodeURIComponent(termId)}`, { method: 'DELETE' }); }         export async function fetchRoutinePreflight(botId: string, routineId: string): Promise<import('../types').RuntimePreflightResult> { return api<import('../types').RuntimePreflightResult>(`/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(routineId)}/preflight`); }
 export async function fetchWorkloads(botId?: string): Promise<import('../types').WorkloadLease[]> { const qs = botId ? `?botId=${encodeURIComponent(botId)}` : ''; const d = await api<{ workloads?: import('../types').WorkloadLease[] }>(`/api/workloads${qs}`); return d.workloads || []; }
 export async function listWakeups(opts: { targetKind?: 'bot' | 'task'; targetId?: string; status?: string; } = {}): Promise<import('../types').DeferredWakeup[]> { const qs = new URLSearchParams(); if (opts.targetKind) qs.set('targetKind', opts.targetKind); if (opts.targetId) qs.set('targetId', opts.targetId); if (opts.status) qs.set('status', opts.status); const q = qs.toString(); const data = await api<{ wakeups?: import('../types').DeferredWakeup[]; }>(`/api/wakeups${q ? `?${q}` : ''}`); return data.wakeups || []; }
-export async function createWakeup(req: import('../types').CreateWakeupRequest): Promise<{ wakeup: import('../types').DeferredWakeup; firedImmediately?: boolean; }> { return api<{ wakeup: import('../types').DeferredWakeup; firedImmediately?: boolean; }>('/api/wakeups', { method: 'POST', body: req }); }
 export async function fireWakeupNow(id: string): Promise<{ wakeup: import('../types').DeferredWakeup; }> { return api<{ wakeup: import('../types').DeferredWakeup; }>(`/api/wakeups/${encodeURIComponent(id)}/fire`, { method: 'POST' }); }
 export async function cancelWakeup(id: string): Promise<{ ok: boolean; id: string; }> { return api<{ ok: boolean; id: string; }>(`/api/wakeups/${encodeURIComponent(id)}`, { method: 'DELETE' }); }
 
@@ -1129,110 +1027,13 @@ export interface ExpandCompactedBlockResponse {
   truncated?: boolean;
 }
 
-export async function getBotContextStatus(botId: string): Promise<ContextStatusResponse> {
-  return api<ContextStatusResponse>(`/api/bots/${encodeURIComponent(botId)}/context-status`);
-}
 
-export async function listBotCompactionBlocks(
-  botId: string,
-  opts: { activeOnly?: boolean; limit?: number } = {},
-): Promise<CompactionBlock[]> {
-  const qs = new URLSearchParams();
-  if (typeof opts.activeOnly === 'boolean') qs.set('activeOnly', opts.activeOnly ? 'true' : 'false');
-  if (typeof opts.limit === 'number' && opts.limit > 0) qs.set('limit', String(opts.limit));
-  const q = qs.toString();
-  const data = await api<{ blocks?: CompactionBlock[] }>(
-    `/api/bots/${encodeURIComponent(botId)}/compaction-blocks${q ? `?${q}` : ''}`,
-  );
-  return Array.isArray(data.blocks) ? data.blocks : [];
-}
 
-export async function expandCompactedBlock(
-  botId: string,
-  blockId: string,
-  opts: { mode?: 'file' | 'inline'; offset?: number; limit?: number; maxChars?: number } = {},
-): Promise<ExpandCompactedBlockResponse> {
-  return api<ExpandCompactedBlockResponse>(
-    `/api/bots/${encodeURIComponent(botId)}/compaction-blocks/${encodeURIComponent(blockId)}/expand`,
-    { method: 'POST', body: opts },
-  );
-}
 
-export async function listBotContextReceipts(
-  botId: string,
-  opts: { sessionId?: string; limit?: number } = {},
-): Promise<ContextReceipt[]> {
-  const qs = new URLSearchParams();
-  if (opts.sessionId && opts.sessionId.trim()) qs.set('sessionId', opts.sessionId.trim());
-  if (typeof opts.limit === 'number' && opts.limit > 0) qs.set('limit', String(opts.limit));
-  const q = qs.toString();
-  const data = await api<{ receipts?: ContextReceipt[] }>(
-    `/api/bots/${encodeURIComponent(botId)}/context-receipts${q ? `?${q}` : ''}`,
-  );
-  return Array.isArray(data.receipts) ? data.receipts : [];
-}
 
 export async function getTaskContextReceipt(taskId: string): Promise<ContextReceipt | null> {
   const res = await api<ContextReceipt | null>(`/api/tasks/${encodeURIComponent(taskId)}/context-receipt`);
   return res ?? null;
 }
 
-export async function transcribeVoiceAudio(
-  audio: Blob,
-  opts: { filename?: string; language?: string; prompt?: string; hotwords?: string[]; signal?: AbortSignal } = {},
-): Promise<VoiceTranscribeResult> {
-  const attemptSig = createAttemptSignal(opts.signal, 65000);
-  try {
-    const res = await fetchWithLoopbackAuthRetry('/api/voice/transcribe', () => {
-      const form = new FormData();
-      form.append('file', audio, opts.filename || 'dictation.wav');
-      if (opts.language && opts.language.trim() && opts.language.trim() !== 'auto') {
-        form.append('language', opts.language.trim());
-      }
-      if (opts.prompt && opts.prompt.trim()) {
-        form.append('prompt', opts.prompt.trim());
-      }
-      if (opts.hotwords && opts.hotwords.length > 0) {
-        form.append('hotwords', opts.hotwords.join(', '));
-      }
-      return {
-        method: 'POST',
-        headers: {
-          'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
-          'X-Pebble-Client': 'web',
-          'X-Pebble-App': 'pebble',
-        },
-        body: form,
-        signal: attemptSig.signal,
-      };
-    });
-    if (res.status === 401) await handleUpload401Response(res);
-    let data: unknown = undefined;
-    try {
-      data = await res.json();
-    } catch {
-      data = undefined;
-    }
-    if (!res.ok) throw buildAPIError(res.status, data, res.headers);
-    return (data ?? { text: '' }) as VoiceTranscribeResult;
-  } catch (err) {
-    if (attemptSig.timedOut()) throw new APIError('transcription timed out', 408, 'voice_asr_timeout');
-    throw err;
-  } finally {
-    attemptSig.cleanup();
-  }
-}
 
-export async function polishVoiceTranscript(
-  text: string,
-  opts: { language?: string; hotwords?: string[] } = {},
-): Promise<VoicePolishResult> {
-  return api<VoicePolishResult>('/api/voice/polish', {
-    method: 'POST',
-    body: {
-      text,
-      language: opts.language || 'auto',
-      hotwords: opts.hotwords || [],
-    },
-  });
-}

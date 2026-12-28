@@ -7,7 +7,8 @@ import type {
   Ripple,
   StageKind,
 } from '../../types';
-import { fetchIntranetServices, setIntranetPortHidden } from '../../lib/api'; import { translate } from '../../lib/i18n';
+import { fetchIntranetServices } from '../../lib/api';
+import { setIntranetPortHidden } from '../../lib/apiMesh'; import { translate } from '../../lib/i18n';
 import {
   formatTaskPlacement,
   isRippleActive,

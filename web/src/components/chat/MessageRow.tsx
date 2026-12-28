@@ -63,8 +63,9 @@ interface MessageRowProps {
   models?: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
+  forwardedBotName?: string;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels, forwardedBotName }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -183,7 +184,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const isFailed = sendView.kind === 'failed';
     const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
     const fwdBotName = m.forwardedFrom
-      ? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId)
+      ? (forwardedBotName ?? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId))
       : '';
     const fwdTag = fwdBotName ? (
       <div className={`msg-fwd-tag${showBubble ? ' is-me' : ' is-standalone'}`} data-testid="chat.message.forwardedTag">
@@ -295,7 +296,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const collapsed = collapsible && !effectiveBubbleExpanded;
     const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
     const fwdBotName = m.forwardedFrom
-      ? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId)
+      ? (forwardedBotName ?? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId))
       : '';
     return (
       <>

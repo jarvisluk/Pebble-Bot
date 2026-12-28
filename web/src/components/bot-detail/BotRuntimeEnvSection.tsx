@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { ResolvedLang, RuntimePreflightResult } from '../../types';
-import { fetchBotPreflight, runBotBootstrap } from '../../lib/api';
+import { fetchBotPreflight, runBotBootstrap } from '../../lib/apiExtra';
 import { translate } from '../../lib/i18n';
 
 export function normalizeBinList(bins?: readonly string[]): string[] {

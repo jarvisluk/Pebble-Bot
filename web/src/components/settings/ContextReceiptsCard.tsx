@@ -1,15 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { BotStatus, ResolvedLang } from '../../types';
-import {
-  api,
-  expandCompactedBlock,
-  getBotContextStatus,
-  listBotCompactionBlocks,
-  listBotContextReceipts,
-  type CompactionBlock,
-  type ContextReceipt,
-  type ContextStatusResponse,
-} from '../../lib/api';
+import { api, type CompactionBlock, type ContextReceipt, type ContextStatusResponse } from '../../lib/api';
+import { expandCompactedBlock, getBotContextStatus, listBotCompactionBlocks, listBotContextReceipts } from '../../lib/apiExtra';
 import { translate } from '../../lib/i18n';
 
 interface ContextReceiptsCardProps {
