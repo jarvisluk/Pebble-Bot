@@ -29,6 +29,13 @@ enum DesktopFullscreenTests {
         expectEqual(StageStateOps.fileTab(path: "docs/index.html").isMediaFile, false, "workspace file tab not media")
         let fromRef = StageStateOps.tab(from: StageRef(id: "media:med_1798431373886_a8c99891.html", kind: "file", title: "pebble-chat-motion-preview.html", path: "pebble-chat-motion-preview.html", url: "/api/media/med_1798431373886_a8c99891.html"), botId: "forge", filesTitle: "Files", desktopTitle: "Desktop", newTabTitle: "New Tab")
         expectEqual(fromRef.isMediaFile, true, "stageRef preserves media file url")
+        expectEqual(StageStateOps.shouldUseFullscreenMediaPreview(compact: true, verticalIsCompact: false), true, "compact iPhone portrait uses fullscreen media preview")
+        expectEqual(StageStateOps.shouldUseFullscreenMediaPreview(compact: false, verticalIsCompact: true), true, "iPhone landscape uses fullscreen media preview")
+        expectEqual(StageStateOps.shouldUseFullscreenMediaPreview(compact: false, verticalIsCompact: false), false, "macOS and wide iPad keep Stage tab preview")
+        let pres = FullscreenMediaPreviewPresentation(botId: "forge", media: htmlMedia)
+        expectEqual(pres.id, "forge:med_1798431373886_a8c99891.html", "fullscreen preview id")
+        expectEqual(pres.title, "pebble-chat-motion-preview.html", "fullscreen preview title")
+        expectEqual(pres.url, "/api/media/med_1798431373886_a8c99891.html", "fullscreen preview url")
         if failed > 0 { fputs("DesktopFullscreenTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("DesktopFullscreenTests: \(passed) passed, 0 failed")
     }
 }

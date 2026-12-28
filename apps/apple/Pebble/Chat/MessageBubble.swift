@@ -177,7 +177,7 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
@@ -273,7 +273,7 @@ struct MessageBubble: View {
                                 HubSelectablePlainText(text: msg.body, color: resolvedUserText)
                             }
                         }
-                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }) }
+                        if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onUserBubble: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
                     }.environment(\.messageActionCallbacks, actions)
                     if isFailed {
                         ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
@@ -375,7 +375,7 @@ struct MessageBubble: View {
                                     bodyView
                                 }
                             }
-                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }) }
+                            if !assistantFiles.isEmpty { MessageMediaGrid(media: assistantFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
                             if !hasImages && !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                             if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
                                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
@@ -433,7 +433,7 @@ struct MessageBubble: View {
         case "agent_reply":
             if hub.resolvedUIMode.chatFlag("tools") {
                 let actions = makeActionCallbacks()
-                AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
+                AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
             } else {
                 EmptyView()
             }
@@ -447,7 +447,7 @@ struct MessageBubble: View {
                         VStack(alignment: .leading, spacing: 6) {
                             if showCollabHeader { let peerDisplay = hub.bot(for: peerId)?.displayName ?? peerId; Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink) }
                             if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                            if !peerFiles.isEmpty { MessageMediaGrid(media: peerFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openStage(botId: targetBotId, tab: StageStateOps.mediaFileTab(media: m, botId: targetBotId), replaceNew: false) }) }
+                            if !peerFiles.isEmpty { MessageMediaGrid(media: peerFiles, hideImages: true, onPreviewMedia: onPreviewMedia, onOpenMediaInStage: { m in let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; router.openMediaAttachment(botId: targetBotId, media: m, compact: compact, verticalIsCompact: verticalCompact) }) }
                         }
                     }
                 }

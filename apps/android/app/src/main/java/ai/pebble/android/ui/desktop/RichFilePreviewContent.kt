@@ -654,7 +654,7 @@ private fun VirtualizedLinePreview(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean) {
+internal fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean, reloadToken: Int = 0) {
     val wrapped = remember(html, isSvg, dark) {
         if (!isSvg) html
         else {
@@ -685,6 +685,7 @@ private fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean) {
             """.trimIndent()
         }
     }
+    val loadKey = remember(wrapped, reloadToken) { reloadToken to wrapped }
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
@@ -702,12 +703,13 @@ private fun SandboxedWebView(html: String, isSvg: Boolean, dark: Boolean) {
                         return !(url == "about:blank" || url.startsWith("about:blank#"))
                     }
                 }
+                tag = loadKey
                 loadDataWithBaseURL("about:blank", wrapped, "text/html", "utf-8", null)
             }
         },
         update = { view ->
-            if (view.tag != wrapped) {
-                view.tag = wrapped
+            if (view.tag != loadKey) {
+                view.tag = loadKey
                 view.loadDataWithBaseURL("about:blank", wrapped, "text/html", "utf-8", null)
             }
         },

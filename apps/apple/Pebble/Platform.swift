@@ -316,6 +316,7 @@ enum AuthMediaImageCache {
     }
 }
 private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
+private struct HubVerticalCompactKey: EnvironmentKey { static let defaultValue = false }
 private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
 private struct HubAppActiveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopKeepaliveKey: EnvironmentKey { static let defaultValue = true }
@@ -377,6 +378,10 @@ extension EnvironmentValues {
     var hubCompact: Bool {
         get { self[HubCompactKey.self] }
         set { self[HubCompactKey.self] = newValue }
+    }
+    var hubVerticalCompact: Bool {
+        get { self[HubVerticalCompactKey.self] }
+        set { self[HubVerticalCompactKey.self] = newValue }
     }
     var hubWindowVisible: Bool {
         get { self[HubWindowVisibleKey.self] }
@@ -4125,9 +4130,10 @@ private func makePlatformPreviewWebView(coordinator: PlatformPreviewWebDelegate,
 struct PlatformHTMLPreviewView: View {
     var html: String
     var allowScripts: Bool = false
+    var reloadToken: Int = 0
 
     var body: some View {
-        PlatformHTMLPreviewRepresentable(html: html, allowScripts: allowScripts)
+        PlatformHTMLPreviewRepresentable(html: html, allowScripts: allowScripts, reloadToken: reloadToken)
     }
 }
 
@@ -4135,10 +4141,12 @@ struct PlatformHTMLPreviewView: View {
 private struct PlatformHTMLPreviewRepresentable: NSViewRepresentable {
     var html: String
     var allowScripts: Bool
+    var reloadToken: Int = 0
 
     final class Coordinator {
         let delegate = PlatformPreviewWebDelegate()
         var lastHTML: String = ""
+        var lastReloadToken: Int = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -4147,6 +4155,7 @@ private struct PlatformHTMLPreviewRepresentable: NSViewRepresentable {
         context.coordinator.delegate.allowScripts = allowScripts
         let wv = makePlatformPreviewWebView(coordinator: context.coordinator.delegate, allowScripts: allowScripts)
         context.coordinator.lastHTML = html
+        context.coordinator.lastReloadToken = reloadToken
         wv.loadHTMLString(html, baseURL: nil)
         return wv
     }
@@ -4157,8 +4166,9 @@ private struct PlatformHTMLPreviewRepresentable: NSViewRepresentable {
             context.coordinator.delegate.allowScripts = allowScripts
             nsView.configuration.defaultWebpagePreferences.allowsContentJavaScript = allowScripts
         }
-        if scriptsChanged || context.coordinator.lastHTML != html {
+        if scriptsChanged || context.coordinator.lastHTML != html || context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastHTML = html
+            context.coordinator.lastReloadToken = reloadToken
             nsView.loadHTMLString(html, baseURL: nil)
         }
     }
@@ -4167,10 +4177,12 @@ private struct PlatformHTMLPreviewRepresentable: NSViewRepresentable {
 private struct PlatformHTMLPreviewRepresentable: UIViewRepresentable {
     var html: String
     var allowScripts: Bool
+    var reloadToken: Int = 0
 
     final class Coordinator {
         let delegate = PlatformPreviewWebDelegate()
         var lastHTML: String = ""
+        var lastReloadToken: Int = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -4179,6 +4191,7 @@ private struct PlatformHTMLPreviewRepresentable: UIViewRepresentable {
         context.coordinator.delegate.allowScripts = allowScripts
         let wv = makePlatformPreviewWebView(coordinator: context.coordinator.delegate, allowScripts: allowScripts)
         context.coordinator.lastHTML = html
+        context.coordinator.lastReloadToken = reloadToken
         wv.loadHTMLString(html, baseURL: nil)
         return wv
     }
@@ -4189,13 +4202,197 @@ private struct PlatformHTMLPreviewRepresentable: UIViewRepresentable {
             context.coordinator.delegate.allowScripts = allowScripts
             uiView.configuration.defaultWebpagePreferences.allowsContentJavaScript = allowScripts
         }
-        if scriptsChanged || context.coordinator.lastHTML != html {
+        if scriptsChanged || context.coordinator.lastHTML != html || context.coordinator.lastReloadToken != reloadToken {
             context.coordinator.lastHTML = html
+            context.coordinator.lastReloadToken = reloadToken
             uiView.loadHTMLString(html, baseURL: nil)
         }
     }
 }
 #endif
+
+private struct HtmlPreviewShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+struct HtmlArtifactPreviewOverlay: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var title: String
+    var mediaURL: String
+    var onClose: () -> Void
+    @State private var html = ""
+    @State private var loading = false
+    @State private var err = ""
+    @State private var reloadSeq = 0
+    @State private var sharing = false
+    @State private var shareItem: HtmlPreviewShareItem?
+    @State private var toastMsg = ""
+    @State private var seq = 0
+
+    private var cleanURL: String { mediaURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "preview.html" : trimmed
+    }
+
+    private struct LoadKey: Equatable {
+        let url: String
+        let reloadSeq: Int
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !toastMsg.isEmpty {
+                    StatusText(text: toastMsg, error: false)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                }
+                if loading {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                } else if !err.isEmpty {
+                    HubEmptyState(displayTitle, systemImage: "exclamationmark.triangle", description: err) {
+                        Button(hub.t("retry")) {
+                            reloadSeq += 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground()
+                        .controlSize(platformControlSize)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    PlatformHTMLPreviewView(html: html, allowScripts: true, reloadToken: reloadSeq)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea(edges: .bottom)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(p.page)
+            .navigationTitle(displayTitle)
+            .inlineNavTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(AppFont.font(.body, weight: .semibold))
+                    }
+                    .accessibilityLabel(hub.t("close"))
+                    .help(hub.t("close"))
+                    .accessibilityIdentifier("htmlPreview.close")
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        reloadSeq += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(AppFont.font(.body, weight: .semibold))
+                    }
+                    .disabled(loading)
+                    .accessibilityLabel(hub.t("refresh"))
+                    .help(hub.t("refresh"))
+                    .accessibilityIdentifier("htmlPreview.refresh")
+
+                    Button {
+                        Task { await shareOrExport() }
+                    } label: {
+                        HubLoadingLabel(loading: sharing) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(AppFont.font(.body, weight: .semibold))
+                        }
+                    }
+                    .disabled(sharing)
+                    .accessibilityLabel(hub.t("openQuickLook"))
+                    .help(hub.t("openQuickLook"))
+                    .accessibilityIdentifier("htmlPreview.share")
+                }
+            }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.startLocation.x < 28 && value.translation.width > 72 && abs(value.translation.width) > abs(value.translation.height) * 1.5 {
+                        onClose()
+                    }
+                }
+        )
+        .task(id: LoadKey(url: cleanURL, reloadSeq: reloadSeq)) {
+            await loadHTML()
+        }
+        #if os(iOS)
+        .sheet(item: $shareItem) { item in
+            ShareSheet(items: [item.url])
+        }
+        #endif
+    }
+
+    private func loadHTML() async {
+        guard !cleanURL.isEmpty else { return }
+        seq += 1
+        let cur = seq
+        loading = true
+        err = ""
+        toastMsg = ""
+        do {
+            let data = try await hub.fetchMediaData(cleanURL)
+            guard cur == seq, !Task.isCancelled else { return }
+            html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        } catch is CancellationError {
+            return
+        } catch let urlErr as URLError where urlErr.code == .cancelled {
+            return
+        } catch {
+            guard cur == seq, !Task.isCancelled else { return }
+            html = ""
+            err = errText(error, hub.t("downloadFailed"))
+        }
+        if cur == seq, !Task.isCancelled {
+            loading = false
+        }
+    }
+
+    private func shareOrExport() async {
+        guard !sharing, !cleanURL.isEmpty else { return }
+        sharing = true
+        defer { sharing = false }
+        toastMsg = ""
+        do {
+            let data: Data
+            if !html.isEmpty, let encoded = html.data(using: .utf8) {
+                data = encoded
+            } else {
+                data = try await hub.fetchMediaData(cleanURL)
+            }
+            let rawId = cleanURL.split(separator: "?", maxSplits: 1).first.map(String.init) ?? cleanURL
+            let safeId = sanitizeTempFileName((rawId as NSString).lastPathComponent, fallback: UUID().uuidString)
+            let fname = sanitizeTempFileName(displayTitle, fallback: safeId)
+            #if os(macOS)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = fname
+            if panel.runModal() == .OK, let dst = panel.url {
+                try data.write(to: dst, options: .atomic)
+            }
+            #else
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-files-\(safeId)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dst = dir.appendingPathComponent(fname, isDirectory: false)
+            guard dst.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path + "/") else {
+                throw HubError(message: hub.t("downloadFailed"))
+            }
+            try data.write(to: dst, options: .atomic)
+            shareItem = HtmlPreviewShareItem(url: dst)
+            #endif
+        } catch {
+            toastMsg = errText(error, hub.t("downloadFailed"))
+        }
+    }
+}
 
 struct PlatformPDFPreviewView: View {
     var url: URL

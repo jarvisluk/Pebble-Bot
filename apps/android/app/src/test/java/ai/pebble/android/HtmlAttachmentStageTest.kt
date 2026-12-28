@@ -96,4 +96,34 @@ class HtmlAttachmentStageTest {
         assertTrue(fromRef.isMediaFile)
         assertEquals("/api/media/med_1798431373886_a8c99891.html", fromRef.url)
     }
+
+    @Test
+    fun narrowViewportsOpenHtmlInFullscreenOverlayWithoutPollutingStageTabs() {
+        assertTrue(ai.pebble.android.ui.nav.shouldUseFullscreenMediaPreview(widthDp = 364f, heightDp = 640f))
+        assertTrue(ai.pebble.android.ui.nav.shouldUseFullscreenMediaPreview(widthDp = 800f, heightDp = 364f))
+        assertTrue(ai.pebble.android.ui.nav.shouldUseFullscreenMediaPreview(widthDp = 768f, heightDp = 1024f))
+        assertFalse(ai.pebble.android.ui.nav.shouldUseFullscreenMediaPreview(widthDp = 1280f, heightDp = 676f))
+
+        val media = MessageMedia(
+            id = "med_1798431373886_a8c99891.html",
+            kind = "file",
+            url = "/api/media/med_1798431373886_a8c99891.html",
+            mimeType = "text/html; charset=utf-8",
+            name = "pebble-chat-motion-preview.html",
+            size = 139025L,
+        )
+        val narrowRouter = ai.pebble.android.ui.nav.PebbleRouter().apply { isWideStage = false }
+        narrowRouter.openStage(botId = "forge", tab = StageStateOps.mediaFileTab(media, botId = "forge"))
+        assertEquals("pebble-chat-motion-preview.html", narrowRouter.htmlPreview?.title)
+        assertEquals("/api/media/med_1798431373886_a8c99891.html", narrowRouter.htmlPreview?.url)
+        assertTrue(narrowRouter.botStages.isEmpty())
+        assertEquals(null, narrowRouter.desktop)
+
+        val wideRouter = ai.pebble.android.ui.nav.PebbleRouter().apply { isWideStage = true }
+        wideRouter.openStage(botId = "forge", tab = StageStateOps.mediaFileTab(media, botId = "forge"))
+        assertEquals(null, wideRouter.htmlPreview)
+        assertEquals(1, wideRouter.botStages["forge"]?.tabs?.size)
+        assertEquals("media:med_1798431373886_a8c99891.html", wideRouter.botStages["forge"]?.activeTabId)
+        assertEquals("forge", wideRouter.desktop?.botId)
+    }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 struct StageTaskView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var botId: String; var taskId: String; var inWideStage: Bool = false
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var botId: String; var taskId: String; var inWideStage: Bool = false
     private enum WorktreeConfirmAction: String, Identifiable {
         case land; case rollback; var id: String { rawValue }
     }
@@ -176,7 +176,7 @@ struct StageTaskView: View {
                         }
                     }
                     if !userFiles.isEmpty {
-                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false) })
+                        MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
                     }
                     if isFailed {
                         Button {
@@ -381,7 +381,7 @@ struct StageTaskView: View {
                                                 } else { Text(text).font(AppFont.font(.body)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                                             }
                                             if !userFiles.isEmpty {
-                                                MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false) })
+                                                MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
                                             }
                                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     } else { Text(clock.isEmpty ? who : "\(who) · \(clock)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
@@ -427,7 +427,7 @@ struct StageTaskView: View {
                                             } : nil)
                                     }
                                     if !media.isEmpty {
-                                        MessageMediaGrid(media: media, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openStage(botId: botId, tab: StageStateOps.mediaFileTab(media: m, botId: botId), replaceNew: false) })
+                                        MessageMediaGrid(media: media, onPreviewMedia: { previewMedia = $0 }, onOpenMediaInStage: { m in router.openMediaAttachment(botId: botId, media: m, compact: compact, verticalIsCompact: verticalCompact) })
                                     }
                                     let clock = fastFormatShortTime(createdAt)
                                     if !clock.isEmpty || !text.isEmpty {

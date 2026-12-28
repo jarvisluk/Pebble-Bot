@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { closeTab, createDesktopTab, createFileTab, createFilesTab, createMediaFileTab, createNewTab, createTaskTab, createTerminalTab, ensureNonEmptyStageState, isMediaFileTab, replaceNewTabOrOpen, replaceStageTab, stageTabFromRef, upsertTab } from './stageTabs.ts'; const t = (k) => k;
+import assert from 'node:assert/strict'; import test from 'node:test'; import { closeTab, createDesktopTab, createFileTab, createFilesTab, createMediaFileTab, createNewTab, createTaskTab, createTerminalTab, ensureNonEmptyStageState, isMediaFileTab, MOBILE_HTML_PREVIEW_MAX_WIDTH, replaceNewTabOrOpen, replaceStageTab, shouldOpenHtmlPreviewModal, stageTabFromRef, upsertTab } from './stageTabs.ts'; const t = (k) => k;
 test('stageTabFromRef normalizes files+path to file tab and preserves desktop/task/extension tabs', () => {
   const fileTab = stageTabFromRef({ kind: 'files', path: 'memory/notes.md' }, t, 'assistant'); assert.equal(fileTab.kind, 'file'); assert.equal(fileTab.id, 'file:memory/notes.md'); assert.equal(fileTab.title, 'notes.md'); assert.equal(fileTab.subtitle, 'memory/notes.md'); const dirTab = stageTabFromRef({ kind: 'files' }, t, 'assistant'); assert.equal(dirTab.kind, 'files'); assert.equal(dirTab.id, 'files'); const deskTab = stageTabFromRef({ kind: 'desktop', target: 'node-1' }, t, 'assistant'); assert.equal(deskTab.kind, 'desktop'); assert.equal(deskTab.id, 'desktop:node-1'); assert.equal(deskTab.target, 'node-1'); const taskTab = stageTabFromRef({ kind: 'task', taskId: 'tsk_42', title: 'Run tests' }, t, 'assistant'); assert.equal(taskTab.kind, 'task'); assert.equal(taskTab.id, 'task:tsk_42'); assert.equal(taskTab.taskId, 'tsk_42'); assert.equal(taskTab.title, 'Run tests'); const directTaskTab = createTaskTab({ id: 'tsk_99', prompt: 'Refactor stage pane\nSecond line', kind: 'worker', deviceId: 'mac-mini' }, t); assert.equal(directTaskTab.id, 'task:tsk_99'); assert.equal(directTaskTab.taskId, 'tsk_99'); assert.equal(directTaskTab.title, 'Refactor stage pane'); const extTab = stageTabFromRef({ id: 'b1', kind: 'browser', title: 'Docs', url: 'https://example.com' }, t); assert.equal(extTab.kind, 'browser'); assert.equal(extTab.subtitle, 'https://example.com');
 });
@@ -18,4 +18,11 @@ test('createMediaFileTab, isMediaFileTab, and stageTabFromRef preserve media pre
   assert.equal(fromRef.id, 'media:med_123_abcd.html');
   assert.equal(fromRef.url, '/api/media/med_123_abcd.html');
   assert.equal(isMediaFileTab(fromRef), true);
+});
+test('shouldOpenHtmlPreviewModal splits narrow mobile web from wide desktop stage tabs', () => {
+  assert.equal(shouldOpenHtmlPreviewModal(390), true);
+  assert.equal(shouldOpenHtmlPreviewModal(MOBILE_HTML_PREVIEW_MAX_WIDTH), true);
+  assert.equal(shouldOpenHtmlPreviewModal(MOBILE_HTML_PREVIEW_MAX_WIDTH + 1), false);
+  assert.equal(shouldOpenHtmlPreviewModal(1440), false);
+  assert.equal(shouldOpenHtmlPreviewModal(0), false);
 });

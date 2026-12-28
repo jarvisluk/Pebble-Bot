@@ -312,7 +312,25 @@ struct DesktopView: View {
         .sheet(isPresented: $showChatSheet) {
             sidebarChatView(closable: true).hubCompactMediumDetents(compact)
                 .hubSheetFrame(width: 520, height: 680)
-        }.onChange(of: compact) { _, nowCompact in
+        }
+        #if os(iOS)
+        .fullScreenCover(item: Binding(
+            get: { router.htmlPreview },
+            set: { if $0 == nil { router.htmlPreview = nil } }
+        )) { pres in
+            HtmlArtifactPreviewOverlay(title: pres.title, mediaURL: pres.url, onClose: { router.htmlPreview = nil })
+                .environment(\.palette, p)
+                .environment(\.hubCompact, compact)
+                .environment(\.hubVerticalCompact, isPhoneLandscape)
+                .environment(hub)
+                .tint(p.accent)
+                .buttonBorderShape(.capsule)
+                .font(AppFont.font(.body))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                .environment(\.colorScheme, p.dark ? .dark : .light)
+        }
+        #endif
+        .onChange(of: compact) { _, nowCompact in
             if !nowCompact { showChatSheet = false }
         }.tint(p.accent)
         .task { _ = try? await hub.refreshDesktopTargets() }

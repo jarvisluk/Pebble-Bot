@@ -1055,6 +1055,7 @@ final class Router {
     var pendingBotInfoAction: BotInfoPendingAction? = nil
     var detailOpen = false
     var desktop: DesktopPresentation?
+    var htmlPreview: FullscreenMediaPreviewPresentation? = nil
     var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
@@ -1372,6 +1373,29 @@ final class Router {
         #endif
         setDesktopPresentation(next)
     }
+    func openMediaAttachment(botId: String?, media: MessageMedia, compact: Bool, verticalIsCompact: Bool = false, fromPresentedSheet: Bool = false) {
+        let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if StageStateOps.shouldUseFullscreenMediaPreview(compact: compact, verticalIsCompact: verticalIsCompact) {
+            let pres = FullscreenMediaPreviewPresentation(botId: bid, media: media)
+            let hadModal = (sheet != nil) || detailOpen || fromPresentedSheet
+            if sheet != nil { sheet = nil }
+            if detailOpen { detailOpen = false }
+            #if os(iOS)
+            if hadModal {
+                let seq = deepLinkRouteSeq
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard let self, self.deepLinkRouteSeq == seq else { return }
+                    self.htmlPreview = pres
+                }
+                return
+            }
+            #endif
+            htmlPreview = pres
+            return
+        }
+        openStage(botId: bid, tab: StageStateOps.mediaFileTab(media: media, botId: bid), replaceNew: false, fromPresentedSheet: fromPresentedSheet)
+    }
     func openStage(botId: String?, tab: StageTab, replaceNew: Bool = false, fromPresentedSheet: Bool = false) {
         let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let hadModal = (sheet != nil) || detailOpen || fromPresentedSheet
@@ -1555,19 +1579,53 @@ private final class MacMemoryPressureMonitor {
     }
 }
 #endif
+#if os(iOS)
+private struct RootHtmlPreviewCoverModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    var palette: Palette
+    var compact: Bool
+    var verticalCompact: Bool
+    var resolvedScheme: ColorScheme
+
+    func body(content: Content) -> some View {
+        let binding = Binding<FullscreenMediaPreviewPresentation?>(
+            get: { router.desktop == nil ? router.htmlPreview : nil },
+            set: { if $0 == nil { router.htmlPreview = nil } }
+        )
+        content.fullScreenCover(item: binding) { pres in
+            HtmlArtifactPreviewOverlay(title: pres.title, mediaURL: pres.url, onClose: { router.htmlPreview = nil })
+                .environment(\.palette, palette)
+                .environment(\.hubCompact, compact)
+                .environment(\.hubVerticalCompact, verticalCompact)
+                .environment(hub)
+                .tint(palette.accent)
+                .buttonBorderShape(.capsule)
+                .font(AppFont.font(.body))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+                .environment(\.colorScheme, resolvedScheme)
+        }
+    }
+}
+#endif
 struct RootView: View {
     var regressionConfig: RegressionLaunchConfig? = nil
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var vsc
+    #endif
     @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
         #if os(macOS)
         let compact = false
+        let verticalCompact = false
         let macStage = true
         #else
         let compact = hsc == .compact
+        let verticalCompact = vsc == .compact
         let macStage = false
         #endif
         @Bindable var r = router
@@ -1832,7 +1890,7 @@ struct RootView: View {
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, hub.connState == .connecting else { return }
             showDelayedConnecting = true
-        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubDesktopStageOccluded, router.desktop != nil).environment(\.colorScheme, resolvedScheme)
+        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubVerticalCompact, verticalCompact).environment(\.hubDesktopStageOccluded, router.desktop != nil).environment(\.colorScheme, resolvedScheme)
         .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(\.pebbleStageAnimationsActive, windowVisible && appActive).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: router.preferredColumn) { _, col in
@@ -1841,8 +1899,9 @@ struct RootView: View {
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
         .fullScreenCover(item: $r.desktop) { pres in
-            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(\.pebbleStageAnimationsActive, windowVisible && appActive).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
+            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubVerticalCompact, verticalCompact).environment(\.hubWindowVisible, windowVisible).environment(\.hubAppActive, appActive).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(\.pebbleStageAnimationsActive, windowVisible && appActive).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
         }
+        .modifier(RootHtmlPreviewCoverModifier(palette: palette, compact: compact, verticalCompact: verticalCompact, resolvedScheme: resolvedScheme))
         #endif
         .onChange(of: hub.pendingStageOpen) { _, ev in
             guard let ev else { return }
@@ -1852,6 +1911,7 @@ struct RootView: View {
             if gate {
                 router.sheet = nil
                 router.desktop = nil
+                router.htmlPreview = nil
                 router.closeBot()
             } else {
                 applyPendingDeepLinkIfReady(compact: compact)
