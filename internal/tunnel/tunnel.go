@@ -246,7 +246,17 @@ type trackedTailcatConn struct {
 
 func (c *trackedTailcatConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	zzIf(n > 0 && c.m.activeGen.Load() == c.gen, func() { c.m.lastReadUnixNs.Store(time.Now().UnixNano()) })
+	if n > 0 && c.m.recentTrafficWindow > 0 && c.m.activeGen.Load() == c.gen {
+		interval := c.m.recentTrafficWindow / 4
+		if interval > 250*time.Millisecond {
+			interval = 250 * time.Millisecond
+		}
+		now := time.Now().UnixNano()
+		prev := c.m.lastReadUnixNs.Load()
+		if prev == 0 || now-prev >= int64(interval) {
+			c.m.lastReadUnixNs.Store(now)
+		}
+	}
 	return n, err
 }
 func (c *trackedTailcatConn) Close() error {
@@ -621,7 +631,9 @@ func Forward(ctx context.Context, link, localAddr string, ready func(localURL st
 		return err
 	}
 	defer ln.Close()
-	go func() { <-ctx.Done(); ln.Close() }()
+	fwdCtx, cancelFwd := context.WithCancel(ctx)
+	defer cancelFwd()
+	go func() { <-fwdCtx.Done(); _ = ln.Close() }()
 	dial, closeClient, err := Connect(ctx, link)
 	if err != nil {
 		return err
@@ -641,10 +653,10 @@ func ServeForward(ctx context.Context, ln net.Listener, dial func(context.Contex
 				_ = tc.SetNoDelay(true)
 			}
 			dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
 			remote, err := dial(dctx)
+			cancel()
 			if err != nil {
-				c.Close()
+				_ = c.Close()
 				return
 			}
 			tailcat.ProxyConns(c, remote)

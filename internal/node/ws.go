@@ -2498,11 +2498,13 @@ func (r *Registry) expireGrace(nodeID string, targetEntry *nodeEntry) {
 	r.notify()
 }
 func (r *Registry) sendWSFrameToNode(ctx context.Context, nodeID, frameType string, payload any) error {
-	r.mu.Lock()
+	r.mu.RLock()
 	e, ok := r.nodes[nodeID]
 	var wsc *wsConn
-	zzIf(ok, func() { wsc = e.ws })
-	r.mu.Unlock()
+	if ok {
+		wsc = e.ws
+	}
+	r.mu.RUnlock()
 	if wsc == nil {
 		return fmt.Errorf("node %q is not connected via WebSocket", nodeID)
 	}
@@ -2525,7 +2527,7 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 		nodeID string
 		wsc    *wsConn
 	}
-	r.mu.Lock()
+	r.mu.RLock()
 	var targets []target
 	for id, e := range r.nodes {
 		if id == exclude || e.ws == nil || !e.connected || e.info.IsIncompatible() {
@@ -2538,9 +2540,11 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 				break
 			}
 		}
-		zzIf(matched, func() { targets = append(targets, target{nodeID: id, wsc: e.ws}) })
+		if matched {
+			targets = append(targets, target{nodeID: id, wsc: e.ws})
+		}
 	}
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	if len(targets) == 0 {
 		return 0
 	}
