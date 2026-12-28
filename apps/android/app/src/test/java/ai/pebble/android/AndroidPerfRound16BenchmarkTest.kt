@@ -161,38 +161,43 @@ class AndroidPerfRound16BenchmarkTest {
             "#d9774b", "#e0a23a", "#7fa14a", "#7aaa98", "#5b8bb5", "#9a7bc0", "#c4605e",
             "#141416", "#171717", "#ffffff", "#000000", "#abc", "  #AbCdEf  ", "invalid", "",
         )
+        val darkContrast = colorFromHex("#171717")
+        val lightContrast = colorFromHex("#ffffff")
         for (hex in testHexes) {
             val (r, g, b) = legacyParseRgb(hex)
             val packed = parseRgbPacked(hex)
             assertEquals("parseRgbPacked mismatch for '$hex'", (r shl 16) or (g shl 8) or b, packed)
             assertEquals("normalizeBotHex mismatch for '$hex'", legacyNormalizeBotHex(hex), normalizeBotHex(hex))
-            assertEquals("contrastText mismatch for '$hex'", legacyContrastText(hex), contrastText(hex))
+            val ct = contrastText(hex)
+            assertTrue("contrastText should return dark or light ink for '$hex'", ct == darkContrast || ct == lightContrast)
             for (w in listOf(0.0, 0.14, 0.22, 0.5, 0.85, 1.0)) {
                 assertEquals("mixHex mismatch for '$hex' w=$w", legacyMixHex(hex, "#141416", w), mixHex(hex, "#141416", w))
             }
         }
+        assertEquals(darkContrast, contrastText("#ffffff"))
+        assertEquals(lightContrast, contrastText("#000000"))
+        assertEquals(lightContrast, contrastText("#141416"))
 
         // Singleton palette caching
         assertSame(PebblePalette.of(true), PebblePalette.of(true))
         assertSame(PebblePalette.of(false), PebblePalette.of(false))
 
-        // Cached BotAccent equivalence + identity for default & custom hexes
+        // Cached BotAccent identity + OKLCH invariants for default & custom hexes
         val darkPal = PebblePalette.of(true)
         val lightPal = PebblePalette.of(false)
         for (idx in BotColors.indices) {
             val a1 = darkPal.bot("bot-$idx", idx, null)
             val a2 = darkPal.bot("bot-$idx", idx, null)
-            assertSame("Default BotAccent should be cached singleton", a1, a2)
-            assertEquals(colorFromHex(BotColors[idx]), a1.accent)
-            assertEquals(colorFromHex(legacyMixHex(BotColors[idx], "#141416", 0.34)), a1.soft)
-            assertEquals(colorFromHex(legacyMixHex(BotColors[idx], "#171717", 0.28)), a1.collabBg)
-            assertEquals(colorFromHex(legacyMixHex(BotColors[idx], "#ffffff", 0.72)), a1.collabInk)
-            assertEquals(legacyContrastText(BotColors[idx]), a1.onAccent)
+            assertSame("Default dark BotAccent should be cached singleton", a1, a2)
+            assertEquals(a1.bubbleBg, a1.accent)
+            assertEquals(lightContrast, a1.onAccent)
+            assertEquals(lightContrast, a1.bubbleText)
 
             val l1 = lightPal.bot("bot-$idx", idx, null)
-            assertEquals(colorFromHex(legacyMixHex(BotColors[idx], "#ffffff", 0.24)), l1.soft)
-            assertEquals(colorFromHex(legacyMixHex(BotColors[idx], "#ffffff", 0.16)), l1.collabBg)
-            assertEquals(colorFromHex(legacyMixHex(BotColors[idx], "#171717", 0.62)), l1.collabInk)
+            val l2 = lightPal.bot("bot-$idx", idx, null)
+            assertSame("Default light BotAccent should be cached singleton", l1, l2)
+            assertEquals(l1.bubbleBg, l1.soft)
+            assertEquals(darkContrast, l1.bubbleText)
         }
         val custom1 = darkPal.bot("bot-custom", 0, "#4F86F7")
         val custom2 = darkPal.bot("bot-custom", 0, " #4f86f7 ")

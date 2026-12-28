@@ -727,8 +727,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let lightRow = EquatableTimelineRow(
             row: cachedRow,
             isDark: false,
-            soft: lightPal.soft,
-            accentColor: lightPal.accent,
+            soft: lightPal.bubbleBg,
+            bubbleText: lightPal.bubbleText,
+            accentColor: lightPal.ink,
             botId: "flint",
             botName: "Flint",
             botColor: "#5b8bb5",
@@ -749,8 +750,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let lightRowCopy = EquatableTimelineRow(
             row: cachedRow,
             isDark: false,
-            soft: lightPal.soft,
-            accentColor: lightPal.accent,
+            soft: lightPal.bubbleBg,
+            bubbleText: lightPal.bubbleText,
+            accentColor: lightPal.ink,
             botId: "flint",
             botName: "Flint",
             botColor: "#5b8bb5",
@@ -771,8 +773,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let darkRow = EquatableTimelineRow(
             row: cachedRow,
             isDark: true,
-            soft: darkPal.soft,
-            accentColor: darkPal.accent,
+            soft: darkPal.bubbleBg,
+            bubbleText: darkPal.bubbleText,
+            accentColor: darkPal.ink,
             botId: "flint",
             botName: "Flint",
             botColor: "#5b8bb5",
@@ -793,8 +796,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let altSoftRow = EquatableTimelineRow(
             row: cachedRow,
             isDark: true,
-            soft: altDarkPal.soft,
-            accentColor: altDarkPal.accent,
+            soft: altDarkPal.bubbleBg,
+            bubbleText: altDarkPal.bubbleText,
+            accentColor: altDarkPal.ink,
             botId: "flint",
             botName: "Flint",
             botColor: "#5b8bb5",
@@ -933,8 +937,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                     EquatableTimelineRow(
                         row: row,
                         isDark: palette.dark,
-                        soft: pal.soft,
-                        accentColor: pal.accent,
+                        soft: pal.bubbleBg,
+                        bubbleText: pal.bubbleText,
+                        accentColor: pal.ink,
                         botId: "flint",
                         botName: "Flint",
                         botColor: "#5b8bb5",
@@ -1023,7 +1028,8 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
 
         model.isDark = true
         let darkLum = sampleBubbleFillLuminance()
-        XCTAssertLessThan(darkLum, 0.35, "Dark mode user bubble background must switch to dark tint immediately (got lum=\(darkLum))")
+        XCTAssertLessThan(darkLum, 0.55, "Dark mode user bubble background must switch to vivid dark OKLCH fill immediately (got lum=\(darkLum))")
+        XCTAssertGreaterThan(lightLum - darkLum, 0.30, "Light vs dark user bubble luminance delta should reflect immediate re-render (light=\(lightLum), dark=\(darkLum))")
     }
 
     @Observable
