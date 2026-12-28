@@ -355,8 +355,7 @@
     "vaultMatchEnriched": "Дополнить",
     "vaultMatchIdentical": "Совпадает",
     "vaultMatchNew": "Новое",
-    "vaultMergedFields": "Добавляет: {fields}",
-    "vaultOtpSteamLive": "Steam Guard ({seconds}с)"
+    "vaultMergedFields": "Добавляет: {fields}"
   },
   "native": {
     "aaInput": "Ввод текста",
@@ -731,6 +730,7 @@
     "vaultFieldPasskeyGenerate": "Создать новую пару ключей Passkey",
     "vaultFieldPasskeyPrivateKey": "Закрытый ключ Passkey (PKCS#8 PEM)",
     "vaultImportSourceIcloud": "Пароли Apple / iCloud",
+    "vaultOtpSteamLive": "Steam Guard ({seconds}с)",
     "voiceAutoFallback": "Переходить на системный движок при ошибке",
     "voiceAutoSendAfterDictate": "Автоотправка после диктовки",
     "voiceEngineLabel": "Движок распознавания",
@@ -970,8 +970,7 @@
       "vaultBadgeRecovery": "Коды восст.",
       "vaultExportFormatCxf": "FIDO CXF: ключи доступа и логины (.json)",
       "vaultFieldOtpType": "Тип 2FA",
-      "vaultImportFormatCxf": "FIDO CXF / Пароли Apple (.json)",
-      "vaultOtpHotpLabel": "HOTP (#{counter})"
+      "vaultImportFormatCxf": "FIDO CXF / Пароли Apple (.json)"
     }
   },
   "shared": {
@@ -3296,7 +3295,8 @@
     "vaultLastUsed": "Использовано: {actor}",
     "vaultMcpSnippetLabel": "Фрагмент конфигурации MCP",
     "vaultNotSupported": "Подключённый узел пока не поддерживает Хранилище.",
-    "vaultOtpHotpLabel": "Код HOTP",
+    "vaultOtpHotpLabel": "HOTP (#{counter})",
+    "vaultOtpNextBtn": "След. код",
     "vaultPasskeySignCount": "Подписей: {count}",
     "vaultPreviewBtn": "Предпросмотр",
     "vaultPrivateKey": "Закрытый ключ",
@@ -4036,7 +4036,6 @@
     "vaultImportStatusIdentical": "Совпадает",
     "vaultImportStatusNew": "Новое",
     "vaultImportSummaryDetail": "Обнаружен формат {format}: всего {total} · новых: {added} · дополнено: {enriched} · совпадений: {identical} · конфликтов: {conflicts}",
-    "vaultOtpNextBtn": "След. код",
     "vaultSourceBadge": "Из {source}",
     "voiceWebLocalNoteDesc": "Локальные модели CoreML/ONNX и системные жесты диктовки настраиваются в приложениях Pebble для iOS, macOS и Android. В веб-версии укажите выше свой ASR API для голосового ввода в чате.",
     "voiceWebLocalNoteTitle": "Локальная диктовка"

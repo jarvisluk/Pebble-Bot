@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.settings
-import android.net.Uri; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
+import android.net.Uri; import android.os.SystemClock; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.animation.AnimatedContent; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateColorAsState; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.animation.togetherWith; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults; import androidx.compose.material3.Icon; import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultExportResult; import ai.pebble.android.data.containsIgnoreCaseAsciiFast
+import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableLongStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultExportResult; import ai.pebble.android.data.VaultOTPCountdownAnchor; import ai.pebble.android.data.containsIgnoreCaseAsciiFast
 import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultInstallAgentResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.data.VaultAccessGate; import ai.pebble.android.data.VaultBiometricAuthHelper; import ai.pebble.android.data.VaultBiometricSessionCache; import ai.pebble.android.data.VaultBiometricToggleGuard; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext
 internal enum class VaultFilter(val raw: String, val labelKey: String) {
     ALL("all", "vaultFilterAll"),
@@ -139,10 +139,37 @@ internal fun formatVaultEnvText(env: Map<String, String>?): String {
 }
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class) @Composable
 fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
-    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
+    val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); val biometricToggleGuard = remember { VaultBiometricToggleGuard() }; var biometricAuthError by remember { mutableStateOf("") }; var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; val otpAnchors = remember { mutableStateMapOf<String, VaultOTPCountdownAnchor>() }; var otpNowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }; val refreshingOtpIds = remember { mutableStateMapOf<String, Boolean>() }; var advancingOtpId by remember { mutableStateOf<String?>(null) }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
+    fun storeRevealedItem(rev: VaultRevealedItem, nowMs: Long = SystemClock.elapsedRealtime()) {
+        revealedMap[rev.item.id] = rev
+        if (rev.isTimeBasedOtp()) {
+            val rem = rev.totpRemainingSec ?: rev.resolvedOtpPeriod()
+            otpAnchors[rev.item.id] = VaultOTPCountdownAnchor(
+                initialRemainingSec = rem,
+                period = rev.resolvedOtpPeriod(),
+                fetchedAtMs = nowMs,
+            )
+        } else {
+            otpAnchors.remove(rev.item.id)
+        }
+        otpNowMs = nowMs
+    }
+    fun clearRevealedItem(id: String) {
+        revealedMap.remove(id)
+        otpAnchors.remove(id)
+        refreshingOtpIds.remove(id)
+        if (advancingOtpId == id) advancingOtpId = null
+    }
+    fun clearAllRevealedItems() {
+        revealedMap.clear()
+        otpAnchors.clear()
+        refreshingOtpIds.clear()
+        advancingOtpId = null
+    }
+    LaunchedEffect(store.activeServer?.id) {
+        clearAllRevealedItems()
+    }
     LaunchedEffect(store.isConnected, store.activeServer?.id, store.vaultRefreshSeq) { if (!store.isConnected || !store.supports("vault")) return@LaunchedEffect; runCatching { store.refreshVault(quiet = store.vaultItems.isNotEmpty()) }.onFailure { err -> onError(err.message ?: "") }; runCatching { store.refreshNodes() } }
-    val hasRevealedTotp by remember { derivedStateOf { revealedMap.values.any { it.item.hasTotp } } }
-    LaunchedEffect(hasRevealedTotp) { if (!hasRevealedTotp) return@LaunchedEffect; while (true) { delay(5000); val ids = revealedMap.values.filter { it.item.hasTotp }.map { it.item.id }; if (ids.isEmpty()) break; for (id in ids) { runCatching { store.revealVaultItem(id) }.getOrNull()?.let { fresh -> if (revealedMap.containsKey(id)) { revealedMap[id] = fresh } } } } }
     if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; if (!store.supports("vault")) { SectionCard { Text(text = store.t("vaultNotSupported"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }
     val lifecycleOwner = LocalLifecycleOwner.current
     val vaultAccessGate = remember {
@@ -177,7 +204,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                     isLifecycleResumed = false
                     if (store.vaultBiometricLockEnabled && !vaultAccessGate.isAuthenticating) {
                         vaultAccessGate.handleAppBackgrounded()
-                        revealedMap.clear()
+                        clearAllRevealedItems()
                         vaultGateTick += 1
                     }
                 }
@@ -207,6 +234,61 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
             },
             onStateChanged = { vaultGateTick += 1 },
         )
+    }
+    val hasRevealedTimeBasedOtp by remember {
+        derivedStateOf { revealedMap.values.any { it.isTimeBasedOtp() } }
+    }
+    LaunchedEffect(hasRevealedTimeBasedOtp, store.isConnected, isVaultAccessLocked, isLifecycleResumed) {
+        if (!hasRevealedTimeBasedOtp || !store.isConnected || isVaultAccessLocked || !isLifecycleResumed) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            otpNowMs = now
+            val dueIds = revealedMap.entries
+                .filter { (id, rev) ->
+                    rev.isTimeBasedOtp() &&
+                        refreshingOtpIds[id] != true &&
+                        (otpAnchors[id]?.needsRefresh(now) ?: true)
+                }
+                .map { it.key }
+            for (id in dueIds) {
+                refreshingOtpIds[id] = true
+                launch {
+                    try {
+                        val res = store.fetchVaultOTP(itemId = id, advanceCounter = false)
+                        val current = revealedMap[id]
+                        if (current != null) {
+                            val doneAt = SystemClock.elapsedRealtime()
+                            val updated = current.applyingOTPResult(res, advancedCounter = false)
+                            revealedMap[id] = updated
+                            val rem = res.remainingSec ?: updated.resolvedOtpPeriod()
+                            otpAnchors[id] = VaultOTPCountdownAnchor(
+                                initialRemainingSec = rem,
+                                period = res.period ?: updated.resolvedOtpPeriod(),
+                                fetchedAtMs = doneAt,
+                                retryAfterMs = if (rem <= 0) doneAt + 1_000L else null,
+                            )
+                            otpNowMs = doneAt
+                        }
+                    } catch (_: Throwable) {
+                        if (revealedMap.containsKey(id)) {
+                            val failAt = SystemClock.elapsedRealtime()
+                            val period = otpAnchors[id]?.safePeriod ?: revealedMap[id]?.resolvedOtpPeriod() ?: 30
+                            otpAnchors[id] = VaultOTPCountdownAnchor(
+                                initialRemainingSec = 0,
+                                period = period,
+                                fetchedAtMs = failAt,
+                                retryAfterMs = failAt + 2_000L,
+                            )
+                        }
+                    } finally {
+                        refreshingOtpIds.remove(id)
+                    }
+                }
+            }
+            delay(1000L)
+        }
     }
     if (isVaultAccessLocked) {
         SectionCard {
@@ -250,6 +332,26 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         else -> if (item.subkind == "os_password") store.t("vaultKindOsPassword") else store.t("vaultKindApiEnv")
     }
     fun copyValue(text: String) { if (text.isEmpty()) return; copyToClipboard(context, text); onError(""); onSaved(store.t("copied")) }
+    fun handleAdvanceHotp(item: VaultItemSummary) {
+        if (advancingOtpId == item.id) return
+        advancingOtpId = item.id
+        scope.launch {
+            try {
+                val res = store.fetchVaultOTP(itemId = item.id, advanceCounter = true)
+                revealedMap[item.id]?.let { current ->
+                    revealedMap[item.id] = current.applyingOTPResult(res, advancedCounter = true)
+                }
+                onError("")
+                runCatching { store.refreshVault(quiet = true) }
+            } catch (err: Throwable) {
+                onError(err.message ?: "")
+            } finally {
+                if (advancingOtpId == item.id) {
+                    advancingOtpId = null
+                }
+            }
+        }
+    }
     val subTabs = remember(store.langRevision) { listOf(VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"), VaultSubTab.BRIDGE to store.t("vaultSubBridge")) }
     ai.pebble.android.ui.theme.PebbleSegmentedSelector(options = subTabs, selected = router.vaultSubTab, onSelect = { router.vaultSubTab = it })
     if (router.vaultSubTab == VaultSubTab.BRIDGE) {
@@ -403,7 +505,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                                     if (item.kind == "ssh_key" && !item.sshPublicKey.isNullOrBlank()) { OutlinedButton(onClick = { copyValue(item.sshPublicKey) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("vaultCopyPub"), fontSize = PebbleFont.caption, color = p.text) } }
                                     OutlinedButton(
                                         onClick = {
-                                            if (revealed != null) { revealedMap.remove(item.id) } else {
+                                            if (revealed != null) { clearRevealedItem(item.id) } else {
                                                 VaultBiometricAuthHelper.authenticateIfNeeded(
                                                     context = context,
                                                     requireLock = store.vaultBiometricLockEnabled,
@@ -414,7 +516,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                                                         revealingId = item.id
                                                         scope.launch {
                                                             runCatching { store.revealVaultItem(item.id) }
-                                                                .onSuccess { revealedMap[item.id] = it }
+                                                                .onSuccess { storeRevealedItem(it) }
                                                                 .onFailure { onError(it.message ?: "") }
                                                             revealingId = null
                                                         }
@@ -439,7 +541,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                                                     onConfirm = {
                                                         scope.launch {
                                                             runCatching { store.deleteVaultItem(item.id) }
-                                                                .onSuccess { revealedMap.remove(item.id); onError(""); onSaved(store.t("vaultDeletedToast")) }
+                                                                .onSuccess { clearRevealedItem(item.id); onError(""); onSaved(store.t("vaultDeletedToast")) }
                                                                 .onFailure { onError(it.message ?: "") }
                                                         }
                                                     },
@@ -455,7 +557,16 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                                     exit = shrinkVertically(PebbleMotion.fastTween(reducedMotion)) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
                                 ) {
                                     if (revealed != null) {
-                                        VaultRevealedCard(store = store, revealed = revealed, onCopy = ::copyValue)
+                                        VaultRevealedCard(
+                                            store = store,
+                                            revealed = revealed,
+                                            otpAnchor = otpAnchors[item.id],
+                                            otpNowMs = otpNowMs,
+                                            isRefreshingOtp = refreshingOtpIds[item.id] == true,
+                                            isAdvancingHotp = advancingOtpId == item.id,
+                                            onAdvanceHotp = { handleAdvanceHotp(item) },
+                                            onCopy = ::copyValue,
+                                        )
                                     }
                                 }
                             }
@@ -492,7 +603,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                                 onCommit = { confirmed ->
                                     store.setVaultBiometricLockEnabled(confirmed)
                                     biometricAuthError = ""
-                                    if (confirmed) revealedMap.clear()
+                                    if (confirmed) clearAllRevealedItems()
                                 },
                                 onCancelled = { errMsg ->
                                     biometricAuthError = errMsg.ifBlank { store.t("vaultBiometricCancelled") }
@@ -514,11 +625,11 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
             editingItem = editingItem,
             onDismiss = { showEditor = false },
             onSavedItem = { savedItem -> showEditor = false
-                revealedMap.remove(savedItem.id); onError(""); onSaved(store.t("vaultSavedToast"))
+                clearRevealedItem(savedItem.id); onError(""); onSaved(store.t("vaultSavedToast"))
                 if (editingItem == null && savedItem.kind == "ssh_key" && !savedItem.sshPublicKey.isNullOrBlank()) {
                     scope.launch {
                         runCatching { store.revealVaultItem(savedItem.id) }
-                            .onSuccess { revealedMap[savedItem.id] = it }
+                            .onSuccess { storeRevealedItem(it) }
                     }
                 }
             },
@@ -531,16 +642,32 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         VaultExportBottomSheet(store = store, onDismiss = { showExportSheet = false }, onExportReady = { res -> showExportSheet = false; pendingExportContent = res.content; saveExportLauncher.launch(res.filename.ifBlank { "backup.pebble-vault" }) })
     }
 }
-@Composable private fun VaultRevealedCard(store: PebbleStore, revealed: VaultRevealedItem, onCopy: (String) -> Unit) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VaultRevealedCard(
+    store: PebbleStore,
+    revealed: VaultRevealedItem,
+    otpAnchor: VaultOTPCountdownAnchor?,
+    otpNowMs: Long,
+    isRefreshingOtp: Boolean,
+    isAdvancingHotp: Boolean,
+    onAdvanceHotp: () -> Unit,
+    onCopy: (String) -> Unit,
+) {
     val p = LocalPalette.current
     Column(modifier = Modifier .fillMaxWidth() .clip(PebbleDimens.rowShape) .background(p.s1) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
         revealed.totpCode?.takeIf { it.isNotBlank() }?.let { code ->
-            val otpLabel = if ((revealed.otpType ?: revealed.item.otpType)?.lowercase() == "hotp") {
-                store.t("vaultOtpHotpLabel")
-            } else {
-                store.t("vaultTotpLive", mapOf("seconds" to (revealed.totpRemainingSec ?: 0)))
-            }
-            VaultSecretRow(label = otpLabel, value = code, copyTitle = store.t("vaultCopyTotp"), emphasize = true, onCopy = { onCopy(code) })
+            VaultOtpRow(
+                store = store,
+                revealed = revealed,
+                code = code,
+                otpAnchor = otpAnchor,
+                otpNowMs = otpNowMs,
+                isRefreshingOtp = isRefreshingOtp,
+                isAdvancingHotp = isAdvancingHotp,
+                onAdvanceHotp = onAdvanceHotp,
+                onCopy = { onCopy(code) },
+            )
         }
         revealed.secret.password?.takeIf { it.isNotEmpty() }?.let { pw -> VaultSecretRow(label = store.t("vaultFieldPassword"), value = pw, copyTitle = store.t("copy"), onCopy = { onCopy(pw) }) }
         revealed.secret.recoveryCodes?.takeIf { it.isNotEmpty() }?.let { codes -> VaultSecretRow(label = store.t("vaultRecoveryCodesLabel", mapOf("count" to codes.size)), value = codes.joinToString(", "), copyTitle = store.t("copy"), onCopy = { onCopy(codes.joinToString("\n")) }) }
@@ -552,6 +679,171 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         revealed.item.sshPublicKey?.takeIf { it.isNotBlank() }?.let { pub -> VaultSecretRow(label = store.t("vaultPublicKey"), value = pub, copyTitle = store.t("copy"), onCopy = { onCopy(pub) }) }
         revealed.secret.privateKey?.takeIf { it.isNotBlank() }?.let { priv -> val preview = remember(priv) { priv.lineSequence().take(2).joinToString(" ") + "…" }; VaultSecretRow(label = store.t("vaultPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(priv) }) }
         revealed.secret.note?.takeIf { it.isNotBlank() }?.let { note -> Text(text = note, color = p.text2, fontSize = PebbleFont.caption) }
+    }
+}
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VaultOtpRow(
+    store: PebbleStore,
+    revealed: VaultRevealedItem,
+    code: String,
+    otpAnchor: VaultOTPCountdownAnchor?,
+    otpNowMs: Long,
+    isRefreshingOtp: Boolean,
+    isAdvancingHotp: Boolean,
+    onAdvanceHotp: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val reducedMotion = rememberPebbleReducedMotion()
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1400L)
+            copied = false
+        }
+    }
+    val copyColor by animateColorAsState(
+        targetValue = if (copied) p.sageInk else p.text,
+        animationSpec = PebbleMotion.fastTween(reducedMotion),
+        label = "vault_otp_copy_color",
+    )
+    val activeOtpType = revealed.normalizedOtpType()
+    if (activeOtpType == "hotp") {
+        val label = store.t("vaultOtpHotpLabel", mapOf("counter" to revealed.resolvedOtpCounter()))
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+                AnimatedContent(
+                    targetState = code,
+                    transitionSpec = {
+                        fadeIn(PebbleMotion.viewTween(reducedMotion)) togetherWith fadeOut(PebbleMotion.fastTween(reducedMotion))
+                    },
+                    label = "vault_hotp_code",
+                ) { currentCode ->
+                    SelectionContainer {
+                        Text(
+                            text = currentCode,
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = MonoFont,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onAdvanceHotp,
+                    enabled = !isAdvancingHotp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    LoadingContent(loading = isAdvancingHotp, color = p.text) {
+                        Text(store.t("vaultOtpNextBtn"), fontSize = PebbleFont.caption, color = p.text)
+                    }
+                }
+                TextButton(onClick = { onCopy(); copied = true }) {
+                    Text(store.t("vaultCopyTotp"), fontSize = PebbleFont.caption, color = copyColor)
+                }
+            }
+        }
+    } else {
+        val remainingSec = otpAnchor?.remainingSeconds(otpNowMs) ?: (revealed.totpRemainingSec ?: 0)
+        val rawProgress = otpAnchor?.progress(otpNowMs)
+            ?: (remainingSec.toFloat() / revealed.resolvedOtpPeriod().toFloat()).coerceIn(0f, 1f)
+        val isLow = remainingSec <= 5
+        val label = if (activeOtpType == "steam") {
+            store.t("vaultOtpSteamLive", mapOf("seconds" to remainingSec))
+        } else {
+            store.t("vaultTotpLive", mapOf("seconds" to remainingSec))
+        }
+        val labelColor by animateColorAsState(
+            targetValue = if (isLow) p.danger else p.mute,
+            animationSpec = PebbleMotion.fastTween(reducedMotion),
+            label = "vault_totp_label_color",
+        )
+        val ringColor by animateColorAsState(
+            targetValue = if (isLow) p.danger else p.accent,
+            animationSpec = PebbleMotion.fastTween(reducedMotion),
+            label = "vault_totp_ring_color",
+        )
+        val animatedProgress by animateFloatAsState(
+            targetValue = rawProgress,
+            animationSpec = PebbleMotion.viewTween(reducedMotion),
+            label = "vault_totp_progress",
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    color = labelColor,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isRefreshingOtp) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = ringColor,
+                            trackColor = p.s2,
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            progress = { animatedProgress },
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = ringColor,
+                            trackColor = p.s2,
+                        )
+                    }
+                    AnimatedContent(
+                        targetState = code,
+                        transitionSpec = {
+                            fadeIn(PebbleMotion.viewTween(reducedMotion)) togetherWith fadeOut(PebbleMotion.fastTween(reducedMotion))
+                        },
+                        label = "vault_totp_code",
+                    ) { currentCode ->
+                        SelectionContainer {
+                            Text(
+                                text = currentCode,
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = MonoFont,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = { onCopy(); copied = true }) {
+                Text(store.t("vaultCopyTotp"), fontSize = PebbleFont.caption, color = copyColor)
+            }
+        }
     }
 }
 @Composable private fun VaultSecretRow(label: String, value: String, copyTitle: String, emphasize: Boolean = false, onCopy: () -> Unit) {

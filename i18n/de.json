@@ -355,8 +355,7 @@
     "vaultMatchEnriched": "Ergänzen",
     "vaultMatchIdentical": "Identisch",
     "vaultMatchNew": "Neu",
-    "vaultMergedFields": "Ergänzt: {fields}",
-    "vaultOtpSteamLive": "Steam Guard ({seconds}s)"
+    "vaultMergedFields": "Ergänzt: {fields}"
   },
   "native": {
     "aaInput": "Texteingabe",
@@ -731,6 +730,7 @@
     "vaultFieldPasskeyGenerate": "Neues Passkey-Schlüsselpaar erzeugen",
     "vaultFieldPasskeyPrivateKey": "Passkey-Privatschlüssel (PKCS#8 PEM)",
     "vaultImportSourceIcloud": "Apple Passwörter / iCloud",
+    "vaultOtpSteamLive": "Steam Guard ({seconds}s)",
     "voiceAutoFallback": "Bei Fehler auf System-Engine ausweichen",
     "voiceAutoSendAfterDictate": "Nach Diktat automatisch senden",
     "voiceEngineLabel": "Erkennungs-Engine",
@@ -973,8 +973,7 @@
       "vaultBadgeRecovery": "Wiederherstellungscodes",
       "vaultExportFormatCxf": "FIDO CXF Passkeys & Zugangsdaten (.json)",
       "vaultFieldOtpType": "2FA-Typ",
-      "vaultImportFormatCxf": "FIDO CXF / Apple Passwörter (.json)",
-      "vaultOtpHotpLabel": "HOTP (#{counter})"
+      "vaultImportFormatCxf": "FIDO CXF / Apple Passwörter (.json)"
     }
   },
   "shared": {
@@ -3299,7 +3298,8 @@
     "vaultLastUsed": "Genutzt von {actor}",
     "vaultMcpSnippetLabel": "MCP-Server-Konfigurationssnippet",
     "vaultNotSupported": "Der verbundene Host unterstützt den Zugangsdaten-Vault noch nicht.",
-    "vaultOtpHotpLabel": "HOTP-Code",
+    "vaultOtpHotpLabel": "HOTP (#{counter})",
+    "vaultOtpNextBtn": "Nächster Code",
     "vaultPasskeySignCount": "Signaturen: {count}",
     "vaultPreviewBtn": "Importvorschau",
     "vaultPrivateKey": "Privatschlüssel",
@@ -4039,7 +4039,6 @@
     "vaultImportStatusIdentical": "Identisch",
     "vaultImportStatusNew": "Neu",
     "vaultImportSummaryDetail": "Erkannt: {format}: {total} gesamt · {added} neu · {enriched} ergänzt · {identical} identisch · {conflicts} Konflikte",
-    "vaultOtpNextBtn": "Nächster Code",
     "vaultSourceBadge": "Von {source}",
     "voiceWebLocalNoteDesc": "Lokale CoreML/ONNX-Modelle und System-Diktiergesten werden in den Pebble-Apps für iOS, macOS und Android konfiguriert. Im Web oben eine eigene ASR-API einrichten, um direkt im Chat zu diktieren.",
     "voiceWebLocalNoteTitle": "Lokales Diktat"

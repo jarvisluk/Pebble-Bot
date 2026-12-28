@@ -1359,7 +1359,127 @@ struct VaultItemSummary: Codable, Identifiable, Hashable {
     var otpType: String? = nil; var otpCounter: UInt64? = nil; var hasRecoveryCodes: Bool? = nil; var externalSource: String? = nil
     var keyId: String?; var pqProtected: Bool?; var originHost: String?; var originPeerId: String?; var lastUsedAt: String?; var lastUsedBy: String?; var usageCount: Int?; var createdAt: String?; var updatedAt: String?
 }
-struct VaultRevealedItem: Codable, Hashable { var item: VaultItemSummary; var secret: VaultSecretPayload; var totpCode: String?; var totpNextCode: String? = nil; var totpRemainingSec: Int?; var otpType: String? = nil }
+struct VaultRevealedItem: Codable, Hashable {
+    var item: VaultItemSummary
+    var secret: VaultSecretPayload
+    var totpCode: String?
+    var totpNextCode: String? = nil
+    var totpRemainingSec: Int?
+    var otpType: String? = nil
+
+    var normalizedOtpType: String {
+        let raw = (otpType ?? secret.otpType ?? item.otpType ?? "totp")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return raw.isEmpty ? "totp" : raw
+    }
+
+    var isHotp: Bool { normalizedOtpType == "hotp" }
+
+    var isTimeBasedOtp: Bool {
+        (item.hasTotp || !(totpCode ?? "").isEmpty) && !isHotp
+    }
+
+    var resolvedOtpPeriod: Int { max(1, secret.otpPeriod ?? 30) }
+
+    var resolvedOtpCounter: UInt64 { max(item.otpCounter ?? 0, secret.otpCounter ?? 0) }
+
+    func applyingOTPResult(_ result: VaultOTPResult, advancedCounter: Bool) -> VaultRevealedItem {
+        var updated = self
+        let rawType = (result.otpType ?? otpType ?? secret.otpType ?? item.otpType ?? "totp")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let resolvedType = rawType.isEmpty ? "totp" : rawType
+        updated.otpType = resolvedType
+        updated.item.otpType = resolvedType
+        updated.secret.otpType = resolvedType
+        if resolvedType == "hotp" && advancedCounter {
+            if let nextCode = result.nextCode, !nextCode.isEmpty {
+                updated.totpCode = nextCode
+                updated.totpNextCode = nil
+                let nextCounter = (result.counter ?? resolvedOtpCounter) &+ 1
+                updated.item.otpCounter = nextCounter
+                updated.secret.otpCounter = nextCounter
+            } else {
+                updated.totpCode = result.code
+                updated.totpNextCode = result.nextCode
+                let nextCounter = result.counter ?? (resolvedOtpCounter &+ 1)
+                updated.item.otpCounter = nextCounter
+                updated.secret.otpCounter = nextCounter
+            }
+            updated.totpRemainingSec = nil
+        } else {
+            updated.totpCode = result.code
+            updated.totpNextCode = result.nextCode
+            updated.totpRemainingSec = result.remainingSec
+            if let period = result.period, period > 0 {
+                updated.secret.otpPeriod = period
+            }
+            if resolvedType == "hotp", let counter = result.counter {
+                updated.item.otpCounter = counter
+                updated.secret.otpCounter = counter
+            }
+        }
+        return updated
+    }
+}
+struct VaultOTPRequest: Encodable, Hashable, Sendable {
+    var itemId: String? = nil
+    var url: String? = nil
+    var domain: String? = nil
+    var username: String? = nil
+    var advanceCounter: Bool? = nil
+}
+struct VaultOTPResult: Codable, Hashable, Sendable {
+    var itemId: String? = nil
+    var title: String? = nil
+    var otpType: String? = nil
+    var code: String
+    var nextCode: String? = nil
+    var remainingSec: Int? = nil
+    var period: Int? = nil
+    var counter: UInt64? = nil
+    var recoveryCodesCount: Int? = nil
+}
+struct VaultOTPCountdownAnchor: Equatable, Hashable, Sendable {
+    var initialRemainingSec: Int
+    var period: Int
+    var fetchedAtSeconds: TimeInterval
+    var retryAfterSeconds: TimeInterval? = nil
+
+    init(
+        initialRemainingSec: Int,
+        period: Int = 30,
+        fetchedAtSeconds: TimeInterval,
+        retryAfterSeconds: TimeInterval? = nil
+    ) {
+        self.initialRemainingSec = max(0, initialRemainingSec)
+        self.period = max(1, period)
+        self.fetchedAtSeconds = fetchedAtSeconds
+        self.retryAfterSeconds = retryAfterSeconds
+    }
+
+    func remainingSeconds(at nowSeconds: TimeInterval) -> Int {
+        if nowSeconds < fetchedAtSeconds {
+            return 0
+        }
+        let elapsed = Int(floor(nowSeconds - fetchedAtSeconds))
+        return max(0, initialRemainingSec - elapsed)
+    }
+
+    func progress(at nowSeconds: TimeInterval) -> Double {
+        let rem = remainingSeconds(at: nowSeconds)
+        return min(1.0, max(0.0, Double(rem) / Double(max(1, period))))
+    }
+
+    func needsRefresh(at nowSeconds: TimeInterval) -> Bool {
+        guard remainingSeconds(at: nowSeconds) <= 0 else { return false }
+        if let retryAfterSeconds, nowSeconds < retryAfterSeconds {
+            return false
+        }
+        return true
+    }
+}
 struct VaultAuditEntry: Codable, Identifiable, Hashable { var id: Int64; var itemId: String; var itemTitle: String; var actorKind: String; var actorId: String; var callerCwd: String?; var action: String; var createdAt: String }
 struct VaultStatus: Codable, Hashable { var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var passkeyCount: Int? = nil; var personalInfoCount: Int? = nil; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var recentAudit: [VaultAuditEntry]? }
 struct VaultConfigPatch: Encodable { var externalAgentEnabled: Bool?; var sshAgentSockEnabled: Bool? }

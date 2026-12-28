@@ -355,8 +355,7 @@
     "vaultMatchEnriched": "補完",
     "vaultMatchIdentical": "一致",
     "vaultMatchNew": "新規",
-    "vaultMergedFields": "追加：{fields}",
-    "vaultOtpSteamLive": "Steam Guard（{seconds}s）"
+    "vaultMergedFields": "追加：{fields}"
   },
   "native": {
     "aaInput": "テキスト入力",
@@ -731,6 +730,7 @@
     "vaultFieldPasskeyGenerate": "新しい Passkey キーペアを生成",
     "vaultFieldPasskeyPrivateKey": "Passkey 秘密鍵（PKCS#8 PEM）",
     "vaultImportSourceIcloud": "Apple パスワード / iCloud",
+    "vaultOtpSteamLive": "Steam Guard（{seconds}s）",
     "voiceAutoFallback": "エラー時にシステムエンジンへフォールバック",
     "voiceAutoSendAfterDictate": "音声入力後に自動送信",
     "voiceEngineLabel": "音声認識エンジン",
@@ -964,8 +964,7 @@
       "vaultBadgeRecovery": "リカバリーコード",
       "vaultExportFormatCxf": "FIDO CXF Passkey とログイン情報（.json）",
       "vaultFieldOtpType": "2FA の種類",
-      "vaultImportFormatCxf": "FIDO CXF / Apple パスワード（.json）",
-      "vaultOtpHotpLabel": "HOTP（#{counter} 回目）"
+      "vaultImportFormatCxf": "FIDO CXF / Apple パスワード（.json）"
     }
   },
   "shared": {
@@ -3290,7 +3289,8 @@
     "vaultLastUsed": "最終使用: {actor}",
     "vaultMcpSnippetLabel": "MCP サーバー設定スニペット",
     "vaultNotSupported": "接続先のホストはまだ認証情報 Vault に対応していません。",
-    "vaultOtpHotpLabel": "HOTP コード",
+    "vaultOtpHotpLabel": "HOTP（#{counter} 回目）",
+    "vaultOtpNextBtn": "次のコード",
     "vaultPasskeySignCount": "署名回数 {count}",
     "vaultPreviewBtn": "インポートをプレビュー",
     "vaultPrivateKey": "秘密鍵",
@@ -4030,7 +4030,6 @@
     "vaultImportStatusIdentical": "完全一致",
     "vaultImportStatusNew": "新規",
     "vaultImportSummaryDetail": "{format} を検出：計 {total} 件 · 新規 {added} · 補完 {enriched} · 一致 {identical} · 競合 {conflicts}",
-    "vaultOtpNextBtn": "次のコード",
     "vaultSourceBadge": "{source} から",
     "voiceWebLocalNoteDesc": "デバイス上の CoreML/ONNX モデルおよびシステム音声入力ジェスチャーは Pebble の iOS、macOS、Android アプリで設定します。Web 版では上記のカスタム ASR API を設定すると、チャットで直接音声入力できます。",
     "voiceWebLocalNoteTitle": "デバイス上の音声入力"

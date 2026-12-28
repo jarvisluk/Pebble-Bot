@@ -355,8 +355,7 @@
     "vaultMatchEnriched": "보완",
     "vaultMatchIdentical": "동일",
     "vaultMatchNew": "신규",
-    "vaultMergedFields": "추가 필드: {fields}",
-    "vaultOtpSteamLive": "Steam Guard ({seconds}초)"
+    "vaultMergedFields": "추가 필드: {fields}"
   },
   "native": {
     "aaInput": "텍스트 입력",
@@ -731,6 +730,7 @@
     "vaultFieldPasskeyGenerate": "새 Passkey 키 쌍 생성",
     "vaultFieldPasskeyPrivateKey": "Passkey 개인 키 (PKCS#8 PEM)",
     "vaultImportSourceIcloud": "Apple 암호 / iCloud",
+    "vaultOtpSteamLive": "Steam Guard ({seconds}초)",
     "voiceAutoFallback": "오류 시 시스템 엔진으로 자동 전환",
     "voiceAutoSendAfterDictate": "음성 인식 후 자동 전송",
     "voiceEngineLabel": "인식 엔진",
@@ -970,8 +970,7 @@
       "vaultBadgeRecovery": "복구 코드",
       "vaultExportFormatCxf": "FIDO CXF Passkey 및 로그인 (.json)",
       "vaultFieldOtpType": "2단계 인증 유형",
-      "vaultImportFormatCxf": "FIDO CXF / Apple 암호 (.json)",
-      "vaultOtpHotpLabel": "HOTP (#{counter})"
+      "vaultImportFormatCxf": "FIDO CXF / Apple 암호 (.json)"
     }
   },
   "shared": {
@@ -3296,7 +3295,8 @@
     "vaultLastUsed": "최근 사용: {actor}",
     "vaultMcpSnippetLabel": "MCP 서버 구성 스니펫",
     "vaultNotSupported": "연결된 호스트가 아직 자격 증명 Vault를 지원하지 않습니다.",
-    "vaultOtpHotpLabel": "HOTP 코드",
+    "vaultOtpHotpLabel": "HOTP (#{counter})",
+    "vaultOtpNextBtn": "다음 코드",
     "vaultPasskeySignCount": "서명 횟수 {count}",
     "vaultPreviewBtn": "가져오기 미리보기",
     "vaultPrivateKey": "개인 키",
@@ -4036,7 +4036,6 @@
     "vaultImportStatusIdentical": "동일함",
     "vaultImportStatusNew": "신규",
     "vaultImportSummaryDetail": "{format} 감지됨: 전체 {total}개 · 신규 {added} · 보강 {enriched} · 동일 {identical} · 충돌 {conflicts}",
-    "vaultOtpNextBtn": "다음 코드",
     "vaultSourceBadge": "{source} 출처",
     "voiceWebLocalNoteDesc": "온디바이스 CoreML/ONNX 모델과 시스템 음성 받아쓰기 제스처는 Pebble iOS, macOS 및 Android 앱에서 설정할 수 있습니다. 웹에서는 위에서 사용자 지정 ASR API를 설정하면 채팅에서 바로 음성 입력을 사용할 수 있습니다.",
     "voiceWebLocalNoteTitle": "온디바이스 음성 인식"

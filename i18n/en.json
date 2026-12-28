@@ -355,8 +355,7 @@
     "vaultMatchEnriched": "Enrich",
     "vaultMatchIdentical": "Identical",
     "vaultMatchNew": "New",
-    "vaultMergedFields": "Adds: {fields}",
-    "vaultOtpSteamLive": "Steam Guard ({seconds}s)"
+    "vaultMergedFields": "Adds: {fields}"
   },
   "native": {
     "aaInput": "Text Input",
@@ -731,6 +730,7 @@
     "vaultFieldPasskeyGenerate": "Generate new Passkey keypair",
     "vaultFieldPasskeyPrivateKey": "Passkey Private Key (PKCS#8 PEM)",
     "vaultImportSourceIcloud": "Apple Passwords / iCloud",
+    "vaultOtpSteamLive": "Steam Guard ({seconds}s)",
     "voiceAutoFallback": "Fallback to system engine on error",
     "voiceAutoSendAfterDictate": "Auto-send after dictation",
     "voiceEngineLabel": "Recognition Engine",
@@ -984,8 +984,7 @@
       "vaultBadgeRecovery": "Recovery Codes",
       "vaultExportFormatCxf": "FIDO CXF Passkeys & Logins (.json)",
       "vaultFieldOtpType": "2FA Type",
-      "vaultImportFormatCxf": "FIDO CXF / Apple Passwords (.json)",
-      "vaultOtpHotpLabel": "HOTP (#{counter})"
+      "vaultImportFormatCxf": "FIDO CXF / Apple Passwords (.json)"
     }
   },
   "shared": {
@@ -3310,7 +3309,8 @@
     "vaultLastUsed": "Used by {actor}",
     "vaultMcpSnippetLabel": "MCP Server Config Snippet",
     "vaultNotSupported": "Connected host does not support Credential Vault yet.",
-    "vaultOtpHotpLabel": "HOTP Code",
+    "vaultOtpHotpLabel": "HOTP (#{counter})",
+    "vaultOtpNextBtn": "Next Code",
     "vaultPasskeySignCount": "Sign count {count}",
     "vaultPreviewBtn": "Preview Import",
     "vaultPrivateKey": "Private Key",
@@ -4050,7 +4050,6 @@
     "vaultImportStatusIdentical": "Identical",
     "vaultImportStatusNew": "New",
     "vaultImportSummaryDetail": "Detected {format}: {total} total · {added} new · {enriched} enriched · {identical} identical · {conflicts} conflicts",
-    "vaultOtpNextBtn": "Next Code",
     "vaultSourceBadge": "From {source}",
     "voiceWebLocalNoteDesc": "On-device CoreML/ONNX models and system speech dictation gestures are configured in the Pebble iOS, macOS, and Android apps. On Web, configure a Custom ASR API above to dictate directly in chat.",
     "voiceWebLocalNoteTitle": "On-Device Dictation"

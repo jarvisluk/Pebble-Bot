@@ -10,7 +10,7 @@ struct SettingsVaultTab: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.scenePhase) private var scenePhase; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
     @Binding var query: String
-    @State private var filter: VaultFilterKind = .all; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
+    @State private var filter: VaultFilterKind = .all; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var otpAnchors: [String: VaultOTPCountdownAnchor] = [:]; @State private var otpNowSeconds: TimeInterval = Date().timeIntervalSinceReferenceDate; @State private var refreshingOtpIds: Set<String> = []; @State private var advancingOtpId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
     @State private var biometricToggleGate = PebbleBiometricToggleGate()
     @State private var vaultGate = PebbleVaultAccessGate()
     @State private var biometricAuthError: String = ""
@@ -44,7 +44,7 @@ struct SettingsVaultTab: View {
             return Self.matchesVaultQuery(it, lowerQuery: q)
         }
     }
-    private var hasRevealedTotp: Bool { revealedMap.values.contains { $0.item.hasTotp } }
+    private var hasRevealedTimeBasedOtp: Bool { revealedMap.values.contains { $0.isTimeBasedOtp } }
     var body: some View {
         Group {
             if !hub.isConnected {
@@ -67,6 +67,9 @@ struct SettingsVaultTab: View {
         .onAppear {
             syncVaultLockState()
         }
+        .onChange(of: hub.activeServerId) { _, _ in
+            clearAllRevealedItems()
+        }
         .onChange(of: hub.vaultBiometricLockEnabled) { _, _ in
             syncVaultLockState()
         }
@@ -78,7 +81,7 @@ struct SettingsVaultTab: View {
             isAppActive = false
             VaultBiometricGuard.invalidateSession()
             vaultGate.handleWillResignActive()
-            revealedMap.removeAll()
+            clearAllRevealedItems()
         }
         .onReceive(NotificationCenter.default.publisher(for: VaultBiometricGuard.didBecomeActiveNotification)) { _ in
             isAppActive = true
@@ -94,9 +97,14 @@ struct SettingsVaultTab: View {
             guard !isVaultAccessLocked else { return }
             await hub.refreshVault(quiet: !hub.vaultItems.isEmpty)
         }
-        .task(id: hasRevealedTotp) {
-            guard hasRevealedTotp else { return }
-            while !Task.isCancelled && hasRevealedTotp { try? await Task.sleep(for: .seconds(5)); if Task.isCancelled { break }; let totpIds = revealedMap.values.filter(\.item.hasTotp).map(\.item.id); for id in totpIds { if let fresh = try? await hub.revealVaultItem(id: id), revealedMap[id] != nil { revealedMap[id] = fresh } } }
+        .task(id: "\(hasRevealedTimeBasedOtp)|\(hub.isConnected)|\(isVaultAccessLocked)|\(scenePhase == .active)|\(isAppActive)") {
+            guard hasRevealedTimeBasedOtp, hub.isConnected, !isVaultAccessLocked, scenePhase == .active, isAppActive else { return }
+            while !Task.isCancelled && hasRevealedTimeBasedOtp {
+                let now = Date().timeIntervalSinceReferenceDate
+                otpNowSeconds = now
+                refreshExpiredOTPs(at: now)
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
         .sheet(item: $activeSheet) { route in sheetView(for: route) }
         .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: exportContentType, defaultFilename: exportFilename) { result in
@@ -217,7 +225,7 @@ struct SettingsVaultTab: View {
                             hub.vaultBiometricLockEnabled = confirmed
                             biometricAuthError = ""
                             if confirmed {
-                                revealedMap.removeAll()
+                                clearAllRevealedItems()
                             }
                         }
                     )
@@ -392,14 +400,11 @@ struct SettingsVaultTab: View {
         }.padding(.vertical, 4)
     }
     private func revealedDetailBox(_ rev: VaultRevealedItem) -> some View {
-        let activeOtpType = (rev.otpType ?? rev.item.otpType ?? "totp").lowercased()
-        let otpLabel: String = switch activeOtpType {
-        case "hotp": hub.t("vaultOtpHotpLabel")
-        case "steam": hub.t("vaultOtpSteamLive", ["seconds": rev.totpRemainingSec ?? 0])
-        default: hub.t("vaultTotpLive", ["seconds": rev.totpRemainingSec ?? 0])
-        }
+        let activeOtpType = rev.normalizedOtpType
         return VStack(alignment: .leading, spacing: 8) {
-            if let code = rev.totpCode, !code.isEmpty { secretLine(label: otpLabel, value: code, copyTitle: hub.t("vaultCopyTotp"), emphasize: true) }
+            if let code = rev.totpCode, !code.isEmpty {
+                otpDetailLine(rev, activeOtpType: activeOtpType, code: code)
+            }
             if let pw = rev.secret.password, !pw.isEmpty { secretLine(label: hub.t("vaultFieldPassword"), value: pw, copyTitle: hub.t("copy")) }
             if let codes = rev.secret.recoveryCodes, !codes.isEmpty { secretLine(label: hub.t("vaultFieldRecoveryCodes"), value: codes.joined(separator: "\n"), copyTitle: hub.t("copy")) }
             if rev.item.kind == "passkey" {
@@ -427,6 +432,95 @@ struct SettingsVaultTab: View {
             }
             if let note = rev.secret.note, !note.isEmpty { Text(note).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
         }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder
+    private func otpDetailLine(_ rev: VaultRevealedItem, activeOtpType: String, code: String) -> some View {
+        if activeOtpType == "hotp" {
+            let label = hub.t("vaultOtpHotpLabel", ["counter": Int(clamping: rev.resolvedOtpCounter)])
+            let advancing = advancingOtpId == rev.item.id
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .monospacedDigit()
+                        .pebbleNumericTransition()
+                        .foregroundStyle(p.mute)
+                        .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: label)
+                    Text(code)
+                        .font(AppFont.font(.body, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .pebbleNumericTransition()
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                        .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: code)
+                }
+                FlowLayout(spacing: 8) {
+                    Button {
+                        Task { await advanceHotp(rev.item) }
+                    } label: {
+                        HubLoadingLabel(loading: advancing) {
+                            Text(hub.t("vaultOtpNextBtn"))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(advancing)
+                    Button(hub.t("vaultCopyTotp")) { copyValue(code) }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                }
+            }
+        } else {
+            let anchor = otpAnchors[rev.item.id]
+            let remainingSec = anchor?.remainingSeconds(at: otpNowSeconds) ?? (rev.totpRemainingSec ?? 0)
+            let progress = anchor?.progress(at: otpNowSeconds) ?? min(1.0, max(0.0, Double(remainingSec) / Double(rev.resolvedOtpPeriod)))
+            let isLow = remainingSec <= 5
+            let isRefreshing = refreshingOtpIds.contains(rev.item.id)
+            let label = activeOtpType == "steam"
+                ? hub.t("vaultOtpSteamLive", ["seconds": remainingSec])
+                : hub.t("vaultTotpLive", ["seconds": remainingSec])
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .monospacedDigit()
+                        .pebbleNumericTransition()
+                        .foregroundStyle(isLow ? p.danger : p.mute)
+                        .animation(PebbleMotion.resolved(PebbleMotion.fast, reduceMotion: reduceMotion), value: isLow)
+                        .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: label)
+                    HStack(alignment: .center, spacing: 6) {
+                        ZStack {
+                            Circle()
+                                .stroke(p.s2, lineWidth: 2)
+                            Circle()
+                                .trim(from: 0, to: CGFloat(progress))
+                                .stroke(isLow ? p.danger : p.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                                .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: progress)
+                        }
+                        .frame(width: 14, height: 14)
+                        .accessibilityHidden(true)
+                        Text(code)
+                            .font(AppFont.font(.body, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .pebbleNumericTransition()
+                            .foregroundStyle(p.text)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                            .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: code)
+                        if isRefreshing {
+                            ProgressView()
+                                .controlSize(platformInlineProgressControlSize)
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+                Button(hub.t("vaultCopyTotp")) { copyValue(code) }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+            }
+        }
     }
     private func secretLine(label: String, value: String, copyTitle: String, emphasize: Bool = false) -> some View {
         HStack(alignment: .center, spacing: 8) {
@@ -461,7 +555,7 @@ struct SettingsVaultTab: View {
                     activeSheet = nil
                     error = ""
                     saved = hub.t("vaultSavedToast")
-                    if created.kind == "ssh_key", !(created.sshPublicKey ?? "").isEmpty { Task { if let rev = try? await hub.revealVaultItem(id: created.id) { revealedMap[created.id] = rev } } }
+                    if created.kind == "ssh_key", !(created.sshPublicKey ?? "").isEmpty { Task { if let rev = try? await hub.revealVaultItem(id: created.id) { storeRevealedItem(rev) } } }
                 },
                 onClose: { activeSheet = nil }
             )
@@ -472,7 +566,7 @@ struct SettingsVaultTab: View {
                 editingItem: item,
                 onSaved: { updated in
                     activeSheet = nil
-                    revealedMap.removeValue(forKey: updated.id)
+                    clearRevealedItem(id: updated.id)
                     error = ""
                     saved = hub.t("vaultSavedToast")
                 },
@@ -515,7 +609,102 @@ struct SettingsVaultTab: View {
         activeSheet = .exportItems
     }
 
-    private func copyValue(_ val: String) { guard !val.isEmpty else { return }; copyToClipboard(val); error = ""; saved = hub.t("copied") }; private func toggleReveal(_ item: VaultItemSummary) async { if revealedMap[item.id] != nil { revealedMap.removeValue(forKey: item.id); return }; if hub.vaultBiometricLockEnabled { let ok = await VaultBiometricGuard.authenticate(reason: hub.t("vaultBiometricRevealReason")); guard ok else { biometricAuthError = hub.t("vaultBiometricCancelled"); return }; biometricAuthError = "" }; revealingId = item.id; defer { revealingId = nil }; do { let rev = try await hub.revealVaultItem(id: item.id); revealedMap[item.id] = rev } catch { self.error = error.localizedDescription } }; private func performDelete(_ item: VaultItemSummary) async { do { try await hub.deleteVaultItem(id: item.id); revealedMap.removeValue(forKey: item.id); error = ""; saved = hub.t("vaultDeletedToast") } catch { self.error = error.localizedDescription } }; private func toggleVaultConfig(external: Bool?, sshSock: Bool?) async { do { _ = try await hub.updateVaultConfig(externalAgentEnabled: external, sshAgentSockEnabled: sshSock); error = "" } catch { self.error = error.localizedDescription } }; private func runInstallAgent() async { guard !installingAgent else { return }; installingAgent = true; defer { installingAgent = false }; do { let res = try await hub.installVaultExternalAgent(); agentInstallInfo = res; error = ""; saved = hub.t("vaultInstallAgentDone"); await hub.refreshVault(quiet: true) } catch { self.error = error.localizedDescription } }
+    private func storeRevealedItem(_ rev: VaultRevealedItem, at now: TimeInterval = Date().timeIntervalSinceReferenceDate) {
+        revealedMap[rev.item.id] = rev
+        if rev.isTimeBasedOtp {
+            let rem = rev.totpRemainingSec ?? rev.resolvedOtpPeriod
+            otpAnchors[rev.item.id] = VaultOTPCountdownAnchor(
+                initialRemainingSec: rem,
+                period: rev.resolvedOtpPeriod,
+                fetchedAtSeconds: now
+            )
+        } else {
+            otpAnchors.removeValue(forKey: rev.item.id)
+        }
+        otpNowSeconds = now
+    }
+
+    private func clearRevealedItem(id: String) {
+        revealedMap.removeValue(forKey: id)
+        otpAnchors.removeValue(forKey: id)
+        refreshingOtpIds.remove(id)
+        if advancingOtpId == id {
+            advancingOtpId = nil
+        }
+    }
+
+    private func clearAllRevealedItems() {
+        revealedMap.removeAll()
+        otpAnchors.removeAll()
+        refreshingOtpIds.removeAll()
+        advancingOtpId = nil
+    }
+
+    private func refreshExpiredOTPs(at now: TimeInterval) {
+        let dueIds = revealedMap.compactMap { id, rev -> String? in
+            guard rev.isTimeBasedOtp, !refreshingOtpIds.contains(id) else { return nil }
+            let needs = otpAnchors[id]?.needsRefresh(at: now) ?? true
+            return needs ? id : nil
+        }
+        for id in dueIds {
+            refreshingOtpIds.insert(id)
+            Task { @MainActor in
+                defer { refreshingOtpIds.remove(id) }
+                do {
+                    let res = try await hub.fetchVaultOTP(itemId: id, advanceCounter: false)
+                    guard let current = revealedMap[id] else { return }
+                    let doneAt = Date().timeIntervalSinceReferenceDate
+                    let updated = current.applyingOTPResult(res, advancedCounter: false)
+                    PebbleMotion.withMotion(PebbleMotion.view, reduceMotion: reduceMotion) {
+                        revealedMap[id] = updated
+                    }
+                    let rem = res.remainingSec ?? updated.resolvedOtpPeriod
+                    otpAnchors[id] = VaultOTPCountdownAnchor(
+                        initialRemainingSec: rem,
+                        period: res.period ?? updated.resolvedOtpPeriod,
+                        fetchedAtSeconds: doneAt,
+                        retryAfterSeconds: rem <= 0 ? doneAt + 1.0 : nil
+                    )
+                    otpNowSeconds = doneAt
+                } catch {
+                    guard revealedMap[id] != nil else { return }
+                    let failAt = Date().timeIntervalSinceReferenceDate
+                    let period = otpAnchors[id]?.period ?? revealedMap[id]?.resolvedOtpPeriod ?? 30
+                    otpAnchors[id] = VaultOTPCountdownAnchor(
+                        initialRemainingSec: 0,
+                        period: period,
+                        fetchedAtSeconds: failAt,
+                        retryAfterSeconds: failAt + 2.0
+                    )
+                }
+            }
+        }
+    }
+
+    private func advanceHotp(_ item: VaultItemSummary) async {
+        guard advancingOtpId != item.id else { return }
+        advancingOtpId = item.id
+        defer {
+            if advancingOtpId == item.id {
+                advancingOtpId = nil
+            }
+        }
+        do {
+            let res = try await hub.fetchVaultOTP(itemId: item.id, advanceCounter: true)
+            if let current = revealedMap[item.id] {
+                let updated = current.applyingOTPResult(res, advancedCounter: true)
+                PebbleMotion.withMotion(PebbleMotion.view, reduceMotion: reduceMotion) {
+                    revealedMap[item.id] = updated
+                }
+            }
+            error = ""
+            await hub.refreshVault(quiet: true)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func copyValue(_ val: String) { guard !val.isEmpty else { return }; copyToClipboard(val); error = ""; saved = hub.t("copied") }; private func toggleReveal(_ item: VaultItemSummary) async { if revealedMap[item.id] != nil { clearRevealedItem(id: item.id); return }; if hub.vaultBiometricLockEnabled { let ok = await VaultBiometricGuard.authenticate(reason: hub.t("vaultBiometricRevealReason")); guard ok else { biometricAuthError = hub.t("vaultBiometricCancelled"); return }; biometricAuthError = "" }; revealingId = item.id; defer { revealingId = nil }; do { let rev = try await hub.revealVaultItem(id: item.id); storeRevealedItem(rev) } catch { self.error = error.localizedDescription } }; private func performDelete(_ item: VaultItemSummary) async { do { try await hub.deleteVaultItem(id: item.id); clearRevealedItem(id: item.id); error = ""; saved = hub.t("vaultDeletedToast") } catch { self.error = error.localizedDescription } }; private func toggleVaultConfig(external: Bool?, sshSock: Bool?) async { do { _ = try await hub.updateVaultConfig(externalAgentEnabled: external, sshAgentSockEnabled: sshSock); error = "" } catch { self.error = error.localizedDescription } }; private func runInstallAgent() async { guard !installingAgent else { return }; installingAgent = true; defer { installingAgent = false }; do { let res = try await hub.installVaultExternalAgent(); agentInstallInfo = res; error = ""; saved = hub.t("vaultInstallAgentDone"); await hub.refreshVault(quiet: true) } catch { self.error = error.localizedDescription } }
 }
 private struct VaultEditorSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var initialCategory: VaultFormCategory

@@ -792,7 +792,89 @@ fun anyToJsonElement(value: Any?): JsonElement = when (value) {
 fun mapToJsonObject(map: Map<String, Any?>): JsonObject = JsonObject(map.mapValues { (_, v) -> anyToJsonElement(v) })
 @Immutable @Serializable data class VaultSecretPayload(val password: String? = null, val env: Map<String, String>? = null, val privateKey: String? = null, val passphrase: String? = null, val totpSecret: String? = null, val customFields: Map<String, String>? = null, val note: String? = null, val passkeyPrivateKey: String? = null, val recoveryCodes: List<String>? = null, val otpType: String? = null, val otpCounter: Long? = null, val otpAlgorithm: String? = null, val otpDigits: Int? = null, val otpPeriod: Int? = null)
 @Immutable @Serializable data class VaultItemSummary(val id: String, val kind: String, val subkind: String? = null, val title: String, val subtitle: String? = null, val url: String? = null, val hosts: List<String> = emptyList(), val username: String? = null, val envKeys: List<String> = emptyList(), val customFieldKeys: List<String> = emptyList(), val sshPublicKey: String? = null, val sshFingerprint: String? = null, val sshAlgorithm: String? = null, val sshHost: String? = null, val sshPort: Int? = null, val targetNodeId: String? = null, val tags: List<String> = emptyList(), val autoApprove: Boolean = true, val allowedBots: List<String> = emptyList(), val hasTotp: Boolean = false, val hasNote: Boolean = false, val passkeyRpId: String? = null, val passkeyRpName: String? = null, val passkeyCredentialId: String? = null, val passkeyUserHandle: String? = null, val passkeyUserDisplayName: String? = null, val passkeyAlgorithm: Int? = null, val passkeySignCount: Long? = null, val passkeyTransports: List<String> = emptyList(), val passkeyBackupEligible: Boolean = false, val passkeyBackupState: Boolean = false, val otpType: String? = null, val otpCounter: Long? = null, val hasRecoveryCodes: Boolean = false, val externalSource: String? = null, val keyId: String = "", val pqProtected: Boolean = true, val originHost: String? = null, val originPeerId: String? = null, val lastUsedAt: String? = null, val lastUsedBy: String? = null, val usageCount: Int = 0, val createdAt: String = "", val updatedAt: String = "")
-@Immutable @Serializable data class VaultRevealedItem(val item: VaultItemSummary, val secret: VaultSecretPayload = VaultSecretPayload(), val totpCode: String? = null, val totpNextCode: String? = null, val totpRemainingSec: Int? = null, val otpType: String? = null)
+@Immutable @Serializable data class VaultRevealedItem(val item: VaultItemSummary, val secret: VaultSecretPayload = VaultSecretPayload(), val totpCode: String? = null, val totpNextCode: String? = null, val totpRemainingSec: Int? = null, val otpType: String? = null) {
+    fun normalizedOtpType(): String {
+        val raw = (otpType ?: secret.otpType ?: item.otpType ?: "totp").trim().lowercase()
+        return raw.ifEmpty { "totp" }
+    }
+
+    fun isHotp(): Boolean = normalizedOtpType() == "hotp"
+
+    fun isTimeBasedOtp(): Boolean = (item.hasTotp || !totpCode.isNullOrBlank()) && !isHotp()
+
+    fun resolvedOtpPeriod(): Int = (secret.otpPeriod ?: 30).coerceAtLeast(1)
+
+    fun resolvedOtpCounter(): Long = maxOf(item.otpCounter ?: 0L, secret.otpCounter ?: 0L)
+
+    fun applyingOTPResult(result: VaultOTPResult, advancedCounter: Boolean): VaultRevealedItem {
+        val resolvedType = (result.otpType.ifBlank { otpType ?: secret.otpType ?: item.otpType ?: "totp" })
+            .trim()
+            .lowercase()
+            .ifEmpty { "totp" }
+        val baseCounter = resolvedOtpCounter()
+        return if (resolvedType == "hotp" && advancedCounter) {
+            val hasNext = !result.nextCode.isNullOrEmpty()
+            val nextCode = if (hasNext) result.nextCode else result.code
+            val nextCounter = if (hasNext) {
+                (result.counter ?: baseCounter) + 1L
+            } else {
+                result.counter ?: (baseCounter + 1L)
+            }
+            copy(
+                item = item.copy(otpType = resolvedType, otpCounter = nextCounter),
+                secret = secret.copy(otpType = resolvedType, otpCounter = nextCounter),
+                totpCode = nextCode,
+                totpNextCode = if (hasNext) null else result.nextCode,
+                totpRemainingSec = null,
+                otpType = resolvedType,
+            )
+        } else {
+            val nextPeriod = result.period?.takeIf { it > 0 } ?: secret.otpPeriod
+            val nextCounter = if (resolvedType == "hotp" && result.counter != null) result.counter else item.otpCounter
+            val nextSecretCounter = if (resolvedType == "hotp" && result.counter != null) result.counter else secret.otpCounter
+            copy(
+                item = item.copy(otpType = resolvedType, otpCounter = nextCounter),
+                secret = secret.copy(otpType = resolvedType, otpPeriod = nextPeriod, otpCounter = nextSecretCounter),
+                totpCode = result.code,
+                totpNextCode = result.nextCode,
+                totpRemainingSec = result.remainingSec,
+                otpType = resolvedType,
+            )
+        }
+    }
+}
+data class VaultOTPRequest(val itemId: String? = null, val url: String? = null, val domain: String? = null, val username: String? = null, val advanceCounter: Boolean? = null) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        itemId?.takeIf { it.isNotBlank() }?.let { put("itemId", it) }
+        url?.takeIf { it.isNotBlank() }?.let { put("url", it) }
+        domain?.takeIf { it.isNotBlank() }?.let { put("domain", it) }
+        username?.takeIf { it.isNotBlank() }?.let { put("username", it) }
+        if (advanceCounter == true) put("advanceCounter", true)
+    }
+}
+@Immutable @Serializable data class VaultOTPResult(val itemId: String = "", val title: String = "", val otpType: String = "", val code: String = "", val nextCode: String? = null, val remainingSec: Int? = null, val period: Int? = null, val counter: Long? = null, val recoveryCodesCount: Int = 0)
+@Immutable data class VaultOTPCountdownAnchor(val initialRemainingSec: Int, val period: Int = 30, val fetchedAtMs: Long, val retryAfterMs: Long? = null) {
+    private val safeInitialRemainingSec: Int get() = initialRemainingSec.coerceAtLeast(0)
+    val safePeriod: Int get() = period.coerceAtLeast(1)
+
+    fun remainingSeconds(nowMs: Long): Int {
+        if (nowMs < fetchedAtMs) return 0
+        val elapsedSec = ((nowMs - fetchedAtMs) / 1000L).toInt()
+        return (safeInitialRemainingSec - elapsedSec).coerceAtLeast(0)
+    }
+
+    fun progress(nowMs: Long): Float {
+        val rem = remainingSeconds(nowMs)
+        return (rem.toFloat() / safePeriod.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun needsRefresh(nowMs: Long): Boolean {
+        if (remainingSeconds(nowMs) > 0) return false
+        val retry = retryAfterMs
+        if (retry != null && nowMs < retry) return false
+        return true
+    }
+}
 @Immutable @Serializable data class VaultAuditEntry(val id: Long = 0, val itemId: String = "", val itemTitle: String = "", val actorKind: String = "", val actorId: String = "", val callerCwd: String? = null, val action: String = "", val createdAt: String = "")
 @Immutable @Serializable data class VaultStatus(val unlocked: Boolean = true, val suite: String = "pqc-v1", val activeKeyId: String = "", val keyCount: Int = 0, val kemPublicFingerprint: String = "", val totalItems: Int = 0, val systemKeyCount: Int = 0, val sshKeyCount: Int = 0, val websiteLoginCount: Int = 0, val passkeyCount: Int = 0, val personalInfoCount: Int = 0, val externalAgentEnabled: Boolean = true, val externalAgentTokenPath: String? = null, val sshAgentSockEnabled: Boolean = false, val sshAgentSockPath: String? = null, val recentAudit: List<VaultAuditEntry> = emptyList())
 @Serializable data class VaultInstallAgentResult(val skillPath: String = "", val tokenPath: String = "", val mcpCommand: String = "", val mcpConfigJson: String = "")

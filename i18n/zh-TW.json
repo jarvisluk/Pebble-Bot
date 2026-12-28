@@ -355,8 +355,7 @@
     "vaultMatchEnriched": "補齊",
     "vaultMatchIdentical": "相同",
     "vaultMatchNew": "新增",
-    "vaultMergedFields": "補齊欄位：{fields}",
-    "vaultOtpSteamLive": "Steam 權杖（{seconds}s）"
+    "vaultMergedFields": "補齊欄位：{fields}"
   },
   "native": {
     "aaInput": "輸入文字",
@@ -731,6 +730,7 @@
     "vaultFieldPasskeyGenerate": "自動產生新 Passkey 金鑰對",
     "vaultFieldPasskeyPrivateKey": "Passkey 私鑰（PKCS#8 PEM）",
     "vaultImportSourceIcloud": "Apple 密碼 / iCloud",
+    "vaultOtpSteamLive": "Steam 權杖（{seconds}s）",
     "voiceAutoFallback": "本機模型異常時自動切換回系統介面",
     "voiceAutoSendAfterDictate": "辨識完成後自動傳送",
     "voiceEngineLabel": "辨識引擎",
@@ -1032,7 +1032,6 @@
       "uploadFailed": "附件上傳失敗",
       "userMdPh": "記錄你的常用偏好、身分背景或全域約定…",
       "vaultFieldOtpType": "雙重驗證類型",
-      "vaultOtpHotpLabel": "HOTP（第 #{counter} 次）",
       "youPrefix": "你："
     }
   },
@@ -3358,7 +3357,8 @@
     "vaultLastUsed": "最近由 {actor} 使用",
     "vaultMcpSnippetLabel": "MCP 伺服器設定片段",
     "vaultNotSupported": "目前連線的主機版本尚未支援憑證庫。",
-    "vaultOtpHotpLabel": "HOTP 驗證碼",
+    "vaultOtpHotpLabel": "HOTP（第 #{counter} 次）",
+    "vaultOtpNextBtn": "產生下一組",
     "vaultPasskeySignCount": "簽章次數 {count}",
     "vaultPreviewBtn": "預覽匯入內容",
     "vaultPrivateKey": "私鑰",
@@ -4098,7 +4098,6 @@
     "vaultImportStatusIdentical": "完全一致",
     "vaultImportStatusNew": "新增",
     "vaultImportSummaryDetail": "辨識為 {format}：共 {total} 項 · 新增 {added} · 補充 {enriched} · 一致 {identical} · 衝突 {conflicts}",
-    "vaultOtpNextBtn": "產生下一組",
     "vaultSourceBadge": "來自 {source}",
     "voiceWebLocalNoteDesc": "裝置端本機模型與系統手勢請於 Pebble iOS、macOS 及 Android 用戶端中設定；Web 端設定上方自訂語音辨識 API 後，即可在聊天中直接語音輸入。",
     "voiceWebLocalNoteTitle": "裝置端語音辨識"
