@@ -698,6 +698,20 @@ func (h *Hub) EvaluateCompactionGate(botID, harnessName string, sess state.Sessi
 	return h.evaluateCompactionGateWithLane(lane, harnessName, sess, &cfg)
 }
 
+func computeCompactionGateThresholds(windowTokens, softPct, hardPct int, modelName string) (softTokens, hardTokens int) {
+	softTokens = windowTokens * softPct / 100
+	hardTokens = effectiveAutoCompactThresholdTokens(windowTokens, hardPct, modelName)
+	if hardTokens > 0 && softTokens >= hardTokens {
+		if hardPct > 0 && softPct > 0 && softPct < hardPct {
+			softTokens = hardTokens * softPct / hardPct
+		}
+		if softTokens >= hardTokens && hardTokens > 1 {
+			softTokens = hardTokens - 1
+		}
+	}
+	return softTokens, hardTokens
+}
+
 func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, sess state.SessionRecord, cfg *config.SessionContextConfig) CompactionGateResult {
 	modelName := ""
 	if lane != nil {
@@ -710,8 +724,7 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 	minGrowth := cfg.EffectiveMinCompactGrowthTokens()
 	softPct := cfg.EffectiveSoftCompactThresholdPct()
 	hardPct := cfg.EffectiveAutoCompactThresholdPct()
-	softTokens := windowTokens * softPct / 100
-	hardTokens := windowTokens * hardPct / 100
+	softTokens, hardTokens := computeCompactionGateThresholds(windowTokens, softPct, hardPct, modelName)
 
 	contextTokens := sess.LastContextTokens
 	lastCompactAfter := 0
@@ -723,9 +736,9 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 		}
 	}
 
-	// Only consult harness binding when token/window telemetry is missing on the session record
+	// Only consult harness binding when token/window/model telemetry is missing on the session record
 	// or when a prior turn may have recorded a persisted compact baseline not yet in lane memory.
-	needBinding := contextTokens <= 0 || sess.LastContextWindowTokens <= 0 || (lastCompactAfter == 0 && sess.TurnCount > 0)
+	needBinding := contextTokens <= 0 || sess.LastContextWindowTokens <= 0 || modelName == "" || (lastCompactAfter == 0 && sess.TurnCount > 0)
 	if needBinding && h != nil && h.store != nil && sess.ID != "" && harnessName != "" {
 		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, harnessName); err == nil && ok {
 			if contextTokens <= 0 && binding.LastContextTokens > 0 {
@@ -734,14 +747,19 @@ func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, 
 			if binding.LastCompactAfterTokens > lastCompactAfter {
 				lastCompactAfter = binding.LastCompactAfterTokens
 			}
+			modelBackfilled := false
 			if modelName == "" && strings.TrimSpace(binding.LastModel) != "" {
 				modelName = strings.TrimSpace(binding.LastModel)
+				modelBackfilled = true
 			}
 			bindingModelMatches := modelName == "" || strings.TrimSpace(binding.LastModel) == "" || strings.EqualFold(strings.TrimSpace(binding.LastModel), modelName)
+			windowUpdated := false
 			if sess.LastContextWindowTokens <= 0 && binding.LastContextWindowTokens > 0 && bindingModelMatches {
 				windowTokens = effectiveContextWindowTokensForModel(cfg, modelName, binding.LastContextWindowTokens)
-				softTokens = windowTokens * softPct / 100
-				hardTokens = windowTokens * hardPct / 100
+				windowUpdated = true
+			}
+			if modelBackfilled || windowUpdated {
+				softTokens, hardTokens = computeCompactionGateThresholds(windowTokens, softPct, hardPct, modelName)
 			}
 		}
 	}
@@ -2321,6 +2339,26 @@ func (h *Hub) ListBotContextReceipts(botID, sessionID string, limit int) ([]stat
 		return []state.ContextReceipt{}, nil
 	}
 	return h.store.ListContextReceiptsByBot(botID, sessionID, limit)
+}
+
+// ListBotContextReceiptsForCaller returns recent ContextReceipt entries for targetBotID
+// after enforcing session privacy rules against callerBotID.
+func (h *Hub) ListBotContextReceiptsForCaller(callerBotID, targetBotID, sessionID string, limit int) ([]state.ContextReceipt, error) {
+	if h == nil || h.store == nil {
+		return []state.ContextReceipt{}, nil
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	targetBotID = strings.TrimSpace(targetBotID)
+	if targetBotID == "" {
+		targetBotID = callerBotID
+	}
+	if targetBotID == "" {
+		return nil, errors.New("target bot ID is required")
+	}
+	if h.isPrivateFor(targetBotID, callerBotID) {
+		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, targetBotID)
+	}
+	return h.store.ListContextReceiptsByBot(targetBotID, sessionID, limit)
 }
 
 // GetTaskContextReceipt returns the latest ContextReceipt for a task.

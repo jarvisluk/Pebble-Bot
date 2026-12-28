@@ -167,7 +167,8 @@ func (s *HTTPServer) handleListContextReceipts(w http.ResponseWriter, r *http.Re
 		limit = 50
 	}
 	sessionID := strings.TrimSpace(queryParamFast(rawQ, "sessionId"))
-	receipts, err := s.hub.ListBotContextReceipts(botID, sessionID, limit)
+	callerBotID := s.effectiveCallerBotID(r, queryParamFast(rawQ, "callerBotId"))
+	receipts, err := s.hub.ListBotContextReceiptsForCaller(callerBotID, botID, sessionID, limit)
 	if err != nil {
 		writeCompactionError(w, err)
 		return
