@@ -169,9 +169,9 @@ compute_hash
                 log_file = Path(td) / f"events-{backend}.log"
                 b_lock = Path(td) / f"lock-{backend}"
                 b_env = {**env_base, "PEBBLE_ANDROID_LOCK_FILE": str(b_lock), "PEBBLE_ANDROID_LOCK_BACKEND": backend, "PEBBLE_ANDROID_LOCK_TIMEOUT": "15"}
-                cmd_tpl = 'printf "%s:start\\n" "$1" >> "$2"; sleep 0.35; printf "%s:end\\n" "$1" >> "$2"'
+                cmd_tpl = 'printf "%s:start\\n" "$1" >> "$2"; sleep 0.2; printf "%s:end\\n" "$1" >> "$2"'
                 p1 = subprocess.Popen([str(wrapper), "--run-locked", "--", "bash", "-c", cmd_tpl, "_", "A", str(log_file)], env=b_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                time.sleep(0.1)
+                time.sleep(0.05)
                 p2 = subprocess.Popen([str(wrapper), "--run-locked", "--", "bash", "-c", cmd_tpl, "_", "B", str(log_file)], env=b_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 out1, err1 = p1.communicate(timeout=15)
                 out2, err2 = p2.communicate(timeout=15)

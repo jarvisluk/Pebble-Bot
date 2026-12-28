@@ -59,6 +59,7 @@ func startDummyLocalHTTP(t *testing.T, dir string) func(ctx context.Context, d s
 	}
 }
 func TestLoadMigratesLegacyRemotePrefsToMigrationBanner(t *testing.T) {
+	t.Parallel()
 	dir, raw := t.TempDir(), `{"mode":"remote","link":"tailcat://connect/tc-old?port=3789","remoteToken":"old-tok"}`
 	tbMust(t, os.WriteFile(filepath.Join(dir, "desktop.json"), []byte(raw), 0o600))
 	h := New(dir, Hooks{})
@@ -68,6 +69,7 @@ func TestLoadMigratesLegacyRemotePrefsToMigrationBanner(t *testing.T) {
 	tbFailIf(t, snap.LegacyRemoteLink != "tailcat://connect/tc-old?port=3789", "expected legacy remote link preserved for migration, got %q", snap.LegacyRemoteLink)
 }
 func TestStartRejectsLegacyRemoteMode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	h := New(dir, Hooks{})
 	h.Start(Prefs{Mode: "remote", Link: "http://127.0.0.1:9999"})
@@ -75,6 +77,7 @@ func TestStartRejectsLegacyRemoteMode(t *testing.T) {
 	tbFailIf(t, snap.StatusState != "error" || !strings.Contains(snap.StatusError, "removed"), "expected remote mode rejection error, got %+v", snap)
 }
 func TestControlServerRejectsRemoteModeAndServesLANPeers(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	h := New(dir, Hooks{})
 	h.browseLANFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
@@ -98,6 +101,7 @@ func TestControlServerRejectsRemoteModeAndServesLANPeers(t *testing.T) {
 	tbFailIf(t, len(out.Groups) != 1 || out.Groups[0].PrimaryPeer.Name != "Mac mini", "unexpected lan-peers output: %+v", out)
 }
 func TestStartJoinMeshAndLANJoinLifecycle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tbMust(t, EnsureConfig(dir))
 	cfg, _ := tbVal2(config.Load(dir, ""))(t)
@@ -138,6 +142,7 @@ func TestStartJoinMeshAndLANJoinLifecycle(t *testing.T) {
 	t.Fatalf("timed out waiting for LAN join approval to start local peer, snap=%+v", h.Snapshot())
 }
 func TestLegacyMigrationSkipsLocalUnboxWizard(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tbMust(t, EnsureConfig(dir))
 	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
@@ -159,6 +164,7 @@ func TestLegacyMigrationSkipsLocalUnboxWizard(t *testing.T) {
 	tbGotEq(t, st.GetMeta("local_setup_completed"), "1", "expected local_setup_completed=1 after legacy migration, got v=%q")
 }
 func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tbMust(t, EnsureConfig(dir))
 	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
@@ -217,6 +223,7 @@ func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
 }
 
 func TestDiscoverLANPeersFiltersRemoteDesktopAndDeduplicates(t *testing.T) {
+	t.Parallel()
 	id, err := mesh.GenerateIdentity()
 	tbMust(t, err)
 	fullPID := id.PeerID.String()
@@ -267,6 +274,15 @@ func TestDiscoverLANPeersFiltersRemoteDesktopAndDeduplicates(t *testing.T) {
 }
 
 func TestStartLocalReusesHealthySameOriginServiceOnAddrInUse(t *testing.T) {
+	origPoll, origDrain, origGrace := localAddrInUsePollPeriod, localDrainRetryTimeout, localOtherPebbleGrace
+	localAddrInUsePollPeriod = 20 * time.Millisecond
+	localDrainRetryTimeout = 150 * time.Millisecond
+	localOtherPebbleGrace = 60 * time.Millisecond
+	t.Cleanup(func() {
+		localAddrInUsePollPeriod = origPoll
+		localDrainRetryTimeout = origDrain
+		localOtherPebbleGrace = origGrace
+	})
 	dir := t.TempDir()
 	tbMust(t, EnsureConfig(dir))
 	tbMust(t, os.MkdirAll(filepath.Join(dir, "state"), 0o755))

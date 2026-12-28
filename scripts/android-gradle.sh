@@ -183,7 +183,7 @@ acquire_flock_lock() {
     return 0
   fi
 
-  local start_ts now_ts logged=0 slot lf
+  local start_ts now_ts logged=0 slot lf poll_sleep=0.05
   start_ts="$(date +%s)"
   while true; do
     for slot in $(seq 1 "$LOCK_SLOTS"); do
@@ -208,7 +208,12 @@ acquire_flock_lock() {
         exit 124
       fi
     fi
-    sleep 0.5
+    sleep "$poll_sleep"
+    case "$poll_sleep" in
+      0.05) poll_sleep=0.1 ;;
+      0.1) poll_sleep=0.2 ;;
+      0.2) poll_sleep=0.5 ;;
+    esac
   done
 }
 
@@ -226,7 +231,7 @@ dir_age_seconds() {
 
 acquire_mkdir_lock() {
   mkdir -p "$(dirname "$LOCK_FILE")"
-  local start_ts now_ts logged=0 slot ld holder age
+  local start_ts now_ts logged=0 slot ld holder age poll_sleep=0.05
   start_ts="$(date +%s)"
   while true; do
     for slot in $(seq 1 "$LOCK_SLOTS"); do
@@ -267,7 +272,12 @@ acquire_mkdir_lock() {
         exit 124
       fi
     fi
-    sleep 0.5
+    sleep "$poll_sleep"
+    case "$poll_sleep" in
+      0.05) poll_sleep=0.1 ;;
+      0.1) poll_sleep=0.2 ;;
+      0.2) poll_sleep=0.5 ;;
+    esac
   done
 }
 
