@@ -1,7 +1,7 @@
 {
   "name": "bot-hub-web",
   "private": true,
-  "version": "0.3.135",
+  "version": "0.3.136",
   "type": "module",
   "scripts": {
     "dev": "vite",
