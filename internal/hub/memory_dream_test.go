@@ -66,7 +66,7 @@ func TestDreamScopeProjectIsolation(t *testing.T) {
 	if got := h.dreamProjectsForBot(privBot); len(got) != 0 {
 		t.Fatalf("expected private bot dreamProjectsForBot empty, got %v", got)
 	}
-	projRes := h.runProjectDreamPass(ctx, privBot, "proj-a", false, 1, true, 10, "s1", []string{"s1"}, nil, nil, "")
+	projRes := h.runProjectDreamPass(ctx, privBot, "proj-a", false, 1, true, 10, "s1", []string{"s1"}, nil)
 	if !projRes.Skipped {
 		t.Fatalf("expected private bot project dream pass to be skipped, got %+v", projRes)
 	}
@@ -212,7 +212,7 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		insertTestDreamMessage(t, st, fmt.Sprintf("a-%d", i), "sa-1", botA.ID, "user", fmt.Sprintf("msg %d", i), i)
 	}
-	resSkip := h.runProjectDreamPass(ctx, botA, "proj-gate", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resSkip := h.runProjectDreamPass(ctx, botA, "proj-gate", true, defaultMinNew, false, 0, "", nil, nil)
 	if !resSkip.Skipped {
 		t.Fatalf("expected 3 messages to skip with minNew=%d, got %+v", defaultMinNew, resSkip)
 	}
@@ -226,7 +226,7 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 	// 2. 4th message with failure must NOT advance BotMessageRowIDs[botA.ID].
 	maxRowA := insertTestDreamMessage(t, st, "a-4", "sa-1", botA.ID, "user", "msg 4", 4)
 	shouldFail.Store(true)
-	resFail := h.runProjectDreamPass(ctx, botA, "proj-gate", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resFail := h.runProjectDreamPass(ctx, botA, "proj-gate", true, defaultMinNew, false, 0, "", nil, nil)
 	if resFail.Error == "" {
 		t.Fatalf("expected error on simulated LLM failure, got %+v", resFail)
 	}
@@ -236,7 +236,7 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 
 	// 3. 4 messages with success must run and record BotMessageRowIDs[botA.ID] == maxRowA.
 	shouldFail.Store(false)
-	resRun := h.runProjectDreamPass(ctx, botA, "proj-gate", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resRun := h.runProjectDreamPass(ctx, botA, "proj-gate", true, defaultMinNew, false, 0, "", nil, nil)
 	if resRun.Skipped || resRun.Error != "" {
 		t.Fatalf("expected 4 messages to run with minNew=%d, got %+v", defaultMinNew, resRun)
 	}
@@ -257,12 +257,12 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 		t.Fatalf("test setup expected maxRowC (%d) > maxRowB (%d)", maxRowC, maxRowB)
 	}
 	// botC runs first and advances LastMessageRowID past botB's messages.
-	resC := h.runProjectDreamPass(ctx, botC, "proj-shared", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resC := h.runProjectDreamPass(ctx, botC, "proj-shared", true, defaultMinNew, false, 0, "", nil, nil)
 	if resC.Skipped || resC.Error != "" {
 		t.Fatalf("expected botC project dream pass to run, got %+v", resC)
 	}
 	// botB must NOT be starved by botC's LastMessageRowID.
-	resB := h.runProjectDreamPass(ctx, botB, "proj-shared", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resB := h.runProjectDreamPass(ctx, botB, "proj-shared", true, defaultMinNew, false, 0, "", nil, nil)
 	if resB.Skipped || resB.Error != "" {
 		t.Fatalf("expected botB NOT starved by botC cursor, got %+v", resB)
 	}
@@ -271,7 +271,7 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 		t.Fatalf("unexpected proj-shared cursor: %+v (want botC=%d botB=%d last=%d)", gotShared, maxRowC, maxRowB, maxRowC)
 	}
 	// Re-running botB immediately must now skip because its per-bot cursor is caught up.
-	resB2 := h.runProjectDreamPass(ctx, botB, "proj-shared", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resB2 := h.runProjectDreamPass(ctx, botB, "proj-shared", true, defaultMinNew, false, 0, "", nil, nil)
 	if !resB2.Skipped {
 		t.Fatalf("expected botB second pass skipped after cursor advanced, got %+v", resB2)
 	}
@@ -281,7 +281,7 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 		insertTestDreamMessage(t, st, fmt.Sprintf("p-%d", i), "sp-1", privBot.ID, "user", fmt.Sprintf("private msg %d", i), i)
 	}
 	callsBeforePriv := llmCalls.Load()
-	resPriv := h.runProjectDreamPass(ctx, privBot, "proj-priv", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resPriv := h.runProjectDreamPass(ctx, privBot, "proj-priv", true, defaultMinNew, false, 0, "", nil, nil)
 	if !resPriv.Skipped {
 		t.Fatalf("expected PrivateSessions bot project dream skipped, got %+v", resPriv)
 	}
@@ -297,7 +297,7 @@ func TestProjectDreamMinNewGateAndPerBotCursor(t *testing.T) {
 	if err := h.setProjectDreamCursor("proj-legacy", legacyCur); err != nil {
 		t.Fatalf("setProjectDreamCursor legacy: %v", err)
 	}
-	resLegacy := h.runProjectDreamPass(ctx, botA, "proj-legacy", true, defaultMinNew, false, 0, "", nil, nil, nil, "")
+	resLegacy := h.runProjectDreamPass(ctx, botA, "proj-legacy", true, defaultMinNew, false, 0, "", nil, nil)
 	if !resLegacy.Skipped {
 		t.Fatalf("expected legacy cursor to skip already-processed rows, got %+v", resLegacy)
 	}
@@ -398,7 +398,7 @@ func TestDreamProjectsForBotHardeningAndDiagnostics(t *testing.T) {
 	}
 
 	shouldFail.Store(true)
-	resErr := h.runProjectDreamPass(context.Background(), botFallback, "p1", true, 4, true, 0, "", nil, nil, nil, "")
+	resErr := h.runProjectDreamPass(context.Background(), botFallback, "p1", true, 4, true, 0, "", nil, nil)
 	if resErr.Error == "" {
 		t.Fatalf("expected error from failing LLM backend, got %+v", resErr)
 	}
@@ -471,20 +471,199 @@ func TestCollectDreamCompactionBlocksEmptyReturnsBlankTimestamp(t *testing.T) {
 	}
 
 	// runProjectDreamPass must skip with no_new_project_activity and not advance project cursor.
-	projRes := h.runProjectDreamPass(context.Background(), bot, "proj-compact", true, 4, false, 0, "", nil, nil, blocks, latestAt)
+	projRes := h.runProjectDreamPass(context.Background(), bot, "proj-compact", true, 4, false, 0, "", nil, nil)
 	if !projRes.Skipped || projRes.Reason != "no new project activity" {
 		t.Fatalf("expected project dream skipped (no new project activity), got %+v", projRes)
 	}
-	if cur := h.getProjectDreamCursor("proj-compact"); cur.LastCompactionBlockAt != "" || cur.RunCount != 0 {
+	if cur := h.getProjectDreamCursor("proj-compact"); cur.LastCompactionBlockAt != "" || len(cur.BotCompactionBlockAt) != 0 || cur.RunCount != 0 {
 		t.Fatalf("expected project cursor untouched on skip, got %+v", cur)
 	}
-	// Even if a stale non-empty latestCompactionAt is passed with empty blocks, guard blocks false trigger.
-	projResStale := h.runProjectDreamPass(context.Background(), bot, "proj-compact", true, 4, false, 0, "", nil, nil, nil, botSince)
+	// Even if a legacy scalar LastCompactionBlockAt is set with 0 blocks in store, guard blocks false trigger.
+	if err := h.setProjectDreamCursor("proj-compact", projectDreamCursor{DreamCursor: memory.DreamCursor{LastCompactionBlockAt: botSince}}); err != nil {
+		t.Fatalf("setProjectDreamCursor: %v", err)
+	}
+	projResStale := h.runProjectDreamPass(context.Background(), bot, "proj-compact", true, 4, false, 0, "", nil, nil)
 	if !projResStale.Skipped || projResStale.Reason != "no new project activity" {
 		t.Fatalf("expected stale timestamp with 0 blocks to skip, got %+v", projResStale)
 	}
 	if llmCalls.Load() != 0 {
 		t.Fatalf("expected 0 LLM calls, got %d", llmCalls.Load())
+	}
+}
+
+func TestProjectDreamBotAheadOfProjectCompactionCursor(t *testing.T) {
+	t.Parallel()
+	var llmCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"picked up compaction block\",\"operations\":[{\"action\":\"ADD\",\"scope\":\"project\",\"kind\":\"fact\",\"title\":\"Compacted Arch\",\"text\":\"Project uses WAL mode.\"}]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	bot := config.BotConfig{ID: "bot-ahead", Name: "AheadBot", ProjectTarget: "proj-ahead"}
+	h, st, ms := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{bot})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "proj-ahead"}}
+
+	t1 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	blk, err := st.CreateCompactionBlock(state.CompactionBlock{
+		ID:        "cmp_ahead_1",
+		BotID:     bot.ID,
+		SessionID: "sess-ahead-1",
+		Topic:     "WAL architecture",
+		Summary:   "Confirmed SQLite WAL mode decision.",
+		CreatedAt: t1,
+	})
+	if err != nil {
+		t.Fatalf("CreateCompactionBlock: %v", err)
+	}
+	// Simulate bot dream having already advanced past blk while project cursor is empty.
+	if err := ms.SetDreamCursor(memory.ScopeBot, bot.ID, memory.DreamCursor{LastCompactionBlockAt: blk.CreatedAt}); err != nil {
+		t.Fatalf("SetDreamCursor: %v", err)
+	}
+	callerSessions := []string{"caller-sess-orig"}
+	res := h.runProjectDreamPass(context.Background(), bot, "proj-ahead", true, 4, false, 0, "", callerSessions, nil)
+	if res.Skipped || res.Error != "" {
+		t.Fatalf("expected project dream to pick up compaction block even though bot cursor is ahead, got %+v", res)
+	}
+	if llmCalls.Load() != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", llmCalls.Load())
+	}
+	if callerSessions[0] != "caller-sess-orig" || len(callerSessions) != 1 {
+		t.Fatalf("caller sessionIDs slice mutated: %v", callerSessions)
+	}
+	gotCur := h.getProjectDreamCursor("proj-ahead")
+	if gotCur.BotCompactionBlockAt[bot.ID] != blk.CreatedAt || gotCur.LastCompactionBlockAt != blk.CreatedAt || gotCur.RunCount != 1 {
+		t.Fatalf("unexpected proj-ahead cursor: %+v (want %s)", gotCur, blk.CreatedAt)
+	}
+	// Verify blockSessionIDs was merged into applied memory evidence.
+	searchRes, err := ms.Search(context.Background(), memory.SearchOpts{Scope: memory.ScopeProject, ProjectID: "proj-ahead", Query: "WAL"})
+	if err != nil || len(searchRes.Items) != 1 {
+		t.Fatalf("expected saved project memory, err=%v items=%+v", err, searchRes)
+	}
+	gotItem, err := ms.Get(context.Background(), memory.GetOpts{ID: searchRes.Items[0].ID, Scope: memory.ScopeProject, ProjectID: "proj-ahead"})
+	if err != nil || gotItem == nil || gotItem.Item == nil {
+		t.Fatalf("ms.Get project memory: err=%v got=%+v", err, gotItem)
+	}
+	if len(gotItem.Item.EvidenceSessions) != 1 || gotItem.Item.EvidenceSessions[0] != "sess-ahead-1" {
+		t.Fatalf("expected merged block session id in evidence, got %v (SourceSession=%q)", gotItem.Item.EvidenceSessions, gotItem.Item.SourceSession)
+	}
+	// Second pass must now skip because BotCompactionBlockAt[bot.ID] is caught up.
+	res2 := h.runProjectDreamPass(context.Background(), bot, "proj-ahead", true, 4, false, 0, "", callerSessions, nil)
+	if !res2.Skipped {
+		t.Fatalf("expected second pass skipped after per-bot compaction cursor updated, got %+v", res2)
+	}
+}
+
+func TestProjectDreamMultiBotCompactionNonInterference(t *testing.T) {
+	t.Parallel()
+	var llmCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	botA := config.BotConfig{ID: "botA", Name: "Bot A", ProjectTarget: "proj-multi"}
+	botB := config.BotConfig{ID: "botB", Name: "Bot B", ProjectTarget: "proj-multi"}
+	h, st, _ := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{botA, botB})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "proj-multi"}}
+
+	t1 := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	t2 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	blkB, err := st.CreateCompactionBlock(state.CompactionBlock{
+		ID: "cmp_b_t1", BotID: botB.ID, SessionID: "sb-1", Topic: "Bot B older", CreatedAt: t1,
+	})
+	if err != nil {
+		t.Fatalf("CreateCompactionBlock botB: %v", err)
+	}
+	blkA, err := st.CreateCompactionBlock(state.CompactionBlock{
+		ID: "cmp_a_t2", BotID: botA.ID, SessionID: "sa-1", Topic: "Bot A newer", CreatedAt: t2,
+	})
+	if err != nil {
+		t.Fatalf("CreateCompactionBlock botA: %v", err)
+	}
+
+	// Bot A dreams T2 first, advancing scalar LastCompactionBlockAt to T2.
+	resA := h.runProjectDreamPass(context.Background(), botA, "proj-multi", true, 4, false, 0, "", nil, nil)
+	if resA.Skipped || resA.Error != "" {
+		t.Fatalf("expected botA project dream to run, got %+v", resA)
+	}
+	// Bot B has an un-dreamed block at T1 < T2 and must NOT be skipped.
+	resB := h.runProjectDreamPass(context.Background(), botB, "proj-multi", true, 4, false, 0, "", nil, nil)
+	if resB.Skipped || resB.Error != "" {
+		t.Fatalf("expected botB NOT skipped despite botA cursor T2 > T1, got %+v", resB)
+	}
+	if llmCalls.Load() != 2 {
+		t.Fatalf("expected 2 LLM calls (botA + botB), got %d", llmCalls.Load())
+	}
+	gotCur := h.getProjectDreamCursor("proj-multi")
+	if gotCur.BotCompactionBlockAt[botA.ID] != blkA.CreatedAt {
+		t.Fatalf("expected BotCompactionBlockAt[botA]=%s preserved, got %+v", blkA.CreatedAt, gotCur)
+	}
+	if gotCur.BotCompactionBlockAt[botB.ID] != blkB.CreatedAt {
+		t.Fatalf("expected BotCompactionBlockAt[botB]=%s, got %+v", blkB.CreatedAt, gotCur)
+	}
+	if gotCur.LastCompactionBlockAt != blkA.CreatedAt {
+		t.Fatalf("expected scalar LastCompactionBlockAt monotonic at %s, got %+v", blkA.CreatedAt, gotCur)
+	}
+}
+
+func TestProjectDreamLegacyCompactionCursorFallback(t *testing.T) {
+	t.Parallel()
+	var llmCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"gpt-test","choices":[{"message":{"content":"{\"summary\":\"ok\",\"operations\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+
+	bot := config.BotConfig{ID: "bot-legacy", Name: "LegacyBot", ProjectTarget: "proj-legacy-compact"}
+	h, st, _ := newTestProjectDreamHub(t, srv.URL, []config.BotConfig{bot})
+	h.cfg.Projects = []project.ProjectConfig{{ID: "proj-legacy-compact"}}
+
+	t1 := time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	t2 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	if _, err := st.CreateCompactionBlock(state.CompactionBlock{
+		ID: "cmp_legacy_t1", BotID: bot.ID, SessionID: "sl-1", Topic: "Old block", CreatedAt: t1,
+	}); err != nil {
+		t.Fatalf("CreateCompactionBlock t1: %v", err)
+	}
+	// Legacy cursor with LastCompactionBlockAt=T1 and nil BotCompactionBlockAt.
+	if err := h.setProjectDreamCursor("proj-legacy-compact", projectDreamCursor{
+		DreamCursor: memory.DreamCursor{LastCompactionBlockAt: t1, RunCount: 1},
+	}); err != nil {
+		t.Fatalf("setProjectDreamCursor: %v", err)
+	}
+
+	// Block <= T1 must be skipped.
+	resSkip := h.runProjectDreamPass(context.Background(), bot, "proj-legacy-compact", true, 4, false, 0, "", nil, nil)
+	if !resSkip.Skipped {
+		t.Fatalf("expected legacy cursor to skip block <= T1, got %+v", resSkip)
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls on legacy skip, got %d", llmCalls.Load())
+	}
+
+	// Block > T1 must trigger and populate BotCompactionBlockAt[bot.ID].
+	blk2, err := st.CreateCompactionBlock(state.CompactionBlock{
+		ID: "cmp_legacy_t2", BotID: bot.ID, SessionID: "sl-2", Topic: "New block", CreatedAt: t2,
+	})
+	if err != nil {
+		t.Fatalf("CreateCompactionBlock t2: %v", err)
+	}
+	resRun := h.runProjectDreamPass(context.Background(), bot, "proj-legacy-compact", true, 4, false, 0, "", nil, nil)
+	if resRun.Skipped || resRun.Error != "" {
+		t.Fatalf("expected legacy cursor to trigger on block > T1, got %+v", resRun)
+	}
+	if llmCalls.Load() != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", llmCalls.Load())
+	}
+	gotCur := h.getProjectDreamCursor("proj-legacy-compact")
+	if gotCur.BotCompactionBlockAt[bot.ID] != blk2.CreatedAt || gotCur.LastCompactionBlockAt != blk2.CreatedAt {
+		t.Fatalf("expected BotCompactionBlockAt[%s]=%s and LastCompactionBlockAt=%s, got %+v", bot.ID, blk2.CreatedAt, blk2.CreatedAt, gotCur)
 	}
 }
 
