@@ -523,6 +523,9 @@ func (h *Hub) runLane(lane *botLane) {
 		}
 		h.ClearRemoteLiveBot(bot.ID)
 		lane.busy.Store(true)
+		if job.opts.onTurnStart != nil {
+			job.opts.onTurnStart()
+		}
 		h.emitStatus(lane)
 		h.notifyDrainState()
 		var (

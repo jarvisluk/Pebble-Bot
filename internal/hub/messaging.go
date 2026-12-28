@@ -46,6 +46,7 @@ type SendOptions struct {
 	ReplyTo                  *state.MessageReplyTo
 	OnText                   func(chunk string)
 	OnToolUse                func(toolName string)
+	onTurnStart              func()
 	autoCompact              bool
 	pebbleCompact            bool
 	pebbleCompactStageOnCold bool

@@ -23,8 +23,9 @@ const (
 	AppliedDeliveryStarted        = "started"
 	AppliedDeliverySteered        = "steered"
 	AppliedDeliveryQueued         = "queued"
-	AppliedDeliveryQueuedFront    = "queued_front"
-	defaultTaskWakeCoalesceWindow = 600 * time.Millisecond
+	AppliedDeliveryQueuedFront      = "queued_front"
+	defaultTaskWakeCoalesceWindow   = 600 * time.Millisecond
+	defaultTaskWakeStuckNoticeDelay = 2 * time.Minute
 )
 
 var (
@@ -1145,7 +1146,9 @@ func (h *Hub) ResumeTaskQueue(ctx context.Context, taskID string) (*state.BotTas
 type pendingTaskWakeEntry struct {
 	taskID, summary string
 	label           string
-	task            *state.BotTask
+	status          string
+	rippleID        string
+	replyToBotID    string
 	stage           *state.StageRef
 	hop             int
 }
@@ -1165,9 +1168,10 @@ func (b *pendingTaskWakeBatch) cancel() {
 }
 
 type taskWakeCoalescer struct {
-	mu      sync.Mutex
-	pending map[string]*pendingTaskWakeBatch
-	window  time.Duration
+	mu               sync.Mutex
+	pending          map[string]*pendingTaskWakeBatch
+	window           time.Duration
+	stuckNoticeDelay time.Duration
 }
 
 var (
@@ -1196,6 +1200,31 @@ func (h *Hub) setTaskWakeCoalesceWindow(d time.Duration) {
 	reg.mu.Lock()
 	reg.window = d
 	reg.mu.Unlock()
+}
+func (h *Hub) setTaskWakeStuckNoticeDelay(d time.Duration) {
+	if h == nil {
+		return
+	}
+	reg := h.taskWakeReg(true)
+	reg.mu.Lock()
+	reg.stuckNoticeDelay = d
+	reg.mu.Unlock()
+}
+func (h *Hub) taskWakeStuckNoticeDelay() time.Duration {
+	if h == nil {
+		return defaultTaskWakeStuckNoticeDelay
+	}
+	reg := h.taskWakeReg(false)
+	if reg == nil {
+		return defaultTaskWakeStuckNoticeDelay
+	}
+	reg.mu.Lock()
+	d := reg.stuckNoticeDelay
+	reg.mu.Unlock()
+	if d == 0 {
+		return defaultTaskWakeStuckNoticeDelay
+	}
+	return d
 }
 func (h *Hub) cleanupTaskWakeCoalescer() {
 	if h == nil {
@@ -1226,15 +1255,20 @@ func (h *Hub) recoverPendingTaskWakes() {
 	byBot := make(map[string][]pendingTaskWakeEntry)
 	for _, r := range rows {
 		var stage *state.StageRef
+		var label, status string
 		if strings.TrimSpace(r.Stage) != "" {
 			var parsed state.StageRef
 			if err := json.Unmarshal([]byte(r.Stage), &parsed); err == nil {
 				stage = &parsed
+				label = strings.TrimSpace(parsed.Title)
+				status = strings.TrimSpace(parsed.Subtitle)
 			}
 		}
 		byBot[r.BotID] = append(byBot[r.BotID], pendingTaskWakeEntry{
 			taskID:  r.TaskID,
 			summary: r.Summary,
+			label:   label,
+			status:  status,
 			stage:   stage,
 			hop:     r.Hop,
 		})
@@ -1257,12 +1291,20 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 	if h == nil || h.isClosed() {
 		return
 	}
-	taskCopy := task
 	label := strings.TrimSpace(task.Title)
 	if label == "" {
 		label = task.ID
 	}
-	entry := pendingTaskWakeEntry{taskID: task.ID, summary: summary, label: label, task: &taskCopy, stage: TaskStageRef(task), hop: nextHop}
+	entry := pendingTaskWakeEntry{
+		taskID:       task.ID,
+		summary:      summary,
+		label:        label,
+		status:       string(task.Status),
+		rippleID:     strings.TrimSpace(task.RippleID),
+		replyToBotID: strings.TrimSpace(task.ReplyToBotID),
+		stage:        TaskStageRef(task),
+		hop:          nextHop,
+	}
 	if h.store != nil {
 		stageJSON := ""
 		if entry.stage != nil {
@@ -1343,6 +1385,85 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 		batch.cancel()
 	}
 }
+func hasCompletedTaskWakeNoticeEntry(entries []pendingTaskWakeEntry) bool {
+	for _, e := range entries {
+		if strings.TrimSpace(e.rippleID) != "" || strings.TrimSpace(e.replyToBotID) != "" {
+			continue
+		}
+		if e.status == state.TaskStatusCompleted {
+			return true
+		}
+	}
+	return false
+}
+func (h *Hub) appendTaskWakeStuckNotice(botID string, entries []pendingTaskWakeEntry) bool {
+	if h == nil || h.isClosed() || h.IsDraining() {
+		return false
+	}
+	completed := make([]pendingTaskWakeEntry, 0, len(entries))
+	for _, e := range entries {
+		if strings.TrimSpace(e.rippleID) != "" || strings.TrimSpace(e.replyToBotID) != "" {
+			continue
+		}
+		if e.status != state.TaskStatusCompleted {
+			continue
+		}
+		completed = append(completed, e)
+	}
+	if len(completed) == 0 {
+		return false
+	}
+	entryLabel := func(e pendingTaskWakeEntry) string {
+		if lbl := strings.TrimSpace(e.label); lbl != "" {
+			return lbl
+		}
+		if e.stage != nil {
+			if lbl := strings.TrimSpace(e.stage.Title); lbl != "" {
+				return lbl
+			}
+		}
+		return e.taskID
+	}
+	var (
+		text  string
+		stage *state.StageRef
+	)
+	if len(completed) == 1 {
+		text = fmt.Sprintf("Background task %q completed. Open the task card to view full details.", entryLabel(completed[0]))
+		stage = completed[0].stage
+	} else {
+		const maxLabels = 3
+		limit := len(completed)
+		if limit > maxLabels {
+			limit = maxLabels
+		}
+		labels := make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			labels = append(labels, entryLabel(completed[i]))
+		}
+		suffix := ""
+		if len(completed) > maxLabels {
+			suffix = ", ..."
+		}
+		text = fmt.Sprintf("%d background tasks completed (%s%s). Open task details to view full output.", len(completed), strings.Join(labels, ", "), suffix)
+	}
+	var sessID string
+	if h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessID = rec.ID
+		}
+	}
+	h.appendBoundaryMessageAndCheckpoint(botID, state.ChatMessage{
+		BotID:     botID,
+		SessionID: sessID,
+		Turn:      0,
+		Role:      "system",
+		From:      "system",
+		Text:      text,
+		Stage:     stage,
+	})
+	return true
+}
 func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry) {
 	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
 		return
@@ -1355,25 +1476,6 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 		ctx := h.taskBaseCtx
 		if ctx == nil {
 			ctx = context.Background()
-		}
-		laneBusy := h.isBotLaneBusyOrQueued(botID)
-		if laneBusy {
-			for i := range entries {
-				tk := entries[i].task
-				if tk == nil || tk.Status != state.TaskStatusCompleted || strings.TrimSpace(tk.RippleID) != "" || strings.TrimSpace(tk.ReplyToBotID) != "" {
-					continue
-				}
-				lbl := strings.TrimSpace(entries[i].label)
-				if lbl == "" {
-					lbl = strings.TrimSpace(tk.Title)
-				}
-				if lbl == "" {
-					lbl = entries[i].taskID
-				}
-				if h.appendTaskDirectReceipt(*tk, lbl) {
-					entries[i].summary += "\n\n[Note: this worker's raw result was already surfaced directly to the user in chat while you were busy; avoid repeating it verbatim and only add synthesis or follow-up actions if needed.]"
-				}
-			}
 		}
 		var (
 			prompt  string
@@ -1398,12 +1500,46 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 			}
 			prompt, source = strings.Join(parts, "\n\n"), "task:batch"
 		}
-		if _, err := h.Send(ctx, botID, prompt, SendOptions{Source: source, Hop: maxHop, Stage: stage}); err != nil {
+		var (
+			noticeOnce   sync.Once
+			emitNotice   = func() { noticeOnce.Do(func() { _ = h.appendTaskWakeStuckNotice(botID, entries) }) }
+			wakeStarted  = make(chan struct{})
+			startOnce    sync.Once
+			sendDone     = make(chan struct{})
+			watchdogDone chan struct{}
+		)
+		if stuckDelay := h.taskWakeStuckNoticeDelay(); stuckDelay > 0 && hasCompletedTaskWakeNoticeEntry(entries) {
+			watchdogDone = make(chan struct{})
+			go func() {
+				defer close(watchdogDone)
+				timer := time.NewTimer(stuckDelay)
+				defer timer.Stop()
+				select {
+				case <-wakeStarted:
+				case <-sendDone:
+				case <-ctx.Done():
+				case <-timer.C:
+					emitNotice()
+				}
+			}()
+		}
+		_, err := h.Send(ctx, botID, prompt, SendOptions{
+			Source:      source,
+			Hop:         maxHop,
+			Stage:       stage,
+			onTurnStart: func() { startOnce.Do(func() { close(wakeStarted) }) },
+		})
+		close(sendDone)
+		if watchdogDone != nil {
+			<-watchdogDone
+		}
+		if err != nil {
 			if errors.Is(err, ErrBotNotFound) && h.store != nil {
 				_ = h.store.DeletePendingTaskWakesByTaskIDs(botID, taskIDs)
 			}
-			if !errors.Is(err, context.Canceled) {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrHubClosed) && !errors.Is(err, ErrBotNotFound) && !errors.Is(err, ErrHubDraining) {
 				log.Printf("[tasks] wake bot=%s for tasks=%v failed: %v", botID, taskIDs, err)
+				emitNotice()
 			}
 			return
 		}
