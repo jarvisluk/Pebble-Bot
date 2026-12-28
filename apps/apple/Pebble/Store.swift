@@ -69,6 +69,8 @@ final class HubStore {
     var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var expandedBubbleIds: Set<String> = []; var ripples: [String: [Ripple]] = [:] { didSet { ripplesRevision &+= 1 } }; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
     var pendingStageOpen: StageOpenEvent?; var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
+    var toastActionLabel: String = ""
+    @ObservationIgnored var toastAction: (() -> Void)? = nil
     @ObservationIgnored var chatDrafts: [String: String] = [:]
     @ObservationIgnored var chatDraftAttachments: [String: [PendingAttachment]] = [:]
     @ObservationIgnored var botLiveChannels: [String: BotLiveChannel] = [:]

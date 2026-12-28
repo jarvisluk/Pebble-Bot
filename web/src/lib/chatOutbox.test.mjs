@@ -17,6 +17,7 @@ import {
   extractConfirmedClientMsgIds,
   extractConfirmedTaskClientMsgIds,
   getMessageContextMenuActions,
+  isForwardableChatMessage,
   isAcceptedOutboxStatus,
   isPendingOutboxMediaId,
   localOutboxMessageId,
@@ -505,6 +506,26 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
     getMessageContextMenuActions({ text: 'normal' }, 'norm'),
     ['quote', 'reply', 'copy'],
   );
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'assistant', text: 'normal' }, '', { canForward: true }),
+    ['reply', 'forward', 'copy'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'user', text: '', media: [{ id: 'm1', url: '/api/media/m1' }] }, '', { canForward: true }),
+    ['reply', 'forward'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'system', text: 'reset' }, '', { canForward: true }),
+    ['reply', 'copy'],
+  );
+  assert.deepEqual(
+    getMessageContextMenuActions({ role: 'user', sendStatus: 'failed', text: 'oops' }, '', { canForward: true }),
+    ['retry', 'copy', 'delete_failed'],
+  );
+  assert.equal(isForwardableChatMessage({ role: 'user', text: 'hi' }), true);
+  assert.equal(isForwardableChatMessage({ role: 'assistant', text: '', media: [{ id: 'm1', url: '/api/media/m1' }] }), true);
+  assert.equal(isForwardableChatMessage({ role: 'system', text: 'sys' }), false);
+  assert.equal(isForwardableChatMessage({ role: 'user', sendStatus: 'sending', text: 'hi' }), false);
 
   // 2. MessageRow send-state view model
   assert.deepEqual(resolveUserSendStatusView({ sendStatus: 'sending' }), {

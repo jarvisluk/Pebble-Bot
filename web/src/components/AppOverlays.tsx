@@ -1,15 +1,15 @@
-import React, { Suspense, lazy, useState } from 'react'; import type { BotDetail, BotStatus, BotTask, ChatMessage, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData } from '../types'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo';
+import React, { Suspense, lazy, useState } from 'react'; import type { BotDetail, BotStatus, BotTask, ChatMessage, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData, ToastAction } from '../types'; import { translate } from '../lib/i18n'; import { shallowPropsEqual } from '../lib/reactMemo';
 const ConfirmModal = lazy(() => import('./Modals').then((m) => ({ default: m.ConfirmModal })));
 const LoginModal = lazy(() => import('./Modals').then((m) => ({ default: m.LoginModal })));
 const CreateBotModal = lazy(() => import('./CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
 const BotDetailPanel = lazy(() => import('./BotDetailPanel').then((m) => ({ default: m.BotDetailPanel })));
 const CollabPanel = lazy(() => import('./CollabPanel').then((m) => ({ default: m.CollabPanel })));
 interface AppOverlaysProps {
-  shadeOpen: boolean; panelOpen: boolean; panelDetail: BotDetail | null; bots: BotStatus[]; nodes: NodeInfo[]; tasksMap: Record<string, BotTask[]>; settings: SettingsData | null; modelsMap: Record<string, string[]>; modelNames?: Record<string, Record<string, string>>; routineRefreshSeq: number; lang: ResolvedLang; activeBot?: BotStatus; activeBotId: string | null; msgsMap: Record<string, ChatMessage[]>; collabPeerId: string | null; createOpen: boolean; confirmOpts: ConfirmOptions | null; loginOpen: boolean; toastMsg: string; closeAllOverlays: () => void; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>; onOpenBotInfo: (botId?: string) => Promise<void>; onOpenDesktopTarget: (target: string, botId?: string) => void; setTasksMap: React.Dispatch<React.SetStateAction<Record<string, BotTask[]>>>; showToast: (msg: string) => void; setConfirmOpts: React.Dispatch<React.SetStateAction<ConfirmOptions | null>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; loadModels: (harness: string, force?: boolean) => Promise<string[]>;
+  shadeOpen: boolean; panelOpen: boolean; panelDetail: BotDetail | null; bots: BotStatus[]; nodes: NodeInfo[]; tasksMap: Record<string, BotTask[]>; settings: SettingsData | null; modelsMap: Record<string, string[]>; modelNames?: Record<string, Record<string, string>>; routineRefreshSeq: number; lang: ResolvedLang; activeBot?: BotStatus; activeBotId: string | null; msgsMap: Record<string, ChatMessage[]>; collabPeerId: string | null; createOpen: boolean; confirmOpts: ConfirmOptions | null; loginOpen: boolean; toastMsg: string; toastAction?: ToastAction | null; onClearToast?: () => void; closeAllOverlays: () => void; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>; onOpenBotInfo: (botId?: string) => Promise<void>; onOpenDesktopTarget: (target: string, botId?: string) => void; setTasksMap: React.Dispatch<React.SetStateAction<Record<string, BotTask[]>>>; showToast: (msg: string, action?: ToastAction) => void; setConfirmOpts: React.Dispatch<React.SetStateAction<ConfirmOptions | null>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; loadModels: (harness: string, force?: boolean) => Promise<string[]>;
   selectBot: (id: string) => Promise<void>; onInspectTask: (botId: string, taskId: string) => void; setCollabPeerId: React.Dispatch<React.SetStateAction<string | null>>; onOpenCollabMedia?: (media: import('../types').MessageMedia) => void; setCreateOpen: React.Dispatch<React.SetStateAction<boolean>>; onLoginSuccess: () => Promise<void>;
 }
 const EMPTY_TASKS: BotTask[] = []; const EMPTY_MESSAGES: ChatMessage[] = []; const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
-const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, panelDetail, bots, nodes, tasksMap, settings, modelsMap, modelNames = EMPTY_MODEL_NAMES, routineRefreshSeq, lang, activeBot, msgsMap, collabPeerId, createOpen, confirmOpts, loginOpen, toastMsg, closeAllOverlays, setPanelOpen, onOpenBotInfo, onOpenDesktopTarget, setTasksMap, showToast, setConfirmOpts, setBots, loadModels, selectBot, onInspectTask, setCollabPeerId, onOpenCollabMedia, setCreateOpen, onLoginSuccess }) => {
+const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, panelDetail, bots, nodes, tasksMap, settings, modelsMap, modelNames = EMPTY_MODEL_NAMES, routineRefreshSeq, lang, activeBot, msgsMap, collabPeerId, createOpen, confirmOpts, loginOpen, toastMsg, toastAction, onClearToast, closeAllOverlays, setPanelOpen, onOpenBotInfo, onOpenDesktopTarget, setTasksMap, showToast, setConfirmOpts, setBots, loadModels, selectBot, onInspectTask, setCollabPeerId, onOpenCollabMedia, setCreateOpen, onLoginSuccess }) => {
   const [panelMounted, setPanelMounted] = useState(false);
   const [collabMounted, setCollabMounted] = useState(false);
   const [createMounted, setCreateMounted] = useState(false);
@@ -35,7 +35,23 @@ const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, pa
 
     {loginMounted && (<Suspense fallback={null}><LoginModal open={loginOpen} lang={lang} onSuccess={onLoginSuccess} /></Suspense>)}
 
-    {toastMsg && (<div className="toast" role="status" aria-live="polite">{toastMsg}</div>)}
+    {toastMsg && (
+      <div className={`toast${toastAction ? ' has-action' : ''}`} role="status" aria-live="polite">
+        <span>{toastMsg}</span>
+        {toastAction ? (
+          <button
+            type="button"
+            className="toast-act"
+            onClick={() => {
+              onClearToast?.();
+              toastAction.onClick();
+            }}
+          >
+            {toastAction.label}
+          </button>
+        ) : null}
+      </div>
+    )}
     </>
   );
 };

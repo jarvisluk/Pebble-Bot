@@ -395,6 +395,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("DELETE /api/bots/trash/{id}", s.handlePurgeTrashedBot)
 	mux.HandleFunc("GET /api/bots/{id}", s.handleBotDetail)
 	mux.HandleFunc("GET /api/bots/{id}/messages", s.handleBotMessages)
+	mux.HandleFunc("POST /api/bots/{id}/messages/{msgId}/forward", s.handleForwardMessage)
 	mux.HandleFunc("GET /api/bots/{id}/collab/{peerId}", s.handleBotCollabMessages)
 	mux.HandleFunc("POST /api/bots/{id}/message", s.handleMessage)
 	mux.HandleFunc("POST /api/bots/{id}/outbound", s.handleOutboundMessage)

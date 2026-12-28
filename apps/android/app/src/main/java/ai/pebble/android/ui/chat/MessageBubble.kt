@@ -229,8 +229,8 @@ internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp = if (inSidebar) Dp.U
     }
 }
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val hasActionMenu = onReply != null || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, bubbleText: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, inferredRead: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onForward: ((ChatMessage) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, onRetryFailed: ((ChatMessage) -> Unit)? = null, onDeleteFailed: ((ChatMessage) -> Unit)? = null, collabInk: Color? = null, isBodyExpanded: Boolean? = null, onToggleBodyExpanded: (() -> Unit)? = null) {
+    val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val canForward = onForward != null && msg.isForwardable; val hasActionMenu = onReply != null || canForward || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
             val allMedia = msg.media.orEmpty(); val (userImages, userFiles) = remember(allMedia) { partitionMessageMedia(allMedia) }; val trimmedBody = remember(msg.body) { msg.body.trim() }; val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null; val linkColor = collabInk ?: run { val botIdx = store.botIndexOf(botId); val botCustom = store.bots.getOrNull(botIdx)?.color; p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk }
@@ -259,6 +259,11 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                 null
             }
             Column(modifier = modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!showBubble) {
+                    msg.forwardedFrom?.let { fwd ->
+                        MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = true, modifier = Modifier.padding(end = 4.dp))
+                    }
+                }
                 if (userImages.isNotEmpty()) {
                     ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false, leadingAccessory = if (!showBubble) failedRetryLeading else null) {
                         Box(
@@ -279,6 +284,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     store = store,
                                     hasText = hasCopyableText,
                                     onReply = if (isFailed || isSending) null else onReply?.let { cb -> { cb(msg, null) } },
+                                    onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
                                     onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
                                     onSelectText = if (isFailed || isSending) null else onSelectText?.let { cb -> { cb(msg) } },
                                     onRetryFailed = if (isFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
@@ -304,7 +310,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         )
                                     } else { Modifier }
                                 ),
-                            ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = userLinkColor, textColor = resolvedUserText, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = resolvedUserText, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) } } }
+                            ) { Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) { msg.forwardedFrom?.let { fwd -> MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = true) }; msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }; if (trimmedBody.isNotEmpty()) { val userBody: @Composable () -> Unit = { if (userImages.isNotEmpty()) { UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = userLinkColor, textColor = resolvedUserText, onPreviewMedia = onPreviewMedia) } else { Text(text = msg.body, color = resolvedUserText, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f) } }; if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } } }; if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) } } }
                             if (userActionMenuEnabled) {
                                 MessageActionMenu(
                                     expanded = menuOpen,
@@ -312,6 +318,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     store = store,
                                     hasText = hasCopyableText,
                                     onReply = if (isFailed || isSending) null else onReply?.let { cb -> { cb(msg, null) } },
+                                    onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
                                     onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
                                     onSelectText = if (isFailed || isSending) null else onSelectText?.let { cb -> { cb(msg) } },
                                     onRetryFailed = if (isFailed) onRetryFailed?.let { cb -> { cb(msg) } } else null,
@@ -393,7 +400,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
             val showCtxStats = store.resolvedUIMode.chatFlag("contextCache") && store.showContextStatsInChatFor(botId)
             val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.generationDurationMs, msg.outputTokens, msg.costUsd, showUsageMetrics, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = if (showUsageMetrics) countToolCalls(msg.tools) else 0; val dur = if (showUsageMetrics) formatDurationMs(msg.durationMs) else ""; val tps = if (showUsageMetrics) formatTokenSpeed(msg.outputTokens, msg.durationMs, msg.generationDurationMs) else ""; buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = if (showUsageMetrics) (msg.costUsd ?: 0.0) else 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             val metaText = remember(meta) { if (meta.isEmpty()) "" else meta.joinToString(" · ") }
-            val showBubble = isRoutine || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && metaText.isNotEmpty()) || taskStage != null
+            val showBubble = isRoutine || msg.forwardedFrom != null || msg.replyTo != null || displayBody.isNotBlank() || assistantFiles.isNotEmpty() || (!hasImages && metaText.isNotEmpty()) || taskStage != null
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showBubble) {
             ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
@@ -412,6 +419,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     ) {
                         Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val from = msg.from.orEmpty(); if (from.startsWith("routine:")) { Text(text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))), color = p.accent, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }
+                            msg.forwardedFrom?.let { fwd -> MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = false) }
                             msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = false, onJump = onJumpToMessage) }
                             if (displayBody.isNotEmpty()) {
                                 val isCollapsible = remember(displayBody) { shouldCollapseBubbleText(displayBody) }
@@ -473,6 +481,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                             store = store,
                             hasText = hasCopyableText,
                             onReply = onReply?.let { cb -> { cb(msg, null) } },
+                            onForward = if (canForward) onForward?.let { cb -> { cb(msg) } } else null,
                             onCopy = { copyToClipboard(context, msg.body); store.showToast(store.t("copied")) },
                             onSelectText = onSelectText?.let { cb -> { cb(msg) } },
                         )

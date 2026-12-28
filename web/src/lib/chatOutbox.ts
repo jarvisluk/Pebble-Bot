@@ -1743,11 +1743,20 @@ export class ChatOutboxStore {
   }
 }
 
-export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'copy' | 'delete_failed';
+export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward' | 'copy' | 'delete_failed';
+
+export function isForwardableChatMessage(
+  msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'>,
+): boolean {
+  if (msg.sendStatus === 'sending' || msg.sendStatus === 'failed') return false;
+  if (msg.role !== 'user' && msg.role !== 'assistant') return false;
+  return Boolean((msg.text || '').trim() || (msg.media && msg.media.length > 0));
+}
 
 export function getMessageContextMenuActions(
-  msg: Pick<ChatMessage, 'sendStatus' | 'text'>,
+  msg: Pick<ChatMessage, 'sendStatus' | 'text'> & Partial<Pick<ChatMessage, 'role' | 'media'>>,
   selectedText = '',
+  opts?: { canForward?: boolean },
 ): MessageContextMenuActionId[] {
   const hasCopy = Boolean((selectedText || msg.text || '').trim());
   if (msg.sendStatus === 'failed') {
@@ -1762,6 +1771,9 @@ export function getMessageContextMenuActions(
   const actions: MessageContextMenuActionId[] = [];
   if (selectedText) actions.push('quote');
   actions.push('reply');
+  if (opts?.canForward && isForwardableChatMessage({ role: msg.role ?? 'assistant', sendStatus: msg.sendStatus, text: msg.text, media: msg.media })) {
+    actions.push('forward');
+  }
   if (hasCopy) actions.push('copy');
   return actions;
 }

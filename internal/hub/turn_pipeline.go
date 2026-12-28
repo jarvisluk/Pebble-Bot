@@ -798,6 +798,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	if !pt.isSlashCmd && opts.ReplyTo != nil {
 		promptForModel = h.formatPromptWithReplyTo(bot.ID, promptForModel, opts.ReplyTo)
 	}
+	if !pt.isSlashCmd && opts.ForwardedFrom != nil {
+		promptForModel = formatPromptWithForwardedFrom(promptForModel, opts.ForwardedFrom)
+	}
 	if !pt.isSlashCmd {
 		if len(pt.pendingReceipts) > 0 {
 			pt.buildMetrics.receipts = true

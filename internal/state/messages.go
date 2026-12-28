@@ -136,6 +136,14 @@ type MessageReplyTo struct {
 	Excerpt    string `json:"excerpt,omitempty"`
 	Quote      string `json:"quote,omitempty"`
 }
+type MessageForwardedFrom struct {
+	BotID      string `json:"botId"`
+	BotName    string `json:"botName,omitempty"`
+	MessageID  string `json:"messageId"`
+	Role       string `json:"role,omitempty"`
+	SenderName string `json:"senderName,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+}
 type ChatMessage struct {
 	ID                     string                 `json:"id"`
 	BotID                  string                 `json:"botId"`
@@ -148,6 +156,7 @@ type ChatMessage struct {
 	Card                   *ChatCard              `json:"card,omitempty"`
 	NextSteps              *NextStepCard          `json:"nextSteps,omitempty"`
 	ReplyTo                *MessageReplyTo        `json:"replyTo,omitempty"`
+	ForwardedFrom          *MessageForwardedFrom  `json:"forwardedFrom,omitempty"`
 	SessionID              string                 `json:"sessionId,omitempty"`
 	Turn                   int                    `json:"turn,omitempty"`
 	Tools                  []string               `json:"tools,omitempty"`
@@ -364,4 +373,41 @@ func (s *MessageStore) FindByClientMsgID(botID, clientMsgID string) (string, boo
 		}
 	}
 	return "", false
+}
+func (s *MessageStore) FindByID(botID, msgID string) (ChatMessage, bool) {
+	if s == nil {
+		return ChatMessage{}, false
+	}
+	botID = strings.TrimSpace(botID)
+	msgID = strings.TrimSpace(msgID)
+	if botID == "" || msgID == "" {
+		return ChatMessage{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.Open(s.fileFor(botID))
+	if err != nil {
+		return ChatMessage{}, false
+	}
+	defer f.Close()
+	needle, hasNeedle := safeJSONLNeedle(msgID)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		raw := sc.Bytes()
+		if len(raw) == 0 {
+			continue
+		}
+		if hasNeedle && !bytes.Contains(raw, needle) {
+			continue
+		}
+		var m ChatMessage
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if m.ID == msgID {
+			return m, true
+		}
+	}
+	return ChatMessage{}, false
 }

@@ -41,7 +41,7 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
         IconButton(onClick = onCancel) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("msgCancelReply"), tint = p.mute, modifier = Modifier.size(18.dp)) }
     }
 }
-@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null) {
+@Composable internal fun MessageActionMenu(expanded: Boolean, onDismiss: () -> Unit, store: PebbleStore, hasText: Boolean, onReply: (() -> Unit)?, onForward: (() -> Unit)? = null, onCopy: (() -> Unit)?, onSelectText: (() -> Unit)?, onRetryFailed: (() -> Unit)? = null, onDeleteFailed: (() -> Unit)? = null) {
     val p = LocalPalette.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = p.card) {
         if (onRetryFailed != null) {
@@ -56,6 +56,13 @@ internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: P
                 text = { Text(store.t("msgReply"), color = p.text, fontSize = PebbleFont.body) },
                 leadingIcon = { Icon(painter = painterResource(PebbleIcons.Reply), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
                 onClick = { onDismiss(); onReply() },
+            )
+        }
+        if (onForward != null && onRetryFailed == null) {
+            DropdownMenuItem(
+                text = { Text(store.t("msgForward"), color = p.text, fontSize = PebbleFont.body) },
+                leadingIcon = { Icon(painter = painterResource(PebbleIcons.ArrowForward), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); onForward() },
             )
         }
         if (hasText && onCopy != null) {

@@ -2,7 +2,7 @@ import SwiftUI
 struct ChatView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var inDesktopSidebar = false; var showSidebarHeader = false; var onSelectBot: ((String) -> Void)? = nil; var onCloseSidebar: (() -> Void)? = nil; @State private var sendErr = ""
     @State private var previewMedia: MessageMedia?
-    @State private var replyingTo: MessageReplyTo? = nil; @State private var selectTextMessage: ChatMessage? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
+    @State private var replyingTo: MessageReplyTo? = nil; @State private var selectTextMessage: ChatMessage? = nil; @State private var forwardMessage: ChatMessage? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
     @State private var pendingDrop: (seq: Int, urls: [URL])?
     @State private var chatDropTargeted = false; @State private var userSendSeq = 0; @State private var scrollCtl = HubChatScrollController(); @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var searchQuery = ""; @State private var searchPresented = false; @State private var searchFocusSeq = 0; @State private var searchHits: [ChatHistoryHit] = []; @State private var searchPhase: ChatSearchPhase = .idle; @State private var searchCurrent = -1; @State private var searchResultsVisible = true
     @State private var searchJump: SearchJump?
@@ -119,7 +119,7 @@ struct ChatView: View {
             }.sensoryFeedback(.selection, trigger: searchFeedbackSeq).sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq).onChange(of: botId) { oldBotId, nextBotId in
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
                 hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner))
-                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
+                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; if forwardMessage != nil { forwardMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
                 resetSearch()
                 cancelJumpToLatest()
                 if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
@@ -164,6 +164,28 @@ struct ChatView: View {
             .sheet(item: $selectTextMessage) { msg in
                 MessageSelectTextSheet(message: msg, botName: name, onQuote: { selected in replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected) }, onDismiss: { selectTextMessage = nil })
                 .hubSheetFrame(width: 480, height: 380)
+            }
+            .sheet(item: $forwardMessage) { msg in
+                MessageForwardSheet(
+                    sourceBotId: botId,
+                    message: msg,
+                    onDismiss: { forwardMessage = nil },
+                    onForwarded: { targetId, targetName in
+                        forwardMessage = nil
+                        hub.showToast(
+                            hub.t("msgForwardSuccess", ["bot": targetName]),
+                            actionLabel: hub.t("msgForwardOpenTarget"),
+                            action: {
+                                if let onSelectBot {
+                                    onSelectBot(targetId)
+                                } else {
+                                    router.openBot(targetId)
+                                }
+                            }
+                        )
+                    }
+                )
+                .hubSheetFrame(width: 460, height: 520)
             }
             .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }.onChange(of: !hub.bots.isEmpty && hub.botIndex(for: botId) == nil) { _, missing in
                 if !inDesktopSidebar, missing { router.closeBot() }
@@ -374,6 +396,7 @@ struct ChatView: View {
         let showCtxStats = hub.showContextStatsInChat(for: botId)
         rowActions.onPreviewMedia = { previewMedia = $0 }
         rowActions.onReply = { target, quote in replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote) }
+        rowActions.onForward = hub.bots.count > 1 ? { target in forwardMessage = target } : nil
         rowActions.onSelectText = { target in selectTextMessage = target }
         rowActions.onJumpToMessage = { targetId in jumpToMessageById(targetId) }
         rowActions.onToggleExpand = { msgId in
@@ -662,6 +685,7 @@ struct ChatView: View {
             lang: lang,
             uiMode: uiMode,
             showCtxStats: showCtxStats,
+            canForward: hub.bots.count > 1,
             actions: rowActions
         )
         .equatable()
@@ -934,6 +958,7 @@ struct ChatView: View {
 internal final class ChatRowActions {
     var onPreviewMedia: ((MessageMedia) -> Void)?
     var onReply: ((ChatMessage, String?) -> Void)?
+    var onForward: ((ChatMessage) -> Void)?
     var onSelectText: ((ChatMessage) -> Void)?
     var onJumpToMessage: ((String) -> Void)?
     var onToggleExpand: ((String) -> Void)?
@@ -1020,6 +1045,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let lang: String
     let uiMode: ResolvedUIMode
     let showCtxStats: Bool
+    let canForward: Bool
     let actions: ChatRowActions
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1043,6 +1069,7 @@ internal struct EquatableTimelineRow: View, Equatable {
             && lhs.lang == rhs.lang
             && lhs.uiMode == rhs.uiMode
             && lhs.showCtxStats == rhs.showCtxStats
+            && lhs.canForward == rhs.canForward
             && lhs.actions === rhs.actions
     }
 
@@ -1078,6 +1105,7 @@ internal struct EquatableTimelineRow: View, Equatable {
                         suppressedTaskFooterIds: suppressed,
                         onPreviewMedia: { actions.onPreviewMedia?($0) },
                         onReply: { target, quote in actions.onReply?(target, quote) },
+                        onForward: canForward ? { target in actions.onForward?(target) } : nil,
                         onSelectText: { target in actions.onSelectText?(target) },
                         onJumpToMessage: { targetId in actions.onJumpToMessage?(targetId) },
                         onToggleExpand: { actions.onToggleExpand?(m.id) },

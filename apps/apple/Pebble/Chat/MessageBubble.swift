@@ -177,7 +177,7 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
@@ -212,12 +212,14 @@ struct MessageBubble: View {
             )
         }
         let canReply = onReply != nil
+        let canForward = onForward != nil && msg.isForwardable
         let canSelect = onSelectText != nil && nonEmpty
-        guard canReply || canCopy || canSelect else { return nil }
+        guard canReply || canForward || canCopy || canSelect else { return nil }
         return MessageActionCallbacks(
             messageId: msg.id,
             onReply: canReply ? { onReply?(msg, nil) } : nil,
             onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil,
+            onForward: canForward ? { onForward?(msg) } : nil,
             onCopy: canCopy ? { copyToClipboard(msg.body) } : nil,
             onSelectText: canSelect ? { onSelectText?(msg) } : nil
         )
@@ -249,6 +251,10 @@ struct MessageBubble: View {
             }()
             let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed
             VStack(alignment: .trailing, spacing: 6) {
+                if !showBubble, let fwd = msg.forwardedFrom {
+                    MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true)
+                        .padding(.trailing, 4)
+                }
                 if !userImages.isEmpty {
                     ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                         HStack(alignment: .center, spacing: 4) {
@@ -257,11 +263,12 @@ struct MessageBubble: View {
                                 .opacity(isSending ? 0.78 : 1.0)
                         }
                     }
-                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
                 }
                 if showBubble {
                     let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
                     let bubbleBody = VStack(alignment: .leading, spacing: 6) {
+                        if let fwd = msg.forwardedFrom { MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true) }
                         if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
                         if hasBody {
                             if !userImages.isEmpty {
@@ -285,13 +292,13 @@ struct MessageBubble: View {
                                     .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(soft))
                             }
                         }
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
                     } else {
                         ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                             bubbleBody
                         }
                         .opacity(isSending ? 0.78 : 1.0)
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
                     }
                 }
                 if isSending {
@@ -356,12 +363,13 @@ struct MessageBubble: View {
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (showUsageMetrics && (msg.costUsd ?? 0) > 0) ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
-            let showBubble = isRoutine || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && !meta.isEmpty) || hasTaskFooter
+            let showBubble = isRoutine || msg.forwardedFrom != nil || msg.replyTo != nil || hasBody || !assistantFiles.isEmpty || (!hasImages && !meta.isEmpty) || hasTaskFooter
             VStack(alignment: .leading, spacing: 6) {
                 if showBubble {
                     ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                         VStack(alignment: .leading, spacing: 6) {
                             if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
+                            if let fwd = msg.forwardedFrom { MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: false) }
                             if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
                             if !displayBody.isEmpty {
                                 let canFold = ChatBubbleFold.shouldCollapse(role: msg.role, text: displayBody)
@@ -409,12 +417,12 @@ struct MessageBubble: View {
                                 }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
                             }
                         }.environment(\.messageActionCallbacks, actions)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
                 }
                 if hasImages {
                     ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                         MessageMediaGrid(media: assistantImages, standalone: true, onPreviewMedia: onPreviewMedia)
-                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
+                    }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
                     if !meta.isEmpty {
                         Text(meta.joined(separator: " · "))
                             .font(AppFont.font(.caption))

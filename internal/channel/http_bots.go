@@ -436,17 +436,28 @@ func (s *HTTPServer) handleOutboundMessage(w http.ResponseWriter, r *http.Reques
 }
 
 type messageReq struct {
-	Message      string                `json:"message"`
-	FromBotID    string                `json:"fromBotId,omitempty"`
-	FromTaskID   string                `json:"fromTaskId,omitempty"`
-	Hop          int                   `json:"hop,omitempty"`
-	Source       string                `json:"source,omitempty"`
-	MediaIDs     []string              `json:"mediaIds,omitempty"`
-	Async        bool                  `json:"async,omitempty"`
-	Mode         string                `json:"mode,omitempty"`
-	TargetHostID string                `json:"targetHostId,omitempty"`
-	ClientMsgID  string                `json:"clientMsgId,omitempty"`
-	ReplyTo      *state.MessageReplyTo `json:"replyTo,omitempty"`
+	Message       string                      `json:"message"`
+	FromBotID     string                      `json:"fromBotId,omitempty"`
+	FromTaskID    string                      `json:"fromTaskId,omitempty"`
+	Hop           int                         `json:"hop,omitempty"`
+	Source        string                      `json:"source,omitempty"`
+	MediaIDs      []string                    `json:"mediaIds,omitempty"`
+	Async         bool                        `json:"async,omitempty"`
+	Mode          string                      `json:"mode,omitempty"`
+	TargetHostID  string                      `json:"targetHostId,omitempty"`
+	ClientMsgID   string                      `json:"clientMsgId,omitempty"`
+	ReplyTo       *state.MessageReplyTo       `json:"replyTo,omitempty"`
+	ForwardedFrom *state.MessageForwardedFrom `json:"forwardedFrom,omitempty"`
+}
+
+type forwardMessageReq struct {
+	TargetBotID  string `json:"targetBotId"`
+	Note         string `json:"note,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Async        *bool  `json:"async,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	TargetHostID string `json:"targetHostId,omitempty"`
+	ClientMsgID  string `json:"clientMsgId,omitempty"`
 }
 
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
@@ -578,7 +589,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	if s.tryForwardWarmBotMessage(w, r, botID, req) {
 		return
 	}
-	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ClientMsgID: req.ClientMsgID, ReplyTo: req.ReplyTo}
+	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ClientMsgID: req.ClientMsgID, ReplyTo: req.ReplyTo, ForwardedFrom: req.ForwardedFrom}
 	if req.Async {
 		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
 		if err != nil {
@@ -647,6 +658,179 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func isForbiddenForwardSource(src string) bool {
+	s := strings.ToLower(strings.TrimSpace(src))
+	if s == "" {
+		return false
+	}
+	return s == "auto_compact" || s == "ripple" || strings.HasPrefix(s, "ripple:") || s == "task" || strings.HasPrefix(s, "task:") || s == "routine" || strings.HasPrefix(s, "routine:") || s == "system" || strings.HasPrefix(s, "system:") || s == "card" || strings.HasPrefix(s, "card:") || s == "terminal" || strings.HasPrefix(s, "terminal:")
+}
+
+func (s *HTTPServer) handleForwardMessage(w http.ResponseWriter, r *http.Request) {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped || p.Kind == principalExternalAgent {
+		writeForbidden(w, "forward_forbidden", "message forwarding requires user authorization")
+		return
+	}
+	sourceBotID := strings.TrimSpace(r.PathValue("id"))
+	msgID := strings.TrimSpace(r.PathValue("msgId"))
+	var req forwardMessageReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	targetBotID := strings.TrimSpace(req.TargetBotID)
+	if targetBotID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targetBotId is required"})
+		return
+	}
+	src := cmp.Or(strings.TrimSpace(req.Source), "web")
+	if isForbiddenForwardSource(src) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
+		return
+	}
+	if strings.TrimSpace(req.ClientMsgID) == "" {
+		if idemKey := strings.TrimSpace(r.Header.Get(HeaderIdempotencyKey)); idemKey != "" {
+			req.ClientMsgID = idemKey
+		}
+	}
+	asyncMode := true
+	if req.Async != nil {
+		asyncMode = *req.Async
+	}
+	prep, err := s.hub.PrepareForwardMessage(r.Context(), hub.ForwardMessageRequest{
+		SourceBotID: sourceBotID,
+		MessageID:   msgID,
+		TargetBotID: targetBotID,
+		Note:        req.Note,
+		Source:      src,
+		Mode:        req.Mode,
+		ClientMsgID: req.ClientMsgID,
+	})
+	if err != nil {
+		status := http.StatusBadRequest
+		code := ""
+		switch {
+		case errors.Is(err, hub.ErrBotNotFound):
+			status, code = http.StatusNotFound, "bot_not_found"
+		case errors.Is(err, hub.ErrMessageNotFound):
+			status, code = http.StatusNotFound, "message_not_found"
+		case errors.Is(err, hub.ErrMessageNotForwardable):
+			status, code = http.StatusBadRequest, "message_not_forwardable"
+		case errors.Is(err, hub.ErrForwardSameBot):
+			status, code = http.StatusBadRequest, "forward_same_bot"
+		case errors.Is(err, hub.ErrForwardAttachmentNotFound):
+			status, code = http.StatusGone, "attachment_unavailable"
+		case errors.Is(err, hub.ErrInvalidClientMsgID):
+			status, code = http.StatusBadRequest, "invalid_client_msg_id"
+		}
+		payload := map[string]any{"error": err.Error()}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, status, payload)
+		return
+	}
+	warmReq := messageReq{
+		Message:       prep.DisplayText,
+		Source:        prep.Source,
+		MediaIDs:      prep.MediaIDs,
+		Async:         asyncMode,
+		Mode:          prep.Mode,
+		TargetHostID:  req.TargetHostID,
+		ClientMsgID:   prep.ClientMsgID,
+		ForwardedFrom: prep.ForwardedFrom,
+	}
+	if s.tryForwardWarmBotMessage(w, r, targetBotID, warmReq) {
+		prep.CleanupStaged(s.hub)
+		return
+	}
+	if asyncMode {
+		res, receipt, accepted, err := s.hub.ExecutePreparedForwardAsync(prep)
+		if err != nil {
+			if errors.Is(err, hub.ErrHubDraining) {
+				writeHubErr(w, err)
+				return
+			}
+			if errors.Is(err, hub.ErrAttachmentExpired) {
+				writeAttachmentErr(w, err)
+				return
+			}
+			status := http.StatusBadRequest
+			if errors.Is(err, hub.ErrBotNotFound) {
+				status = http.StatusNotFound
+			} else if errors.Is(err, hub.ErrBotQueueFull) {
+				status = http.StatusTooManyRequests
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		if accepted {
+			payload := map[string]any{
+				"ok":            true,
+				"async":         true,
+				"accepted":      true,
+				"targetBotId":   targetBotID,
+				"forwardedFrom": prep.ForwardedFrom,
+				"mediaCount":    len(prep.MediaIDs),
+			}
+			if receipt.MessageID != "" {
+				payload["messageId"] = receipt.MessageID
+			}
+			if cid := cmp.Or(receipt.ClientMsgID, prep.ClientMsgID); cid != "" {
+				payload["clientMsgId"] = cid
+			}
+			if receipt.AppliedMode != "" {
+				payload["appliedMode"] = receipt.AppliedMode
+			}
+			if receipt.QueueItemID != 0 {
+				payload["queueItemId"] = receipt.QueueItemID
+			}
+			if receipt.Deduplicated {
+				payload["deduplicated"] = true
+			}
+			writeJSON(w, http.StatusAccepted, payload)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"targetBotId":   targetBotID,
+			"forwardedFrom": prep.ForwardedFrom,
+			"mediaCount":    len(prep.MediaIDs),
+			"result":        res,
+		})
+		return
+	}
+	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
+		return s.hub.ExecutePreparedForward(ctx, prep)
+	})
+	if disconnected {
+		return
+	}
+	if err != nil {
+		if errors.Is(err, hub.ErrHubDraining) {
+			writeHubErr(w, err)
+			return
+		}
+		if errors.Is(err, hub.ErrAttachmentExpired) {
+			writeAttachmentErr(w, err)
+			return
+		}
+		status := http.StatusBadGateway
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"targetBotId":   targetBotID,
+		"forwardedFrom": prep.ForwardedFrom,
+		"mediaCount":    len(prep.MediaIDs),
+		"result":        res,
+	})
 }
 func (s *HTTPServer) handleBotCommands(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")

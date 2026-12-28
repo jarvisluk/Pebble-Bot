@@ -933,6 +933,63 @@ export async function sendBotMessage(
     attempt.cleanup();
   }
 }
+export interface ForwardBotMessageRequest {
+  targetBotId: string;
+  note?: string;
+  source?: string;
+  async?: boolean;
+  mode?: 'steer' | 'queue';
+  clientMsgId?: string;
+}
+export interface ForwardBotMessageResponse {
+  ok?: boolean;
+  async?: boolean;
+  accepted?: boolean;
+  targetBotId?: string;
+  messageId?: string;
+  clientMsgId?: string;
+  appliedMode?: string;
+  queueItemId?: number;
+  mediaCount?: number;
+  deduplicated?: boolean;
+  forwardedFrom?: import('../types').MessageForwardedFrom;
+}
+export async function forwardBotMessage(
+  sourceBotId: string,
+  messageId: string,
+  req: ForwardBotMessageRequest,
+  opts: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<ForwardBotMessageResponse> {
+  const effectiveClientMsgId = req.clientMsgId?.trim() || generateClientMsgId();
+  const body: Record<string, unknown> = {
+    targetBotId: req.targetBotId,
+    source: req.source ?? 'web',
+    async: req.async ?? true,
+    clientMsgId: effectiveClientMsgId,
+  };
+  if (req.note && req.note.trim()) body.note = req.note.trim();
+  if (req.mode) body.mode = req.mode;
+  const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
+  const attempt = createAttemptSignal(opts.signal, timeoutMs);
+  try {
+    return await api<ForwardBotMessageResponse>(
+      `/api/bots/${encodeURIComponent(sourceBotId)}/messages/${encodeURIComponent(messageId)}/forward`,
+      {
+        method: 'POST',
+        body,
+        idempotencyKey: effectiveClientMsgId,
+        signal: attempt.signal,
+      },
+    );
+  } catch (err) {
+    if (attempt.timedOut()) {
+      throw new APIError('Request timed out', 408, 'send_timeout');
+    }
+    throw err;
+  } finally {
+    attempt.cleanup();
+  }
+}
 export async function sendToTask(
   taskId: string,
   message: string,

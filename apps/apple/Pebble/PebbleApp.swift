@@ -2019,7 +2019,14 @@ struct RootView: View {
             if !showGate { router.restoreLastSelectedBotIfNeeded(bots: hub.bots, compact: compact) }
         }.onChange(of: router.pendingDeepLink) { _, _ in applyPendingDeepLinkIfReady(compact: compact) }.onChange(of: router.pendingBotId) { _, _ in
             if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
-        }.overlay(alignment: .bottom) { HubToastOverlay(message: hub.toastMessage, palette: palette) }
+        }.overlay(alignment: .bottom) {
+            HubToastOverlay(
+                message: hub.toastMessage,
+                actionLabel: hub.toastActionLabel,
+                onAction: hub.toastAction.map { act in { hub.clearToast(); act() } },
+                palette: palette
+            )
+        }
     }
     #if os(iOS)
     private func handleIOSRegressionCommand(_ cmd: RegressionCommandPayload, compact: Bool) async -> Bool {
@@ -2074,10 +2081,29 @@ private enum CompactNavRoute: Hashable {
     case settingsTab(SettingsTab)
 }
 private struct HubToastOverlay: View {
-    let message: String; let palette: Palette
+    let message: String; var actionLabel: String = ""; var onAction: (() -> Void)? = nil; let palette: Palette
     var body: some View {
+        let hasAction = onAction != nil && !actionLabel.isEmpty
         Group {
-            if !message.isEmpty { Text(message).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(palette.text).padding(.horizontal, 14).padding(.vertical, 8).background(palette.card, in: Capsule()).overlay(Capsule().stroke(palette.s2, lineWidth: 1)).shadow(color: Color.black.opacity(0.18), radius: 8, y: 2).padding(.bottom, 20).transition(.opacity).allowsHitTesting(false) }
+            if !message.isEmpty {
+                HStack(spacing: 10) {
+                    Text(message).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(palette.text).lineLimit(2)
+                    if let onAction, !actionLabel.isEmpty {
+                        Button(actionLabel, action: onAction)
+                            .buttonStyle(.borderless)
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .accessibilityLabel(actionLabel)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(palette.card, in: Capsule())
+                .overlay(Capsule().stroke(palette.s2, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.18), radius: 8, y: 2)
+                .padding(.bottom, 20)
+                .transition(.opacity)
+                .allowsHitTesting(hasAction)
+            }
         }.animation(.easeOut(duration: 0.16), value: message)
     }
 }

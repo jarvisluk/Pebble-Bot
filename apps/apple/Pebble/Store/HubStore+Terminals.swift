@@ -12,10 +12,28 @@ extension HubStore {
         terminalsById.removeValue(forKey: termId); Task { try? await api.deleteTerminal(termId: termId) }
     }
     func terminalWSRequest(termId: String) throws -> URLRequest { try api.terminalWSRequest(termId: termId) }
-    func showToast(_ message: String) {
-        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty else { return }; toastMessage = clean; toastClearTask?.cancel()
+    func clearToast() {
+        toastClearTask?.cancel()
+        toastClearTask = nil
+        toastMessage = ""
+        toastActionLabel = ""
+        toastAction = nil
+    }
+    func showToast(_ message: String, actionLabel: String? = nil, action: (() -> Void)? = nil) {
+        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty else { return }
+        let cleanAction = (actionLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        toastMessage = clean
+        toastActionLabel = action != nil ? cleanAction : ""
+        toastAction = action
+        toastClearTask?.cancel()
+        let durationNs: UInt64 = (action != nil && !cleanAction.isEmpty) ? 4_500_000_000 : 2_600_000_000
         toastClearTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_600_000_000); guard !Task.isCancelled else { return }; if self?.toastMessage == clean { self?.toastMessage = "" }
+            try? await Task.sleep(nanoseconds: durationNs); guard !Task.isCancelled else { return }
+            if self?.toastMessage == clean {
+                self?.toastMessage = ""
+                self?.toastActionLabel = ""
+                self?.toastAction = nil
+            }
         }
     }
 }

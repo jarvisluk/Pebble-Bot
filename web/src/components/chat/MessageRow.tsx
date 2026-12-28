@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, HarnessInfo, MessageMedia, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef } from '../../types'; import { getSelectionTextInContainer, shouldCollapseBubbleText, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
-import { resolveUserSendStatusView } from '../../lib/chatOutbox';
+import { isForwardableChatMessage, resolveUserSendStatusView } from '../../lib/chatOutbox';
 import { localizeRoutineReceiptText } from '../../lib/chatError';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => import('../ActionCard').then((m) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => import('./ChatErrorCard').then((m) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => import('../stage/StageJumpCard').then((m) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => import('./SubBotCard').then((m) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
 const EMPTY_MEDIA: MessageMedia[] = [];
@@ -37,6 +37,7 @@ interface MessageRowProps {
   onToggleReply: (id: string) => void;
   onPreviewImage: (media: MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
+  onForwardMessage?: (msg: ChatMessage) => void;
   onRetryFailedMessage?: (msg: ChatMessage) => void;
   onJumpToMessage?: (messageId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
@@ -63,7 +64,7 @@ interface MessageRowProps {
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
 }
-const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
+const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshClass, activeBotId, activeBotName, activeBotColor, showContextStats, resolvedUiMode, canUseTerminal, lang, isReplyOpen, isBubbleExpanded, onToggleBubbleExpand, hasStageTask, inferredRead, onToggleReply, onPreviewImage, onReplyMessage, onForwardMessage, onRetryFailedMessage, onJumpToMessage, onOpenStageRef, bots, stageTask, stageRipple, tasks, taskToolMap, stageLiveTool, onInspectTask, onInspectRipple, onCloseRipple, onRespondCard, isLatestActiveAssistant, onSelectNextStep, settings, harnesses, models, modelNames, onLoadModels }) => {
   const showUsageMetrics = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.usageMetrics ?? resolvedUiMode.categories.usageCost);
   const showContextCache = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.contextCache ?? resolvedUiMode.categories.usageCost);
   const [expandedToolIdx, setExpandedToolIdx] = useState<number | null>(null);
@@ -178,6 +179,19 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     const sendView = resolveUserSendStatusView(m);
     const isSending = sendView.kind === 'sending';
     const isFailed = sendView.kind === 'failed';
+    const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
+    const fwdBotName = m.forwardedFrom
+      ? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId)
+      : '';
+    const fwdTag = fwdBotName ? (
+      <div className={`msg-fwd-tag${showBubble ? ' is-me' : ' is-standalone'}`} data-testid="chat.message.forwardedTag">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="15 17 20 12 15 7" />
+          <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+        </svg>
+        <span>{t('msgForwardedFrom', { bot: fwdBotName })}</span>
+      </div>
+    ) : null;
     const retryIconBtn = sendView.showRetryButton ? (
       <button
         type="button"
@@ -198,6 +212,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
         {stampEl}
         <div className={`msg me${freshClass}${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`} data-mid={m.id} data-msg-role={m.role} data-send-status={m.sendStatus || undefined}>
           {via}
+          {!showBubble && fwdTag}
           {!showBubble && isFailed ? (
             <div className="msg-bubble-row is-me">
               {retryIconBtn}
@@ -209,12 +224,22 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           {showBubble && (
             <div className="msg-bubble-row is-me">
               {retryIconBtn}
-              {sendView.showHoverReply && onReplyMessage && (
-                <button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg>
-                </button>
+              {sendView.showHoverReply && (onReplyMessage || canForward) && (
+                <div className="msg-hover-acts">
+                  {canForward && (
+                    <button type="button" className="msg-hover-reply" aria-label={t('msgForward')} title={t('msgForward')} onClick={() => onForwardMessage?.(m)}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 0 1 4-4h12" /></svg>
+                    </button>
+                  )}
+                  {onReplyMessage && (
+                    <button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}>
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg>
+                    </button>
+                  )}
+                </div>
               )}
               <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}`}>
+                {fwdTag}
                 {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
                 {hasText ? (hasUserImages ? (<UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}
                 {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}
@@ -247,6 +272,10 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
     let assistantImages: MessageMedia[] = EMPTY_MEDIA; let assistantFiles: MessageMedia[] = EMPTY_MEDIA; if (m.media && m.media.length > 0) { for (let i = 0; i < m.media.length; i += 1) { const item = m.media[i]; if (isImageMedia(item)) { if (assistantImages === EMPTY_MEDIA) assistantImages = []; assistantImages.push(item); } else { if (assistantFiles === EMPTY_MEDIA) assistantFiles = []; assistantFiles.push(item); } } } const hasText = hasNonWhitespace(displayText); const hasBubbleContent = Boolean(m.replyTo) || hasText || assistantFiles.length > 0 || Boolean(taskStage);
     const collapsible = hasText && shouldCollapseBubbleText(displayText);
     const collapsed = collapsible && !effectiveBubbleExpanded;
+    const canForward = Boolean(onForwardMessage && isForwardableChatMessage(m));
+    const fwdBotName = m.forwardedFrom
+      ? (bots?.find((b) => b.id === m.forwardedFrom?.botId)?.name || m.forwardedFrom.botName || m.forwardedFrom.botId)
+      : '';
     return (
       <>
         {stampEl}
@@ -254,8 +283,13 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           {rt}
           {hasBubbleContent && (
             <div className="msg-bubble-row is-bot">
-              <div className="bubble">{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {displayText ? (collapsible ? (<div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}><div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} /><button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}><span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span></button></div>) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}{assistantFiles.length > 0 && (<MessageAttachments media={assistantFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}{taskStage && (<button type="button" className="msg-task-footer" onClick={() => onOpenStageRef?.(taskStage)}><span className="msg-task-footer-main"><BotAvatar id={`${activeBotId}:${taskStage.taskId}`} bots={EMPTY_BOTS} color={activeBotColor} subBot parentBotId={activeBotId} className="msg-task-footer-av" /><span className="msg-task-footer-title">{taskStage.title || taskStage.taskId}</span><span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>{taskStageStatusLabel}</span></span><span className="msg-task-footer-open">{t('stageOpenAction')} ›</span></button>)}</div>
-              {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
+              <div className="bubble">{fwdBotName && (<div className="msg-fwd-tag" data-testid="chat.message.forwardedTag"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 0 1 4-4h12" /></svg><span>{t('msgForwardedFrom', { bot: fwdBotName })}</span></div>)}{m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onJump={onJumpToMessage} />)} {displayText ? (collapsible ? (<div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}><div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} /><button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}><span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span></button></div>) : (<div dangerouslySetInnerHTML={{ __html: renderedHtml }} />)) : null}{assistantFiles.length > 0 && (<MessageAttachments media={assistantFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}{taskStage && (<button type="button" className="msg-task-footer" onClick={() => onOpenStageRef?.(taskStage)}><span className="msg-task-footer-main"><BotAvatar id={`${activeBotId}:${taskStage.taskId}`} bots={EMPTY_BOTS} color={activeBotColor} subBot parentBotId={activeBotId} className="msg-task-footer-av" /><span className="msg-task-footer-title">{taskStage.title || taskStage.taskId}</span><span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>{taskStageStatusLabel}</span></span><span className="msg-task-footer-open">{t('stageOpenAction')} ›</span></button>)}</div>
+              {(onReplyMessage || canForward) && (
+                <div className="msg-hover-acts">
+                  {onReplyMessage && (<button type="button" className="msg-hover-reply" aria-label={t('msgReply')} title={t('msgReply')} onClick={() => onReplyMessage(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 17 4 12 9 7" /><path d="M20 18v-2a4 4 0 0 0-4-4H4" /></svg></button>)}
+                  {canForward && (<button type="button" className="msg-hover-reply" aria-label={t('msgForward')} title={t('msgForward')} onClick={() => onForwardMessage?.(m)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 17 20 12 15 7" /><path d="M4 18v-2a4 4 0 0 1 4-4h12" /></svg></button>)}
+                </div>
+              )}
             </div>
           )}
           {assistantImages.length > 0 && (<MessageAttachments media={assistantImages} standalone lang={lang} onPreviewImage={onPreviewImage} />)}

@@ -184,6 +184,7 @@ struct LiveTurn: Codable, Hashable {
 struct QueuedItem: Codable, Identifiable, Hashable {
     var id: Int64; var text: String; var preview: String?; var kind: String?; var editable: Bool?; var mode: String; var priority: Int; var source: String?; var fromBotId: String?; var createdAt: String?; var mediaCount: Int?
     var replyTo: MessageReplyTo? = nil
+    var forwardedFrom: MessageForwardedFrom? = nil
     var clientMsgId: String? = nil
     var resolvedKind: String { let explicit = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if !explicit.isEmpty { return explicit }; if !(fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "bot" }; let src = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if src.hasPrefix("bot:") || src.hasPrefix("bot_reply:") { return "bot" }; if src == "task" || src.hasPrefix("task:") { return "task" }; if src == "ripple" || src.hasPrefix("ripple:") { return "ripple" }; if src == "routine" || src.hasPrefix("routine:") { return "routine" }; if src == "system" || src.hasPrefix("system:") || src == "card" || src.hasPrefix("card:") || src == "terminal" || src.hasPrefix("terminal:") || src == "webhook" || src == "auto_compact" { return "system" }; return "user" }
     var isUserItem: Bool { resolvedKind == "user" }; var isEditable: Bool { editable ?? isUserItem }
@@ -277,6 +278,12 @@ struct MessageReplyTo: Codable, Hashable {
     var displayExcerpt: String { let q = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !q.isEmpty { return q }; return (excerpt ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var jsonDictionary: [String: Any] { var d: [String: Any] = ["messageId": messageId]; if let role, !role.isEmpty { d["role"] = role }; if let senderName, !senderName.isEmpty { d["senderName"] = senderName }; if let excerpt, !excerpt.isEmpty { d["excerpt"] = excerpt }; if let quote, !quote.isEmpty { d["quote"] = quote }; return d }
 }
+struct MessageForwardedFrom: Codable, Hashable {
+    var botId: String; var botName: String?; var messageId: String; var role: String?; var senderName: String?; var createdAt: String?
+}
+struct ForwardMessageResp: Codable {
+    var ok: Bool?; var async: Bool?; var accepted: Bool?; var targetBotId: String?; var messageId: String?; var clientMsgId: String?; var appliedMode: String?; var queueItemId: Int64?; var mediaCount: Int?; var forwardedFrom: MessageForwardedFrom?
+}
 struct NextStepOption: Codable, Hashable, Identifiable {
     var id: String; var label: String; var description: String?; var prompt: String; var style: String?
 }
@@ -295,7 +302,7 @@ enum MessageSendStatus: String, Codable, Hashable, Sendable {
 }
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
-    var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var nextSteps: NextStepCard? = nil
+    var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var forwardedFrom: MessageForwardedFrom? = nil; var nextSteps: NextStepCard? = nil
     var createdAt: String?; var tools: [String]?; var durationMs: Double?; var generationDurationMs: Double? = nil; var costUsd: Double?
     var outputTokens: Int? = nil
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
@@ -303,6 +310,13 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var clientMsgId: String? = nil; var sendStatus: MessageSendStatus? = nil; var sendError: String? = nil
     var body: String { text ?? "" }
     var isLocalOutboxPlaceholder: Bool { sendStatus != nil || id.hasPrefix("local_") }
+    var isForwardable: Bool {
+        guard sendStatus == nil, !isLocalOutboxPlaceholder else { return false }
+        guard role == "user" || role == "assistant" else { return false }
+        let hasText = !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasMedia = !(media?.isEmpty ?? true)
+        return hasText || hasMedia
+    }
 }
 struct MemoryItem: Codable, Identifiable, Hashable {
     var id: String; var path: String?; var scope: String?; var botId: String?; var kind: String?; var title: String?; var text: String?; var snippet: String?; var why: String?; var tags: [String]?; var status: String?; var pin: Bool?; var confidence: Double?; var validFrom: String?; var validUntil: String?; var supersededBy: String?; var sourceSession: String?; var sourceAuthor: String?; var origin: String?; var score: Double?; var createdAt: String?

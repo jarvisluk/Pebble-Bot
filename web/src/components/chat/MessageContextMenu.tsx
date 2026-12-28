@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatMessage, ResolvedLang } from '../../types';
-import { getMessageContextMenuActions, type MessageContextMenuActionId } from '../../lib/chatOutbox';
+import { getMessageContextMenuActions, isForwardableChatMessage, type MessageContextMenuActionId } from '../../lib/chatOutbox';
 import { translate } from '../../lib/i18n';
 
 export { getMessageContextMenuActions, type MessageContextMenuActionId };
@@ -17,6 +17,7 @@ interface MessageContextMenuProps {
   menu: MessageContextMenuState | null;
   lang: ResolvedLang;
   onReply?: (msg: ChatMessage, quote?: string) => void;
+  onForward?: (msg: ChatMessage) => void;
   onRetryFailed?: (msg: ChatMessage) => void;
   onDeleteFailed?: (msg: ChatMessage) => void;
   onCopy: (text: string) => void;
@@ -27,6 +28,7 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   menu,
   lang,
   onReply,
+  onForward,
   onRetryFailed,
   onDeleteFailed,
   onCopy,
@@ -77,7 +79,9 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
   }, [menu]);
 
   if (!menu || typeof document === 'undefined') return null;
-  const actions = getMessageContextMenuActions(menu.msg, menu.selectedText);
+  const actions = getMessageContextMenuActions(menu.msg, menu.selectedText, {
+    canForward: Boolean(onForward) && isForwardableChatMessage(menu.msg),
+  });
   if (actions.length === 0) return null;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -138,6 +142,23 @@ export const MessageContextMenu: React.FC<MessageContextMenuProps> = ({
             <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
           </svg>
           <span>{t('msgReply')}</span>
+        </button>
+      )}
+      {actions.includes('forward') && onForward && (
+        <button
+          type="button"
+          role="menuitem"
+          className="msg-ctx-item"
+          onClick={() => {
+            onForward(menu.msg);
+            onClose();
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="15 17 20 12 15 7" />
+            <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+          </svg>
+          <span>{t('msgForward')}</span>
         </button>
       )}
       {actions.includes('copy') && (

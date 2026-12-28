@@ -115,6 +115,7 @@ interface ChatMessageListProps {
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onPreviewImage: (media: import('../../types').MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
+  onForwardMessage?: (msg: ChatMessage) => void;
   onRetryFailedMessage?: (msg: ChatMessage) => void;
   onDeleteFailedMessage?: (msg: ChatMessage) => void;
   onJumpToMessage?: (messageId: string) => void;
@@ -246,6 +247,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onCloseRipple,
   onPreviewImage,
   onReplyMessage,
+  onForwardMessage,
   onRetryFailedMessage,
   onDeleteFailedMessage,
   onJumpToMessage,
@@ -1141,7 +1143,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const handleThreadContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!onReplyMessage && !onRetryFailedMessage && !onDeleteFailedMessage) return;
+      if (!onReplyMessage && !onForwardMessage && !onRetryFailedMessage && !onDeleteFailedMessage) return;
       const target = e.target as HTMLElement | null;
       if (!target || target.closest('a, input, textarea, button, pre, code')) return;
       const rowEl = target.closest('[data-mid]') as HTMLElement | null;
@@ -1162,7 +1164,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       e.preventDefault();
       setCtxMenu({ msg, x: e.clientX, y: e.clientY, selectedText });
     },
-    [msgById, onDeleteFailedMessage, onReplyMessage, onRetryFailedMessage]
+    [msgById, onDeleteFailedMessage, onForwardMessage, onReplyMessage, onRetryFailedMessage]
   );
 
   const handleCloseCtxMenu = useCallback(() => setCtxMenu(null), []);
@@ -1342,10 +1344,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onToggleReply={handleToggleReply}
                       onPreviewImage={onPreviewImage}
                       onReplyMessage={onReplyMessage}
+                      onForwardMessage={onForwardMessage}
                       onRetryFailedMessage={onRetryFailedMessage}
                       onJumpToMessage={onJumpToMessage}
                       onOpenStageRef={onOpenStageRef}
-                      bots={isSubStageRow ? bots : undefined}
+                      bots={isSubStageRow || Boolean(m.forwardedFrom) ? bots : undefined}
                       stageTask={stageTask}
                       stageRipple={isSubStageRow && m.stage?.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
                       tasks={isRippleStageRow ? tasks : undefined}
@@ -1402,12 +1405,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           </>
         )}
       </div>
-      {(onReplyMessage || onRetryFailedMessage || onDeleteFailedMessage) && ctxMenu && (
+      {(onReplyMessage || onForwardMessage || onRetryFailedMessage || onDeleteFailedMessage) && ctxMenu && (
         <Suspense fallback={null}>
           <MessageContextMenu
             menu={ctxMenu}
             lang={lang}
             onReply={onReplyMessage}
+            onForward={onForwardMessage}
             onRetryFailed={onRetryFailedMessage}
             onDeleteFailed={onDeleteFailedMessage}
             onCopy={handleCopyText}

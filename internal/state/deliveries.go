@@ -38,9 +38,10 @@ type QueuedItem struct {
 	FromBotID   string          `json:"fromBotId,omitempty"`
 	Mode        string          `json:"mode"`
 	Priority    int             `json:"priority,omitempty"`
-	Media       []MessageMedia  `json:"media,omitempty"`
-	ReplyTo     *MessageReplyTo `json:"replyTo,omitempty"`
-	ClientMsgID string          `json:"clientMsgId,omitempty"`
+	Media         []MessageMedia        `json:"media,omitempty"`
+	ReplyTo       *MessageReplyTo       `json:"replyTo,omitempty"`
+	ForwardedFrom *MessageForwardedFrom `json:"forwardedFrom,omitempty"`
+	ClientMsgID   string                `json:"clientMsgId,omitempty"`
 	CreatedAt   string          `json:"createdAt"`
 }
 

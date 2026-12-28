@@ -351,6 +351,22 @@ extension HubStore {
            let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()))) }
         if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d
     }
+    @discardableResult func forwardMessage(sourceBotId: String, messageId: String, targetBotId: String, note: String? = nil) async throws -> ForwardMessageResp {
+        await waitForSilentReconnectIfNeeded()
+        guard isConnected && !baseURL.isEmpty else { throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed")) }
+        let clientMsgId = "cmsg_\(UUID().uuidString.lowercased())"
+        var body: [String: Any] = [
+            "targetBotId": targetBotId,
+            "source": "mobile",
+            "async": true,
+            "clientMsgId": clientMsgId,
+        ]
+        if let cleanNote = note?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanNote.isEmpty {
+            body["note"] = cleanNote
+        }
+        let path = "/api/bots/\(enc(sourceBotId))/messages/\(enc(messageId))/forward"
+        return try await callAPI(path, method: "POST", body: body, timeout: Self.sendRequestTimeout)
+    }
     func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
         let deletedCid = bot(for: botId)?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")

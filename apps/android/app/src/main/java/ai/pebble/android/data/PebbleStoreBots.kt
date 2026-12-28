@@ -157,6 +157,21 @@ internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, me
     if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) && !d.text.isNullOrEmpty()) { pushIncoming(botId, ChatMessage(id = "cmd_${System.currentTimeMillis()}", botId = botId, role = "system", from = "command", text = d.text, createdAt = Instant.now().toString())) }
     if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots(); return d.appliedMode
 }
+internal suspend fun PebbleStore.forwardMessageImpl(sourceBotId: String, messageId: String, targetBotId: String, note: String? = null): ForwardMessageResp {
+    waitForSilentReconnectIfNeeded()
+    if (!isConnected || baseURL.isEmpty()) { throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed")) }
+    val clientMsgId = "cmsg_${java.util.UUID.randomUUID().toString().lowercase()}"
+    val body = mutableMapOf<String, Any?>(
+        "targetBotId" to targetBotId,
+        "source" to "mobile",
+        "async" to true,
+        "clientMsgId" to clientMsgId,
+    )
+    val cleanNote = note?.trim().orEmpty()
+    if (cleanNote.isNotEmpty()) body["note"] = cleanNote
+    val path = "/api/bots/${encodeURIComponent(sourceBotId)}/messages/${encodeURIComponent(messageId)}/forward"
+    return api.call<ForwardMessageResp>(path, method = "POST", body = body, sendTimeout = true)
+}
 internal suspend fun PebbleStore.deleteBotQueueItemImpl(botId: String, itemId: Long) {
     val deletedCid = botById(botId)?.queuedItems?.firstOrNull { it.id == itemId }?.clientMsgId
     api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "DELETE")

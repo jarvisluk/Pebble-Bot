@@ -4,7 +4,7 @@ import AppKit
 #elseif canImport(UIKit)
 import UIKit
 #endif
-struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)?; var onRetry: (() -> Void)? = nil; var onDeleteFailed: (() -> Void)? = nil }
+struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onForward: (() -> Void)? = nil; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)?; var onRetry: (() -> Void)? = nil; var onDeleteFailed: (() -> Void)? = nil }
 private struct MessageActionCallbacksKey: EnvironmentKey { static let defaultValue: MessageActionCallbacks? = nil }
 private struct BubbleBodyPlainClickActionKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues {
@@ -227,15 +227,17 @@ struct HubSelectablePlainText: View {
 extension View {
     @ViewBuilder func hubMessageBubbleContextMenu(
         onReply: (() -> Void)?,
+        onForward: (() -> Void)? = nil,
         onCopy: (() -> Void)?,
         onSelectText: (() -> Void)?,
         onRetry: (() -> Void)? = nil,
         onDeleteFailed: (() -> Void)? = nil
     ) -> some View {
-        if onRetry != nil || onReply != nil || onCopy != nil || onSelectText != nil || onDeleteFailed != nil {
+        if onRetry != nil || onReply != nil || onForward != nil || onCopy != nil || onSelectText != nil || onDeleteFailed != nil {
             self.contextMenu {
                 if let onRetry { Button { onRetry() } label: { Label(L.t("msgRetrySend"), systemImage: "arrow.clockwise") } }
                 if let onReply { Button { onReply() } label: { Label(L.t("msgReply"), systemImage: "arrowshape.turn.up.left") } }
+                if let onForward { Button { onForward() } label: { Label(L.t("msgForward"), systemImage: "arrowshape.turn.up.right") } }
                 if let onCopy { Button { onCopy() } label: { Label(L.t("copy"), systemImage: "doc.on.doc") } }
                 #if !os(macOS)
                 if let onSelectText { Button { onSelectText() } label: { Label(L.t("msgSelectText"), systemImage: "text.cursor") } }
@@ -894,6 +896,7 @@ internal final class HubSelectableNSTextView: NSTextView {
         if actions.onRetry != nil { let item = NSMenuItem(title: L.t("msgRetrySend"), action: #selector(handleRetryAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if !selected.isEmpty, actions.onQuoteSelection != nil { let item = NSMenuItem(title: L.t("msgQuoteSelection"), action: #selector(handleQuoteSelection), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if actions.onReply != nil { let item = NSMenuItem(title: L.t("msgReply"), action: #selector(handleReplyAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
+        if actions.onForward != nil { let item = NSMenuItem(title: L.t("msgForward"), action: #selector(handleForwardAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if selected.isEmpty, actions.onCopy != nil { let item = NSMenuItem(title: L.t("copy"), action: #selector(handleCopyAllAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if actions.onDeleteFailed != nil { let item = NSMenuItem(title: L.t("msgDeleteFailed"), action: #selector(handleDeleteFailedAction), keyEquivalent: ""); item.target = self; customItems.append(item) }
         if !customItems.isEmpty {
@@ -910,6 +913,7 @@ internal final class HubSelectableNSTextView: NSTextView {
     }
     @objc private func handleQuoteSelection() { let sel = currentSelectedSubstring(); guard !sel.isEmpty else { return }; messageActions?.onQuoteSelection?(sel) }
     @objc private func handleReplyAction() { messageActions?.onReply?() }
+    @objc private func handleForwardAction() { messageActions?.onForward?() }
     @objc private func handleCopyAllAction() { messageActions?.onCopy?() }
     @objc private func handleRetryAction() { messageActions?.onRetry?() }
     @objc private func handleDeleteFailedAction() { messageActions?.onDeleteFailed?() }

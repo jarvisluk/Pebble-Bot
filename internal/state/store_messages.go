@@ -13,7 +13,7 @@ const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
   text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host,
+  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, client_msg_id, origin_host,
   steered, bot_read_at, cold_reason, created_at
 `
 
@@ -189,19 +189,20 @@ type MessageTurnMeta struct {
 }
 
 type preparedMessageInsert struct {
-	msg           ChatMessage
-	mediaJSON     string
-	stageJSON     string
-	cardJSON      string
-	nextStepsJSON string
-	toolsJSON     string
-	cacheHitRate  float64
-	rotationJSON  string
-	replyToJSON   string
-	steeredInt    int
-	botReadAt     string
-	coldReason    string
-	summary       string
+	msg               ChatMessage
+	mediaJSON         string
+	stageJSON         string
+	cardJSON          string
+	nextStepsJSON     string
+	toolsJSON         string
+	cacheHitRate      float64
+	rotationJSON      string
+	replyToJSON       string
+	forwardedFromJSON string
+	steeredInt        int
+	botReadAt         string
+	coldReason        string
+	summary           string
 }
 
 func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
@@ -260,6 +261,12 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 			replyToJSON = string(b)
 		}
 	}
+	forwardedFromJSON := ""
+	if msg.ForwardedFrom != nil && (strings.TrimSpace(msg.ForwardedFrom.BotID) != "" || strings.TrimSpace(msg.ForwardedFrom.MessageID) != "") {
+		if b, err := json.Marshal(msg.ForwardedFrom); err == nil {
+			forwardedFromJSON = string(b)
+		}
+	}
 	steeredInt, botReadAt := zzPick(msg.Steered, 1, 0), strings.TrimSpace(msg.BotReadAt)
 	coldReason := strings.TrimSpace(string(msg.ColdReason))
 	msg.ColdReason = ColdReason(coldReason)
@@ -268,19 +275,20 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 		summary = firstLineSummary(msg.Text, 120)
 	}
 	return preparedMessageInsert{
-		msg:           msg,
-		mediaJSON:     mediaJSON,
-		stageJSON:     stageJSON,
-		cardJSON:      cardJSON,
-		nextStepsJSON: nextStepsJSON,
-		toolsJSON:     toolsJSON,
-		cacheHitRate:  cacheHitRate,
-		rotationJSON:  rotationJSON,
-		replyToJSON:   replyToJSON,
-		steeredInt:    steeredInt,
-		botReadAt:     botReadAt,
-		coldReason:    coldReason,
-		summary:       summary,
+		msg:               msg,
+		mediaJSON:         mediaJSON,
+		stageJSON:         stageJSON,
+		cardJSON:          cardJSON,
+		nextStepsJSON:     nextStepsJSON,
+		toolsJSON:         toolsJSON,
+		cacheHitRate:      cacheHitRate,
+		rotationJSON:      rotationJSON,
+		replyToJSON:       replyToJSON,
+		forwardedFromJSON: forwardedFromJSON,
+		steeredInt:        steeredInt,
+		botReadAt:         botReadAt,
+		coldReason:        coldReason,
+		summary:           summary,
 	}
 }
 
@@ -338,13 +346,13 @@ func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (Ch
 	var err error
 	if st := s.getCachedLazyStmt(lazyStmtInsertMessage); st != nil {
 		ins := tx.Stmt(st)
-		res, err = ins.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
+		res, err = ins.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, p.forwardedFromJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 		_ = ins.Close()
 	} else {
 		res, err = tx.Exec(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, generation_duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, forwarded_from_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, p.forwardedFromJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 	}
 	if err != nil {
 		return msg, 0, false, err
@@ -390,7 +398,7 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 		insertStmt = s.getLazyStmt(lazyStmtInsertMessage)
 	}
 	if insertStmt != nil {
-		res, err := insertStmt.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
+		res, err := insertStmt.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, p.forwardedFromJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 		if err != nil {
 			if msg.ClientMsgID != "" {
 				if existing, ok, qerr := s.queryMessageByClientMsgID(msg.BotID, msg.ClientMsgID); qerr == nil && ok {

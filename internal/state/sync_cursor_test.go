@@ -102,14 +102,29 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	s2, err := NewStore(filepath.Join(dir, "s2", "sessions.json"))
 	tbMust(t, err)
 	defer s2.Close()
-	msg, err := s1.AppendMessage(ChatMessage{BotID: "dev", Role: "user", Text: "deploy build", ClientMsgID: "cli-req-99", OriginHost: "host-macbook", ReplyTo: &MessageReplyTo{MessageID: "msg_target_1", Role: "assistant", Excerpt: "previous reply", Quote: "quoted span"}})
+	msg, err := s1.AppendMessage(ChatMessage{
+		BotID:       "dev",
+		Role:        "user",
+		Text:        "deploy build",
+		ClientMsgID: "cli-req-99",
+		OriginHost:  "host-macbook",
+		ReplyTo:     &MessageReplyTo{MessageID: "msg_target_1", Role: "assistant", Excerpt: "previous reply", Quote: "quoted span"},
+		ForwardedFrom: &MessageForwardedFrom{
+			BotID:      "ops",
+			BotName:    "Ops Bot",
+			MessageID:  "msg_src_42",
+			Role:       "assistant",
+			SenderName: "Ops Bot",
+			CreatedAt:  "2026-12-28T01:02:03Z",
+		},
+	})
 	tbMust(t, err)
 	if !strings.HasPrefix(msg.ID, "msg_") || len(strings.Split(msg.ID, "_")) < 4 {
 		t.Fatalf("expected crypto/rand entropy suffix on generated msg_uid, got %q", msg.ID)
 	}
 	exported, _, err := s1.ExportMessagesSince(0, 10)
 	tbFailIf(t, err != nil || len(exported) != 1, "ExportMessagesSince: len=%d err=%v", len(exported), err)
-	tbFailIf(t, exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" || !strings.Contains(exported[0].ReplyToJSON, "msg_target_1"), "expected client_msg_id, origin_host, and reply_to_json exported, got %+v", exported[0])
+	tbFailIf(t, exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" || !strings.Contains(exported[0].ReplyToJSON, "msg_target_1") || !strings.Contains(exported[0].ForwardedFromJSON, "msg_src_42"), "expected client_msg_id, origin_host, reply_to_json, and forwarded_from_json exported, got %+v", exported[0])
 	ins, err := s2.ImportMessages(exported)
 	tbFailIf(t, err != nil || ins != 1, "ImportMessages: ins=%d err=%v", ins, err)
 	if foundUID, ok := s2.FindMessageByClientMsgID("dev", "cli-req-99"); !ok || foundUID != msg.ID {
@@ -118,6 +133,7 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	listed, err := s2.ListMessages("dev", 10)
 	tbFailIf(t, err != nil || len(listed) != 1 || listed[0].ClientMsgID != "cli-req-99" || listed[0].OriginHost != "host-macbook", "ListMessages lost client_msg_id/origin_host: %+v err=%v", listed, err)
 	tbFailIf(t, listed[0].ReplyTo == nil || listed[0].ReplyTo.MessageID != "msg_target_1" || listed[0].ReplyTo.Quote != "quoted span", "ListMessages lost replyTo: %+v", listed[0].ReplyTo)
+	tbFailIf(t, listed[0].ForwardedFrom == nil || listed[0].ForwardedFrom.BotID != "ops" || listed[0].ForwardedFrom.BotName != "Ops Bot" || listed[0].ForwardedFrom.MessageID != "msg_src_42" || listed[0].ForwardedFrom.Role != "assistant", "ListMessages lost forwardedFrom: %+v", listed[0].ForwardedFrom)
 	if rr := tbVal(s1.RecordRoutineRun(RoutineRun{BotID: "dev", RoutineID: "r1"}))(t); !strings.HasPrefix(rr.ID, "run_") || len(strings.Split(rr.ID, "_")) < 4 {
 		t.Fatalf("expected random suffix on generated routine run ID, got %q", rr.ID)
 	}

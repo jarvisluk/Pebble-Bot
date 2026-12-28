@@ -44,6 +44,7 @@ type SendOptions struct {
 	ClientMsgID              string
 	Stage                    *state.StageRef
 	ReplyTo                  *state.MessageReplyTo
+	ForwardedFrom            *state.MessageForwardedFrom
 	OnText                   func(chunk string)
 	OnToolUse                func(toolName string)
 	onTurnStart              func()
