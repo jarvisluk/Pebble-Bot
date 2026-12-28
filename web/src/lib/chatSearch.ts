@@ -34,10 +34,27 @@ export function hitPosition(hits: ChatSearchHit[], current: number): { index: nu
 const SPLIT_HIGHLIGHT_CACHE_MAX = 128;
 const splitHighlightCache = new Map<string, Array<{ text: string; hit: boolean; }>>();
 
+export function buildCaseFoldMap(raw: string): { lower: string; rawStarts: number[]; rawEnds: number[]; } {
+  const len = raw.length;
+  const lowerParts: string[] = [];
+  const rawStarts: number[] = [];
+  const rawEnds: number[] = [];
+  for (let p = 0; p < len; p += 1) {
+    const chLower = raw[p].toLowerCase();
+    const chLen = chLower.length;
+    lowerParts.push(chLower);
+    for (let c = 0; c < chLen; c += 1) {
+      rawStarts.push(p);
+      rawEnds.push(p + 1);
+    }
+  }
+  return { lower: lowerParts.join(''), rawStarts, rawEnds };
+}
+
 export function splitHighlight(text: string, query: string): Array<{ text: string; hit: boolean; }> {
   const q = query.trim().toLowerCase();
   const qLen = q.length;
-  if (qLen === 0 || text.length < qLen) return [{ text, hit: false }];
+  if (qLen === 0 || text.length === 0 || text.length * 2 < qLen) return [{ text, hit: false }];
   const cacheable = text.length <= 512 && qLen <= 64;
   let cacheKey = '';
   if (cacheable) {
@@ -46,11 +63,21 @@ export function splitHighlight(text: string, query: string): Array<{ text: strin
     if (cached) return cached;
   }
   const lower = text.toLowerCase();
+  if (lower.length < qLen) {
+    const res = [{ text, hit: false }];
+    if (cacheable) {
+      if (splitHighlightCache.size >= SPLIT_HIGHLIGHT_CACHE_MAX) {
+        splitHighlightCache.clear();
+      }
+      splitHighlightCache.set(cacheKey, res);
+    }
+    return res;
+  }
   let idx = lower.indexOf(q);
   let res: Array<{ text: string; hit: boolean; }>;
   if (idx < 0) {
     res = [{ text, hit: false }];
-  } else {
+  } else if (lower.length === text.length) {
     const out: Array<{ text: string; hit: boolean; }> = [];
     let pos = 0;
     while (idx >= 0) {
@@ -61,6 +88,21 @@ export function splitHighlight(text: string, query: string): Array<{ text: strin
     }
     if (pos < text.length) out.push({ text: text.slice(pos), hit: false });
     res = out;
+  } else {
+    const folded = buildCaseFoldMap(text);
+    const out: Array<{ text: string; hit: boolean; }> = [];
+    let fIdx = folded.lower.indexOf(q);
+    let rawPos = 0;
+    while (fIdx >= 0 && fIdx + qLen <= folded.rawEnds.length) {
+      const matchStart = folded.rawStarts[fIdx];
+      const matchEnd = folded.rawEnds[fIdx + qLen - 1];
+      if (matchStart > rawPos) out.push({ text: text.slice(rawPos, matchStart), hit: false });
+      out.push({ text: text.slice(matchStart, matchEnd), hit: true });
+      rawPos = matchEnd;
+      fIdx = folded.lower.indexOf(q, fIdx + qLen);
+    }
+    if (rawPos < text.length) out.push({ text: text.slice(rawPos), hit: false });
+    res = out.length > 0 ? out : [{ text, hit: false }];
   }
   if (cacheable) {
     if (splitHighlightCache.size >= SPLIT_HIGHLIGHT_CACHE_MAX) {

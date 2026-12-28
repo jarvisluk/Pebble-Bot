@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { buildCaseFoldMap } from '../../lib/chatSearch.ts';
 const HIGHLIGHT_NAME = 'chat-search';
 const MAX_RANGES = 400;
 const SKIP_SELECTOR = '.stamp, .foot, .code-h, .agent-reply-tool, .ctx-rot-divider';
@@ -33,7 +34,7 @@ export function collectSearchHighlightSpans(
 ): SearchHighlightSpan<Node>[] {
   const qLen = normalizedQuery.length;
   if (qLen === 0 || maxRanges <= 0) return [];
-  const matches: Array<{ node: Node; lower: string; firstIdx: number }> = [];
+  const matches: Array<{ node: Node; raw: string; lower: string; firstIdx: number }> = [];
   const walker = doc.createTreeWalker(root, SHOW_ELEMENT_OR_TEXT, {
     acceptNode(node: Node): number {
       if (node.nodeType === 1) {
@@ -49,16 +50,29 @@ export function collectSearchHighlightSpans(
     const lower = getLowerText(node, val);
     const firstIdx = lower.indexOf(normalizedQuery);
     if (firstIdx >= 0) {
-      matches.push({ node, lower, firstIdx });
+      matches.push({ node, raw: val, lower, firstIdx });
     }
   }
   const spans: SearchHighlightSpan<Node>[] = [];
   for (let i = matches.length - 1; i >= 0 && spans.length < maxRanges; i -= 1) {
-    const { node, lower, firstIdx } = matches[i];
-    let idx = firstIdx;
-    while (idx >= 0 && spans.length < maxRanges) {
-      spans.push({ node, start: idx, end: idx + qLen });
-      idx = lower.indexOf(normalizedQuery, idx + qLen);
+    const { node, raw, lower, firstIdx } = matches[i];
+    if (lower.length === raw.length) {
+      let idx = firstIdx;
+      while (idx >= 0 && spans.length < maxRanges) {
+        spans.push({ node, start: idx, end: idx + qLen });
+        idx = lower.indexOf(normalizedQuery, idx + qLen);
+      }
+    } else {
+      const folded = buildCaseFoldMap(raw);
+      let idx = folded.lower.indexOf(normalizedQuery);
+      while (idx >= 0 && idx + qLen <= folded.rawEnds.length && spans.length < maxRanges) {
+        spans.push({
+          node,
+          start: folded.rawStarts[idx],
+          end: folded.rawEnds[idx + qLen - 1],
+        });
+        idx = folded.lower.indexOf(normalizedQuery, idx + qLen);
+      }
     }
   }
   return spans;
