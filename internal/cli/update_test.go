@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/pebbleapi"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/update"
@@ -202,7 +203,7 @@ func TestCLIUpdateRefusesOfflineFallbackOnAuthErrorOrScopedToken(t *testing.T) {
 	t.Setenv("PEBBLE_BOT_ID", "")
 	run := func(args ...string) (string, string, int) {
 		var out, errBuf bytes.Buffer
-		code := runCommand(context.Background(), args, tmp, &out, &errBuf)
+		code := runCommand(pebbleapi.WithNoDialRetry(context.Background()), args, tmp, &out, &errBuf)
 		return out.String(), errBuf.String(), code
 	}
 	if _, errOut, code := run("update", "apply", "--hub-url", hubSrv.URL, "--from", stagedBin); code == 0 || !strings.Contains(strings.ToLower(errOut), "forbidden") {

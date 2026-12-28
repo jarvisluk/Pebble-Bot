@@ -205,9 +205,17 @@ run_scripts_unittests_parallel() {
 import glob, os, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-tasks = [(sys.executable, f) for f in sorted(glob.glob(os.path.join("scripts", "test_*.py")))]
+script_tests = sorted(set(
+    glob.glob(os.path.join("scripts", "test_*.py"))
+    + glob.glob(os.path.join("scripts", "*_test.py"))
+))
+tasks = [(sys.executable, f) for f in script_tests]
 if os.path.isdir("scripts/e2e"):
-    tasks.extend(("python3", f) for f in sorted(glob.glob(os.path.join("scripts/e2e", "test_*.py"))))
+    e2e_tests = sorted(set(
+        glob.glob(os.path.join("scripts/e2e", "test_*.py"))
+        + glob.glob(os.path.join("scripts/e2e", "*_test.py"))
+    ))
+    tasks.extend(("python3", f) for f in e2e_tests)
 
 if not tasks:
     sys.exit(0)
