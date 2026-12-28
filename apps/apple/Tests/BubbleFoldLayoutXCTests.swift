@@ -775,8 +775,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let defaultCanForwardRow = EquatableTimelineRow(
             row: cachedRow,
             isDark: false,
-            soft: lightPal.soft,
-            accentColor: lightPal.accent,
+            soft: lightPal.bubbleBg,
+            bubbleText: lightPal.bubbleText,
+            accentColor: lightPal.ink,
             botId: "flint",
             botName: "Flint",
             botColor: "#5b8bb5",
@@ -797,8 +798,9 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let forwardableLightRow = EquatableTimelineRow(
             row: cachedRow,
             isDark: false,
-            soft: lightPal.soft,
-            accentColor: lightPal.accent,
+            soft: lightPal.bubbleBg,
+            bubbleText: lightPal.bubbleText,
+            accentColor: lightPal.ink,
             botId: "flint",
             botName: "Flint",
             botColor: "#5b8bb5",
