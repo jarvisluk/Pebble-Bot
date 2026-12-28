@@ -11,7 +11,7 @@ struct CollabPillRow: View {
                 Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(peerCollab.ink).lineLimit(1)
                 Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(peerCollab.ink.opacity(0.75))
             }.padding(.horizontal, 12).padding(.vertical, 7).background(peerCollab.bg, in: Capsule()).hubCompactPillHitTarget()
-        }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.collab.pill.\(peerId)")
+        }.buttonStyle(PressStyle()).hubMacScrollSafeClick(peerId.isEmpty ? nil : { showDetail = true }).accessibilityIdentifier("chat.collab.pill.\(peerId)")
         .popover(isPresented: $showDetail) {
             CollabSheetView(botId: botId, peerId: peerId, initialItems: items, onExpandedChange: { hasExpandedItem = $0 }, onClose: { showDetail = false }).frame(width: compact ? nil : 480, height: compact ? nil : popoverHeight).environment(hub)
             .environment(\.palette, p).environment(\.hubCompact, compact).environment(\.colorScheme, p.dark ? .dark : .light).presentationCompactAdaptation(.sheet)
@@ -120,6 +120,7 @@ struct CollabEntryRow: View {
                             }.foregroundStyle(p.text2).padding(.top, 2).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hubMacScrollSafeClick(onToggleExpand)
                     }
                 }.padding(.horizontal, isOut ? 12 : 0).padding(.vertical, isOut ? 10 : 2).frame(maxWidth: .infinity, alignment: .leading)
                 .background {

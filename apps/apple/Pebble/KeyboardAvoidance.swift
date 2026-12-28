@@ -17,6 +17,76 @@ final class KeyboardAvoidanceMonitor {
 private struct UndockedKeyboardIgnoreModifier: ViewModifier {
     private let monitor = KeyboardAvoidanceMonitor.shared; func body(content: Content) -> some View { content.ignoresSafeArea(monitor.isDockedFullWidth ? [] : .keyboard, edges: .bottom) }
 }
+private final class HubIOSKeyboardDismissTapView: UIView, UIGestureRecognizerDelegate {
+    private weak var attachedHostView: UIView?
+    private lazy var tapRecognizer: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        return tap
+    }()
+
+    private func syncHostAttachment() {
+        let target: UIView? = (window != nil) ? (superview?.superview ?? superview) : nil
+        if attachedHostView !== target {
+            attachedHostView?.removeGestureRecognizer(tapRecognizer)
+            attachedHostView = target
+            target?.addGestureRecognizer(tapRecognizer)
+        }
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        syncHostAttachment()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncHostAttachment()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            attachedHostView?.removeGestureRecognizer(tapRecognizer)
+            attachedHostView = nil
+        }
+    }
+
+    @objc private func handleTap() {
+        hubDismissKeyboard()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard !bounds.isEmpty, bounds.contains(touch.location(in: self)) else { return false }
+        var cur: UIView? = touch.view
+        while let v = cur, v !== attachedHostView {
+            if v is UIControl || v is UITextField || v is UITextView {
+                return false
+            }
+            cur = v.superview
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+private struct HubIOSKeyboardDismissBridge: UIViewRepresentable {
+    func makeUIView(context: Context) -> HubIOSKeyboardDismissTapView {
+        let v = HubIOSKeyboardDismissTapView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ uiView: HubIOSKeyboardDismissTapView, context: Context) {}
+}
 #endif
 extension View {
     @ViewBuilder func hubIgnoreUndockedKeyboard() -> some View {
@@ -33,7 +103,10 @@ extension View {
     @ViewBuilder func hubDismissKeyboardOnTap() -> some View {
         #if os(iOS)
         self
-            .contentShape(Rectangle()).onTapGesture { hubDismissKeyboard() }
+            .background {
+                HubIOSKeyboardDismissBridge()
+                    .accessibilityHidden(true)
+            }
         #else
         self
         #endif

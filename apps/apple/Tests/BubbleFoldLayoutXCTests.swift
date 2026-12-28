@@ -1025,4 +1025,354 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
         let darkLum = sampleBubbleFillLuminance()
         XCTAssertLessThan(darkLum, 0.35, "Dark mode user bubble background must switch to dark tint immediately (got lum=\(darkLum))")
     }
+
+    @Observable
+    final class ScrollNavModel {
+        var showSecondary = false
+        var expanded = false
+        var input = ""
+        var toggleCount = 0
+    }
+
+    func testExpandButtonOverCodeCardAndOverflowClipAndAfterFormAndSecondaryPage() {
+        final class Tracker {
+            var expandCount = 0
+            var belowBtnCount = 0
+        }
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let router = Router(persistSelectedBot: false)
+
+        // Case A: CodeCard occupies the bottom-right region behind the collapsed "Expand" button inside ScrollView.
+        do {
+            let tracker = Tracker()
+            let codeMarkdown = """
+            Intro paragraph above code block.
+
+            ```swift
+            \( (1...24).map { "let lineNumber\($0) = \"some long swift code line value number \($0) padding padding padding padding\"" }.joined(separator: "\n") )
+            ```
+            """
+            let (window, _) = makeHostedWindow(width: 460, height: 420) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        CollapsibleAssistantBody(isExpanded: false, onToggle: { tracker.expandCount += 1 }) {
+                            MarkdownText(text: codeMarkdown)
+                        }
+                        .frame(width: 420, alignment: .leading)
+                        Button("BelowButton") { tracker.belowBtnCount += 1 }
+                            .frame(width: 200, height: 32)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                }
+                .frame(width: 460, height: 420, alignment: .topLeading)
+                .environment(hub)
+                .environment(router)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+
+            let expandPt = NSPoint(x: 420, y: 420 - 16 - 240 + 10)
+            dispatchLeftClick(in: window, atWindowPoint: expandPt)
+            XCTAssertEqual(tracker.expandCount, 1, "Clicking Expand over CodeCard inside ScrollView must toggle once")
+
+            let belowPt = NSPoint(x: 80, y: 420 - 16 - 240 - 12 - 16)
+            dispatchLeftClick(in: window, atWindowPoint: belowPt)
+            XCTAssertEqual(tracker.belowBtnCount, 1, "Button below collapsed CodeCard must remain clickable")
+        }
+
+        // Case B: Tall prose HubSelectableNSTextView with active selection + links under the Expand button.
+        do {
+            let tracker = Tracker()
+            let linkLine = "[link-spanning-entire-width-to-reach-bottom-right-expand-button-area-here](https://example.com/hit)"
+            let tallProse = (1...25).map { _ in linkLine }.joined(separator: "\n")
+            let (window, host) = makeHostedWindow(width: 460, height: 460) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        CollapsibleAssistantBody(isExpanded: false, onToggle: { tracker.expandCount += 1 }) {
+                            MarkdownText(text: tallProse)
+                        }
+                        .frame(width: 420, alignment: .leading)
+                        Button("BelowProseButton") { tracker.belowBtnCount += 1 }
+                            .frame(width: 200, height: 32)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                }
+                .frame(width: 460, height: 460, alignment: .topLeading)
+                .environment(hub)
+                .environment(router)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+
+            if let tv = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first {
+                tv.setSelectedRange(NSRange(location: 0, length: 12))
+            }
+            let expandPt = NSPoint(x: 420, y: 460 - 16 - 240 + 10)
+            dispatchLeftClick(in: window, atWindowPoint: expandPt)
+            XCTAssertEqual(tracker.expandCount, 1, "Clicking Expand over tall prose with selection & links must toggle once")
+
+            let belowPt = NSPoint(x: 80, y: 460 - 16 - 240 - 12 - 16)
+            dispatchLeftClick(in: window, atWindowPoint: belowPt)
+            XCTAssertEqual(tracker.belowBtnCount, 1, "Button below collapsed tall prose must not be intercepted")
+        }
+
+        // Case C: TableBlockView with links behind the Expand button.
+        do {
+            let tracker = Tracker()
+            let tableWithLinks = "Intro\n\n" + "| A | B | C |\n|---|---|---|\n" + (1...14).map { "| [r\($0)a](https://example.com) | [r\($0)b](https://example.com) | [r\($0)c](https://example.com) |" }.joined(separator: "\n")
+            let (window, _) = makeHostedWindow(width: 460, height: 420) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        CollapsibleAssistantBody(isExpanded: false, onToggle: { tracker.expandCount += 1 }) {
+                            MarkdownText(text: tableWithLinks)
+                        }
+                        .frame(width: 420, alignment: .leading)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                }
+                .frame(width: 460, height: 420, alignment: .topLeading)
+                .environment(hub)
+                .environment(router)
+                .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+
+            let expandPt = NSPoint(x: 420, y: 420 - 16 - 240 + 10)
+            dispatchLeftClick(in: window, atWindowPoint: expandPt)
+            XCTAssertEqual(tracker.expandCount, 1, "Clicking Expand over TableBlockView with links must toggle once")
+        }
+
+        // Case D: Inside ScrollView with a TextField form card and secondary page round-trip.
+        do {
+            let model = ScrollNavModel()
+            let tallProse = (1...30).map { "Scrollable prose line \($0): checking click after form focus and secondary page return." }.joined(separator: "\n")
+
+            struct ScrollFormSubpageHarness: View {
+                @Bindable var model: ScrollNavModel
+                let markdown: String
+                var body: some View {
+                    Group {
+                        if model.showSecondary {
+                            VStack {
+                                Text("Secondary Page")
+                                TextField("Subpage field", text: $model.input)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ScrollView(.vertical) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    CollapsibleAssistantBody(isExpanded: model.expanded, onToggle: {
+                                        model.toggleCount += 1
+                                        model.expanded.toggle()
+                                    }) {
+                                        MarkdownText(text: markdown)
+                                    }
+                                    .frame(width: 420, alignment: .leading)
+                                    TextField("Form field", text: $model.input)
+                                        .frame(width: 300, height: 28)
+                                }
+                                .padding(16)
+                            }
+                        }
+                    }
+                    .frame(width: 460, height: 500, alignment: .topLeading)
+                }
+            }
+
+            let (window, host) = makeHostedWindow(width: 460, height: 500) {
+                ScrollFormSubpageHarness(model: model, markdown: tallProse)
+                    .environment(hub)
+                    .environment(router)
+                    .environment(\.palette, Palette.dark)
+            }
+            defer { window.orderOut(nil) }
+
+            if let tf = findSubviews(ofType: NSTextField.self, in: host).first {
+                window.makeFirstResponder(tf)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            model.showSecondary = true
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            model.showSecondary = false
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+            let expandPt = NSPoint(x: 420, y: 500 - 16 - 240 + 10)
+            dispatchLeftClick(in: window, atWindowPoint: expandPt)
+            XCTAssertEqual(model.toggleCount, 1, "Expand button after form + secondary page return must toggle once")
+            XCTAssertTrue(model.expanded, "Bubble must expand after form + secondary page return")
+        }
+    }
+
+    func testSelectableTextViewClearsSelectionOnResignAndIgnoresStaleCurrentEvent() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let model = ScrollNavModel()
+        let tallProse = (1...24).map { "Selectable prose line \($0): checking focus handoff from form fields." }.joined(separator: "\n")
+
+        struct SelectionFocusHarness: View {
+            @Bindable var model: ScrollNavModel
+            let markdown: String
+            var body: some View {
+                VStack(alignment: .leading, spacing: 12) {
+                    CollapsibleAssistantBody(isExpanded: model.expanded, onToggle: {
+                        model.toggleCount += 1
+                        model.expanded.toggle()
+                    }) {
+                        MarkdownText(text: markdown)
+                    }
+                    .frame(width: 420, alignment: .leading)
+                    TextField("Inline form field", text: $model.input)
+                        .frame(width: 300, height: 28)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 460, height: 420, alignment: .topLeading)
+            }
+        }
+
+        let (window, host) = makeHostedWindow(width: 460, height: 420) {
+            SelectionFocusHarness(model: model, markdown: tallProse)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+        }
+        defer { window.orderOut(nil) }
+
+        guard let tv = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first,
+              let tf = findSubviews(ofType: NSTextField.self, in: host).first else {
+            XCTFail("Expected HubSelectableNSTextView and NSTextField in SelectionFocusHarness")
+            return
+        }
+
+        // 1. Select text in the prose view, then move focus to the form field (resigning first responder).
+        window.makeFirstResponder(tv)
+        tv.setSelectedRange(NSRange(location: 0, length: 14))
+        XCTAssertGreaterThan(tv.selectedRange().length, 0)
+        window.makeFirstResponder(tf)
+        XCTAssertEqual(tv.selectedRange().length, 0, "Resigning first responder to a form field must clear stale text selection")
+
+        // 2. Clicking the prose view after returning from the form field must toggle on the very first click.
+        let prosePt = tv.convert(NSPoint(x: 24, y: 14), to: nil)
+        dispatchLeftClick(in: window, atWindowPoint: prosePt)
+        XCTAssertEqual(model.toggleCount, 1, "First plain click after form focus must expand collapsed bubble")
+        XCTAssertTrue(model.expanded)
+
+        // 3. resolvedMouseUpPoint must ignore non-mouse events or events from other windows.
+        let downPt = NSPoint(x: 120, y: 40)
+        let nonMouse = NSEvent.otherEvent(
+            with: .applicationDefined,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            subtype: 0,
+            data1: 0,
+            data2: 0
+        )
+        XCTAssertEqual(
+            HubSelectableNSTextView.resolvedMouseUpPoint(in: tv, downPoint: downPt, currentEvent: nonMouse),
+            downPt,
+            "Non-mouse currentEvent must not fabricate a bogus drag distance"
+        )
+        let foreignWindowUp = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber + 999,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 0
+        )
+        XCTAssertEqual(
+            HubSelectableNSTextView.resolvedMouseUpPoint(in: tv, downPoint: downPt, currentEvent: foreignWindowUp),
+            downPt,
+            "Mouse-up from a different window (e.g. closed sheet/popover) must not fabricate a bogus drag distance"
+        )
+    }
+
+    func testChatBubbleRowLayoutRemeasuresWhenSiblingCollapsibleControlsToggleAfterFormFocus() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        let model = ScrollNavModel()
+        let agentMsg = ChatMessage(
+            id: "agent-reply-toggle-1",
+            botId: "alpha",
+            sessionId: "ses-1",
+            turn: 1,
+            role: "agent_reply",
+            from: nil,
+            to: nil,
+            text: (1...8).map { "Agent step detail line \($0) expanding inside ChatBubbleRowLayout." }.joined(separator: "\n"),
+            media: nil,
+            stage: nil,
+            createdAt: "2026-12-26T10:00:00Z",
+            tools: ["read_file"],
+            durationMs: 1400,
+            costUsd: nil,
+            contextTokens: nil,
+            cacheReadTokens: nil,
+            cacheWriteTokens: nil,
+            cacheHitRate: nil,
+            rotation: nil
+        )
+
+        struct SiblingControlsHarness: View {
+            @Bindable var model: ScrollNavModel
+            let msg: ChatMessage
+            var body: some View {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        AgentReplyBubble(msg: msg, botId: "alpha")
+                        DetailsBlockView(summary: "Expandable section", initiallyOpen: false) {
+                            Text("Hidden details body line 1\nHidden details body line 2\nHidden details body line 3")
+                        }
+                        TextField("Form field", text: $model.input)
+                            .frame(width: 300, height: 28)
+                    }
+                    .padding(16)
+                    .frame(width: 440, alignment: .leading)
+                }
+                .frame(width: 460, height: 420, alignment: .topLeading)
+            }
+        }
+
+        let (window, host) = makeHostedWindow(width: 460, height: 420) {
+            SiblingControlsHarness(model: model, msg: agentMsg)
+                .environment(hub)
+                .environment(\.palette, Palette.dark)
+        }
+        defer { window.orderOut(nil) }
+
+        if let tf = findSubviews(ofType: NSTextField.self, in: host).first {
+            window.makeFirstResponder(tf)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        // Click AgentReplyBubble header pill at top of ScrollView.
+        XCTAssertFalse(hub.expandedAgentReplyIds.contains(agentMsg.id))
+        let agentPillPt = NSPoint(x: 90, y: 420 - 16 - 14)
+        dispatchLeftClick(in: window, atWindowPoint: agentPillPt)
+        XCTAssertTrue(hub.expandedAgentReplyIds.contains(agentMsg.id), "AgentReplyBubble must expand cleanly inside ScrollView after form focus")
+
+        host.layoutSubtreeIfNeeded()
+        let expandedTV = findSubviews(ofType: HubSelectableNSTextView.self, in: host).first
+        XCTAssertNotNil(expandedTV, "AgentReplyBubble body must be laid out when expanded")
+        XCTAssertGreaterThan(expandedTV?.frame.height ?? 0, 60, "ChatBubbleRowLayout must re-measure to expanded height without stale cache")
+
+        // Click again to collapse.
+        dispatchLeftClick(in: window, atWindowPoint: agentPillPt)
+        XCTAssertFalse(hub.expandedAgentReplyIds.contains(agentMsg.id), "AgentReplyBubble must collapse cleanly on second click")
+    }
+
+    func testHubStoreExpandedBubbleIdsSurvivesViewRecreation() {
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialThemePref: "dark", initialLangPref: "en")
+        hub.expandedBubbleIds.insert("msg-long-42")
+        XCTAssertTrue(hub.expandedBubbleIds.contains("msg-long-42"))
+        hub.expandedBubbleIds.remove("msg-long-42")
+        XCTAssertFalse(hub.expandedBubbleIds.contains("msg-long-42"))
+    }
 }

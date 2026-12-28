@@ -64,7 +64,7 @@ struct QueuedTrayView: View {
                 if queueHeld && count > 0 { Text("· \(hub.t("queueCount", ["n": count]))").font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute) }
             }
             Spacer(minLength: 4)
-            if shownItems.count > maxCollapsed { Button(expanded ? hub.t("queueCollapse") : hub.t("queueShowMore", ["n": hiddenCount])) { expanded.toggle() }.buttonStyle(.borderless).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2) }
+            if shownItems.count > maxCollapsed { Button(expanded ? hub.t("queueCollapse") : hub.t("queueShowMore", ["n": hiddenCount])) { expanded.toggle() }.buttonStyle(.borderless).hubMacScrollSafeClick({ expanded.toggle() }).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2) }
             if queueHeld, let onResume {
                 Button(hub.t("sendResume")) {
                     guard !resuming else { return }; resuming = true

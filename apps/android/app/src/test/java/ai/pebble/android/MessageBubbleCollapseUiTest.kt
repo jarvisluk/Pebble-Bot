@@ -2,18 +2,27 @@ package ai.pebble.android
 
 import ai.pebble.android.data.ChatMessage
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.ui.chat.ChatMessageList
 import ai.pebble.android.ui.chat.CollabSheetView
 import ai.pebble.android.ui.chat.MessageBubble
+import ai.pebble.android.ui.chat.TimelineEntry
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleTheme
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -24,6 +33,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -374,5 +384,100 @@ class MessageBubbleCollapseUiTest {
         composeRule.onNodeWithTag("collab.entry.expandToggle").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText(store.t("collabShowLess")).assertIsDisplayed()
+    }
+
+    @Test
+    fun expandedBubblePersistsAcrossSecondaryPageRoundTripAndTogglesAfterFormFocus() {
+        val store = newStore()
+        val msg = makeAssistantMessage("persist-long-1", longPlainText)
+        val entries = listOf(
+            TimelineEntry.Message(
+                msg = msg,
+                showStamp = false,
+                stampText = "",
+                switchedSide = false,
+            ),
+        )
+        var showSecondaryPage by mutableStateOf(false)
+        var formValue by mutableStateOf("")
+
+        composeRule.setContent {
+            PebbleTheme(dark = true) {
+                val pal = LocalPalette.current.bot("alpha", 0)
+                if (showSecondaryPage) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Text("Secondary Page")
+                        OutlinedTextField(
+                            value = formValue,
+                            onValueChange = { formValue = it },
+                            modifier = Modifier.testTag("secondary.form.input"),
+                        )
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        OutlinedTextField(
+                            value = formValue,
+                            onValueChange = { formValue = it },
+                            modifier = Modifier.testTag("chat.inline.form.input"),
+                        )
+                        val listState = rememberLazyListState()
+                        ChatMessageList(
+                            store = store,
+                            botId = "alpha",
+                            bot = null,
+                            index = 0,
+                            botName = "Alpha",
+                            pal = pal,
+                            inDesktopSidebar = false,
+                            compact = true,
+                            listState = listState,
+                            timelineEntries = entries,
+                            botApprovals = emptyList(),
+                            botQuestions = emptyList(),
+                            sendErr = "",
+                            isEmptyMessages = false,
+                            onCollabClick = {},
+                            onPreviewMedia = {},
+                            onDismissKeyboard = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        // Focus inline form input, then expand the collapsed message bubble.
+        composeRule.onNodeWithTag("chat.inline.form.input").performClick()
+        composeRule.onNodeWithTag("chat.inline.form.input").performTextInput("hello")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))
+        assertEquals(true, store.expandedBubbleIds["persist-long-1"])
+
+        // Leave to a secondary page (unmounting ChatMessageList), interact with its form, then return.
+        showSecondaryPage = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("secondary.form.input").performClick()
+        composeRule.waitForIdle()
+
+        showSecondaryPage = false
+        composeRule.waitForIdle()
+
+        // Expanded state must survive secondary-page round-trip and toggle cleanly afterwards.
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "collapsed"))
+
+        composeRule.onNodeWithTag("chat.bubble.expandToggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat.bubble.expandToggle")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "expanded"))
     }
 }

@@ -81,7 +81,7 @@ struct ContextRotationDivider: View {
                         if let saved = savedBadgeTokens { Text(hub.t("ctxStatsSavedBadge", ["tokens": formatCompactTokens(saved)])).font(AppFont.font(.caption, weight: .semibold)).monospacedDigit().lineLimit(1).foregroundStyle(p.sageInk).padding(.horizontal, 5).padding(.vertical, 1).background(p.sage, in: Capsule()).fixedSize(horizontal: true, vertical: false) }
                         if msg.rotation != nil { Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).rotationEffect(.degrees(expanded ? 180 : 0)).fixedSize() }
                     }.foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 4).background(p.s1, in: Capsule()).hubCompactPillHitTarget()
-                }.buttonStyle(PressStyle()).disabled(msg.rotation == nil).layoutPriority(1)
+                }.buttonStyle(PressStyle()).hubMacScrollSafeClick(msg.rotation != nil ? { withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() } } : nil).disabled(msg.rotation == nil).layoutPriority(1)
                 Rectangle().fill(p.s2).frame(minWidth: 10, maxWidth: .infinity).frame(height: 0.5).layoutPriority(0)
             }
             if expanded, let rot = msg.rotation { rotationDetailCard(rot).transition(.opacity) }

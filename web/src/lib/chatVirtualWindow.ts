@@ -11,6 +11,7 @@ export interface VirtualHeightItemHint {
   mediaCount?: number;
   isReplyOpen?: boolean;
   showStamp?: boolean;
+  isBubbleExpanded?: boolean;
 }
 
 export function estimateVirtualItemHeightRaw(
@@ -19,7 +20,8 @@ export function estimateVirtualItemHeightRaw(
   textLength: number,
   mediaCount: number,
   isReplyOpen: boolean,
-  showStamp: boolean
+  showStamp: boolean,
+  isBubbleExpanded: boolean = false
 ): number {
   const stampExtra = showStamp ? 34 : 0;
   if (isCollab) {
@@ -39,7 +41,15 @@ export function estimateVirtualItemHeightRaw(
   const textLen = textLength || 0;
   const mCount = mediaCount || 0;
   const estLines = Math.max(1, Math.ceil(textLen / 52));
-  const textH = Math.min(440, 44 + estLines * 22);
+  const maxTextH =
+    role === 'assistant'
+      ? isBubbleExpanded
+        ? 1200
+        : textLen >= 600
+          ? 276
+          : 440
+      : 440;
+  const textH = Math.min(maxTextH, 44 + estLines * 22);
   const mediaH = mCount > 0 ? Math.min(360, mCount * 150) : 0;
   return textH + mediaH + stampExtra;
 }
@@ -51,7 +61,8 @@ export function estimateVirtualItemHeight(hint: VirtualHeightItemHint): number {
     hint.textLength || 0,
     hint.mediaCount || 0,
     Boolean(hint.isReplyOpen),
-    Boolean(hint.showStamp)
+    Boolean(hint.showStamp),
+    Boolean(hint.isBubbleExpanded)
   );
 }
 

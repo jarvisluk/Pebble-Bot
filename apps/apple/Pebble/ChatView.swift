@@ -10,7 +10,7 @@ struct ChatView: View {
     @State private var flashEntryId: String?
     @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
-    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var expandedBubbleIds: Set<String> = []; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false; @State private var rowActions = ChatRowActions()
+    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false; @State private var rowActions = ChatRowActions()
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private struct TailBodyKey: Equatable { let id: String; let utf8Count: Int }
@@ -378,10 +378,10 @@ struct ChatView: View {
         rowActions.onJumpToMessage = { targetId in jumpToMessageById(targetId) }
         rowActions.onToggleExpand = { msgId in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                if expandedBubbleIds.contains(msgId) {
-                    expandedBubbleIds.remove(msgId)
+                if hub.expandedBubbleIds.contains(msgId) {
+                    hub.expandedBubbleIds.remove(msgId)
                 } else {
-                    expandedBubbleIds.insert(msgId)
+                    hub.expandedBubbleIds.insert(msgId)
                 }
             }
         }
@@ -629,7 +629,7 @@ struct ChatView: View {
         if case let .message(m) = row.entry {
             isMsgNextSteps = m.nextSteps != nil
             isRead = m.role == "user" && readUserMsgIds.contains(m.id)
-            isExpanded = expandedBubbleIds.contains(m.id)
+            isExpanded = hub.expandedBubbleIds.contains(m.id)
             if m.role == "assistant", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, suppressedTaskIds.contains(tid) {
                 suppressedFooterTaskId = tid
             } else {

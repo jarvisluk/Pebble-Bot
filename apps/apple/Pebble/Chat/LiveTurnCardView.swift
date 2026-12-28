@@ -594,6 +594,7 @@ struct LiveTurnCardView: View {
                             .accessibilityElement(children: .ignore)
                         }
                         .buttonStyle(PressStyle())
+                        .hubMacScrollSafeClick({ withAnimation(.easeOut(duration: 0.18)) { toggleExpanded(for: live) } })
                         .sensoryFeedback(.selection, trigger: expanded)
                         .accessibilityLabel(label)
                         .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))

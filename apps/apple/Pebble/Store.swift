@@ -66,7 +66,7 @@ final class HubStore {
     @ObservationIgnored var taskStreamText: [String: String] = [:]
     var taskUnsequencedToolTick: [String: Int] = [:]; var taskFetchedMaxSeq: [String: Int64] = [:]
     @ObservationIgnored var liveTurns: [String: LiveTurn] = [:]
-    var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var ripples: [String: [Ripple]] = [:] { didSet { ripplesRevision &+= 1 } }; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
+    var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var expandedBubbleIds: Set<String> = []; var ripples: [String: [Ripple]] = [:] { didSet { ripplesRevision &+= 1 } }; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
     var pendingStageOpen: StageOpenEvent?; var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
     @ObservationIgnored var chatDrafts: [String: String] = [:]

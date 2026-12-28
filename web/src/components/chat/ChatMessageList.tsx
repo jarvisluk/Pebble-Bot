@@ -84,6 +84,7 @@ export type TimelineEntry =
 
 interface ChatMessageListProps {
   scrollRef: React.RefObject<HTMLDivElement | null>;
+  visible?: boolean;
   onScroll?: () => void;
   onLayoutSettled?: () => void;
   inDesktopSidebar: boolean;
@@ -214,6 +215,7 @@ const LiveTurnSlot: React.FC<LiveTurnSlotProps> = React.memo(({
 
 const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   scrollRef,
+  visible = true,
   onScroll,
   onLayoutSettled,
   inDesktopSidebar,
@@ -331,10 +333,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }));
   }, [liveKey]);
   const handleToggleReply = useCallback((id: string) => {
+    heightCacheRef.current.delete(id);
     setExpandedReplies((prev) => ({ ...prev, [id]: !prev[id] }));
+    setMeasureRev((v) => v + 1);
   }, []);
   const handleToggleLongBubble = useCallback((id: string) => {
+    heightCacheRef.current.delete(id);
     setExpandedLongBubbles((prev) => ({ ...prev, [id]: !prev[id] }));
+    setMeasureRev((v) => v + 1);
   }, []);
 
   useEffect(() => {
@@ -536,7 +542,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             m.text?.length || 0,
             m.media?.length || 0,
             m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false,
-            showStampFlags[i]
+            showStampFlags[i],
+            m.role === 'assistant' ? Boolean(expandedLongBubbles[m.id]) : false
           );
         }
       }
@@ -556,7 +563,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       out[i] = totalH;
     }
     return { itemHeights: out, rowBaseHeights: baseOut };
-  }, [renderEntries, showStampFlags, expandedReplies, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, measureRev]);
+  }, [renderEntries, showStampFlags, expandedReplies, expandedLongBubbles, rawOverlayPlan, liveMeasureKey, mappedLiveInsertIdx, measureRev]);
 
   const itemHeightsRef = useRef(itemHeights);
   const rowBaseHeightsRef = useRef(rowBaseHeights);
@@ -671,7 +678,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const sc = scrollRef.current;
     if (!sc || typeof ResizeObserver === 'undefined') return;
     const syncVp = () => {
-      const vh = sc.clientHeight || 720;
+      if (sc.clientHeight <= 0) return;
+      const vh = sc.clientHeight;
       if (Math.abs(vh - scrollStateRef.current.viewportHeight) >= 8) {
         setScrollState((prev) => ({ ...prev, viewportHeight: vh }));
       }
@@ -681,6 +689,27 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     ro.observe(sc);
     return () => ro.disconnect();
   }, [scrollRef, activeBot?.id]);
+
+  const wasListVisibleRef = useRef(visible);
+  useLayoutEffect(() => {
+    const prevVisible = wasListVisibleRef.current;
+    wasListVisibleRef.current = visible;
+    if (!visible || prevVisible) return;
+    const resyncAfterVisible = () => {
+      const sc = scrollRef.current;
+      if (!sc || sc.clientHeight <= 0) return;
+      const top = sc.scrollTop;
+      const vh = sc.clientHeight;
+      const atBottom = sc.scrollHeight - top - vh < 96;
+      const nextState = { scrollTop: top, viewportHeight: vh, atBottom };
+      scrollStateRef.current = nextState;
+      setScrollState(nextState);
+      setMeasureRev((v) => v + 1);
+    };
+    resyncAfterVisible();
+    const rafId = window.requestAnimationFrame(resyncAfterVisible);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [visible, activeBot?.id, scrollRef]);
 
   useEffect(() => {
     return () => {
@@ -749,9 +778,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     scrollSyncRafRef.current = window.requestAnimationFrame(() => {
       scrollSyncRafRef.current = 0;
       const sc = scrollRef.current;
-      if (!sc) return;
+      if (!sc || sc.clientHeight <= 0) return;
       const top = sc.scrollTop;
-      const vh = sc.clientHeight || 720;
+      const vh = sc.clientHeight;
       const atBottom = sc.scrollHeight - top - vh < 96;
       const prev = scrollStateRef.current;
       if (

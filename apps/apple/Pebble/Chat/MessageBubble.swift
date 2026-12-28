@@ -32,14 +32,8 @@ struct ChatBubbleRowLayout: Layout {
         if containerW <= 0 { return .zero }
         let cappedW = cappedWidth(for: containerW)
         if subviews.count >= 2 {
-            if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
-                return CGSize(width: containerW, height: cache.lastResolvedSize.height)
-            }
             let resolved = measureBubbleSize(content: subviews[1], cappedW: cappedW, cache: &cache)
             return CGSize(width: containerW, height: resolved.height)
-        }
-        if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 {
-            return CGSize(width: containerW, height: cache.lastSingleSize.height)
         }
         let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
         cache.lastSingleCappedWidth = cappedW
@@ -48,9 +42,10 @@ struct ChatBubbleRowLayout: Layout {
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) {
         guard let first = subviews.first, bounds.width > 0 else { return }; let cappedW = cappedWidth(for: bounds.width)
-        if subviews.count >= 2 { let bg = first; let content = subviews[1]; let resolved: (width: CGFloat, height: CGFloat); if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 { resolved = (cache.lastResolvedSize.width, cache.lastResolvedSize.height) } else { resolved = measureBubbleSize(content: content, cappedW: cappedW, cache: &cache) }; let x: CGFloat = alignment == .trailing ? bounds.maxX - resolved.width : bounds.minX; let childProposal = ProposedViewSize(width: resolved.width, height: resolved.height); bg.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal); content.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal); return }
+        if subviews.count >= 2 { let bg = first; let content = subviews[1]; let resolved: (width: CGFloat, height: CGFloat); if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 { resolved = (cache.lastResolvedSize.width, cache.lastResolvedSize.height) } else { resolved = measureBubbleSize(content: content, cappedW: cappedW, cache: &cache) }; cache.lastCappedWidth = -1; let x: CGFloat = alignment == .trailing ? bounds.maxX - resolved.width : bounds.minX; let childProposal = ProposedViewSize(width: resolved.width, height: resolved.height); bg.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal); content.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal); return }
         let childSize: CGSize
-        if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 { childSize = cache.lastSingleSize } else { childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil)); cache.lastSingleCappedWidth = cappedW; cache.lastSingleSize = childSize }
+        if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 { childSize = cache.lastSingleSize } else { childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil)) }
+        cache.lastSingleCappedWidth = -1
         let w = min(childSize.width, cappedW); let x: CGFloat = alignment == .trailing ? bounds.maxX - w : bounds.minX
         first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: nil))
     }
@@ -149,6 +144,7 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle())
+                    .hubMacScrollSafeClick(onToggle)
                     .accessibilityIdentifier("chat.bubble.expandToggle")
                     .accessibilityValue("collapsed")
                 }
@@ -171,6 +167,7 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(PressStyle())
+                    .hubMacScrollSafeClick(onToggle)
                     .padding(.vertical, platformIsTouch ? -10 : -4)
                     .accessibilityIdentifier("chat.bubble.expandToggle")
                     .accessibilityValue("expanded")
@@ -527,7 +524,7 @@ struct AgentReplyBubble: View {
                         Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
                         if !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(); Text(meta).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).fixedSize() }
                     }.padding(.vertical, 4).hubCompactPillHitTarget()
-                }.buttonStyle(PressStyle()).sensoryFeedback(.selection, trigger: expanded).accessibilityLabel(accessibilityTitle).accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
+                }.buttonStyle(PressStyle()).hubMacScrollSafeClick({ withAnimation(.easeOut(duration: 0.18)) { toggleExpanded() } }).sensoryFeedback(.selection, trigger: expanded).accessibilityLabel(accessibilityTitle).accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
                 if expanded {
                     let footer = footerMeta
                     let toolList: [String] = {

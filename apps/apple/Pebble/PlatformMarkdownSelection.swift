@@ -20,11 +20,33 @@ extension EnvironmentValues {
 #if os(macOS)
 private final class HubMacPlainClickNSView: NSView {
     var onPlainClick: (() -> Void)?
+    var showsPointingHandCursor: Bool = false
     private var downPointInView: NSPoint?
     private var downClickCount = 0
     private var downHasModifier = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local), visibleRect.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        downPointInView = nil
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if showsPointingHandCursor, !visibleRect.isEmpty {
+            addCursorRect(visibleRect, cursor: .pointingHand)
+        }
+    }
 
     override func mouseDown(with event: NSEvent) {
         downPointInView = convert(event.locationInWindow, from: nil)
@@ -52,13 +74,19 @@ private final class HubMacPlainClickNSView: NSView {
 
 private struct HubMacPlainClickBridge: NSViewRepresentable {
     var onPlainClick: () -> Void
+    var showsPointingHandCursor: Bool = false
     func makeNSView(context: Context) -> HubMacPlainClickNSView {
         let v = HubMacPlainClickNSView()
         v.onPlainClick = onPlainClick
+        v.showsPointingHandCursor = showsPointingHandCursor
         return v
     }
     func updateNSView(_ nsView: HubMacPlainClickNSView, context: Context) {
         nsView.onPlainClick = onPlainClick
+        if nsView.showsPointingHandCursor != showsPointingHandCursor {
+            nsView.showsPointingHandCursor = showsPointingHandCursor
+            nsView.window?.invalidateCursorRects(for: nsView)
+        }
     }
 }
 #endif
@@ -74,6 +102,7 @@ private struct HubCollapsibleWidgetTapModifier: ViewModifier {
                 content
                     .overlay {
                         HubMacPlainClickBridge(onPlainClick: plainClickAction)
+                            .accessibilityHidden(true)
                     }
             } else {
                 content
@@ -95,9 +124,8 @@ extension View {
             self
                 .environment(\.bubbleBodyPlainClickAction, onToggle)
                 .background {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { onToggle() }
+                    HubMacPlainClickBridge(onPlainClick: onToggle)
+                        .accessibilityHidden(true)
                 }
             #else
             self
@@ -108,6 +136,21 @@ extension View {
         } else {
             self
         }
+    }
+
+    @ViewBuilder func hubMacScrollSafeClick(_ action: (() -> Void)?, pointingHand: Bool = true) -> some View {
+        #if os(macOS)
+        if let action {
+            self.overlay {
+                HubMacPlainClickBridge(onPlainClick: action, showsPointingHandCursor: pointingHand)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 
     func hubCollapsibleWidgetTap(inScrollView: Bool = false) -> some View {
@@ -739,6 +782,28 @@ internal final class HubSelectableNSTextView: NSTextView {
         guard charIndex < storage.length else { return false }
         return storage.attribute(.link, at: charIndex, effectiveRange: nil) != nil
     }
+    internal static func resolvedMouseUpPoint(in view: NSView, downPoint: NSPoint, currentEvent: NSEvent?) -> NSPoint {
+        if let cur = currentEvent,
+           let win = view.window,
+           cur.windowNumber == win.windowNumber,
+           (cur.type == .leftMouseUp || cur.type == .leftMouseDragged) {
+            return view.convert(cur.locationInWindow, from: nil)
+        }
+        return downPoint
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local), visibleRect.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned, selectedRange().length > 0 {
+            setSelectedRange(NSRange(location: 0, length: 0))
+        }
+        return resigned
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
         if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }
@@ -750,12 +815,7 @@ internal final class HubSelectableNSTextView: NSTextView {
         didHandleLinkDuringMouseDown = false
         super.mouseDown(with: event)
         guard let onPlainClick else { return }
-        let upPoint: NSPoint = {
-            if let cur = window?.currentEvent {
-                return convert(cur.locationInWindow, from: nil)
-            }
-            return downPoint
-        }()
+        let upPoint = Self.resolvedMouseUpPoint(in: self, downPoint: downPoint, currentEvent: window?.currentEvent)
         let dragDistance = hypot(Double(upPoint.x - downPoint.x), Double(upPoint.y - downPoint.y))
         if ChatBubbleFold.shouldToggleOnPlainClick(
             clickCount: event.clickCount,

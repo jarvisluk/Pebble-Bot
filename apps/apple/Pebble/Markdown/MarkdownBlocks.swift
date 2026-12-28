@@ -14,6 +14,7 @@ struct DetailsBlockView<Content: View>: View {
                 }.padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hubMacScrollSafeClick({ withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } })
             .sensoryFeedback(.selection, trigger: expanded).accessibilityHint(L.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
             if expanded { Rectangle().fill(p.s2).frame(height: 0.5).padding(.bottom, 8); content().padding(.horizontal, 12).padding(.bottom, 9) }
         }.background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))

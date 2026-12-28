@@ -105,7 +105,7 @@ class PebbleStore(context: Context) {
     fun botIndexMap(): Map<String, Int> = botLookup.indexMap(bots)
     val msgs = KeyedStateMap<List<ChatMessage>>(); internal val liveMessageIds = HashMap<String, MutableSet<String>>(); val messageSyncSeq = KeyedStateMap<Int>(); var loadingMessageBots by mutableStateOf<Set<String>>(emptySet())
         internal set
-    val last = KeyedStateMap<ChatMessage>(); val unread = KeyedStateMap<Int>(); val tools = KeyedStateMap<String>(); val liveTurns = KeyedStateMap<LiveTurn>(); val expandedReplyKeys = KeyedStateMap<Boolean>(); val chatDrafts = ConcurrentHashMap<String, String>(); internal val chatDraftResetNonce = KeyedStateMap<Int>(); internal var chatDraftScopeNonce by mutableIntStateOf(0); internal val chatDraftAttachments = mutableMapOf<String, MutableList<PendingAttachment>>(); internal var chatDraftLoadedScope: String = ""; internal var chatDraftPersistJob: Job? = null; var settings by mutableStateOf<SettingsData?>(null)
+    val last = KeyedStateMap<ChatMessage>(); val unread = KeyedStateMap<Int>(); val tools = KeyedStateMap<String>(); val liveTurns = KeyedStateMap<LiveTurn>(); val expandedReplyKeys = KeyedStateMap<Boolean>(); val expandedBubbleIds = KeyedStateMap<Boolean>(); val chatDrafts = ConcurrentHashMap<String, String>(); internal val chatDraftResetNonce = KeyedStateMap<Int>(); internal var chatDraftScopeNonce by mutableIntStateOf(0); internal val chatDraftAttachments = mutableMapOf<String, MutableList<PendingAttachment>>(); internal var chatDraftLoadedScope: String = ""; internal var chatDraftPersistJob: Job? = null; var settings by mutableStateOf<SettingsData?>(null)
         internal set
     var cacheWindowProfiles by mutableStateOf<List<CacheWindowProfile>>(emptyList())
         internal set

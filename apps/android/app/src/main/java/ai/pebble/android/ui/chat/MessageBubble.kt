@@ -99,7 +99,7 @@ private fun CollapsibleAssistantBody(
                     .align(Alignment.BottomEnd)
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = onToggle)
+                    .clickable(role = Role.Button, onClick = { currentOnToggle() })
                     .testTag("chat.bubble.expandToggle")
                     .semantics {
                         stateDescription = "collapsed"
@@ -157,7 +157,7 @@ private fun CollapsibleAssistantBody(
                         }
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = onToggle)
+                        .clickable(role = Role.Button, onClick = { currentOnToggle() })
                         .padding(start = 12.dp)
                         .testTag("chat.bubble.expandToggle")
                         .semantics {
@@ -445,7 +445,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                         androidx.compose.runtime.CompositionLocalProvider(
                                             LocalMarkdownMessageContext provides msgCtx,
                                         ) {
-                                            MarkdownText(text = displayBody, selectable = !hasActionMenu)
+                                            MarkdownText(text = displayBody, selectable = !hasActionMenu && expanded)
                                         }
                                     }
                                 }

@@ -243,4 +243,25 @@ test('MessageRow and CollabPanel wire container-scoped selection and body click 
   assert.ok(!collabBodyRule.includes('user-select: none'), '.collab-entry-body must keep text selectable');
   assert.ok(!collabBodyClampedRule.includes('user-select: none'), '.collab-entry-body.is-clamped must keep text selectable');
   assert.ok(collabBodyClampedRule.includes('cursor: pointer'), '.collab-entry-body.is-clamped should advertise pointer cursor');
+
+  // Stacking context isolation prevents markdown children from covering .bubble-fold-toggle.
+  assert.ok(foldBodyRule.includes('isolation: isolate'), '.bubble-fold-body must isolate its stacking context');
+  assert.ok(collabBodyRule.includes('isolation: isolate'), '.collab-entry-body must isolate its stacking context');
+  const foldToggleRule = cssSrc.match(/\.bubble-fold\.is-collapsed\s+\.bubble-fold-toggle\s*\{[^}]*\}/)?.[0] ?? '';
+  assert.ok(foldToggleRule.includes('z-index: 2'), 'collapsed expand toggle must stay above isolated body');
+
+  // Closing side drawers must disable pointer events immediately so they never intercept expand clicks.
+  const primCss = readFileSync(new URL('../styles/primitives.css', import.meta.url), 'utf8');
+  const panelRule = primCss.match(/\.panel\s*\{[^}]*\}/)?.[0] ?? '';
+  const panelOpenRule = primCss.match(/\.panel\.open\s*\{[^}]*\}/)?.[0] ?? '';
+  assert.ok(panelRule.includes('pointer-events: none'), 'closed/closing .panel must not intercept pointer events');
+  assert.ok(panelOpenRule.includes('pointer-events: auto'), 'open .panel.open must accept pointer events');
+
+  // Returning from hidden secondary pages must preserve scrollTop and resync virtualized list without corrupting state while hidden.
+  const chatViewSrc = readFileSync(new URL('../components/ChatView.tsx', import.meta.url), 'utf8');
+  const msgListSrc = readFileSync(new URL('../components/chat/ChatMessageList.tsx', import.meta.url), 'utf8');
+  assert.ok(chatViewSrc.includes('savedScrollTopRef'), 'ChatView must track savedScrollTopRef across secondary-page visibility transitions');
+  assert.ok(chatViewSrc.includes('visible={isVisible}'), 'ChatView must pass visible={isVisible} to ChatMessageList');
+  assert.ok(msgListSrc.includes('wasListVisibleRef'), 'ChatMessageList must resync scrollState and measureRev when returning visible');
+  assert.ok(msgListSrc.includes('heightCacheRef.current.delete(id)'), 'ChatMessageList must invalidate height cache on bubble/reply toggle');
 });
