@@ -67,11 +67,30 @@ var gzipWriterPool = sync.Pool{
 }
 var gzipResponseWriterPool = sync.Pool{New: func() any { return &gzipResponseWriter{} }}
 
+const (
+	canonicalHeaderAcceptEncoding = "Accept-Encoding"
+	canonicalHeaderUpgrade        = "Upgrade"
+	canonicalHeaderConnection     = "Connection"
+)
+
 func acceptsGzip(header string) bool {
 	if header == "" {
 		return false
 	}
-	for part := range strings.SplitSeq(header, ",") {
+	switch header {
+	case "gzip", "gzip, deflate", "gzip, deflate, br", "gzip, deflate, br, zstd", "br, gzip", "deflate, gzip":
+		return true
+	case "identity", "br", "deflate", "zstd", "deflate, br":
+		return false
+	}
+	s := header
+	for s != "" {
+		var part string
+		if idx := strings.IndexByte(s, ','); idx >= 0 {
+			part, s = s[:idx], s[idx+1:]
+		} else {
+			part, s = s, ""
+		}
 		if part = strings.TrimSpace(part); part == "" {
 			continue
 		}
@@ -81,7 +100,13 @@ func acceptsGzip(header string) bool {
 		}
 		if hasSemi {
 			rejected := false
-			for param := range strings.SplitSeq(params, ";") {
+			for params != "" {
+				var param string
+				if idx := strings.IndexByte(params, ';'); idx >= 0 {
+					param, params = params[:idx], params[idx+1:]
+				} else {
+					param, params = params, ""
+				}
 				if k, v, ok := strings.Cut(param, "="); ok && strings.EqualFold(strings.TrimSpace(k), "q") {
 					if v = strings.TrimSpace(v); v == "0" || v == "0.0" || v == "0.00" || v == "0.000" {
 						rejected = true
@@ -134,11 +159,18 @@ func containsASCIIFold(s, needle string) bool {
 	return false
 }
 
+func firstHeaderValue(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
+
 func shouldSkipGzipRequest(r *http.Request) bool {
-	if r.Method == http.MethodHead || !acceptsGzip(r.Header.Get("Accept-Encoding")) || r.Header.Get("Upgrade") != "" {
+	if r.Method == http.MethodHead || !acceptsGzip(firstHeaderValue(r.Header, canonicalHeaderAcceptEncoding)) || firstHeaderValue(r.Header, canonicalHeaderUpgrade) != "" {
 		return true
 	}
-	if conn := r.Header.Get("Connection"); conn != "" && containsASCIIFold(conn, "upgrade") {
+	if conn := firstHeaderValue(r.Header, canonicalHeaderConnection); conn != "" && containsASCIIFold(conn, "upgrade") {
 		return true
 	}
 	p := r.URL.Path
@@ -239,12 +271,13 @@ func (w *gzipResponseWriter) WriteHeader(code int) {
 		return
 	}
 	w.status, w.wroteHeader = code, true
-	if !statusAllowsBody(code) || w.Header().Get("Content-Encoding") != "" {
+	h := w.Header()
+	if !statusAllowsBody(code) || firstHeaderValue(h, canonicalHeaderContentEncoding) != "" {
 		w.decided = true
 		w.ResponseWriter.WriteHeader(code)
 		return
 	}
-	if ct := w.Header().Get("Content-Type"); !w.forceCompress && ct != "" && !isCompressibleContentType(ct) {
+	if ct := firstHeaderValue(h, canonicalHeaderContentType); !w.forceCompress && ct != "" && !isCompressibleContentType(ct) {
 		w.decided = true
 		w.ResponseWriter.WriteHeader(code)
 	}
@@ -253,13 +286,15 @@ func (w *gzipResponseWriter) enableGzip() {
 	w.decided, w.compressing = true, true
 	h := w.Header()
 	addVaryAcceptEncoding(h)
-	h.Set("Content-Encoding", "gzip")
-	h.Del("Content-Length")
-	if etag := strings.TrimSpace(h.Get("ETag")); strings.HasPrefix(etag, `"`) {
-		h.Set("ETag", "W/"+etag)
+	h[canonicalHeaderContentEncoding] = headerValGzip
+	delete(h, canonicalHeaderContentLength)
+	if etag := strings.TrimSpace(firstHeaderValue(h, canonicalHeaderETag)); strings.HasPrefix(etag, `"`) {
+		h[canonicalHeaderETag] = []string{"W/" + etag}
 	}
 	status := w.status
-	zzIf(status == 0, func() { status = http.StatusOK })
+	if status == 0 {
+		status = http.StatusOK
+	}
 	w.ResponseWriter.WriteHeader(status)
 	gz := gzipWriterPool.Get().(*gzip.Writer)
 	gz.Reset(w.ResponseWriter)
@@ -270,30 +305,37 @@ func (w *gzipResponseWriter) switchToRaw() {
 		return
 	}
 	w.decided, w.compressing = true, false
-	zzIf(w.wroteHeader, func() { w.ResponseWriter.WriteHeader(w.status) })
+	if w.wroteHeader {
+		w.ResponseWriter.WriteHeader(w.status)
+	}
 	if len(w.buf) > 0 {
 		_, _ = w.ResponseWriter.Write(w.buf)
 		w.buf = nil
 	}
 }
 func (w *gzipResponseWriter) Write(p []byte) (int, error) {
-	zzIf(!w.wroteHeader, func() { w.status, w.wroteHeader = http.StatusOK, true })
+	if !w.wroteHeader {
+		w.status, w.wroteHeader = http.StatusOK, true
+	}
 	if w.decided {
 		if w.compressing {
 			return w.gz.Write(p)
 		}
 		return w.ResponseWriter.Write(p)
 	}
-	if !statusAllowsBody(w.status) || w.Header().Get("Content-Encoding") != "" {
+	h := w.Header()
+	if !statusAllowsBody(w.status) || firstHeaderValue(h, canonicalHeaderContentEncoding) != "" {
 		w.switchToRaw()
 		return w.ResponseWriter.Write(p)
 	}
-	ct := w.Header().Get("Content-Type")
+	ct := firstHeaderValue(h, canonicalHeaderContentType)
 	if ct == "" {
 		sample := p
-		zzIf(len(w.buf) > 0, func() { sample = w.buf })
+		if len(w.buf) > 0 {
+			sample = w.buf
+		}
 		ct = http.DetectContentType(sample)
-		w.Header().Set("Content-Type", ct)
+		h[canonicalHeaderContentType] = []string{ct}
 	}
 	if !w.forceCompress && !isCompressibleContentType(ct) {
 		w.switchToRaw()
@@ -314,8 +356,12 @@ func (w *gzipResponseWriter) Write(p []byte) (int, error) {
 	return w.gz.Write(p)
 }
 func (w *gzipResponseWriter) Flush() {
-	zzIf(!w.decided, func() { w.switchToRaw() })
-	zzIf(w.compressing && w.gz != nil, func() { _ = w.gz.Flush() })
+	if !w.decided {
+		w.switchToRaw()
+	}
+	if w.compressing && w.gz != nil {
+		_ = w.gz.Flush()
+	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -333,8 +379,12 @@ func (w *gzipResponseWriter) close() {
 		gzipWriterPool.Put(w.gz)
 		w.gz = nil
 	} else if !w.decided {
-		zzIf(w.wroteHeader, func() { w.ResponseWriter.WriteHeader(w.status) })
-		zzIf(len(w.buf) > 0, func() { _, _ = w.ResponseWriter.Write(w.buf) })
+		if w.wroteHeader {
+			w.ResponseWriter.WriteHeader(w.status)
+		}
+		if len(w.buf) > 0 {
+			_, _ = w.ResponseWriter.Write(w.buf)
+		}
 	}
 	w.ResponseWriter, w.buf, w.status, w.wroteHeader, w.decided, w.compressing, w.forceCompress = nil, nil, 0, false, false, false, false
 }

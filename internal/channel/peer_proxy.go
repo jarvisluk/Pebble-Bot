@@ -36,14 +36,18 @@ type PeerProxyOptions struct {
 	MaxBodyBytes    int64
 }
 
+var canonicalHeaderTargetHost = http.CanonicalHeaderKey(headerTargetHost)
+
 func (s *HTTPServer) extractTargetPeerID(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if q := strings.TrimSpace(r.URL.Query().Get("peerId")); q != "" {
-		return q
+	if r.URL != nil && r.URL.RawQuery != "" {
+		if q := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "peerId")); q != "" {
+			return q
+		}
 	}
-	return strings.TrimSpace(r.Header.Get(headerTargetHost))
+	return strings.TrimSpace(firstHeaderValue(r.Header, canonicalHeaderTargetHost))
 }
 
 func canPrincipalProxyPeer(p authPrincipal) bool {

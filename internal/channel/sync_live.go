@@ -160,13 +160,13 @@ func appendLiveSyncEvent(dst []liveSyncEvent, ev liveSyncEvent) []liveSyncEvent 
 				break
 			}
 		}
-		if dropIdx >= 0 {
-			dst = append(dst[:dropIdx], dst[dropIdx+1:]...)
-			liveSyncDroppedChunks.Add(1)
-		} else {
-			dst = dst[1:]
-			liveSyncDroppedChunks.Add(1)
+		if dropIdx < 0 {
+			dropIdx = 0
 		}
+		copy(dst[dropIdx:], dst[dropIdx+1:])
+		dst[len(dst)-1] = liveSyncEvent{}
+		dst = dst[:len(dst)-1]
+		liveSyncDroppedChunks.Add(1)
 	}
 	return append(dst, ev)
 }

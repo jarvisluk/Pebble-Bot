@@ -1031,7 +1031,11 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 	r.pending[callID], r.pendingNode[callID] = resCh, targetID
 	cmdCh, ws, inGrace := e.cmdCh, e.ws, e.inGrace
 	r.mu.Unlock()
+	delivered := false
 	defer func() {
+		if delivered {
+			return
+		}
 		r.mu.Lock()
 		delete(r.pending, callID)
 		delete(r.pendingNode, callID)
@@ -1060,6 +1064,7 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 	defer waitTimer.Stop()
 	select {
 	case res := <-resCh:
+		delivered = true
 		res.NodeID = cmp.Or(res.NodeID, targetID)
 		return &res, targetID, nil
 	case <-waitTimer.C:
