@@ -358,7 +358,30 @@ struct StageDesktopCanvas: View {
     @Binding var frameFps: Int; @Binding var error: String; var streamCtrl: H264StreamController; @Binding var draftFocused: Bool; var fullscreenMode: DesktopFullscreenMode = .none; var fullscreenSafeInsets: EdgeInsets = EdgeInsets(); var onTogglePageFullscreen: (() -> Void)? = nil; var onToggleDisplayFullscreen: (() -> Void)? = nil; var standalone: Bool = false; var allTargets: [DesktopTarget] = []; var onOpenAllScreens: (() -> Void)? = nil; var onCloseStandalone: (() -> Void)? = nil
     enum StreamMode: Equatable { case wsHEVC; case wsH264; case wsJPEG; case framePolling }
     @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var resolvingTakeover = false; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
-    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var showShortcutBar = false; @State private var isDrawerOpen = false; @State private var showInlineDiagnostics = false; @State private var exitConfirmArmed = false; @State private var exitArmResetTask: Task<Void, Never>? = nil; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.platformDefault.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
+    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var isDrawerOpen = false; @State private var showInlineDiagnostics = false; @State private var exitConfirmArmed = false; @State private var exitArmResetTask: Task<Void, Never>? = nil; @AppStorage("pebble.desktop.edgeSide") private var edgeSideRaw = PebbleStageEdgeSide.trailing.rawValue; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @StateObject private var softKeyboard = PebbleSoftKeyboardObserver(); @State private var directKeyboardFocused = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.platformDefault.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
+    private var shouldShowSoftKeyboardAccessoryBar: Bool {
+        PebbleSoftKeyboardGeometry.shouldShowAccessoryBar(
+            isTouchPlatform: platformIsTouch,
+            isTabActive: isActive,
+            isReadOnly: inputReadOnly,
+            isSceneActive: scenePhase == .active,
+            isSoftKeyboardVisible: softKeyboard.isVisible,
+            isInputFocused: directKeyboardFocused || draftFocused
+        )
+    }
+    private func dismissSoftKeyboardState(dismissSystemKeyboard: Bool = false) {
+        let wasActive = showText || draftFocused || directKeyboardFocused
+        if showText { showText = false }
+        if draftFocused { draftFocused = false }
+        if directKeyboardFocused { directKeyboardFocused = false }
+        if wasActive {
+            stickyMods.reset()
+            lastKeyboardClosedAt = Date()
+        }
+        if dismissSystemKeyboard {
+            hubDismissKeyboard()
+        }
+    }
     private var gestureMode: DesktopGestureMode { DesktopGestureMode(rawValue: gestureModeRaw) ?? DesktopGestureMode.platformDefault }
     private var keyRemapMode: DesktopKeyRemapMode { DesktopKeyRemapMode(rawValue: keyRemapModeRaw) ?? (smartShortcutMap ? .auto : .raw) }
     private var effectiveKeyRemapMode: DesktopKeyRemapMode { if swapCmdCtrl { return .swapCmdCtrl }; return keyRemapMode == .swapCmdCtrl ? .raw : keyRemapMode }
@@ -433,28 +456,71 @@ struct StageDesktopCanvas: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            if showText && !inputReadOnly {
-                desktopTextBar.environment(\.colorScheme, .dark).environment(\.palette, Palette.dark).padding(.leading, 12 + fullscreenSafeInsets.leading).padding(.trailing, 12 + fullscreenSafeInsets.trailing).padding(.top, 8).padding(.bottom, 8 + (draftFocused ? 0 : fullscreenSafeInsets.bottom))
-            } else if platformIsTouch && showShortcutBar && !inputReadOnly {
-                desktopAccessoryBarOnly.environment(\.colorScheme, .dark).environment(\.palette, Palette.dark).padding(.leading, 12 + fullscreenSafeInsets.leading).padding(.trailing, 12 + fullscreenSafeInsets.trailing).padding(.top, 8).padding(.bottom, 8 + fullscreenSafeInsets.bottom)
+            if shouldShowSoftKeyboardAccessoryBar {
+                desktopTextBar.environment(\.colorScheme, .dark).environment(\.palette, Palette.dark).padding(.leading, 12 + fullscreenSafeInsets.leading).padding(.trailing, 12 + fullscreenSafeInsets.trailing).padding(.top, 8).padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-        }.background(p.stage.ignoresSafeArea(edges: fullscreenMode != .none ? .all : .bottom)).hubIgnoreUndockedKeyboard().sensoryFeedback(.selection, trigger: feedbackCount).onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: softKeyboard.animationDuration), value: shouldShowSoftKeyboardAccessoryBar)
+        .background(
+            PebbleDirectKeyboardBridge(
+                isActive: isActive && !inputReadOnly && scenePhase == .active && showText && draftFocused,
+                onCommitText: { committed in
+                    sendDirectText(committed)
+                },
+                onSpecialKey: { special in
+                    switch special {
+                    case "Backspace":
+                        sendKeyWithSticky(key: "Backspace", code: "Backspace")
+                    case "Enter", "Return":
+                        sendKeyWithSticky(key: "Return", code: "Enter")
+                    case "Tab":
+                        sendKeyWithSticky(key: "Tab", code: "Tab")
+                    default:
+                        sendKeyWithSticky(key: special, code: special)
+                    }
+                },
+                onKeyboardDismissed: {
+                    DispatchQueue.main.async {
+                        dismissSoftKeyboardState()
+                    }
+                },
+                onEditingChanged: { focused in
+                    DispatchQueue.main.async {
+                        directKeyboardFocused = focused
+                        if !focused && !softKeyboard.isVisible && (showText || draftFocused) {
+                            dismissSoftKeyboardState()
+                        }
+                    }
+                }
+            )
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+        )
+        .background(p.stage.ignoresSafeArea(edges: fullscreenMode != .none ? .all : .bottom)).hubIgnoreUndockedKeyboard().sensoryFeedback(.selection, trigger: feedbackCount).onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
             guard !standalone, !hasBoundTarget, activeTakeover == nil else { return }; let next = newTarget.isEmpty ? "local" : newTarget
             if target != next { target = next }
         }.onChange(of: target) { _, _ in
             accessibilityBannerDismissed = false; serverFlaggedSelfControl = false; showViewOnlyAlert = false
             viewport.reset()
-            stickyMods.reset()
+            dismissSoftKeyboardState(dismissSystemKeyboard: true)
             relativeMouseMode = false
             captureSystemShortcuts = false
             swapCmdCtrlUserOverridden = false
             swapCmdCtrl = DesktopShortcutMapper.shouldAutoSwapCmdCtrl(remotePlatform: controlClient.platform)
-            showShortcutBar = false
             loupeState = nil
             audioClient.stop()
             clipboardPullTask?.cancel()
             clipboardPullTask = nil; lastSyncedClipboardText = ""; lastSyncedClipboardImageHash = 0
             lastLocalPasteboardChangeCount = -1
+        }.onChange(of: isActive) { _, nowActive in
+            if !nowActive {
+                dismissSoftKeyboardState(dismissSystemKeyboard: true)
+            }
+        }.onChange(of: softKeyboard.isVisible) { wasVisible, nowVisible in
+            if wasVisible && !nowVisible {
+                dismissSoftKeyboardState()
+            }
         }.onChange(of: controlClient.lastClipboardSeq) { _, _ in
             guard isActive, autoSyncClipboard else { return }
             if controlClient.lastClipboardMime.hasPrefix("image/"),
@@ -497,12 +563,9 @@ struct StageDesktopCanvas: View {
             }.onChange(of: viewOnly) { _, next in
                 controlClient.viewOnly = next
                 if next {
-                    stickyMods.reset()
                     relativeMouseMode = false
                     captureSystemShortcuts = false
-                    showText = false
-                    showShortcutBar = false
-                    draftFocused = false
+                    dismissSoftKeyboardState(dismissSystemKeyboard: true)
                     controlClient.sendBlur()
                 }
             }.onChange(of: qualityPresetRaw) { _, next in
@@ -515,11 +578,14 @@ struct StageDesktopCanvas: View {
                 guard isActive, desktopKeepalive else { return }
                 if !shouldStream { if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused { coordinator.pause() } } else { if coordinator.fsm.state == .paused { coordinator.resume() } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected { coordinator.manualRetry() } }
             }.onChange(of: scenePhase) { _, next in
-                if next == .inactive, isActive {
-                    relativeMouseMode = false
-                    captureSystemShortcuts = false
-                    loupeState = nil
-                    controlClient.sendBlur()
+                if next != .active {
+                    dismissSoftKeyboardState(dismissSystemKeyboard: true)
+                    if isActive {
+                        relativeMouseMode = false
+                        captureSystemShortcuts = false
+                        loupeState = nil
+                        controlClient.sendBlur()
+                    }
                 } else if next == .active, isActive, autoSyncClipboard {
                     syncLocalClipboardToRemoteIfChanged(force: false)
                 }
@@ -561,12 +627,11 @@ struct StageDesktopCanvas: View {
                 showViewOnlyAlert = false
                 relativeMouseMode = false
                 captureSystemShortcuts = false
-                showShortcutBar = false
+                dismissSoftKeyboardState(dismissSystemKeyboard: true)
                 loupeState = nil
                 rippleClearTask?.cancel()
                 localHintTask?.cancel()
                 viewport.reset()
-                stickyMods.reset()
                 coordinator.disconnect(clearImage: false, deferred: true)
                 let ctrl = controlClient
                 let audio = audioClient
@@ -609,7 +674,7 @@ struct StageDesktopCanvas: View {
             let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let previewImage = hub.desktopStream.cachedPreviewImage(for: target) ?? coordinator.fallbackImage; let hasInstantPreview = streamCtrl.showingCachedPreview || previewImage != nil; let elapsedConnectSec = coordinator.connectDiagnostics?.elapsedSec ?? 0; let showingInstantPreview = (state == .connecting || state == .waitingFirstFrame) && hasInstantPreview && elapsedConnectSec < 2.5; let showCenterOverlay = shouldShowCenterOverlay(for: state, showingInstantPreview: showingInstantPreview); let overlayHasCTA = state.hasActiveOverlayCTA; let isFrameRevealed = (state == .streaming || state == .reconnecting || state == .paused || showingInstantPreview || (state == .degradedPolling && coordinator.fallbackImage != nil))
             ZStack {
                 p.stage
-                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) }, keyboardBottomInset: (showText || showShortcutBar) ? 280 : 0, onThreeFingerTap: { feedbackCount += 1; platformTriggerDesktopHaptic(.selection); isDrawerOpen.toggle() })
+                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) }, keyboardBottomInset: shouldShowSoftKeyboardAccessoryBar ? (softKeyboard.visibleHeight + 56) : 0, onThreeFingerTap: { feedbackCount += 1; platformTriggerDesktopHaptic(.selection); isDrawerOpen.toggle() })
                     .scaleEffect((isFrameRevealed || reduceMotion) ? 1.0 : 0.975)
                     .opacity(isFrameRevealed ? 1.0 : 0.0)
                     .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: isFrameRevealed)
@@ -642,7 +707,7 @@ struct StageDesktopCanvas: View {
                             Button(hub.t("retry")) { feedbackCount += 1; streaming = true; coordinator.manualRetry() }.buttonStyle(.bordered)
                             .controlSize(platformControlSize)
                             .tint(p.stageText)
-                        }.padding(.horizontal, 14).padding(.vertical, 8).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 14 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 14 + (showText ? 0 : fullscreenSafeInsets.bottom))
+                        }.padding(.horizontal, 14).padding(.vertical, 8).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 14 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 14 + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom))
                     }.environment(\.colorScheme, .dark)
                 } else if showingInstantPreview {
                     VStack {
@@ -659,11 +724,11 @@ struct StageDesktopCanvas: View {
                         .padding(.vertical, 6)
                         .background(p.stagePill.opacity(0.88), in: Capsule())
                         .padding(.horizontal, 14 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing))
-                        .padding(.bottom, 14 + (showText ? 0 : fullscreenSafeInsets.bottom))
+                        .padding(.bottom, 14 + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom))
                     }
                     .environment(\.colorScheme, .dark)
                     .allowsHitTesting(false)
-                } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) { let toastMsg = !localHintText.isEmpty ? localHintText : transientInputToastText; VStack { Spacer(); Text(toastMsg).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 10 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 10 + (showText ? 0 : fullscreenSafeInsets.bottom)) }.allowsHitTesting(false) }
+                } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) { let toastMsg = !localHintText.isEmpty ? localHintText : transientInputToastText; VStack { Spacer(); Text(toastMsg).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 10 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 10 + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom)) }.allowsHitTesting(false) }
             }.onChange(of: geo.size) { oldSize, newSize in guard newSize.width > 0, newSize.height > 0 else { return }; if oldSize.width > 0, oldSize.height > 0 { let wasLandscape = oldSize.width > oldSize.height; let isLandscape = newSize.width > newSize.height; if wasLandscape != isLandscape { viewport.reset() } else if viewport.isZoomed { viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize()) } } }
             .overlay {
                 if isFullscreenStage {
@@ -671,7 +736,7 @@ struct StageDesktopCanvas: View {
                         .padding(.top, hasTopBanner ? 0 : fullscreenSafeInsets.top)
                         .padding(.leading, fullscreenSafeInsets.leading)
                         .padding(.trailing, fullscreenSafeInsets.trailing)
-                        .padding(.bottom, (state == .reconnecting ? 58 : 0) + (showText ? 0 : fullscreenSafeInsets.bottom))
+                        .padding(.bottom, (state == .reconnecting ? 58 : 0) + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom))
                         .zIndex(50)
                 }
             }
@@ -727,7 +792,7 @@ struct StageDesktopCanvas: View {
                     desktopFloatingBar(boxSize: geo.size)
                         .padding(.leading, isCompactBar ? max(12, fullscreenSafeInsets.leading) : 14)
                         .padding(.trailing, isCompactBar ? max(12, fullscreenSafeInsets.trailing) : (14 + fullscreenSafeInsets.trailing))
-                        .padding(.bottom, (state == .reconnecting ? 72 : 14) + (showText ? 0 : fullscreenSafeInsets.bottom))
+                        .padding(.bottom, (state == .reconnecting ? 72 : 14) + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom))
                 }
             }
             .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
@@ -922,7 +987,7 @@ struct StageDesktopCanvas: View {
                 fpsText: (state == .streaming || state == .degradedPolling)
                     ? "\(isPolling ? coordinator.frameFps : Int(streamCtrl.fps)) fps"
                     : nil,
-                isKeyboardActive: showText || showShortcutBar,
+                isKeyboardActive: shouldShowSoftKeyboardAccessoryBar,
                 backLabel: standalone ? hub.t("closeDesktop") : (isFullscreenStage ? hub.t("deskExitFullscreen") : hub.t("close")),
                 keyboardLabel: hub.t("aaInput"),
                 menuLabel: hub.t("deskOpenControls"),
@@ -944,8 +1009,12 @@ struct StageDesktopCanvas: View {
                     Task { @MainActor in
                         if !inputReadOnly {
                             feedbackCount += 1
-                            showText.toggle()
-                            draftFocused = showText
+                            if shouldShowSoftKeyboardAccessoryBar || showText || draftFocused {
+                                dismissSoftKeyboardState(dismissSystemKeyboard: true)
+                            } else {
+                                showText = true
+                                draftFocused = true
+                            }
                         }
                     }
                 },
@@ -956,7 +1025,7 @@ struct StageDesktopCanvas: View {
                     }
                 }
             ),
-            isKeyboardOpen: showText || showShortcutBar,
+            isKeyboardOpen: shouldShowSoftKeyboardAccessoryBar,
             onEdgeSideChange: { next in
                 edgeSideRaw = next.rawValue
             },
@@ -1056,15 +1125,19 @@ struct StageDesktopCanvas: View {
                         Section(hub.t("deskControlCenter")) {
                             if !inputReadOnly {
                                 Toggle(isOn: Binding(
-                                    get: { showText },
+                                    get: { shouldShowSoftKeyboardAccessoryBar },
                                     set: { next in
                                         feedbackCount += 1
-                                        showText = next
-                                        draftFocused = next
-                                        if next { isDrawerOpen = false }
+                                        if next {
+                                            showText = true
+                                            draftFocused = true
+                                            isDrawerOpen = false
+                                        } else {
+                                            dismissSoftKeyboardState(dismissSystemKeyboard: true)
+                                        }
                                     }
                                 )) {
-                                    Label(hub.t("aaInput"), systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard")
+                                    Label(hub.t("aaInput"), systemImage: shouldShowSoftKeyboardAccessoryBar ? "keyboard.chevron.compact.down" : "keyboard")
                                 }
                             }
 
@@ -1281,16 +1354,15 @@ struct StageDesktopCanvas: View {
                         let next = pointerMode.toggled; pointerMode = next
                         next.persist()
                     }
-                    stagePillButton(systemImage: "command.square", label: hub.t("deskAccessoryBar"), active: showShortcutBar && !showText) {
+                    stagePillButton(systemImage: shouldShowSoftKeyboardAccessoryBar ? "keyboard.chevron.compact.down" : "keyboard", label: hub.t("aaInput"), active: shouldShowSoftKeyboardAccessoryBar) {
                         feedbackCount += 1
                         platformTriggerDesktopHaptic(.selection)
-                        showShortcutBar.toggle()
-                    }
-                    stagePillButton(systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard", label: hub.t("aaInput"), active: showText) {
-                        feedbackCount += 1
-                        platformTriggerDesktopHaptic(.selection)
-                        showText.toggle()
-                        draftFocused = showText
+                        if shouldShowSoftKeyboardAccessoryBar || showText || draftFocused {
+                            dismissSoftKeyboardState(dismissSystemKeyboard: true)
+                        } else {
+                            showText = true
+                            draftFocused = true
+                        }
                     }
                 }
                 stagePillButton(systemImage: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash", label: audioEnabled ? hub.t("deskAudioMute") : hub.t("deskAudioUnmute"), active: audioEnabled) {
@@ -1389,16 +1461,15 @@ struct StageDesktopCanvas: View {
                             let next = pointerMode.toggled; pointerMode = next
                             next.persist()
                         }
-                        stagePillButton(systemImage: "command.square", label: hub.t("deskAccessoryBar"), active: showShortcutBar && !showText) {
+                        stagePillButton(systemImage: shouldShowSoftKeyboardAccessoryBar ? "keyboard.chevron.compact.down" : "keyboard", label: hub.t("aaInput"), active: shouldShowSoftKeyboardAccessoryBar) {
                             feedbackCount += 1
                             platformTriggerDesktopHaptic(.selection)
-                            showShortcutBar.toggle()
-                        }
-                        stagePillButton(systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard", label: hub.t("aaInput"), active: showText) {
-                            feedbackCount += 1
-                            platformTriggerDesktopHaptic(.selection)
-                            showText.toggle()
-                            draftFocused = showText
+                            if shouldShowSoftKeyboardAccessoryBar || showText || draftFocused {
+                                dismissSoftKeyboardState(dismissSystemKeyboard: true)
+                            } else {
+                                showText = true
+                                draftFocused = true
+                            }
                         }
                     } else if platformSupportsCaptureShortcuts {
                         stagePillButton(systemImage: captureSystemShortcuts ? "command.square.fill" : "command.square", label: hub.t("deskCaptureSystemShortcuts"), active: captureSystemShortcuts) {
@@ -1522,8 +1593,8 @@ struct StageDesktopCanvas: View {
     @ViewBuilder private var desktopTextBar: some View {
         HStack(spacing: 8) {
             Button {
-                feedbackCount += 1; lastKeyboardClosedAt = Date(); showText = false
-                draftFocused = false
+                feedbackCount += 1
+                dismissSoftKeyboardState(dismissSystemKeyboard: true)
             } label: {
                 Image(systemName: "keyboard.chevron.compact.down")
                     .font(AppFont.font(.cardTitle, weight: .semibold))
@@ -1536,33 +1607,6 @@ struct StageDesktopCanvas: View {
             desktopAccessoryBarOnly
                 .frame(maxWidth: .infinity)
         }
-        .background(
-            PebbleDirectKeyboardBridge(
-                isActive: draftFocused,
-                onCommitText: { committed in
-                    sendDirectText(committed)
-                },
-                onSpecialKey: { special in
-                    switch special {
-                    case "Backspace":
-                        sendKeyWithSticky(key: "Backspace", code: "Backspace")
-                    case "Enter", "Return":
-                        sendKeyWithSticky(key: "Return", code: "Enter")
-                    case "Tab":
-                        sendKeyWithSticky(key: "Tab", code: "Tab")
-                    default:
-                        sendKeyWithSticky(key: special, code: special)
-                    }
-                },
-                onKeyboardDismissed: {
-                    if draftFocused {
-                        DispatchQueue.main.async { draftFocused = false }
-                    }
-                }
-            )
-            .frame(width: 1, height: 1)
-            .allowsHitTesting(false)
-        )
     }
     private func currentImageSize() -> CGSize? { let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 { return CGSize(width: m.imageWidth, height: m.imageHeight) }; if let dm = controlClient.displayMetrics, dm.isValid { let iw = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth; let ih = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight; if iw > 0 && ih > 0 { return CGSize(width: iw, height: ih) } }; return nil }
     private func mapNormalized(nx: Double, ny: Double) -> DesktopMappedPoint? { let cx = min(max(nx, 0), 1); let cy = min(max(ny, 0), 1); let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; let logicalX: Double; let logicalY: Double; let logicalW: Double; let logicalH: Double; if let dm = controlClient.displayMetrics, dm.isValid { logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else if let m = activeMeta, m.logicalWidth > 0, m.logicalHeight > 0 { logicalX = m.logicalX; logicalY = m.logicalY; logicalW = m.logicalWidth; logicalH = m.logicalHeight } else { return nil }; return DesktopMappedPoint(x: logicalX + cx * logicalW, y: logicalY + cy * logicalH, nx: cx, ny: cy) }; private func showTapRipple(at point: CGPoint, isRightClick: Bool) { rippleClearTask?.cancel(); let next = DesktopTapRipple(point: point, isRightClick: isRightClick); tapRipple = next; rippleClearTask = Task { try? await Task.sleep(nanoseconds: 320_000_000); guard !Task.isCancelled, tapRipple?.id == next.id else { return }; tapRipple = nil } }

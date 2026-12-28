@@ -6,6 +6,8 @@ import type { ResolvedLang, TerminalSession, TerminalTarget } from '../../types'
 import { handbackTerminal, terminalWSUrl } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { TerminalWriteBatcher, decodeBase64Bytes } from '../../lib/terminalWriteBatcher';
+import { useSoftKeyboard } from '../../hooks/useSoftKeyboard';
+import { shouldShowTouchAccessoryBar } from '../../lib/softKeyboard';
 
 interface StageTerminalPaneProps {
   terminalId: string;
@@ -88,6 +90,8 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const softKeyboard = useSoftKeyboard();
+  const [termFocused, setTermFocused] = useState(false);
   const writeBatcherRef = useRef<TerminalWriteBatcher | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const lastNativePasteTsRef = useRef(0);
@@ -315,6 +319,11 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
         }
       }
     };
+    const onTermFocus = () => setTermFocused(true);
+    const onTermBlur = () => setTermFocused(false);
+    const termTextarea = term.textarea ?? host.querySelector('textarea');
+    termTextarea?.addEventListener('focus', onTermFocus);
+    termTextarea?.addEventListener('blur', onTermBlur);
     host.addEventListener('paste', onHostPaste, true);
 
     const onHostContextMenu = (e: MouseEvent) => {
@@ -379,6 +388,9 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
         window.clearTimeout(pasteFallbackTimerRef.current);
         pasteFallbackTimerRef.current = null;
       }
+      termTextarea?.removeEventListener('focus', onTermFocus);
+      termTextarea?.removeEventListener('blur', onTermBlur);
+      setTermFocused(false);
       host.removeEventListener('paste', onHostPaste, true);
       host.removeEventListener('contextmenu', onHostContextMenu);
       ro.disconnect();
@@ -439,6 +451,7 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
 
   useEffect(() => {
     if (!active) {
+      setTermFocused(false);
       termRef.current?.blur();
       return;
     }
@@ -454,6 +467,25 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
       window.clearTimeout(settleId);
     };
   }, [active, fitAndResize, focusTerminal]);
+
+  useEffect(() => {
+    if (!softKeyboard.pageVisible || !softKeyboard.windowFocused) {
+      setTermFocused(false);
+      termRef.current?.blur();
+    }
+  }, [softKeyboard.pageVisible, softKeyboard.windowFocused]);
+
+  const showTouchKeyBar = shouldShowTouchAccessoryBar({
+    isCoarsePointer: softKeyboard.isCoarsePointer,
+    isActive: active,
+    isPageVisible: softKeyboard.pageVisible,
+    isSoftKeyboardOpen: softKeyboard.open,
+    isInputFocused: termFocused,
+  });
+  const softKbdStyle = useMemo(
+    () => ({ '--soft-kbd-offset': `${softKeyboard.offsetBottom}px` }) as React.CSSProperties,
+    [softKeyboard.offsetBottom]
+  );
 
   const handleHandback = async () => {
     if (handingBack) return;
@@ -614,45 +646,52 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
         }}
       />
 
-      <div className="stage-term-keys" role="toolbar" aria-label={t('stageTerminalTab')}>
-        <button
-          type="button"
-          className={`stage-term-key${hasSelection ? ' is-accent' : ''}`}
-          onMouseDown={preventFocusSteal}
-          onClick={() => void copySelection(true)}
+      {showTouchKeyBar && (
+        <div
+          className="stage-term-keys is-visible"
+          role="toolbar"
+          aria-label={t('stageTerminalTab')}
+          style={softKbdStyle}
         >
-          {t('terminalCopy')}
-        </button>
-        <button
-          type="button"
-          className="stage-term-key"
-          onMouseDown={preventFocusSteal}
-          onClick={() => void pasteFromClipboard()}
-        >
-          {t('terminalPaste')}
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x03')}>
-          Ctrl+C
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\t')}>
-          Tab
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b')}>
-          Esc
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[A')} aria-label="Up">
-          ↑
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[B')} aria-label="Down">
-          ↓
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[D')} aria-label="Left">
-          ←
-        </button>
-        <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[C')} aria-label="Right">
-          →
-        </button>
-      </div>
+          <button
+            type="button"
+            className={`stage-term-key${hasSelection ? ' is-accent' : ''}`}
+            onMouseDown={preventFocusSteal}
+            onClick={() => void copySelection(true)}
+          >
+            {t('terminalCopy')}
+          </button>
+          <button
+            type="button"
+            className="stage-term-key"
+            onMouseDown={preventFocusSteal}
+            onClick={() => void pasteFromClipboard()}
+          >
+            {t('terminalPaste')}
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x03')}>
+            Ctrl+C
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\t')}>
+            Tab
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b')}>
+            Esc
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[A')} aria-label="Up">
+            ↑
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[B')} aria-label="Down">
+            ↓
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[D')} aria-label="Left">
+            ←
+          </button>
+          <button type="button" className="stage-term-key" onMouseDown={preventFocusSteal} onClick={() => sendKey('\x1b[C')} aria-label="Right">
+            →
+          </button>
+        </div>
+      )}
     </div>
   );
 };

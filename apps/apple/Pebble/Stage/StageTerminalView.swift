@@ -3,13 +3,27 @@ import SwiftUI
 struct StageTerminalView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var terminalId: String
     var isActive: Bool
     var switchingTarget: Bool = false
     var onSelectTarget: ((String) -> Void)? = nil
     @State private var controller = TerminalSurfaceController()
+    @StateObject private var softKeyboard = PebbleSoftKeyboardObserver()
     @State private var handingBack = false
     @State private var keyTapSeq = 0
+
+    private var shouldShowTouchKeyBar: Bool {
+        PebbleSoftKeyboardGeometry.shouldShowAccessoryBar(
+            isTouchPlatform: platformIsTouch,
+            isTabActive: isActive,
+            isReadOnly: false,
+            isSceneActive: scenePhase == .active,
+            isSoftKeyboardVisible: softKeyboard.isVisible,
+            isInputFocused: controller.isInputFocused
+        )
+    }
 
     private var session: TerminalSession? { hub.terminalsById[terminalId] }
     private var currentTargetId: String {
@@ -145,7 +159,7 @@ struct StageTerminalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(p.stage)
 
-            if platformIsTouch {
+            if shouldShowTouchKeyBar {
                 HStack(spacing: 4) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -189,8 +203,10 @@ struct StageTerminalView: View {
                 }
                 .background(p.stagePill.ignoresSafeArea(edges: .bottom))
                 .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: keyTapSeq)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: softKeyboard.animationDuration), value: shouldShowTouchKeyBar)
         .background(p.stage.ignoresSafeArea(edges: .bottom))
         .hubIgnoreUndockedKeyboard()
         .onAppear {
@@ -211,6 +227,17 @@ struct StageTerminalView: View {
             } else {
                 controller.blur()
                 hubDismissKeyboard()
+            }
+        }
+        .onChange(of: scenePhase) { _, next in
+            if next != .active {
+                controller.blur()
+                hubDismissKeyboard()
+            }
+        }
+        .onChange(of: softKeyboard.isVisible) { wasVisible, nowVisible in
+            if wasVisible && !nowVisible && isActive {
+                controller.blur()
             }
         }
         .onDisappear {

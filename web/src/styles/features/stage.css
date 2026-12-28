@@ -58,7 +58,8 @@
 @media (max-width: 640px) { .d-pill.br { left: 50%; right: auto; transform: translateX(-50%); align-items: center; max-width: calc(100vw - 20px); border-radius: 999px; padding: 4px 6px; } .d-pill.br:has(.d-type-pop:not([hidden])), .d-pill.br:has(.d-files-pop:not([hidden])), .d-pill.br:has(.d-more-pop:not([hidden])) { border-radius: 18px; } .d-pill.br .d-tools { flex-wrap: nowrap; justify-content: center; gap: 4px; } .d-pill.br .d-btn { min-width: 44px; height: 44px; border-radius: 999px; } .d-pill.br .d-btn-secondary { display: none; } .d-more-mobile-only { display: flex; flex-direction: column; gap: 8px; } .d-more-pop { max-height: 60vh; overflow-y: auto; } .d-bottom-stack { bottom: 68px; } .d-tl-row { gap: 6px; } .d-sel { max-width: 118px; } #deskWindow { display: none; } }
 
 /* Scheme B1 Ultra-Stealth 3px Flush Edge Sliver + Control Center Drawer */
-.d-float-pop { position: absolute; z-index: 5; bottom: max(12px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); padding: 6px; max-width: calc(100vw - 24px); }
+.d-float-pop { position: absolute; z-index: 5; bottom: calc(max(12px, env(safe-area-inset-bottom)) + var(--soft-kbd-offset, 0px)); left: 50%; transform: translateX(-50%); padding: 6px; max-width: calc(100vw - 24px); }
+.d-float-pop.is-awaiting-kbd { width: 1px; height: 1px; padding: 0; opacity: 0; pointer-events: none; overflow: hidden; box-shadow: none; }
 .d-zoom-pill { padding: 4px 10px; font-family: var(--mono); font-weight: 600; color: var(--stage-text); cursor: pointer; }
 .d-edge-zone { position: absolute; top: 50%; transform: translateY(-50%); z-index: 5; width: 24px; height: 96px; padding: 0; border: 0; background: transparent; display: flex; align-items: center; cursor: pointer; touch-action: manipulation; }
 .d-edge-right { right: 0; justify-content: flex-end; }

@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.desktop
 
+import android.content.res.Configuration
 import android.view.MotionEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -98,10 +102,12 @@ import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -318,13 +324,58 @@ internal fun StageDesktopCanvas(
     val mouseButtonTracker = remember(target) { DesktopPointerButtonTracker() }
     var lastKnownPoint by remember(target) { mutableStateOf<MappedDesktopPoint?>(null) }
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeVisible = imeBottomPx > 0
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    var hiddenFieldFocused by remember { mutableStateOf(false) }
+    var wasImeVisibleForDesktop by remember { mutableStateOf(false) }
+    val shouldShowSoftKeyboardBar = DesktopSoftKeyboardPolicy.shouldShowAccessoryBar(
+        isReadOnly = viewOnly,
+        isWindowFocused = isWindowFocused,
+        isImeVisible = imeVisible,
+        isInputOwned = showText || hiddenFieldFocused,
+    )
+    val currentImeBottomPx by rememberUpdatedState(imeBottomPx)
+    val currentShouldShowSoftKeyboardBar by rememberUpdatedState(shouldShowSoftKeyboardBar)
     val hoverPointerIcon = remember(cursorShape) { DesktopCursorIconMapper.composePointerIcon(context, cursorShape) }
+
+    LaunchedEffect(showText, imeVisible, isWindowFocused) {
+        when {
+            !showText -> wasImeVisibleForDesktop = false
+            !isWindowFocused -> {
+                wasImeVisibleForDesktop = false
+                onCloseText()
+            }
+            imeVisible -> wasImeVisibleForDesktop = true
+            DesktopSoftKeyboardPolicy.shouldAutoDismissRequestedInput(
+                isRequested = showText,
+                wasImeVisible = wasImeVisibleForDesktop,
+                isImeVisible = imeVisible,
+            ) -> {
+                wasImeVisibleForDesktop = false
+                onCloseText()
+            }
+        }
+    }
 
     LaunchedEffect(showText) {
         if (showText) {
             runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
+            val hasHardwareKeyboard =
+                configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+                    configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+            if (hasHardwareKeyboard) {
+                delay(450L)
+                if (showText && currentImeBottomPx <= 0) {
+                    onCloseText()
+                }
+            }
         } else {
+            hiddenFieldFocused = false
+            wasImeVisibleForDesktop = false
             stickyMods = DesktopStickyModifiers()
             keyboardController?.hide()
             runCatching { canvasFocusRequester.requestFocus() }
@@ -1108,7 +1159,7 @@ internal fun StageDesktopCanvas(
                                                                 boxH = currentBoxH,
                                                                 imageW = iw,
                                                                 imageH = ih,
-                                                                bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                                                bottomInsetPx = if (currentShouldShowSoftKeyboardBar) currentImeBottomPx.toFloat() else 0f,
                                                             )
                                                         }
                                                     }
@@ -1145,7 +1196,7 @@ internal fun StageDesktopCanvas(
                                                         boxH = currentBoxH,
                                                         imageW = iw,
                                                         imageH = ih,
-                                                        bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                                        bottomInsetPx = if (currentShouldShowSoftKeyboardBar) currentImeBottomPx.toFloat() else 0f,
                                                     )
                                                 }
                                             } else if (isTwoFingerScroll) {
@@ -1178,7 +1229,7 @@ internal fun StageDesktopCanvas(
                                                     currentBoxH,
                                                     iw,
                                                     ih,
-                                                    bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                                    bottomInsetPx = if (currentShouldShowSoftKeyboardBar) currentImeBottomPx.toFloat() else 0f,
                                                 )
                                                 ch.consume()
                                             } else if (isDirectDragging) {
@@ -1221,7 +1272,7 @@ internal fun StageDesktopCanvas(
                                                             currentBoxH,
                                                             iw,
                                                             ih,
-                                                            bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                                            bottomInsetPx = if (currentShouldShowSoftKeyboardBar) currentImeBottomPx.toFloat() else 0f,
                                                         )
                                                         ch.consume()
                                                     }
@@ -1337,7 +1388,7 @@ internal fun StageDesktopCanvas(
                                         currentBoxH,
                                         iw,
                                         ih,
-                                        bottomInsetPx = if (showText) currentBoxH * 0.38f else 0f,
+                                        bottomInsetPx = if (currentShouldShowSoftKeyboardBar) currentImeBottomPx.toFloat() else 0f,
                                     )
                                 }
                             }
@@ -2176,23 +2227,6 @@ internal fun StageDesktopCanvas(
                                             onToggleStatsHud()
                                         },
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.desk_accessory_bar), color = p.text, fontSize = PebbleFont.body) },
-                                        trailingIcon = {
-                                            if (showAccessoryBar) {
-                                                Icon(
-                                                    painter = painterResource(PebbleIcons.Check),
-                                                    contentDescription = null,
-                                                    tint = p.text,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            settingsMenuOpen = false
-                                            onToggleAccessoryBar()
-                                        },
-                                    )
                                     HorizontalDivider(color = p.s2)
                                     val menuIw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                     val menuIh = (currentMeta?.imageHeight ?: 0.0).toFloat()
@@ -2548,7 +2582,7 @@ internal fun StageDesktopCanvas(
                             modifier = Modifier.then(fullscreenCutoutModifier),
                             edgeSide = edgeSide,
                             onEdgeSideChange = { edgeSide = it },
-                            isKeyboardOpen = showText,
+                            isKeyboardOpen = shouldShowSoftKeyboardBar,
                             onLongPressPill = { if (!showText) onToggleText() },
                             statusTone = statusTone,
                             healthProvider = {
@@ -2589,7 +2623,7 @@ internal fun StageDesktopCanvas(
                                 } else {
                                     null
                                 },
-                                isKeyboardActive = showText,
+                                isKeyboardActive = shouldShowSoftKeyboardBar,
                                 onBack = {
                                     if (isFullscreen) {
                                         onExitFullscreen()
@@ -2729,7 +2763,7 @@ internal fun StageDesktopCanvas(
                                     }
                                     PebbleStageDrawerTile(
                                         title = store.t("aaInput"),
-                                        active = showText,
+                                        active = shouldShowSoftKeyboardBar,
                                         colors = chromeColors,
                                         onClick = {
                                             onToggleText()
@@ -2740,7 +2774,7 @@ internal fun StageDesktopCanvas(
                                         Icon(
                                             painter = painterResource(PebbleIcons.Keyboard),
                                             contentDescription = null,
-                                            tint = if (showText) stageAccent else MaterialTheme.colorScheme.onSurface,
+                                            tint = if (shouldShowSoftKeyboardBar) stageAccent else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -3020,13 +3054,13 @@ internal fun StageDesktopCanvas(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(if (showText) pillText else Color.Transparent),
+                                            .background(if (shouldShowSoftKeyboardBar) pillText else Color.Transparent),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
                                             painter = painterResource(PebbleIcons.Keyboard),
                                             contentDescription = store.t("aaInput"),
-                                            tint = if (showText) stageBg else pillMute,
+                                            tint = if (shouldShowSoftKeyboardBar) stageBg else pillMute,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -3056,7 +3090,7 @@ internal fun StageDesktopCanvas(
                 }
             }
         }
-        if (!viewOnly && (showText || showAccessoryBar)) {
+        if (!viewOnly && showText) {
             val sentinel = "\u200B"
             var hiddenField by remember {
                 mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
@@ -3100,77 +3134,87 @@ internal fun StageDesktopCanvas(
                 }
                 flushChunk()
             }
+            // Zero-footprint direct-input IME bridge (always mounted while text input is requested
+            // so requesting focus opens the system soft keyboard; visual accessory bar below strictly
+            // follows actual WindowInsets.ime visibility).
+            BasicTextField(
+                value = hiddenField,
+                onValueChange = { next ->
+                    val raw = next.text
+                    if (!raw.startsWith(sentinel)) {
+                        dispatchKeyWithSticky("Backspace", "Backspace")
+                        hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                        return@BasicTextField
+                    }
+                    if (next.composition != null) {
+                        hiddenField = next
+                        return@BasicTextField
+                    }
+                    val committed = raw.removePrefix(sentinel)
+                    if (committed.isNotEmpty()) {
+                        sendDirectText(committed)
+                    }
+                    hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
+                },
+                singleLine = false,
+                textStyle = TextStyle(color = Color.Transparent, fontSize = PebbleFont.caption),
+                cursorBrush = SolidColor(Color.Transparent),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Default,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { dispatchKeyWithSticky("Return", "Enter") },
+                    onSend = { dispatchKeyWithSticky("Return", "Enter") },
+                    onGo = { dispatchKeyWithSticky("Return", "Enter") },
+                    onSearch = { dispatchKeyWithSticky("Return", "Enter") },
+                ),
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focusState ->
+                        val wasFocused = hiddenFieldFocused
+                        hiddenFieldFocused = focusState.isFocused
+                        if (wasFocused && !focusState.isFocused && !imeVisible && showText) {
+                            onCloseText()
+                        }
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val action = resolveHiddenImePreviewKey(
+                            key = ev.key,
+                            isComposing = hiddenField.composition != null,
+                            isSentinelOnly = hiddenField.text == sentinel,
+                        ) ?: return@onPreviewKeyEvent false
+                        dispatchKeyWithSticky(action.first, action.second)
+                        true
+                    },
+            )
+        }
+        if (shouldShowSoftKeyboardBar) {
             Box(
                 modifier = Modifier.fillMaxWidth().then(fullscreenCutoutModifier).padding(top = 6.dp, bottom = 8.dp),
             ) {
-                if (showText) {
-                    // Zero-footprint direct-input IME bridge (no visible draft box or Submit button)
-                    BasicTextField(
-                        value = hiddenField,
-                        onValueChange = { next ->
-                            val raw = next.text
-                            if (!raw.startsWith(sentinel)) {
-                                dispatchKeyWithSticky("Backspace", "Backspace")
-                                hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
-                                return@BasicTextField
-                            }
-                            if (next.composition != null) {
-                                hiddenField = next
-                                return@BasicTextField
-                            }
-                            val committed = raw.removePrefix(sentinel)
-                            if (committed.isNotEmpty()) {
-                                sendDirectText(committed)
-                            }
-                            hiddenField = TextFieldValue(text = sentinel, selection = TextRange(sentinel.length))
-                        },
-                        singleLine = false,
-                        textStyle = TextStyle(color = Color.Transparent, fontSize = PebbleFont.caption),
-                        cursorBrush = SolidColor(Color.Transparent),
-                        keyboardOptions = KeyboardOptions(
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Default,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { dispatchKeyWithSticky("Return", "Enter") },
-                            onSend = { dispatchKeyWithSticky("Return", "Enter") },
-                            onGo = { dispatchKeyWithSticky("Return", "Enter") },
-                            onSearch = { dispatchKeyWithSticky("Return", "Enter") },
-                        ),
-                        modifier = Modifier
-                            .size(1.dp)
-                            .alpha(0f)
-                            .focusRequester(focusRequester)
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                val action = resolveHiddenImePreviewKey(
-                                    key = ev.key,
-                                    isComposing = hiddenField.composition != null,
-                                    isSentinelOnly = hiddenField.text == sentinel,
-                                ) ?: return@onPreviewKeyEvent false
-                                dispatchKeyWithSticky(action.first, action.second)
-                                true
-                            },
-                    )
-                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (showText) {
-                        IconButton(onClick = onCloseText) {
-                            Box(
-                                modifier = Modifier.size(36.dp).clip(CircleShape).background(pillBg),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painterResource(PebbleIcons.Close),
-                                    contentDescription = store.t("close"),
-                                    tint = pillText,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
+                    IconButton(onClick = {
+                        keyboardController?.hide()
+                        onCloseText()
+                    }) {
+                        Box(
+                            modifier = Modifier.size(36.dp).clip(CircleShape).background(pillBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("close"),
+                                tint = pillText,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                     Box(modifier = Modifier.weight(1f)) {
@@ -3227,6 +3271,21 @@ internal fun StageDesktopCanvas(
             }
         }
     }
+}
+
+internal object DesktopSoftKeyboardPolicy {
+    fun shouldShowAccessoryBar(
+        isReadOnly: Boolean,
+        isWindowFocused: Boolean,
+        isImeVisible: Boolean,
+        isInputOwned: Boolean,
+    ): Boolean = !isReadOnly && isWindowFocused && isImeVisible && isInputOwned
+
+    fun shouldAutoDismissRequestedInput(
+        isRequested: Boolean,
+        wasImeVisible: Boolean,
+        isImeVisible: Boolean,
+    ): Boolean = isRequested && wasImeVisible && !isImeVisible
 }
 
 internal fun resolveHiddenImePreviewKey(

@@ -38,7 +38,6 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     var captureShortcuts by remember { mutableStateOf(store.prefs.getBoolean("desktop_capture_shortcuts", true)) }
     var viewOnly by remember { mutableStateOf(false) }
     var showStatsHud by remember { mutableStateOf(false) }
-    var showAccessoryBar by remember { mutableStateOf(false) }
     var showFileTransferSheet by remember { mutableStateOf(false) }
     var lastClipboardFingerprint by remember { mutableStateOf("") }
     var pendingManualClipboardPull by remember { mutableStateOf(false) }
@@ -69,6 +68,11 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
             isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 lifecyclePauseSeq += 1
+                if (showText) {
+                    lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                    showText = false
+                }
+                keyboardController?.hide()
                 controlClient.sendBlur()
             } else if (event == Lifecycle.Event.ON_RESUME) {
                 lifecycleResumeSeq += 1
@@ -77,7 +81,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
-    LaunchedEffect(target, store.baseURL) { val next = target.ifEmpty { "local" }; val ladder = buildDesktopLadder(store, next); currentLadder = ladder; val cached = router.desktopStream.cachedFallback(next); fallbackBitmap = cached?.first; frameFps = 0; frameBitrateKbps = 0; streamConnected = false; streamFps = 0; streamBitrateKbps = 0; activeCodecLabel = ""; legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; desktopOwnerClientName = ""; streamMeta = cached?.second; readyReconnectAttemptId = 0L; if (activeKind == StageKind.DESKTOP && isStarted) { val opened = fsm.resetLadder(ladder, SystemClock.elapsedRealtime()); syncFsm(if (streaming) opened else fsm.pause()) } else { fsm.resetLadder(ladder, SystemClock.elapsedRealtime()); syncFsm(fsm.disconnect()) } }
+    LaunchedEffect(target, store.baseURL) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false }; keyboardController?.hide(); val next = target.ifEmpty { "local" }; val ladder = buildDesktopLadder(store, next); currentLadder = ladder; val cached = router.desktopStream.cachedFallback(next); fallbackBitmap = cached?.first; frameFps = 0; frameBitrateKbps = 0; streamConnected = false; streamFps = 0; streamBitrateKbps = 0; activeCodecLabel = ""; legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; desktopOwnerClientName = ""; streamMeta = cached?.second; readyReconnectAttemptId = 0L; if (activeKind == StageKind.DESKTOP && isStarted) { val opened = fsm.resetLadder(ladder, SystemClock.elapsedRealtime()); syncFsm(if (streaming) opened else fsm.pause()) } else { fsm.resetLadder(ladder, SystemClock.elapsedRealtime()); syncFsm(fsm.disconnect()) } }
     LaunchedEffect(store.serverInfo, store.unsupportedCaps, store.desktopTargets, store.clusterStatus, target) {
         val nextLadder = buildDesktopLadder(store, target)
         if (nextLadder != currentLadder) {
@@ -297,8 +301,8 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                 showText -> {
                     lastKeyboardClosedMs = SystemClock.elapsedRealtime()
                     showText = false
+                    keyboardController?.hide()
                 }
-                showAccessoryBar -> showAccessoryBar = false
                 standalone -> triggerClose()
                 else -> fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape)
             }
@@ -600,7 +604,6 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     viewOnly = viewOnly,
                                     controlTakenOver = controlClient.controlTakenOver,
                                     showStatsHud = showStatsHud,
-                                    showAccessoryBar = showAccessoryBar,
                                     curtainEnabled = controlClient.curtainEnabled,
                                     lockOnDisconnect = controlClient.lockOnDisconnect,
                                     onSwitchDisplay = { displayId -> controlClient.sendSwitchDisplay(displayId) },
@@ -617,16 +620,11 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                                 lastKeyboardClosedMs = SystemClock.elapsedRealtime()
                                                 showText = false
                                             }
-                                            showAccessoryBar = false
+                                            keyboardController?.hide()
                                             controlClient.sendBlur()
                                         }
                                     },
                                     onToggleStatsHud = { showStatsHud = !showStatsHud },
-                                    onToggleAccessoryBar = {
-                                        if (!viewOnly) {
-                                            showAccessoryBar = !showAccessoryBar
-                                        }
-                                    },
                                     onToggleAudio = { audioEnabled = !audioEnabled },
                                     onToggleAutoSyncClipboard = {
                                         val next = !autoSyncClipboard

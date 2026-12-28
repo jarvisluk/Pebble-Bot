@@ -27,6 +27,8 @@ import {
   unlockFullscreenKeyboard,
 } from '../lib/desktopFullscreen';
 import { translate } from '../lib/i18n';
+import { useSoftKeyboard } from '../hooks/useSoftKeyboard';
+import { shouldShowTouchAccessoryBar } from '../lib/softKeyboard';
 import {
   desktopErrorCodeToI18nKey,
   desktopStateToI18nKey,
@@ -169,6 +171,9 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const [panMode, setPanMode] = useState(false);
   const [viewport, setViewport] = useState<DesktopViewportState>(INITIAL_VIEWPORT);
   const [typePopOpen, setTypePopOpen] = useState(false);
+  const [typeInputFocused, setTypeInputFocused] = useState(false);
+  const softKeyboard = useSoftKeyboard();
+  const wasSoftKeyboardOpenForTypeRef = useRef(false);
   const [fnRowOpen, setFnRowOpen] = useState(false);
   const [filesPopOpen, setFilesPopOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -636,11 +641,68 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     inputEnabled: control.inputEnabled,
   });
   inputReadOnlyRef.current = inputReadOnly;
-  useEffect(() => {
-    if (inputReadOnly && typePopOpen) {
-      setTypePopOpen(false);
+
+  const dismissDesktopKeyboardBar = useCallback(() => {
+    setTypePopOpen(false);
+    setFnRowOpen(false);
+    setTypeInputFocused(false);
+    wasSoftKeyboardOpenForTypeRef.current = false;
+    lastTypeClosedAtRef.current = Date.now();
+    setStickyMods(INITIAL_STICKY_MODS);
+    if (document.activeElement === typeInRef.current) {
+      typeInRef.current?.blur();
     }
-  }, [inputReadOnly, typePopOpen]);
+  }, []);
+
+  useEffect(() => {
+    if ((inputReadOnly || !open) && typePopOpen) {
+      dismissDesktopKeyboardBar();
+    }
+  }, [inputReadOnly, open, typePopOpen, dismissDesktopKeyboardBar]);
+
+  useEffect(() => {
+    if (!softKeyboard.isCoarsePointer) {
+      wasSoftKeyboardOpenForTypeRef.current = false;
+      return;
+    }
+    if (!typePopOpen) {
+      wasSoftKeyboardOpenForTypeRef.current = false;
+      return;
+    }
+    if (!softKeyboard.pageVisible || !softKeyboard.windowFocused) {
+      dismissDesktopKeyboardBar();
+      return;
+    }
+    if (softKeyboard.open) {
+      wasSoftKeyboardOpenForTypeRef.current = true;
+    } else if (wasSoftKeyboardOpenForTypeRef.current) {
+      dismissDesktopKeyboardBar();
+    }
+  }, [
+    softKeyboard.isCoarsePointer,
+    softKeyboard.open,
+    softKeyboard.pageVisible,
+    softKeyboard.windowFocused,
+    typePopOpen,
+    dismissDesktopKeyboardBar,
+  ]);
+
+  const showTypeBarVisibly = softKeyboard.isCoarsePointer
+    ? shouldShowTouchAccessoryBar({
+        isCoarsePointer: true,
+        isActive: open,
+        isReadOnly: inputReadOnly,
+        isPageVisible: softKeyboard.pageVisible,
+        isSoftKeyboardOpen: softKeyboard.open,
+        isInputFocused: typePopOpen || typeInputFocused,
+      })
+    : open && !inputReadOnly && typePopOpen;
+  const awaitingMobileSoftKeyboard =
+    softKeyboard.isCoarsePointer && open && !inputReadOnly && typePopOpen && !softKeyboard.open;
+  const softKbdStyle = useMemo(
+    () => ({ '--soft-kbd-offset': `${softKeyboard.offsetBottom}px` }) as React.CSSProperties,
+    [softKeyboard.offsetBottom]
+  );
 
   const { sendInput, pushLocalClipboard, releaseStuckKeys, mediaHandlers, imeHandlers } = useDesktopInput({
     mode,
@@ -1627,28 +1689,32 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           </div>
         )}
 
-        {/* Floating Keyboard / Type & Files overlays (shown only when toggled open) */}
-        {(typePopOpen || filesPopOpen) && (
-          <div className="d-pill d-float-pop">
-            <div id="deskTypePop" className="d-type-pop" hidden={!typePopOpen}>
+        {/* Floating Keyboard / Type & Files overlays (on touch devices, strictly follows actual soft keyboard) */}
+        {(showTypeBarVisibly || awaitingMobileSoftKeyboard || filesPopOpen) && (
+          <div
+            className={`d-pill d-float-pop${awaitingMobileSoftKeyboard && !filesPopOpen ? ' is-awaiting-kbd' : ''}`}
+            style={softKbdStyle}
+          >
+            <div id="deskTypePop" className="d-type-pop" hidden={!showTypeBarVisibly && !awaitingMobileSoftKeyboard}>
               <div className="d-pop-head">
                 <span className="d-pop-title">{t('textInput')}</span>
                 <button
                   type="button"
                   className="d-btn"
                   aria-label={t('close')}
-                  onClick={() => {
-                    setTypePopOpen(false);
-                    lastTypeClosedAtRef.current = Date.now();
-                    setStickyMods(INITIAL_STICKY_MODS);
-                  }}
+                  onClick={dismissDesktopKeyboardBar}
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                     <path d="M6 6l12 12M18 6 6 18" />
                   </svg>
                 </button>
               </div>
-            <div className="d-key-strip" role="toolbar" aria-label={t('textInput')}>
+            <div
+              className="d-key-strip"
+              role="toolbar"
+              aria-label={t('textInput')}
+              onMouseDown={(e) => e.preventDefault()}
+            >
               <button
                 type="button"
                 className={`d-key-chip${stickyMods.ctrl ? ' on' : ''}`}
@@ -1812,7 +1878,12 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
               )}
             </div>
             {fnRowOpen && (
-              <div className="d-fn-strip" role="toolbar" aria-label={t('deskFnKeys')}>
+              <div
+                className="d-fn-strip"
+                role="toolbar"
+                aria-label={t('deskFnKeys')}
+                onMouseDown={(e) => e.preventDefault()}
+              >
                 {DESKTOP_FUNCTION_KEYS.map((fnKey) => (
                   <button
                     key={fnKey}
@@ -1832,6 +1903,13 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 placeholder={t('deskTypePh')}
                 autoComplete="off"
                 value={typeDraft}
+                onFocus={() => setTypeInputFocused(true)}
+                onBlur={() => {
+                  setTypeInputFocused(false);
+                  if (softKeyboard.isCoarsePointer && !softKeyboard.open) {
+                    dismissDesktopKeyboardBar();
+                  }
+                }}
                 onChange={(e) => {
                   const next = e.target.value;
                   if (hasAnyStickyModifier(stickyMods)) {
@@ -1942,7 +2020,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
           viewOnly={viewOnly}
           hasAlert={Boolean(activeTakeover) || session.state === 'error'}
           drawerOpen={drawerOpen}
-          keyboardOpen={typePopOpen}
+          keyboardOpen={showTypeBarVisibly}
           samples={healthSamples}
           lowQualityActive={qualityPreset === 'low' || (targetFps > 0 && targetFps <= 30)}
           anchorId="deskEdgeHandle"
@@ -2049,21 +2127,17 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 <button
                   type="button"
                   id="deskTypeBtn"
-                  className={`d-tile${typePopOpen ? ' on' : ''}`}
-                  aria-pressed={typePopOpen}
+                  className={`d-tile${showTypeBarVisibly ? ' on' : ''}`}
+                  aria-pressed={showTypeBarVisibly}
                   onClick={() => {
                     setFilesPopOpen(false);
                     setDrawerOpen(false);
-                    setTypePopOpen((v) => {
-                      const next = !v;
-                      if (next) {
-                        setTimeout(() => typeInRef.current?.focus(), 0);
-                      } else {
-                        lastTypeClosedAtRef.current = Date.now();
-                        setStickyMods(INITIAL_STICKY_MODS);
-                      }
-                      return next;
-                    });
+                    if (showTypeBarVisibly || typePopOpen) {
+                      dismissDesktopKeyboardBar();
+                    } else {
+                      setTypePopOpen(true);
+                      window.setTimeout(() => typeInRef.current?.focus(), 0);
+                    }
                   }}
                 >
                   <span className="d-tile-ico">Aa</span>

@@ -53,6 +53,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -493,6 +497,15 @@ internal fun StageTerminalView(
     val keyboardController = LocalSoftwareKeyboardController.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeVisible = imeBottomPx > 0
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var terminalHasFocus by remember(terminalId) { mutableStateOf(false) }
+    val shouldShowTerminalKeyBar = DesktopSoftKeyboardPolicy.shouldShowAccessoryBar(
+        isReadOnly = !isActive,
+        isWindowFocused = isWindowFocused,
+        isImeVisible = imeVisible,
+        isInputOwned = terminalHasFocus,
+    )
     val session = store.terminalsById[terminalId]
 
     var targetMenuExpanded by remember { mutableStateOf(false) }
@@ -553,6 +566,7 @@ internal fun StageTerminalView(
     }
 
     fun hideKeyboard() {
+        terminalHasFocus = false
         mainHandler.post {
             val wv = webViewRef
             wv?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.blur();", null)
@@ -563,6 +577,16 @@ internal fun StageTerminalView(
                 imm?.hideSoftInputFromWindow(wv.windowToken, 0)
             }
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                hideKeyboard()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
     fun sendInput(seq: String) {
@@ -915,6 +939,9 @@ internal fun StageTerminalView(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = false
                             settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            setOnFocusChangeListener { _, hasFocus ->
+                                mainHandler.post { terminalHasFocus = hasFocus }
+                            }
                             webViewClient = WebViewClient()
                             addJavascriptInterface(
                                 TerminalJsBridge { raw ->
@@ -966,7 +993,9 @@ internal fun StageTerminalView(
                         }
                     },
                     onRelease = { wv ->
+                        terminalHasFocus = false
                         if (webViewRef === wv) webViewRef = null
+                        wv.setOnFocusChangeListener(null)
                         wv.removeJavascriptInterface("PebbleTerm")
                         wv.destroy()
                     },
@@ -1011,6 +1040,7 @@ internal fun StageTerminalView(
                 }
             }
         }
+        if (shouldShowTerminalKeyBar) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1086,24 +1116,17 @@ internal fun StageTerminalView(
             }
             IconButton(
                 onClick = {
-                    if (imeVisible) {
-                        hideKeyboard()
-                    } else {
-                        focusTerminal(showKeyboard = true)
-                    }
+                    hideKeyboard()
                 },
             ) {
                 Icon(
-                    painter = painterResource(
-                        if (imeVisible) PebbleIcons.KeyboardArrowDown else PebbleIcons.Keyboard,
-                    ),
-                    contentDescription = store.t(
-                        if (imeVisible) "terminalHideKeyboard" else "terminalShowKeyboard",
-                    ),
+                    painter = painterResource(PebbleIcons.KeyboardArrowDown),
+                    contentDescription = store.t("terminalHideKeyboard"),
                     tint = p.stageText,
                     modifier = Modifier.size(20.dp),
                 )
             }
+        }
         }
     }
 }

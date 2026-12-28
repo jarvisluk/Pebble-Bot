@@ -41,7 +41,7 @@ struct DesktopView: View {
     private var isFileFullscreen: Bool {
         !standalone && activeTab.kind == .file && fileFullscreen
     }
-    private func closeView() { guard !isClosing else { return }; isClosing = true; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss(); if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) } }; hub.desktopStream.stopNowDeferred() }
+    private func closeView() { guard !isClosing else { return }; isClosing = true; showText = false; draftFocused = false; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss(); if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) } }; hub.desktopStream.stopNowDeferred() }
     private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
     private var remoteWindowVideoSize: (width: Int, height: Int) {
         if let meta = streamCtrl.meta {
@@ -297,8 +297,10 @@ struct DesktopView: View {
             hubDismissKeyboard()
             guard !standalone else { return }
             if fileFullscreen { setFileFullscreen(false, animated: false) }
-            if activeTab.kind != .desktop { if draftFocused { draftFocused = false }; if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset) } } else { if let t = activeTab.target, !t.isEmpty, target != t { target = t }; if isCompactLandscape { applyFullscreen(.landscapeChanged(true)) } }
+            if activeTab.kind != .desktop { if showText { showText = false }; if draftFocused { draftFocused = false }; if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset) } } else { if let t = activeTab.target, !t.isEmpty, target != t { target = t }; if isCompactLandscape { applyFullscreen(.landscapeChanged(true)) } }
         }.onChange(of: resolvedBotId) { _, nextBotId in
+            if showText { showText = false }
+            if draftFocused { draftFocused = false }
             hubDismissKeyboard()
             guard !standalone else { return }
             if fileFullscreen { setFileFullscreen(false, animated: false) }
@@ -324,6 +326,8 @@ struct DesktopView: View {
             while !Task.isCancelled { if isGrid { await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "grid", targets: hub.desktopTargets.map(\.id)) } else { let label = hub.desktopTargets.first(where: { $0.id == target })?.name ?? target; await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "single", target: target, name: label) }; try? await Task.sleep(nanoseconds: 45_000_000_000) }
         }
         .onDisappear {
+            if showText { showText = false }
+            if draftFocused { draftFocused = false }
             if fileFullscreen { setFileFullscreen(false, animated: false) }
             if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset, animated: false) }
             let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) }
