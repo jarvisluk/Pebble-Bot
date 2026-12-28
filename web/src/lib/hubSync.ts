@@ -265,10 +265,20 @@ export function upsertIncomingMessage(
   opts?: { serverSupportsClientMsgIDEcho?: boolean },
 ): { list: ChatMessage[]; replacedPlaceholder: boolean; matchedClientMsgId?: string; changed: boolean } {
   const cmsgId = incoming.clientMsgId?.trim() || '';
+  const incomingIsSynthetic = isSyntheticLocalMessage(incoming);
   let existingIdIdx = -1;
   if (incoming.id) {
     for (let i = list.length - 1; i >= 0; i -= 1) {
       if (list[i].id === incoming.id) {
+        existingIdIdx = i;
+        break;
+      }
+    }
+  }
+  if (existingIdIdx < 0 && !incomingIsSynthetic && cmsgId) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      if (!isSyntheticLocalMessage(m) && (m.clientMsgId?.trim() || '') === cmsgId) {
         existingIdIdx = i;
         break;
       }
@@ -279,11 +289,11 @@ export function upsertIncomingMessage(
     placeholderIdx >= 0 ? normalizedLocalClientMsgId(list[placeholderIdx]) || cmsgId : cmsgId;
   if (existingIdIdx >= 0) {
     const existing = list[existingIdIdx];
+    const isCrossHostClientDup = Boolean(incoming.id && existing.id !== incoming.id);
     const hasDistinctPlaceholder = placeholderIdx >= 0 && placeholderIdx !== existingIdIdx;
-    if (!hasDistinctPlaceholder) {
+    if (!hasDistinctPlaceholder && !isCrossHostClientDup) {
       const nextText = !incoming.text && existing.text ? existing.text : incoming.text;
       const nextBotReadAt = !incoming.botReadAt && existing.botReadAt ? existing.botReadAt : incoming.botReadAt;
-      const incomingIsSynthetic = isSyntheticLocalMessage(incoming);
       const nextSendStatus = incomingIsSynthetic
         ? ('sendStatus' in incoming ? incoming.sendStatus : existing.sendStatus)
         : undefined;
@@ -306,7 +316,15 @@ export function upsertIncomingMessage(
         return { list, replacedPlaceholder: false, matchedClientMsgId: matchedClientMsgId || undefined, changed: false };
       }
     }
-    const merged = mergeMessageUpdate(existing, incoming);
+    const rawMerged = mergeMessageUpdate(existing, incoming);
+    const merged: ChatMessage = isCrossHostClientDup
+      ? {
+          ...rawMerged,
+          id: existing.id,
+          createdAt: existing.createdAt,
+          originHost: existing.originHost,
+        }
+      : rawMerged;
     const sameRef =
       existing.id === merged.id &&
       existing.text === merged.text &&
@@ -395,6 +413,47 @@ function findTimestampInsertIndex(out: ChatMessage[], mTs: number, isMonotonic: 
   }
   return len;
 }
+export function deduplicateDurableMessagesByClientMsgId(messages: ChatMessage[]): ChatMessage[] {
+  if (messages.length <= 1) return messages;
+  const seen = new Set<string>();
+  let hasDup = false;
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (isSyntheticLocalMessage(m)) continue;
+    const cid = m.clientMsgId?.trim() || '';
+    if (!cid) continue;
+    if (seen.has(cid)) {
+      hasDup = true;
+      break;
+    }
+    seen.add(cid);
+  }
+  if (!hasDup) return messages;
+  const indexByCid = new Map<string, number>();
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (!isSyntheticLocalMessage(m)) {
+      const cid = m.clientMsgId?.trim() || '';
+      if (cid) {
+        const existingPos = indexByCid.get(cid);
+        if (existingPos !== undefined) {
+          const canon = out[existingPos];
+          const nextBotReadAt = !canon.botReadAt && m.botReadAt ? m.botReadAt : canon.botReadAt;
+          const nextSteered = !canon.steered && m.steered ? true : canon.steered;
+          const nextReplyTo = !canon.replyTo && m.replyTo ? m.replyTo : canon.replyTo;
+          if (nextBotReadAt !== canon.botReadAt || nextSteered !== canon.steered || nextReplyTo !== canon.replyTo) {
+            out[existingPos] = { ...canon, botReadAt: nextBotReadAt, steered: nextSteered, replyTo: nextReplyTo };
+          }
+          continue;
+        }
+        indexByCid.set(cid, out.length);
+      }
+    }
+    out.push(m);
+  }
+  return out;
+}
 export function mergeFetchedMessages(
   fetched: ChatMessage[],
   current: ChatMessage[],
@@ -406,38 +465,40 @@ export function mergeFetchedMessages(
     protectedClientMsgIds?: ReadonlySet<string>;
   },
 ): ChatMessage[] {
-  if (current.length === 0) return fetched;
+  const dedupedFetched = deduplicateDurableMessagesByClientMsgId(fetched);
+  if (current.length === 0) return dedupedFetched;
   const hasProtected = Boolean((opts?.protectedIds && opts.protectedIds.size > 0) || (opts?.protectedClientMsgIds && opts.protectedClientMsgIds.size > 0));
   // Fast path: when no in-flight updates or protected pending messages occurred and every current message aligns with
   // a prefix (or matching suffix) of fetched by id, nothing needs to be preserved or replaced.
-  if (!hasProtected && (!updatedIds || updatedIds.size === 0) && current.length <= fetched.length) {
+  if (!hasProtected && (!updatedIds || updatedIds.size === 0) && current.length <= dedupedFetched.length) {
     let prefixAligned = true;
     for (let i = 0; i < current.length; i += 1) {
       const cid = current[i].id;
-      if (!cid || cid !== fetched[i].id) {
+      if (!cid || cid !== dedupedFetched[i].id) {
         prefixAligned = false;
         break;
       }
     }
-    if (prefixAligned) return fetched;
-    const offset = fetched.length - current.length;
+    if (prefixAligned) return dedupedFetched;
+    const offset = dedupedFetched.length - current.length;
     if (offset > 0) {
       let suffixAligned = true;
       for (let i = 0; i < current.length; i += 1) {
         const cid = current[i].id;
-        if (!cid || cid !== fetched[i + offset].id) {
+        if (!cid || cid !== dedupedFetched[i + offset].id) {
           suffixAligned = false;
           break;
         }
       }
-      if (suffixAligned) return fetched;
+      if (suffixAligned) return dedupedFetched;
     }
   }
   const fetchedIds = new Set<string>();
   const fetchedClientMsgIds = new Set<string>();
-  for (const m of fetched) {
+  for (const m of dedupedFetched) {
     if (m.id) fetchedIds.add(m.id);
-    if (m.clientMsgId && !isSyntheticLocalMessage(m)) fetchedClientMsgIds.add(m.clientMsgId);
+    const trimmedCid = !isSyntheticLocalMessage(m) ? (m.clientMsgId?.trim() || '') : '';
+    if (trimmedCid) fetchedClientMsgIds.add(trimmedCid);
   }
   let currentUpdatedById: Map<string, ChatMessage> | null = null;
   if (updatedIds && updatedIds.size > 0) {
@@ -450,14 +511,14 @@ export function mergeFetchedMessages(
   }
   let replacedAny = false;
   const mergedFetched = currentUpdatedById && currentUpdatedById.size > 0
-    ? fetched.map((m) => {
+    ? dedupedFetched.map((m) => {
         if (m.id) {
           const newer = currentUpdatedById!.get(m.id);
           if (newer) { replacedAny = true; return newer; }
         }
         return m;
       })
-    : fetched;
+    : dedupedFetched;
   const fallbackMatchedCurrent = findFallbackMatchedLocalIndices(current, mergedFetched, {
     preExistingServerIds: preFetchIds,
     serverSupportsClientMsgIDEcho: opts?.serverSupportsClientMsgIDEcho,
@@ -468,19 +529,18 @@ export function mergeFetchedMessages(
     if (!m.id || fetchedIds.has(m.id)) continue;
     const isSynthetic = isSyntheticLocalMessage(m);
     const cid = normalizedLocalClientMsgId(m);
-    if (isSynthetic) {
-      if (cid && fetchedClientMsgIds.has(cid)) continue;
-      if (fallbackMatchedCurrent.has(i)) continue;
-    }
+    if (cid && fetchedClientMsgIds.has(cid)) continue;
+    if (isSynthetic && fallbackMatchedCurrent.has(i)) continue;
     const isProtected =
       m.sendStatus === 'accepted_durable_pending' ||
       Boolean(opts?.protectedIds?.has(m.id)) ||
       Boolean(cid && opts?.protectedClientMsgIds?.has(cid));
     if (!preFetchIds.has(m.id) || isSynthetic || isProtected) {
       preserved.push(m);
+      if (!isSynthetic && cid) fetchedClientMsgIds.add(cid);
     }
   }
-  if (!replacedAny && preserved.length === 0) return fetched;
+  if (!replacedAny && preserved.length === 0) return dedupedFetched;
   if (preserved.length === 0) return mergedFetched;
   const out = [...mergedFetched];
   let outMonotonic: boolean | null = null;

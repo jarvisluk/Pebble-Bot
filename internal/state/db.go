@@ -1214,6 +1214,10 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("reconcile duplicate active sessions: %w", err)
 	}
+	if err := dedupeDuplicateClientMsgIDs(db); err != nil {
+		_ = db.Close()
+		return nil, false, fmt.Errorf("dedupe duplicate client_msg_id messages: %w", err)
+	}
 	if err := backfillTurnTelemetryFromLegacy(db); err != nil {
 		_ = db.Close()
 		return nil, false, fmt.Errorf("backfill turn telemetry: %w", err)
@@ -1221,7 +1225,7 @@ func openSQLiteForStore(dbPath string) (*sql.DB, bool, error) {
 	return db, false, nil
 }
 
-const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate, metaKeyMigrationRepairUnmeasuredCacheHitRate = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1", "migration_repair_unmeasured_zero_cache_hit_rate_v1"
+const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate, metaKeyMigrationRepairUnmeasuredCacheHitRate, metaKeyMigrationDedupeClientMsgID = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1", "migration_repair_unmeasured_zero_cache_hit_rate_v1", "migration_dedupe_client_msg_id_v1"
 
 func hasMetaMarker(db *sql.DB, key string) bool {
 	var val string
@@ -1567,6 +1571,114 @@ func repairUnmeasuredZeroCacheHitRate(db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func dedupeDuplicateClientMsgIDs(db *sql.DB) error {
+	if !hasMetaMarker(db, metaKeyMigrationDedupeClientMsgID) {
+		if tableHasAnyRow(db, "messages") {
+			tx, err := db.Begin()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			type dupKey struct{ botID, clientMsgID string }
+			var keys []dupKey
+			rows, err := tx.Query(`
+				SELECT bot_id, client_msg_id
+				FROM messages
+				WHERE client_msg_id != ''
+				GROUP BY bot_id, client_msg_id
+				HAVING COUNT(*) > 1
+			`)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var k dupKey
+				if err := rows.Scan(&k.botID, &k.clientMsgID); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				keys = append(keys, k)
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			_ = rows.Close()
+			for _, k := range keys {
+				type cand struct {
+					id          int64
+					msgUID      string
+					createdAt   string
+					botReadAt   string
+					steered     int
+					replyToJSON string
+				}
+				cRows, err := tx.Query(`
+					SELECT id, msg_uid, created_at, bot_read_at, steered, reply_to_json
+					FROM messages
+					WHERE bot_id = ? AND client_msg_id = ?
+					ORDER BY created_at ASC, msg_uid ASC, id ASC
+				`, k.botID, k.clientMsgID)
+				if err != nil {
+					return err
+				}
+				var cands []cand
+				for cRows.Next() {
+					var c cand
+					if err := cRows.Scan(&c.id, &c.msgUID, &c.createdAt, &c.botReadAt, &c.steered, &c.replyToJSON); err != nil {
+						_ = cRows.Close()
+						return err
+					}
+					cands = append(cands, c)
+				}
+				if err := cRows.Err(); err != nil {
+					_ = cRows.Close()
+					return err
+				}
+				_ = cRows.Close()
+				if len(cands) <= 1 {
+					continue
+				}
+				winner := cands[0]
+				mergedReadAt := strings.TrimSpace(winner.botReadAt)
+				mergedSteered := winner.steered
+				mergedReplyTo := winner.replyToJSON
+				for _, loser := range cands[1:] {
+					if lr := strings.TrimSpace(loser.botReadAt); lr != "" && (mergedReadAt == "" || lr < mergedReadAt) {
+						mergedReadAt = lr
+					}
+					if loser.steered != 0 {
+						mergedSteered = 1
+					}
+					if mergedReplyTo == "" && loser.replyToJSON != "" {
+						mergedReplyTo = loser.replyToJSON
+					}
+					if _, err := tx.Exec(`DELETE FROM messages WHERE id = ?`, loser.id); err != nil {
+						return err
+					}
+				}
+				if mergedReadAt != strings.TrimSpace(winner.botReadAt) || mergedSteered != winner.steered || mergedReplyTo != winner.replyToJSON {
+					if _, err := tx.Exec(`UPDATE messages SET bot_read_at = ?, steered = ?, reply_to_json = ? WHERE id = ?`, mergedReadAt, mergedSteered, mergedReplyTo, winner.id); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationDedupeClientMsgID); err != nil {
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+		} else if err := setMetaMarker(db, metaKeyMigrationDedupeClientMsgID); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client_msg_uniq ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`); err != nil {
+		return err
+	}
+	return nil
 }
 
 type schemaColSpec struct{ name, ddl string }

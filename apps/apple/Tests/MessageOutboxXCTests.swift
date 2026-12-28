@@ -697,4 +697,36 @@ final class MessageOutboxXCTests: XCTestCase {
         let dequeuedGap = MessageOutboxLogic.projectBotMessages(durable: [], queuedItems: [], outbox: [entry], serverSupportsClientMsgIDEcho: true)
         XCTAssertEqual(dequeuedGap.count, 1)
     }
+
+    func testWarmRouteAmbiguousErrorAndCrossHostDurableClientMsgIdDedup() {
+        let ambig = HubError.fromHTTPResponse(
+            status: 504,
+            data: Data(#"{"error":"uncertain","code":"warm_route_ambiguous","retryable":false}"#.utf8)
+        )
+        XCTAssertTrue(ambig.isWarmRouteAmbiguous)
+        XCTAssertFalse(ambig.isTunnelTransient)
+        XCTAssertFalse(isRetryableTunnelError(ambig))
+        XCTAssertFalse(isDefinitelyPreExecutionError(ambig))
+
+        let mismatch = HubError(message: "mismatch", unauthorized: true, status: 401, code: HubError.codePeerTokenMismatch)
+        XCTAssertTrue(isDefinitelyPreExecutionError(mismatch))
+        XCTAssertTrue(isDefinitelyPreExecutionError(URLError(.cannotConnectToHost)))
+        XCTAssertFalse(isDefinitelyPreExecutionError(URLError(.timedOut)))
+
+        let mA = makeMessage(id: "msg_predator_1", role: "user", text: "do", createdAt: "2026-12-28T05:11:45.599Z", clientMsgId: "cmsg_dup_ios")
+        var mB = makeMessage(id: "msg_macmini_2", role: "user", text: "do", createdAt: "2026-12-28T05:11:50.507Z", clientMsgId: "cmsg_dup_ios")
+        mB.botReadAt = "2026-12-28T05:11:51.000Z"
+
+        let (merged, _) = mergeFetchedMessages(fetched: [mA, mB], current: [], preFetchIds: [])
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].id, "msg_predator_1")
+        XCTAssertEqual(merged[0].botReadAt, "2026-12-28T05:11:51.000Z")
+
+        let hub = HubStore(autoConnect: false, ephemeralPrefs: true, initialLangPref: "en")
+        hub.pushIncoming("slate", mA)
+        hub.pushIncoming("slate", mB)
+        XCTAssertEqual(hub.msgs["slate"]?.count, 1)
+        XCTAssertEqual(hub.msgs["slate"]?.first?.id, "msg_predator_1")
+        XCTAssertEqual(hub.msgs["slate"]?.first?.botReadAt, "2026-12-28T05:11:51.000Z")
+    }
 }

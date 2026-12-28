@@ -78,6 +78,42 @@ internal func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessa
     }
     list.append(msg)
 }
+func deduplicateDurableMessagesByClientMsgId(_ messages: [ChatMessage]) -> [ChatMessage] {
+    guard messages.count > 1 else { return messages }
+    var seen: [String: Int] = [:]
+    var hasDup = false
+    for (idx, m) in messages.enumerated() {
+        guard !isSyntheticLocalMessage(m),
+              let raw = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { continue }
+        if seen[raw] != nil {
+            hasDup = true
+            break
+        }
+        seen[raw] = idx
+    }
+    guard hasDup else { return messages }
+    var indexByCid: [String: Int] = [:]
+    var out: [ChatMessage] = []
+    out.reserveCapacity(messages.count)
+    for m in messages {
+        if !isSyntheticLocalMessage(m),
+           let raw = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            if let existingPos = indexByCid[raw] {
+                var canon = out[existingPos]
+                if (canon.botReadAt ?? "").isEmpty, let readAt = m.botReadAt, !readAt.isEmpty { canon.botReadAt = readAt }
+                if canon.steered != true, m.steered == true { canon.steered = true }
+                if canon.replyTo == nil, let rt = m.replyTo { canon.replyTo = rt }
+                out[existingPos] = canon
+                continue
+            }
+            indexByCid[raw] = out.count
+        }
+        out.append(m)
+    }
+    return out
+}
 func mergeFetchedMessages(
     fetched: [ChatMessage],
     current: [ChatMessage],
@@ -87,12 +123,13 @@ func mergeFetchedMessages(
     protectedClientMsgIds: Set<String> = [],
     serverSupportsClientMsgIDEcho: Bool = false
 ) -> (messages: [ChatMessage], hasConcurrentDurableChange: Bool) {
-    guard !current.isEmpty else { return (fetched, false) }
-    var fetchedIds = Set<String>(minimumCapacity: fetched.count)
+    let dedupedFetched = deduplicateDurableMessagesByClientMsgId(fetched)
+    guard !current.isEmpty else { return (dedupedFetched, false) }
+    var fetchedIds = Set<String>(minimumCapacity: dedupedFetched.count)
     var fetchedClientMsgIds = Set<String>()
-    for m in fetched {
+    for m in dedupedFetched {
         if !m.id.isEmpty { fetchedIds.insert(m.id) }
-        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId, !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
+        if !isSyntheticLocalMessage(m), let cid = m.clientMsgId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
     }
     var currentUpdatedById: [String: ChatMessage] = [:]
     if !updatedIds.isEmpty {
@@ -101,7 +138,7 @@ func mergeFetchedMessages(
     var hasConcurrentDurableChange = false
     var result: [ChatMessage]
     if !currentUpdatedById.isEmpty {
-        result = fetched.map { m in
+        result = dedupedFetched.map { m in
             if let newer = currentUpdatedById[m.id] {
                 if newer != m { hasConcurrentDurableChange = true }
                 return newer
@@ -109,7 +146,7 @@ func mergeFetchedMessages(
             return m
         }
     } else {
-        result = fetched
+        result = dedupedFetched
     }
     let fallbackMatchedCurrent: Set<Int> = serverSupportsClientMsgIDEcho
         ? []
@@ -122,18 +159,19 @@ func mergeFetchedMessages(
         guard !m.id.isEmpty, !fetchedIds.contains(m.id) else { continue }
         let isSynthetic = isSyntheticLocalMessage(m)
         let cid = MessageOutboxLogic.normalizedClientMsgId(of: m) ?? ""
-        if isSynthetic {
-            if !cid.isEmpty && fetchedClientMsgIds.contains(cid) {
-                continue
-            }
-            if fallbackMatchedCurrent.contains(idx) {
-                continue
-            }
+        if !cid.isEmpty && fetchedClientMsgIds.contains(cid) {
+            continue
+        }
+        if isSynthetic && fallbackMatchedCurrent.contains(idx) {
+            continue
         }
         let isProtected = protectedIds.contains(m.id) || (!cid.isEmpty && protectedClientMsgIds.contains(cid))
         if !preFetchIds.contains(m.id) || isSynthetic || isProtected {
             insertMessageOrdered(&result, m)
-            if !isSynthetic { hasConcurrentDurableChange = true }
+            if !isSynthetic {
+                hasConcurrentDurableChange = true
+                if !cid.isEmpty { fetchedClientMsgIds.insert(cid) }
+            }
         }
     }
     return (result, hasConcurrentDurableChange)

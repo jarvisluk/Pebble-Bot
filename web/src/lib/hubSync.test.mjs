@@ -95,3 +95,34 @@ test('mergeLiveTurnFromStatus accepts >64KB sliding tail updates without freezin
   assert.equal(merged.text.endsWith('TAIL_END'), true);
   assert.equal(merged.interimText.endsWith('TAIL_END'), true);
 });
+
+test('upsertIncomingMessage and mergeFetchedMessages deduplicate cross-host durable messages sharing clientMsgId', () => {
+  const mA = {
+    id: 'msg_predator_1',
+    botId: 'slate',
+    role: 'user',
+    text: 'do',
+    clientMsgId: 'cmsg_dup_xhost',
+    originHost: 'predator-a0c1',
+    createdAt: '2026-12-28T05:11:45.599Z',
+  };
+  const mB = {
+    id: 'msg_macmini_2',
+    botId: 'slate',
+    role: 'user',
+    text: 'do',
+    clientMsgId: 'cmsg_dup_xhost',
+    originHost: 'junrongs-mac-mini-local-5c08',
+    botReadAt: '2026-12-28T05:11:51.000Z',
+    createdAt: '2026-12-28T05:11:50.507Z',
+  };
+  const up = upsertIncomingMessage([mA], mB, { serverSupportsClientMsgIDEcho: true });
+  assert.equal(up.list.length, 1);
+  assert.equal(up.list[0].id, 'msg_predator_1');
+  assert.equal(up.list[0].botReadAt, '2026-12-28T05:11:51.000Z');
+
+  const merged = mergeFetchedMessages([mA, mB], [], new Set());
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, 'msg_predator_1');
+  assert.equal(merged[0].botReadAt, '2026-12-28T05:11:51.000Z');
+});

@@ -534,6 +534,7 @@ class PebbleStore(context: Context) {
                 token = tok,
                 beforeRequest = { waitForSilentReconnectIfNeeded() },
                 endpointProvider = { baseURL to authToken },
+                endpointIdentityProvider = { "${baseURL.trim().trimEnd('/')}|${(serverInfo?.hostId ?: "").trim().lowercase()}" },
                 onAuthRevoked = { err ->
                     withContext(Dispatchers.Main) {
                         handleRuntimeUnauthorized(seq = connSeq, usedToken = tok, error = err)
@@ -663,6 +664,7 @@ class PebbleStore(context: Context) {
     internal fun pushIncoming(botId: String, msg: ChatMessage) {
         val list = msgs[botId].orEmpty()
         if (msg.id.isNotEmpty() && liveMessageIds[botId]?.contains(msg.id) == true) return
+        val incomingClientId = if (isSyntheticLocalMessage(msg)) "" else msg.clientMsgId?.trim().orEmpty()
         val idSet: HashSet<String>? = if (list.isNotEmpty()) {
             val cached = msgIdCache[botId]
             val set = if (cached != null && cached.first === list) {
@@ -672,37 +674,50 @@ class PebbleStore(context: Context) {
                     for (i in list.indices) add(list[i].id)
                 }
             }
-            if (set.contains(msg.id)) {
-                val existingIdx = list.indexOfLast { it.id == msg.id }
-                if (existingIdx >= 0) {
-                    val merged = mergeMessageUpdate(list[existingIdx], msg)
-                    val dupIdx = findMatchingLocalPlaceholderIndex(list, merged, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
-                    val hasDistinctDup = dupIdx >= 0 && dupIdx != existingIdx
-                    val dupCid = if (hasDistinctDup) normalizedLocalClientMsgId(list[dupIdx]) else null
-                    val changed = (merged != list[existingIdx]) || hasDistinctDup
-                    if (changed) {
-                        val next = ArrayList<ChatMessage>(list.size)
-                        for (i in list.indices) {
-                            if (i == existingIdx) next.add(merged)
-                            else if (hasDistinctDup && i == dupIdx) continue
-                            else next.add(list[i])
-                        }
-                        setBotMessagesDirect(botId, next)
-                        messageEtags.remove(botId)
-                        scheduleBotCachePersist(botId)
-                    } else if (cached == null || cached.first !== list) {
-                        msgIdCache[botId] = list to set
+            val existingIdx = when {
+                set.contains(msg.id) -> list.indexOfLast { it.id == msg.id }
+                incomingClientId.isNotEmpty() -> list.indexOfLast {
+                    !isSyntheticLocalMessage(it) && it.clientMsgId?.trim() == incomingClientId
+                }
+                else -> -1
+            }
+            if (existingIdx >= 0) {
+                val isCrossHostClientDup = list[existingIdx].id != msg.id
+                val rawMerged = mergeMessageUpdate(list[existingIdx], msg)
+                val merged = if (isCrossHostClientDup) {
+                    rawMerged.copy(
+                        id = list[existingIdx].id,
+                        createdAt = list[existingIdx].createdAt,
+                        originHost = list[existingIdx].originHost,
+                    )
+                } else {
+                    rawMerged
+                }
+                val dupIdx = findMatchingLocalPlaceholderIndex(list, merged, serverSupportsClientMsgIDEcho = serverSupportsClientMsgIDEcho)
+                val hasDistinctDup = dupIdx >= 0 && dupIdx != existingIdx
+                val dupCid = if (hasDistinctDup) normalizedLocalClientMsgId(list[dupIdx]) else null
+                val changed = (merged != list[existingIdx]) || hasDistinctDup
+                if (changed) {
+                    val next = ArrayList<ChatMessage>(list.size)
+                    for (i in list.indices) {
+                        if (i == existingIdx) next.add(merged)
+                        else if (hasDistinctDup && i == dupIdx) continue
+                        else next.add(list[i])
                     }
-                    if (!isSyntheticLocalMessage(merged)) {
-                        if (merged.id.isNotEmpty()) liveMessageIds.getOrPut(botId) { HashSet() }.add(merged.id)
-                        resolveBotOutboxForIncomingMessage(botId, merged, matchedClientMsgId = dupCid)
-                        if (last[botId]?.id == merged.id && last[botId] != merged) {
-                            last[botId] = merged
-                            scheduleBotSnapshotPersist()
-                        }
-                    }
+                    setBotMessagesDirect(botId, next)
+                    messageEtags.remove(botId)
+                    scheduleBotCachePersist(botId)
                 } else if (cached == null || cached.first !== list) {
                     msgIdCache[botId] = list to set
+                }
+                if (!isSyntheticLocalMessage(merged)) {
+                    if (merged.id.isNotEmpty()) liveMessageIds.getOrPut(botId) { HashSet() }.add(merged.id)
+                    if (msg.id.isNotEmpty()) liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id)
+                    resolveBotOutboxForIncomingMessage(botId, merged, matchedClientMsgId = dupCid)
+                    if (last[botId]?.id == merged.id && last[botId] != merged) {
+                        last[botId] = merged
+                        scheduleBotSnapshotPersist()
+                    }
                 }
                 return
             }

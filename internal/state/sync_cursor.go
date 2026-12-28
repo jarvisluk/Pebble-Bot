@@ -592,10 +592,51 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 	}
 	touchedBots := make(map[string]struct{})
 	var updatedUIDs []string
+	clientMsgToUID := make(map[string]string)
 	for _, r := range rows {
 		uid := strings.TrimSpace(r.MsgUID)
-		if uid == "" || strings.TrimSpace(r.BotID) == "" {
+		botID := strings.TrimSpace(r.BotID)
+		if uid == "" || botID == "" {
 			continue
+		}
+		cid := strings.TrimSpace(r.ClientMsgID)
+		r.ClientMsgID = cid
+		r.BotID = botID
+		steeredInt := zzPick(r.Steered, 1, 0)
+		botReadAt := strings.TrimSpace(r.BotReadAt)
+		if cid != "" {
+			key := botID + "\x00" + cid
+			canonUID, seen := clientMsgToUID[key]
+			if !seen {
+				var dbUID string
+				if qErr := tx.QueryRow(`SELECT msg_uid FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1`, botID, cid).Scan(&dbUID); qErr == nil && dbUID != "" {
+					canonUID = dbUID
+					clientMsgToUID[key] = canonUID
+				}
+			}
+			if canonUID != "" && canonUID != uid {
+				// Cross-node duplicate for the same (bot_id, client_msg_id) with a distinct msg_uid:
+				// never insert a second row; merge monotonic metadata onto the canonical row instead.
+				mRes, mErr := tx.Exec(`
+					UPDATE messages
+					SET bot_read_at   = CASE WHEN bot_read_at = '' AND ? != '' THEN ? ELSE bot_read_at END,
+					    steered       = CASE WHEN ? != 0 THEN 1 ELSE steered END,
+					    reply_to_json = CASE WHEN reply_to_json = '' AND ? != '' THEN ? ELSE reply_to_json END
+					WHERE msg_uid = ?
+					  AND ((bot_read_at = '' AND ? != '') OR (? != 0 AND steered = 0) OR (reply_to_json = '' AND ? != ''))
+				`, botReadAt, botReadAt, steeredInt, r.ReplyToJSON, r.ReplyToJSON, canonUID, botReadAt, steeredInt, r.ReplyToJSON)
+				if mErr != nil {
+					return out, mErr
+				}
+				if n, nErr := mRes.RowsAffected(); nErr == nil && n > 0 {
+					out.Affected += int(n)
+					touchedBots[botID] = struct{}{}
+					if trackDetailed {
+						updatedUIDs = append(updatedUIDs, canonUID)
+					}
+				}
+				continue
+			}
 		}
 		mediaJSON := r.MediaJSON
 		if mediaJSON == "" {
@@ -609,12 +650,13 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 		if cacheHitRate == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.FirstStepContextTokens == 0 {
 			cacheHitRate = -1
 		}
-		steeredInt := zzPick(r.Steered, 1, 0)
-		botReadAt := strings.TrimSpace(r.BotReadAt)
 		normCreated := NormalizeTimestampUTC(r.CreatedAt)
-		res, err := stmt.Exec(uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, r.NextStepsJSON, toolsJSON, r.DurationMs, r.GenerationDurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ReplyToJSON, r.ClientMsgID, r.OriginHost, steeredInt, botReadAt, strings.TrimSpace(string(r.ColdReason)), normCreated)
+		res, err := stmt.Exec(uid, r.SessionID, botID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, r.NextStepsJSON, toolsJSON, r.DurationMs, r.GenerationDurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ReplyToJSON, cid, r.OriginHost, steeredInt, botReadAt, strings.TrimSpace(string(r.ColdReason)), normCreated)
 		if err != nil {
 			return out, err
+		}
+		if cid != "" {
+			clientMsgToUID[botID+"\x00"+cid] = uid
 		}
 		if r.Role == "context_rotation" && r.RotationJSON != "" {
 			if rotErr := upsertContextRotationFromJSONTx(tx, uid, r.RotationJSON); rotErr != nil {
@@ -623,7 +665,7 @@ func (s *Store) importMessagesDetailedTx(tx *sql.Tx, rows []SyncMessageRow) (Imp
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			out.Affected += int(n)
-			if touchedBots[r.BotID] = struct{}{}; trackDetailed {
+			if touchedBots[botID] = struct{}{}; trackDetailed {
 				if _, existed := existingUIDs[uid]; existed {
 					updatedUIDs = append(updatedUIDs, uid)
 				} else {

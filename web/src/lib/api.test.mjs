@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'; import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, api, attachProject, beginSilentReconnectGate, buildAPIError, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchDesktopTargets, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
+import { readFileSync } from 'node:fs'; import assert from 'node:assert/strict'; import test from 'node:test'; import { APIError, CLIENT_PROTOCOL, ERR_CODE_WARM_ROUTE_AMBIGUOUS, api, attachProject, beginSilentReconnectGate, buildAPIError, checkAuthStatus, createBot, endSilentReconnectGate, fetchBotCommands, fetchBotMessages, checkoutProject, createProject, deleteProject, executeClusterJoin, fetchBotTasks, fetchContextStats, fetchDesktopTargets, fetchMeshStatus, fetchProject, fetchProjectDiff, fetchProjectLog, fetchProjectStatus, fetchProjects, fetchTaskEvents, fetchWorkspaceFiles, isAuthRevokedError, isIdempotentRequest, isLandConflictError, isPeerTokenMismatchError, isRetryableTunnelError, isRetryableUploadError, isUnsupportedCapabilityError, isWorktreeUnlandedError, landRippleMember, landTask, patchNodePriority, previewClusterJoin, retireRippleMember, rollbackTask, safeHttpsUrl, sendBotMessage, setEndpointIdentityProvider, setSilentReconnectHandler, setUnauthorizedHandler, updateBot, updateLocalNodeSettings, updateRipple, syncProject, updateProject, deleteStagedAttachment, mediaThumbUrl, polishVoiceTranscript, transcribeVoiceAudio, uploadBotAttachment, withProtocolQuery, workspaceFileRawURL } from './api.ts'; import { formatJoinCompatWarning } from './desktopSetup.ts'; import { translate } from './i18n.ts'; import { formatUploadError } from './uploadError.ts'; function mockFetch(t, impl) { const original = globalThis.fetch; globalThis.fetch = impl; t.after(() => { globalThis.fetch = original; setUnauthorizedHandler(null); setSilentReconnectHandler(null); setEndpointIdentityProvider(null); }); } function mockWindowHostname(t, hostname) { const hadWindow = 'window' in globalThis; const originalWindow = globalThis.window; globalThis.window = { location: { hostname } }; t.after(() => { if (hadWindow) { globalThis.window = originalWindow; } else { delete globalThis.window; } }); } function jsonResponse(body, status = 200) { return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); }
 test('APIError and isUnsupportedCapabilityError classify protocol and capability failures', () => {
   const capErr = new APIError('missing capability', 400, 'capability_unsupported', 'tasks', 3); assert.ok(capErr instanceof Error); assert.equal(capErr.status, 400); assert.equal(capErr.code, 'capability_unsupported'); assert.equal(capErr.requiredCapability, 'tasks'); assert.equal(capErr.minProtocol, 3); assert.equal(isUnsupportedCapabilityError(capErr), true); assert.equal(isUnsupportedCapabilityError(new APIError('not found', 404)), true); assert.equal(isUnsupportedCapabilityError(new APIError('method not allowed', 405)), true); assert.equal(isUnsupportedCapabilityError(new APIError('not implemented', 501)), true); assert.equal(isUnsupportedCapabilityError(new APIError('bad request', 400)), false); assert.equal(isUnsupportedCapabilityError(new APIError('unauthorized', 401)), false); assert.equal(isUnsupportedCapabilityError(new APIError('server error', 500)), false); assert.equal(isUnsupportedCapabilityError(new Error('plain error')), false); assert.equal(isUnsupportedCapabilityError(null), false);
 });
@@ -512,4 +512,37 @@ test('fetchDesktopTargets and fetchProjects read targets/projects fields for Act
   assert.ok(src.includes('fetchDesktopTargets()'), 'ActionCardSettings must load desktop targets via fetchDesktopTargets()');
   assert.ok(src.includes('fetchProjects({ includeMirror: false })'), 'ActionCardSettings must load projects via fetchProjects({ includeMirror: false })');
   assert.equal(src.includes('res.items'), false, 'ActionCardSettings must not read .items from targets/projects endpoints');
+});
+
+test('warm_route_ambiguous and cross-host POST failover never auto-retry duplicate sends', async (t) => {
+  assert.equal(isRetryableTunnelError(new APIError('ambiguous', 504, ERR_CODE_WARM_ROUTE_AMBIGUOUS)), false);
+  assert.equal(isRetryableTunnelError(new APIError('ambiguous', 502, ERR_CODE_WARM_ROUTE_AMBIGUOUS)), false);
+
+  // 1. warm_route_ambiguous on sendBotMessage never triggers silent reconnect or retry.
+  let calls = 0;
+  let reconnects = 0;
+  setSilentReconnectHandler(async () => { reconnects += 1; });
+  mockFetch(t, async () => {
+    calls += 1;
+    return jsonResponse({ error: 'uncertain', code: ERR_CODE_WARM_ROUTE_AMBIGUOUS, retryable: false }, 504);
+  });
+  await assert.rejects(() => sendBotMessage('slate', { message: 'do', clientMsgId: 'cmsg_ambig_web' }, { retryDelayMs: 0 }), (err) => {
+    assert.equal(err instanceof APIError, true);
+    assert.equal(err.code, ERR_CODE_WARM_ROUTE_AMBIGUOUS);
+    return true;
+  });
+  assert.equal(calls, 1);
+  assert.equal(reconnects, 0);
+
+  // 2. When silent reconnect switches to a different host after a 504 tunnel_timeout, POST does NOT retry on the new host.
+  let activeHost = 'host-a';
+  let postCalls = 0;
+  setEndpointIdentityProvider(() => activeHost);
+  setSilentReconnectHandler(async () => { activeHost = 'host-b'; });
+  mockFetch(t, async () => {
+    postCalls += 1;
+    return jsonResponse({ error: 'timeout', code: 'tunnel_timeout' }, 504);
+  });
+  await assert.rejects(() => sendBotMessage('slate', { message: 'do', clientMsgId: 'cmsg_switch_host' }, { retryDelayMs: 0 }));
+  assert.equal(postCalls, 1);
 });

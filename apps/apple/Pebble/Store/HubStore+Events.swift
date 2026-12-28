@@ -256,10 +256,29 @@ extension HubStore {
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
         if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
-        if !msg.id.isEmpty,
-           let existingIdx = msgs[botId]?.lastIndex(where: { $0.id == msg.id }),
+        let incomingClientId = isSyntheticLocalMessage(msg) ? "" : (msg.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedIdx: Int? = {
+            guard let list = msgs[botId] else { return nil }
+            if !msg.id.isEmpty, let byId = list.lastIndex(where: { $0.id == msg.id }) {
+                return byId
+            }
+            if !incomingClientId.isEmpty {
+                return list.lastIndex(where: {
+                    !isSyntheticLocalMessage($0) &&
+                    ($0.clientMsgId ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == incomingClientId
+                })
+            }
+            return nil
+        }()
+        if let existingIdx = matchedIdx,
            var existing = msgs.removeValue(forKey: botId) {
-            let merged = mergeMessageUpdate(existing: existing[existingIdx], incoming: msg)
+            let isCrossHostClientDup = existing[existingIdx].id != msg.id
+            var merged = mergeMessageUpdate(existing: existing[existingIdx], incoming: msg)
+            if isCrossHostClientDup {
+                merged.id = existing[existingIdx].id
+                merged.createdAt = existing[existingIdx].createdAt
+                merged.originHost = existing[existingIdx].originHost
+            }
             var mutated = (merged != existing[existingIdx])
             if mutated { existing[existingIdx] = merged }
             // Also strip any lingering local placeholder matching this confirmed server message.
@@ -279,6 +298,7 @@ extension HubStore {
             }
             if !isSyntheticLocalMessage(merged) {
                 liveMessageIds[botId, default: []].insert(merged.id)
+                if !msg.id.isEmpty { liveMessageIds[botId, default: []].insert(msg.id) }
                 if last[botId]?.id == merged.id && last[botId] != merged {
                     last[botId] = merged
                     scheduleBotSnapshotPersist()

@@ -3,14 +3,17 @@ package channel
 import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -402,5 +405,126 @@ func TestBotHostManualSwitchAndOfflinePriorityFallback(t *testing.T) {
 	callsC, _ := hCImpl.snapshotCalls()
 	if len(callsB) != 1 || len(callsA) != 1 || len(callsC) != 0 {
 		t.Fatalf("unexpected execution distribution: A=%d B=%d C=%d", len(callsA), len(callsB), len(callsC))
+	}
+}
+
+func TestWarmRouteAmbiguousPostTransmitDoesNotFallbackLocally(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mode       atomic.Int32 // 1=drop-then-202, 2=always-500, 3=503-hub_draining
+		peerHits   atomic.Int32
+		dropOnce   atomic.Bool
+	)
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/bots/pebble/message" {
+			http.NotFound(w, r)
+			return
+		}
+		peerHits.Add(1)
+		switch mode.Load() {
+		case 1:
+			if dropOnce.CompareAndSwap(false, true) {
+				if hj, ok := w.(http.Hijacker); ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"async":true,"accepted":true,"messageId":"msg_peer_confirm_1","clientMsgId":"cmsg_drop_1","appliedMode":"started","deduplicated":true}`))
+		case 2:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"internal failure after persist"}`))
+		case 3:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"hub is draining","code":"hub_draining"}`))
+		}
+	}))
+	defer peerSrv.Close()
+
+	hLocal := &recordingWarmHarness{kind: "agy", host: "host-local"}
+	rawLocal := fmt.Sprintf(`{
+  "primaryBotId": "pebble",
+  "bots": [
+    {"id": "pebble", "name": "Pebble", "workspace": "./workspaces/pebble", "harness": "agy", "model": "gemini-4-neon-medium"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "host-peer", "label": "Peer", "url": %q, "token": "sync-tok", "priority": 10}
+    ]
+  }
+}`, peerSrv.URL)
+	hubLocal, _, tsLocal := setupLiveSyncNode(t, "host-local", rawLocal, hLocal)
+	_, err := hubLocal.Store().ImportSessions([]state.SyncSessionRow{{
+		ID:           "ses_warm_ambig",
+		BotID:        "pebble",
+		Status:       "active",
+		Harness:      "agy",
+		OwnerHost:    "host-peer",
+		TurnCount:    1,
+		CreatedAt:    time.Now().UTC().Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+		LastActiveAt: time.Now().UTC().Add(-10 * time.Second).Format(state.FixedWidthUTCFormat),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postMsg := func(body map[string]any) (*http.Response, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		req, err := http.NewRequest(http.MethodPost, tsLocal.URL+"/api/bots/pebble/message", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer sync-tok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp, out
+	}
+
+	// 1. Mid-response stream drop after peer received POST: retries idempotently against SAME peer, 0 local turns.
+	mode.Store(1)
+	resp1, out1 := postMsg(map[string]any{"message": "do", "source": "mobile", "async": true, "clientMsgId": "cmsg_drop_1"})
+	if resp1.StatusCode != http.StatusAccepted || out1["messageId"] != "msg_peer_confirm_1" {
+		t.Fatalf("expected same-peer confirmation 202, got status=%d body=%v", resp1.StatusCode, out1)
+	}
+	if calls, _ := hLocal.snapshotCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 local turns after same-peer drop recovery, got %d", len(calls))
+	}
+
+	// 2. Post-transmit 500 from peer: MUST return warm_route_ambiguous and NEVER fall back locally.
+	mode.Store(2)
+	resp2, out2 := postMsg(map[string]any{"message": "do again", "source": "mobile", "async": true, "clientMsgId": "cmsg_500_1"})
+	if resp2.StatusCode != http.StatusBadGateway || out2["code"] != errCodeWarmRouteAmbiguous {
+		t.Fatalf("expected 502 %s, got status=%d body=%v", errCodeWarmRouteAmbiguous, resp2.StatusCode, out2)
+	}
+	if resp2.Header.Get(HeaderPebbleErrorCode) != errCodeWarmRouteAmbiguous {
+		t.Fatalf("expected header %s=%s, got %q", HeaderPebbleErrorCode, errCodeWarmRouteAmbiguous, resp2.Header.Get(HeaderPebbleErrorCode))
+	}
+	if calls, _ := hLocal.snapshotCalls(); len(calls) != 0 {
+		t.Fatalf("expected 0 local turns after post-transmit 500, got %d", len(calls))
+	}
+
+	// 3. Explicit pre-exec 503 hub_draining from peer: SAFE to fall back locally.
+	mode.Store(3)
+	resp3, out3 := postMsg(map[string]any{"message": "drain fallback", "source": "mobile", "async": false, "clientMsgId": "cmsg_drain_1"})
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("expected local fallback 200 on peer hub_draining, got status=%d body=%v", resp3.StatusCode, out3)
+	}
+	if calls, _ := hLocal.snapshotCalls(); len(calls) != 1 {
+		t.Fatalf("expected 1 local turn on peer hub_draining fallback, got %d", len(calls))
 	}
 }

@@ -6,6 +6,7 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
         const val CODE_AUTH_REVOKED = "auth_revoked"
         const val CODE_PEER_TOKEN_MISMATCH = "peer_token_mismatch"
         const val CODE_TUNNEL_TRANSIENT = "tunnel_transient"
+        const val CODE_WARM_ROUTE_AMBIGUOUS = "warm_route_ambiguous"
         fun normalizeCode(raw: String): String {
             val trimmed = raw.trim()
             return if (trimmed == "peer_unauthorized") CODE_PEER_TOKEN_MISMATCH else trimmed
@@ -17,8 +18,10 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
         get() = status == 410 || code == "attachment_expired"
     val isPeerTokenMismatch: Boolean
         get() = code == CODE_PEER_TOKEN_MISMATCH || code == "peer_unauthorized"
+    val isWarmRouteAmbiguous: Boolean
+        get() = code == CODE_WARM_ROUTE_AMBIGUOUS
     val isTunnelTransient: Boolean
-        get() = code == CODE_TUNNEL_TRANSIENT || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504
+        get() = !isWarmRouteAmbiguous && (code == CODE_TUNNEL_TRANSIENT || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504)
     val isAuthRevoked: Boolean
         get() {
             if (code == CODE_AUTH_REVOKED) return true
@@ -95,10 +98,16 @@ fun isRetryableUploadError(error: Throwable): Boolean {
 fun isRetryableTunnelError(error: Throwable): Boolean {
     if (error is CancellationException) return false
     if (error is HubException) {
-        if (error.isAuthRevoked) return false
+        if (error.isAuthRevoked || error.isWarmRouteAmbiguous) return false
         return error.isPeerTokenMismatch || error.isTunnelTransient
     }
     return error is IOException
+}
+fun isDefinitelyPreExecutionError(error: Throwable): Boolean {
+    if (error is HubException) {
+        return error.isPeerTokenMismatch
+    }
+    return error is ConnectException || error is UnknownHostException || error is java.net.NoRouteToHostException
 }
 fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
@@ -437,6 +446,7 @@ class ApiClient(
     val token: String,
     private val beforeRequest: (suspend () -> Unit)? = null,
     private val endpointProvider: (() -> Pair<String, String>)? = null,
+    private val endpointIdentityProvider: (() -> String)? = null,
     private val onAuthRevoked: (suspend (HubException) -> Unit)? = null,
     private val onSilentReconnect: (suspend (HubException?) -> Boolean)? = null,
 ) {
@@ -517,6 +527,8 @@ class ApiClient(
         bypassGate: Boolean,
         canRetry: Boolean,
         attempt: Int,
+        allowCrossHostRetry: Boolean = true,
+        endpointBefore: String = "",
     ): Boolean {
         if (err.isAuthRevoked) {
             if (!bypassGate) onAuthRevoked?.invoke(err)
@@ -524,7 +536,9 @@ class ApiClient(
         }
         if (!bypassGate && (err.isPeerTokenMismatch || err.isTunnelTransient) && onSilentReconnect != null) {
             val reconnected = onSilentReconnect.invoke(err)
-            if (attempt == 0 && canRetry && reconnected) return true
+            val endpointAfter = endpointIdentityProvider?.invoke() ?: currentEndpoint().first
+            val sameEndpoint = endpointBefore == endpointAfter
+            if (attempt == 0 && canRetry && reconnected && (allowCrossHostRetry || sameEndpoint || isDefinitelyPreExecutionError(err))) return true
         }
         throw err
     }
@@ -532,6 +546,7 @@ class ApiClient(
         withContext(Dispatchers.IO) {
             val effectiveBypass = bypassGate || lanProbeTimeout || fastTimeout
             val canRetry = !effectiveBypass && isIdempotentHttpRequest(method, headers, body)
+            val allowCrossHostRetry = !method.trim().equals("POST", ignoreCase = true)
             val httpClient = when {
                 lanProbeTimeout -> SharedHttp.lanProbeClient
                 fastTimeout -> SharedHttp.fastClient
@@ -544,6 +559,7 @@ class ApiClient(
                 if (!effectiveBypass) {
                     beforeRequest?.invoke()
                 }
+                val endpointBefore = endpointIdentityProvider?.invoke() ?: currentEndpoint().first
                 val request = buildRequest(path, method = method, body = body, headers = headers, requireSameOrigin = requireSameOrigin)
                 try {
                     httpClient.newCall(request).awaitResponse().use { resp ->
@@ -554,7 +570,7 @@ class ApiClient(
                             if (code != 401) {
                                 logApiFailure(method, path, status = code, detail = err.message.ifEmpty { err.code })
                             }
-                            if (handleStructuredAuthOrRetry(err, effectiveBypass, canRetry, attempt)) {
+                            if (handleStructuredAuthOrRetry(err, effectiveBypass, canRetry, attempt, allowCrossHostRetry, endpointBefore)) {
                                 return@use
                             }
                         }
@@ -563,7 +579,11 @@ class ApiClient(
                 } catch (e: Throwable) {
                     if (e !is HubException && e !is CancellationException) {
                         if (attempt == 0 && canRetry && isRetryableTunnelError(e) && onSilentReconnect != null) {
-                            if (onSilentReconnect.invoke(null)) continue
+                            if (onSilentReconnect.invoke(null)) {
+                                val endpointAfter = endpointIdentityProvider?.invoke() ?: currentEndpoint().first
+                                val sameEndpoint = endpointBefore == endpointAfter
+                                if (allowCrossHostRetry || sameEndpoint || isDefinitelyPreExecutionError(e)) continue
+                            }
                         }
                         logApiFailure(method, path, error = e)
                     }

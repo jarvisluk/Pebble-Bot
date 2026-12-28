@@ -208,6 +208,7 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	if msg.ID == "" {
 		msg.ID = s.newMessageUID()
 	}
+	msg.ClientMsgID = strings.TrimSpace(msg.ClientMsgID)
 	if strings.TrimSpace(msg.CreatedAt) == "" {
 		msg.CreatedAt = formatFixedUTC(time.Now())
 	} else {
@@ -283,8 +284,56 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) preparedMessageInsert {
 	}
 }
 
-func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (ChatMessage, int64, error) {
+func (s *Store) queryMessageByClientMsgID(botID, clientMsgID string) (ChatMessage, bool, error) {
+	if s == nil || s.reader() == nil {
+		return ChatMessage{}, false, nil
+	}
+	botID = strings.TrimSpace(botID)
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	if botID == "" || clientMsgID == "" {
+		return ChatMessage{}, false, nil
+	}
+	row := s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1`, botID, clientMsgID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	return msg, true, nil
+}
+
+func (s *Store) queryMessageByClientMsgIDTx(tx *sql.Tx, botID, clientMsgID string) (ChatMessage, int64, bool, error) {
+	botID = strings.TrimSpace(botID)
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	if botID == "" || clientMsgID == "" {
+		return ChatMessage{}, 0, false, nil
+	}
+	var rowID int64
+	if err := tx.QueryRow(`SELECT id FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1`, botID, clientMsgID).Scan(&rowID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, 0, false, nil
+		}
+		return ChatMessage{}, 0, false, err
+	}
+	row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE id = ? LIMIT 1`, rowID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		return ChatMessage{}, 0, false, err
+	}
+	return msg, rowID, true, nil
+}
+
+func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (ChatMessage, int64, bool, error) {
 	msg := p.msg
+	if msg.ClientMsgID != "" {
+		if existing, rowID, ok, err := s.queryMessageByClientMsgIDTx(tx, msg.BotID, msg.ClientMsgID); err != nil {
+			return msg, 0, false, err
+		} else if ok {
+			return existing, rowID, false, nil
+		}
+	}
 	var res sql.Result
 	var err error
 	if st := s.getCachedLazyStmt(lazyStmtInsertMessage); st != nil {
@@ -298,7 +347,7 @@ func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (Ch
 	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 	}
 	if err != nil {
-		return msg, 0, err
+		return msg, 0, false, err
 	}
 	rowID, _ := res.LastInsertId()
 	if p.summary != "" {
@@ -316,16 +365,22 @@ func (s *Store) appendPreparedMessageTx(tx *sql.Tx, p preparedMessageInsert) (Ch
 		`, p.summary, msg.CreatedAt, msg.CreatedAt, msg.SessionID)
 		}
 	}
-	return msg, rowID, nil
+	return msg, rowID, true, nil
 }
 
 func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64, error) {
-	return s.appendPreparedMessageTx(tx, s.prepareMessageInsert(msg))
+	saved, rowID, _, err := s.appendPreparedMessageTx(tx, s.prepareMessageInsert(msg))
+	return saved, rowID, err
 }
 
 func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	p := s.prepareMessageInsert(msg)
 	msg = p.msg
+	if msg.ClientMsgID != "" {
+		if existing, ok, err := s.queryMessageByClientMsgID(msg.BotID, msg.ClientMsgID); err == nil && ok {
+			return existing, nil
+		}
+	}
 	if msg.Role != "internal" {
 		s.ensureBotMaxCreatedAt(msg.BotID)
 	}
@@ -337,6 +392,11 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	if insertStmt != nil {
 		res, err := insertStmt.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, p.mediaJSON, p.stageJSON, p.cardJSON, p.nextStepsJSON, p.toolsJSON, msg.DurationMs, msg.GenerationDurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, p.cacheHitRate, p.rotationJSON, p.replyToJSON, msg.ClientMsgID, msg.OriginHost, p.steeredInt, p.botReadAt, p.coldReason, msg.CreatedAt)
 		if err != nil {
+			if msg.ClientMsgID != "" {
+				if existing, ok, qerr := s.queryMessageByClientMsgID(msg.BotID, msg.ClientMsgID); qerr == nil && ok {
+					return existing, nil
+				}
+			}
 			return msg, err
 		}
 		rowID, _ = res.LastInsertId()
@@ -346,13 +406,22 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 			return msg, err
 		}
 		defer func() { _ = tx.Rollback() }()
+		var inserted bool
 		var errTx error
-		msg, rowID, errTx = s.appendPreparedMessageTx(tx, p)
+		msg, rowID, inserted, errTx = s.appendPreparedMessageTx(tx, p)
 		if errTx != nil {
+			if msg.ClientMsgID != "" {
+				if existing, ok, qerr := s.queryMessageByClientMsgID(msg.BotID, msg.ClientMsgID); qerr == nil && ok {
+					return existing, nil
+				}
+			}
 			return msg, errTx
 		}
 		if err := tx.Commit(); err != nil {
 			return msg, err
+		}
+		if !inserted {
+			return msg, nil
 		}
 	}
 	s.appendToHistoryIndex(rowID, msg)

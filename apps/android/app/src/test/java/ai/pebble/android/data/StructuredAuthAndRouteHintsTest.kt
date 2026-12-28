@@ -172,4 +172,42 @@ class StructuredAuthAndRouteHintsTest {
         reloaded.saveMeshHints("p2", links = null, directMeshLink = linkDirect, nowMs = now + 7_000L)
         assertEquals(listOf(linkDirect), reloaded.load("p2", nowMs = now + 8_000L)?.meshEntryLinks)
     }
+
+    @Test
+    fun warmRouteAmbiguousIsNotTransientAndCrossHostDupMessagesCollapse() {
+        val ambig = HubException(message = "uncertain", status = 504, code = HubException.CODE_WARM_ROUTE_AMBIGUOUS, retryable = false)
+        assertTrue(ambig.isWarmRouteAmbiguous)
+        assertFalse(ambig.isTunnelTransient)
+        assertFalse(isRetryableTunnelError(ambig))
+        assertFalse(isDefinitelyPreExecutionError(ambig))
+
+        val mismatch = HubException(message = "mismatch", status = 401, code = HubException.CODE_PEER_TOKEN_MISMATCH)
+        assertTrue(isDefinitelyPreExecutionError(mismatch))
+        assertTrue(isDefinitelyPreExecutionError(java.net.ConnectException("refused")))
+        assertFalse(isDefinitelyPreExecutionError(java.net.SocketTimeoutException("timeout")))
+
+        val mA = ChatMessage(
+            id = "msg_predator_1",
+            botId = "slate",
+            role = "user",
+            text = "do",
+            clientMsgId = "cmsg_dup_android",
+            originHost = "predator-a0c1",
+            createdAt = "2026-12-28T05:11:45.599Z",
+        )
+        val mB = ChatMessage(
+            id = "msg_macmini_2",
+            botId = "slate",
+            role = "user",
+            text = "do",
+            clientMsgId = "cmsg_dup_android",
+            originHost = "junrongs-mac-mini-local-5c08",
+            botReadAt = "2026-12-28T05:11:51.000Z",
+            createdAt = "2026-12-28T05:11:50.507Z",
+        )
+        val merged = mergeFetchedMessages(fetched = listOf(mA, mB), current = emptyList(), preFetchIds = emptySet())
+        assertEquals(1, merged.messages.size)
+        assertEquals("msg_predator_1", merged.messages[0].id)
+        assertEquals("2026-12-28T05:11:51.000Z", merged.messages[0].botReadAt)
+    }
 }

@@ -109,6 +109,7 @@ export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROT
 export const ERR_CODE_AUTH_REVOKED = 'auth_revoked';
 export const ERR_CODE_PEER_TOKEN_MISMATCH = 'peer_token_mismatch';
 export const ERR_CODE_TUNNEL_TRANSIENT = 'tunnel_transient';
+export const ERR_CODE_WARM_ROUTE_AMBIGUOUS = 'warm_route_ambiguous';
 export const HEADER_PEBBLE_ERROR_CODE = 'X-Pebble-Error-Code';
 export const HEADER_PEBBLE_PEER_ID = 'X-Pebble-Peer-Id';
 export const HEADER_IDEMPOTENCY_KEY = 'Idempotency-Key';
@@ -156,7 +157,7 @@ export function buildAPIError(status: number, data: unknown, headers?: Headers |
   const bodyCode = normalizeErrorCode(obj && typeof obj.code === 'string' ? obj.code : undefined);
   const code = headerCode || bodyCode;
   const peerId = readHeader(headers, HEADER_PEBBLE_PEER_ID) || (obj && typeof obj.peerId === 'string' && obj.peerId.trim() ? obj.peerId.trim() : undefined);
-  const retryable = obj && typeof obj.retryable === 'boolean' ? obj.retryable : (code === ERR_CODE_PEER_TOKEN_MISMATCH || code === ERR_CODE_TUNNEL_TRANSIENT || code === 'tunnel_bad_gateway' || code === 'tunnel_timeout' ? true : code === ERR_CODE_AUTH_REVOKED ? false : undefined);
+  const retryable = obj && typeof obj.retryable === 'boolean' ? obj.retryable : (code === ERR_CODE_PEER_TOKEN_MISMATCH || code === ERR_CODE_TUNNEL_TRANSIENT || code === 'tunnel_bad_gateway' || code === 'tunnel_timeout' ? true : (code === ERR_CODE_AUTH_REVOKED || code === ERR_CODE_WARM_ROUTE_AMBIGUOUS) ? false : undefined);
   const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined;
   const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined;
   const conflicts = obj ? parseStringArray(obj.conflicts) : undefined;
@@ -265,11 +266,16 @@ export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'reconn
 let silentReconnectDepth = 0;
 let silentReconnectWaiters: Array<() => void> = [];
 let silentReconnectHandler: (() => Promise<void>) | null = null;
+let endpointIdentityProvider: (() => string) | null = null;
 let inFlightSilentReconnect: Promise<boolean> | null = null;
 
 export function setSilentReconnectHandler(fn: (() => Promise<void>) | null): void {
   silentReconnectHandler = fn;
   inFlightSilentReconnect = null;
+}
+
+export function setEndpointIdentityProvider(fn: (() => string) | null): void {
+  endpointIdentityProvider = fn;
 }
 
 export function beginSilentReconnectGate(): void {
@@ -332,17 +338,22 @@ async function fetchWithUnifiedMiddleware(
   const cleanPath = path.split('?')[0];
   const bypassGate = Boolean(opts.bypassGate) || isGateBypassPath(cleanPath);
   const canRetry = !bypassGate && isIdempotentRequest(method, opts);
+  const allowCrossHostRetry = (method || 'GET').toUpperCase() !== 'POST';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (!bypassGate) {
       await waitForSilentReconnectIfNeeded();
     }
+    const endpointBefore = endpointIdentityProvider ? endpointIdentityProvider() : '';
     let res: Response;
     try {
       res = await fetch(path, makeInit());
     } catch (err) {
       if (attempt === 0 && canRetry && !isAbortError(err) && !opts.signal?.aborted && silentReconnectHandler) {
         await runSilentReconnectOnce();
-        continue;
+        const endpointAfter = endpointIdentityProvider ? endpointIdentityProvider() : '';
+        if (allowCrossHostRetry || endpointBefore === endpointAfter) {
+          continue;
+        }
       }
       reportApiFailure(method, path, undefined, err);
       throw err;
@@ -368,7 +379,8 @@ async function fetchWithUnifiedMiddleware(
           } else if (canRetry && opts.retryDelayMs !== undefined) {
             await sleepWithSignal(opts.retryDelayMs, opts.signal);
           }
-          if (canRetry) continue;
+          const endpointAfter = endpointIdentityProvider ? endpointIdentityProvider() : '';
+          if (canRetry && (allowCrossHostRetry || isPeerTokenMismatchError(apiErr) || endpointBefore === endpointAfter)) continue;
         }
         throw apiErr;
       }
@@ -385,7 +397,8 @@ async function fetchWithUnifiedMiddleware(
         } else {
           await sleepWithSignal(opts.retryDelayMs ?? 500, opts.signal);
         }
-        continue;
+        const endpointAfter = endpointIdentityProvider ? endpointIdentityProvider() : '';
+        if (allowCrossHostRetry || endpointBefore === endpointAfter) continue;
       }
       reportApiFailure(method, path, res.status, undefined, apiErr.message);
       throw apiErr;
@@ -528,6 +541,7 @@ export function isRetryableUploadError(err: unknown): boolean {
 export function isRetryableTunnelError(err: unknown): boolean {
   if (isAbortError(err)) return false;
   if (err instanceof APIError) {
+    if (err.code === ERR_CODE_WARM_ROUTE_AMBIGUOUS || err.code === ERR_CODE_AUTH_REVOKED) return false;
     if (err.code && RETRYABLE_TUNNEL_CODES.has(err.code)) return true;
     return err.status === 502 || err.status === 504;
   }

@@ -142,6 +142,44 @@ internal fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessa
     }
     list.add(msg)
 }
+internal fun deduplicateDurableMessagesByClientMsgId(messages: List<ChatMessage>): List<ChatMessage> {
+    if (messages.size <= 1) return messages
+    val seen = HashSet<String>()
+    var hasDup = false
+    for (m in messages) {
+        if (isSyntheticLocalMessage(m)) continue
+        val cid = m.clientMsgId?.trim().orEmpty()
+        if (cid.isEmpty()) continue
+        if (!seen.add(cid)) {
+            hasDup = true
+            break
+        }
+    }
+    if (!hasDup) return messages
+    val indexByCid = HashMap<String, Int>()
+    val out = ArrayList<ChatMessage>(messages.size)
+    for (m in messages) {
+        if (!isSyntheticLocalMessage(m)) {
+            val cid = m.clientMsgId?.trim().orEmpty()
+            if (cid.isNotEmpty()) {
+                val existingPos = indexByCid[cid]
+                if (existingPos != null) {
+                    val canon = out[existingPos]
+                    val nextReadAt = if (canon.botReadAt.isNullOrBlank() && !m.botReadAt.isNullOrBlank()) m.botReadAt else canon.botReadAt
+                    val nextSteered = if (canon.steered != true && m.steered == true) true else canon.steered
+                    val nextReplyTo = canon.replyTo ?: m.replyTo
+                    if (nextReadAt != canon.botReadAt || nextSteered != canon.steered || nextReplyTo != canon.replyTo) {
+                        out[existingPos] = canon.copy(botReadAt = nextReadAt, steered = nextSteered, replyTo = nextReplyTo)
+                    }
+                    continue
+                }
+                indexByCid[cid] = out.size
+            }
+        }
+        out.add(m)
+    }
+    return out
+}
 internal fun mergeFetchedMessages(
     fetched: List<ChatMessage>,
     current: List<ChatMessage>,
@@ -151,19 +189,20 @@ internal fun mergeFetchedMessages(
     protectedClientMsgIds: Set<String> = emptySet(),
     serverSupportsClientMsgIDEcho: Boolean = false,
 ): MergedMessagesResult {
-    if (current.isEmpty()) return MergedMessagesResult(fetched, hasConcurrentDurableChange = false)
-    val fetchedIds = HashSet<String>(fetched.size)
+    val dedupedFetched = deduplicateDurableMessagesByClientMsgId(fetched)
+    if (current.isEmpty()) return MergedMessagesResult(dedupedFetched, hasConcurrentDurableChange = false)
+    val fetchedIds = HashSet<String>(dedupedFetched.size)
     val fetchedClientIds = HashSet<String>()
-    for (m in fetched) {
+    for (m in dedupedFetched) {
         if (m.id.isNotEmpty()) fetchedIds.add(m.id)
         if (!isSyntheticLocalMessage(m)) {
-            m.clientMsgId?.takeIf { it.isNotBlank() }?.let { fetchedClientIds.add(it) }
+            m.clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { fetchedClientIds.add(it) }
         }
     }
     val currentUpdatedById = if (updatedIds.isEmpty()) { emptyMap() } else { buildMap { for (m in current) { if (m.id in updatedIds) put(m.id, m) } } }
     var hasConcurrentDurableChange = false
-    val result = ArrayList<ChatMessage>(fetched.size + 4)
-    for (m in fetched) {
+    val result = ArrayList<ChatMessage>(dedupedFetched.size + 4)
+    for (m in dedupedFetched) {
         val newer = currentUpdatedById[m.id]
         if (newer != null) {
             if (newer != m) hasConcurrentDurableChange = true
@@ -186,14 +225,15 @@ internal fun mergeFetchedMessages(
         if (m.id.isEmpty() || m.id in fetchedIds) continue
         val isSynthetic = isSyntheticLocalMessage(m)
         val cid = normalizedLocalClientMsgId(m)
-        if (isSynthetic) {
-            if (cid != null && cid in fetchedClientIds) continue
-            if (i in fallbackMatchedCurrent) continue
-        }
+        if (cid != null && cid in fetchedClientIds) continue
+        if (isSynthetic && i in fallbackMatchedCurrent) continue
         val isProtected = m.id in protectedIds || (cid != null && cid in protectedClientMsgIds)
         if (m.id !in preFetchIds || isSynthetic || isProtected) {
             insertMessageOrdered(result, m)
-            if (!isSynthetic) { hasConcurrentDurableChange = true }
+            if (!isSynthetic) {
+                hasConcurrentDurableChange = true
+                if (cid != null) fetchedClientIds.add(cid)
+            }
         }
     }
     return MergedMessagesResult(result, hasConcurrentDurableChange)

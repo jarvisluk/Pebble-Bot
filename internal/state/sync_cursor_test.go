@@ -205,3 +205,104 @@ func TestSyncMessagesPreservesRotationAndCacheFields(t *testing.T) {
 	listed, err := s2.ListMessages("dev", 10)
 	tbFailIf(t, err != nil || len(listed) != 1 || listed[0].Rotation == nil || listed[0].Rotation.ID != "rot-1" || listed[0].CacheReadTokens != 12000, "ListMessages lost rotation/cache fields after sync: %+v err=%v", listed, err)
 }
+
+func TestCrossNodeDuplicateClientMsgIDDedupOnImportAppendAndMigration(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	st, err := NewStore(dbPath)
+	tbMust(t, err)
+	defer st.Close()
+
+	// 1. AppendMessage with same (bot_id, client_msg_id) is idempotent and returns existing row.
+	m1, err := st.AppendMessage(ChatMessage{
+		ID:          "msg_predator_1",
+		BotID:       "slate",
+		Role:        "user",
+		From:        "mobile",
+		Text:        "do",
+		ClientMsgID: "cmsg_shared_1",
+		OriginHost:  "predator-a0c1",
+		CreatedAt:   "2026-12-28T05:11:45.599883559Z",
+	})
+	tbMust(t, err)
+	m1Dup, err := st.AppendMessage(ChatMessage{
+		ID:          "msg_macmini_2",
+		BotID:       "slate",
+		Role:        "user",
+		From:        "mobile",
+		Text:        "do",
+		ClientMsgID: "cmsg_shared_1",
+		OriginHost:  "junrongs-mac-mini-local-5c08",
+		CreatedAt:   "2026-12-28T05:11:50.507942000Z",
+	})
+	tbMust(t, err)
+	tbFailIf(t, m1Dup.ID != m1.ID, "AppendMessage should return canonical msg_uid %q, got %q", m1.ID, m1Dup.ID)
+
+	// 2. ImportMessagesDetailed deduplicates cross-host duplicate client_msg_id with distinct msg_uid
+	// and merges bot_read_at onto the canonical row without inserting a second bubble.
+	impRes, err := st.ImportMessagesDetailed([]SyncMessageRow{{
+		MsgUID:      "msg_macmini_3",
+		BotID:       "slate",
+		Role:        "user",
+		Sender:      "mobile",
+		Text:        "do",
+		ClientMsgID: "cmsg_shared_1",
+		OriginHost:  "junrongs-mac-mini-local-5c08",
+		BotReadAt:   "2026-12-28T05:11:51.000000000Z",
+		CreatedAt:   "2026-12-28T05:11:50.507942000Z",
+	}})
+	tbMust(t, err)
+	tbFailIf(t, len(impRes.Inserted) != 0, "expected 0 inserted rows for cross-host duplicate clientMsgId, got %+v", impRes.Inserted)
+	tbFailIf(t, len(impRes.Updated) != 1 || impRes.Updated[0].ID != "msg_predator_1" || impRes.Updated[0].BotReadAt != "2026-12-28T05:11:51.000000000Z", "expected bot_read_at merged onto canonical row, got %+v", impRes.Updated)
+
+	// 3. Same batch containing two distinct msg_uids for the same (bot_id, client_msg_id) inserts only one row.
+	batchRes, err := st.ImportMessagesDetailed([]SyncMessageRow{
+		{
+			MsgUID:      "msg_batch_a",
+			BotID:       "prism",
+			Role:        "user",
+			Sender:      "mobile",
+			Text:        "hi",
+			ClientMsgID: "cmsg_batch_dup",
+			OriginHost:  "host-a",
+			CreatedAt:   "2026-12-28T04:30:00.000000000Z",
+		},
+		{
+			MsgUID:      "msg_batch_b",
+			BotID:       "prism",
+			Role:        "user",
+			Sender:      "mobile",
+			Text:        "hi",
+			ClientMsgID: "cmsg_batch_dup",
+			OriginHost:  "host-b",
+			BotReadAt:   "2026-12-28T04:30:06.000000000Z",
+			CreatedAt:   "2026-12-28T04:30:02.000000000Z",
+		},
+	})
+	tbMust(t, err)
+	tbFailIf(t, len(batchRes.Inserted) != 1 || batchRes.Inserted[0].ID != "msg_batch_a", "expected 1 inserted row from duplicate batch, got %+v", batchRes.Inserted)
+	prismMsgs, err := st.ListMessages("prism", 10)
+	tbMust(t, err)
+	tbFailIf(t, len(prismMsgs) != 1 || prismMsgs[0].ID != "msg_batch_a" || prismMsgs[0].BotReadAt != "2026-12-28T04:30:06.000000000Z", "unexpected prism messages after batch dedup: %+v", prismMsgs)
+
+	// 4. Startup migration deduplicates pre-existing duplicate client_msg_id rows deterministically and restores unique index.
+	_, err = st.DB().Exec(`DROP INDEX IF EXISTS idx_messages_client_msg_uniq`)
+	tbMust(t, err)
+	_, err = st.DB().Exec(`DELETE FROM meta WHERE key = ?`, metaKeyMigrationDedupeClientMsgID)
+	tbMust(t, err)
+	_, err = st.DB().Exec(`
+		INSERT INTO messages(msg_uid, bot_id, role, sender, text, client_msg_id, origin_host, bot_read_at, created_at)
+		VALUES
+			('msg_legacy_late', 'forge', 'user', 'mobile', 'legacy', 'cmsg_legacy_dup', 'host-b', '2026-12-28T05:00:05.000000000Z', '2026-12-28T05:00:04.000000000Z'),
+			('msg_legacy_early', 'forge', 'user', 'mobile', 'legacy', 'cmsg_legacy_dup', 'host-a', '', '2026-12-28T05:00:01.000000000Z')
+	`)
+	tbMust(t, err)
+	tbMust(t, st.Close())
+
+	st2, err := NewStore(dbPath)
+	tbMust(t, err)
+	defer st2.Close()
+	forgeMsgs, err := st2.ListMessages("forge", 10)
+	tbMust(t, err)
+	tbFailIf(t, len(forgeMsgs) != 1 || forgeMsgs[0].ID != "msg_legacy_early" || forgeMsgs[0].BotReadAt != "2026-12-28T05:00:05.000000000Z", "migration failed to keep earliest row with merged bot_read_at: %+v", forgeMsgs)
+}

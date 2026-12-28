@@ -9,11 +9,16 @@ struct HubError: LocalizedError, Equatable {
     static let codeAuthRevoked = "auth_revoked"
     static let codePeerTokenMismatch = "peer_token_mismatch"
     static let codeTunnelTransient = "tunnel_transient"
+    static let codeWarmRouteAmbiguous = "warm_route_ambiguous"
 
     var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
     var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var errorDescription: String? { message }
     var isPeerTokenMismatch: Bool { code == Self.codePeerTokenMismatch || code == "peer_unauthorized" }
-    var isTunnelTransient: Bool { code == Self.codeTunnelTransient || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504 }
+    var isWarmRouteAmbiguous: Bool { code == Self.codeWarmRouteAmbiguous }
+    var isTunnelTransient: Bool {
+        if isWarmRouteAmbiguous { return false }
+        return code == Self.codeTunnelTransient || code == "tunnel_timeout" || code == "tunnel_bad_gateway" || status == 502 || status == 504
+    }
     var isAuthRevoked: Bool {
         if code == Self.codeAuthRevoked { return true }
         if isPeerTokenMismatch || code == Self.codeTunnelTransient { return false }
@@ -94,13 +99,27 @@ func isRetryableUploadError(_ error: Error) -> Bool {
 func isRetryableTunnelError(_ error: Error) -> Bool {
     if isCancellationError(error) { return false }
     if let e = error as? HubError {
-        if e.isAuthRevoked { return false }
+        if e.isAuthRevoked || e.isWarmRouteAmbiguous { return false }
         if e.isPeerTokenMismatch || e.isTunnelTransient { return true }
         return false
     }
     if let u = error as? URLError {
         switch u.code {
         case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+            return true
+        default:
+            return false
+        }
+    }
+    return false
+}
+func isDefinitelyPreExecutionError(_ error: Error) -> Bool {
+    if let e = error as? HubError {
+        return e.isPeerTokenMismatch
+    }
+    if let u = error as? URLError {
+        switch u.code {
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet:
             return true
         default:
             return false

@@ -378,7 +378,13 @@ final class HubStore {
         while s.hasSuffix("/") { s.removeLast() }
         return s
     }
-    func performAPI<T>(idempotent: Bool = false, bypassGate: Bool = false, _ op: (APIClient) async throws -> T) async throws -> T {
+    private func currentEndpointIdentity() -> (base: String, hostId: String) {
+        (
+            base: normalizeEndpointURL(baseURL),
+            hostId: (serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        )
+    }
+    func performAPI<T>(idempotent: Bool = false, allowCrossHostRetry: Bool = true, bypassGate: Bool = false, _ op: (APIClient) async throws -> T) async throws -> T {
         if !bypassGate {
             await waitForSilentReconnectIfNeeded()
         }
@@ -386,6 +392,7 @@ final class HubStore {
         guard !usedClient.base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CancellationError()
         }
+        let endpointBefore = currentEndpointIdentity()
         do {
             return try await op(usedClient)
         } catch let err as HubError where err.unauthorized || err.isPeerTokenMismatch || err.isTunnelTransient {
@@ -423,7 +430,9 @@ final class HubStore {
             }
             if !bypassGate && (err.isPeerTokenMismatch || err.isTunnelTransient) && (managedMode || activeServer != nil) {
                 let reconnected = await runSilentReconnectOnce(error: err)
-                if idempotent && reconnected && isConnected && !baseURL.isEmpty {
+                let endpointAfter = currentEndpointIdentity()
+                let sameEndpoint = endpointBefore.base == endpointAfter.base && endpointBefore.hostId == endpointAfter.hostId
+                if idempotent && reconnected && isConnected && !baseURL.isEmpty && (allowCrossHostRetry || sameEndpoint || isDefinitelyPreExecutionError(err)) {
                     return try await op(api)
                 }
             }
@@ -431,7 +440,9 @@ final class HubStore {
         } catch {
             if !bypassGate && idempotent && isRetryableTunnelError(error) && (managedMode || activeServer != nil) {
                 let reconnected = await runSilentReconnectOnce(error: error as? HubError)
-                if reconnected && isConnected && !baseURL.isEmpty {
+                let endpointAfter = currentEndpointIdentity()
+                let sameEndpoint = endpointBefore.base == endpointAfter.base && endpointBefore.hostId == endpointAfter.hostId
+                if reconnected && isConnected && !baseURL.isEmpty && (allowCrossHostRetry || sameEndpoint || isDefinitelyPreExecutionError(error)) {
                     return try await op(api)
                 }
             }
@@ -440,8 +451,9 @@ final class HubStore {
     }
     func callAPI<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T {
         let idempotent = isIdempotentHTTPRequest(method: method, body: body)
+        let allowCrossHostRetry = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "POST"
         do {
-            return try await performAPI(idempotent: idempotent) { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) }
+            return try await performAPI(idempotent: idempotent, allowCrossHostRetry: allowCrossHostRetry) { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) }
         } catch {
             if !isCancellationError(error) && !path.hasPrefix("/api/debug/logs") {
                 var fields: [String: String] = ["method": method, "path": String(path.prefix(160))]
@@ -456,7 +468,8 @@ final class HubStore {
     }
     func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data {
         let idempotent = isIdempotentHTTPRequest(method: method, body: body)
-        return try await performAPI(idempotent: idempotent) { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) }
+        let allowCrossHostRetry = method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "POST"
+        return try await performAPI(idempotent: idempotent, allowCrossHostRetry: allowCrossHostRetry) { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) }
     }
     func persistServers() { guard !ephemeralPrefs else { return }; SecureStore.write("servers", try? SharedJSONCodec.encode(servers)); UserDefaults.standard.set(activeServerId, forKey: "bothub.active") }
 }
