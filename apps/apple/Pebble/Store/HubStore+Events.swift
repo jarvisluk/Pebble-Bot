@@ -655,7 +655,7 @@ extension HubStore {
                 } else if let cur = liveTurns[st.id], liveTurnHasOutput(cur) {
                     // Cross-node end-of-turn atomic handoff: if bot_status(busy=false) races ahead of
                     // durable assistant/agent_reply, hold liveTurn briefly (1200ms) so the bubble never flashes away.
-                    let hasDurableReply = (msgs[st.id] ?? []).contains { m in
+                    let hasDurableReply = (msgs[st.id] ?? []).reversed().contains { m in
                         guard m.role == "assistant" || m.role == "agent_reply" else { return false }
                         let turnMatch = (cur.turn ?? 0) > 0 && m.turn == cur.turn
                         let sessMatch = (cur.sessionId ?? "").isEmpty || m.sessionId == cur.sessionId

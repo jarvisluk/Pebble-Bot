@@ -1,14 +1,14 @@
 import SwiftUI
-private let latexSymbols: [String: String] = [
+private let latexSymbols: [Substring: String] = [
     "sum": "∑", "prod": "∏", "coprod": "∐", "int": "∫", "iint": "∬", "oint": "∮", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "varpi": "ϖ", "rho": "ρ", "varrho": "ϱ", "sigma": "σ", "varsigma": "ς", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω", "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡", "cong": "≅", "sim": "∼", "simeq": "≃", "propto": "∝", "ll": "≪", "gg": "≫", "prec": "≺", "succ": "≻", "times": "×", "div": "÷", "cdot": "·", "pm": "±", "mp": "∓", "ast": "∗", "star": "⋆", "oplus": "⊕", "otimes": "⊗",
     "odot": "⊙", "bullet": "•", "infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃", "nexists": "∄", "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇", "nsubseteq": "⊈", "cup": "∪", "cap": "∩", "setminus": "∖", "empty": "∅", "emptyset": "∅", "varnothing": "∅", "to": "→", "rightarrow": "→", "leftarrow": "←", "leftrightarrow": "↔", "Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔", "mapsto": "↦", "uparrow": "↑", "downarrow": "↓", "Uparrow": "⇑", "Downarrow": "⇓", "land": "∧", "wedge": "∧", "lor": "∨", "vee": "∨", "lnot": "¬", "neg": "¬", "therefore": "∴", "because": "∵", "implies": "⟹", "iff": "⟺", "dots": "…", "ldots": "…", "cdots": "⋯", "vdots": "⋮", "ddots": "⋱", "angle": "∠", "triangle": "△", "perp": "⊥", "parallel": "∥", "mid": "∣", "degree": "°", "circ": "∘", "prime": "′", "aleph": "ℵ", "hbar": "ℏ", "ell": "ℓ", "Re": "ℜ", "Im": "ℑ", "wp": "℘", "top": "⊤",
     "bot": "⊥", "models": "⊨", "vdash": "⊢", "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉", "quad": "  ", "qquad": "    ", ",": " ", ";": " ", ":": " ", "!": "", "%": "%", "$": "$", "&": "&", "#": "#", "_": "_", "{": "{", "}": "}"
 ]
-private let latexAccents: [String: String] = ["hat": "\u{0302}", "widehat": "\u{0302}", "bar": "\u{0304}", "overline": "\u{0304}", "vec": "\u{20D7}", "tilde": "\u{0303}", "widetilde": "\u{0303}", "dot": "\u{0307}", "ddot": "\u{0308}"]
-private let latexSizingCmds: Set<String> = ["left", "right", "big", "Big", "bigg", "Bigg"]
-private let latexRomanCmds: Set<String> = ["text", "mathrm", "operatorname", "textrm", "mathbb", "mathcal"]
-private let latexBoldCmds: Set<String> = ["mathbf", "boldsymbol", "textbf"]
-private let latexFunctionCmds: Set<String> = ["sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "arg", "det", "dim", "mod"]
+private let latexAccents: [Substring: String] = ["hat": "\u{0302}", "widehat": "\u{0302}", "bar": "\u{0304}", "overline": "\u{0304}", "vec": "\u{20D7}", "tilde": "\u{0303}", "widetilde": "\u{0303}", "dot": "\u{0307}", "ddot": "\u{0308}"]
+private let latexSizingCmds: Set<Substring> = ["left", "right", "big", "Big", "bigg", "Bigg"]
+private let latexRomanCmds: Set<Substring> = ["text", "mathrm", "operatorname", "textrm", "mathbb", "mathcal"]
+private let latexBoldCmds: Set<Substring> = ["mathbf", "boldsymbol", "textbf"]
+private let latexFunctionCmds: Set<Substring> = ["sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "arg", "det", "dim", "mod"]
 @inline(__always) private func hasMathWrapOp(_ s: String) -> Bool {
     for b in s.utf8 {
         switch b {
@@ -227,8 +227,12 @@ extension MarkdownText {
                     }
                     if !isASCIILetterByte(nb) {
                         let afterSym = expr.index(after: nextIdx)
-                        let sym = String(expr[nextIdx..<afterSym])
-                        buf.append(latexSymbols[sym] ?? sym)
+                        let sym = expr[nextIdx..<afterSym]
+                        if let mapped = latexSymbols[sym] {
+                            buf.append(mapped)
+                        } else {
+                            buf.append(contentsOf: sym)
+                        }
                         i = afterSym
                         continue
                     }
@@ -277,9 +281,8 @@ extension MarkdownText {
                     result.append(makeStyledParen(")"))
                     continue
                 }
-                let cmd = String(cmdSlice)
-                if latexSizingCmds.contains(cmd) { continue }
-                if latexRomanCmds.contains(cmd) {
+                if latexSizingCmds.contains(cmdSlice) { continue }
+                if latexRomanCmds.contains(cmdSlice) {
                     let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
@@ -290,14 +293,14 @@ extension MarkdownText {
                     result.append(rm)
                     continue
                 }
-                if latexBoldCmds.contains(cmd) {
+                if latexBoldCmds.contains(cmdSlice) {
                     let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
                     result.append(renderMathAttributedSlice(r1.arg, baseColor: baseColor, baseSize: baseSize, displayMode: false, depth: depth + 1, extraOffset: extraOffset, forceBold: true))
                     continue
                 }
-                if let accent = latexAccents[cmd] {
+                if let accent = latexAccents[cmdSlice] {
                     let r1 = readLatexArgSlice(expr, from: i)
                     i = r1.next
                     flushBuf()
@@ -308,16 +311,20 @@ extension MarkdownText {
                     result.append(inner)
                     continue
                 }
-                if latexFunctionCmds.contains(cmd) {
+                if latexFunctionCmds.contains(cmdSlice) {
                     flushBuf()
-                    var fnAttr = AttributedString(cmd)
+                    var fnAttr = AttributedString(cmdSlice)
                     fnAttr.font = serifFont
                     fnAttr.foregroundColor = baseColor
                     applyInheritedAttrs(&fnAttr)
                     result.append(fnAttr)
                     continue
                 }
-                buf.append(latexSymbols[cmd] ?? cmd)
+                if let mapped = latexSymbols[cmdSlice] {
+                    buf.append(mapped)
+                } else {
+                    buf.append(contentsOf: cmdSlice)
+                }
                 continue
             }
             if b == 0x5E /* ^ */ || b == 0x5F /* _ */ {
