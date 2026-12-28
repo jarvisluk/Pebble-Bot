@@ -745,6 +745,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             lang: "en",
             uiMode: uiMode,
             showCtxStats: false,
+            canForward: false,
             actions: actions
         )
         let lightRowCopy = EquatableTimelineRow(
@@ -768,6 +769,52 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             lang: "en",
             uiMode: uiMode,
             showCtxStats: false,
+            canForward: false,
+            actions: actions
+        )
+        let defaultCanForwardRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: lightPal.soft,
+            accentColor: lightPal.accent,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            inferredRead: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            actions: actions
+        )
+        let forwardableLightRow = EquatableTimelineRow(
+            row: cachedRow,
+            isDark: false,
+            soft: lightPal.soft,
+            accentColor: lightPal.accent,
+            botId: "flint",
+            botName: "Flint",
+            botColor: "#5b8bb5",
+            parentColorHex: "#5b8bb5",
+            inSidebar: false,
+            hasLaterTurn: false,
+            isBotBusy: false,
+            inferredRead: true,
+            isExpanded: false,
+            suppressedFooterTaskId: nil,
+            isFlashing: false,
+            flashVisible: false,
+            lang: "en",
+            uiMode: uiMode,
+            showCtxStats: false,
+            canForward: true,
             actions: actions
         )
         let darkRow = EquatableTimelineRow(
@@ -791,6 +838,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             lang: "en",
             uiMode: uiMode,
             showCtxStats: false,
+            canForward: false,
             actions: actions
         )
         let altSoftRow = EquatableTimelineRow(
@@ -814,9 +862,12 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
             lang: "en",
             uiMode: uiMode,
             showCtxStats: false,
+            canForward: false,
             actions: actions
         )
         XCTAssertEqual(lightRow, lightRowCopy, "Identical timeline rows must remain equal")
+        XCTAssertEqual(lightRow, defaultCanForwardRow, "EquatableTimelineRow.canForward must default to false")
+        XCTAssertNotEqual(lightRow, forwardableLightRow, "Changing canForward must invalidate EquatableTimelineRow")
         XCTAssertNotEqual(lightRow, darkRow, "Switching light -> dark must invalidate EquatableTimelineRow so user bubble soft fill updates")
         XCTAssertNotEqual(darkRow, altSoftRow, "Changing soft/accent color must invalidate EquatableTimelineRow")
 
@@ -955,6 +1006,7 @@ final class BubbleFoldLayoutXCTests: XCTestCase {
                         lang: "en",
                         uiMode: uiMode,
                         showCtxStats: false,
+                        canForward: false,
                         actions: actions
                     )
                     .equatable()

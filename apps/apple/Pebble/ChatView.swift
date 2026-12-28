@@ -1045,7 +1045,7 @@ internal struct EquatableTimelineRow: View, Equatable {
     let lang: String
     let uiMode: ResolvedUIMode
     let showCtxStats: Bool
-    let canForward: Bool
+    var canForward: Bool = false
     let actions: ChatRowActions
 
     static func == (lhs: Self, rhs: Self) -> Bool {
