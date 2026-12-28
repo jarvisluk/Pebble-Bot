@@ -276,48 +276,161 @@ function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: stri
   return `<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>`;
 }
 interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; inMath: boolean; inDetails: boolean; }
-interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastTailHtml: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; openFenceHasMultiline: boolean; inMath: boolean; inDetails: boolean; }
+interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastTailHtml: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; openFencePendingEnd: number; openFenceLexMode: number; inMath: boolean; inDetails: boolean; }
+const FENCE_MODE_NORMAL = 0;
+const FENCE_MODE_BLOCK_COMMENT = 1;
+const FENCE_MODE_SINGLE_QUOTE = 2;
+const FENCE_MODE_DOUBLE_QUOTE = 3;
+const FENCE_MODE_BACKTICK = 4;
+const FENCE_MODE_TRIPLE_SINGLE = 5;
+const FENCE_MODE_TRIPLE_DOUBLE = 6;
+const FENCE_MODE_ALWAYS_MULTILINE = 7;
+
 const SLASH_COMMENT_LANGS = new Set([
   'js', 'jsx', 'mjs', 'cjs', 'javascript',
   'ts', 'tsx', 'mts', 'cts', 'typescript',
   'go', 'golang', 'rs', 'rust', 'java',
   'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hxx', 'hh',
-  'swift', 'kt', 'kts', 'kotlin', 'jsonc', 'json5', 'scss', 'less',
+  'swift', 'kt', 'kts', 'kotlin',
 ]);
 const HASH_COMMENT_LANGS = new Set([
   'py', 'python', 'python3', 'sh', 'bash', 'zsh', 'shell', 'fish', 'console',
-  'yaml', 'yml', 'toml', 'dockerfile', 'docker', 'makefile', 'make', 'mk',
 ]);
-function hasMultilineHighlightRisk(text: string, lang: string): boolean {
-  const lower = lang.toLowerCase();
-  if (lower === 'html' || lower === 'htm' || lower === 'xml' || lower === 'svg' || lower === 'xhtml') return true;
-  if (text.includes('/*') || text.includes('"""') || text.includes("'''") || text.includes('`')) return true;
-  // Detect unclosed single/double quotes spanning across newlines (e.g. partial bash/JS strings),
-  // ignoring apostrophes inside single-line comments so incremental O(delta) highlighting stays active.
-  const slashComments = SLASH_COMMENT_LANGS.has(lower);
-  const hashComments = HASH_COMMENT_LANGS.has(lower);
-  let quote = 0;
-  let inLineComment = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    if (c === 10) {
-      inLineComment = false;
+const SHELL_LANGS = new Set(['sh', 'bash', 'zsh', 'shell', 'fish', 'console']);
+const BLOCK_COMMENT_LANGS = new Set([
+  'js', 'jsx', 'mjs', 'cjs', 'javascript',
+  'ts', 'tsx', 'mts', 'cts', 'typescript',
+  'go', 'golang', 'rs', 'rust', 'java',
+  'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hxx', 'hh',
+  'swift', 'kt', 'kts', 'kotlin',
+  'sql', 'css', 'scss', 'sass', 'less',
+]);
+const TRIPLE_QUOTE_LANGS = new Set([
+  'py', 'python', 'python3', 'swift', 'kt', 'kts', 'kotlin', 'java',
+]);
+const BACKTICK_LANGS = new Set([
+  'go', 'golang',
+  'js', 'jsx', 'mjs', 'cjs', 'javascript',
+  'ts', 'tsx', 'mts', 'cts', 'typescript',
+  'sh', 'bash', 'zsh', 'shell', 'fish', 'console',
+]);
+const JSON_LANGS = new Set(['json', 'jsonc', 'json5']);
+const MARKUP_LANGS = new Set(['html', 'htm', 'xml', 'svg', 'xhtml']);
+const SQL_LANGS = new Set(['sql']);
+
+function isIdentPartCode(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+}
+
+function normalizeFenceLang(lang: string): string {
+  const token = String(lang || '').trim().split(SPLIT_WS_RE)[0]?.toLowerCase() || '';
+  return token;
+}
+
+function initialFenceLexMode(lang: string): number {
+  const lower = normalizeFenceLang(lang);
+  if (MARKUP_LANGS.has(lower)) return FENCE_MODE_ALWAYS_MULTILINE;
+  return FENCE_MODE_NORMAL;
+}
+
+function advanceFenceLexMode(src: string, start: number, end: number, initialMode: number, lang: string): number {
+  if (initialMode === FENCE_MODE_ALWAYS_MULTILINE) return FENCE_MODE_ALWAYS_MULTILINE;
+  const lower = normalizeFenceLang(lang);
+  if (MARKUP_LANGS.has(lower)) return FENCE_MODE_ALWAYS_MULTILINE;
+
+  const isJson = JSON_LANGS.has(lower);
+  const isShell = SHELL_LANGS.has(lower);
+  const hasBlockComment = BLOCK_COMMENT_LANGS.has(lower);
+  const hasTripleQuotes = TRIPLE_QUOTE_LANGS.has(lower);
+  const hasBacktick = BACKTICK_LANGS.has(lower);
+  const hasSlashComment = SLASH_COMMENT_LANGS.has(lower);
+  const hasHashComment = HASH_COMMENT_LANGS.has(lower);
+  const isSql = SQL_LANGS.has(lower);
+  const canSpanNewlineQuoted = isShell || hasTripleQuotes || isJson;
+  const hasAnyMultiline = hasBlockComment || hasTripleQuotes || hasBacktick || canSpanNewlineQuoted;
+  if (!hasAnyMultiline) return FENCE_MODE_NORMAL;
+
+  let mode = initialMode;
+  let i = start;
+  while (i < end) {
+    const c = src.charCodeAt(i);
+    if (mode === FENCE_MODE_BLOCK_COMMENT) {
+      const closeIdx = src.indexOf('*/', i);
+      if (closeIdx === -1 || closeIdx >= end) return FENCE_MODE_BLOCK_COMMENT;
+      i = closeIdx + 2;
+      mode = FENCE_MODE_NORMAL;
       continue;
     }
-    if (inLineComment) continue;
-    if (quote !== 0) {
-      if (c === 92 && i + 1 < text.length) { i += 1; continue; }
-      if (c === quote) quote = 0;
-    } else if (slashComments && c === 47 && i + 1 < text.length && text.charCodeAt(i + 1) === 47) {
-      inLineComment = true;
+    if (mode === FENCE_MODE_TRIPLE_DOUBLE || mode === FENCE_MODE_TRIPLE_SINGLE) {
+      const q = mode === FENCE_MODE_TRIPLE_DOUBLE ? 34 : 39;
+      if (c === 92 && i + 1 < end) { i += 2; continue; }
+      if (c === q && i + 2 < end && src.charCodeAt(i + 1) === q && src.charCodeAt(i + 2) === q) {
+        i += 3;
+        mode = FENCE_MODE_NORMAL;
+        continue;
+      }
       i += 1;
-    } else if (hashComments && c === 35 && (i === 0 || isSpaceCode(text.charCodeAt(i - 1)))) {
-      inLineComment = true;
-    } else if (c === 34 || c === 39) {
-      quote = c;
+      continue;
     }
+    if (mode === FENCE_MODE_SINGLE_QUOTE || mode === FENCE_MODE_DOUBLE_QUOTE || mode === FENCE_MODE_BACKTICK) {
+      const q = mode === FENCE_MODE_SINGLE_QUOTE ? 39 : mode === FENCE_MODE_DOUBLE_QUOTE ? 34 : 96;
+      if (c === 92 && i + 1 < end && !(q === 39 && isShell)) { i += 2; continue; }
+      if (c === q) { i += 1; mode = FENCE_MODE_NORMAL; continue; }
+      if (c === 10 && q !== 96 && !canSpanNewlineQuoted) { i += 1; mode = FENCE_MODE_NORMAL; continue; }
+      i += 1;
+      continue;
+    }
+    // Normal mode
+    if (hasBlockComment && c === 47 && i + 1 < end && src.charCodeAt(i + 1) === 42) {
+      mode = FENCE_MODE_BLOCK_COMMENT;
+      i += 2;
+      continue;
+    }
+    if (hasSlashComment && c === 47 && i + 1 < end && src.charCodeAt(i + 1) === 47) {
+      const nl = src.indexOf('\n', i + 2);
+      if (nl === -1 || nl >= end) return FENCE_MODE_NORMAL;
+      i = nl + 1;
+      continue;
+    }
+    if (hasHashComment && c === 35 && !(isShell && i > start && isIdentPartCode(src.charCodeAt(i - 1)))) {
+      const nl = src.indexOf('\n', i + 1);
+      if (nl === -1 || nl >= end) return FENCE_MODE_NORMAL;
+      i = nl + 1;
+      continue;
+    }
+    if (isSql && c === 45 && i + 1 < end && src.charCodeAt(i + 1) === 45) {
+      const nl = src.indexOf('\n', i + 2);
+      if (nl === -1 || nl >= end) return FENCE_MODE_NORMAL;
+      i = nl + 1;
+      continue;
+    }
+    if (hasTripleQuotes && (c === 34 || c === 39) && i + 2 < end && src.charCodeAt(i + 1) === c && src.charCodeAt(i + 2) === c) {
+      mode = c === 34 ? FENCE_MODE_TRIPLE_DOUBLE : FENCE_MODE_TRIPLE_SINGLE;
+      i += 3;
+      continue;
+    }
+    if (c === 34 && (isJson || hasBlockComment || hasTripleQuotes || isShell)) {
+      mode = FENCE_MODE_DOUBLE_QUOTE;
+      i += 1;
+      continue;
+    }
+    if (c === 39 && !isJson && (hasBlockComment || hasTripleQuotes || isShell) && lower !== 'rust' && lower !== 'rs' && lower !== 'swift') {
+      mode = FENCE_MODE_SINGLE_QUOTE;
+      i += 1;
+      continue;
+    }
+    if (c === 96 && hasBacktick) {
+      mode = FENCE_MODE_BACKTICK;
+      i += 1;
+      continue;
+    }
+    i += 1;
   }
-  return quote !== 0;
+  // End of complete line(s) followed by '\n': closes non-multiline quoted strings.
+  if ((mode === FENCE_MODE_SINGLE_QUOTE || mode === FENCE_MODE_DOUBLE_QUOTE) && !canSpanNewlineQuoted) {
+    return FENCE_MODE_NORMAL;
+  }
+  return mode;
 }
 const streamMdCache: StreamMdEntry[] = [];
 function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafeSplit: number, initFenceChar: string, initFenceLen: number, initOpenFenceStart: number, initOpenFenceBodyStart: number, initOpenFenceLang: string, initInMath: boolean, initInDetails: boolean): StreamScanState {
@@ -465,71 +578,59 @@ function renderStreamingMarkdownPartsInternal(
   let openFencePreHtml = '';
   let openFenceEscapedCode = '';
   let openFenceEscapedEnd = -1;
-  let openFenceHasMultiline = false;
+  let openFencePendingEnd = -1;
+  let openFenceLexMode = FENCE_MODE_NORMAL;
   if (scan.fenceLen > 0 && scan.openFenceBodyStart >= 0 && scan.openFenceStart >= nextSplit) {
-    // Incremental O(delta) rendering for long unclosed streaming code fences
+    // Incremental O(delta) rendering for long unclosed streaming code fences.
+    // Completed lines are committed as soon as the fence lexer returns to NORMAL state.
     const reuseFence = Boolean(prevCont && prevCont.openFenceBodyStart === scan.openFenceBodyStart && prevCont.openFenceStart === scan.openFenceStart && prevCont.openFencePreHtml);
     if (reuseFence && prevCont) {
       openFencePreHtml = prevCont.openFencePreHtml;
       openFenceEscapedCode = prevCont.openFenceEscapedCode;
       openFenceEscapedEnd = prevCont.openFenceEscapedEnd;
-      openFenceHasMultiline = prevCont.openFenceHasMultiline;
+      openFencePendingEnd = prevCont.openFencePendingEnd;
+      openFenceLexMode = prevCont.openFenceLexMode;
     } else {
       const beforeFenceHtml = scan.openFenceStart > nextSplit ? renderBlocks(normalized.slice(nextSplit, scan.openFenceStart - 1).split('\n'), copyLabel, resolved).join('') : '';
       openFencePreHtml = beforeFenceHtml + renderCodeFenceOpenHtml(scan.openFenceLang, copyLabel, resolved.run);
       openFenceEscapedCode = '';
       openFenceEscapedEnd = scan.openFenceBodyStart;
-      openFenceHasMultiline = hasMultilineHighlightRisk('', scan.openFenceLang);
+      openFencePendingEnd = scan.openFenceBodyStart;
+      openFenceLexMode = initialFenceLexMode(scan.openFenceLang);
     }
     if (scan.scanOffset > scan.openFenceBodyStart) {
       const completeEnd = scan.scanOffset - 1;
       const isAtEnd = scan.scanOffset === normalized.length;
       const partial = isAtEnd ? '' : normalized.slice(scan.scanOffset);
       const partialClosesFence = !isAtEnd && isClosingFenceLine(partial, scan.fenceChar.charCodeAt(0), scan.fenceLen);
-      const partialNeedsMultiline = !isAtEnd && !partialClosesFence && (openFenceHasMultiline || hasMultilineHighlightRisk(partial, scan.openFenceLang));
-      if (openFenceEscapedEnd === scan.openFenceBodyStart) {
-        const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
-        if (!openFenceHasMultiline && hasMultilineHighlightRisk(bodyRaw, scan.openFenceLang)) {
-          openFenceHasMultiline = true;
-        }
-        if (openFenceHasMultiline && !partialClosesFence) {
-          // Defer standalone body highlight; the full body+tail highlight below replaces it.
-          openFenceEscapedCode = '';
-        } else {
-          openFenceEscapedCode = highlightCodeForMarkdown(bodyRaw, scan.openFenceLang);
-          openFenceEscapedEnd = completeEnd;
-        }
-      } else if (completeEnd > openFenceEscapedEnd) {
+      if (completeEnd > openFencePendingEnd) {
+        const scanStart = openFencePendingEnd === scan.openFenceBodyStart ? scan.openFenceBodyStart : openFencePendingEnd + 1;
+        openFenceLexMode = advanceFenceLexMode(normalized, scanStart, completeEnd, openFenceLexMode, scan.openFenceLang);
+        openFencePendingEnd = completeEnd;
+      }
+      if ((openFenceLexMode === FENCE_MODE_NORMAL || partialClosesFence) && completeEnd > openFenceEscapedEnd) {
         const deltaRaw = normalized.slice(openFenceEscapedEnd, completeEnd);
-        if (!openFenceHasMultiline && hasMultilineHighlightRisk(deltaRaw, scan.openFenceLang)) {
-          openFenceHasMultiline = true;
-        }
-        if (openFenceHasMultiline) {
-          if (partialClosesFence) {
-            openFenceEscapedCode = highlightCodeForMarkdown(normalized.slice(scan.openFenceBodyStart, completeEnd), scan.openFenceLang);
-            openFenceEscapedEnd = completeEnd;
-          } else {
-            openFenceEscapedCode = '';
-            openFenceEscapedEnd = scan.openFenceBodyStart;
-          }
-        } else {
-          const deltaLines = deltaRaw.startsWith('\n') ? deltaRaw.slice(1) : deltaRaw;
-          openFenceEscapedCode += (deltaRaw.startsWith('\n') ? '\n' : '') + highlightCodeForMarkdown(deltaLines, scan.openFenceLang);
-          openFenceEscapedEnd = completeEnd;
+        const hasLeadingNl = deltaRaw.charCodeAt(0) === 10;
+        const deltaLines = hasLeadingNl ? deltaRaw.slice(1) : deltaRaw;
+        openFenceEscapedCode += (hasLeadingNl ? '\n' : '') + highlightCodeForMarkdown(deltaLines, scan.openFenceLang);
+        openFenceEscapedEnd = completeEnd;
+        if (partialClosesFence) {
+          openFenceLexMode = FENCE_MODE_NORMAL;
         }
       }
       let codeHtml: string;
-      if (isAtEnd) {
-        codeHtml = openFenceHasMultiline
-          ? highlightCodeForMarkdown(`${normalized.slice(scan.openFenceBodyStart, completeEnd)}\n`, scan.openFenceLang)
-          : `${openFenceEscapedCode}\n`;
-      } else if (partialClosesFence) {
+      if (partialClosesFence) {
         codeHtml = openFenceEscapedCode;
-      } else if (openFenceHasMultiline || partialNeedsMultiline) {
-        const bodyRaw = normalized.slice(scan.openFenceBodyStart, completeEnd);
-        codeHtml = highlightCodeForMarkdown(`${bodyRaw}\n${partial}`, scan.openFenceLang);
+      } else if (openFenceEscapedEnd === completeEnd) {
+        codeHtml = isAtEnd
+          ? `${openFenceEscapedCode}\n`
+          : `${openFenceEscapedCode}\n${highlightCodeForMarkdown(partial, scan.openFenceLang)}`;
       } else {
-        codeHtml = `${openFenceEscapedCode}\n${highlightCodeForMarkdown(partial, scan.openFenceLang)}`;
+        const uncommittedRaw = normalized.slice(openFenceEscapedEnd, completeEnd);
+        const hasLeadingNl = uncommittedRaw.charCodeAt(0) === 10;
+        const uncommittedLines = hasLeadingNl ? uncommittedRaw.slice(1) : uncommittedRaw;
+        const tailSource = isAtEnd ? `${uncommittedLines}\n` : `${uncommittedLines}\n${partial}`;
+        codeHtml = `${openFenceEscapedCode}${hasLeadingNl ? '\n' : ''}${highlightCodeForMarkdown(tailSource, scan.openFenceLang)}`;
       }
       tailHtml = `${openFencePreHtml}${codeHtml}</code></pre></div>`;
     } else {
@@ -563,7 +664,8 @@ function renderStreamingMarkdownPartsInternal(
     openFencePreHtml,
     openFenceEscapedCode,
     openFenceEscapedEnd,
-    openFenceHasMultiline,
+    openFencePendingEnd,
+    openFenceLexMode,
     inMath: scan.inMath,
     inDetails: scan.inDetails,
   };
