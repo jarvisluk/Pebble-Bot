@@ -49,7 +49,7 @@ func TestPTYInteractiveSecondaryInputAndNoEchoPassword(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		prevSeq := cursors[sess.ID()]
-		time.Sleep(40 * time.Millisecond)
+		time.Sleep(40 * time.Millisecond) // archcheck:allow intentional PTY prompt settle window
 		delta, cursors = mgr.PeekDeltas("slate", "", 4096)
 		if cursors[sess.ID()] == prevSeq {
 			break
