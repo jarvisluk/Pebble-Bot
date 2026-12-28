@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 private struct InlineCacheKey: Hashable {
     let lang: String
     let isDark: Bool
@@ -56,9 +57,98 @@ private struct InlineCacheKey: Hashable {
             && lhs.src == rhs.src
     }
 }
-private let inlineCacheLock = NSLock()
-private var inlineCache: [InlineCacheKey: AttributedString] = [:]
-private let inlineCacheLimit = 4096
+private final class InlineLRUCache: @unchecked Sendable {
+    private struct Node {
+        var key: InlineCacheKey
+        var value: AttributedString
+        var prev: Int
+        var next: Int
+    }
+    private let lock: UnsafeMutablePointer<os_unfair_lock_s>
+    private let limit: Int
+    private var nodes: [Node] = []
+    private var indexByKey: [InlineCacheKey: Int] = [:]
+    private var head: Int = -1
+    private var tail: Int = -1
+    init(limit: Int) {
+        let p = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+        p.initialize(to: os_unfair_lock())
+        self.lock = p
+        self.limit = max(1, limit)
+        self.nodes.reserveCapacity(min(self.limit, 256))
+        self.indexByKey.reserveCapacity(min(self.limit, 256))
+    }
+    deinit {
+        lock.deinitialize(count: 1)
+        lock.deallocate()
+    }
+    private func detach(_ idx: Int) {
+        let p = nodes[idx].prev
+        let n = nodes[idx].next
+        if p != -1 { nodes[p].next = n } else { head = n }
+        if n != -1 { nodes[n].prev = p } else { tail = p }
+        nodes[idx].prev = -1
+        nodes[idx].next = -1
+    }
+    private func pushFront(_ idx: Int) {
+        nodes[idx].prev = -1
+        nodes[idx].next = head
+        if head != -1 { nodes[head].prev = idx } else { tail = idx }
+        head = idx
+    }
+    func get(_ key: InlineCacheKey) -> AttributedString? {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        guard let idx = indexByKey[key] else { return nil }
+        if idx != head {
+            detach(idx)
+            pushFront(idx)
+        }
+        return nodes[idx].value
+    }
+    func set(_ key: InlineCacheKey, value: AttributedString) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        if let idx = indexByKey[key] {
+            nodes[idx].value = value
+            if idx != head {
+                detach(idx)
+                pushFront(idx)
+            }
+            return
+        }
+        if nodes.count < limit {
+            let idx = nodes.count
+            nodes.append(Node(key: key, value: value, prev: -1, next: -1))
+            indexByKey[key] = idx
+            pushFront(idx)
+            return
+        }
+        let evictIdx = tail
+        guard evictIdx != -1 else { return }
+        indexByKey.removeValue(forKey: nodes[evictIdx].key)
+        detach(evictIdx)
+        nodes[evictIdx].key = key
+        nodes[evictIdx].value = value
+        indexByKey[key] = evictIdx
+        pushFront(evictIdx)
+    }
+    func contains(_ key: InlineCacheKey) -> Bool {
+        os_unfair_lock_lock(lock)
+        let hit = indexByKey[key] != nil
+        os_unfair_lock_unlock(lock)
+        return hit
+    }
+    func clear() {
+        os_unfair_lock_lock(lock)
+        indexByKey.removeAll(keepingCapacity: true)
+        nodes.removeAll(keepingCapacity: true)
+        head = -1
+        tail = -1
+        os_unfair_lock_unlock(lock)
+    }
+}
+private let inlineCache = InlineLRUCache(limit: 4096)
 private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
 private let bareURLTrailingPunct: Set<Character> = Set(".,;:!?。，；：！？、）】」』》\"'") // i18n:allow-cjk
 
@@ -113,16 +203,11 @@ private enum SafeInlineTagKind {
 
 extension MarkdownText {
     static func clearInlineCache() {
-        inlineCacheLock.lock()
-        inlineCache.removeAll(keepingCapacity: true)
-        inlineCacheLock.unlock()
+        inlineCache.clear()
     }
     static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool {
         let key = InlineCacheKey(lang: L.lang, isDark: palette.dark, mathSize: Int(mathBaseSize.rounded()), colorTag: colorTag, colorDesc: "", src: src)
-        inlineCacheLock.lock()
-        let hit = inlineCache[key] != nil
-        inlineCacheLock.unlock()
-        return hit
+        return inlineCache.contains(key)
     }
     @inline(__always) private static func isASCIILetterByte(_ b: UInt8) -> Bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
     @inline(__always) private static func asciiLowerByte(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? (b &+ 32) : b }
@@ -496,20 +581,14 @@ extension MarkdownText {
         } else {
             cacheKey = nil
         }
-        if let cacheKey {
-            inlineCacheLock.lock()
-            let cached = inlineCache[cacheKey]
-            inlineCacheLock.unlock()
-            if let cached { return cached }
+        if let cacheKey, let cached = inlineCache.get(cacheKey) {
+            return cached
         }
         if hasNoInlineSyntax(src) {
             var plain = AttributedString(src)
             plain.foregroundColor = baseColor
             if let cacheKey {
-                inlineCacheLock.lock()
-                if inlineCache.count >= inlineCacheLimit { inlineCache.removeAll(keepingCapacity: true) }
-                inlineCache[cacheKey] = plain
-                inlineCacheLock.unlock()
+                inlineCache.set(cacheKey, value: plain)
             }
             return plain
         }
@@ -881,7 +960,7 @@ extension MarkdownText {
                         var padL = AttributedString(" ")
                         padL.backgroundColor = palette.s1
                         result.append(padL)
-                        var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: mathBaseSize)
+                        var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: mathBaseSize, colorTag: colorTag)
                         for run in mathAttr.runs { mathAttr[run.range].backgroundColor = palette.s1 }
                         result.append(mathAttr)
                         var padR = AttributedString(" ")
@@ -981,10 +1060,7 @@ extension MarkdownText {
         }
         flushPlain(upTo: end)
         if let cacheKey {
-            inlineCacheLock.lock()
-            if inlineCache.count >= inlineCacheLimit { inlineCache.removeAll(keepingCapacity: true) }
-            inlineCache[cacheKey] = result
-            inlineCacheLock.unlock()
+            inlineCache.set(cacheKey, value: result)
         }
         return result
     }

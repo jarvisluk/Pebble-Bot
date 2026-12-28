@@ -23,7 +23,7 @@ struct MarkdownText: View {
         case para(String)
     }
     var body: some View {
-        let blocks = Self.parse(text, useCache: !isStreaming); let segments = Self.groupRenderSegments(blocks); let lastSegIdx = segments.count - 1
+        let segments = Self.parseSegments(text, useCache: !isStreaming).segments; let lastSegIdx = segments.count - 1
         VStack(alignment: .leading, spacing: 10) {
             ForEach(segments.indices, id: \.self) { idx in
                 let seg = segments[idx]
@@ -52,7 +52,7 @@ struct MarkdownText: View {
         let fg = color ?? p.text; let fgTag: UInt8 = color == nil ? 1 : 0
         switch b {
         case let .code(lang, body): CodeCard(lang: lang, code: body).equatable()
-        case let .math(expr): MathBlockView(expr: expr, color: fg)
+        case let .math(expr): MathBlockView(expr: expr, color: fg, colorTag: fgTag).equatable()
         case let .details(summary, isOpen, inner):
             DetailsBlockView(summary: summary, initiallyOpen: isOpen) {
                 VStack(alignment: .leading, spacing: 8) {

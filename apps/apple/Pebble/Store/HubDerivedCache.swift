@@ -343,10 +343,15 @@ extension HubStore {
         let pal = Palette.resolved(dark: isDark)
         Task.detached(priority: .utility) {
             for body in toWarm {
-                let blocks = MarkdownText.parse(body, useCache: true)
+                let blocks = MarkdownText.parseSegments(body, useCache: true).blocks
                 for b in blocks {
-                    if case let .code(lang, code) = b {
+                    switch b {
+                    case let .code(lang, code):
                         _ = SyntaxHighlighter.highlight(code, language: lang, palette: pal)
+                    case let .math(expr):
+                        _ = MarkdownText.renderMathAttributed(expr, baseColor: pal.text, baseSize: AppFont.body, displayMode: true, colorTag: 1)
+                    default:
+                        break
                     }
                 }
             }

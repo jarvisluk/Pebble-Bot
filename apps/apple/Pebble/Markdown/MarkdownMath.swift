@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 private let latexSymbols: [Substring: String] = [
     "sum": "∑", "prod": "∏", "coprod": "∐", "int": "∫", "iint": "∬", "oint": "∮", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "varpi": "ϖ", "rho": "ρ", "varrho": "ϱ", "sigma": "σ", "varsigma": "ς", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω", "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Upsilon": "Υ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡", "cong": "≅", "sim": "∼", "simeq": "≃", "propto": "∝", "ll": "≪", "gg": "≫", "prec": "≺", "succ": "≻", "times": "×", "div": "÷", "cdot": "·", "pm": "±", "mp": "∓", "ast": "∗", "star": "⋆", "oplus": "⊕", "otimes": "⊗",
     "odot": "⊙", "bullet": "•", "infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃", "nexists": "∄", "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇", "nsubseteq": "⊈", "cup": "∪", "cap": "∩", "setminus": "∖", "empty": "∅", "emptyset": "∅", "varnothing": "∅", "to": "→", "rightarrow": "→", "leftarrow": "←", "leftrightarrow": "↔", "Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔", "mapsto": "↦", "uparrow": "↑", "downarrow": "↓", "Uparrow": "⇑", "Downarrow": "⇓", "land": "∧", "wedge": "∧", "lor": "∨", "vee": "∨", "lnot": "¬", "neg": "¬", "therefore": "∴", "because": "∵", "implies": "⟹", "iff": "⟺", "dots": "…", "ldots": "…", "cdots": "⋯", "vdots": "⋮", "ddots": "⋱", "angle": "∠", "triangle": "△", "perp": "⊥", "parallel": "∥", "mid": "∣", "degree": "°", "circ": "∘", "prime": "′", "aleph": "ℵ", "hbar": "ℏ", "ell": "ℓ", "Re": "ℜ", "Im": "ℑ", "wp": "℘", "top": "⊤",
@@ -37,11 +38,22 @@ private struct MathRenderCacheKey: Hashable {
     let expr: String
     let sizeKey: Int
     let displayMode: Bool
+    let colorTag: UInt8
     let color: Color
-    func hash(into h: inout Hasher) {
+    let cachedHash: Int
+    init(expr: String, sizeKey: Int, displayMode: Bool, colorTag: UInt8, color: Color) {
+        self.expr = expr
+        self.sizeKey = sizeKey
+        self.displayMode = displayMode
+        self.colorTag = colorTag
+        self.color = color
+        var h = Hasher()
         h.combine(sizeKey)
         h.combine(displayMode)
-        h.combine(color)
+        h.combine(colorTag)
+        if colorTag == 0 {
+            h.combine(color)
+        }
         let utf8 = expr.utf8
         let n = utf8.count
         h.combine(n)
@@ -54,29 +66,125 @@ private struct MathRenderCacheKey: Hashable {
             }
             return true
         } ?? false
-        if !hashed { h.combine(expr) }
+        if !hashed {
+            if n <= 64 {
+                h.combine(expr)
+            } else {
+                for b in utf8.prefix(32) { h.combine(b) }
+                for b in utf8.suffix(32) { h.combine(b) }
+            }
+        }
+        self.cachedHash = h.finalize()
     }
+    func hash(into h: inout Hasher) { h.combine(cachedHash) }
     static func == (lhs: MathRenderCacheKey, rhs: MathRenderCacheKey) -> Bool {
-        lhs.sizeKey == rhs.sizeKey
+        lhs.cachedHash == rhs.cachedHash
+            && lhs.sizeKey == rhs.sizeKey
             && lhs.displayMode == rhs.displayMode
+            && lhs.colorTag == rhs.colorTag
+            && (lhs.colorTag != 0 || lhs.color == rhs.color)
             && lhs.expr == rhs.expr
-            && lhs.color == rhs.color
     }
 }
-private let mathRenderCacheLock = NSLock()
-private var mathRenderCache: [MathRenderCacheKey: AttributedString] = [:]
-private let mathRenderCacheLimit = 1024
-internal func clearMathRenderCache() {
-    mathRenderCacheLock.lock()
-    mathRenderCache.removeAll(keepingCapacity: true)
-    mathRenderCacheLock.unlock()
+private final class MathRenderLRUCache: @unchecked Sendable {
+    private struct Node {
+        var key: MathRenderCacheKey
+        var value: AttributedString
+        var prev: Int
+        var next: Int
+    }
+    private let lock: UnsafeMutablePointer<os_unfair_lock_s>
+    private let limit: Int
+    private var nodes: [Node] = []
+    private var indexByKey: [MathRenderCacheKey: Int] = [:]
+    private var head: Int = -1
+    private var tail: Int = -1
+    init(limit: Int) {
+        let p = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+        p.initialize(to: os_unfair_lock())
+        self.lock = p
+        self.limit = max(1, limit)
+        self.nodes.reserveCapacity(self.limit)
+        self.indexByKey.reserveCapacity(self.limit)
+    }
+    deinit {
+        lock.deinitialize(count: 1)
+        lock.deallocate()
+    }
+    private func detach(_ idx: Int) {
+        let p = nodes[idx].prev
+        let n = nodes[idx].next
+        if p != -1 { nodes[p].next = n } else { head = n }
+        if n != -1 { nodes[n].prev = p } else { tail = p }
+        nodes[idx].prev = -1
+        nodes[idx].next = -1
+    }
+    private func pushFront(_ idx: Int) {
+        nodes[idx].prev = -1
+        nodes[idx].next = head
+        if head != -1 { nodes[head].prev = idx } else { tail = idx }
+        head = idx
+    }
+    func get(_ key: MathRenderCacheKey) -> AttributedString? {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        guard let idx = indexByKey[key] else { return nil }
+        if idx != head {
+            detach(idx)
+            pushFront(idx)
+        }
+        return nodes[idx].value
+    }
+    func set(_ key: MathRenderCacheKey, value: AttributedString) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        if let idx = indexByKey[key] {
+            nodes[idx].value = value
+            if idx != head {
+                detach(idx)
+                pushFront(idx)
+            }
+            return
+        }
+        if nodes.count < limit {
+            let idx = nodes.count
+            nodes.append(Node(key: key, value: value, prev: -1, next: -1))
+            indexByKey[key] = idx
+            pushFront(idx)
+            return
+        }
+        // Evict LRU tail in-place with zero heap node allocation.
+        let evictIdx = tail
+        guard evictIdx != -1 else { return }
+        indexByKey.removeValue(forKey: nodes[evictIdx].key)
+        detach(evictIdx)
+        nodes[evictIdx].key = key
+        nodes[evictIdx].value = value
+        indexByKey[key] = evictIdx
+        pushFront(evictIdx)
+    }
+    func contains(_ key: MathRenderCacheKey) -> Bool {
+        os_unfair_lock_lock(lock)
+        let hit = indexByKey[key] != nil
+        os_unfair_lock_unlock(lock)
+        return hit
+    }
+    func clear() {
+        os_unfair_lock_lock(lock)
+        indexByKey.removeAll(keepingCapacity: true)
+        nodes.removeAll(keepingCapacity: true)
+        head = -1
+        tail = -1
+        os_unfair_lock_unlock(lock)
+    }
 }
-internal func hasCachedMathRender(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false) -> Bool {
-    let key = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, color: baseColor)
-    mathRenderCacheLock.lock()
-    let hit = mathRenderCache[key] != nil
-    mathRenderCacheLock.unlock()
-    return hit
+private let mathRenderCache = MathRenderLRUCache(limit: 1024)
+internal func clearMathRenderCache() {
+    mathRenderCache.clear()
+}
+internal func hasCachedMathRender(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, colorTag: UInt8 = 0) -> Bool {
+    let key = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, colorTag: colorTag, color: baseColor)
+    return mathRenderCache.contains(key)
 }
 internal func resetMathRenderCacheForTesting() {
     clearMathRenderCache()
@@ -134,22 +242,16 @@ extension MarkdownText {
         return (s[contentStart..<end], end)
     }
     private static func wrapSimpleIfNeeded(_ s: String) -> String { let t = s.trimmingCharacters(in: .whitespaces); if t.isEmpty { return "" }; if t.count <= 1 || !hasMathWrapOp(t) { return t }; return "(\(t))" }
-    static func renderMathAttributed(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0) -> AttributedString {
+    static func renderMathAttributed(_ expr: String, baseColor: Color, baseSize: CGFloat = AppFont.body, displayMode: Bool = false, depth: Int = 0, colorTag: UInt8 = 0) -> AttributedString {
         if expr.isEmpty { return AttributedString() }
         if depth > 8 { var a = AttributedString(expr); a.foregroundColor = baseColor; return a }
         if depth == 0 && expr.utf8.count <= 2048 {
-            let cacheKey = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, color: baseColor)
-            mathRenderCacheLock.lock()
-            if let hit = mathRenderCache[cacheKey] {
-                mathRenderCacheLock.unlock()
+            let cacheKey = MathRenderCacheKey(expr: expr, sizeKey: Int((baseSize * 10).rounded()), displayMode: displayMode, colorTag: colorTag, color: baseColor)
+            if let hit = mathRenderCache.get(cacheKey) {
                 return hit
             }
-            mathRenderCacheLock.unlock()
             let result = renderMathAttributedUncached(expr, baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth)
-            mathRenderCacheLock.lock()
-            if mathRenderCache.count >= mathRenderCacheLimit { mathRenderCache.removeAll(keepingCapacity: true) }
-            mathRenderCache[cacheKey] = result
-            mathRenderCacheLock.unlock()
+            mathRenderCache.set(cacheKey, value: result)
             return result
         }
         return renderMathAttributedUncached(expr, baseColor: baseColor, baseSize: baseSize, displayMode: displayMode, depth: depth)
@@ -365,8 +467,13 @@ extension MarkdownText {
     }
 }
 internal enum MathSeg: Equatable { case text(String); case frac(num: String, den: String) }
-struct MathBlockView: View {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var expr: String; var color: Color
+struct MathBlockView: View, Equatable {
+    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var expr: String; var color: Color; var colorTag: UInt8 = 0
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.colorTag == rhs.colorTag
+            && lhs.expr == rhs.expr
+            && (lhs.colorTag != 0 || lhs.color == rhs.color)
+    }
     var body: some View {
         let lines = splitTopLevelLines(expr); let displaySize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); let fracSize = AppFont.scaledPointSize(.secondary, for: dynamicTypeSize)
         ScrollView(.horizontal, showsIndicators: false) {
@@ -377,12 +484,12 @@ struct MathBlockView: View {
                         ForEach(segs.indices, id: \.self) { segIdx in
                             let seg = segs[segIdx]
                             switch seg {
-                            case let .text(sub): Text(MarkdownText.renderMathAttributed(sub, baseColor: color, baseSize: displaySize, displayMode: true))
+                            case let .text(sub): Text(MarkdownText.renderMathAttributed(sub, baseColor: color, baseSize: displaySize, displayMode: true, colorTag: colorTag))
                             case let .frac(num, den):
                                 VStack(spacing: 2) {
-                                    Text(MarkdownText.renderMathAttributed(num, baseColor: color, baseSize: fracSize)).padding(.horizontal, 4)
+                                    Text(MarkdownText.renderMathAttributed(num, baseColor: color, baseSize: fracSize, colorTag: colorTag)).padding(.horizontal, 4)
                                     Rectangle().fill(color.opacity(0.75)).frame(height: 1)
-                                    Text(MarkdownText.renderMathAttributed(den, baseColor: color, baseSize: fracSize)).padding(.horizontal, 4)
+                                    Text(MarkdownText.renderMathAttributed(den, baseColor: color, baseSize: fracSize, colorTag: colorTag)).padding(.horizontal, 4)
                                 }.fixedSize(horizontal: true, vertical: false)
                             }
                         }
