@@ -9,10 +9,104 @@ import androidx.compose.material3.OutlinedButton; import androidx.compose.materi
 import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.BotTagBadge; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.pebbleMoodFor; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.time.Duration; import java.util.UUID; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
 internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMessage> {
     if (messages.none { it.role == "agent_reply" }) return messages
-    val out = ArrayList<ChatMessage>(messages.size)
-    fun hasEarlierSameTurn(beforeIdx: Int, turn: Int, session: String): Boolean { for (i in (beforeIdx - 1) downTo 0) { val m = out[i]; if (m.role != "user" && m.role != "assistant" && m.role != "bot_out" && m.role != "bot_in") { return false }; val ms = m.sessionId.orEmpty(); if (session.isNotEmpty() && ms.isNotEmpty() && ms != session) return false; val mt = m.turn ?: 0; if (mt == turn && (session.isEmpty() || ms == session || m.role == "user")) return true; if (m.role == "user" && (mt > turn || mt == 0)) continue; return false }; return false }
-    for (m in messages) { if (m.role == "agent_reply") { val mTurn = m.turn ?: 0; val mSession = m.sessionId.orEmpty(); if (mTurn <= 0) { out.add(m); continue }; var idx = out.size; while (idx > 0) { val prev = out[idx - 1]; val prevTurn = prev.turn ?: 0; val prevSession = prev.sessionId.orEmpty(); if ((prev.role == "assistant" || prev.role == "bot_out" || prev.role == "bot_in") && prevTurn == mTurn && prevSession == mSession) { idx -= 1; continue }; if (prev.role == "user" && (mSession.isEmpty() || prevSession.isEmpty() || prevSession == mSession)) { if (prev.steered == true) { break }; if (prevTurn > mTurn && (mSession.isEmpty() || prevSession == mSession)) { idx -= 1; continue }; if ((prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(idx - 1, mTurn, mSession)) { idx -= 1; continue } }; break }; out.add(idx, m) } else { out.add(m) } }
-    return out
+    val n = messages.size
+    val out = ArrayList<ChatMessage>(n)
+    val prev = IntArray(n)
+    val next = IntArray(n)
+    var head = -1
+    var tail = -1
+    var moved = false
+    fun hasEarlierSameTurn(startNode: Int, turn: Int, session: String): Boolean {
+        var i = startNode
+        while (i >= 0) {
+            val m = out[i]
+            if (m.role != "user" && m.role != "assistant" && m.role != "bot_out" && m.role != "bot_in") {
+                return false
+            }
+            val ms = m.sessionId.orEmpty()
+            if (session.isNotEmpty() && ms.isNotEmpty() && ms != session) return false
+            val mt = m.turn ?: 0
+            if (mt == turn && (session.isEmpty() || ms == session || m.role == "user")) return true
+            if (m.role == "user" && (mt > turn || mt == 0)) {
+                i = prev[i]
+                continue
+            }
+            return false
+        }
+        return false
+    }
+    for (m in messages) {
+        val cur = out.size
+        out.add(m)
+        if (m.role == "agent_reply") {
+            val mTurn = m.turn ?: 0
+            val mSession = m.sessionId.orEmpty()
+            if (mTurn <= 0) {
+                prev[cur] = tail
+                next[cur] = -1
+                if (tail >= 0) next[tail] = cur else head = cur
+                tail = cur
+                continue
+            }
+            var cursor = tail
+            while (cursor >= 0) {
+                val p = out[cursor]
+                val prevTurn = p.turn ?: 0
+                val prevSession = p.sessionId.orEmpty()
+                if ((p.role == "assistant" || p.role == "bot_out" || p.role == "bot_in") && prevTurn == mTurn && prevSession == mSession) {
+                    cursor = prev[cursor]
+                    continue
+                }
+                if (p.role == "user" && (mSession.isEmpty() || prevSession.isEmpty() || prevSession == mSession)) {
+                    if (p.steered == true) {
+                        break
+                    }
+                    if (prevTurn > mTurn && (mSession.isEmpty() || prevSession == mSession)) {
+                        cursor = prev[cursor]
+                        continue
+                    }
+                    if ((prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(prev[cursor], mTurn, mSession)) {
+                        cursor = prev[cursor]
+                        continue
+                    }
+                }
+                break
+            }
+            if (cursor == tail) {
+                prev[cur] = tail
+                next[cur] = -1
+                if (tail >= 0) next[tail] = cur else head = cur
+                tail = cur
+            } else {
+                moved = true
+                if (cursor < 0) {
+                    prev[cur] = -1
+                    next[cur] = head
+                    if (head >= 0) prev[head] = cur
+                    head = cur
+                } else {
+                    val after = next[cursor]
+                    prev[cur] = cursor
+                    next[cur] = after
+                    next[cursor] = cur
+                    if (after >= 0) prev[after] = cur else tail = cur
+                }
+            }
+        } else {
+            prev[cur] = tail
+            next[cur] = -1
+            if (tail >= 0) next[tail] = cur else head = cur
+            tail = cur
+        }
+    }
+    if (!moved) return out
+    val result = ArrayList<ChatMessage>(n)
+    var c = head
+    while (c >= 0) {
+        result.add(out[c])
+        c = next[c]
+    }
+    return result
 }
 internal fun shouldDisplayAgentReply(ordered: List<ChatMessage>, index: Int): Boolean {
     if (index !in ordered.indices) return false
@@ -376,14 +470,6 @@ private fun CollabEntryPill(
         }
     }
     val entriesBeforeLive = remember(timelineEntries, liveInsertIdx) { if (liveInsertIdx < timelineEntries.size) timelineEntries.subList(0, liveInsertIdx) else timelineEntries }; val entriesAfterLive = remember(timelineEntries, liveInsertIdx) { if (liveInsertIdx < timelineEntries.size) timelineEntries.subList(liveInsertIdx, timelineEntries.size) else emptyList() }
-    val renderOverlay: @Composable (TimelineAnchoredOverlay) -> Unit = { overlay ->
-        when (overlay) {
-            is TimelineAnchoredOverlay.Task -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth(), contentAlignment = Alignment.CenterStart) { SubBotTimelineCard(store = store, botId = botId, task = overlay.task, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
-            is TimelineAnchoredOverlay.Approval -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { ApprovalCardView(store = store, approval = overlay.approval, pal = pal) }
-            is TimelineAnchoredOverlay.Question -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QuestionCardView(store = store, question = overlay.question, pal = pal) }
-            is TimelineAnchoredOverlay.Secret -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { SecretRequestCardView(store = store, request = overlay.secret, showTaskOrigin = true, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
-        }
-    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (onDismissKeyboard != null) Modifier.pointerInput(onDismissKeyboard) { detectTapGestures(onTap = { onDismissKeyboard() }) } else Modifier), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (messagesIsEmpty) {
             item(key = "empty_state", contentType = "empty_state") {
@@ -394,7 +480,7 @@ private fun CollabEntryPill(
         }
         itemsIndexed(items = entriesBeforeLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
             Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                overlayPlan.byRowIndex[idx]?.forEach { overlay -> renderOverlay(overlay) }
+                overlayPlan.byRowIndex[idx]?.forEach { overlay -> TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
                 if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                 when (entry) {
                     is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
@@ -407,7 +493,7 @@ private fun CollabEntryPill(
             itemsIndexed(items = entriesAfterLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
                 val globalIdx = liveInsertIdx + idx
                 Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    overlayPlan.byRowIndex[globalIdx]?.forEach { overlay -> renderOverlay(overlay) }
+                    overlayPlan.byRowIndex[globalIdx]?.forEach { overlay -> TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
                     if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                     when (entry) {
                         is TimelineEntry.Collab -> { CollabEntryPill(store = store, entry = entry, onCollabClick = onCollabClick) }
@@ -417,10 +503,26 @@ private fun CollabEntryPill(
             }
         }
         if (isCompacting) { item(key = "compacting_indicator", contentType = "compacting") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, busy = true); Text(text = store.t("ctxCompactingStatus"), color = p.busyInk, fontSize = PebbleFont.body) } } } else if (liveAnchor != null) { if (liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } } else if (bot?.isBusy == true && liveInsertIdx >= timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot.avatar, color = bot.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
-        overlayPlan.trailing.forEach { overlay -> item(key = overlay.key, contentType = overlay.contentType) { renderOverlay(overlay) } }
+        overlayPlan.trailing.forEach { overlay -> item(key = overlay.key, contentType = overlay.contentType) { TimelineOverlayRow(overlay = overlay, store = store, botId = botId, pal = pal, inDesktopSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) } }
         if (revealedQueue.hasVisible || botWakeups.isNotEmpty()) { item(key = "queued_bubbles", contentType = "queued") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QueuedTray(store = store, items = userQueuedItems, queuedCount = userQueuedCount, queueHeld = queueHeld, running = bot?.isBusy == true || bot?.compacting == true, supportsSteer = bot?.supportsSteer == true, pal = pal, inSidebar = inDesktopSidebar, compact = compact, wakeups = botWakeups, onFireWakeupNow = { id -> store.fireWakeupNow(id, "bot", botId) }, onCancelWakeup = { id -> store.cancelWakeup(id, "bot", botId) }, onResume = { store.resumeBotQueue(botId) }, onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) }, onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) }, onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) }, onError = onQueueError, revealedOverride = revealedQueue) } } }
         if (sendErr.isNotEmpty()) { item(key = "send_err", contentType = "send_err") { Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { StatusTextBanner(text = sendErr, error = true) } } }
         item(key = "bottom_pad", contentType = "spacer") { Spacer(Modifier.height(4.dp)) }
+    }
+}
+@Composable
+private fun TimelineOverlayRow(
+    overlay: TimelineAnchoredOverlay,
+    store: PebbleStore,
+    botId: String,
+    pal: BotAccent,
+    inDesktopSidebar: Boolean,
+    onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit,
+) {
+    when (overlay) {
+        is TimelineAnchoredOverlay.Task -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth(), contentAlignment = Alignment.CenterStart) { SubBotTimelineCard(store = store, botId = botId, task = overlay.task, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
+        is TimelineAnchoredOverlay.Approval -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { ApprovalCardView(store = store, approval = overlay.approval, pal = pal) }
+        is TimelineAnchoredOverlay.Question -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { QuestionCardView(store = store, question = overlay.question, pal = pal) }
+        is TimelineAnchoredOverlay.Secret -> Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) { SecretRequestCardView(store = store, request = overlay.secret, showTaskOrigin = true, inSidebar = inDesktopSidebar, onOpenStageRef = onOpenStageRef) }
     }
 }
 internal sealed class TimelineAnchoredOverlay(val key: String, val contentType: String, val createdAt: String?) {

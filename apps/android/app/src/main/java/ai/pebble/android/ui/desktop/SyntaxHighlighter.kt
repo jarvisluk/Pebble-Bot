@@ -262,6 +262,7 @@ object SyntaxHighlighter {
     )
     private val COMMON_TYPES_MATCHER = WordBucketMatcher(COMMON_TYPES)
     private val DOCKER_KW_MATCHER = WordBucketMatcher(DOCKER_KW, ignoreAsciiCase = true)
+    private val YAML_KEYWORDS_MATCHER = WordBucketMatcher(YAML_KEYWORDS)
 
     private val LANG_ALIASES: Map<String, String> = mapOf(
         "py" to "python", "python" to "python", "python3" to "python", "pyi" to "python",
@@ -553,15 +554,6 @@ object SyntaxHighlighter {
         return sawDigit
     }
 
-    private fun sliceEqualsAny(cs: CharSequence, start: Int, end: Int, set: Set<String>): Boolean {
-        val len = end - start
-        if (len <= 0) return false
-        for (k in set) {
-            if (k.length == len && equalsSlice(cs, start, end, k)) return true
-        }
-        return false
-    }
-
     // --- Tokenizers ---
 
     private fun highlightCLike(code: String, s: SyntaxStyles, cfg: CLikeConfig): AnnotatedString =
@@ -782,7 +774,7 @@ object SyntaxHighlighter {
         val first = code[valStart]
         when {
             first == '"' || first == '\'' -> builder.addStyle(s.string, valStart, valEnd)
-            sliceEqualsAny(code, valStart, valEnd, YAML_KEYWORDS) -> builder.addStyle(s.keyword, valStart, valEnd)
+            YAML_KEYWORDS_MATCHER.matches(code, valStart, valEnd) -> builder.addStyle(s.keyword, valStart, valEnd)
             isNumberSlice(code, valStart, valEnd) -> builder.addStyle(s.number, valStart, valEnd)
         }
     }

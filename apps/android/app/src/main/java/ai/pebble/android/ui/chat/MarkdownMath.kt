@@ -28,15 +28,57 @@ private fun hasLatexOpChar(s: String): Boolean {
 }
 private const val MATH_CACHE_MAX = 256
 private val mathAnnotatedCache = object : LinkedHashMap<MathCacheKey, AnnotatedString>(MATH_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MathCacheKey, AnnotatedString>?): Boolean = size > MATH_CACHE_MAX }
-internal fun readLatexArg(src: String, pos: Int): Pair<String, Int> {
-    var p = pos; while (p < src.length && (src[p] == ' ' || src[p] == '\t')) p += 1; if (p >= src.length) return "" to p; if (src[p] != '{') { if (src[p] == '\\') { var end = p + 1; while (end < src.length && src[end] in 'A'..'Z' || (end < src.length && src[end] in 'a'..'z')) { end += 1 }; if (end == p + 1 && end < src.length) end += 1; return src.substring(p, end) to end }; return src[p].toString() to (p + 1) }; var depth = 0; val start = p + 1; var i = p
-    while (i < src.length) {
-        if (src[i] == '\\' && i + 1 < src.length) { i += 2; continue }
+private class LatexArgCursor {
+    var value: String = ""
+    var next: Int = 0
+}
+private fun readLatexArgInto(src: String, pos: Int, out: LatexArgCursor) {
+    var p = pos
+    val n = src.length
+    while (p < n && (src[p] == ' ' || src[p] == '\t')) p += 1
+    if (p >= n) {
+        out.value = ""
+        out.next = p
+        return
+    }
+    if (src[p] != '{') {
+        if (src[p] == '\\') {
+            var end = p + 1
+            while (end < n && (src[end] in 'A'..'Z' || src[end] in 'a'..'z')) {
+                end += 1
+            }
+            if (end == p + 1 && end < n) end += 1
+            out.value = src.substring(p, end)
+            out.next = end
+            return
+        }
+        out.value = src.substring(p, p + 1)
+        out.next = p + 1
+        return
+    }
+    var depth = 0
+    val start = p + 1
+    var i = p
+    while (i < n) {
+        if (src[i] == '\\' && i + 1 < n) { i += 2; continue }
         if (src[i] == '{') depth += 1
-        else if (src[i] == '}') { depth -= 1; if (depth == 0) return src.substring(start, i) to (i + 1) }
+        else if (src[i] == '}') {
+            depth -= 1
+            if (depth == 0) {
+                out.value = src.substring(start, i)
+                out.next = i + 1
+                return
+            }
+        }
         i += 1
     }
-    return src.substring(start) to src.length
+    out.value = src.substring(start)
+    out.next = n
+}
+internal fun readLatexArg(src: String, pos: Int): Pair<String, Int> {
+    val cur = LatexArgCursor()
+    readLatexArgInto(src, pos, cur)
+    return cur.value to cur.next
 }
 internal fun renderMathAnnotated(expr: String, baseColor: Color, baseSizeSp: Float = PebbleFont.body.value, displayMode: Boolean = false, bgColor: Color? = null, depth: Int = 0, useCache: Boolean = true): AnnotatedString {
     val baseBg = bgColor ?: Color.Unspecified
@@ -69,6 +111,8 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
     val n = expr.length
     var i = 0
     var noCloseBracket = false
+    val argCursor = LatexArgCursor()
+    var fracSubItalic: SpanStyle? = null
     val buf = StringBuilder()
     fun flush() {
         if (buf.isEmpty()) return
@@ -101,15 +145,18 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
             i = end
             if (cmd in latexSizingCmds) continue
             if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac") {
-                val (a1, next1) = readLatexArg(expr, i)
-                val (a2, next2) = readLatexArg(expr, next1)
-                i = next2
+                readLatexArgInto(expr, i, argCursor)
+                val a1 = argCursor.value
+                val next1 = argCursor.next
+                readLatexArgInto(expr, next1, argCursor)
+                val a2 = argCursor.value
+                i = argCursor.next
                 flush()
                 val subSize = maxOf(11f, baseSizeSp * 0.85f)
                 val simpleNum = a1.indexOf('\\') < 0 && a1.indexOf('^') < 0 && a1.indexOf('_') < 0 && a1.indexOf('{') < 0 && a1.indexOf('}') < 0 && a1.indexOf('\n') < 0
                 val simpleDen = a2.indexOf('\\') < 0 && a2.indexOf('^') < 0 && a2.indexOf('_') < 0 && a2.indexOf('{') < 0 && a2.indexOf('}') < 0 && a2.indexOf('\n') < 0
                 if (simpleNum && simpleDen) {
-                    val subItalic = SpanStyle(fontFamily = FontFamily.Serif, fontSize = subSize.sp, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = baseColor, background = baseBg)
+                    val subItalic = fracSubItalic ?: SpanStyle(fontFamily = FontFamily.Serif, fontSize = subSize.sp, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = baseColor, background = baseBg).also { fracSubItalic = it }
                     val numParen = hasLatexOpChar(a1)
                     val denParen = hasLatexOpChar(a2)
                     if (numParen) withStyle(opStyle) { append('(') }
@@ -145,8 +192,9 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
                         noCloseBracket = true
                     }
                 }
-                val (arg, next) = readLatexArg(expr, i)
-                i = next
+                readLatexArgInto(expr, i, argCursor)
+                val arg = argCursor.value
+                i = argCursor.next
                 flush()
                 if (deg != null) {
                     withStyle(MATH_DEG_SPAN) {
@@ -159,15 +207,17 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
                 continue
             }
             if (cmd in latexTextCmds) {
-                val (arg, next) = readLatexArg(expr, i)
-                i = next
+                readLatexArgInto(expr, i, argCursor)
+                val arg = argCursor.value
+                i = argCursor.next
                 flush()
                 withStyle(opStyle) { append(arg) }
                 continue
             }
             if (cmd in latexBoldCmds) {
-                val (arg, next) = readLatexArg(expr, i)
-                i = next
+                readLatexArgInto(expr, i, argCursor)
+                val arg = argCursor.value
+                i = argCursor.next
                 flush()
                 withStyle(MATH_BOLD_SPAN) {
                     appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
@@ -176,8 +226,9 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
             }
             val accent = latexAccents[cmd]
             if (accent != null) {
-                val (arg, next) = readLatexArg(expr, i)
-                i = next
+                readLatexArgInto(expr, i, argCursor)
+                val arg = argCursor.value
+                i = argCursor.next
                 flush()
                 appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
                 withStyle(opStyle) { append(accent) }
@@ -192,8 +243,9 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
             continue
         }
         if (ch == '^' || ch == '_') {
-            val (arg, next) = readLatexArg(expr, i + 1)
-            i = next
+            readLatexArgInto(expr, i + 1, argCursor)
+            val arg = argCursor.value
+            i = argCursor.next
             flush()
             val subSize = maxOf(10f, baseSizeSp * 0.72f)
             withStyle(if (ch == '^') MATH_SUP_SPAN else MATH_SUB_SPAN) {
@@ -202,8 +254,9 @@ private fun AnnotatedString.Builder.appendMathAnnotated(
             continue
         }
         if (ch == '{') {
-            val (arg, next) = readLatexArg(expr, i)
-            i = next
+            readLatexArgInto(expr, i, argCursor)
+            val arg = argCursor.value
+            i = argCursor.next
             flush()
             appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
             continue
@@ -256,6 +309,7 @@ internal fun splitTopLevelFracs(s: String): List<MathSeg> {
     if (n == 0) return emptyList()
     if (s.indexOf("frac") < 0) return listOf(MathSeg.TextSeg(s))
     val segs = ArrayList<MathSeg>(4)
+    val argCursor = LatexArgCursor()
     var textStart = 0
     var i = 0
     while (i < n) {
@@ -267,10 +321,13 @@ internal fun splitTopLevelFracs(s: String): List<MathSeg> {
                 (cmdLen == 5 && (s.regionMatches(i + 1, "dfrac", 0, 5) || s.regionMatches(i + 1, "tfrac", 0, 5)))
             if (isFrac) {
                 if (i > textStart) { segs.add(MathSeg.TextSeg(s.substring(textStart, i))) }
-                val (num, next1) = readLatexArg(s, end)
-                val (den, next2) = readLatexArg(s, next1)
+                readLatexArgInto(s, end, argCursor)
+                val num = argCursor.value
+                val next1 = argCursor.next
+                readLatexArgInto(s, next1, argCursor)
+                val den = argCursor.value
                 segs.add(MathSeg.FracSeg(num, den))
-                i = next2
+                i = argCursor.next
                 textStart = i
                 continue
             }
