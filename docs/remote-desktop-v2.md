@@ -624,7 +624,7 @@ stateDiagram-v2
 四端复用仓库现有原生测试入口：
 - **Go**：`go test ./internal/desktop/... ./internal/channel/... ./internal/protocol/...`
 - **Apple（Swift）**：独立 `@main` 测试 `apps/apple/Tests/DesktopV2ConformanceTests.swift`（新增），直接 `swiftc` 编译执行（与现有 `apps/apple/Tests/DeepLinkRouteTests.swift` 同范式）
-- **Android（Kotlin）**：JUnit 测试 `apps/android/app/src/test/java/ai/pebble/android/DesktopV2ConformanceTest.kt`（新增），运行 `cd apps/android && ./gradlew :app:testDebugUnitTest`
+- **Android（Kotlin）**：JUnit 测试 `apps/android/app/src/test/java/ai/pebble/android/DesktopV2ConformanceTest.kt`（新增），运行 `./scripts/android-gradle.sh :app:testDebugUnitTest`（或 `make android-test`）
 - **Web（TS/JS）**：Node 原生测试 `web/src/lib/desktopV2.test.mjs`（新增），经 `make test-web`（`web/package.json:10`）执行
 
 ### 7.3 服务端故障注入集成测试与仓库验收门禁

@@ -45,9 +45,9 @@ if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   )
 fi
 if [ "$SKIP_TESTS" != "1" ]; then
-  (cd "$ROOT/apps/android" && ./gradlew "${GRADLE_COMMON_ARGS[@]}" :app:testDebugUnitTest)
+  "$ROOT/scripts/android-gradle.sh" "${GRADLE_COMMON_ARGS[@]}" :app:testDebugUnitTest
 fi
-(cd "$ROOT/apps/android" && ./gradlew "${GRADLE_COMMON_ARGS[@]}" :app:assembleRelease)
+"$ROOT/scripts/android-gradle.sh" "${GRADLE_COMMON_ARGS[@]}" :app:assembleRelease
 SRC_APK="$ROOT/apps/android/app/build/outputs/apk/release/app-release.apk"
 if [ ! -f "$SRC_APK" ]; then
   echo "ERROR: expected APK not found at $SRC_APK" >&2

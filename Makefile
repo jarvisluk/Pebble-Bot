@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-ios-ui test-ios-perf test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build build-fast _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web test-ios-ui test-ios-perf test-chat-roundtrip test-chat-apple-e2e test-chat-cross-device e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast android-test regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
 _USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
 _USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
@@ -476,6 +476,9 @@ android-native-debug:
 android-fast:
 	@PEBBLE_ABIS="$(FAST_ABIS)" FORCE_REBUILD="$(FORCE_REBUILD)" ./scripts/build-android-apk.sh fastRelease
 
+android-test:
+	./scripts/android-gradle.sh :app:testDebugUnitTest $(ANDROID_GRADLE_ARGS)
+
 regress-sandbox:
 	./scripts/regression-sandbox.sh $(SANDBOX_ARGS)
 
@@ -570,10 +573,10 @@ test-voice-fast:
 		echo "[apple-voice] skipped (scripts/run-apple-tests.sh or swiftc unavailable)" >"$$log_dir/apple.log"; \
 	fi; \
 	pid_android=""; \
-	if [ -x ./apps/android/gradlew ]; then \
+	if [ -x ./scripts/android-gradle.sh ] && [ -x ./apps/android/gradlew ]; then \
 		(t0=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
 		 rc_an=0; \
-		 (cd apps/android && ./gradlew :app:testDebugUnitTest --tests 'ai.pebble.android.voice.*' --parallel --build-cache --configuration-cache --console=plain) || rc_an=$$?; \
+		 ./scripts/android-gradle.sh :app:testDebugUnitTest --tests 'ai.pebble.android.voice.*' --parallel --build-cache --configuration-cache --console=plain || rc_an=$$?; \
 		 t1=$$(python3 -c 'import time; print(f"{time.monotonic():.3f}")'); \
 		 awk -v s="$$t0" -v e="$$t1" 'BEGIN{printf "[android-voice] %.2fs\n", e-s}'; \
 		 exit "$$rc_an") >"$$log_dir/android.log" 2>&1 & pid_android=$$!; \
@@ -598,4 +601,4 @@ test-voice-ui-apple:
 	./scripts/run-ios-ui-tests.sh --only-testing PebbleUITests/VoiceInputUITests
 
 test-voice-ui-android:
-	cd apps/android && ./gradlew :app:testDebugUnitTest --tests "ai.pebble.android.voice.*" :app:compileDebugAndroidTestKotlin
+	./scripts/android-gradle.sh :app:testDebugUnitTest --tests "ai.pebble.android.voice.*" :app:compileDebugAndroidTestKotlin

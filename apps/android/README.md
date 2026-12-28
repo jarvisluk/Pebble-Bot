@@ -15,17 +15,19 @@
 make android-tunnel
 ```
 
-构建并运行单元测试与 Release APK：
+构建并运行单元测试与 Release APK（统一经仓库根目录受控入口 `./scripts/android-gradle.sh`，内置宿主机并发锁 `/tmp/pebble-android-gradle.lock`）：
 
 ```bash
-cd apps/android
-./gradlew :app:testDebugUnitTest :app:assembleRelease
+./scripts/android-gradle.sh :app:testDebugUnitTest :app:assembleRelease
 ```
 
 或在仓库根目录直接运行：
 
 ```bash
+make android-test
 make android-native
 ```
+
+> 默认禁用 Gradle Daemon 与共享 `KotlinCompileDaemon`（`org.gradle.daemon=false`、`kotlin.compiler.execution.strategy=in-process`、`org.gradle.workers.max=2`），避免多 Worktree 并发构建死锁或内存打爆。独立开发机（如 MBP）可通过 `~/.gradle/gradle.properties`、`apps/android/local.properties`（`pebble.gradle.*`）或环境变量（`PEBBLE_GRADLE_DAEMON=1`、`PEBBLE_KOTLIN_EXECUTION_STRATEGY=daemon`、`PEBBLE_GRADLE_WORKERS=6`）覆盖。
 
 Release APK 产物位于 `apps/android/app/build/outputs/apk/release/app-release.apk`。

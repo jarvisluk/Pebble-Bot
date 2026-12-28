@@ -563,7 +563,7 @@ fi
 
 if has_match '^apps/android/' && [[ -x apps/android/gradlew ]]; then
   if [[ "$FULL_PREPUSH" == "1" ]]; then
-    start_job "android-unit-tests" bash -c 'cd apps/android && ./gradlew testDebugUnitTest --quiet'
+    start_job "android-unit-tests" ./scripts/android-gradle.sh :app:testDebugUnitTest --quiet
   else
     echo "[pre-push] -> skipping Android unit tests (covered by CI verify-android; set PEBBLE_FULL_PREPUSH=1 to run locally)"
   fi
