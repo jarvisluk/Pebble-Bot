@@ -1559,3 +1559,107 @@ func TestCheckpointSessionStructuredFieldsSanitizationAndDistillation(t *testing
 	tbFailIf(t, len(t2.ConfirmedDecisions) < 2, "expected distilled T2 confirmed decisions from oldest T1 blocks, got %+v", t2.ConfirmedDecisions)
 	tbFailIf(t, len(t2.ActiveErrors) < 2, "expected distilled T2 active errors from oldest T1 blocks, got %+v", t2.ActiveErrors)
 }
+
+func TestCompactionGateCliffParity(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	sc := &config.SessionContextConfig{
+		ContextWindowTokens:     200000,
+		SoftCompactThresholdPct: 60,
+		AutoCompactThresholdPct: 75,
+		MinCompactGrowthTokens:  50000,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "claude"},
+	}, sc)
+	defer h.Close()
+
+	// 1. Direct sess.Model on cliff-capped model (claude-haiku-5.5): 200K*75% capped at 90K, soft scaled proportionally to 72K.
+	directSess := state.SessionRecord{
+		ID:                      "ses_cliff_direct",
+		BotID:                   "coder",
+		Model:                   "claude-haiku-5.5",
+		LastContextTokens:       75000,
+		LastContextWindowTokens: 200000,
+	}
+	g := h.EvaluateCompactionGate("coder", "claude", directSess, *sc)
+	tbFailIf(t, g.HardCompactTokens != 90000 || g.SoftCompactTokens != 72000 || g.State != CompactionGateSoftNudge,
+		"direct haiku cliff soft_nudge mismatch: %+v", g)
+
+	directSess.LastContextTokens = 90000
+	g = h.EvaluateCompactionGate("coder", "claude", directSess, *sc)
+	tbFailIf(t, g.HardCompactTokens != 90000 || g.SoftCompactTokens != 72000 || g.State != CompactionGateHardCompact,
+		"direct haiku cliff hard_compact mismatch: %+v", g)
+
+	// 2. Binding-backfilled model when sess.Model == "" and sess.LastContextWindowTokens > 0 is already set.
+	ensured, err := h.store.EnsureActiveSession("coder", "claude", "")
+	tbMust(t, err)
+	tbMust(t, h.store.UpsertHarnessBinding(state.HarnessBinding{
+		OwnerKind:               state.HarnessBindingOwnerSession,
+		OwnerID:                 ensured.ID,
+		Harness:                 "claude",
+		LastModel:               "claude-haiku-5.5",
+		LastContextTokens:       75000,
+		LastContextWindowTokens: 200000,
+		UpdatedAt:               time.Now().UTC().Format(state.FixedWidthUTCFormat),
+	}))
+	backfillSess := state.SessionRecord{
+		ID:                      ensured.ID,
+		BotID:                   "coder",
+		Model:                   "",
+		TurnCount:               1,
+		LastContextTokens:       75000,
+		LastContextWindowTokens: 200000,
+	}
+	g = h.EvaluateCompactionGate("coder", "claude", backfillSess, *sc)
+	tbFailIf(t, g.HardCompactTokens != 90000 || g.SoftCompactTokens != 72000 || g.State != CompactionGateSoftNudge,
+		"binding-backfilled haiku cliff mismatch: %+v", g)
+
+	// 3. Non-cliff model (claude-sonnet-5.5): standard 200K*75%=150K and 200K*60%=120K.
+	sonnetSess := state.SessionRecord{
+		ID:                      "ses_noncliff_sonnet",
+		BotID:                   "coder",
+		Model:                   "claude-sonnet-5.5",
+		LastContextTokens:       125000,
+		LastContextWindowTokens: 200000,
+	}
+	g = h.EvaluateCompactionGate("coder", "claude", sonnetSess, *sc)
+	tbFailIf(t, g.HardCompactTokens != 150000 || g.SoftCompactTokens != 120000 || g.State != CompactionGateSoftNudge,
+		"non-cliff sonnet mismatch: %+v", g)
+}
+
+func TestListBotContextReceiptsForCaller(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "secret", Name: "Secret", Harness: "claude", PrivateSessions: true},
+		{ID: "other", Name: "Other", Harness: "claude"},
+	}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("secret", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	tbMust(t, h.store.InsertContextReceipt(state.ContextReceipt{
+		OwnerKind:   "session",
+		OwnerID:     sess.ID,
+		BotID:       "secret",
+		SessionID:   sess.ID,
+		Turn:        1,
+		Harness:     "claude",
+		ReceiptJSON: "{}",
+	}))
+
+	// Cross-bot caller must be denied on PrivateSessions=true bot.
+	_, err = h.ListBotContextReceiptsForCaller("other", "secret", sess.ID, 10)
+	tbFailIf(t, !errors.Is(err, ErrForbidden), "expected ErrForbidden for cross-bot private receipt list, got %v", err)
+
+	// Self-call succeeds.
+	selfReceipts, err := h.ListBotContextReceiptsForCaller("secret", "secret", sess.ID, 10)
+	tbMust(t, err)
+	tbFailIf(t, len(selfReceipts) != 1, "expected 1 receipt for self-call, got %d", len(selfReceipts))
+
+	// Empty admin caller succeeds.
+	adminReceipts, err := h.ListBotContextReceiptsForCaller("", "secret", sess.ID, 10)
+	tbMust(t, err)
+	tbFailIf(t, len(adminReceipts) != 1, "expected 1 receipt for admin caller, got %d", len(adminReceipts))
+}

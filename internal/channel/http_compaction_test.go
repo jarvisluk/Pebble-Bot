@@ -510,3 +510,102 @@ func TestCompactionEndToEndPebbleAPIClient(t *testing.T) {
 		t.Fatalf("expected HTTP 403 for cross-bot ContextStatus, got %v", err)
 	}
 }
+
+func TestCompactionContextReceiptsPrivateBotACL(t *testing.T) {
+	t.Parallel()
+	const adminTok = "admin-receipts-acl-secret"
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "pebble.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	if err != nil {
+		t.Fatalf("NewMessageStore: %v", err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "claude"})
+	secretWS := filepath.Join(tmp, "secret")
+	otherWS := filepath.Join(tmp, "other")
+	if err := os.MkdirAll(secretWS, 0o755); err != nil {
+		t.Fatalf("mkdir secret: %v", err)
+	}
+	if err := os.MkdirAll(otherWS, 0o755); err != nil {
+		t.Fatalf("mkdir other: %v", err)
+	}
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "pebble.db"),
+		MessagesDir:    filepath.Join(tmp, "messages"),
+		DefaultHarness: "claude",
+		Bots: []config.BotConfig{
+			{ID: "secret", Name: "Secret", Workspace: secretWS, Harness: "claude", Model: "claude-sonnet-4-6", PrivateSessions: true},
+			{ID: "other", Name: "Other", Workspace: otherWS, Harness: "claude", Model: "claude-sonnet-4-6"},
+		},
+	}
+	h := hub.New(cfg, store, msgStore, reg)
+	t.Cleanup(h.Close)
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: adminTok})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+
+	sess, err := store.EnsureActiveSession("secret", "claude", "claude-sonnet-4-6")
+	if err != nil {
+		t.Fatalf("EnsureActiveSession: %v", err)
+	}
+	if err := store.InsertContextReceipt(state.ContextReceipt{
+		OwnerKind:   "session",
+		OwnerID:     sess.ID,
+		BotID:       "secret",
+		SessionID:   sess.ID,
+		Turn:        1,
+		Harness:     "claude",
+		ReceiptJSON: "{}",
+	}); err != nil {
+		t.Fatalf("InsertContextReceipt: %v", err)
+	}
+
+	doGet := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Host = "127.0.0.1:3789"
+		r.Header.Set("Authorization", "Bearer "+adminTok)
+		rec := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(rec, r)
+		return rec
+	}
+
+	// Cross-bot callerBotId on PrivateSessions=true bot -> 403.
+	if rec := doGet("/api/bots/secret/context-receipts?callerBotId=other"); rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-bot callerBotId, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Self callerBotId -> 200 with 1 receipt.
+	rec := doGet("/api/bots/secret/context-receipts?callerBotId=secret")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for self callerBotId, got %d %s", rec.Code, rec.Body.String())
+	}
+	var selfResp struct {
+		Receipts []state.ContextReceipt `json:"receipts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &selfResp); err != nil {
+		t.Fatalf("unmarshal self receipts: %v", err)
+	}
+	if len(selfResp.Receipts) != 1 {
+		t.Fatalf("expected 1 receipt for self callerBotId, got %d", len(selfResp.Receipts))
+	}
+
+	// Admin (no callerBotId) -> 200 with 1 receipt.
+	rec = doGet("/api/bots/secret/context-receipts")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for admin (no callerBotId), got %d %s", rec.Code, rec.Body.String())
+	}
+	var adminResp struct {
+		Receipts []state.ContextReceipt `json:"receipts"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &adminResp); err != nil {
+		t.Fatalf("unmarshal admin receipts: %v", err)
+	}
+	if len(adminResp.Receipts) != 1 {
+		t.Fatalf("expected 1 receipt for admin, got %d", len(adminResp.Receipts))
+	}
+}
