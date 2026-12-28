@@ -370,14 +370,20 @@ func normalizeRemoteAgentError(errMsg string) string {
 	}
 	return cmp.Or(msg, "remote task failed")
 }
-func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask, bot config.BotConfig, permMode, hubURL string, extraEnv map[string]string, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, isFollowUp bool, dispatchSeq int64, excludeEventSeqs map[int64]bool) (*harness.TurnResult, error) {
+type remoteTaskReceiptMeta struct {
+	sysPromptAppend          string
+	subagentContractIncluded bool
+	projectMemoryInjected    bool
+}
+
+func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask, bot config.BotConfig, permMode, hubURL string, extraEnv map[string]string, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, isFollowUp bool, dispatchSeq int64, excludeEventSeqs map[int64]bool) (*harness.TurnResult, remoteTaskReceiptMeta, error) {
 	brainNodeID := strings.TrimSpace(task.DeviceID)
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
 	if hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" {
 		brainNodeID = strings.TrimSpace(placementRec.Decision.BrainPeerID)
 	}
 	if _, err := h.validateRemoteAgentNode(brainNodeID); err != nil {
-		return nil, err
+		return nil, remoteTaskReceiptMeta{}, err
 	}
 	bridge, existed := h.getOrCreateRemoteBridge(task.ID, brainNodeID, bot, permMode, dispatchSeq)
 	remoteExec := h.remoteExecutorForExecution(brainNodeID)
@@ -405,12 +411,14 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	}
 	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
 	var sysPromptParts []string
+	var subagentContractIncluded bool
 	if !isComputerUse && task != nil {
 		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
 			sysPromptParts = append(sysPromptParts, plat)
 		}
 		if contract := extractSubagentContractSection(bot.Workspace, maxSubagentContractRunes); contract != "" {
 			sysPromptParts = append(sysPromptParts, contract)
+			subagentContractIncluded = true
 		}
 	}
 	if hasPlacement && placementRec.Decision.IsSplit() {
@@ -419,6 +427,11 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		}
 	}
 	sysPromptAppend, contextSummary := strings.Join(sysPromptParts, "\n\n"), ""
+	receiptMeta := remoteTaskReceiptMeta{
+		sysPromptAppend:          sysPromptAppend,
+		subagentContractIncluded: subagentContractIncluded,
+		projectMemoryInjected:    false,
+	}
 	if !isFollowUp && strings.TrimSpace(task.RuntimeSessionID) == "" {
 		contextSummary = h.buildRemoteContextSummary(bot, isComputerUse)
 		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
@@ -573,13 +586,13 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 				rtID = strings.TrimSpace(res.SessionID)
 			}
 			progressTracker.flush(rtID)
-			return nil, errTaskShutdownRecoverable
+			return nil, receiptMeta, errTaskShutdownRecoverable
 		}
 	}
 	if trackInFlight {
 		h.clearInFlightRun(runID, false)
 	}
-	return res, err
+	return res, receiptMeta, err
 }
 func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 	seen := make(map[string]bool, len(activeTaskIDs))
