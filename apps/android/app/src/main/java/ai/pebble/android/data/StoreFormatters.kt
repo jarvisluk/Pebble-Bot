@@ -53,6 +53,172 @@ fun resolveActiveThinkingMatch(
     return null
 }
 fun formatCompactModelName(rawModel: String, fallback: String): String { val trimmed = fastTrim(rawModel); if (trimmed.isEmpty()) return fallback; val slashIdx = trimmed.lastIndexOf('/'); val withoutProvider = if (slashIdx >= 0) { fastTrim(trimmed.substring(slashIdx + 1)).ifEmpty { trimmed } } else { trimmed }; val stripped = fastTrim(stripModelDateSuffix(withoutProvider)); return stripped.ifEmpty { fallback } }
+enum class ModelLogoVendor {
+    GOOGLE,
+    ANTHROPIC,
+    OPENAI,
+    DEEPSEEK,
+    XAI,
+    QWEN,
+    KIMI,
+    GLM,
+    MINIMAX,
+    META,
+    MISTRAL,
+}
+private class ModelVendorPrefixSpec(
+    val vendor: ModelLogoVendor,
+    val routeTokens: List<String>,
+    val prefixes: List<String>,
+)
+private val HARNESS_LOGO_VENDORS: Map<String, ModelLogoVendor> = mapOf(
+    "agy" to ModelLogoVendor.GOOGLE,
+    "claude" to ModelLogoVendor.ANTHROPIC,
+    "codex" to ModelLogoVendor.OPENAI,
+    "dsh" to ModelLogoVendor.DEEPSEEK,
+    "grok" to ModelLogoVendor.XAI,
+)
+private val MODEL_VENDOR_PREFIX_SPECS: List<ModelVendorPrefixSpec> = listOf(
+    ModelVendorPrefixSpec(ModelLogoVendor.GOOGLE, listOf("google", "google-ai", "google-vertex", "vertex", "gemini", "antigravity", "agy"), listOf("google ai", "google", "gemini")),
+    ModelVendorPrefixSpec(ModelLogoVendor.ANTHROPIC, listOf("anthropic", "claude"), listOf("anthropic", "claude")),
+    ModelVendorPrefixSpec(ModelLogoVendor.OPENAI, listOf("openai", "chatgpt", "codex"), listOf("openai", "chatgpt")),
+    ModelVendorPrefixSpec(ModelLogoVendor.DEEPSEEK, listOf("deepseek", "deepseek-ai", "dsh"), listOf("deepseek ai", "deepseek")),
+    ModelVendorPrefixSpec(ModelLogoVendor.XAI, listOf("xai", "x-ai", "grok"), listOf("xai", "x-ai", "grok")),
+    ModelVendorPrefixSpec(ModelLogoVendor.QWEN, listOf("qwen", "alibaba", "dashscope", "aliyun"), listOf("alibaba", "qwen")),
+    ModelVendorPrefixSpec(ModelLogoVendor.KIMI, listOf("kimi", "moonshot", "moonshotai", "moonshot-ai"), listOf("moonshotai", "moonshot ai", "moonshot", "kimi")),
+    ModelVendorPrefixSpec(ModelLogoVendor.GLM, listOf("glm", "zhipu", "zhipuai", "z-ai", "zai", "bigmodel"), listOf("zhipuai", "zhipu ai", "zhipu", "z.ai", "z-ai", "glm")),
+    ModelVendorPrefixSpec(ModelLogoVendor.MINIMAX, listOf("minimax", "minimax-ai"), listOf("minimax ai", "minimax")),
+    ModelVendorPrefixSpec(ModelLogoVendor.META, listOf("meta", "meta-llama", "llama"), listOf("meta", "llama")),
+    ModelVendorPrefixSpec(ModelLogoVendor.MISTRAL, listOf("mistral", "mistralai"), listOf("mistralai", "mistral ai", "mistral")),
+)
+private val MODEL_VENDOR_SPEC_BY_ID: Map<ModelLogoVendor, ModelVendorPrefixSpec> = MODEL_VENDOR_PREFIX_SPECS.associateBy { it.vendor }
+fun resolveHarnessLogoVendor(harnessId: String?): ModelLogoVendor? {
+    val key = asciiLowercase(fastTrim(harnessId.orEmpty()))
+    if (key.isEmpty()) return null
+    return HARNESS_LOGO_VENDORS[key]
+}
+private fun isModelPrefixSeparator(c: Char): Boolean = c == ' ' || c == '-' || c == '_' || c == ':' || c == '/'
+private fun isSafeCompactModelRemainder(candidate: String): Boolean {
+    var core = fastTrim(candidate)
+    if (core.isEmpty()) return false
+    while (core.endsWith(')')) {
+        val openIdx = core.lastIndexOf('(')
+        if (openIdx < 0) break
+        core = fastTrim(core.substring(0, openIdx))
+    }
+    if (core.isEmpty()) return false
+    var letters = 0
+    var digits = 0
+    var hasDigitDotDigit = false
+    val len = core.length
+    for (i in 0 until len) {
+        val c = core[i]
+        when {
+            c in 'A'..'Z' || c in 'a'..'z' -> letters += 1
+            c in '0'..'9' -> digits += 1
+            c == '.' && i > 0 && i + 1 < len -> {
+                if (core[i - 1] in '0'..'9' && core[i + 1] in '0'..'9') {
+                    hasDigitDotDigit = true
+                }
+            }
+            c.code >= 0x80 && c.isLetter() -> letters += 1
+        }
+    }
+    if (letters + digits < 2) return false
+    if (letters == 0) return hasDigitDotDigit
+    return true
+}
+private fun matchModelPrefixAtStart(text: String, lower: String, prefix: String): String? {
+    val pLen = prefix.length
+    if (text.length < pLen || !lower.startsWith(prefix)) return null
+    if (text.length == pLen) return ""
+    val nextChar = text[pLen]
+    if (!isModelPrefixSeparator(nextChar) && nextChar !in '0'..'9') return null
+    var idx = pLen
+    while (idx < text.length && isModelPrefixSeparator(text[idx])) {
+        idx += 1
+    }
+    return fastTrim(text.substring(idx))
+}
+private fun findModelVendorByRouteSegments(
+    segments: List<String>,
+    restrictedSpec: ModelVendorPrefixSpec?,
+): ModelVendorPrefixSpec? {
+    val candidates = if (restrictedSpec != null) listOf(restrictedSpec) else MODEL_VENDOR_PREFIX_SPECS
+    for (i in 0 until candidates.size) {
+        val spec = candidates[i]
+        for (j in 0 until segments.size) {
+            if (segments[j] in spec.routeTokens) return spec
+        }
+    }
+    return null
+}
+private fun findModelVendorByLabelPrefix(
+    text: String,
+    restrictedSpec: ModelVendorPrefixSpec?,
+): ModelVendorPrefixSpec? {
+    val lower = asciiLowercase(text)
+    val candidates = if (restrictedSpec != null) listOf(restrictedSpec) else MODEL_VENDOR_PREFIX_SPECS
+    for (i in 0 until candidates.size) {
+        val spec = candidates[i]
+        for (j in 0 until spec.prefixes.size) {
+            if (matchModelPrefixAtStart(text, lower, spec.prefixes[j]) != null) return spec
+        }
+    }
+    return null
+}
+fun formatCompactModelLabelWithLogo(rawOrLabel: String?, harnessId: String?): String {
+    val vendor = resolveHarnessLogoVendor(harnessId) ?: return fastTrim(rawOrLabel.orEmpty())
+    return formatCompactModelLabelWithLogo(rawOrLabel, hasVendorLogo = true, logoVendor = vendor)
+}
+fun formatCompactModelLabelWithLogo(
+    rawOrLabel: String?,
+    hasVendorLogo: Boolean,
+    logoVendor: ModelLogoVendor? = null,
+): String {
+    val trimmed = fastTrim(rawOrLabel.orEmpty())
+    if (trimmed.isEmpty()) return ""
+    var activeSpec: ModelVendorPrefixSpec? = logoVendor?.let { MODEL_VENDOR_SPEC_BY_ID[it] }
+    val allowed = if (logoVendor != null) activeSpec != null else hasVendorLogo
+    if (!allowed) return trimmed
+
+    var current = trimmed
+    if (current.contains('/')) {
+        val (prefix, tail) = splitModelRoutePrefix(current)
+        if (prefix.isNotEmpty() && tail.isNotEmpty()) {
+            val segments = prefix.split('/').map { asciiLowercase(fastTrim(it)) }.filter { it.isNotEmpty() }
+            val matched = findModelVendorByRouteSegments(segments, activeSpec) ?: findModelVendorByLabelPrefix(tail, activeSpec)
+            if (matched != null) {
+                activeSpec = matched
+                val normalizedTail = if (tail.contains(' ')) tail else humanizeModelSlug(tail)
+                if (isSafeCompactModelRemainder(normalizedTail)) {
+                    current = normalizedTail
+                }
+            }
+        }
+    }
+
+    for (pass in 0 until 3) {
+        val lower = asciiLowercase(current)
+        val candidates = if (activeSpec != null) listOf(activeSpec) else MODEL_VENDOR_PREFIX_SPECS
+        var stripped = false
+        for (i in 0 until candidates.size) {
+            val spec = candidates[i]
+            for (j in 0 until spec.prefixes.size) {
+                val remainder = matchModelPrefixAtStart(current, lower, spec.prefixes[j]) ?: continue
+                if (isSafeCompactModelRemainder(remainder)) {
+                    activeSpec = spec
+                    current = remainder
+                    stripped = true
+                }
+                break
+            }
+            if (stripped) break
+        }
+        if (!stripped) break
+    }
+    return current
+}
 val THINKING_LEVEL_ORDER = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max"); private val THINKING_LEVEL_DEFAULT_PREFERENCE = listOf("high", "medium", "low", "xhigh", "max", "minimal", "off")
 @Immutable data class ModelVariant(val level: String, val modelId: String)
 @Immutable data class GroupedModel(val id: String, val hasVariants: Boolean, val variants: List<ModelVariant>, val defaultModelId: String)

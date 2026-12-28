@@ -829,6 +829,187 @@ func humanizeModelSlug(_ rawModel: String) -> String {
     if !ctxSuffix.isEmpty { out += " (\(ctxSuffix.uppercased()))" }; return out.isEmpty ? tail : out
 }
 func formatModelDisplayName(_ rawModel: String, displayNames: [String: String]? = nil, stripThinking: Bool = false) -> String { let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return "" }; if let direct = displayNames?[trimmed]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty { return stripThinking ? stripParenthesizedThinkingLevel(direct) : direct }; return humanizeModelSlug(trimmed) }
+enum ModelLogoVendor: String, Equatable, CaseIterable {
+    case google
+    case anthropic
+    case openai
+    case deepseek
+    case xai
+    case qwen
+    case kimi
+    case glm
+    case minimax
+    case meta
+    case mistral
+}
+private struct ModelVendorPrefixSpec {
+    let vendor: ModelLogoVendor
+    let routeTokens: [String]
+    let prefixes: [String]
+}
+private let harnessLogoVendors: [String: ModelLogoVendor] = [
+    "agy": .google,
+    "claude": .anthropic,
+    "codex": .openai,
+    "dsh": .deepseek,
+    "grok": .xai,
+]
+private let modelVendorPrefixSpecs: [ModelVendorPrefixSpec] = [
+    ModelVendorPrefixSpec(vendor: .google, routeTokens: ["google", "google-ai", "google-vertex", "vertex", "gemini", "antigravity", "agy"], prefixes: ["google ai", "google", "gemini"]),
+    ModelVendorPrefixSpec(vendor: .anthropic, routeTokens: ["anthropic", "claude"], prefixes: ["anthropic", "claude"]),
+    ModelVendorPrefixSpec(vendor: .openai, routeTokens: ["openai", "chatgpt", "codex"], prefixes: ["openai", "chatgpt"]),
+    ModelVendorPrefixSpec(vendor: .deepseek, routeTokens: ["deepseek", "deepseek-ai", "dsh"], prefixes: ["deepseek ai", "deepseek"]),
+    ModelVendorPrefixSpec(vendor: .xai, routeTokens: ["xai", "x-ai", "grok"], prefixes: ["xai", "x-ai", "grok"]),
+    ModelVendorPrefixSpec(vendor: .qwen, routeTokens: ["qwen", "alibaba", "dashscope", "aliyun"], prefixes: ["alibaba", "qwen"]),
+    ModelVendorPrefixSpec(vendor: .kimi, routeTokens: ["kimi", "moonshot", "moonshotai", "moonshot-ai"], prefixes: ["moonshotai", "moonshot ai", "moonshot", "kimi"]),
+    ModelVendorPrefixSpec(vendor: .glm, routeTokens: ["glm", "zhipu", "zhipuai", "z-ai", "zai", "bigmodel"], prefixes: ["zhipuai", "zhipu ai", "zhipu", "z.ai", "z-ai", "glm"]),
+    ModelVendorPrefixSpec(vendor: .minimax, routeTokens: ["minimax", "minimax-ai"], prefixes: ["minimax ai", "minimax"]),
+    ModelVendorPrefixSpec(vendor: .meta, routeTokens: ["meta", "meta-llama", "llama"], prefixes: ["meta", "llama"]),
+    ModelVendorPrefixSpec(vendor: .mistral, routeTokens: ["mistral", "mistralai"], prefixes: ["mistralai", "mistral ai", "mistral"]),
+]
+private let modelVendorSpecById: [ModelLogoVendor: ModelVendorPrefixSpec] = Dictionary(uniqueKeysWithValues: modelVendorPrefixSpecs.map { ($0.vendor, $0) })
+func resolveHarnessLogoVendor(_ harnessId: String?) -> ModelLogoVendor? {
+    let key = (harnessId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !key.isEmpty else { return nil }
+    return harnessLogoVendors[key]
+}
+@inline(__always)
+private func isModelPrefixSeparatorByte(_ b: UInt8) -> Bool {
+    b == 0x20 || b == 0x2D || b == 0x5F || b == 0x3A || b == 0x2F // ' ', '-', '_', ':', '/'
+}
+private func isSafeCompactModelRemainder(_ candidate: String) -> Bool {
+    var core = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !core.isEmpty else { return false }
+    while core.hasSuffix(")"), let openIdx = core.lastIndex(of: "(") {
+        core = String(core[..<openIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    guard !core.isEmpty else { return false }
+    var letters = 0
+    var digits = 0
+    var hasDigitDotDigit = false
+    let scalars = Array(core.unicodeScalars)
+    for i in scalars.indices {
+        let sc = scalars[i]
+        if (sc.value >= 0x41 && sc.value <= 0x5A) || (sc.value >= 0x61 && sc.value <= 0x7A) {
+            letters += 1
+        } else if sc.value >= 0x30 && sc.value <= 0x39 {
+            digits += 1
+        } else if sc.value == 0x2E, i > 0, i + 1 < scalars.count {
+            let prev = scalars[i - 1].value
+            let next = scalars[i + 1].value
+            if prev >= 0x30 && prev <= 0x39 && next >= 0x30 && next <= 0x39 {
+                hasDigitDotDigit = true
+            }
+        } else if sc.value >= 0x80 && CharacterSet.letters.contains(sc) {
+            letters += 1
+        }
+    }
+    if letters + digits < 2 { return false }
+    if letters == 0 { return hasDigitDotDigit }
+    return true
+}
+private func matchModelPrefixAtStart(_ text: String, lower: String, prefix: String) -> String? {
+    let pUtf8 = prefix.utf8
+    let lUtf8 = lower.utf8
+    let tUtf8 = text.utf8
+    let pCount = pUtf8.count
+    guard tUtf8.count >= pCount, lUtf8.count == tUtf8.count else {
+        guard lower.hasPrefix(prefix), text.count >= prefix.count else { return nil }
+        if text.count == prefix.count { return "" }
+        let afterIdx = text.index(text.startIndex, offsetBy: prefix.count)
+        guard let nextByte = text[afterIdx].asciiValue,
+              isModelPrefixSeparatorByte(nextByte) || isASCIIDigit(nextByte) else { return nil }
+        var idx = afterIdx
+        while idx < text.endIndex, let b = text[idx].asciiValue, isModelPrefixSeparatorByte(b) {
+            idx = text.index(after: idx)
+        }
+        return String(text[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var pi = pUtf8.startIndex
+    var li = lUtf8.startIndex
+    while pi < pUtf8.endIndex {
+        if lUtf8[li] != pUtf8[pi] { return nil }
+        pi = pUtf8.index(after: pi)
+        li = lUtf8.index(after: li)
+    }
+    if tUtf8.count == pCount { return "" }
+    let afterIdx = tUtf8.index(tUtf8.startIndex, offsetBy: pCount)
+    let nextByte = tUtf8[afterIdx]
+    guard isModelPrefixSeparatorByte(nextByte) || isASCIIDigit(nextByte) else { return nil }
+    var idx = afterIdx
+    while idx < tUtf8.endIndex && isModelPrefixSeparatorByte(tUtf8[idx]) {
+        idx = tUtf8.index(after: idx)
+    }
+    return String(text[idx...]).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+private func findModelVendorByRouteSegments(_ segments: [String], restrictedSpec: ModelVendorPrefixSpec?) -> ModelVendorPrefixSpec? {
+    let candidates = restrictedSpec.map { [$0] } ?? modelVendorPrefixSpecs
+    for spec in candidates {
+        for seg in segments where spec.routeTokens.contains(seg) { return spec }
+    }
+    return nil
+}
+private func findModelVendorByLabelPrefix(_ text: String, restrictedSpec: ModelVendorPrefixSpec?) -> ModelVendorPrefixSpec? {
+    let lower = text.lowercased()
+    let candidates = restrictedSpec.map { [$0] } ?? modelVendorPrefixSpecs
+    for spec in candidates {
+        for prefix in spec.prefixes where matchModelPrefixAtStart(text, lower: lower, prefix: prefix) != nil {
+            return spec
+        }
+    }
+    return nil
+}
+func formatCompactModelLabelWithLogo(_ rawOrLabel: String, harnessId: String?) -> String {
+    guard let vendor = resolveHarnessLogoVendor(harnessId) else {
+        return rawOrLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return formatCompactModelLabelWithLogo(rawOrLabel, hasVendorLogo: true, logoVendor: vendor)
+}
+func formatCompactModelLabelWithLogo(_ rawOrLabel: String, hasVendorLogo: Bool, logoVendor: ModelLogoVendor? = nil) -> String {
+    let trimmed = rawOrLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    var activeSpec: ModelVendorPrefixSpec? = logoVendor.flatMap { modelVendorSpecById[$0] }
+    let allowed = logoVendor != nil ? (activeSpec != nil) : hasVendorLogo
+    guard allowed else { return trimmed }
+
+    var current = trimmed
+    if current.contains("/") {
+        let split = splitModelRoutePrefix(current)
+        if !split.prefix.isEmpty && !split.tail.isEmpty {
+            let segments = split.prefix
+                .split(separator: "/")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+            if let matched = findModelVendorByRouteSegments(segments, restrictedSpec: activeSpec) ?? findModelVendorByLabelPrefix(split.tail, restrictedSpec: activeSpec) {
+                activeSpec = matched
+                let normalizedTail = split.tail.contains(" ") ? split.tail : humanizeModelSlug(split.tail)
+                if isSafeCompactModelRemainder(normalizedTail) {
+                    current = normalizedTail
+                }
+            }
+        }
+    }
+
+    for _ in 0..<3 {
+        let lower = current.lowercased()
+        let candidates = activeSpec.map { [$0] } ?? modelVendorPrefixSpecs
+        var stripped = false
+        for spec in candidates {
+            for prefix in spec.prefixes {
+                guard let remainder = matchModelPrefixAtStart(current, lower: lower, prefix: prefix) else { continue }
+                if isSafeCompactModelRemainder(remainder) {
+                    activeSpec = spec
+                    current = remainder
+                    stripped = true
+                }
+                break
+            }
+            if stripped { break }
+        }
+        if !stripped { break }
+    }
+    return current
+}
 func resolveGroupDisplayName(_ group: GroupedModel, displayNames: [String: String]? = nil) -> String { if let displayNames { if let direct = displayNames[group.id]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty { return group.hasVariants ? stripParenthesizedThinkingLevel(direct) : direct }; if group.hasVariants { if let defName = displayNames[group.defaultModelId]?.trimmingCharacters(in: .whitespacesAndNewlines), !defName.isEmpty { return stripParenthesizedThinkingLevel(defName) }; for v in group.variants { if let vn = displayNames[v.modelId]?.trimmingCharacters(in: .whitespacesAndNewlines), !vn.isEmpty { return stripParenthesizedThinkingLevel(vn) } } } }; return humanizeModelSlug(group.id) }
 private let isoLock = NSLock(); private var isoParseCache: [String: Date] = [:]; private let isoParseCacheLimit = 2048
 private let isoFracFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()

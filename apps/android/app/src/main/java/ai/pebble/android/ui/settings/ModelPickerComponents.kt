@@ -4,8 +4,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.ExperimentalComposeUiApi; import androidx.compose.ui.Modifier; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.Shape; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.testTagsAsResourceId; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.GroupedModel; import ai.pebble.android.data.HarnessInfo; import ai.pebble.android.data.ModelCatalogRow; import ai.pebble.android.data.ModelVariant; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatCompactModelSummary; import ai.pebble.android.data.formatModelDisplayName; import ai.pebble.android.data.getModelCatalogIndex; import ai.pebble.android.data.pickModelVariant; import ai.pebble.android.data.resolveCatalogForModel
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.stateDescription
 import ai.pebble.android.data.ModelCatalogIndex
 import ai.pebble.android.data.asciiLowercase
+import ai.pebble.android.data.formatCompactModelLabelWithLogo
 import ai.pebble.android.data.resolveActiveThinkingMatch
 import ai.pebble.android.data.resolveHarnessDefaultModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.data.splitModelRoutePrefix; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import java.util.Locale; import kotlinx.coroutines.launch; fun settingsHarnessList(store: PebbleStore): List<HarnessInfo> { val list = store.settings?.harnesses.orEmpty(); return list.ifEmpty { listOf("opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy", "copilot", "kimi", "qwen", "minimax").map { HarnessInfo(id = it, label = it) } } }
 fun installedHarnessList(store: PebbleStore): List<HarnessInfo> = store.settings?.harnesses.orEmpty().filter { it.isAvailableInMesh }; fun harnessLabelForSelection(id: String, store: PebbleStore): String { if (id.isEmpty()) return store.t("notInstalled"); val h = store.settings?.harnesses?.firstOrNull { it.id == id }; val title = h?.title ?: id; return if (h?.isAvailableInMesh == true) title else "$title (${store.t("notInstalled")})" }; fun harnessDisplayLabel(h: HarnessInfo, store: PebbleStore): String = h.title; fun harnessDisplayLabel(rawId: String?, store: PebbleStore): String { val key = rawId?.trim().orEmpty(); if (key.isEmpty()) return ""; return store.settings?.harnesses?.firstOrNull { it.id == key }?.title ?: key }; fun orderedGlobalHarnesses(harnesses: List<HarnessInfo>, defaultHarness: String, models: Map<String, List<String>>): List<HarnessInfo> = buildList { val seen = mutableSetOf<String>(); val anyInstalled = harnesses.any { it.isAvailableInMesh }; fun addUnique(h: HarnessInfo) { if (seen.add(h.id)) add(h) }; harnesses.firstOrNull { it.id == defaultHarness && (!anyInstalled || it.isAvailableInMesh) }?.let(::addUnique); harnesses.filter { !anyInstalled || it.isAvailableInMesh }.forEach(::addUnique); harnesses.filter { !anyInstalled || (it.isAvailableInMesh && !models[it.id].isNullOrEmpty()) }.forEach(::addUnique) }; val MEMORY_KINDS = listOf("fact", "preference", "rule", "decision", "reference", "profile", "procedure", "episode")
@@ -970,6 +973,7 @@ fun HarnessModelInputWithMenu(
     accentColor: Color? = null,
 ) {
     val p = LocalPalette.current
+    val compact = LocalConfiguration.current.screenWidthDp < 600
     var pickerOpen by remember { mutableStateOf(false) }
     val cleanHarness = harness.trim()
     val cleanModel = model.trim()
@@ -1022,13 +1026,23 @@ fun HarnessModelInputWithMenu(
             Text(text = label, color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            val shownModelLabel = remember(display.label, cleanHarness, compact) {
+                if (compact) formatCompactModelLabelWithLogo(display.label, harnessId = cleanHarness) else display.label
+            }
             OutlinedButton(
                 onClick = { pickerOpen = true },
                 shape = PebbleDimens.rowShape,
                 border = BorderStroke(1.dp, p.s2),
                 colors = ButtonDefaults.outlinedButtonColors(containerColor = p.s1, contentColor = p.text),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .semantics {
+                        if (!isFollowing && cleanModel.isNotEmpty()) {
+                            stateDescription = if (harnessTitle.isNotEmpty()) "$harnessTitle · ${display.label}" else display.label
+                        }
+                    },
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1059,7 +1073,7 @@ fun HarnessModelInputWithMenu(
                         }
                         if (cleanModel.isNotEmpty()) {
                             Text(
-                                text = display.label,
+                                text = shownModelLabel,
                                 color = p.text,
                                 fontSize = PebbleFont.secondary,
                                 fontWeight = FontWeight.Medium,

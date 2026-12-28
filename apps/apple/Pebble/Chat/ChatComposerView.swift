@@ -505,22 +505,37 @@ struct ChatComposerView: View {
                     }
                     return nil
                 }()
-                let modelHelpText = [modelDisplay.label, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
+                let fullModelLabel = modelDisplay.label
+                let shortModelLabel = formatCompactModelLabelWithLogo(fullModelLabel, harnessId: effectiveHarness)
+                let hasShortModelLabel = shortModelLabel != fullModelLabel
+                let preferShortModelLabel = hasShortModelLabel && (compact || inDesktopSidebar)
+                let primaryModelLabel = preferShortModelLabel ? shortModelLabel : fullModelLabel
+                let compactNoThinkingLabel = hasShortModelLabel ? shortModelLabel : fullModelLabel
+                let modelHelpText = [fullModelLabel, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
                 let defaultPerm = (hub.settings?.defaultPermissionMode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
                 let showNonDefaultPerm = botPerm == "plan" || (botPerm == "ask" && defaultPerm != "ask")
                 Button { showChatSettings = true } label: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
-                            Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
+                            Text(primaryModelLabel).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
                             if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
                             if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
                             Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                         }
+                        if !preferShortModelLabel && hasShortModelLabel {
+                            HStack(spacing: 6) {
+                                if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
+                                Text(shortModelLabel).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
+                                if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
+                                if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
+                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
+                            }
+                        }
                         if activeThinkingLabel != nil {
                             HStack(spacing: 6) {
                                 if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
-                                Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
+                                Text(compactNoThinkingLabel).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
                                 if showNonDefaultPerm { Text(hub.t("permMode_\(botPerm)")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(botPerm == "plan" ? p.lilacInk : p.text2).padding(.horizontal, 6).padding(.vertical, 2).background(botPerm == "plan" ? p.lilac : p.s1, in: Capsule()).fixedSize() }
                                 Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
                             }
@@ -533,7 +548,7 @@ struct ChatComposerView: View {
                             }
                         }
                     }
-                }.composerModelTriggerButton(onCard: inDesktopSidebar).help(modelHelpText.isEmpty ? hub.t("chatSettings") : modelHelpText).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelDisplay.label).accessibilityIdentifier("chat.composer.modelTrigger")
+                }.composerModelTriggerButton(onCard: inDesktopSidebar).help(modelHelpText.isEmpty ? hub.t("chatSettings") : modelHelpText).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelHelpText.isEmpty ? fullModelLabel : modelHelpText).accessibilityIdentifier("chat.composer.modelTrigger")
                 .task(id: ModelLoadTaskKey(harness: effectiveHarness, rawModel: effectiveRawModel)) {
                     guard hub.isConnected,
                           !effectiveHarness.isEmpty,

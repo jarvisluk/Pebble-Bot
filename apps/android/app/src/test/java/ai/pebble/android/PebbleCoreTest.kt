@@ -1,6 +1,6 @@
 package ai.pebble.android
 import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.BotsResp; import ai.pebble.android.data.CreateBotRequest; import ai.pebble.android.data.CANONICAL_PERMISSION_MODES; import ai.pebble.android.data.CLIENT_PROTOCOL; import ai.pebble.android.data.CacheProbeCancelResp; import ai.pebble.android.data.CacheProbeJob; import ai.pebble.android.data.CacheProfileDeleteResp; import ai.pebble.android.data.CacheWindowProfile; import ai.pebble.android.data.CacheWindowsResponse; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.CompactModelDisplay; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.ContextRotationRecord; import ai.pebble.android.data.ContextStatsSummary; import ai.pebble.android.data.DEFAULT_CONTEXT_WINDOW_TOKENS; import ai.pebble.android.data.HarnessInfo; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.NodeInfo; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingApproval; import ai.pebble.android.data.PendingChatInsert; import ai.pebble.android.data.PendingQuestion; import ai.pebble.android.data.PermissionCapabilities; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.SessionContextConfig; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SettingsData; import ai.pebble.android.data.StageKind
-import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.TaskPlacementView; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.applyBotSessionContextPatch; import ai.pebble.android.data.applyContextRotationToSession; import ai.pebble.android.data.buildPairingLink; import ai.pebble.android.data.clampPermissionModeFor; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.computeContextThermal; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.effectiveNewContextTokens; import ai.pebble.android.data.effectiveSavedTokens; import ai.pebble.android.data.findGroupedModel; import ai.pebble.android.data.formatCacheBounds; import ai.pebble.android.data.formatCacheDurationSec; import ai.pebble.android.data.formatCacheTargetLabel; import ai.pebble.android.data.formatCacheWindowTtl; import ai.pebble.android.data.formatCompactModelName; import ai.pebble.android.data.formatCompactModelSummary; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatModelDisplayName; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.groupModelVariants; import ai.pebble.android.data.humanizeModelSlug; import ai.pebble.android.data.localizedRotationReason
+import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.TaskPlacementView; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.applyBotSessionContextPatch; import ai.pebble.android.data.applyContextRotationToSession; import ai.pebble.android.data.buildPairingLink; import ai.pebble.android.data.clampPermissionModeFor; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.computeContextThermal; import ai.pebble.android.data.countToolCalls; import ai.pebble.android.data.effectiveNewContextTokens; import ai.pebble.android.data.effectiveSavedTokens; import ai.pebble.android.data.findGroupedModel; import ai.pebble.android.data.formatCacheBounds; import ai.pebble.android.data.formatCacheDurationSec; import ai.pebble.android.data.formatCacheTargetLabel; import ai.pebble.android.data.formatCacheWindowTtl; import ai.pebble.android.data.formatCompactModelLabelWithLogo; import ai.pebble.android.data.formatCompactModelName; import ai.pebble.android.data.formatCompactModelSummary; import ai.pebble.android.data.ModelLogoVendor; import ai.pebble.android.data.resolveHarnessLogoVendor; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.data.formatDurationMs; import ai.pebble.android.data.formatTokenSpeed; import ai.pebble.android.data.formatLastMessagePreview; import ai.pebble.android.data.formatModelDisplayName; import ai.pebble.android.data.formatPercent; import ai.pebble.android.data.groupModelVariants; import ai.pebble.android.data.humanizeModelSlug; import ai.pebble.android.data.localizedRotationReason
 import ai.pebble.android.data.mapToJsonObject; import ai.pebble.android.data.maskedPairingLink; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.normalizePermissionMode; import ai.pebble.android.data.normalizeSupportedPermissionModes; import ai.pebble.android.data.pickLastPreviewMessage; import ai.pebble.android.data.pickModelVariant; import ai.pebble.android.data.resolveCatalogForModel; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.data.resolveGroupDisplayName; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.data.splitThinkingLevelSuffix; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.shouldSuppressAgentReplyPreview; import ai.pebble.android.data.stripLinkFragment; import ai.pebble.android.data.supportedPermissionModesFor; import ai.pebble.android.ui.chat.buildChatSettingsPatch; import ai.pebble.android.ui.chat.formatAgentReplyPillMeta; import ai.pebble.android.ui.chat.formatContextFillText; import ai.pebble.android.ui.chat.formatReplyContextMeta; import ai.pebble.android.ui.chat.formatRotationSummary; import kotlinx.serialization.encodeToString; import java.time.Instant; import ai.pebble.android.ui.desktop.BotStageState; import ai.pebble.android.ui.desktop.StageStateOps; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.chat.MarkdownBlock; import ai.pebble.android.ui.chat.MarkdownParser
 import ai.pebble.android.ui.chat.TableAlign; import ai.pebble.android.ui.chat.buildInlineMarkdown; import ai.pebble.android.ui.chat.formatChatErrorPill; import ai.pebble.android.ui.chat.formatChatErrorTitle; import ai.pebble.android.ui.chat.localizeRoutineReceiptText; import ai.pebble.android.ui.chat.parseChatError; import ai.pebble.android.ui.chat.renderMathAnnotated; import ai.pebble.android.ui.theme.PebblePalette; import ai.pebble.android.ui.theme.botColorHex; import ai.pebble.android.ui.theme.pebbleHash; import ai.pebble.android.ui.theme.normalizePebbleAvatar; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertTrue; import org.junit.Test
 class PebbleCoreTest {
@@ -565,5 +565,119 @@ class PebbleCoreTest {
         val acActual = applyContextRotationToSession(oldSess, cleanStart.copy(reason = "auto_compact", newSessionId = "ses_old", estSeedTokens = 0, actualFirstTurnContextTokens = 42_000))!!
         assertEquals(42_000, acActual.lastContextTokens)
         assertEquals(null, acActual.lastCacheTouchAt)
+    }
+
+    @Test fun compactModelLabelWithLogoStripsVendorPrefixesSafely() {
+        assertEquals(ModelLogoVendor.GOOGLE, resolveHarnessLogoVendor("agy"))
+        assertEquals(ModelLogoVendor.ANTHROPIC, resolveHarnessLogoVendor("  CLAUDE "))
+        assertEquals(ModelLogoVendor.OPENAI, resolveHarnessLogoVendor("codex"))
+        assertEquals(ModelLogoVendor.DEEPSEEK, resolveHarnessLogoVendor("dsh"))
+        assertEquals(ModelLogoVendor.XAI, resolveHarnessLogoVendor("grok"))
+        assertEquals(null, resolveHarnessLogoVendor("opencode"))
+        assertEquals(null, resolveHarnessLogoVendor("pi"))
+        assertEquals(null, resolveHarnessLogoVendor("codebuddy"))
+        assertEquals(null, resolveHarnessLogoVendor("qoder"))
+        assertEquals(null, resolveHarnessLogoVendor("trae"))
+        assertEquals(null, resolveHarnessLogoVendor("custom-acp"))
+        assertEquals(null, resolveHarnessLogoVendor(""))
+        assertEquals(null, resolveHarnessLogoVendor(null))
+
+        // Gemini / Google
+        assertEquals("Neon", formatCompactModelLabelWithLogo("Gemini Neon", harnessId = "agy"))
+        assertEquals("Neon (Medium)", formatCompactModelLabelWithLogo("Gemini Neon (Medium)", harnessId = "agy"))
+        assertEquals("4 Neon", formatCompactModelLabelWithLogo("Gemini 4 Neon", harnessId = "agy"))
+        assertEquals("2.5 Pro", formatCompactModelLabelWithLogo("Gemini 2.5 Pro", harnessId = "agy"))
+        assertEquals("2.5 Pro", formatCompactModelLabelWithLogo("Google Gemini 2.5 Pro", harnessId = "agy"))
+        assertEquals("2.5 Pro", formatCompactModelLabelWithLogo("google/gemini-2.5-pro", harnessId = "agy"))
+        assertEquals("2.5 Pro", formatCompactModelLabelWithLogo("openrouter/google/gemini-2.5-pro", hasVendorLogo = true))
+        assertEquals("Gemma 3 27B", formatCompactModelLabelWithLogo("Google Gemma 3 27B", harnessId = "agy"))
+        assertEquals("Gemini", formatCompactModelLabelWithLogo("Gemini", harnessId = "agy"))
+        assertEquals("Gemini (High)", formatCompactModelLabelWithLogo("Gemini (High)", harnessId = "agy"))
+        assertEquals("Gemini 2", formatCompactModelLabelWithLogo("Gemini 2", harnessId = "agy"))
+        assertEquals("Google AI", formatCompactModelLabelWithLogo("Google AI", harnessId = "agy"))
+
+        // Claude / Anthropic
+        assertEquals("Sonnet 4.6", formatCompactModelLabelWithLogo("Claude Sonnet 4.6", harnessId = "claude"))
+        assertEquals("3.7 Sonnet", formatCompactModelLabelWithLogo("Claude 3.7 Sonnet", harnessId = "claude"))
+        assertEquals("Opus 4.6 (High)", formatCompactModelLabelWithLogo("Claude Opus 4.6 (High)", harnessId = "claude"))
+        assertEquals("Sonnet 4.6", formatCompactModelLabelWithLogo("Anthropic Claude Sonnet 4.6", harnessId = "claude"))
+        assertEquals("3.7 Sonnet", formatCompactModelLabelWithLogo("anthropic/claude-3-7-sonnet-20250219", hasVendorLogo = true))
+        assertEquals("Claude", formatCompactModelLabelWithLogo("Claude", harnessId = "claude"))
+
+        // OpenAI / GPT / o3 / Codex
+        assertEquals("GPT-5.4", formatCompactModelLabelWithLogo("OpenAI GPT-5.4", harnessId = "codex"))
+        assertEquals("GPT-5.4", formatCompactModelLabelWithLogo("openai/gpt-5.4", harnessId = "codex"))
+        assertEquals("GPT-5.4", formatCompactModelLabelWithLogo("GPT-5.4", harnessId = "codex"))
+        assertEquals("GPT-5.3 Codex", formatCompactModelLabelWithLogo("GPT-5.3 Codex", harnessId = "codex"))
+        assertEquals("GPT-5.3 Codex", formatCompactModelLabelWithLogo("OpenAI GPT-5.3 Codex", harnessId = "codex"))
+        assertEquals("o3", formatCompactModelLabelWithLogo("OpenAI o3", harnessId = "codex"))
+        assertEquals("o3-mini", formatCompactModelLabelWithLogo("OpenAI o3-mini", harnessId = "codex"))
+        assertEquals("o3", formatCompactModelLabelWithLogo("o3", harnessId = "codex"))
+        assertEquals("o4-mini", formatCompactModelLabelWithLogo("o4-mini", harnessId = "codex"))
+        assertEquals("Codex", formatCompactModelLabelWithLogo("OpenAI Codex", harnessId = "codex"))
+        assertEquals("Codex Mini", formatCompactModelLabelWithLogo("Codex Mini", harnessId = "codex"))
+        assertEquals("4o", formatCompactModelLabelWithLogo("ChatGPT 4o", harnessId = "codex"))
+
+        // DeepSeek
+        assertEquals("R1", formatCompactModelLabelWithLogo("DeepSeek R1", harnessId = "dsh"))
+        assertEquals("V3", formatCompactModelLabelWithLogo("DeepSeek-V3", harnessId = "dsh"))
+        assertEquals("V3.2", formatCompactModelLabelWithLogo("DeepSeek V3.2", harnessId = "dsh"))
+        assertEquals("R1", formatCompactModelLabelWithLogo("deepseek/deepseek-r1", harnessId = "dsh"))
+        assertEquals("V4.1 Flash", formatCompactModelLabelWithLogo("magpie/acer/auto/deepseek-v4.1-flash", harnessId = "dsh"))
+        assertEquals("DeepSeek AI", formatCompactModelLabelWithLogo("DeepSeek AI", harnessId = "dsh"))
+        assertEquals("DeepSeek", formatCompactModelLabelWithLogo("DeepSeek", harnessId = "dsh"))
+
+        // Qwen / Grok / Kimi / GLM / MiniMax / Meta / Mistral
+        assertEquals("3 Coder", formatCompactModelLabelWithLogo("Qwen 3 Coder", hasVendorLogo = true))
+        assertEquals("3 Coder", formatCompactModelLabelWithLogo("Qwen3 Coder", hasVendorLogo = true))
+        assertEquals("Qwen3", formatCompactModelLabelWithLogo("Qwen3", hasVendorLogo = true))
+        assertEquals("Qwen 3", formatCompactModelLabelWithLogo("Qwen 3", hasVendorLogo = true))
+        assertEquals("Qwen 3", formatCompactModelLabelWithLogo("Alibaba Qwen 3", hasVendorLogo = true))
+        assertEquals("3 Coder", formatCompactModelLabelWithLogo("Alibaba Qwen 3 Coder", hasVendorLogo = true))
+        assertEquals("3 Coder", formatCompactModelLabelWithLogo("qwen/qwen-3-coder", hasVendorLogo = true))
+        assertEquals("2.5", formatCompactModelLabelWithLogo("Qwen2.5", hasVendorLogo = true))
+        assertEquals("QwenBot", formatCompactModelLabelWithLogo("QwenBot", hasVendorLogo = true))
+
+        assertEquals("3 Mini", formatCompactModelLabelWithLogo("Grok 3 Mini", harnessId = "grok"))
+        assertEquals("3 Mini", formatCompactModelLabelWithLogo("xAI Grok 3 Mini", harnessId = "grok"))
+        assertEquals("Grok 3", formatCompactModelLabelWithLogo("Grok 3", harnessId = "grok"))
+        assertEquals("Grok 3", formatCompactModelLabelWithLogo("xAI Grok 3", harnessId = "grok"))
+        assertEquals("Grokking", formatCompactModelLabelWithLogo("Grokking", harnessId = "grok"))
+
+        assertEquals("K2", formatCompactModelLabelWithLogo("Kimi K2", hasVendorLogo = true))
+        assertEquals("K2", formatCompactModelLabelWithLogo("Moonshot Kimi K2", hasVendorLogo = true))
+        assertEquals("K2", formatCompactModelLabelWithLogo("moonshot/kimi-k2", hasVendorLogo = true))
+        assertEquals("Kimi", formatCompactModelLabelWithLogo("Kimi", hasVendorLogo = true))
+
+        assertEquals("4.7", formatCompactModelLabelWithLogo("GLM-4.7", hasVendorLogo = true))
+        assertEquals("4.5 Air", formatCompactModelLabelWithLogo("GLM 4.5 Air", hasVendorLogo = true))
+        assertEquals("4.7", formatCompactModelLabelWithLogo("Zhipu GLM-4.7", hasVendorLogo = true))
+        assertEquals("4.7", formatCompactModelLabelWithLogo("zhipu/glm-4.7", hasVendorLogo = true))
+        assertEquals("GLM-4", formatCompactModelLabelWithLogo("GLM-4", hasVendorLogo = true))
+        assertEquals("GLM-4", formatCompactModelLabelWithLogo("Zhipu GLM-4", hasVendorLogo = true))
+
+        assertEquals("M2.5", formatCompactModelLabelWithLogo("MiniMax M2.5", hasVendorLogo = true))
+        assertEquals("MiniMax-01", formatCompactModelLabelWithLogo("MiniMax-01", hasVendorLogo = true))
+        assertEquals("3.3 70B", formatCompactModelLabelWithLogo("Meta Llama 3.3 70B", hasVendorLogo = true))
+        assertEquals("Llama 3", formatCompactModelLabelWithLogo("Meta Llama 3", hasVendorLogo = true))
+        assertEquals("Large 2", formatCompactModelLabelWithLogo("Mistral Large 2", hasVendorLogo = true))
+
+        // Cross-vendor mismatch, generic icon / no logo, unknown models, and empty inputs
+        assertEquals("Claude Sonnet 4.6", formatCompactModelLabelWithLogo("Claude Sonnet 4.6", harnessId = "agy"))
+        assertEquals("Gemini Neon", formatCompactModelLabelWithLogo("Gemini Neon", harnessId = "claude"))
+        assertEquals("Gemini Neon", formatCompactModelLabelWithLogo("Gemini Neon", harnessId = "opencode"))
+        assertEquals("Gemini Neon", formatCompactModelLabelWithLogo("Gemini Neon", harnessId = "custom-acp"))
+        assertEquals("Gemini Neon", formatCompactModelLabelWithLogo("Gemini Neon", hasVendorLogo = false))
+        assertEquals("my-custom-model", formatCompactModelLabelWithLogo("my-custom-model", hasVendorLogo = true))
+        assertEquals("Gemini ---", formatCompactModelLabelWithLogo("Gemini ---", harnessId = "agy"))
+        assertEquals("", formatCompactModelLabelWithLogo("", hasVendorLogo = true))
+        assertEquals("", formatCompactModelLabelWithLogo("   ", hasVendorLogo = true))
+
+        // End-to-end with splitCompactModelDisplay + thinking level
+        val agyCatalog = listOf("gemini-neon-low", "gemini-neon-medium", "gemini-neon-high")
+        val agyNames = mapOf("gemini-neon-medium" to "Gemini Neon (Medium)")
+        val split = splitCompactModelDisplay("gemini-neon-medium", agyCatalog, "Default", agyNames)
+        assertEquals(CompactModelDisplay("Gemini Neon", "medium"), split)
+        assertEquals("Neon", formatCompactModelLabelWithLogo(split.label, harnessId = "agy"))
     }
 }

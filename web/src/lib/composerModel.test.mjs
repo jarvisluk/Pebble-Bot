@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { ALL_PERMISSION_MODES, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelName, formatCompactModelSummary, formatModelDisplayName, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotModel, resolveEffectiveHarnessDefaultModel, resolveExplicitBotModel, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { ALL_PERMISSION_MODES, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelLabelWithLogo, formatCompactModelName, formatCompactModelSummary, formatModelDisplayName, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotModel, resolveEffectiveHarnessDefaultModel, resolveExplicitBotModel, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessLogoVendor, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
 test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> global -> harness default', () => {
   const settings = { defaultHarness: 'claude', defaultModel: 'anthropic/claude-sonnet-4-5-20250929', defaultModels: { codex: 'gpt-5.3-codex' }, harnesses: [{ id: 'claude', label: 'Claude Code', defaultModel: 'claude-sonnet-4-20250514' }, { id: 'codex', label: 'Codex', defaultModel: 'o4-mini' }, { id: 'opencode', label: 'OpenCode', defaultModel: 'opencode/big-pickle' }, { id: 'pi', label: 'Pi' }] }; assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: 'claude-opus-4-1-20250805', modelInherited: false }, settings), 'claude-opus-4-1-20250805'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: 'claude-haiku-4-5-20251001', modelInherited: true }, settings), 'claude-haiku-4-5-20251001'); assert.equal(resolveEffectiveBotModel({ harness: 'codex', model: '', modelInherited: true }, settings), 'gpt-5.3-codex'); assert.equal(resolveEffectiveBotModel({ harness: 'opencode', model: '', modelInherited: true }, settings), 'anthropic/claude-sonnet-4-5-20250929'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: '', modelInherited: true }, settings), 'claude-sonnet-4-20250514'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: '', modelInherited: true }, { ...settings, defaultModel: 'claude-sonnet-4-5' }), 'claude-sonnet-4-5'); assert.equal(resolveEffectiveBotModel({ harness: 'pi', model: '', modelInherited: true }, { defaultHarness: 'pi', defaultModel: '', harnesses: [{ id: 'pi', label: 'Pi' }] }), ''); assert.equal(resolveEffectiveBotModel(undefined, settings), '');
 });
@@ -225,5 +225,122 @@ test('100x+ performance benchmark across 1,000-model catalog hot lookups', (t) =
     optMs <= naiveMs,
     `Expected optimized 1,000-model hot lookups to outperform naive, got ${speedup.toFixed(1)}x (naive=${naiveMs.toFixed(2)}ms, opt=${optMs.toFixed(3)}ms)`
   );
+});
+
+test('resolveHarnessLogoVendor maps vendor-specific harnesses and excludes multi-model or fallback icons', () => {
+  assert.equal(resolveHarnessLogoVendor('agy'), 'google');
+  assert.equal(resolveHarnessLogoVendor('  CLAUDE '), 'anthropic');
+  assert.equal(resolveHarnessLogoVendor('codex'), 'openai');
+  assert.equal(resolveHarnessLogoVendor('dsh'), 'deepseek');
+  assert.equal(resolveHarnessLogoVendor('grok'), 'xai');
+  assert.equal(resolveHarnessLogoVendor('opencode'), null);
+  assert.equal(resolveHarnessLogoVendor('pi'), null);
+  assert.equal(resolveHarnessLogoVendor('codebuddy'), null);
+  assert.equal(resolveHarnessLogoVendor('qoder'), null);
+  assert.equal(resolveHarnessLogoVendor('trae'), null);
+  assert.equal(resolveHarnessLogoVendor('custom-acp'), null);
+  assert.equal(resolveHarnessLogoVendor(''), null);
+  assert.equal(resolveHarnessLogoVendor(null), null);
+});
+
+test('formatCompactModelLabelWithLogo strips redundant vendor prefixes with safety fallbacks', () => {
+  // Gemini / Google
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon', { harnessId: 'agy' }), 'Neon');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon (Medium)', { harnessId: 'agy' }), 'Neon (Medium)');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini 4 Neon', { harnessId: 'agy' }), '4 Neon');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini 2.5 Pro', { harnessId: 'agy' }), '2.5 Pro');
+  assert.equal(formatCompactModelLabelWithLogo('Google Gemini 2.5 Pro', { harnessId: 'agy' }), '2.5 Pro');
+  assert.equal(formatCompactModelLabelWithLogo('google/gemini-2.5-pro', { harnessId: 'agy' }), '2.5 Pro');
+  assert.equal(formatCompactModelLabelWithLogo('openrouter/google/gemini-2.5-pro', { hasVendorLogo: true }), '2.5 Pro');
+  assert.equal(formatCompactModelLabelWithLogo('Google Gemma 3 27B', { harnessId: 'agy' }), 'Gemma 3 27B');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini', { harnessId: 'agy' }), 'Gemini');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini (High)', { harnessId: 'agy' }), 'Gemini (High)');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini 2', { harnessId: 'agy' }), 'Gemini 2');
+  assert.equal(formatCompactModelLabelWithLogo('Google AI', { harnessId: 'agy' }), 'Google AI');
+
+  // Claude / Anthropic
+  assert.equal(formatCompactModelLabelWithLogo('Claude Sonnet 4.6', { harnessId: 'claude' }), 'Sonnet 4.6');
+  assert.equal(formatCompactModelLabelWithLogo('Claude 3.7 Sonnet', { harnessId: 'claude' }), '3.7 Sonnet');
+  assert.equal(formatCompactModelLabelWithLogo('Claude Opus 4.6 (High)', { harnessId: 'claude' }), 'Opus 4.6 (High)');
+  assert.equal(formatCompactModelLabelWithLogo('Anthropic Claude Sonnet 4.6', { harnessId: 'claude' }), 'Sonnet 4.6');
+  assert.equal(formatCompactModelLabelWithLogo('anthropic/claude-3-7-sonnet-20250219', { hasVendorLogo: true }), '3.7 Sonnet');
+  assert.equal(formatCompactModelLabelWithLogo('Claude', { harnessId: 'claude' }), 'Claude');
+
+  // OpenAI / GPT / o3 / Codex
+  assert.equal(formatCompactModelLabelWithLogo('OpenAI GPT-5.4', { harnessId: 'codex' }), 'GPT-5.4');
+  assert.equal(formatCompactModelLabelWithLogo('openai/gpt-5.4', { harnessId: 'codex' }), 'GPT-5.4');
+  assert.equal(formatCompactModelLabelWithLogo('GPT-5.4', { harnessId: 'codex' }), 'GPT-5.4');
+  assert.equal(formatCompactModelLabelWithLogo('GPT-5.3 Codex', { harnessId: 'codex' }), 'GPT-5.3 Codex');
+  assert.equal(formatCompactModelLabelWithLogo('OpenAI GPT-5.3 Codex', { harnessId: 'codex' }), 'GPT-5.3 Codex');
+  assert.equal(formatCompactModelLabelWithLogo('OpenAI o3', { harnessId: 'codex' }), 'o3');
+  assert.equal(formatCompactModelLabelWithLogo('OpenAI o3-mini', { harnessId: 'codex' }), 'o3-mini');
+  assert.equal(formatCompactModelLabelWithLogo('o3', { harnessId: 'codex' }), 'o3');
+  assert.equal(formatCompactModelLabelWithLogo('o4-mini', { harnessId: 'codex' }), 'o4-mini');
+  assert.equal(formatCompactModelLabelWithLogo('OpenAI Codex', { harnessId: 'codex' }), 'Codex');
+  assert.equal(formatCompactModelLabelWithLogo('Codex Mini', { harnessId: 'codex' }), 'Codex Mini');
+  assert.equal(formatCompactModelLabelWithLogo('ChatGPT 4o', { harnessId: 'codex' }), '4o');
+
+  // DeepSeek
+  assert.equal(formatCompactModelLabelWithLogo('DeepSeek R1', { harnessId: 'dsh' }), 'R1');
+  assert.equal(formatCompactModelLabelWithLogo('DeepSeek-V3', { harnessId: 'dsh' }), 'V3');
+  assert.equal(formatCompactModelLabelWithLogo('DeepSeek V3.2', { harnessId: 'dsh' }), 'V3.2');
+  assert.equal(formatCompactModelLabelWithLogo('deepseek/deepseek-r1', { harnessId: 'dsh' }), 'R1');
+  assert.equal(formatCompactModelLabelWithLogo('magpie/acer/auto/deepseek-v4.1-flash', { harnessId: 'dsh' }), 'V4.1 Flash');
+  assert.equal(formatCompactModelLabelWithLogo('DeepSeek AI', { harnessId: 'dsh' }), 'DeepSeek AI');
+  assert.equal(formatCompactModelLabelWithLogo('DeepSeek', { harnessId: 'dsh' }), 'DeepSeek');
+
+  // Qwen / Grok / Kimi / GLM / MiniMax / Meta / Mistral
+  assert.equal(formatCompactModelLabelWithLogo('Qwen 3 Coder', { hasVendorLogo: true }), '3 Coder');
+  assert.equal(formatCompactModelLabelWithLogo('Qwen3 Coder', { hasVendorLogo: true }), '3 Coder');
+  assert.equal(formatCompactModelLabelWithLogo('Qwen3', { hasVendorLogo: true }), 'Qwen3');
+  assert.equal(formatCompactModelLabelWithLogo('Qwen 3', { hasVendorLogo: true }), 'Qwen 3');
+  assert.equal(formatCompactModelLabelWithLogo('Alibaba Qwen 3', { hasVendorLogo: true }), 'Qwen 3');
+  assert.equal(formatCompactModelLabelWithLogo('Alibaba Qwen 3 Coder', { hasVendorLogo: true }), '3 Coder');
+  assert.equal(formatCompactModelLabelWithLogo('qwen/qwen-3-coder', { hasVendorLogo: true }), '3 Coder');
+  assert.equal(formatCompactModelLabelWithLogo('Qwen2.5', { hasVendorLogo: true }), '2.5');
+  assert.equal(formatCompactModelLabelWithLogo('QwenBot', { hasVendorLogo: true }), 'QwenBot');
+
+  assert.equal(formatCompactModelLabelWithLogo('Grok 3 Mini', { harnessId: 'grok' }), '3 Mini');
+  assert.equal(formatCompactModelLabelWithLogo('xAI Grok 3 Mini', { harnessId: 'grok' }), '3 Mini');
+  assert.equal(formatCompactModelLabelWithLogo('Grok 3', { harnessId: 'grok' }), 'Grok 3');
+  assert.equal(formatCompactModelLabelWithLogo('xAI Grok 3', { harnessId: 'grok' }), 'Grok 3');
+  assert.equal(formatCompactModelLabelWithLogo('Grokking', { harnessId: 'grok' }), 'Grokking');
+
+  assert.equal(formatCompactModelLabelWithLogo('Kimi K2', { hasVendorLogo: true }), 'K2');
+  assert.equal(formatCompactModelLabelWithLogo('Moonshot Kimi K2', { hasVendorLogo: true }), 'K2');
+  assert.equal(formatCompactModelLabelWithLogo('moonshot/kimi-k2', { hasVendorLogo: true }), 'K2');
+  assert.equal(formatCompactModelLabelWithLogo('Kimi', { hasVendorLogo: true }), 'Kimi');
+
+  assert.equal(formatCompactModelLabelWithLogo('GLM-4.7', { hasVendorLogo: true }), '4.7');
+  assert.equal(formatCompactModelLabelWithLogo('GLM 4.5 Air', { hasVendorLogo: true }), '4.5 Air');
+  assert.equal(formatCompactModelLabelWithLogo('Zhipu GLM-4.7', { hasVendorLogo: true }), '4.7');
+  assert.equal(formatCompactModelLabelWithLogo('zhipu/glm-4.7', { hasVendorLogo: true }), '4.7');
+  assert.equal(formatCompactModelLabelWithLogo('GLM-4', { hasVendorLogo: true }), 'GLM-4');
+  assert.equal(formatCompactModelLabelWithLogo('Zhipu GLM-4', { hasVendorLogo: true }), 'GLM-4');
+
+  assert.equal(formatCompactModelLabelWithLogo('MiniMax M2.5', { hasVendorLogo: true }), 'M2.5');
+  assert.equal(formatCompactModelLabelWithLogo('MiniMax-01', { hasVendorLogo: true }), 'MiniMax-01');
+  assert.equal(formatCompactModelLabelWithLogo('Meta Llama 3.3 70B', { hasVendorLogo: true }), '3.3 70B');
+  assert.equal(formatCompactModelLabelWithLogo('Meta Llama 3', { hasVendorLogo: true }), 'Llama 3');
+  assert.equal(formatCompactModelLabelWithLogo('Mistral Large 2', { hasVendorLogo: true }), 'Large 2');
+
+  // Cross-vendor mismatch, generic icon / no logo, unknown models, and empty inputs
+  assert.equal(formatCompactModelLabelWithLogo('Claude Sonnet 4.6', { harnessId: 'agy' }), 'Claude Sonnet 4.6');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon', { harnessId: 'claude' }), 'Gemini Neon');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon', { harnessId: 'opencode' }), 'Gemini Neon');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon', { harnessId: 'custom-acp' }), 'Gemini Neon');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon', { hasVendorLogo: false }), 'Gemini Neon');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini Neon'), 'Gemini Neon');
+  assert.equal(formatCompactModelLabelWithLogo('my-custom-model', { hasVendorLogo: true }), 'my-custom-model');
+  assert.equal(formatCompactModelLabelWithLogo('Gemini ---', { harnessId: 'agy' }), 'Gemini ---');
+  assert.equal(formatCompactModelLabelWithLogo('', { hasVendorLogo: true }), '');
+  assert.equal(formatCompactModelLabelWithLogo('   ', { hasVendorLogo: true }), '');
+
+  // End-to-end with splitCompactModelDisplay + thinking level
+  const agyCatalog = ['gemini-neon-low', 'gemini-neon-medium', 'gemini-neon-high'];
+  const agyNames = { 'gemini-neon-medium': 'Gemini Neon (Medium)' };
+  const split = splitCompactModelDisplay('gemini-neon-medium', agyCatalog, 'Default', agyNames);
+  assert.deepEqual(split, { label: 'Gemini Neon', thinkingLevel: 'medium' });
+  assert.equal(formatCompactModelLabelWithLogo(split.label, { harnessId: 'agy' }), 'Neon');
 });
 

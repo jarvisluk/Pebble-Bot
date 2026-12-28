@@ -1,4 +1,4 @@
-import { mountPebbleAvatar } from './pebble-avatar.js'; import { HARNESS_CATALOG, ICONS, SAMPLE_ATTACHMENTS, SLASH_COMMANDS, createInitialState, escapeHtml, getHarnessLogo } from './demo/data.js'; import { getDesktopConnectMeta, renderStandaloneDesktop } from './demo/desktop.js'; import { renderCreateModal, renderDetailPanel, renderSettingsMain, renderStageOverlay } from './demo/panels.js'; import { createDemoMotion } from './demo/motion.js';
+import { mountPebbleAvatar } from './pebble-avatar.js'; import { HARNESS_CATALOG, ICONS, SAMPLE_ATTACHMENTS, SLASH_COMMANDS, compactDemoModelLabel, createInitialState, escapeHtml, getHarnessLogo } from './demo/data.js'; import { getDesktopConnectMeta, renderStandaloneDesktop } from './demo/desktop.js'; import { renderCreateModal, renderDetailPanel, renderSettingsMain, renderStageOverlay } from './demo/panels.js'; import { createDemoMotion } from './demo/motion.js';
 export function initPebbleDemo(container, hooks) {
   if (!container) return { render() {} };
   const state = createInitialState();
@@ -575,9 +575,10 @@ export function initPebbleDemo(container, hooks) {
                       <circle cx="9" cy="9" r="${ringR}" class="pb-ring-arc" stroke-dasharray="${ringC}" stroke-dashoffset="${ringOff}"/>
                     </svg>
                   </button>
-                  <button type="button" class="pb-model-btn${state.modelPopoverOpen ? ' open' : ''}" data-action="toggle-model-pop">
+                  <button type="button" class="pb-model-btn${state.modelPopoverOpen ? ' open' : ''}" data-action="toggle-model-pop" title="${escapeHtml(bot.model)}" aria-label="${escapeHtml(bot.model)}">
                     ${getHarnessLogo(bot.harness)}
-                    <span class="pb-model-name">${bot.model}</span>
+                    <span class="pb-model-name pb-model-name-full">${escapeHtml(bot.model)}</span>
+                    <span class="pb-model-name pb-model-name-short">${escapeHtml(compactDemoModelLabel(bot.model, bot.harness))}</span>
                     ${bot.thinking !== 'off' ? `<span class="pb-model-lvl">${bot.thinking === 'high' ? (isZh ? '高' : 'High') : (isZh ? '中' : 'Med')}</span>` : ''}
                     ${bot.permMode === 'plan' ? `<span class="pb-plan-tag">${isZh ? '规划' : 'Plan'}</span>` : ''}
                     <span class="pb-model-chev">${ICONS.chev}</span>

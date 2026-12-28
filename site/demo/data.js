@@ -1,5 +1,44 @@
 export const PEBBLE_PALETTE = [ '#7aaa98', '#5b8bb5', '#d9774b', '#9a7bc0', '#7fa14a', '#e0a23a', '#c4605e']; export const HARNESS_ICONS = { agy: { kind: 'img', src: new URL('../assets/harnesses/agy.svg', import.meta.url).href }, claude: { kind: 'img', src: new URL('../assets/harnesses/claude.svg', import.meta.url).href }, codebuddy: { kind: 'img', src: new URL('../assets/harnesses/codebuddy.svg', import.meta.url).href }, codex: { kind: 'img', src: new URL('../assets/harnesses/codex.svg', import.meta.url).href }, dsh: { kind: 'img', src: new URL('../assets/harnesses/dsh.svg', import.meta.url).href }, grok: { kind: 'img', src: new URL('../assets/harnesses/grok.svg', import.meta.url).href }, opencode: { kind: 'img', src: new URL('../assets/harnesses/opencode.svg', import.meta.url).href }, pi: { kind: 'img', src: new URL('../assets/harnesses/pi.svg', import.meta.url).href }, qoder: { kind: 'img', src: new URL('../assets/harnesses/qoder.svg', import.meta.url).href }, trae: { kind: 'img', src: new URL('../assets/harnesses/trae.svg', import.meta.url).href } };
 export function getHarnessLogo(id) { const entry = HARNESS_ICONS[id] || HARNESS_ICONS.agy; const inner = entry.kind === 'img' ? `<img src="${entry.src}" alt="" width="15" height="15" loading="lazy" decoding="async" />` : entry.raw; return `<span class="pb-model-logo pb-logo-${id || 'agy'}" aria-hidden="true">${inner}</span>`; }
+const DEMO_HARNESS_LOGO_PREFIXES = { agy: ['google ai', 'google', 'gemini'], claude: ['anthropic', 'claude'], codex: ['openai', 'chatgpt'], dsh: ['deepseek ai', 'deepseek'], grok: ['xai', 'x-ai', 'grok'] };
+function isSafeDemoCompactLabel(candidate) {
+  let core = String(candidate || '').trim();
+  while (core.endsWith(')')) {
+    const idx = core.lastIndexOf('(');
+    if (idx < 0) break;
+    core = core.slice(0, idx).trim();
+  }
+  if (!core) return false;
+  let letters = 0, digits = 0, hasDecimal = false;
+  for (let i = 0; i < core.length; i++) {
+    const ch = core[i];
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) letters++;
+    else if (ch >= '0' && ch <= '9') digits++;
+    else if (ch === '.' && i > 0 && i + 1 < core.length && core[i - 1] >= '0' && core[i - 1] <= '9' && core[i + 1] >= '0' && core[i + 1] <= '9') hasDecimal = true;
+  }
+  if (letters + digits < 2) return false;
+  return letters > 0 || hasDecimal;
+}
+export function compactDemoModelLabel(label, harnessId) {
+  let cur = String(label || '').trim();
+  const prefixes = DEMO_HARNESS_LOGO_PREFIXES[String(harnessId || '').trim().toLowerCase()];
+  if (!cur || !prefixes) return cur;
+  for (let pass = 0; pass < 2; pass++) {
+    const low = cur.toLowerCase();
+    let stripped = false;
+    for (const p of prefixes) {
+      if (!low.startsWith(p)) continue;
+      if (low.length === p.length) break;
+      const next = cur[p.length];
+      if (!' -_:/'.includes(next) && !(next >= '0' && next <= '9')) continue;
+      const rest = cur.slice(p.length).replace(/^[\s\-_:/]+/, '').trim();
+      if (isSafeDemoCompactLabel(rest)) { cur = rest; stripped = true; }
+      break;
+    }
+    if (!stripped) break;
+  }
+  return cur;
+}
 export const HARNESS_CATALOG = [ { id: 'agy', label: 'Antigravity', model: 'Gemini 4 Neon', thinking: 'high' }, { id: 'claude', label: 'Claude Code', model: 'Claude Sonnet', thinking: 'high' }, { id: 'codex', label: 'Codex', model: 'GPT-6.3 Astra', thinking: 'medium' }, { id: 'opencode', label: 'OpenCode', model: 'Auto', thinking: 'off' }, { id: 'pi', label: 'Pi', model: 'Auto', thinking: 'off' }, { id: 'dsh', label: 'DeepSeek', model: 'DeepSeek V4.1', thinking: 'high' }, { id: 'codebuddy', label: 'CodeBuddy', model: 'Auto', thinking: 'medium' }, { id: 'qoder', label: 'Qoder', model: 'Auto', thinking: 'medium' }, { id: 'trae', label: 'Trae', model: 'Auto', thinking: 'medium' }, { id: 'grok', label: 'Grok', model: 'Grok 4', thinking: 'high' } ];
 export const SLASH_COMMANDS = [ { name: 'status', desc: { en: 'Inspect active session & mesh status', zh: '查看当前会话与内网状态' }, src: 'hub' }, { name: 'bots', desc: { en: 'List running bots across devices', zh: '列出各设备运行中的 Bot' }, src: 'hub' }, { name: 'plan', desc: { en: 'Switch to read-only planning mode', zh: '切换至只读规划模式' }, src: 'harness' }, { name: 'clear', desc: { en: 'Start a fresh context window', zh: '开启新上下文窗口' }, src: 'hub' }];
 export const SAMPLE_ATTACHMENTS = ['benchmark.log', 'DESIGN.md', 'quic-trace.json'];

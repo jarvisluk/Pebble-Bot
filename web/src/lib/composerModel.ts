@@ -714,6 +714,205 @@ export function formatCompactModelName(rawModel: string | null | undefined, fall
   return name || fallbackLabel;
 }
 
+export type ModelLogoVendor =
+  | 'google'
+  | 'anthropic'
+  | 'openai'
+  | 'deepseek'
+  | 'xai'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'minimax'
+  | 'meta'
+  | 'mistral';
+
+export interface CompactModelLogoOptions {
+  hasVendorLogo?: boolean;
+  logoVendor?: ModelLogoVendor | null;
+  harnessId?: string | null;
+}
+
+interface VendorPrefixSpec {
+  vendor: ModelLogoVendor;
+  routeTokens: readonly string[];
+  prefixes: readonly string[];
+}
+
+const HARNESS_LOGO_VENDORS: Readonly<Record<string, ModelLogoVendor>> = {
+  agy: 'google',
+  claude: 'anthropic',
+  codex: 'openai',
+  dsh: 'deepseek',
+  grok: 'xai',
+};
+
+const VENDOR_PREFIX_SPECS: readonly VendorPrefixSpec[] = [
+  { vendor: 'google', routeTokens: ['google', 'google-ai', 'google-vertex', 'vertex', 'gemini', 'antigravity', 'agy'], prefixes: ['google ai', 'google', 'gemini'] },
+  { vendor: 'anthropic', routeTokens: ['anthropic', 'claude'], prefixes: ['anthropic', 'claude'] },
+  { vendor: 'openai', routeTokens: ['openai', 'chatgpt', 'codex'], prefixes: ['openai', 'chatgpt'] },
+  { vendor: 'deepseek', routeTokens: ['deepseek', 'deepseek-ai', 'dsh'], prefixes: ['deepseek ai', 'deepseek'] },
+  { vendor: 'xai', routeTokens: ['xai', 'x-ai', 'grok'], prefixes: ['xai', 'x-ai', 'grok'] },
+  { vendor: 'qwen', routeTokens: ['qwen', 'alibaba', 'dashscope', 'aliyun'], prefixes: ['alibaba', 'qwen'] },
+  { vendor: 'kimi', routeTokens: ['kimi', 'moonshot', 'moonshotai', 'moonshot-ai'], prefixes: ['moonshotai', 'moonshot ai', 'moonshot', 'kimi'] },
+  { vendor: 'glm', routeTokens: ['glm', 'zhipu', 'zhipuai', 'z-ai', 'zai', 'bigmodel'], prefixes: ['zhipuai', 'zhipu ai', 'zhipu', 'z.ai', 'z-ai', 'glm'] },
+  { vendor: 'minimax', routeTokens: ['minimax', 'minimax-ai'], prefixes: ['minimax ai', 'minimax'] },
+  { vendor: 'meta', routeTokens: ['meta', 'meta-llama', 'llama'], prefixes: ['meta', 'llama'] },
+  { vendor: 'mistral', routeTokens: ['mistral', 'mistralai'], prefixes: ['mistralai', 'mistral ai', 'mistral'] },
+];
+
+const VENDOR_SPEC_BY_ID: Readonly<Record<ModelLogoVendor, VendorPrefixSpec>> = Object.fromEntries(
+  VENDOR_PREFIX_SPECS.map((spec) => [spec.vendor, spec])
+) as Record<ModelLogoVendor, VendorPrefixSpec>;
+
+export function resolveHarnessLogoVendor(harnessId: string | null | undefined): ModelLogoVendor | null {
+  const key = fastTrim(harnessId).toLowerCase();
+  if (!key) return null;
+  return HARNESS_LOGO_VENDORS[key] ?? null;
+}
+
+function isModelPrefixSeparator(c: number): boolean {
+  return c === 32 || c === 45 || c === 95 || c === 58 || c === 47; // ' ', '-', '_', ':', '/'
+}
+
+function isSafeCompactModelRemainder(candidate: string): boolean {
+  let core = fastTrim(candidate);
+  if (!core) return false;
+  while (core.endsWith(')')) {
+    const openIdx = core.lastIndexOf('(');
+    if (openIdx < 0) break;
+    core = fastTrim(core.slice(0, openIdx));
+  }
+  if (!core) return false;
+  let letters = 0;
+  let digits = 0;
+  let hasDigitDotDigit = false;
+  for (let i = 0; i < core.length; i++) {
+    const c = core.charCodeAt(i);
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      letters += 1;
+    } else if (c >= 48 && c <= 57) {
+      digits += 1;
+    } else if (c === 46 && i > 0 && i + 1 < core.length) {
+      if (isDigitCode(core.charCodeAt(i - 1)) && isDigitCode(core.charCodeAt(i + 1))) {
+        hasDigitDotDigit = true;
+      }
+    } else if (c >= 0x80 && /\p{L}/u.test(core[i])) {
+      letters += 1;
+    }
+  }
+  if (letters + digits < 2) return false;
+  if (letters === 0) return hasDigitDotDigit;
+  return true;
+}
+
+function matchPrefixAtStart(text: string, lowerText: string, prefix: string): string | null {
+  const pLen = prefix.length;
+  if (lowerText.length < pLen || !lowerText.startsWith(prefix)) return null;
+  if (lowerText.length === pLen) return '';
+  const nextCode = text.charCodeAt(pLen);
+  if (!isModelPrefixSeparator(nextCode) && !isDigitCode(nextCode)) return null;
+  let idx = pLen;
+  while (idx < text.length && isModelPrefixSeparator(text.charCodeAt(idx))) {
+    idx += 1;
+  }
+  return fastTrim(text.slice(idx));
+}
+
+function findVendorByRouteSegments(
+  segments: readonly string[],
+  restrictedSpec: VendorPrefixSpec | null
+): VendorPrefixSpec | null {
+  const candidates = restrictedSpec ? [restrictedSpec] : VENDOR_PREFIX_SPECS;
+  for (let i = 0; i < candidates.length; i++) {
+    const spec = candidates[i];
+    for (let j = 0; j < segments.length; j++) {
+      if (spec.routeTokens.includes(segments[j])) return spec;
+    }
+  }
+  return null;
+}
+
+function findVendorByLabelPrefix(
+  text: string,
+  restrictedSpec: VendorPrefixSpec | null
+): VendorPrefixSpec | null {
+  const lower = text.toLowerCase();
+  const candidates = restrictedSpec ? [restrictedSpec] : VENDOR_PREFIX_SPECS;
+  for (let i = 0; i < candidates.length; i++) {
+    const spec = candidates[i];
+    for (let j = 0; j < spec.prefixes.length; j++) {
+      if (matchPrefixAtStart(text, lower, spec.prefixes[j]) !== null) return spec;
+    }
+  }
+  return null;
+}
+
+export function formatCompactModelLabelWithLogo(
+  rawOrLabel: string | null | undefined,
+  options?: CompactModelLogoOptions | null
+): string {
+  const trimmed = fastTrim(rawOrLabel);
+  if (!trimmed) return '';
+
+  let activeSpec: VendorPrefixSpec | null = null;
+  let allowed = false;
+  if (options?.logoVendor) {
+    activeSpec = VENDOR_SPEC_BY_ID[options.logoVendor] ?? null;
+    allowed = activeSpec !== null;
+  } else if (options && options.harnessId !== undefined) {
+    const resolved = resolveHarnessLogoVendor(options.harnessId);
+    activeSpec = resolved ? VENDOR_SPEC_BY_ID[resolved] : null;
+    allowed = activeSpec !== null;
+  } else {
+    allowed = Boolean(options?.hasVendorLogo);
+  }
+  if (!allowed) return trimmed;
+
+  let current = trimmed;
+  if (current.includes('/')) {
+    const { prefix, tail } = splitModelRoutePrefix(current);
+    if (prefix && tail) {
+      const segments = prefix
+        .split('/')
+        .map((seg) => fastTrim(seg).toLowerCase())
+        .filter(Boolean);
+      const matchedSpec =
+        findVendorByRouteSegments(segments, activeSpec) ?? findVendorByLabelPrefix(tail, activeSpec);
+      if (matchedSpec) {
+        activeSpec = matchedSpec;
+        const normalizedTail = tail.includes(' ') ? tail : humanizeModelSlug(tail);
+        if (isSafeCompactModelRemainder(normalizedTail)) {
+          current = normalizedTail;
+        }
+      }
+    }
+  }
+
+  for (let pass = 0; pass < 3; pass++) {
+    const lower = current.toLowerCase();
+    const candidates = activeSpec ? [activeSpec] : VENDOR_PREFIX_SPECS;
+    let stripped = false;
+    for (let i = 0; i < candidates.length; i++) {
+      const spec = candidates[i];
+      for (let j = 0; j < spec.prefixes.length; j++) {
+        const remainder = matchPrefixAtStart(current, lower, spec.prefixes[j]);
+        if (remainder === null) continue;
+        if (isSafeCompactModelRemainder(remainder)) {
+          activeSpec = spec;
+          current = remainder;
+          stripped = true;
+        }
+        break;
+      }
+      if (stripped) break;
+    }
+    if (!stripped) break;
+  }
+
+  return current;
+}
+
 export function normalizePermissionMode(mode: string | null | undefined): PermissionMode | undefined {
   if (mode === 'auto' || mode === 'ask' || mode === 'plan') return mode;
   if (mode === 'edit') return 'ask';

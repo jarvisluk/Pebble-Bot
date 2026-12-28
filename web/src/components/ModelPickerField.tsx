@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import type { HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import {
+  formatCompactModelLabelWithLogo,
   formatCompactModelSummary,
   resolveCatalogForModel,
   splitCompactModelDisplay,
@@ -136,6 +137,12 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
     () => splitCompactModelDisplay(trimmedValue, resolvedCatalog.catalog, trimmedValue, resolvedCatalog.displayNames),
     [trimmedValue, resolvedCatalog]
   );
+
+  const logoShortLabel = useMemo(
+    () => (isUnified && trimmedHarness ? formatCompactModelLabelWithLogo(compactDisplay.label, { harnessId: trimmedHarness }) : compactDisplay.label),
+    [isUnified, trimmedHarness, compactDisplay.label]
+  );
+  const hasLogoShortLabel = Boolean(isUnified && trimmedHarness && logoShortLabel !== compactDisplay.label);
 
   const trimmedResolvedDefault = resolvedDefaultModel.trim();
   const defaultPlaceholderText = useMemo(() => {
@@ -294,7 +301,8 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
           disabled={disabled}
           aria-haspopup="dialog"
           aria-expanded={open}
-          title={isUnified && harnessTitle ? `${harnessTitle}${trimmedValue ? ` · ${trimmedValue}` : ''}` : trimmedValue || defaultPlaceholderText}
+          title={isUnified && harnessTitle ? `${harnessTitle}${trimmedValue ? ` · ${compactDisplay.label}` : ''}` : compactDisplay.label || trimmedValue || defaultPlaceholderText}
+          aria-label={isUnified && harnessTitle ? `${title}: ${harnessTitle}${trimmedValue ? ` · ${compactDisplay.label}` : ''}` : undefined}
           onClick={() => {
             if (open) setOpen(false);
             else openPicker();
@@ -310,7 +318,14 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
                 </span>
                 {trimmedValue ? (
                   <>
-                    <span className="mpick-label">{compactDisplay.label}</span>
+                    {hasLogoShortLabel ? (
+                      <>
+                        <span className="mpick-label mpick-label-full">{compactDisplay.label}</span>
+                        <span className="mpick-label mpick-label-short">{logoShortLabel}</span>
+                      </>
+                    ) : (
+                      <span className="mpick-label">{compactDisplay.label}</span>
+                    )}
                     {compactDisplay.thinkingLevel && (
                       <span className="mpick-level">{t(`thinkingLevel_${compactDisplay.thinkingLevel}`)}</span>
                     )}

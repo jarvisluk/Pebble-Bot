@@ -1040,7 +1040,10 @@ struct HarnessModelFieldRow: View {
                                 .fixedSize()
                         }
                         if !cleanModel.isEmpty {
-                            Text(display.label)
+                            let shownModelLabel = compact
+                                ? formatCompactModelLabelWithLogo(display.label, harnessId: cleanHarness)
+                                : display.label
+                            Text(shownModelLabel)
                                 .font(AppFont.font(.secondary, weight: .medium))
                                 .foregroundStyle(p.text)
                                 .lineLimit(1)

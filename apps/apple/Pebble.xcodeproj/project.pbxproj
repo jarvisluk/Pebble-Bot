@@ -27,6 +27,7 @@
 		B0A000000000000000000608 /* MacSingleInstanceXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */; };
 		B0A00000000000000000060A /* BubbleFoldLayoutXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000609 /* BubbleFoldLayoutXCTests.swift */; };
 		B0A00000000000000000060C /* MessageOutboxXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000060B /* MessageOutboxXCTests.swift */; };
+		B0A00000000000000000060E /* CompactModelLabelXCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A00000000000000000060D /* CompactModelLabelXCTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -99,6 +100,7 @@
 		B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MacSingleInstanceXCTests.swift; path = Tests/MacSingleInstanceXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000609 /* BubbleFoldLayoutXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BubbleFoldLayoutXCTests.swift; path = Tests/BubbleFoldLayoutXCTests.swift; sourceTree = "<group>"; };
 		B0A00000000000000000060B /* MessageOutboxXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MessageOutboxXCTests.swift; path = Tests/MessageOutboxXCTests.swift; sourceTree = "<group>"; };
+		B0A00000000000000000060D /* CompactModelLabelXCTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CompactModelLabelXCTests.swift; path = Tests/CompactModelLabelXCTests.swift; sourceTree = "<group>"; };
 		B0A000000000000000000701 /* PebbleUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PebbleUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -266,6 +268,7 @@
 				B0A000000000000000000607 /* MacSingleInstanceXCTests.swift */,
 				B0A000000000000000000609 /* BubbleFoldLayoutXCTests.swift */,
 				B0A00000000000000000060B /* MessageOutboxXCTests.swift */,
+				B0A00000000000000000060D /* CompactModelLabelXCTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -527,6 +530,7 @@
 				B0A000000000000000000608 /* MacSingleInstanceXCTests.swift in Sources */,
 				B0A00000000000000000060A /* BubbleFoldLayoutXCTests.swift in Sources */,
 				B0A00000000000000000060C /* MessageOutboxXCTests.swift in Sources */,
+				B0A00000000000000000060E /* CompactModelLabelXCTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
