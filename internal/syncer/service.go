@@ -1045,20 +1045,45 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		portableErr    error
 		manifestErr    error
 	)
-	var fetchWG sync.WaitGroup
+	fetchCtx, cancelFetch := context.WithCancel(ctx)
+	defer cancelFetch()
+	var (
+		fetchWG      sync.WaitGroup
+		firstErrMu   sync.Mutex
+		firstFetchOp string
+		firstFetchEr error
+	)
+	recordFetchErr := func(op string, err error) {
+		if err == nil {
+			return
+		}
+		firstErrMu.Lock()
+		if firstFetchEr == nil {
+			firstFetchOp = op
+			firstFetchEr = err
+		}
+		firstErrMu.Unlock()
+		cancelFetch()
+	}
 	if !opts.SkipPortable {
 		fetchWG.Add(1)
 		go func() {
 			defer fetchWG.Done()
-			bundle, portableETag, portableNotMod, portableErr = s.fetchPeerPortableWithETag(ctx, cli, base, tok)
+			bundle, portableETag, portableNotMod, portableErr = s.fetchPeerPortableWithETag(fetchCtx, cli, base, tok)
+			recordFetchErr("fetch peer portable config", portableErr)
 		}()
 	}
 	fetchWG.Add(1)
 	go func() {
 		defer fetchWG.Done()
-		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok, includeMedia)
+		remoteManifest, manifestErr = s.fetchPeerManifest(fetchCtx, cli, base, tok, includeMedia)
+		recordFetchErr("fetch peer manifest", manifestErr)
 	}()
 	fetchWG.Wait()
+	if firstFetchEr != nil && firstFetchOp == "fetch peer manifest" && errors.Is(portableErr, context.Canceled) {
+		s.recordErr(manifestErr)
+		return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", manifestErr)
+	}
 	if portableErr != nil {
 		s.recordErr(portableErr)
 		return SyncSummary{}, fmt.Errorf("fetch peer portable config: %w", portableErr)
@@ -1391,27 +1416,59 @@ func (s *Syncer) PushToPeerWithOptions(ctx context.Context, client *http.Client,
 		localManifest  *Manifest
 		localErr       error
 	)
-	var prepWG sync.WaitGroup
+	prepCtx, cancelPrep := context.WithCancel(ctx)
+	defer cancelPrep()
+	var (
+		prepWG     sync.WaitGroup
+		prepErrMu  sync.Mutex
+		prepErrOp  string
+		prepErrVal error
+	)
+	recordPrepErr := func(op string, err error) {
+		if err == nil {
+			return
+		}
+		prepErrMu.Lock()
+		if prepErrVal == nil {
+			prepErrOp = op
+			prepErrVal = err
+		}
+		prepErrMu.Unlock()
+		cancelPrep()
+	}
 	if !skipPortablePush {
 		prepWG.Add(1)
 		go func() {
 			defer prepWG.Done()
-			portableErr = s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
+			portableErr = s.doPeerJSON(prepCtx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
 			if portableErr == nil && portableHash != "" {
 				s.recordPushedPortableHash(peerKey, portableHash)
 			}
+			recordPrepErr("push portable config", portableErr)
 		}()
 	}
 	prepWG.Add(2)
 	go func() {
 		defer prepWG.Done()
-		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok, includeMedia)
+		remoteManifest, manifestErr = s.fetchPeerManifest(prepCtx, cli, base, tok, includeMedia)
+		recordPrepErr("fetch peer manifest", manifestErr)
 	}()
 	go func() {
 		defer prepWG.Done()
 		localManifest, localErr = s.buildManifestFreshCoalesced(s.cfg.ProjectRoot, store, includeMedia)
+		recordPrepErr("build local manifest", localErr)
 	}()
 	prepWG.Wait()
+	if prepErrVal != nil {
+		if prepErrOp == "fetch peer manifest" && (errors.Is(portableErr, context.Canceled) || errors.Is(localErr, context.Canceled)) {
+			s.recordErr(manifestErr)
+			return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", manifestErr)
+		}
+		if prepErrOp == "build local manifest" && errors.Is(portableErr, context.Canceled) {
+			s.recordErr(localErr)
+			return SyncSummary{}, localErr
+		}
+	}
 	if portableErr != nil {
 		s.recordErr(portableErr)
 		return SyncSummary{}, fmt.Errorf("push portable config: %w", portableErr)
@@ -1615,25 +1672,59 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 		localManifest  *Manifest
 		localErr       error
 	)
-	var prepWG sync.WaitGroup
+	prepCtx, cancelPrep := context.WithCancel(ctx)
+	defer cancelPrep()
+	var (
+		prepWG     sync.WaitGroup
+		prepErrMu  sync.Mutex
+		prepErrOp  string
+		prepErrVal error
+	)
+	recordPrepErr := func(op string, err error) {
+		if err == nil {
+			return
+		}
+		prepErrMu.Lock()
+		if prepErrVal == nil {
+			prepErrOp = op
+			prepErrVal = err
+		}
+		prepErrMu.Unlock()
+		cancelPrep()
+	}
 	if !opts.SkipPortable {
 		prepWG.Add(1)
 		go func() {
 			defer prepWG.Done()
-			remoteBundle, portableETag, portableNotMod, portableErr = s.fetchPeerPortableWithETag(ctx, cli, base, tok)
+			remoteBundle, portableETag, portableNotMod, portableErr = s.fetchPeerPortableWithETag(prepCtx, cli, base, tok)
+			recordPrepErr("fetch peer portable config", portableErr)
 		}()
 	}
 	prepWG.Add(2)
 	go func() {
 		defer prepWG.Done()
-		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok, includeMedia)
+		remoteManifest, manifestErr = s.fetchPeerManifest(prepCtx, cli, base, tok, includeMedia)
+		recordPrepErr("fetch peer manifest", manifestErr)
 	}()
 	go func() {
 		defer prepWG.Done()
 		localManifest, localErr = s.buildManifestFreshCoalesced(s.cfg.ProjectRoot, store, includeMedia)
+		recordPrepErr("build local manifest", localErr)
 	}()
 	prepWG.Wait()
 
+	if prepErrVal != nil && errors.Is(portableErr, context.Canceled) {
+		if prepErrOp == "fetch peer manifest" {
+			pullLock.Unlock()
+			s.recordErr(manifestErr)
+			return nil, fmt.Errorf("fetch peer manifest: %w", manifestErr)
+		}
+		if prepErrOp == "build local manifest" {
+			pullLock.Unlock()
+			s.recordErr(localErr)
+			return nil, localErr
+		}
+	}
 	if portableErr != nil {
 		pullLock.Unlock()
 		s.recordErr(portableErr)
@@ -1772,21 +1863,42 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 		pushSessSynced  int
 		pushDeltaErr    error
 	)
-	var pushWG sync.WaitGroup
+	pushCtx, cancelPush := context.WithCancel(ctx)
+	defer cancelPush()
+	var (
+		pushWG     sync.WaitGroup
+		pushErrMu  sync.Mutex
+		pushErrOp  string
+		pushErrVal error
+	)
+	recordPushErr := func(op string, err error) {
+		if err == nil {
+			return
+		}
+		pushErrMu.Lock()
+		if pushErrVal == nil {
+			pushErrOp = op
+			pushErrVal = err
+		}
+		pushErrMu.Unlock()
+		cancelPush()
+	}
 	if !skipPortablePush {
 		pushWG.Add(1)
 		go func() {
 			defer pushWG.Done()
-			pushPortableErr = s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, localBundle, &applyResp)
+			pushPortableErr = s.doPeerJSON(pushCtx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, localBundle, &applyResp)
 			if pushPortableErr == nil && portableHash != "" {
 				s.recordPushedPortableHash(peerKey, portableHash)
 			}
+			recordPushErr("push portable config", pushPortableErr)
 		}()
 	}
 	pushWG.Add(1)
 	go func() {
 		defer pushWG.Done()
-		pushSynced, pushConflicts, pushFileErr = s.pushFilesAgainstManifest(ctx, cli, base, tok, hostID, store, localManifest, remoteManifest)
+		pushSynced, pushConflicts, pushFileErr = s.pushFilesAgainstManifest(pushCtx, cli, base, tok, hostID, store, localManifest, remoteManifest)
+		recordPushErr("push files", pushFileErr)
 	}()
 	if !opts.SkipDelta {
 		pushWG.Add(1)
@@ -1798,12 +1910,23 @@ func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peer
 			}
 			plock := s.peerPushLock(deltaPeerKey)
 			plock.Lock()
-			pushMsgSynced, pushRunSynced, pushSessSynced, pushDeltaErr = s.pushDeltaWithOptions(ctx, cli, base, tok, remoteManifest.HostID, opts.SkipMessages)
+			pushMsgSynced, pushRunSynced, pushSessSynced, pushDeltaErr = s.pushDeltaWithOptions(pushCtx, cli, base, tok, remoteManifest.HostID, opts.SkipMessages)
 			plock.Unlock()
+			recordPushErr("push delta", pushDeltaErr)
 		}()
 	}
 	pushWG.Wait()
 
+	if pushErrVal != nil {
+		if pushErrOp == "push files" && errors.Is(pushPortableErr, context.Canceled) {
+			s.recordErr(pushFileErr)
+			return []SyncSummary{pullSummary}, pushFileErr
+		}
+		if pushErrOp == "push delta" && (errors.Is(pushPortableErr, context.Canceled) || errors.Is(pushFileErr, context.Canceled)) {
+			s.recordErr(pushDeltaErr)
+			return []SyncSummary{pullSummary}, fmt.Errorf("push delta: %w", pushDeltaErr)
+		}
+	}
 	if pushPortableErr != nil {
 		s.recordErr(pushPortableErr)
 		return []SyncSummary{pullSummary}, fmt.Errorf("push portable config: %w", pushPortableErr)

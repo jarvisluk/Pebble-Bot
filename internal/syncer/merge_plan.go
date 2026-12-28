@@ -393,11 +393,11 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 		if rRoot != "" {
 			cands := localByRoot[rRoot]
 			idx := localByRootCursor[rRoot]
-			for idx < len(cands) && handledLocal[cands[idx].ID] {
+			for idx < len(cands) && handledLocal[strings.TrimSpace(cands[idx].ID)] {
 				idx++
 			}
 			if idx < len(cands) {
-				matchedLocal = cands[idx].ID
+				matchedLocal = strings.TrimSpace(cands[idx].ID)
 				idx++
 			}
 			localByRootCursor[rRoot] = idx
