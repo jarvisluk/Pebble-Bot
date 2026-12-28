@@ -82,10 +82,13 @@ type diskFileMeta struct {
 	absPath, relPath, scope, botID, projectID, docType string
 	mtime, size                                        int64
 }
+const memoryDocMetaVersion = 1
+
 type existingDocState struct {
 	docID, scope, botID, projectID string
 	mtime, size                    int64
 	sha                            string
+	metaV                          int
 }
 type docOwner struct {
 	scope, botID, projectID string
@@ -94,11 +97,14 @@ type parsedDoc struct {
 	docID, relPath, scope, botID, projectID, docType, kind, title, body, why               string
 	tags                                                                                   []string
 	status                                                                                 string
-	pin                                                                                    bool
+	pin, explicit                                                                          bool
 	confidence                                                                             float64
+	evidenceCount                                                                          int
+	lastConfirmedAt                                                                        string
 	validFrom, validUntil, supersededBy, sourceSession, sourceAuthor, createdAt, updatedAt string
 	mtime, size                                                                            int64
 	sha256                                                                                 string
+	metaV                                                                                  int
 	chunks                                                                                 []docChunk
 }
 type docChunk struct {
@@ -284,7 +290,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 		}
 		seen[f.relPath] = true
 		prev, hasPrev := existing[f.relPath]
-		if hasPrev && prev.mtime == f.mtime && prev.size == f.size && prev.scope == f.scope && prev.botID == f.botID && prev.projectID == f.projectID {
+		if hasPrev && prev.metaV >= memoryDocMetaVersion && prev.mtime == f.mtime && prev.size == f.size && prev.scope == f.scope && prev.botID == f.botID && prev.projectID == f.projectID {
 			seenDocIDs[prev.docID] = true
 			stats.Unchanged++
 			continue
@@ -299,7 +305,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 			return stats, readErr
 		}
 		sum := sha256Hex(rawBytes)
-		if hasPrev && prev.sha == sum && prev.scope == f.scope && prev.botID == f.botID && prev.projectID == f.projectID {
+		if hasPrev && prev.metaV >= memoryDocMetaVersion && prev.sha == sum && prev.scope == f.scope && prev.botID == f.botID && prev.projectID == f.projectID {
 			toTouch = append(toTouch, mtimeTouch{docID: prev.docID, mtime: f.mtime, size: f.size})
 			seenDocIDs[prev.docID] = true
 			stats.Unchanged++
@@ -819,7 +825,7 @@ func (s *Store) classifyMemoryFile(absPath string, info os.FileInfo) (diskFileMe
 	return diskFileMeta{absPath: absPath, relPath: rel, scope: scope, botID: botID, projectID: projectID, docType: docType, mtime: info.ModTime().UnixNano(), size: info.Size()}, true
 }
 func (s *Store) loadExistingDocStates(ctx context.Context) (map[string]existingDocState, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT doc_id, path, scope, bot_id, project_id, mtime_unix, size, sha256 FROM memory_docs`)
+	rows, err := s.db.QueryContext(ctx, `SELECT doc_id, path, scope, bot_id, project_id, mtime_unix, size, sha256, meta_v FROM memory_docs`)
 	if err != nil {
 		return nil, err
 	}
@@ -828,7 +834,7 @@ func (s *Store) loadExistingDocStates(ctx context.Context) (map[string]existingD
 	for rows.Next() {
 		var path string
 		var st existingDocState
-		if err := rows.Scan(&st.docID, &path, &st.scope, &st.botID, &st.projectID, &st.mtime, &st.size, &st.sha); err != nil {
+		if err := rows.Scan(&st.docID, &path, &st.scope, &st.botID, &st.projectID, &st.mtime, &st.size, &st.sha, &st.metaV); err != nil {
 			return nil, err
 		}
 		out[path] = st

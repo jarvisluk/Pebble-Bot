@@ -38,6 +38,9 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 			doc.tags = NormalizeTags(fm.Tags)
 			doc.status = NormalizeStatus(fm.Status)
 			doc.pin = fm.Pin
+			doc.explicit = fm.Explicit
+			doc.evidenceCount = fm.EvidenceCount
+			doc.lastConfirmedAt = strings.TrimSpace(fm.LastConfirmedAt)
 			zzIf(fm.Confidence > 0, func() { doc.confidence = fm.Confidence })
 			doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession = strings.TrimSpace(fm.ValidFrom), strings.TrimSpace(fm.ValidUntil), strings.TrimSpace(fm.SupersededBy), strings.TrimSpace(fm.SourceSession)
 			doc.sourceAuthor = NormalizeAuthor(fm.SourceAuthor)
@@ -61,6 +64,7 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 		doc.docID = dreamDocID(meta.scope, meta.botID, meta.projectID, date)
 		doc.kind, doc.title, doc.body, doc.sourceAuthor = KindEpisode, "Dream diary "+date, strings.TrimSpace(raw), AuthorDream
 	}
+	doc.metaV = memoryDocMetaVersion
 	doc.chunks = chunkMarkdownWithTitle(doc.docID, doc.title, doc.body, bodyOffset)
 	return doc
 }
@@ -188,12 +192,18 @@ func (w *memoryDocWriter) upsert(ctx context.Context, doc parsedDoc, preserved m
 		}
 	}
 	pinInt := zzPick(doc.pin, 1, 0)
+	explicitInt := zzPick(doc.explicit, 1, 0)
+	metaV := doc.metaV
+	if metaV <= 0 {
+		metaV = memoryDocMetaVersion
+	}
 	upStmt, err := w.prep(ctx, &w.upsertDoc, `
 		INSERT INTO memory_docs(
 			doc_id, path, scope, bot_id, project_id, doc_type, kind, title, body, why, tags_json,
 			status, pin, confidence, valid_from, valid_until, superseded_by,
-			source_session, source_author, created_at, updated_at, mtime_unix, size, sha256
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			source_session, source_author, created_at, updated_at, mtime_unix, size, sha256,
+			explicit, evidence_count, last_confirmed_at, meta_v
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(doc_id) DO UPDATE SET
 			path = excluded.path, scope = excluded.scope, bot_id = excluded.bot_id,
 			project_id = excluded.project_id,
@@ -204,7 +214,9 @@ func (w *memoryDocWriter) upsert(ctx context.Context, doc parsedDoc, preserved m
 			superseded_by = excluded.superseded_by, source_session = excluded.source_session,
 			source_author = excluded.source_author, created_at = excluded.created_at,
 			updated_at = excluded.updated_at, mtime_unix = excluded.mtime_unix,
-			size = excluded.size, sha256 = excluded.sha256
+			size = excluded.size, sha256 = excluded.sha256,
+			explicit = excluded.explicit, evidence_count = excluded.evidence_count,
+			last_confirmed_at = excluded.last_confirmed_at, meta_v = excluded.meta_v
 	`)
 	if err != nil {
 		return err
@@ -212,6 +224,7 @@ func (w *memoryDocWriter) upsert(ctx context.Context, doc parsedDoc, preserved m
 	if _, err := upStmt.ExecContext(
 		ctx,
 		doc.docID, doc.relPath, doc.scope, doc.botID, doc.projectID, doc.docType, doc.kind, doc.title, doc.body, doc.why, tagsJSON, doc.status, pinInt, doc.confidence, doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession, doc.sourceAuthor, doc.createdAt, doc.updatedAt, doc.mtime, doc.size, doc.sha256,
+		explicitInt, doc.evidenceCount, doc.lastConfirmedAt, metaV,
 	); err != nil {
 		return err
 	}
