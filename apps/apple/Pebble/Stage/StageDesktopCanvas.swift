@@ -672,11 +672,26 @@ struct StageDesktopCanvas: View {
     private var stageView: some View {
         GeometryReader { geo in
             let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let previewImage = hub.desktopStream.cachedPreviewImage(for: target) ?? coordinator.fallbackImage; let hasInstantPreview = streamCtrl.showingCachedPreview || previewImage != nil; let elapsedConnectSec = coordinator.connectDiagnostics?.elapsedSec ?? 0; let showingInstantPreview = (state == .connecting || state == .waitingFirstFrame) && hasInstantPreview && elapsedConnectSec < 2.5; let showCenterOverlay = shouldShowCenterOverlay(for: state, showingInstantPreview: showingInstantPreview); let overlayHasCTA = state.hasActiveOverlayCTA; let isFrameRevealed = (state == .streaming || state == .reconnecting || state == .paused || showingInstantPreview || (state == .degradedPolling && coordinator.fallbackImage != nil))
+            let hasInteractiveTopLeading = showStatsHUD || (viewOnly && !effectiveSelfControl)
+            let touchExcludedRects = DesktopTouchHitTestExclusion.excludedRects(
+                canvasSize: geo.size,
+                safeInsets: fullscreenSafeInsets,
+                isFullscreenStage: isFullscreenStage,
+                hasTopBanner: hasTopBanner,
+                isZoomed: viewport.isTransformed,
+                zoomBadgeOnLeadingEdge: edgeSide == .trailing,
+                showCompactPill: platformIsTouch && isFullscreenStage,
+                isReconnecting: state == .reconnecting,
+                showText: shouldShowSoftKeyboardAccessoryBar,
+                hasInteractiveTopLeadingBanner: hasInteractiveTopLeading,
+                showBothTopLeadingBanners: showStatsHUD && (viewOnly || effectiveSelfControl)
+            )
             ZStack {
                 p.stage
-                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) }, keyboardBottomInset: shouldShowSoftKeyboardAccessoryBar ? (softKeyboard.visibleHeight + 56) : 0, onThreeFingerTap: { feedbackCount += 1; platformTriggerDesktopHaptic(.selection); isDrawerOpen.toggle() })
+                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) }, keyboardBottomInset: shouldShowSoftKeyboardAccessoryBar ? (softKeyboard.visibleHeight + 56) : 0, excludedHitRects: touchExcludedRects, onThreeFingerTap: { feedbackCount += 1; platformTriggerDesktopHaptic(.selection); isDrawerOpen.toggle() })
                     .scaleEffect((isFrameRevealed || reduceMotion) ? 1.0 : 0.975)
                     .opacity(isFrameRevealed ? 1.0 : 0.0)
+                    .allowsHitTesting(isFrameRevealed)
                     .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: isFrameRevealed)
                 if platformIsTouch && pointerMode == .trackpad && !inputReadOnly && !showCenterOverlay, let imgSize = currentImageSize(), let cursorPt = virtualCursor.screenPoint(in: geo.size, imageSize: imgSize, viewport: viewport) { DesktopVirtualCursorOverlay(point: cursorPt, dragging: virtualCursor.dragging) }
                 if platformIsTouch, let loupe = loupeState, !inputReadOnly, !showCenterOverlay { DesktopPrecisionLoupeOverlay(state: loupe, boxSize: geo.size) }
@@ -729,8 +744,6 @@ struct StageDesktopCanvas: View {
                     .environment(\.colorScheme, .dark)
                     .allowsHitTesting(false)
                 } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) { let toastMsg = !localHintText.isEmpty ? localHintText : transientInputToastText; VStack { Spacer(); Text(toastMsg).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 10 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 10 + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom)) }.allowsHitTesting(false) }
-            }.onChange(of: geo.size) { oldSize, newSize in guard newSize.width > 0, newSize.height > 0 else { return }; if oldSize.width > 0, oldSize.height > 0 { let wasLandscape = oldSize.width > oldSize.height; let isLandscape = newSize.width > newSize.height; if wasLandscape != isLandscape { viewport.reset() } else if viewport.isZoomed { viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize()) } } }
-            .overlay {
                 if isFullscreenStage {
                     fullscreenStageChrome(boxSize: geo.size, state: state, isPolling: isPolling)
                         .padding(.top, hasTopBanner ? 0 : fullscreenSafeInsets.top)
@@ -739,7 +752,7 @@ struct StageDesktopCanvas: View {
                         .padding(.bottom, (state == .reconnecting ? 58 : 0) + (shouldShowSoftKeyboardAccessoryBar ? 0 : fullscreenSafeInsets.bottom))
                         .zIndex(50)
                 }
-            }
+            }.onChange(of: geo.size) { oldSize, newSize in guard newSize.width > 0, newSize.height > 0 else { return }; if oldSize.width > 0, oldSize.height > 0 { let wasLandscape = oldSize.width > oldSize.height; let isLandscape = newSize.width > newSize.height; if wasLandscape != isLandscape { viewport.reset() } else if viewport.isZoomed { viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize()) } } }
             .overlay(alignment: .topLeading) {
                 if !isFullscreenStage {
                     VStack(alignment: .leading, spacing: 6) {
@@ -777,7 +790,7 @@ struct StageDesktopCanvas: View {
                             .padding(.trailing, effectiveSelfControl ? 10 : 6)
                             .padding(.vertical, 5)
                             .background(Capsule().fill(p.stagePill.opacity(0.88)))
-                            .overlay(Capsule().strokeBorder(p.stageText.opacity(0.12), lineWidth: 0.5))
+                            .overlay(Capsule().strokeBorder(p.stageText.opacity(0.12), lineWidth: 0.5).allowsHitTesting(false))
                             .environment(\.colorScheme, .dark)
                             .allowsHitTesting(!effectiveSelfControl)
                         }

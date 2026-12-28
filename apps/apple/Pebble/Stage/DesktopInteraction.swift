@@ -560,3 +560,80 @@ struct DesktopPrecisionLoupeOverlay: View {
         .accessibilityHidden(true)
     }
 }
+
+enum DesktopTouchHitTestExclusion {
+    static func excludedRects(
+        canvasSize: CGSize,
+        safeInsets: EdgeInsets,
+        isFullscreenStage: Bool,
+        hasTopBanner: Bool,
+        isZoomed: Bool,
+        zoomBadgeOnLeadingEdge: Bool,
+        showCompactPill: Bool,
+        isReconnecting: Bool,
+        showText: Bool,
+        hasInteractiveTopLeadingBanner: Bool = false,
+        showBothTopLeadingBanners: Bool = false
+    ) -> [CGRect] {
+        guard canvasSize.width > 0, canvasSize.height > 0 else { return [] }
+        let usableLeft = max(0, safeInsets.leading)
+        let usableRight = max(usableLeft, canvasSize.width - max(0, safeInsets.trailing))
+        let usableWidth = usableRight - usableLeft
+        let topOffset: CGFloat = hasTopBanner ? 0 : max(0, safeInsets.top)
+        let bottomOffset: CGFloat = showText ? 0 : max(0, safeInsets.bottom)
+        var rects: [CGRect] = []
+
+        if isFullscreenStage {
+            if showCompactPill && usableWidth > 0 {
+                let pillWidth = min(max(0, usableWidth - 32), 300)
+                if pillWidth > 0 {
+                    let pillX = usableLeft + (usableWidth - pillWidth) / 2.0
+                    let pillY = topOffset + 2
+                    rects.append(CGRect(x: pillX, y: pillY, width: pillWidth, height: 60))
+                }
+            }
+            if isZoomed && usableWidth > 0 {
+                let badgeWidth: CGFloat = min(104, usableWidth)
+                let badgeY = topOffset + (showCompactPill ? 52 : 4)
+                let badgeX = zoomBadgeOnLeadingEdge
+                    ? (usableLeft + 8)
+                    : max(usableLeft, usableRight - 8 - badgeWidth)
+                rects.append(CGRect(x: badgeX, y: badgeY, width: badgeWidth, height: 52))
+            }
+        } else {
+            if hasInteractiveTopLeadingBanner && usableWidth > 0 {
+                let bannerWidth = min(max(0, usableWidth - 24), 340)
+                let bannerHeight: CGFloat = showBothTopLeadingBanners ? 108 : 56
+                rects.append(CGRect(x: usableLeft + 10, y: topOffset + 6, width: bannerWidth, height: bannerHeight))
+            }
+            if usableWidth > 0 {
+                let isCompactBar = canvasSize.width < 540
+                let barWidth = min(max(0, usableWidth - (isCompactBar ? 24 : 28)), isCompactBar ? 360 : 480)
+                let barHeight: CGFloat = 60
+                let barBottom = (isReconnecting ? 72 : 14) + bottomOffset
+                let barY = max(0, canvasSize.height - barBottom - barHeight)
+                let barX = isCompactBar
+                    ? usableLeft + (usableWidth - barWidth) / 2.0
+                    : max(usableLeft, usableRight - 14 - barWidth)
+                rects.append(CGRect(x: barX, y: barY, width: barWidth, height: barHeight))
+            }
+        }
+
+        if isReconnecting && usableWidth > 0 {
+            let reconnectWidth = min(max(0, usableWidth - 28), 320)
+            let reconnectHeight: CGFloat = 52
+            let reconnectY = max(0, canvasSize.height - (14 + bottomOffset) - reconnectHeight)
+            let reconnectX = usableLeft + (usableWidth - reconnectWidth) / 2.0
+            rects.append(CGRect(x: reconnectX, y: reconnectY, width: reconnectWidth, height: reconnectHeight))
+        }
+
+        return rects
+    }
+
+    static func shouldExclude(_ point: CGPoint, excludedRects: [CGRect]) -> Bool {
+        for rect in excludedRects where !rect.isNull && !rect.isEmpty {
+            if rect.contains(point) { return true }
+        }
+        return false
+    }
+}

@@ -1496,8 +1496,17 @@ extension View {
         #if os(macOS)
         self.toolbar((hidden || hideWindowToolbar) ? .hidden : .visible, for: .windowToolbar)
         #elseif os(iOS)
-        self
-            .toolbar((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar).statusBarHidden(hidden).persistentSystemOverlays(hidden ? .hidden : .automatic)
+        if #available(iOS 18.0, *) {
+            self
+                .toolbarVisibility((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar)
+                .statusBarHidden(hidden)
+                .persistentSystemOverlays(hidden ? .hidden : .automatic)
+        } else {
+            self
+                .toolbar((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar)
+                .statusBarHidden(hidden)
+                .persistentSystemOverlays(hidden ? .hidden : .automatic)
+        }
         #else
         self
         #endif
@@ -1514,8 +1523,15 @@ extension View {
     }
     @ViewBuilder func hubStageNavigationBarBackground(_ color: Color, visible: Bool) -> some View {
         #if os(iOS)
-        self
-            .toolbarBackground(color, for: .navigationBar).toolbarBackground(visible ? .visible : .hidden, for: .navigationBar)
+        if #available(iOS 18.0, *) {
+            self
+                .toolbarBackground(color, for: .navigationBar)
+                .toolbarBackgroundVisibility(visible ? .visible : .hidden, for: .navigationBar)
+        } else {
+            self
+                .toolbarBackground(color, for: .navigationBar)
+                .toolbarBackground(visible ? .visible : .hidden, for: .navigationBar)
+        }
         #else
         self
         #endif

@@ -1,7 +1,5 @@
 import XCTest
-#if os(macOS)
 import SwiftUI
-#endif
 @testable import Pebble
 
 final class DesktopInteractionTests: XCTestCase {
@@ -903,4 +901,69 @@ final class DesktopInteractionTests: XCTestCase {
         win.contentViewController = nil
     }
     #endif
+
+    func testTouchHitTestExclusionCoversFullscreenTopPillAndYieldsCanvas() {
+        // iPhone 15/16 Pro portrait with Dynamic Island (393x852, top safe inset 59pt).
+        let portraitRects = DesktopTouchHitTestExclusion.excludedRects(
+            canvasSize: CGSize(width: 393, height: 852),
+            safeInsets: EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0),
+            isFullscreenStage: true,
+            hasTopBanner: false,
+            isZoomed: false,
+            zoomBadgeOnLeadingEdge: true,
+            showCompactPill: true,
+            isReconnecting: false,
+            showText: false
+        )
+        XCTAssertEqual(portraitRects.count, 1)
+        // All 4 pill buttons sit centered at y = 59 + 8 .. 59 + 52 (center y = 89).
+        for x in [105.0, 165.0, 225.0, 285.0] {
+            XCTAssertTrue(
+                DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: x, y: 89), excludedRects: portraitRects),
+                "Top pill button at x=\(x) must be excluded from DesktopTouchControlUIView hit-testing"
+            )
+        }
+        // Center of remote desktop canvas remains interactive.
+        XCTAssertFalse(
+            DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 196, y: 426), excludedRects: portraitRects)
+        )
+
+        // iPhone landscape (852x393, top inset 0, leading/trailing 59).
+        let landscapeRects = DesktopTouchHitTestExclusion.excludedRects(
+            canvasSize: CGSize(width: 852, height: 393),
+            safeInsets: EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59),
+            isFullscreenStage: true,
+            hasTopBanner: false,
+            isZoomed: true,
+            zoomBadgeOnLeadingEdge: true,
+            showCompactPill: true,
+            isReconnecting: true,
+            showText: false
+        )
+        // Pill + zoom-reset badge + reconnecting pill.
+        XCTAssertEqual(landscapeRects.count, 3)
+        XCTAssertTrue(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 426, y: 30), excludedRects: landscapeRects))
+        XCTAssertTrue(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 90, y: 76), excludedRects: landscapeRects))
+        XCTAssertTrue(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 426, y: 340), excludedRects: landscapeRects))
+        XCTAssertFalse(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 426, y: 200), excludedRects: landscapeRects))
+
+        // Non-fullscreen compact stage excludes bottom floating bar and interactive top-leading banner.
+        let nonFullscreenRects = DesktopTouchHitTestExclusion.excludedRects(
+            canvasSize: CGSize(width: 393, height: 700),
+            safeInsets: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 0),
+            isFullscreenStage: false,
+            hasTopBanner: false,
+            isZoomed: false,
+            zoomBadgeOnLeadingEdge: true,
+            showCompactPill: false,
+            isReconnecting: false,
+            showText: false,
+            hasInteractiveTopLeadingBanner: true,
+            showBothTopLeadingBanners: false
+        )
+        XCTAssertEqual(nonFullscreenRects.count, 2)
+        XCTAssertTrue(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 196, y: 630), excludedRects: nonFullscreenRects))
+        XCTAssertTrue(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 100, y: 30), excludedRects: nonFullscreenRects))
+        XCTAssertFalse(DesktopTouchHitTestExclusion.shouldExclude(CGPoint(x: 196, y: 350), excludedRects: nonFullscreenRects))
+    }
 }

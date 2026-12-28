@@ -1414,3 +1414,51 @@ func TestAppleOptionGridGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteDesktopIOSTopPillHitTestingGuard(t *testing.T) {
+	root := repoRoot(t)
+	read := func(rel string) string {
+		b, err := readFileCached(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(b)
+	}
+
+	h264Src := read("apps/apple/Pebble/H264StreamView.swift")
+	if !strings.Contains(h264Src, "SampleBufferCanvasView") || !strings.Contains(h264Src, "isUserInteractionEnabled = false") {
+		t.Errorf("H264StreamView.swift: SampleBufferCanvasView must disable isUserInteractionEnabled so the video display host never participates in UIKit hit-testing")
+	}
+	if strings.Contains(h264Src, "view.isExclusiveTouch = true") {
+		t.Errorf("H264StreamView.swift: DesktopTouchControlUIView must not set isExclusiveTouch = true (blocks concurrent touches on floating HUD controls)")
+	}
+	if !strings.Contains(h264Src, "override func point(inside point: CGPoint, with event: UIEvent?) -> Bool") || !strings.Contains(h264Src, "DesktopTouchHitTestExclusion.shouldExclude") {
+		t.Errorf("H264StreamView.swift: DesktopTouchControlUIView must override point(inside:with:) with DesktopTouchHitTestExclusion so touches on the iOS top pill never hit the UIKit touch canvas")
+	}
+
+	canvasSrc := read("apps/apple/Pebble/Stage/StageDesktopCanvas.swift")
+	if !strings.Contains(canvasSrc, "DesktopTouchHitTestExclusion.excludedRects(") {
+		t.Errorf("StageDesktopCanvas.swift: stageView must compute DesktopTouchHitTestExclusion rects for HubDesktopStageSurface")
+	}
+	if strings.Contains(canvasSrc, ".overlay(Capsule().strokeBorder(p.stageText.opacity(0.12), lineWidth: 0.5))") {
+		t.Errorf("StageDesktopCanvas.swift: viewOnly banner strokeBorder overlay must include .allowsHitTesting(false) so Take Over Control remains clickable")
+	}
+
+	infoSrc := read("apps/apple/Pebble/Stage/DesktopInfoPanel.swift")
+	if strings.Contains(infoSrc, ".strokeBorder(p.stageText.opacity(0.10), lineWidth: 0.5)\n        )") {
+		t.Errorf("DesktopInfoPanel.swift: strokeBorder overlay must include .allowsHitTesting(false) so the telemetry pill remains clickable")
+	}
+
+	desktopSrc := read("apps/apple/Pebble/DesktopView.swift")
+	if !strings.Contains(desktopSrc, "if desktopFullscreen {\n                        stageBody") {
+		t.Errorf("DesktopView.swift: iOS standalone fullscreen desktop must render stageBody without NavigationStack so hidden UINavigationBar / iOS 26 _UIScrollPocket cannot block the top pill")
+	}
+	if strings.Count(desktopSrc, "if !isDesktopFullscreen {") < 3 {
+		t.Errorf("DesktopView.swift: standaloneStageToolbar, detailStageToolbar, and compactStageToolbar must omit toolbar items when isDesktopFullscreen is true")
+	}
+
+	platSrc := read("apps/apple/Pebble/Platform.swift")
+	if !strings.Contains(platSrc, ".toolbarVisibility((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar)") {
+		t.Errorf("Platform.swift: hubDesktopChromeHidden must use .toolbarVisibility(..., for: .navigationBar) on iOS 18+")
+	}
+}

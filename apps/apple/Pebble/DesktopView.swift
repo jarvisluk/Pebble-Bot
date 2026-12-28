@@ -130,29 +130,70 @@ struct DesktopView: View {
     }
     private func closeStage() { closeView() }
     private func switchBot(_ nextId: String) { guard !nextId.isEmpty, nextId != resolvedBotId else { return }; chatBotId = nextId; router.desktop?.botId = nextId; router.openBot(nextId) }
+    private struct StageSafeMetrics: Equatable, Sendable {
+        let width: CGFloat; let height: CGFloat
+        let top: CGFloat; let leading: CGFloat; let bottom: CGFloat; let trailing: CGFloat
+        var size: CGSize { CGSize(width: width, height: height) }
+        var insets: EdgeInsets { EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing) }
+    }
     var body: some View {
         let desktopFullscreen = isDesktopFullscreen
         let fileFs = isFileFullscreen
         let chromeHidden = desktopFullscreen || fileFs
         ZStack {
-            GeometryReader { safeGeo in
-                Color.clear
-                    .onAppear {
-                        stageSafeSize = safeGeo.size
-                        stageSafeInsets = safeGeo.safeAreaInsets
-                    }.onChange(of: safeGeo.size) { _, next in
-                        if abs(next.width - stageSafeSize.width) >= 1 || abs(next.height - stageSafeSize.height) >= 1 { stageSafeSize = next }
-                    }.onChange(of: safeGeo.safeAreaInsets) { _, next in
-                        if next != stageSafeInsets { stageSafeInsets = next }
+            Color.clear
+                .onGeometryChange(for: StageSafeMetrics.self) { proxy in
+                    StageSafeMetrics(
+                        width: proxy.size.width,
+                        height: proxy.size.height,
+                        top: proxy.safeAreaInsets.top,
+                        leading: proxy.safeAreaInsets.leading,
+                        bottom: proxy.safeAreaInsets.bottom,
+                        trailing: proxy.safeAreaInsets.trailing
+                    )
+                } action: { next in
+                    if abs(next.width - stageSafeSize.width) >= 1 || abs(next.height - stageSafeSize.height) >= 1 {
+                        stageSafeSize = next.size
                     }
-            }.ignoresSafeArea(.keyboard).allowsHitTesting(false)
+                    let nextInsets = next.insets
+                    if nextInsets != stageSafeInsets {
+                        stageSafeInsets = nextInsets
+                    }
+                }
+                .ignoresSafeArea(.keyboard)
+                .allowsHitTesting(false)
             Group {
                 if standalone {
                     #if os(iOS)
-                    let standaloneIgnoresSafeArea = desktopFullscreen
+                    if desktopFullscreen {
+                        stageBody
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .hubStageFullscreenEdges(desktopFullscreen)
+                            .background(p.stage.ignoresSafeArea())
+                            .hubDesktopChromeHidden(true)
+                            .onKeyPress(.escape) {
+                                guard !draftFocused else { return .ignored }
+                                if fsState.mode == .display { applyFullscreen(.toggleDisplay) } else { closeView() }
+                                return .handled
+                            }
+                    } else {
+                        NavigationStack {
+                            stageBody
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(p.page.ignoresSafeArea())
+                                .navigationTitle(hub.t("stageAllScreens"))
+                                .inlineNavTitle()
+                                .hubStageNavigationBarBackground(p.page, visible: true)
+                                .toolbar { standaloneStageToolbar }
+                                .onKeyPress(.escape) {
+                                    guard !draftFocused else { return .ignored }
+                                    closeView()
+                                    return .handled
+                                }
+                        }
+                    }
                     #else
                     let standaloneIgnoresSafeArea = DesktopWindowSizing.shouldIgnoreSafeArea(isFullScreen: desktopFullscreen && windowFsCtrl.currentWindowFullscreen)
-                    #endif
                     NavigationStack {
                         stageBody
                             .frame(maxWidth: .infinity, maxHeight: .infinity).hubStageFullscreenEdges(standaloneIgnoresSafeArea).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen).hubDesktopChromeHidden(desktopFullscreen)
@@ -164,6 +205,7 @@ struct DesktopView: View {
                                 return .handled
                             }
                     }.hubStageFullscreenEdges(standaloneIgnoresSafeArea)
+                    #endif
                 } else if isWide {
                     if platformStageWideUsesElasticSplit {
                         NavigationStack {
@@ -514,8 +556,10 @@ struct DesktopView: View {
     }
     @ToolbarContentBuilder
     private var standaloneStageToolbar: some ToolbarContent {
-        ToolbarItem(placement: .hubLeading) {
-            Button { closeView() } label: { Label(hub.t("closeDesktop"), systemImage: isWide ? "chevron.backward" : "xmark").labelStyle(.iconOnly) }.help(hub.t("closeDesktop")).accessibilityLabel(hub.t("closeDesktop")).accessibilityIdentifier("standalone.desktop.close")
+        if !isDesktopFullscreen {
+            ToolbarItem(placement: .hubLeading) {
+                Button { closeView() } label: { Label(hub.t("closeDesktop"), systemImage: isWide ? "chevron.backward" : "xmark").labelStyle(.iconOnly) }.help(hub.t("closeDesktop")).accessibilityLabel(hub.t("closeDesktop")).accessibilityIdentifier("standalone.desktop.close")
+            }
         }
     }
     @ToolbarContentBuilder
@@ -530,45 +574,49 @@ struct DesktopView: View {
     }
     @ToolbarContentBuilder
     private var detailStageToolbar: some ToolbarContent {
-        if isSidebarCollapsed || platformStageWideUsesElasticSplit {
-            if hasBotSwitcher {
-                HubSplitLeadingToolbar {
-                    Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
-                } second: {
-                    StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) }
-                } third: {
-                    Button { setChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
+        if !isDesktopFullscreen {
+            if isSidebarCollapsed || platformStageWideUsesElasticSplit {
+                if hasBotSwitcher {
+                    HubSplitLeadingToolbar {
+                        Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
+                    } second: {
+                        StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) }
+                    } third: {
+                        Button { setChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
+                    }
+                } else {
+                    HubSplitLeadingToolbar {
+                        Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
+                    } second: {
+                        Button { setChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
+                    }
                 }
-            } else {
-                HubSplitLeadingToolbar {
-                    Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
-                } second: {
-                    Button { setChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
-                }
+                HubLeadingToolbarSpacer()
             }
-            HubLeadingToolbarSpacer()
+            if showInlineToolbarTabs { ToolbarItem(placement: .hubStageTabs) { stageTabBarView(inToolbar: true) }.hubSharedBackgroundHidden() }
+            if activeTab.kind == .files && !hideWideDetailNavBar { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } }
         }
-        if showInlineToolbarTabs { ToolbarItem(placement: .hubStageTabs) { stageTabBarView(inToolbar: true) }.hubSharedBackgroundHidden() }
-        if activeTab.kind == .files && !hideWideDetailNavBar { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } }
     }
     @ToolbarContentBuilder
     private var compactStageToolbar: some ToolbarContent {
-        if hasBotSwitcher {
-            HubSplitLeadingToolbar(capsuleSlot: 3) {
-                Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close"))
-            } second: {
-                Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar"))
-            } third: {
-                StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) }
+        if !isDesktopFullscreen {
+            if hasBotSwitcher {
+                HubSplitLeadingToolbar(capsuleSlot: 3) {
+                    Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close"))
+                } second: {
+                    Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar"))
+                } third: {
+                    StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) }
+                }
+            } else {
+                HubSplitLeadingToolbar {
+                    Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close"))
+                } second: {
+                    Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar"))
+                }
             }
-        } else {
-            HubSplitLeadingToolbar {
-                Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close"))
-            } second: {
-                Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar"))
-            }
+            if activeTab.kind == .files { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } }
         }
-        if activeTab.kind == .files { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } }
     }
     @ViewBuilder private var stageTrailingActions: some View {
         if activeTab.kind == .files {

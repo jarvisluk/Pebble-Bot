@@ -404,7 +404,7 @@ struct DesktopStreamCallbacks {
 }
 #if os(iOS)
 final class SampleBufferCanvasView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }; var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }; override init(frame: CGRect) { super.init(frame: frame); displayLayer.videoGravity = .resizeAspect; isOpaque = false; backgroundColor = .clear; displayLayer.backgroundColor = UIColor.clear.cgColor }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }; var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }; override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false; displayLayer.videoGravity = .resizeAspect; isOpaque = false; backgroundColor = .clear; displayLayer.backgroundColor = UIColor.clear.cgColor }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 struct H264DisplayView: UIViewRepresentable {
     let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0
@@ -2241,7 +2241,7 @@ func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
 struct HubDesktopStageSurface: View {
     let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .platformDefault; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; var previewImage: PlatformImage? = nil; var isShowingPreviewOnly: Bool = false; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
     let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
-    let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil; var keyboardBottomInset: CGFloat = 0; var onThreeFingerTap: (() -> Void)? = nil
+    let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil; var keyboardBottomInset: CGFloat = 0; var excludedHitRects: [CGRect] = []; var onThreeFingerTap: (() -> Void)? = nil
     private var displayedStillImage: PlatformImage? {
         if isFramePolling { return fallbackImage }; return controller.stillImage
     }
@@ -2282,6 +2282,7 @@ struct HubDesktopStageSurface: View {
                 )
                 #else
                 H264DisplayView(controller: controller)
+                    .allowsHitTesting(false)
                 #endif
                 if let img = displayedStillImage {
                     Image(platform: img).resizable().aspectRatio(contentMode: .fit).allowsHitTesting(false)
@@ -2290,26 +2291,26 @@ struct HubDesktopStageSurface: View {
                 }
             }.blur(radius: isShowingPreviewOnly ? 3.5 : 0).animation(.easeOut(duration: 0.16), value: isShowingPreviewOnly).scaleEffect(viewport.scale).offset(viewport.offset)
             #if os(iOS)
-            DesktopTouchOverlayView(isActive: isActive, readOnly: readOnly, inputResetSeq: inputResetSeq, boxSize: boxSize, imageSize: imageSize, pointerMode: pointerMode, gestureMode: gestureMode, keyboardBottomInset: keyboardBottomInset, viewport: $viewport, virtualCursor: $virtualCursor, mapPoint: mapPoint, mapNormalizedPoint: mapNormalizedPoint, onInput: onInput, onBlur: onBlur, onReadOnlyTap: onReadOnlyTap, onTapFeedback: onTapFeedback, onLoupeChange: onLoupeChange, onThreeFingerTap: onThreeFingerTap)
+            DesktopTouchOverlayView(isActive: isActive, readOnly: readOnly, inputResetSeq: inputResetSeq, boxSize: boxSize, imageSize: imageSize, pointerMode: pointerMode, gestureMode: gestureMode, keyboardBottomInset: keyboardBottomInset, excludedHitRects: excludedHitRects, viewport: $viewport, virtualCursor: $virtualCursor, mapPoint: mapPoint, mapNormalizedPoint: mapNormalizedPoint, onInput: onInput, onBlur: onBlur, onReadOnlyTap: onReadOnlyTap, onTapFeedback: onTapFeedback, onLoupeChange: onLoupeChange, onThreeFingerTap: onThreeFingerTap)
             #endif
         }.clipped().contentShape(Rectangle())
     }
 }
 #if os(iOS)
 private struct DesktopTouchOverlayView: UIViewRepresentable {
-    let isActive: Bool; let readOnly: Bool; let inputResetSeq: Int; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; let gestureMode: DesktopGestureMode; let keyboardBottomInset: CGFloat; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState; let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
+    let isActive: Bool; let readOnly: Bool; let inputResetSeq: Int; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; let gestureMode: DesktopGestureMode; let keyboardBottomInset: CGFloat; let excludedHitRects: [CGRect]; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState; let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
     let onInput: ([String: Any]) -> Void; let onBlur: (() -> Void)?; let onReadOnlyTap: (() -> Void)?; let onTapFeedback: ((CGPoint, Bool) -> Void)?; let onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)?; let onThreeFingerTap: (() -> Void)?
-    func makeUIView(context: Context) -> DesktopTouchControlUIView { let view = DesktopTouchControlUIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true; view.isExclusiveTouch = true; sync(view); return view }
+    func makeUIView(context: Context) -> DesktopTouchControlUIView { let view = DesktopTouchControlUIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true; view.isExclusiveTouch = false; sync(view); return view }
     func updateUIView(_ uiView: DesktopTouchControlUIView, context: Context) {
         let wasActive = uiView.isActive; sync(uiView); if wasActive && !isActive { uiView.cancelActiveInteraction(notifyBlur: true) }
     }
     private func sync(_ view: DesktopTouchControlUIView) {
-        view.isActive = isActive; view.readOnly = readOnly; view.inputResetSeq = inputResetSeq; view.boxSize = boxSize; view.imageSize = imageSize; view.pointerMode = pointerMode; view.gestureMode = gestureMode; view.keyboardBottomInset = keyboardBottomInset; view.viewportState = viewport; view.cursorState = virtualCursor; view.onViewportChange = { next in viewport = next }; view.onCursorChange = { next in virtualCursor = next }; view.mapPoint = mapPoint; view.mapNormalizedPoint = mapNormalizedPoint; view.onInput = onInput; view.onBlur = onBlur; view.onReadOnlyTap = onReadOnlyTap; view.onTapFeedback = onTapFeedback; view.onLoupeChange = onLoupeChange; view.onThreeFingerTap = onThreeFingerTap
+        view.isActive = isActive; view.readOnly = readOnly; view.inputResetSeq = inputResetSeq; view.boxSize = boxSize; view.imageSize = imageSize; view.pointerMode = pointerMode; view.gestureMode = gestureMode; view.keyboardBottomInset = keyboardBottomInset; view.excludedHitRects = excludedHitRects; view.viewportState = viewport; view.cursorState = virtualCursor; view.onViewportChange = { next in viewport = next }; view.onCursorChange = { next in virtualCursor = next }; view.mapPoint = mapPoint; view.mapNormalizedPoint = mapNormalizedPoint; view.onInput = onInput; view.onBlur = onBlur; view.onReadOnlyTap = onReadOnlyTap; view.onTapFeedback = onTapFeedback; view.onLoupeChange = onLoupeChange; view.onThreeFingerTap = onThreeFingerTap
     }
 }
 @MainActor private final class DesktopTouchControlUIView: UIView {
     private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool, longPressArmed: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?, showLoupe: Bool); case indirectDrag(button: String, lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case remotePinch(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case threeFingerSwipe(startMid: CGPoint, startTime: TimeInterval, triggered: Bool, moved: Bool); case waitingAllUp }
-    var isActive: Bool = true; var readOnly: Bool = false; var inputResetSeq: Int = 0 { didSet { guard oldValue != inputResetSeq else { return }; cancelActiveInteraction(notifyBlur: false, emitRemoteRelease: false) } }; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var gestureMode: DesktopGestureMode = .localZoom; var keyboardBottomInset: CGFloat = 0; var viewportState: DesktopViewportState = DesktopViewportState()
+    var isActive: Bool = true; var readOnly: Bool = false; var inputResetSeq: Int = 0 { didSet { guard oldValue != inputResetSeq else { return }; cancelActiveInteraction(notifyBlur: false, emitRemoteRelease: false) } }; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var gestureMode: DesktopGestureMode = .localZoom; var keyboardBottomInset: CGFloat = 0; var excludedHitRects: [CGRect] = []; var viewportState: DesktopViewportState = DesktopViewportState()
     var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState(); var onViewportChange: ((DesktopViewportState) -> Void)?
     var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?; var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
     var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)?; var onThreeFingerTap: (() -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
@@ -2331,6 +2332,10 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         addGestureRecognizer(scrollPan)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard isActive, super.point(inside: point, with: event) else { return false }
+        return !DesktopTouchHitTestExclusion.shouldExclude(point, excludedRects: excludedHitRects)
+    }
     override var canBecomeFirstResponder: Bool { isActive && !readOnly }
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
         guard isActive else { return }

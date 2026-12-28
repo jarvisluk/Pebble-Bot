@@ -222,6 +222,7 @@ struct DesktopInfoPanel: View {
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(p.stageText.opacity(0.10), lineWidth: 0.5)
+                .allowsHitTesting(false)
         )
         .popover(isPresented: $expanded, arrowEdge: .bottom) {
             detailPopoverContent
