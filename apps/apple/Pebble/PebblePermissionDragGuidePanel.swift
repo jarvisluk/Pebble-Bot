@@ -835,6 +835,7 @@ private struct PebblePermissionDragGuideContentView: View {
                                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                                             .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                                             .foregroundStyle(Color.accentColor.opacity(pulse ? 0.85 : 0.40))
+                                            .allowsHitTesting(false)
                                     )
                             )
                         Image(systemName: directionIconName)
@@ -881,6 +882,7 @@ private struct PebblePermissionDragGuideContentView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(.primary.opacity(0.14), lineWidth: 1)
+                .allowsHitTesting(false)
         )
         .onChange(of: contentLayoutKey) { _, _ in
             onLayoutNeedsUpdate()

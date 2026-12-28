@@ -352,6 +352,7 @@ public struct PebbleConnectProgressView: View {
                                     .frame(width: max(28, fillWidth * 0.45))
                                     .offset(x: sheenOffset * fillWidth)
                                     .animation(.easeInOut(duration: 1.15).repeatForever(autoreverses: false), value: sheenOffset)
+                                    .allowsHitTesting(false)
                                 }
                             }
                             .clipShape(Capsule())
@@ -540,6 +541,7 @@ public struct PebbleConnectProgressView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(inkColor.opacity(0.14), lineWidth: 0.75)
+                .allowsHitTesting(false)
         )
     }
 
@@ -569,7 +571,7 @@ public struct PebbleConnectProgressView: View {
 
         Circle()
             .fill(fill)
-            .overlay(Circle().stroke(stroke, lineWidth: 1.75))
+            .overlay(Circle().stroke(stroke, lineWidth: 1.75).allowsHitTesting(false))
             .frame(width: 8, height: 8)
             .scaleEffect(isActive ? 1.25 : 1.0)
             .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: phase)

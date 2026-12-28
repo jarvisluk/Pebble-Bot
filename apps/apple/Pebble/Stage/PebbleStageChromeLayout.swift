@@ -304,12 +304,13 @@ public struct PebbleStageChromeLayout<
 
     public static var compactWidthBreakpoint: CGFloat { 540 }
     public static var compactHeightBreakpoint: CGFloat { 500 }
+    public static var touchMinimumTargetSize: CGFloat { 44 }
     #if os(macOS)
     public static var touchTargetSize: CGFloat { 28 }
     private static var edgeHitWidth: CGFloat { 24 }
     private static var edgeHitHeight: CGFloat { 96 }
     #else
-    public static var touchTargetSize: CGFloat { 40 }
+    public static var touchTargetSize: CGFloat { touchMinimumTargetSize }
     private static var edgeHitWidth: CGFloat { 28 }
     private static var edgeHitHeight: CGFloat { 112 }
     #endif
@@ -411,7 +412,7 @@ public struct PebbleStageChromeLayout<
                 VStack(spacing: 0) {
                     ZStack(alignment: .top) {
                         topBanner()
-                            .padding(.top, showCompactPill ? 56 : 8)
+                            .padding(.top, showCompactPill ? 64 : 8)
                             .padding(.horizontal, 12)
 
                         if let compactTopPill, showCompactPill {
@@ -453,8 +454,9 @@ public struct PebbleStageChromeLayout<
                                     Spacer(minLength: 0)
                                 }
                             }
-                            .padding(.top, showCompactPill ? 56 : 8)
+                            .padding(.top, showCompactPill ? 64 : 8)
                             .padding(.horizontal, 12)
+                            .zIndex(10)
                             .transition(.scale(scale: 0.92).combined(with: .opacity))
                         }
                     }
@@ -466,6 +468,7 @@ public struct PebbleStageChromeLayout<
                         .padding(.bottom, 10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .zIndex(10)
 
                 // 2. Resting edge anchor (macOS floating Pebble pill; hidden on iOS/iPadOS when top pill is present, or when drawer/keyboard is open)
                 if showEdgeAnchor {
@@ -491,6 +494,7 @@ public struct PebbleStageChromeLayout<
                             maxHeight: .infinity,
                             alignment: edgeSide == .trailing ? .trailing : .leading
                         )
+                        .zIndex(20)
                         .transition(.opacity)
                     } else {
                         edgeHandleView(viewportWidth: geo.size.width)
@@ -499,6 +503,7 @@ public struct PebbleStageChromeLayout<
                                 maxHeight: .infinity,
                                 alignment: edgeSide == .trailing ? .trailing : .leading
                             )
+                            .zIndex(20)
                             .transition(.opacity)
                     }
                 }
@@ -513,6 +518,7 @@ public struct PebbleStageChromeLayout<
                         }
                         .accessibilityAddTraits(.isButton)
                         .accessibilityLabel(closeControlsLabel)
+                        .zIndex(30)
                         .transition(.opacity)
 
                     wideSidePanelView(maxHeight: max(geo.size.height - 24, 240))
@@ -521,6 +527,7 @@ public struct PebbleStageChromeLayout<
                             maxHeight: .infinity,
                             alignment: edgeSide == .trailing ? .trailing : .leading
                         )
+                        .zIndex(31)
                         .transition(
                             .move(edge: edgeSide == .trailing ? .trailing : .leading)
                                 .combined(with: .opacity)
@@ -672,6 +679,16 @@ public struct PebbleStageCompactTopPill: View {
 
     public static let restingOpacity: Double = 0.45
     public static let alertRestingOpacity: Double = 0.85
+    public static let touchMinimumButtonSize: CGFloat = 44
+    public static let macButtonSize: CGFloat = 30
+
+    public static var buttonSize: CGFloat {
+        #if os(macOS)
+        return macButtonSize
+        #else
+        return touchMinimumButtonSize
+        #endif
+    }
 
     public init(
         config: PebbleStageCompactTopPillConfig,
@@ -710,15 +727,11 @@ public struct PebbleStageCompactTopPill: View {
     }
 
     private var buttonSize: CGFloat {
-        #if os(macOS)
-        return 30
-        #else
-        return 40
-        #endif
+        Self.buttonSize
     }
 
     public var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             Button {
                 bumpActivity()
                 pebbleTriggerDesktopHaptic(.selection)
@@ -728,7 +741,7 @@ public struct PebbleStageCompactTopPill: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(inkColor)
                     .frame(width: buttonSize, height: buttonSize)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PebbleInstantButtonStyle())
             .accessibilityLabel(config.backLabel)
@@ -756,8 +769,8 @@ public struct PebbleStageCompactTopPill: View {
                             .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 6)
-                .frame(minHeight: buttonSize)
+                .padding(.horizontal, 8)
+                .frame(minWidth: buttonSize, minHeight: buttonSize)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PebbleInstantButtonStyle())
@@ -776,9 +789,11 @@ public struct PebbleStageCompactTopPill: View {
                     .foregroundStyle(config.isKeyboardActive ? accentColor : inkColor)
                     .frame(width: buttonSize, height: buttonSize)
                     .background(
-                        Circle().fill(config.isKeyboardActive ? accentColor.opacity(0.22) : Color.clear)
+                        Circle()
+                            .fill(config.isKeyboardActive ? accentColor.opacity(0.22) : Color.clear)
+                            .padding(4)
                     )
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PebbleInstantButtonStyle())
             .accessibilityLabel(config.keyboardLabel)
@@ -799,7 +814,7 @@ public struct PebbleStageCompactTopPill: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(inkColor)
                     .frame(width: buttonSize, height: buttonSize)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PebbleInstantButtonStyle())
             .accessibilityLabel(config.menuLabel)
@@ -807,7 +822,16 @@ public struct PebbleStageCompactTopPill: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
+        .background(
+            Capsule()
+                .fill(Color.clear)
+                .contentShape(Capsule())
+                .onTapGesture {
+                    bumpActivity()
+                }
+        )
         .pebbleStageGlassCapsule()
+        .contentShape(Capsule())
         .opacity(targetOpacity)
         .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: targetOpacity)
         .task(id: "\(interactionTick)-\(isDrawerOpen)-\(config.autoFadeDelay)") {
@@ -828,6 +852,7 @@ public struct PebbleStageCompactTopPill: View {
         Rectangle()
             .fill(Color.white.opacity(0.16))
             .frame(width: 0.75, height: 16)
+            .allowsHitTesting(false)
     }
 
     private func bumpActivity() {
@@ -906,6 +931,7 @@ public struct PebbleStageDrawerTile: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(active ? accentColor.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 0.75)
+                    .allowsHitTesting(false)
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
@@ -988,6 +1014,7 @@ public struct PebbleStageDrawerRow: View {
                             : Color.primary.opacity(0.10),
                         lineWidth: 0.75
                     )
+                    .allowsHitTesting(false)
             )
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -1586,6 +1613,7 @@ internal struct PebbleHealthMascotView: View {
                     .overlay(
                         Circle()
                             .stroke(Color(red: 0.122, green: 0.114, blue: 0.106), lineWidth: 1.2)
+                            .allowsHitTesting(false)
                     )
                     .offset(x: 1, y: -1)
             }
