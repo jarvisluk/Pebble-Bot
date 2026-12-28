@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.137] - 2026-12-28
+
+### Features
+- **chat**: support collapsing long user messages across web, apple, and android (`dffbb42d1`)
+- **tz**: cluster defaultTimezone, routine migration, and travel timezone banners across Web, Apple, and Android (`6705b247c`)
+- **chat**: support forwarding messages to another bot across backend and all clients (`7518e3783`)
+- **vault**: wire standalone OTP auto-refresh and HOTP counter advance on Apple and Android (`8334682da`)
+- **stage**: open HTML attachments in minimal fullscreen overlay on mobile viewports (`004a1fb50`)
+- **tasks**: add transparent task states, 10m stall alert, and safe restart auto-resume (`0c5471e86`)
+
+### Bug Fixes
+- **tasks**: prevent remote mesh stalls, harness idle timeouts, and progress loss (`df01e45dc`)
+- **hub**: record accurate remote-brain task context receipts (`2a5f0dae9`)
+- **hub**: track per-bot compaction cursor in project dream (`6f5d5f044`)
+- **compaction**: enforce cliff-capped gate thresholds and context-receipts ACL (`6cc16a1fa`)
+- **apple**: default EquatableTimelineRow.canForward and update PebbleMacTests (`952d2ea40`)
+- **steer**: prevent reply stall and loss across hub, harnesses, and clients (`7c283a08f`)
+- **messaging**: prevent cross-node duplicate send execution and deduplicate clientMsgId across backend and clients (`38039a8d1`)
+- **stage**: recover cross-node media on demand and open HTML attachments in Stage tab (`9f5246483`)
+- **ios**: unblock remote desktop fullscreen top pill taps on iOS (`61942bc7c`)
+- **ui**: adopt OKLCH hue-locked bot palette across Apple, Android, Web, and site (`ffacdb2fd`)
+- **desktop**: bind remote desktop and terminal keyboard bars strictly to actual soft keyboard (`2a0798755`)
+
+### Performance
+- **android**: add streaming markdown block cache, incremental code highlight, and state slicing (`1b9bb8300`)
+- **apple**: add LRU caches, pre-grouped streaming segments, and math prewarm (`e36446d43`)
+- **web**: defer non-initial feature CSS and lazy-load TravelTimezoneBanner (`8f8b12b9b`)
+- **test**: share git template fixtures and harden async wait in channel/project tests (`206c146b8`)
+- **network**: run 20261229a single-encode ws fanout and syncer lock/alloc refactor (`b1f31ff07`)
+- **storage**: project memory_docs metadata for zero-disk hygiene scans (`cd856ed77`)
+- **hub**: typed task_chunk/task_tool_use SSE fast path & tasksMu RWMutex (20261229a) (`9757c6e79`)
+- **android**: bucket YAML keywords, zero-box LaTeX args, and O(n) agent_reply ordering (`ba92f9dcf`)
+- **apple**: use Substring keys in MarkdownMath and reverse durable reply scan (`6342ff012`)
+- **web**: fix U+0130 matching and speed up highlightMatchesInHtml (`5d0e6b505`)
+- **buildtest**: skip dial retry backoff in CLI update auth test and include *_test.py in pre-push (`44718081e`)
+- **network**: pool WS frame buffers, run one ProxyConns leg inline, and avoid demoting direct mesh on caller cancel (`50a7db886`)
+- **memory**: batch scope hygiene lookups and reuse loaded items in forget path (`84c5bceeb`)
+- **core**: eliminate task progress hot-path allocs, fix UTF-8/CJK boundary bugs, and speed up prediction helpers (20261228f) (`79618ebf3`)
+
+### Maintenance
+- **deps**: bump pebble-kit to 5cc2886 (`b9aaa5150`)
+- **apple**: use 24-line user bubble fixture to exceed desktop height growth margin (`24cd65250`)
+- **hub**: anchor newCacheTestHub clock to current UTC time (`19e5c4660`)
+- **hub**: use wall-clock time in TestUniversalCompactCheckpointSessionDeferAndPrivacy (`0062614c8`)
+- **hub**: anchor hub test clocks to current UTC time to avoid 30-day window expiry (`4f7a746a2`)
+- **apple**: pass bubbleText and OKLCH palette fields in forwardable row tests (`dd95dce6c`)
+- **libbothub**: widen tunnel race grace windows for -race CI stability (`faff586f3`)
+- **deps**: bump pebble-kit to 6859c11 (`6f6b415f6`)
+- **sync**: sync pebble-kit 460b869 Apple stage chrome and decorative overlay fixes (`f3a8f2eac`)
+- **ui**: align Apple and Android theme tests with OKLCH bot palette (`54f0ab33b`)
+
 ## [v0.3.129] - 2026-12-28
 
 ### Features
