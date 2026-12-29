@@ -229,6 +229,7 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 		h.desktop.CancelTakeoversByBot(bid)
 		return nil, false
 	}
+	h.MarkBotUserOutbound(bid)
 	return handle, true
 }
 func buildMainBotTakeoverResumePrompt(target, reason, note string) string {

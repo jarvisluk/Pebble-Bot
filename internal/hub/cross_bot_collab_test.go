@@ -29,6 +29,9 @@ func TestCrossBotCollabTitleAndRoutingGuardrails(t *testing.T) {
 			hInst := hRef
 			mu.Unlock()
 			if opts.Bot.ID == "prism" && opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				if strings.HasPrefix(opts.Prompt, "[Task completed:") {
+					return &harness.TurnResult{BotID: "prism", SessionID: "s_p", Text: "NO_REPLY"}, nil
+				}
 				switch behavior {
 				case "user_forgot_send_message":
 					return &harness.TurnResult{BotID: "prism", SessionID: "s_p", Text: "Junrong，请拍板：选方案 A 还是 B？"}, nil

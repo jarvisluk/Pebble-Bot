@@ -81,10 +81,21 @@ func isUserDirectSource(opts SendOptions) bool {
 	if isSyntheticCompactSource(opts) || opts.FromBotID != "" {
 		return false
 	}
-	if src := strings.TrimSpace(opts.Source); src == "webhook" || src == "auto_compact" || src == "pebble_compact" || src == "routine" || strings.HasPrefix(src, "routine:") || src == "schedule" || strings.HasPrefix(src, "schedule:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "task" || strings.HasPrefix(src, "task:") || src == "ripple" || strings.HasPrefix(src, "ripple:") {
+	if src := strings.TrimSpace(opts.Source); src == "webhook" || src == "auto_compact" || src == "pebble_compact" || src == "routine" || strings.HasPrefix(src, "routine:") || src == "schedule" || strings.HasPrefix(src, "schedule:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "task" || strings.HasPrefix(src, "task:") || src == "ripple" || strings.HasPrefix(src, "ripple:") || src == "system:wakeup" {
 		return false
 	}
 	return true
+}
+func isWakeAutoDeliverSource(opts SendOptions) bool {
+	if isSyntheticCompactSource(opts) || opts.FromBotID != "" {
+		return false
+	}
+	src := strings.TrimSpace(opts.Source)
+	return src == "task" || strings.HasPrefix(src, "task:") ||
+		src == "ripple" || strings.HasPrefix(src, "ripple:") ||
+		src == "routine" || strings.HasPrefix(src, "routine:") ||
+		src == "schedule" || strings.HasPrefix(src, "schedule:") ||
+		src == "system:wakeup"
 }
 func isInteractiveQuestionSource(opts SendOptions) bool {
 	src := strings.TrimSpace(opts.Source)

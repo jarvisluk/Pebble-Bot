@@ -22,6 +22,7 @@ import (
 type fakeRoutineHarness struct {
 	mu               sync.Mutex
 	reply            string
+	mainReply        string
 	blockCh, started chan struct{}
 	onTurn           func(opts harness.RunOptions)
 	calls            []harness.RunOptions
@@ -34,7 +35,7 @@ func (f *fakeRoutineHarness) Close()                                   {}
 func (f *fakeRoutineHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, opts)
-	reply, block, started, onTurn := f.reply, f.blockCh, f.started, f.onTurn
+	reply, mainReply, block, started, onTurn := f.reply, f.mainReply, f.blockCh, f.started, f.onTurn
 	f.mu.Unlock()
 	if onTurn != nil {
 		onTurn(opts)
@@ -53,7 +54,13 @@ func (f *fakeRoutineHarness) RunTurn(ctx context.Context, opts harness.RunOption
 			return nil, ctx.Err()
 		}
 	}
-	tbIf(!opts.Ephemeral, func() { reply = "main-ack:" + opts.Prompt })
+	if !opts.Ephemeral {
+		if mainReply != "" {
+			reply = mainReply
+		} else {
+			reply = "main-ack:" + opts.Prompt
+		}
+	}
 	sid := zzPick(!opts.Ephemeral, "main_1", "eph")
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: sid, Text: reply, DurationMs: 12, Usage: harness.Usage{CostUSD: 0.002, InputTokens: 100, OutputTokens: 20}}, nil
 }
@@ -463,4 +470,89 @@ func TestSchedulerSuppressesDuplicateDeliveryAfterRoutineSendMessage(t *testing.
 	tbFailIf(t, err != nil || run3.Status != "ok", "RunNow send_message+NO_REPLY = %+v err=%v, want status=ok", run3, err)
 	msgs = tbVal(h.Messages("ops", 20))(t)
 	tbFailIf(t, len(msgs) != 3, "expected exactly 3 total messages, got %d: %+v", len(msgs), msgs)
+}
+
+func TestSchedulerNotifyWakeAutoDeliverAndDedup(t *testing.T) {
+	t.Parallel()
+	var (
+		mu       sync.Mutex
+		hRef     *hub.Hub
+		mainMode string
+	)
+	fh := &fakeRoutineHarness{
+		reply: "Routine check found 2 warnings",
+		onTurn: func(opts harness.RunOptions) {
+			if opts.Ephemeral {
+				return
+			}
+			mu.Lock()
+			mode := mainMode
+			hInst := hRef
+			mu.Unlock()
+			if mode == "send_message_then_note" {
+				if _, err := hInst.SendOutboundMessage(opts.Bot.ID, "Explicit routine alert", nil); err != nil {
+					t.Errorf("SendOutboundMessage failed: %v", err)
+				}
+			}
+		},
+	}
+	h, _ := newTestSchedulerHub(t, fh)
+	mu.Lock()
+	hRef = h
+	mu.Unlock()
+	s := New(h)
+	h.SetOnSchedulesChanged(s.Sync)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		s.Wait()
+	}()
+	s.Start(ctx)
+	enabled := true
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "notify-auto",
+		Name:         "Notify Auto",
+		EveryMinutes: 60,
+		Prompt:       "check alerts",
+		MainDelivery: config.RoutineDeliveryNotify,
+		Enabled:      &enabled,
+	})))
+
+	// 1. Main bot replies with plain text (no send_message) -> auto-delivered to chat.
+	fh.mu.Lock()
+	fh.mainReply = "Main bot summary of the 2 warnings."
+	fh.mu.Unlock()
+	mu.Lock()
+	mainMode = "plain_text"
+	mu.Unlock()
+	run1, err := s.RunNow(ctx, "ops", "notify-auto")
+	tbFailIf(t, err != nil || run1.Status != "ok", "RunNow plain_text = %+v err=%v", run1, err)
+	msgs := tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 1 || msgs[0].Role != "assistant" || msgs[0].Text != "Main bot summary of the 2 warnings.",
+		"expected auto-delivered assistant reply on routine notify wake, got %+v", msgs)
+
+	// 2. Main bot replies NO_REPLY -> completely silent.
+	fh.mu.Lock()
+	fh.mainReply = "NO_REPLY"
+	fh.mu.Unlock()
+	mu.Lock()
+	mainMode = "no_reply"
+	mu.Unlock()
+	run2, err := s.RunNow(ctx, "ops", "notify-auto")
+	tbFailIf(t, err != nil || run2.Status != "ok", "RunNow no_reply = %+v err=%v", run2, err)
+	msgs = tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 1, "NO_REPLY on routine notify wake must stay silent, got %+v", msgs)
+
+	// 3. Main bot calls send_message and also returns closing text -> only 1 new message (no duplicate).
+	fh.mu.Lock()
+	fh.mainReply = "Already sent alert to user."
+	fh.mu.Unlock()
+	mu.Lock()
+	mainMode = "send_message_then_note"
+	mu.Unlock()
+	run3, err := s.RunNow(ctx, "ops", "notify-auto")
+	tbFailIf(t, err != nil || run3.Status != "ok", "RunNow send_message_then_note = %+v err=%v", run3, err)
+	msgs = tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 2 || msgs[1].Text != "Explicit routine alert",
+		"send_message + closing text on routine notify wake must not duplicate, got %+v", msgs)
 }

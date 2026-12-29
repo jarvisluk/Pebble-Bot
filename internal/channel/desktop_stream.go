@@ -832,6 +832,9 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		defer cancel()
 	}
 	if s.hub != nil {
+		if strings.TrimSpace(body.TaskID) == "" && strings.TrimSpace(body.BotID) != "" {
+			s.hub.MarkBotUserOutbound(body.BotID)
+		}
 		defer s.hub.PauseTurnTimeoutForTakeover(body.TaskID, body.BotID)()
 		if strings.TrimSpace(body.TaskID) != "" {
 			s.hub.NotifyTaskTakeoverStarted(body.TaskID, coordTarget)

@@ -5238,7 +5238,7 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 	h.appendBoundaryMessageAndCheckpoint(task.BotID, state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: 0, Role: role, From: from, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
 	return true
 }
-const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and call `send_message` to deliver a concise reply focusing on plain-language outcomes and next steps (ordinary text here is stored as internal trace; end with `NO_REPLY` once sent or if no further action is needed).]"
+const taskWakeCoordinatorActionSuffix = "\n\n[Coordinator action: review this worker result, resolve blockers within your tools or escalate via `send_card`, `request_secret`, or `request_takeover`, and deliver a concise reply focusing on plain-language outcomes and next steps. Reply with ONLY `NO_REPLY` to stay silent (e.g. waiting on parallel tasks or no user update needed); if you reply with plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover`, Pebble delivers it to the user automatically; if you already used those tools in this turn, no duplicate will be sent.]"
 
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
@@ -5280,7 +5280,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nLast output before cancellation:\n" + body
 			}
-			summary += "\n\n[Coordinator action: this background task was cancelled before completing. Call `send_message` to acknowledge the cancellation to the user or confirm whether to retry or adjust (ordinary text in background wakeups is stored as internal) — do not assume it is still running or completed.]"
+			summary += "\n\n[Coordinator action: this background task was cancelled before completing — do not assume it is still running or completed. Acknowledge the cancellation to the user or confirm whether to retry or adjust (plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover` is delivered to the user automatically; reply with ONLY `NO_REPLY` to stay silent; if you already used those tools in this turn, no duplicate will be sent).]"
 		default:
 			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {

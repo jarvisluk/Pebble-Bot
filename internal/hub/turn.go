@@ -94,6 +94,7 @@ type botLane struct {
 	turnSteeredByUser                                                                                                                atomic.Bool
 	turnSentAfterUserSteer                                                                                                           atomic.Int64
 	turnWorkAfterSend                                                                                                                atomic.Bool
+	turnUserOutbound                                                                                                                 atomic.Bool
 	turnCrossBotUserHandled                                                                                                          atomic.Bool
 	lastTurnDurationSec                                                                                                              atomic.Int64
 	turnMu                                                                                                                           sync.Mutex
@@ -2141,6 +2142,9 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 	}
 }
 func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
+	h.publishCommittedMessagesWithPushAlert(res, false)
+}
+func (h *Hub) publishCommittedMessagesWithPushAlert(res state.TurnOutcomeResult, forceAssistantPushAlert bool) {
 	var notifyID string
 	var notifyCount int
 	if res.UpdatedMessage != nil {
@@ -2158,7 +2162,11 @@ func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
 		}
 		h.onSessionMessageAppended(saved)
 		h.enqueueEventLogMessage(saved, true)
-		h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
+		mode := pushModeNormal
+		if forceAssistantPushAlert && saved.Role == "assistant" {
+			mode = pushModeForceAlert
+		}
+		h.broadcastInternalWithMode(Event{Type: "message", BotID: saved.BotID, Payload: saved}, mode)
 		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), localHost) {
 			notifyID = saved.ID
 			notifyCount++

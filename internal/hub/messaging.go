@@ -879,6 +879,7 @@ func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundI
 		}
 		lane.turnMu.Unlock()
 		lane.turnSentCount.Add(1)
+		lane.turnUserOutbound.Store(true)
 		lane.turnCrossBotUserHandled.Store(true)
 		lane.turnWorkAfterSend.Store(false)
 		if lane.turnSteeredByUser.Load() {
@@ -1334,6 +1335,22 @@ type MessageBotOptions struct {
 	ReplyDelivery string
 	NotifyUser    bool
 	Audience      string
+}
+
+func (h *Hub) MarkBotUserOutbound(botID string) {
+	if h == nil {
+		return
+	}
+	if botID = strings.TrimSpace(botID); botID == "" {
+		return
+	}
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane != nil {
+		lane.turnUserOutbound.Store(true)
+		lane.turnCrossBotUserHandled.Store(true)
+	}
 }
 
 func (h *Hub) markBotCrossBotUserHandled(botID string) {

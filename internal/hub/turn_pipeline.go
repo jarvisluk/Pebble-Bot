@@ -1031,6 +1031,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	lane.turnSteeredByUser.Store(false)
 	lane.turnSentAfterUserSteer.Store(0)
 	lane.turnWorkAfterSend.Store(false)
+	lane.turnUserOutbound.Store(false)
 	lane.turnCrossBotUserHandled.Store(false)
 	lane.turnMu.Lock()
 	lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = pt.sess.ID, pt.turnNum, "", nil
@@ -1836,16 +1837,17 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 	res.Tools = tools
 	genDurMs := res.GenerationDurationMs()
 	var (
-		updateTurnMetaID string
-		updateTurnMeta   *state.MessageTurnMeta
-		appendMsgs       []state.ChatMessage
+		updateTurnMetaID        string
+		updateTurnMeta          *state.MessageTurnMeta
+		appendMsgs              []state.ChatMessage
+		forceAssistantPushAlert bool
 	)
 	if opts.FromBotID != "" {
 		trimmedText := strings.TrimSpace(res.Text)
 		quietMarker := isNoReplyMarker(trimmedText)
 		if trimmedText != "" && !quietMarker {
 			appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
-			if opts.NotifyUser && lane.turnSentCount.Load() == 0 && lane.turnCardCount.Load() == 0 && !lane.turnCrossBotUserHandled.Load() && !hasUserHandoffOrDelegationTool(tools) && !IsLeakedControlTagFragment(trimmedText) {
+			if opts.NotifyUser && lane.turnSentCount.Load() == 0 && lane.turnCardCount.Load() == 0 && !lane.turnUserOutbound.Load() && !lane.turnCrossBotUserHandled.Load() && !hasUserHandoffOrDelegationTool(tools) && !IsLeakedControlTagFragment(trimmedText) {
 				finalText := trimmedText
 				if inv.liveSnap != nil {
 					if finalized, _ := inv.liveSnap.finalizeTurnTexts(res.Text); strings.TrimSpace(finalized) != "" {
@@ -1858,6 +1860,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 						finalText, nextSteps = extractNextStepCard(finalText)
 					}
 					appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+					forceAssistantPushAlert = true
 				}
 			}
 		} else if quietMarker && trimmedText != "" {
@@ -1866,6 +1869,8 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 	} else {
 		sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
 		userVisibleTurn, sentForReply := isUserDirectSource(opts) || steeredByUser, sentCount
+		wakeAutoDeliver := !userVisibleTurn && isWakeAutoDeliverSource(opts)
+		alreadySentUserOutbound := sentCount > 0 || lane.turnCardCount.Load() > 0 || lane.turnUserOutbound.Load()
 		if steeredByUser {
 			sentForReply = lane.turnSentAfterUserSteer.Load()
 		}
@@ -1955,6 +1960,49 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
 						}
 						appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+					}
+				}
+			} else if wakeAutoDeliver {
+				if alreadySentUserOutbound {
+					if quietMarker {
+						appendMsgs = append(appendMsgs, newInternalAuditMsg())
+					} else if !dupOfOutbound {
+						appendMsgs = append(appendMsgs, newInternalAuditMsg())
+					}
+				} else if quietMarker {
+					appendMsgs = append(appendMsgs, newInternalAuditMsg())
+				} else if IsLeakedControlTagFragment(trimmedText) {
+					h.LogDiag("warn", "turn", "Suppressed leaked internal control tag fragment from wake auto-delivery", map[string]string{
+						"botId":     bot.ID,
+						"sessionId": pt.sess.ID,
+						"source":    strings.TrimSpace(opts.Source),
+					})
+					appendMsgs = append(appendMsgs, newInternalAuditMsg())
+				} else {
+					finalText, processTrace := inv.liveSnap.finalizeTurnTexts(res.Text)
+					finalText = strings.TrimSpace(finalText)
+					if finalText == "" || isNoReplyMarker(finalText) || IsLeakedControlTagFragment(finalText) {
+						appendMsgs = append(appendMsgs, newInternalAuditMsg())
+					} else {
+						var nextSteps *state.NextStepCard
+						if !pt.isSlashCmd {
+							finalText, nextSteps = extractNextStepCard(finalText)
+							if processTrace != "" {
+								processTrace, _ = extractNextStepCard(processTrace)
+							}
+						}
+						if strings.TrimSpace(finalText) == "" && nextSteps == nil {
+							appendMsgs = append(appendMsgs, newInternalAuditMsg())
+						} else {
+							if nextSteps != nil {
+								res.Text = finalText
+							}
+							if len(agentReplyTools) > 0 || processTrace != "" {
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: pt.localHost})
+							}
+							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: pt.sess.ID, Turn: pt.turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: pt.localHost})
+							forceAssistantPushAlert = true
+						}
 					}
 				}
 			} else {
@@ -2188,7 +2236,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 		} else if commitRes.Session != nil {
 			h.updateCachedBotSession(bot.ID, *commitRes.Session, bot.Harness, bot.Model)
 		}
-		h.publishCommittedMessages(commitRes)
+		h.publishCommittedMessagesWithPushAlert(commitRes, forceAssistantPushAlert)
 		if pt.localHost != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts.Source)), "routine") {
 			h.RecordBotExecutionHost(bot.ID, pt.localHost, state.BotHostAffinitySourceTurn)
 		}
@@ -2203,7 +2251,7 @@ func (h *Hub) commitTurnOutcome(lane *botLane, bot config.BotConfig, pt *prepare
 			if m.Role == "internal" {
 				h.appendInternalMessage(m)
 			} else {
-				h.appendMessage(m)
+				h.appendMessageWithPushAlert(m, forceAssistantPushAlert && m.Role == "assistant")
 			}
 		}
 		if pt.trackInFlight || inv.usedRunnerd {

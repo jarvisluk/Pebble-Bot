@@ -935,6 +935,9 @@ func (h *Hub) buildWakeupDeliveryPrompt(w state.DeferredWakeup) string {
 			b.WriteString(strings.Join(sections, "\n"))
 		}
 	}
+	if w.TargetKind == state.WakeupTargetBot {
+		b.WriteString("\n\n[Coordinator note: reply with ONLY `NO_REPLY` to stay silent; plain text without calling `send_message`/`send_card`/`request_secret`/`request_takeover` is delivered to the user automatically; if you already used those tools in this turn, no duplicate will be sent.]")
+	}
 	return b.String()
 }
 
