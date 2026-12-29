@@ -246,6 +246,10 @@ func (s *Store) UpsertTurnTelemetry(row TurnTelemetryRow) error {
 	if !ok {
 		return nil
 	}
+	if s.turnTelemetryGC != nil {
+		_, err := s.turnTelemetryGC.submit(norm)
+		return err
+	}
 	args := turnTelemetryExecArgs(norm)
 	if st := s.getLazyStmt(lazyStmtUpsertTurnTelemetry); st != nil {
 		_, err := st.Exec(args...)

@@ -440,6 +440,7 @@ type Log struct {
 	entityByKey    map[entityKey]cachedEntityLookup
 	entityListLive map[string][]EntityState
 	entityListAll  map[string][]EntityState
+	appendGC       *appendGroupCommitter
 }
 
 type cachedEntityLookup struct {
@@ -581,6 +582,7 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 	keyCopy := make(ed25519.PrivateKey, len(privKey))
 	copy(keyCopy, privKey)
 	l := &Log{db: db, readDB: readDB, dbPath: dbPath, blobDir: cfg.blobDir, privKey: keyCopy, peerID: peerID, clock: clk, maxBlobSize: cfg.maxBlobSize, subs: make(map[uint64]*subscriber)}
+	l.appendGC = newAppendGroupCommitter(l, defaultAppendGCMaxBatch)
 	l.readStmts.init(l.reader())
 	if cfg.blobDir == "" {
 		l.memBlobs = make(map[[32]byte][]byte)
@@ -620,6 +622,9 @@ func (l *Log) Close() error {
 	l.closed = true
 	l.closedAtomic.Store(true)
 	l.closeMu.Unlock()
+	if l.appendGC != nil {
+		l.appendGC.close()
+	}
 	l.subMu.Lock()
 	for id, sub := range l.subs {
 		close(sub.ch)
@@ -704,7 +709,14 @@ func (l *Log) AppendLocal(ctx context.Context, streamID, kind string, payload []
 	if err != nil {
 		return Event{}, err
 	}
-	inserted, err := l.insertEvent(ctx, ev, false)
+	if l.appendGC != nil {
+		_, err = l.appendGC.submit(ctx, ev, false)
+		if err != nil {
+			return Event{}, err
+		}
+		return ev, nil
+	}
+	inserted, err := l.insertEventDirect(ctx, ev, false)
 	if err != nil {
 		return Event{}, err
 	}
@@ -802,7 +814,10 @@ func (l *Log) Append(ctx context.Context, ev Event) (bool, error) {
 	if err := VerifyEvent(ev); err != nil {
 		return false, err
 	}
-	inserted, err := l.insertEvent(ctx, ev, true)
+	if l.appendGC != nil {
+		return l.appendGC.submit(ctx, ev, true)
+	}
+	inserted, err := l.insertEventDirect(ctx, ev, true)
 	if err != nil {
 		return false, err
 	}
@@ -981,7 +996,7 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	}
 	return newlyInserted, nil
 }
-func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (bool, error) {
+func (l *Log) insertEventDirect(ctx context.Context, ev Event, observeClock bool) (bool, error) {
 	if exists, ready := l.idIdx.contains(ev.ID); ready && exists {
 		return false, nil
 	}

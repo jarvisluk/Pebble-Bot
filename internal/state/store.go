@@ -207,6 +207,8 @@ type Store struct {
 	trashedBotsCache                              versionedCache[struct{}, []TrashedBotRecord]
 	vaultAuditWrites                              atomic.Uint64
 	vaultRecVer                                   atomic.Uint64
+	taskEventGC                                   *groupCommitter[taskEventGCReq, BotTaskEvent]
+	turnTelemetryGC                               *groupCommitter[TurnTelemetryRow, struct{}]
 }
 
 type stageCardCacheKey struct {
@@ -235,6 +237,7 @@ func NewStore(filePath string) (*Store, error) {
 	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64), msgRewriteVers: make(map[string]*atomic.Uint64)}
 	s.pushDevicesDirty.Store(true)
 	s.clusterManifestDirty.Store(true)
+	s.initGroupCommitters()
 	if err := s.migrateLegacyIfNeeded(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy state: %w", err)
@@ -272,6 +275,18 @@ func (s *Store) HostID() string {
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
+	}
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		return nil
+	}
+	s.closeMu.Unlock()
+	if s.taskEventGC != nil {
+		s.taskEventGC.close()
+	}
+	if s.turnTelemetryGC != nil {
+		s.turnTelemetryGC.close()
 	}
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()

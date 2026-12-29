@@ -798,28 +798,16 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 	if s == nil || s.db == nil {
 		return BotTaskEvent{}, errors.New("state store unavailable")
 	}
-	payloadJSON := "{}"
-	if payload != nil {
-		if b, err := json.Marshal(payload); err == nil {
-			payloadJSON = string(b)
-		}
+	req := buildTaskEventGCReq(taskID, botID, eventType, payload)
+	if s.taskEventGC != nil {
+		return s.taskEventGC.submit(req)
 	}
-	now := formatFixedUTC(time.Now())
-	var res sql.Result
-	var err error
-	if st := s.getLazyStmt(lazyStmtAppendBotTaskEvent); st != nil {
-		res, err = st.Exec(taskID, botID, eventType, payloadJSON, now)
-	} else {
-		res, err = s.db.Exec(`
-		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, taskID, botID, eventType, payloadJSON, now)
-	}
+	res, err := s.execSingleTaskEvent(req)
 	if err != nil {
 		return BotTaskEvent{}, err
 	}
 	seq, _ := res.LastInsertId()
-	return BotTaskEvent{Seq: seq, TaskID: taskID, BotID: botID, EventType: eventType, Payload: payload, CreatedAt: now}, nil
+	return BotTaskEvent{Seq: seq, TaskID: taskID, BotID: botID, EventType: eventType, Payload: payload, CreatedAt: req.createdAt}, nil
 }
 func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt string) ([]BotTaskEvent, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || len(seqs) == 0 {

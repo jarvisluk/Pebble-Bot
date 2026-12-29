@@ -382,10 +382,11 @@ func (idx *dreamDedupIndex) matchGlobalActive(title, text string) (string, strin
 }
 func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 	idx := &dreamDedupIndex{activeFPs: map[string]bool{}, candidateByFP: map[string]string{}, candidateByTitle: map[string]string{}, ambiguousTitles: map[string]bool{}}
-	if s.db == nil {
+	rdb := s.readerDB()
+	if rdb == nil {
 		return idx
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := rdb.QueryContext(ctx, `
 		SELECT doc_id, scope, bot_id, status, title, body
 		FROM memory_docs
 		WHERE doc_type = ? AND status IN (?, ?)
