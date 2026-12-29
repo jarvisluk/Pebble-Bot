@@ -42,13 +42,48 @@ internal fun fingerprintText(kind: Byte, text: String, discriminator: Int = 0): 
         discriminator = discriminator,
     )
 
-internal fun fingerprintBlock(block: MarkdownBlock): BlockFingerprint = when (block) {
-    is MarkdownBlock.Code -> {
-        var h = fnv1a64(block.lang)
-        h = (h xor 0x1F) * 1099511628211L
-        h = fnv1a64(block.body, h)
-        BlockFingerprint(kind = 1, hash64 = h, len = block.lang.length + block.body.length)
+internal fun fingerprintCode(lang: String, body: String): BlockFingerprint {
+    var h = fnv1a64(lang)
+    h = (h xor 0x1F) * 1099511628211L
+    h = fnv1a64(body, h)
+    return BlockFingerprint(kind = 1, hash64 = h, len = lang.length + body.length)
+}
+
+internal fun markdownBlockKindByte(block: MarkdownBlock): Byte = when (block) {
+    is MarkdownBlock.Code -> 1
+    is MarkdownBlock.Math -> 2
+    is MarkdownBlock.Heading -> 3
+    is MarkdownBlock.Rule -> 4
+    is MarkdownBlock.Quote -> 5
+    is MarkdownBlock.Para -> 6
+    is MarkdownBlock.Footnote -> 7
+    is MarkdownBlock.ImageBlock -> 8
+    is MarkdownBlock.ListBlock -> 9
+    is MarkdownBlock.Table -> 10
+    is MarkdownBlock.Details -> 11
+}
+
+/**
+ * Returns the Compose `key(...)` for a rendered [MarkdownBlock].
+ *
+ * Closed blocks use a content-based [BlockFingerprint] so insertions/removals above keep their
+ * slots stable. The active trailing block while streaming uses a structural key (index + kind)
+ * so incremental token appends never re-hash the growing block in O(N^2) or tear down and
+ * recreate the Compose subtree (which would reset CodeCard copy state and scroll offset).
+ */
+internal fun markdownBlockCompositionKey(
+    block: MarkdownBlock,
+    idx: Int,
+    isStreamingBlock: Boolean,
+): Any {
+    if (isStreamingBlock) {
+        return (idx shl 5) or (markdownBlockKindByte(block).toInt() and 0x0F) or (if (idx == 0) 0x10 else 0)
     }
+    return fingerprintBlock(block)
+}
+
+internal fun fingerprintBlock(block: MarkdownBlock): BlockFingerprint = when (block) {
+    is MarkdownBlock.Code -> fingerprintCode(block.lang, block.body)
     is MarkdownBlock.Math -> fingerprintText(kind = 2, text = block.expr)
     is MarkdownBlock.Heading -> fingerprintText(kind = 3, text = block.text, discriminator = block.level)
     is MarkdownBlock.Rule -> BlockFingerprint(kind = 4, hash64 = 0L, len = 0)
@@ -134,24 +169,15 @@ data class MarkdownBlockCacheStats(
  */
 object MarkdownBlockCache {
     private const val MAX_CODE_ENTRIES = 128
-    private const val MAX_INLINE_ENTRIES = 512
     private const val MAX_MATH_ENTRIES = 128
     private const val MAX_CACHE_CODE_CHARS = 32_000
-    private const val MAX_CACHE_INLINE_CHARS = 24_000
 
     private data class CodeKey(val fp: BlockFingerprint, val dark: Boolean, val paletteHash: Int, val lang: String)
-    private data class InlineKey(val fp: BlockFingerprint, val langTag: String, val dark: Boolean, val colorValue: ULong)
 
     private val codeLock = Any()
     private val codeCache = object : LinkedHashMap<CodeKey, AnnotatedString>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CodeKey, AnnotatedString>?): Boolean =
             size > MAX_CODE_ENTRIES
-    }
-
-    private val inlineLock = Any()
-    private val inlineCache = object : LinkedHashMap<InlineKey, AnnotatedString>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<InlineKey, AnnotatedString>?): Boolean =
-            size > MAX_INLINE_ENTRIES
     }
 
     private val mathLock = Any()
@@ -165,21 +191,16 @@ object MarkdownBlockCache {
 
     private val codeHits = AtomicLong(0L)
     private val codeMisses = AtomicLong(0L)
-    private val inlineHits = AtomicLong(0L)
-    private val inlineMisses = AtomicLong(0L)
     private val mathHits = AtomicLong(0L)
     private val mathMisses = AtomicLong(0L)
     private val prewarmedBlocks = AtomicLong(0L)
 
     fun clearCache() {
         synchronized(codeLock) { codeCache.clear() }
-        synchronized(inlineLock) { inlineCache.clear() }
         synchronized(mathLock) { mathCache.clear() }
         inFlightPrewarm.clear()
         codeHits.set(0L)
         codeMisses.set(0L)
-        inlineHits.set(0L)
-        inlineMisses.set(0L)
         mathHits.set(0L)
         mathMisses.set(0L)
         prewarmedBlocks.set(0L)
@@ -188,8 +209,8 @@ object MarkdownBlockCache {
     fun stats(): MarkdownBlockCacheStats = MarkdownBlockCacheStats(
         codeHits = codeHits.get(),
         codeMisses = codeMisses.get(),
-        inlineHits = inlineHits.get(),
-        inlineMisses = inlineMisses.get(),
+        inlineHits = 0L,
+        inlineMisses = 0L,
         mathHits = mathHits.get(),
         mathMisses = mathMisses.get(),
         prewarmedBlocks = prewarmedBlocks.get(),
@@ -199,7 +220,7 @@ object MarkdownBlockCache {
         if (code.isEmpty() || code.length > MAX_CACHE_CODE_CHARS) {
             return SyntaxHighlighter.highlight(code, lang, palette)
         }
-        val fp = fingerprintBlock(MarkdownBlock.Code(lang, code))
+        val fp = fingerprintCode(lang, code)
         val key = CodeKey(fp = fp, dark = palette.dark, paletteHash = palette.hashCode(), lang = lang)
         synchronized(codeLock) {
             codeCache[key]?.let {
@@ -223,23 +244,9 @@ object MarkdownBlockCache {
         alreadySanitized: Boolean = true,
         langTag: String = L.lang,
     ): AnnotatedString {
-        if (!useCache || src.isEmpty() || src.length > MAX_CACHE_INLINE_CHARS) {
-            return buildInlineMarkdown(src, palette, baseColor, useCache = useCache, alreadySanitized = alreadySanitized)
-        }
-        val fp = fingerprintText(kind = 0, text = src)
-        val key = InlineKey(fp = fp, langTag = langTag, dark = palette.dark, colorValue = baseColor.value)
-        synchronized(inlineLock) {
-            inlineCache[key]?.let {
-                inlineHits.incrementAndGet()
-                return it
-            }
-        }
-        inlineMisses.incrementAndGet()
-        val built = buildInlineMarkdown(src, palette, baseColor, useCache = true, alreadySanitized = alreadySanitized)
-        synchronized(inlineLock) {
-            inlineCache[key] = built
-        }
-        return built
+        // Delegate directly to buildInlineMarkdown's single LRU cache (inlineMarkdownCache)
+        // instead of maintaining a duplicate shadow cache keyed by FNV-1a fingerprints.
+        return buildInlineMarkdown(src, palette, baseColor, useCache = useCache, alreadySanitized = alreadySanitized)
     }
 
     internal fun getOrSplitMathDisplay(expr: String): PrecomputedMathDisplay {

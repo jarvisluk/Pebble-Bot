@@ -117,15 +117,18 @@ fun MarkdownText(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val lastIdx = blocks.lastIndex
                 blocks.forEachIndexed { idx, block ->
-                    val fp = remember(block) { fingerprintBlock(block) }
-                    key(fp, idx == 0) {
+                    val isStreamingBlock = isStreaming && idx == lastIdx
+                    val blockKey = remember(block, idx, isStreamingBlock) {
+                        markdownBlockCompositionKey(block, idx, isStreamingBlock)
+                    }
+                    key(blockKey, idx == 0) {
                         RenderMarkdownBlock(
                             block = block,
                             p = p,
                             fg = fg,
                             isFirst = idx == 0,
                             useCache = useCache || idx < lastIdx,
-                            isStreamingBlock = isStreaming && idx == lastIdx,
+                            isStreamingBlock = isStreamingBlock,
                         )
                     }
                 }
