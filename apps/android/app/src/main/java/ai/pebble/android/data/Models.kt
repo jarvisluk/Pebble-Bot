@@ -15,8 +15,29 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
         get() = quote?.trim().takeIf { !it.isNullOrEmpty() } ?: excerpt?.trim().orEmpty()
     fun toBodyMap(): Map<String, Any?> = buildMap { put("messageId", messageId); role?.takeIf { it.isNotBlank() }?.let { put("role", it) }; senderName?.takeIf { it.isNotBlank() }?.let { put("senderName", it) }; excerpt?.takeIf { it.isNotBlank() }?.let { put("excerpt", it) }; quote?.takeIf { it.isNotBlank() }?.let { put("quote", it) } }
 }
-@Immutable @Serializable data class MessageForwardedFrom(val botId: String, val botName: String? = null, val messageId: String, val role: String? = null, val senderName: String? = null, val createdAt: String? = null)
-@Serializable data class ForwardMessageResp(val ok: Boolean? = null, val async: Boolean? = null, val accepted: Boolean? = null, val targetBotId: String? = null, val messageId: String? = null, val clientMsgId: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val mediaCount: Int? = null, val forwardedFrom: MessageForwardedFrom? = null)
+@Immutable @Serializable data class MessageForwardedFrom(
+    val botId: String,
+    val botName: String? = null,
+    val messageId: String,
+    val role: String? = null,
+    val senderName: String? = null,
+    val createdAt: String? = null,
+    val text: String? = null,
+    val mediaIds: List<String>? = null,
+    val comment: String? = null,
+    val hasPayload: Boolean? = null,
+)
+@Immutable @Serializable data class PendingForward(
+    val sourceBotId: String,
+    val sourceBotName: String,
+    val messageId: String,
+    val role: String? = null,
+    val senderName: String? = null,
+    val createdAt: String? = null,
+    val text: String = "",
+    val media: List<MessageMedia>? = null,
+)
+@Serializable data class ForwardMessageResp(val ok: Boolean? = null, val async: Boolean? = null, val accepted: Boolean? = null, val targetBotId: String? = null, val messageId: String? = null, val clientMsgId: String? = null, val appliedMode: String? = null, val queueItemId: Long? = null, val mediaCount: Int? = null, val deduplicated: Boolean? = null, val forwardedFrom: MessageForwardedFrom? = null)
 @Immutable @Serializable data class QueuedItem(val id: Long, val text: String = "", val preview: String? = null, val kind: String? = null, val editable: Boolean? = null, val mode: String = "queue", val priority: Int = 20, val source: String? = null, val fromBotId: String? = null, val createdAt: String? = null, val mediaCount: Int = 0, val replyTo: MessageReplyTo? = null, val forwardedFrom: MessageForwardedFrom? = null, val clientMsgId: String? = null, val status: String? = null) {
     val resolvedKind: String
         get() {

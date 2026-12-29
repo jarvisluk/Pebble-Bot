@@ -282,10 +282,16 @@ internal fun upgradeLocalMessageOnConfirm(
     serverMsgId: String,
     entry: OutboxBotEntry,
 ): ChatMessage {
-    val serverMedia = entry.attachments.takeIf { it.isNotEmpty() }?.map { it.toServerMessageMedia() }
+    val serverCommentMedia = entry.attachments.takeIf { it.isNotEmpty() }?.map { it.toServerMessageMedia() }
+    val mergedMedia = if (entry.forward != null) {
+        val fwdMedia = entry.forward.media.orEmpty()
+        (fwdMedia + serverCommentMedia.orEmpty()).takeIf { it.isNotEmpty() }
+    } else {
+        serverCommentMedia
+    }
     return local.copy(
         id = serverMsgId,
-        media = serverMedia ?: local.media,
+        media = mergedMedia ?: local.media,
         sendStatus = null,
         sendError = null,
     )
@@ -300,6 +306,7 @@ data class OutboxBotEntry(
     val text: String,
     val mode: String? = null,
     val replyTo: MessageReplyTo? = null,
+    val forward: PendingForward? = null,
     val attachments: List<OutboxAttachment> = emptyList(),
     val createdAt: String,
     val status: MessageSendStatus = MessageSendStatus.SENDING,
@@ -311,21 +318,59 @@ data class OutboxBotEntry(
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 
-    fun toChatMessage(): ChatMessage = ChatMessage(
-        id = if (status.isAccepted && !serverMsgId.isNullOrBlank()) serverMsgId else localMessageId,
-        botId = botId,
-        role = "user",
-        text = text,
-        media = attachments.takeIf { it.isNotEmpty() }?.map { it.toMessageMedia() },
-        replyTo = replyTo,
-        createdAt = createdAt,
-        steered = if (status == MessageSendStatus.ACCEPTED_QUEUED) null else if (mode == "steer") true else null,
-        clientMsgId = clientMsgId,
-        sendStatus = status,
-        sendError = if (status.isAccepted) null else error,
-        appliedMode = appliedMode,
-        queueItemId = if (status == MessageSendStatus.ACCEPTED_QUEUED) queueItemId else null,
-    )
+    fun toChatMessage(): ChatMessage {
+        val commentMedia = attachments.takeIf { it.isNotEmpty() }?.map { it.toMessageMedia() }
+        val fwd = forward
+        val resolvedText: String
+        val resolvedMedia: List<MessageMedia>?
+        val resolvedForwardedFrom: MessageForwardedFrom?
+        val resolvedReplyTo: MessageReplyTo?
+        if (fwd != null) {
+            val fwdText = fwd.text.trim()
+            val commentText = text.trim()
+            resolvedText = when {
+                commentText.isNotEmpty() && fwdText.isNotEmpty() -> "$commentText\n\n$fwdText"
+                commentText.isNotEmpty() -> commentText
+                else -> fwdText
+            }
+            val fwdMedia = fwd.media.orEmpty()
+            resolvedMedia = (fwdMedia + commentMedia.orEmpty()).takeIf { it.isNotEmpty() }
+            resolvedForwardedFrom = MessageForwardedFrom(
+                botId = fwd.sourceBotId,
+                botName = fwd.sourceBotName,
+                messageId = fwd.messageId,
+                role = fwd.role,
+                senderName = fwd.senderName,
+                createdAt = fwd.createdAt,
+                text = fwdText,
+                mediaIds = fwdMedia.mapNotNull { it.id.takeIf(String::isNotBlank) },
+                comment = commentText,
+                hasPayload = true,
+            )
+            resolvedReplyTo = null
+        } else {
+            resolvedText = text
+            resolvedMedia = commentMedia
+            resolvedForwardedFrom = null
+            resolvedReplyTo = replyTo
+        }
+        return ChatMessage(
+            id = if (status.isAccepted && !serverMsgId.isNullOrBlank()) serverMsgId else localMessageId,
+            botId = botId,
+            role = "user",
+            text = resolvedText,
+            media = resolvedMedia,
+            replyTo = resolvedReplyTo,
+            forwardedFrom = resolvedForwardedFrom,
+            createdAt = createdAt,
+            steered = if (status == MessageSendStatus.ACCEPTED_QUEUED) null else if (mode == "steer") true else null,
+            clientMsgId = clientMsgId,
+            sendStatus = status,
+            sendError = if (status.isAccepted) null else error,
+            appliedMode = appliedMode,
+            queueItemId = if (status == MessageSendStatus.ACCEPTED_QUEUED) queueItemId else null,
+        )
+    }
 }
 
 @Immutable

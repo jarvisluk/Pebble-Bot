@@ -414,10 +414,11 @@ internal fun PebbleStore.submitChatMessageImpl(
     attachments: List<PendingAttachment> = emptyList(),
     mode: String? = null,
     replyTo: MessageReplyTo? = null,
+    pendingForward: PendingForward? = null,
 ): String? {
     val trimmed = text.trim()
     val sendable = sendableAttachments(attachments)
-    if (trimmed.isEmpty() && sendable.isEmpty()) return null
+    if (trimmed.isEmpty() && sendable.isEmpty() && pendingForward == null) return null
 
     val clientMsgId = UUID.randomUUID().toString()
     val scopeKey = currentOutboxScope()
@@ -452,7 +453,8 @@ internal fun PebbleStore.submitChatMessageImpl(
         clientMsgId = clientMsgId,
         text = trimmed,
         mode = mode,
-        replyTo = replyTo,
+        replyTo = if (pendingForward != null) null else replyTo,
+        forward = pendingForward,
         attachments = initialOutboxAtts,
         createdAt = createdAt,
         status = MessageSendStatus.SENDING,
@@ -614,15 +616,39 @@ private suspend fun PebbleStore.executeBotOutboxSend(
             outboxBotEntries[idxAfterUpload] = entry
         }
 
-        val resp: TextResp = try {
-            sendMessageRawImpl(
+        suspend fun dispatch(mediaIds: List<String>): TextResp {
+            val fwd = entry.forward
+            if (fwd != null) {
+                val fwdResp = forwardMessageImpl(
+                    sourceBotId = fwd.sourceBotId,
+                    messageId = fwd.messageId,
+                    targetBotId = botId,
+                    note = entry.text.takeIf { it.isNotBlank() },
+                    mediaIds = mediaIds,
+                    mode = entry.mode,
+                    clientMsgId = entry.clientMsgId,
+                )
+                return TextResp(
+                    accepted = fwdResp.accepted,
+                    messageId = fwdResp.messageId,
+                    clientMsgId = fwdResp.clientMsgId,
+                    appliedMode = fwdResp.appliedMode,
+                    queueItemId = fwdResp.queueItemId,
+                    deduplicated = fwdResp.deduplicated,
+                )
+            }
+            return sendMessageRawImpl(
                 botId = botId,
                 text = entry.text,
-                mediaIds = entry.attachments.map { it.mediaId },
+                mediaIds = mediaIds,
                 mode = entry.mode,
                 replyTo = entry.replyTo,
                 clientMsgId = entry.clientMsgId,
             )
+        }
+
+        val resp: TextResp = try {
+            dispatch(entry.attachments.map { it.mediaId })
         } catch (expiredErr: Throwable) {
             if (!isAttachmentExpiredError(expiredErr) || entry.attachments.isEmpty()) {
                 throw expiredErr
@@ -636,24 +662,18 @@ private suspend fun PebbleStore.executeBotOutboxSend(
                 upsertLocalBotMessage(botId, entry.toChatMessage())
             }
             persistOutboxAsync()
-            sendMessageRawImpl(
-                botId = botId,
-                text = entry.text,
-                mediaIds = refreshedAtts.map { it.mediaId },
-                mode = entry.mode,
-                replyTo = entry.replyTo,
-                clientMsgId = entry.clientMsgId,
-            )
+            dispatch(refreshedAtts.map { it.mediaId })
         }
 
         // Send succeeded! Monotonic durable-only retirement.
         val trimmed = entry.text.trim()
-        val cls = classifySendResponse(
+        val rawCls = classifySendResponse(
             accepted = resp.accepted,
             appliedMode = resp.appliedMode,
             queueItemId = resp.queueItemId,
             messageId = resp.messageId,
         )
+        val cls = if (entry.forward != null) rawCls.copy(isInstantCommand = false) else rawCls
 
         if (cls.isInstantCommand) {
             if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") ||

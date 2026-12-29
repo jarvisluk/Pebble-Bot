@@ -309,7 +309,26 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.botById(botId)?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val canForward = onForward != null && msg.isForwardable; val hasActionMenu = onReply != null || canForward || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
-            val allMedia = msg.media.orEmpty(); val (userImages, userFiles) = remember(allMedia) { partitionMessageMedia(allMedia) }; val trimmedBody = remember(msg.body) { msg.body.trim() }; val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null; val linkColor = collabInk ?: run { val botIdx = store.botIndexOf(botId); val botCustom = store.bots.getOrNull(botIdx)?.color; p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk }
+            val allMedia = msg.media.orEmpty()
+            val fwdParts = remember(msg.forwardedFrom, allMedia) { ai.pebble.android.data.resolveForwardedMessageParts(msg).takeIf { it.isStructured } }
+            val (userImages, userFiles) = remember(allMedia, fwdParts) { if (fwdParts == null) partitionMessageMedia(allMedia) else emptyList<MessageMedia>() to emptyList() }
+            val (fwdImages, fwdFiles) = remember(fwdParts) { if (fwdParts != null) partitionMessageMedia(fwdParts.forwardedMedia) else emptyList<MessageMedia>() to emptyList() }
+            val (commentImages, commentFiles) = remember(fwdParts) { if (fwdParts != null) partitionMessageMedia(fwdParts.commentMedia) else emptyList<MessageMedia>() to emptyList() }
+            val hasFwdText = fwdParts != null && fwdParts.forwardedText.isNotEmpty()
+            val hasCommentText = fwdParts != null && fwdParts.commentText.isNotEmpty()
+            val hasStructuredComment = fwdParts != null && (hasCommentText || fwdParts.commentMedia.isNotEmpty())
+            val trimmedBody = remember(msg.body) { msg.body.trim() }
+            val showBubble = if (fwdParts != null) {
+                hasStructuredComment || hasFwdText || fwdFiles.isNotEmpty() || msg.replyTo != null
+            } else {
+                trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null
+            }
+            val topImages = if (fwdParts != null) {
+                if (hasStructuredComment) commentImages else fwdImages
+            } else {
+                userImages
+            }
+            val linkColor = collabInk ?: run { val botIdx = store.botIndexOf(botId); val botCustom = store.bots.getOrNull(botIdx)?.color; p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk }
             val isSending = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.SENDING
             val isFailed = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.FAILED
             val isQueuedOutbox = msg.sendStatus == ai.pebble.android.data.MessageSendStatus.ACCEPTED_QUEUED
@@ -348,7 +367,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                         MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = true, modifier = Modifier.padding(end = 4.dp))
                     }
                 }
-                if (userImages.isNotEmpty()) {
+                if (topImages.isNotEmpty()) {
                     ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false, leadingAccessory = if (!showBubble) failedRetryLeading else null) {
                         Box(
                             modifier = if (!showBubble && userActionMenuEnabled) {
@@ -360,7 +379,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                 Modifier
                             },
                         ) {
-                            UserImageThumbStrip(store = store, images = userImages, alignEnd = true, onPreviewMedia = onPreviewMedia, modifier = Modifier.graphicsLayer { alpha = if (isSending) 0.78f else 1f })
+                            UserImageThumbStrip(store = store, images = topImages, alignEnd = true, onPreviewMedia = onPreviewMedia, modifier = Modifier.graphicsLayer { alpha = if (isSending) 0.78f else 1f })
                             if (!showBubble && userActionMenuEnabled) {
                                 MessageActionMenu(
                                     expanded = menuOpen,
@@ -386,6 +405,55 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                     val userLinkColor = if (p.dark) resolvedUserText else linkColor
                     val userToggleColor = if (p.dark) resolvedUserText else resolvedUserText.copy(alpha = 0.76f)
                     val userUnderlineColor = resolvedUserText.copy(alpha = if (p.dark) 0.58f else 0.42f)
+                    val openMediaInStage: ((MessageMedia) -> Unit)? = onOpenStageRef?.let { cb ->
+                        { m ->
+                            val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id
+                            cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url))
+                        }
+                    }
+                    val renderCollapsibleUserText: @Composable (String, List<MessageMedia>) -> Unit = { bodyText, inlineImages ->
+                        val isCollapsible = remember(msg.role, bodyText) { shouldCollapseMessage(msg.role, bodyText) }
+                        val userBody: @Composable () -> Unit = {
+                            if (inlineImages.isNotEmpty()) {
+                                UserMessageInlineText(store = store, text = bodyText, images = inlineImages, linkColor = userLinkColor, textColor = resolvedUserText, onPreviewMedia = onPreviewMedia)
+                            } else {
+                                Text(text = bodyText, color = resolvedUserText, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f)
+                            }
+                        }
+                        if (!isCollapsible) {
+                            if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } }
+                        } else {
+                            val expandKey = if (!msg.clientMsgId.isNullOrBlank()) msg.clientMsgId else msg.id
+                            var localExpanded by rememberSaveable(expandKey) { mutableStateOf(false) }
+                            val expanded = isBodyExpanded ?: localExpanded
+                            val toggleExpanded: () -> Unit = remember(onToggleBodyExpanded, expandKey) {
+                                { if (onToggleBodyExpanded != null) onToggleBodyExpanded() else localExpanded = !localExpanded }
+                            }
+                            CollapsibleBubbleBody(
+                                expanded = expanded,
+                                expandLabel = store.t("expand"),
+                                collapseLabel = store.t("collapse"),
+                                fadeColor = soft,
+                                toggleColor = userToggleColor,
+                                underlineColor = userUnderlineColor,
+                                onToggle = toggleExpanded,
+                                onLongClick = if (userActionMenuEnabled) {
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuOpen = true
+                                    }
+                                } else {
+                                    null
+                                },
+                            ) {
+                                if (!userActionMenuEnabled && expanded) {
+                                    SelectionContainer { userBody() }
+                                } else {
+                                    userBody()
+                                }
+                            }
+                        }
+                    }
                     ChatBubbleRow(alignEnd = true, maxWidthFraction = userMaxWidthFraction, maxBubbleWidth = maxBubbleWidth, leadingAccessory = failedRetryLeading) {
                         Box {
                             Surface(
@@ -404,52 +472,84 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                                     ),
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = hPad, vertical = vPad), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    msg.forwardedFrom?.let { fwd -> MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = true) }
-                                    msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }
-                                    if (trimmedBody.isNotEmpty()) {
-                                        val isCollapsible = remember(msg.role, msg.body) { shouldCollapseMessage(msg.role, msg.body) }
-                                        val userBody: @Composable () -> Unit = {
-                                            if (userImages.isNotEmpty()) {
-                                                UserMessageInlineText(store = store, text = msg.body, images = userImages, linkColor = userLinkColor, textColor = resolvedUserText, onPreviewMedia = onPreviewMedia)
-                                            } else {
-                                                Text(text = msg.body, color = resolvedUserText, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f)
-                                            }
-                                        }
-                                        if (!isCollapsible) {
-                                            if (userActionMenuEnabled) { userBody() } else { SelectionContainer { userBody() } }
-                                        } else {
-                                            val expandKey = if (!msg.clientMsgId.isNullOrBlank()) msg.clientMsgId else msg.id
-                                            var localExpanded by rememberSaveable(expandKey) { mutableStateOf(false) }
-                                            val expanded = isBodyExpanded ?: localExpanded
-                                            val toggleExpanded: () -> Unit = remember(onToggleBodyExpanded, expandKey) {
-                                                { if (onToggleBodyExpanded != null) onToggleBodyExpanded() else localExpanded = !localExpanded }
-                                            }
-                                            CollapsibleBubbleBody(
-                                                expanded = expanded,
-                                                expandLabel = store.t("expand"),
-                                                collapseLabel = store.t("collapse"),
-                                                fadeColor = soft,
-                                                toggleColor = userToggleColor,
-                                                underlineColor = userUnderlineColor,
-                                                onToggle = toggleExpanded,
-                                                onLongClick = if (userActionMenuEnabled) {
-                                                    {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        menuOpen = true
-                                                    }
-                                                } else {
-                                                    null
-                                                },
+                                    if (fwdParts != null && hasStructuredComment) {
+                                        val onDarkUserBubble = p.dark
+                                        val cardBg = if (onDarkUserBubble) Color.Black.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.06f)
+                                        val cardBarColor = if (onDarkUserBubble) Color.White.copy(alpha = 0.85f) else resolvedAccent
+                                        val cardHeaderColor = if (onDarkUserBubble) Color.White else resolvedAccent
+                                        val cardTextColor = if (onDarkUserBubble) Color.White.copy(alpha = 0.88f) else p.text2
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(cardBg)
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .height(IntrinsicSize.Min)
+                                                .testTag("chat.message.forwardedCard"),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(2.5.dp)
+                                                    .fillMaxHeight()
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(cardBarColor),
+                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
-                                                if (!userActionMenuEnabled && expanded) {
-                                                    SelectionContainer { userBody() }
-                                                } else {
-                                                    userBody()
+                                                msg.forwardedFrom?.let { fwd ->
+                                                    MessageForwardedTag(
+                                                        store = store,
+                                                        forwardedFrom = fwd,
+                                                        onUserBubble = true,
+                                                        fgColor = cardHeaderColor,
+                                                    )
+                                                }
+                                                if (hasFwdText) {
+                                                    Text(
+                                                        text = fwdParts.forwardedText,
+                                                        color = cardTextColor,
+                                                        fontSize = PebbleFont.secondary,
+                                                        lineHeight = PebbleFont.secondary * 1.45f,
+                                                    )
+                                                }
+                                                if (fwdImages.isNotEmpty()) {
+                                                    UserImageThumbStrip(store = store, images = fwdImages, alignEnd = false, onPreviewMedia = onPreviewMedia)
+                                                }
+                                                if (fwdFiles.isNotEmpty()) {
+                                                    MediaGrid(store = store, media = fwdFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = openMediaInStage)
                                                 }
                                             }
                                         }
+                                        if (hasCommentText) {
+                                            Box(modifier = Modifier.testTag("chat.message.forwardedComment")) {
+                                                renderCollapsibleUserText(fwdParts.commentText, commentImages)
+                                            }
+                                        }
+                                        if (commentFiles.isNotEmpty()) {
+                                            MediaGrid(store = store, media = commentFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = openMediaInStage)
+                                        }
+                                    } else if (fwdParts != null) {
+                                        msg.forwardedFrom?.let { fwd -> MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = true) }
+                                        msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }
+                                        if (hasFwdText) {
+                                            renderCollapsibleUserText(fwdParts.forwardedText, emptyList())
+                                        }
+                                        if (fwdFiles.isNotEmpty()) {
+                                            MediaGrid(store = store, media = fwdFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = openMediaInStage)
+                                        }
+                                    } else {
+                                        msg.forwardedFrom?.let { fwd -> MessageForwardedTag(store = store, forwardedFrom = fwd, onUserBubble = true) }
+                                        msg.replyTo?.let { reply -> MessageReplyReferenceCard(store = store, reply = reply, botName = resolvedBotName, accentColor = resolvedAccent, onUserBubble = true, onJump = onJumpToMessage) }
+                                        if (trimmedBody.isNotEmpty()) {
+                                            renderCollapsibleUserText(msg.body, userImages)
+                                        }
+                                        if (userFiles.isNotEmpty()) {
+                                            MediaGrid(store = store, media = userFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = openMediaInStage)
+                                        }
                                     }
-                                    if (userFiles.isNotEmpty()) { MediaGrid(store = store, media = userFiles, hideImages = true, onUserBubble = true, onPreviewMedia = onPreviewMedia, onOpenMediaInStage = onOpenStageRef?.let { cb -> { m -> val displayName = m.name?.trim()?.takeIf { it.isNotEmpty() } ?: m.id; cb(StageRef(id = "media:${m.id}", kind = "file", title = displayName, subtitle = m.size?.takeIf { it > 0L }?.let { ai.pebble.android.data.formatByteSize(it, includeGb = false) }, path = displayName, url = m.url)) } }) }
                                 }
                             }
                             if (userActionMenuEnabled) {

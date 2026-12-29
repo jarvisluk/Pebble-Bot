@@ -48,6 +48,7 @@ internal fun resolveComposerThinkingLabel(
 internal fun BoxScope.ChatComposer(
     store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
     replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null,
+    pendingForward: ai.pebble.android.data.PendingForward? = null, onCancelForward: (() -> Unit)? = null,
     wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
     contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true,
     allowComposerPrediction: Boolean = false,
@@ -60,11 +61,11 @@ internal fun BoxScope.ChatComposer(
     LaunchedEffect(openSettingsTrigger) { if (openSettingsTrigger > 0) { chatSettingsOpen = true } }
     val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty(); val showMentionAC = activeMentionRange != null && mentions.isNotEmpty()
     val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }
-    val isSlashDraft by remember(textFieldState) { derivedStateOf { textFieldState.text.trimStart().startsWith("/") } }
-    val isImmediateSlashDraft by remember(textFieldState) {
-        derivedStateOf { isImmediateSlashDraft(textFieldState.text) }
+    val isSlashDraft by remember(textFieldState, pendingForward) { derivedStateOf { pendingForward == null && textFieldState.text.trimStart().startsWith("/") } }
+    val isImmediateSlashDraft by remember(textFieldState, pendingForward) {
+        derivedStateOf { pendingForward == null && isImmediateSlashDraft(textFieldState.text) }
     }
-    val sendableAtts = ai.pebble.android.data.sendableAttachments(pendingAttachments); val hasContent = hasText || sendableAtts.isNotEmpty(); val hasUploading = ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments); val effectiveHarness = resolveEffectiveBotHarness(bot, store.settings); val activePermMode = store.resolveEffectiveBotPermissionMode(bot, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(effectiveHarness)?.title?.takeIf { it.isNotBlank() } ?: effectiveHarness.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
+    val sendableAtts = ai.pebble.android.data.sendableAttachments(pendingAttachments); val hasContent = hasText || sendableAtts.isNotEmpty() || pendingForward != null; val hasUploading = ai.pebble.android.data.hasBlockingAttachmentLoad(pendingAttachments); val effectiveHarness = resolveEffectiveBotHarness(bot, store.settings); val activePermMode = store.resolveEffectiveBotPermissionMode(bot, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(effectiveHarness)?.title?.takeIf { it.isNotBlank() } ?: effectiveHarness.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) { if (effectiveHarness.isNotEmpty() && store.isConnected && rawEffectiveModel.isNotEmpty() && store.models[effectiveHarness].isNullOrEmpty()) { runCatching { store.loadModels(effectiveHarness) } } }
     if (chatSettingsOpen) { ChatSettingsSheet(store = store, botId = bot?.id ?: botId, bot = bot, pal = pal, onDismiss = { chatSettingsOpen = false }, onCustomSave = onCustomUpdateRuntime) }
     if (wakeupSheetOpen) {
@@ -482,7 +483,7 @@ onRemoveAttachment(att.id) },
                 }
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent && !isImmediateSlashDraft; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
             val latestVisibleMessage = if (allowComposerPrediction) ai.pebble.android.data.findLatestVisibleMessage(store.msgs[botId]) else null
-            val ghostPrediction = if (allowComposerPrediction) {
+            val ghostPrediction = if (allowComposerPrediction && pendingForward == null) {
                 ai.pebble.android.data.resolveActiveComposerPrediction(
                     enabled = store.settings?.composerPredictionsEnabled != false,
                     bot = bot,
@@ -514,7 +515,8 @@ onRemoveAttachment(att.id) },
                     modifier = Modifier.fillMaxWidth()
                         .clickable(interactionSource = cardTapInteraction, indication = null, onClick = focusComposer),
                 ) {
-                    if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.collabInk, onCancel = onCancelReply) }
+                    if (pendingForward != null && onCancelForward != null) { ComposerForwardPreviewBar(store = store, forward = pendingForward, accentColor = pal.collabInk, onCancel = onCancelForward) }
+                    else if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.collabInk, onCancel = onCancelReply) }
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.weight(1f)) {
                     BasicTextField(
@@ -538,7 +540,10 @@ onRemoveAttachment(att.id) },
                             ) {
                                 if (textFieldState.text.isEmpty()) {
                                     Text(
-                                        text = ghostPrediction.ifEmpty { placeholderOverride ?: store.t("msgBotPh", mapOf("name" to botName)) },
+                                        text = ghostPrediction.ifEmpty {
+                                            if (pendingForward != null) store.t("msgForwardCommentPh")
+                                            else placeholderOverride ?: store.t("msgBotPh", mapOf("name" to botName))
+                                        },
                                         color = p.mute,
                                         fontSize = PebbleFont.body,
                                         lineHeight = PebbleFont.body * 1.45f,
