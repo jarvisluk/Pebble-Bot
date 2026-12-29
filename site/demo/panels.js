@@ -31,7 +31,7 @@ export function renderSettingsMain(ctx) {
           <button type="button" class="pb-switch${state.composerPredictionsEnabled ? ' on' : ''}" data-toggle-flag="composerPredictionsEnabled" aria-pressed="${state.composerPredictionsEnabled}" aria-label="${isZh ? '输入框预测' : 'Composer Predictions'}"></button>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.129 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.129 · Preferences stay local on device.'}</div>
+      <div class="pb-set-foot">${isZh ? 'Pebble v0.3.149 · 所有偏好仅存于本地设备。' : 'Pebble v0.3.149 · Preferences stay local on device.'}</div>
     `;
   } else if (state.settingsTab === 'voice') {
     body = `
@@ -152,7 +152,7 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-group-lbl">${isZh ? '主机更新与诊断' : 'Host Update & Diagnostics'}</div>
       <div class="pb-set-card">
         <div class="pb-set-row">
-          <div><div class="pb-set-k">Pebble v0.3.129</div><div class="pb-set-d">${isZh ? '自动检查更新 · 同步更新其他设备' : 'Auto-check · Update peer devices automatically'}</div></div>
+          <div><div class="pb-set-k">Pebble v0.3.149</div><div class="pb-set-d">${isZh ? '自动检查更新 · 同步更新其他设备' : 'Auto-check · Update peer devices automatically'}</div></div>
           <span class="pb-sem-ok">${isZh ? '已是最新版本' : 'Up to date'}</span>
         </div>
         <div class="pb-set-row">
