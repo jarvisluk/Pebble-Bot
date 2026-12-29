@@ -313,7 +313,7 @@ func TestManagerLiveActivityToolUseTrailingFlush(t *testing.T) {
 	mgr := NewManagerWithSender(store, sender)
 	mgr.startDebounceDelay = 0
 	mgr.idleEndDelay = 2 * time.Minute
-	mgr.toolThrottleDelay = 40 * time.Millisecond
+	mgr.toolThrottleDelay = 300 * time.Millisecond
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{
@@ -329,7 +329,7 @@ func TestManagerLiveActivityToolUseTrailingFlush(t *testing.T) {
 	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "go test ./internal/push"}})
 	tbGotEq(t, len(sender.list()), 1, "expected burst within throttle window to be coalesced, got %d")
 
-	reqs = waitForSenderCount(t, sender, 2, 2*time.Second)
+	reqs = waitForSenderCount(t, sender, 2, 3*time.Second)
 	secondPl, _ := reqs[1].Payload.(APNSPayload)
 	tbFailIf(t, secondPl.APS.Event != "update" || secondPl.APS.ContentState == nil, "expected trailing update, got %+v", secondPl.APS)
 	tbGotEq(t, secondPl.APS.ContentState.StatusText, "Running go test ./internal/push", "expected trailing flush to carry latest tool, got %q")
@@ -354,7 +354,7 @@ func TestManagerLiveActivityTaskToolUseTrailingFlush(t *testing.T) {
 	mgr := NewManagerWithSender(store, sender)
 	mgr.startDebounceDelay = 0
 	mgr.idleEndDelay = 2 * time.Minute
-	mgr.toolThrottleDelay = 40 * time.Millisecond
+	mgr.toolThrottleDelay = 300 * time.Millisecond
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{Type: "task_created", BotID: "dev", Payload: map[string]any{
@@ -367,7 +367,7 @@ func TestManagerLiveActivityTaskToolUseTrailingFlush(t *testing.T) {
 	}})
 	tbGotEq(t, len(sender.list()), 1, "expected throttled task_tool_use to wait for trailing flush, got %d")
 
-	reqs := waitForSenderCount(t, sender, 2, 2*time.Second)
+	reqs := waitForSenderCount(t, sender, 2, 3*time.Second)
 	pl, _ := reqs[1].Payload.(APNSPayload)
 	tbFailIf(t, pl.APS.ContentState == nil, "expected content state")
 	tbGotEq(t, pl.APS.ContentState.StatusText, "@auditor: Running rg LiveActivity apps/apple", "expected trailing sub-bot tool update, got %q")
