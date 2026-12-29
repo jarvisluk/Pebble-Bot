@@ -66,6 +66,7 @@ import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.CancellationException
@@ -105,17 +106,23 @@ internal fun PeerDetailSheet(
     val targetPeerId = if (peer.isSelf) null else peer.id
 
     var fetchedWorkspaces by remember(peer.id) { mutableStateOf<List<NodeAuthorizedWorkspace>?>(null) }
+    var fetchedRestrictWorkspaces by remember(peer.id) { mutableStateOf<Boolean?>(null) }
     var wsLoading by remember(peer.id) { mutableStateOf(false) }
     var wsBusy by remember(peer.id) { mutableStateOf(false) }
+    var policyBusy by remember(peer.id) { mutableStateOf(false) }
     var wsError by remember(peer.id) { mutableStateOf("") }
+    var policyError by remember(peer.id) { mutableStateOf("") }
     var newPath by remember(peer.id) { mutableStateOf("") }
     var pendingRemoveWorkspace by remember(peer.id) { mutableStateOf<NodeAuthorizedWorkspace?>(null) }
 
     LaunchedEffect(peer.id, peer.isSelf, peer.online, canEditWorkspaces) {
         fetchedWorkspaces = null
+        fetchedRestrictWorkspaces = null
         wsError = ""
+        policyError = ""
         newPath = ""
         wsBusy = false
+        policyBusy = false
         pendingRemoveWorkspace = null
         if (!canEditWorkspaces) {
             wsLoading = false
@@ -125,7 +132,9 @@ internal fun PeerDetailSheet(
         try {
             val res = store.fetchNodeWorkspaces(peerId = targetPeerId)
             fetchedWorkspaces = res.workspaces
+            fetchedRestrictWorkspaces = res.restrictWorkspaces
             wsError = ""
+            policyError = ""
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -141,12 +150,43 @@ internal fun PeerDetailSheet(
     } else {
         fallbackList
     }
+    val restrictWorkspaces = if (canEditWorkspaces && fetchedRestrictWorkspaces != null) {
+        fetchedRestrictWorkspaces!!
+    } else {
+        peer.restrictWorkspaces
+    }
+
+    fun toggleRestrictWorkspaces(next: Boolean) {
+        if (busy || wsBusy || policyBusy || !canEditWorkspaces) return
+        val prev = fetchedRestrictWorkspaces
+        policyBusy = true
+        policyError = ""
+        wsError = ""
+        fetchedRestrictWorkspaces = next
+        scope.launch {
+            try {
+                val res = store.updateNodeWorkspacePolicy(restrictWorkspaces = next, peerId = targetPeerId)
+                fetchedRestrictWorkspaces = res.restrictWorkspaces
+                fetchedWorkspaces = res.workspaces
+                onSaved(store.t("settingsSaved"))
+            } catch (e: CancellationException) {
+                fetchedRestrictWorkspaces = prev
+                throw e
+            } catch (e: Throwable) {
+                fetchedRestrictWorkspaces = prev
+                policyError = errText(e, store.t("saveFailed"))
+            } finally {
+                policyBusy = false
+            }
+        }
+    }
 
     fun submitAddWorkspace() {
         val trimmed = newPath.trim()
-        if (trimmed.isEmpty() || busy || wsBusy || !canEditWorkspaces) return
+        if (trimmed.isEmpty() || busy || wsBusy || policyBusy || !canEditWorkspaces) return
         wsBusy = true
         wsError = ""
+        policyError = ""
         scope.launch {
             try {
                 val res = store.addNodeWorkspace(path = trimmed, peerId = targetPeerId)
@@ -155,6 +195,7 @@ internal fun PeerDetailSheet(
                 } else {
                     workspaces + res.workspace
                 }
+                res.restrictWorkspaces?.let { fetchedRestrictWorkspaces = it }
                 newPath = ""
                 onSaved(store.t("settingsSaved"))
             } catch (e: CancellationException) {
@@ -168,13 +209,15 @@ internal fun PeerDetailSheet(
     }
 
     fun executeRemoveWorkspace(ws: NodeAuthorizedWorkspace) {
-        if (ws.isSyncedProject || busy || wsBusy || !canEditWorkspaces) return
+        if (ws.isSyncedProject || busy || wsBusy || policyBusy || !canEditWorkspaces) return
         wsBusy = true
         wsError = ""
+        policyError = ""
         scope.launch {
             try {
                 val res = store.removeNodeWorkspace(id = ws.id, peerId = targetPeerId)
                 fetchedWorkspaces = res.workspaces
+                res.restrictWorkspaces?.let { fetchedRestrictWorkspaces = it }
                 onSaved(store.t("settingsSaved"))
             } catch (e: CancellationException) {
                 throw e
@@ -480,6 +523,57 @@ internal fun PeerDetailSheet(
             if (isHostDevice) {
                 CardDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = store.t("peerWorkspaceRestrictTitle"),
+                                    color = p.text,
+                                    fontSize = PebbleFont.body,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = store.t(
+                                        if (restrictWorkspaces) {
+                                            "peerWorkspaceRestrictOnSummary"
+                                        } else {
+                                            "peerWorkspaceRestrictOffSummary"
+                                        },
+                                    ),
+                                    color = if (restrictWorkspaces) p.sageInk else p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = if (restrictWorkspaces) FontWeight.Medium else FontWeight.Normal,
+                                )
+                            }
+                            PebbleSwitch(
+                                checked = restrictWorkspaces,
+                                enabled = canEditWorkspaces && !busy && !wsBusy && !policyBusy,
+                                onCheckedChange = { next -> toggleRestrictWorkspaces(next) },
+                            )
+                        }
+                        Text(
+                            text = store.t("peerWorkspaceRestrictHint"),
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                        )
+                        if (policyError.isNotEmpty()) {
+                            Text(
+                                text = policyError,
+                                color = p.danger,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                    }
+                    CardDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -591,7 +685,7 @@ internal fun PeerDetailSheet(
                                     }
                                     if (canEditWorkspaces) {
                                         IconButton(
-                                            enabled = !busy && !wsBusy && !isSyncedProject,
+                                            enabled = !busy && !wsBusy && !policyBusy && !isSyncedProject,
                                             onClick = { pendingRemoveWorkspace = ws },
                                         ) {
                                             Icon(
@@ -603,7 +697,7 @@ internal fun PeerDetailSheet(
                                                         "peerAuthorizedFolderRemoveBtn"
                                                     },
                                                 ),
-                                                tint = if (!busy && !wsBusy && !isSyncedProject) p.danger else p.mute,
+                                                tint = if (!busy && !wsBusy && !policyBusy && !isSyncedProject) p.danger else p.mute,
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
@@ -627,7 +721,7 @@ internal fun PeerDetailSheet(
                                     newPath = next
                                     if (wsError.isNotEmpty()) wsError = ""
                                 },
-                                enabled = !busy && !wsBusy,
+                                enabled = !busy && !wsBusy && !policyBusy,
                                 placeholder = {
                                     Text(
                                         text = store.t("peerAuthorizedFolderPathPlaceholder"),
@@ -654,7 +748,7 @@ internal fun PeerDetailSheet(
                             ) {
                                 FilledTonalButton(
                                     onClick = { submitAddWorkspace() },
-                                    enabled = !busy && !wsBusy && newPath.trim().isNotEmpty(),
+                                    enabled = !busy && !wsBusy && !policyBusy && newPath.trim().isNotEmpty(),
                                     modifier = Modifier.heightIn(min = 48.dp),
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                 ) {

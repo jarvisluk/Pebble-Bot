@@ -316,7 +316,7 @@ fun ModelsSettingsTab(
             }
         }
     }
-    SectionFooter(store.t("permDefaultModeDesc"))
+    SectionFooter(store.t("permGlobalModeDesc"))
 
     SectionHeader(store.t("subagentDefaultTitle"))
     SectionCard {

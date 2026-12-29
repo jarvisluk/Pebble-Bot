@@ -1,26 +1,45 @@
 package ai.pebble.android
 
 import ai.pebble.android.data.AddNodeWorkspaceResponse
+import ai.pebble.android.data.ApiClient
+import ai.pebble.android.data.BotStatus
+import ai.pebble.android.data.BotUpdate
+import ai.pebble.android.data.ClusterHostView
+import ai.pebble.android.data.ClusterNodeView
+import ai.pebble.android.data.CreateBotRequest
+import ai.pebble.android.data.HarnessInfo
 import ai.pebble.android.data.HubException
 import ai.pebble.android.data.HubJson
 import ai.pebble.android.data.MeshPeerItem
 import ai.pebble.android.data.NodeAuthorizedWorkspace
+import ai.pebble.android.data.NodeInfo
+import ai.pebble.android.data.NodeSettings
 import ai.pebble.android.data.NodeWorkspace
 import ai.pebble.android.data.NodeWorkspacesResponse
 import ai.pebble.android.data.PendingApproval
+import ai.pebble.android.data.PermissionCapabilities
 import ai.pebble.android.data.PermissionOption
 import ai.pebble.android.data.RemoveNodeWorkspaceResponse
+import ai.pebble.android.data.SettingsData
 import ai.pebble.android.data.buildHubExceptionFromResponse
+import ai.pebble.android.data.buildNodeWorkspacePolicyBody
+import ai.pebble.android.data.buildNodeWorkspacePolicyPath
 import ai.pebble.android.data.buildNodeWorkspacesPath
 import ai.pebble.android.data.canEditPeerWorkspaces
+import ai.pebble.android.data.clampBotPermissionModeSelectionFor
 import ai.pebble.android.data.fallbackAuthorizedWorkspaces
 import ai.pebble.android.data.isWorkspaceBoundToProjectError
+import ai.pebble.android.data.resolveEffectiveBotPermissionModeFor
+import ai.pebble.android.data.resolveExplicitBotPermissionModeFor
+import ai.pebble.android.data.resolveGlobalPermissionModeFor
 import ai.pebble.android.i18n.L
+import ai.pebble.android.ui.chat.buildChatSettingsPatch
 import ai.pebble.android.ui.chat.extractWorkspaceAuthDetails
 import ai.pebble.android.ui.chat.formatApprovalRawInput
 import ai.pebble.android.ui.chat.hasApprovalRawInput
 import ai.pebble.android.ui.chat.parseApprovalRawInput
 import ai.pebble.android.ui.chat.resolveApprovalActions
+import okio.Buffer
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -351,6 +370,254 @@ class WorkspaceAuthTest {
                 val confirm = L.t("peerAuthorizedFolderRemoveConfirm", mapOf("path" to "~/codespace"))
                 assertTrue(confirm.contains("~/codespace"))
                 assertFalse(confirm.contains("{path}"))
+            }
+        } finally {
+            L.lang = prevLang
+        }
+    }
+
+    @Test
+    fun decodesPermissionModeInheritedAndResolvesGlobalLinkage() {
+        val inheritedBot = HubJson.decodeFromString<BotStatus>(
+            """{"id":"b1","name":"Bot 1","harness":"claude","permissionMode":"ask","permissionModeInherited":true}""",
+        )
+        assertTrue(inheritedBot.permissionModeInherited)
+        assertEquals("", resolveExplicitBotPermissionModeFor(inheritedBot))
+
+        val explicitBot = HubJson.decodeFromString<BotStatus>(
+            """{"id":"b2","name":"Bot 2","harness":"claude","permissionMode":"plan","permissionModeInherited":false}""",
+        )
+        assertFalse(explicitBot.permissionModeInherited)
+        assertEquals("plan", resolveExplicitBotPermissionModeFor(explicitBot))
+
+        val legacyBot = HubJson.decodeFromString<BotStatus>(
+            """{"id":"b3","name":"Bot 3","harness":"claude","permissionMode":"edit"}""",
+        )
+        assertFalse(legacyBot.permissionModeInherited)
+        assertEquals("ask", resolveExplicitBotPermissionModeFor(legacyBot))
+
+        val settingsAsk = SettingsData(
+            defaultPermissionMode = "ask",
+            harnesses = listOf(
+                HarnessInfo(
+                    id = "claude",
+                    permissions = PermissionCapabilities(modes = listOf("auto", "ask", "plan")),
+                ),
+                HarnessInfo(
+                    id = "limited",
+                    permissions = PermissionCapabilities(modes = listOf("auto", "plan")),
+                ),
+            ),
+        )
+        val settingsPlan = settingsAsk.copy(defaultPermissionMode = "plan")
+
+        assertEquals("ask", resolveGlobalPermissionModeFor(settingsAsk, "claude"))
+        assertEquals("auto", resolveGlobalPermissionModeFor(settingsAsk, "limited"))
+        assertEquals("plan", resolveGlobalPermissionModeFor(settingsPlan, "limited"))
+
+        // Follow-global selection stays empty even when switching harnesses
+        assertEquals("", clampBotPermissionModeSelectionFor("", settingsAsk, "limited"))
+        assertEquals("", clampBotPermissionModeSelectionFor("   ", settingsAsk, "limited"))
+        assertEquals("auto", clampBotPermissionModeSelectionFor("ask", settingsAsk, "limited"))
+        assertEquals("plan", clampBotPermissionModeSelectionFor("plan", settingsAsk, "limited"))
+
+        // Inherited bot immediately tracks global permission mode changes
+        assertEquals("ask", resolveEffectiveBotPermissionModeFor(inheritedBot, settingsAsk, "claude"))
+        assertEquals("plan", resolveEffectiveBotPermissionModeFor(inheritedBot, settingsPlan, "claude"))
+        // Explicit override bot keeps its own mode when global changes
+        assertEquals("plan", resolveEffectiveBotPermissionModeFor(explicitBot, settingsAsk, "claude"))
+
+        // Serialization preserves explicit "" (follow global) and omits null
+        val createFollowGlobal = CreateBotRequest(
+            id = "bot-follow",
+            name = "Follow Bot",
+            harness = "claude",
+            permissionMode = "",
+        ).toBodyMap()
+        assertTrue(createFollowGlobal.containsKey("permissionMode"))
+        assertEquals("", createFollowGlobal["permissionMode"])
+
+        val createExplicit = CreateBotRequest(
+            id = "bot-ask",
+            name = "Ask Bot",
+            harness = "claude",
+            permissionMode = "ask",
+        ).toBodyMap()
+        assertEquals("ask", createExplicit["permissionMode"])
+
+        val createOmitted = CreateBotRequest(
+            id = "bot-nil",
+            name = "Nil Bot",
+            harness = "claude",
+            permissionMode = null,
+        ).toBodyMap()
+        assertFalse(createOmitted.containsKey("permissionMode"))
+
+        val updateFollowGlobal = BotUpdate(permissionMode = "").toBodyMap()
+        assertTrue(updateFollowGlobal.containsKey("permissionMode"))
+        assertEquals("", updateFollowGlobal["permissionMode"])
+
+        val updateOmitted = BotUpdate(name = "Renamed").toBodyMap()
+        assertFalse(updateOmitted.containsKey("permissionMode"))
+
+        // ChatSettings patch supports switching between explicit override and follow-global ("")
+        assertEquals(
+            mapOf("permissionMode" to ""),
+            buildChatSettingsPatch(
+                currentHarness = "claude",
+                currentExplicitModel = "",
+                currentPermMode = "plan",
+                nextHarness = "claude",
+                nextModel = "",
+                nextPermMode = "",
+                allowEmptyPermMode = true,
+            ),
+        )
+        assertEquals(
+            mapOf("permissionMode" to "ask"),
+            buildChatSettingsPatch(
+                currentHarness = "claude",
+                currentExplicitModel = "",
+                currentPermMode = "",
+                nextHarness = "claude",
+                nextModel = "",
+                nextPermMode = "ask",
+                allowEmptyPermMode = true,
+            ),
+        )
+        assertTrue(
+            buildChatSettingsPatch(
+                currentHarness = "claude",
+                currentExplicitModel = "",
+                currentPermMode = "",
+                nextHarness = "claude",
+                nextModel = "",
+                nextPermMode = "",
+                allowEmptyPermMode = true,
+            ).isEmpty(),
+        )
+        assertTrue(
+            buildChatSettingsPatch(
+                currentHarness = "claude",
+                currentExplicitModel = "",
+                currentPermMode = "plan",
+                nextHarness = "claude",
+                nextModel = "",
+                nextPermMode = "",
+                allowEmptyPermMode = false,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun decodesRestrictWorkspacesAndBuildsWorkspacePolicyPutRequest() {
+        val wsRespOn = HubJson.decodeFromString<NodeWorkspacesResponse>(
+            """{"homeDir":"/home/dev","workspaces":[],"restrictWorkspaces":true}""",
+        )
+        assertTrue(wsRespOn.restrictWorkspaces)
+
+        val wsRespDefault = HubJson.decodeFromString<NodeWorkspacesResponse>(
+            """{"homeDir":"/home/dev","workspaces":[]}""",
+        )
+        assertFalse(wsRespDefault.restrictWorkspaces)
+
+        val addResp = HubJson.decodeFromString<AddNodeWorkspaceResponse>(
+            """{"workspaces":[],"restrictWorkspaces":true}""",
+        )
+        assertEquals(true, addResp.restrictWorkspaces)
+
+        val removeResp = HubJson.decodeFromString<RemoveNodeWorkspaceResponse>(
+            """{"ok":true,"workspaces":[],"restrictWorkspaces":false}""",
+        )
+        assertEquals(false, removeResp.restrictWorkspaces)
+
+        val peerOn = HubJson.decodeFromString<MeshPeerItem>(
+            """{"id":"mac-mini","name":"Mac mini","online":true,"restrictWorkspaces":true}""",
+        )
+        assertTrue(peerOn.restrictWorkspaces)
+
+        val peerDefault = HubJson.decodeFromString<MeshPeerItem>(
+            """{"id":"mac-mini","name":"Mac mini","online":true}""",
+        )
+        assertFalse(peerDefault.restrictWorkspaces)
+
+        val hostOn = HubJson.decodeFromString<ClusterHostView>(
+            """{"hostId":"h1","name":"Host 1","restrictWorkspaces":true}""",
+        )
+        assertTrue(hostOn.restrictWorkspaces)
+
+        val clusterNodeOn = HubJson.decodeFromString<ClusterNodeView>(
+            """{"id":"n1","name":"Node 1","restrictWorkspaces":true}""",
+        )
+        assertTrue(clusterNodeOn.restrictWorkspaces)
+
+        val nodeInfoOn = HubJson.decodeFromString<NodeInfo>(
+            """{"id":"n1","restrictWorkspaces":true}""",
+        )
+        assertTrue(nodeInfoOn.restrictWorkspaces)
+
+        val nodeSettingsOn = HubJson.decodeFromString<NodeSettings>(
+            """{"id":"h1","name":"Self","restrictWorkspaces":true}""",
+        )
+        assertTrue(nodeSettingsOn.restrictWorkspaces)
+
+        assertEquals("/api/node/workspaces/policy", buildNodeWorkspacePolicyPath())
+        assertEquals("/api/node/workspaces/policy", buildNodeWorkspacePolicyPath("   "))
+        assertEquals(
+            "/api/node/workspaces/policy?peerId=peer%2Fmac%20mini",
+            buildNodeWorkspacePolicyPath(" peer/mac mini "),
+        )
+        assertEquals(mapOf("restrictWorkspaces" to true), buildNodeWorkspacePolicyBody(true))
+        assertEquals(mapOf("restrictWorkspaces" to false), buildNodeWorkspacePolicyBody(false))
+
+        val client = ApiClient(base = "http://127.0.0.1:3789", token = "tok-test")
+        val localReq = client.buildRequest(
+            path = buildNodeWorkspacePolicyPath(null),
+            method = "PUT",
+            body = buildNodeWorkspacePolicyBody(true),
+        )
+        assertEquals("PUT", localReq.method)
+        assertEquals("http://127.0.0.1:3789/api/node/workspaces/policy", localReq.url.toString())
+        val localBuf = Buffer()
+        localReq.body!!.writeTo(localBuf)
+        assertEquals("""{"restrictWorkspaces":true}""", localBuf.readUtf8())
+
+        val remoteReq = client.buildRequest(
+            path = buildNodeWorkspacePolicyPath("peer/mac mini"),
+            method = "PUT",
+            body = buildNodeWorkspacePolicyBody(false),
+        )
+        assertEquals("PUT", remoteReq.method)
+        assertEquals(
+            "http://127.0.0.1:3789/api/node/workspaces/policy?peerId=peer%2Fmac%20mini",
+            remoteReq.url.toString(),
+        )
+        val remoteBuf = Buffer()
+        remoteReq.body!!.writeTo(remoteBuf)
+        assertEquals("""{"restrictWorkspaces":false}""", remoteBuf.readUtf8())
+
+        val prevLang = L.lang
+        try {
+            val newKeys = listOf(
+                "permDefaultMode",
+                "permGlobalModeDesc",
+                "permModeFollowGlobal",
+                "permModeFollowGlobalShort",
+                "peerWorkspaceRestrictTitle",
+                "peerWorkspaceRestrictOffSummary",
+                "peerWorkspaceRestrictOnSummary",
+                "peerWorkspaceRestrictHint",
+            )
+            for (lang in listOf("en", "zh-CN")) {
+                L.lang = lang
+                for (key in newKeys) {
+                    val value = L.t(key)
+                    assertNotEquals("Missing translation for $key in $lang", key, value)
+                    assertTrue("Empty translation for $key in $lang", value.isNotBlank())
+                }
+                val rendered = L.t("permModeFollowGlobal", mapOf("mode" to L.t("permMode_auto")))
+                assertTrue(rendered.contains(L.t("permMode_auto")))
+                assertFalse(rendered.contains("{mode}"))
             }
         } finally {
             L.lang = prevLang

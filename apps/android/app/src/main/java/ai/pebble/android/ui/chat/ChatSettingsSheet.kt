@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -149,6 +150,7 @@ internal fun buildChatSettingsPatch(
     nextWorkspaceSandbox: Boolean = currentWorkspaceSandbox,
     currentModelOptions: Map<String, String> = emptyMap(),
     nextModelOptions: Map<String, String> = currentModelOptions,
+    allowEmptyPermMode: Boolean = true,
 ): Map<String, Any?> {
     val payload = mutableMapOf<String, Any?>()
     val hCur = currentHarness.trim()
@@ -163,7 +165,7 @@ internal fun buildChatSettingsPatch(
     if (harnessChanged) { payload["harness"] = hNext }
     if (mNext != mCur) { payload["model"] = mNext }
     if ((harnessChanged && oNext.isNotEmpty()) || (!harnessChanged && oNext != oCur)) { payload["modelOptions"] = oNext }
-    if (pNext.isNotEmpty() && pNext != pCur) { payload["permissionMode"] = pNext }
+    if (pNext != pCur && (allowEmptyPermMode || pNext.isNotEmpty())) { payload["permissionMode"] = pNext }
     if (nextWorkspaceSandbox != currentWorkspaceSandbox) { payload["workspaceSandbox"] = nextWorkspaceSandbox }
     return payload
 }
@@ -176,6 +178,7 @@ internal fun ChatSettingsSheet(
     pal: BotAccent,
     onDismiss: () -> Unit,
     onCustomSave: (suspend (Map<String, Any?>) -> Unit)? = null,
+    allowFollowGlobalPermMode: Boolean = onCustomSave == null,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -195,8 +198,19 @@ internal fun ChatSettingsSheet(
     val initialExplicitModel = initialSeed.explicitModel
     val initialFallbackModel = initialSeed.fallbackModel
     val initialModelOptions = initialSeed.modelOptions
-    val initialPermMode = remember(botId, bot?.permissionMode, initialHarness, store.settings) {
-        store.clampPermissionMode(bot?.permissionMode, initialHarness)
+    val initialPermMode = remember(
+        botId,
+        bot?.permissionMode,
+        bot?.permissionModeInherited,
+        initialHarness,
+        store.settings,
+        allowFollowGlobalPermMode,
+    ) {
+        if (allowFollowGlobalPermMode) {
+            store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(bot), initialHarness)
+        } else {
+            store.clampPermissionMode(bot?.permissionMode, initialHarness)
+        }
     }
     val initialWorkspaceSandbox = initialSeed.workspaceSandbox
 
@@ -241,7 +255,13 @@ internal fun ChatSettingsSheet(
     }
 
     val supportedModes = store.supportedPermissionModes(draftHarness)
-    val effectiveDraftPerm = store.clampPermissionMode(draftPermMode, draftHarness)
+    val effectiveDraftPerm = if (allowFollowGlobalPermMode) {
+        store.clampBotPermissionModeSelection(draftPermMode, draftHarness)
+    } else {
+        store.clampPermissionMode(draftPermMode, draftHarness)
+    }
+    val draftGlobalPermMode = store.resolveGlobalPermissionMode(draftHarness, bot?.permissionMode)
+    val effectiveDisplayPerm = effectiveDraftPerm.ifEmpty { draftGlobalPermMode }
     val effectiveFallbackDefaultModel = remember(draftHarness, initialHarness, initialFallbackModel, store.settings) {
         val fallback = if (draftHarness == initialHarness) initialFallbackModel else ""
         resolveEffectiveHarnessDefaultModel(draftHarness, store.settings, fallback)
@@ -290,7 +310,14 @@ internal fun ChatSettingsSheet(
 
     val currentBotHarness = bot?.harness.orEmpty().trim()
     val currentBotExplicitModel = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim()
-    val currentBotPermMode = store.clampPermissionMode(bot?.permissionMode, currentBotHarness.ifEmpty { draftHarness })
+    val currentBotPermMode = if (allowFollowGlobalPermMode) {
+        store.clampBotPermissionModeSelection(
+            store.resolveExplicitBotPermissionMode(bot),
+            currentBotHarness.ifEmpty { draftHarness },
+        )
+    } else {
+        store.clampPermissionMode(bot?.permissionMode, currentBotHarness.ifEmpty { draftHarness })
+    }
     val currentBotWorkspaceSandbox = bot?.workspaceSandbox == true
     val currentBotModelOptions = normalizeModelOptions(bot?.modelOptions)
 
@@ -305,6 +332,7 @@ internal fun ChatSettingsSheet(
         nextWorkspaceSandbox = if (showSandboxOption) effectiveDraftSandbox else currentBotWorkspaceSandbox,
         currentModelOptions = currentBotModelOptions,
         nextModelOptions = draftModelOptions,
+        allowEmptyPermMode = allowFollowGlobalPermMode,
     )
     val hasChanges = pendingPatch.isNotEmpty()
 
@@ -318,7 +346,11 @@ internal fun ChatSettingsSheet(
         if (saving) return
         val cleanH = finalHarness.trim()
         val cleanM = finalModel.trim()
-        val clampedPerm = store.clampPermissionMode(finalPerm, cleanH)
+        val clampedPerm = if (allowFollowGlobalPermMode) {
+            store.clampBotPermissionModeSelection(finalPerm, cleanH)
+        } else {
+            store.clampPermissionMode(finalPerm, cleanH)
+        }
         val effectiveSandbox = if (store.supportsNativeSandbox(cleanH)) finalSandbox else false
         val patch = buildChatSettingsPatch(
             currentHarness = currentBotHarness,
@@ -331,6 +363,7 @@ internal fun ChatSettingsSheet(
             nextWorkspaceSandbox = if (showSandboxOption) effectiveSandbox else currentBotWorkspaceSandbox,
             currentModelOptions = currentBotModelOptions,
             nextModelOptions = finalOptions,
+            allowEmptyPermMode = allowFollowGlobalPermMode,
         )
         if (patch.isEmpty()) { onDismiss(); return }
         err = ""
@@ -420,6 +453,15 @@ internal fun ChatSettingsSheet(
                 if (hasPrevOpt) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2)
                 }
+                val followGlobalLabel = store.t(
+                    "permModeFollowGlobal",
+                    mapOf("mode" to store.t("permMode_$draftGlobalPermMode")),
+                )
+                val triggerPermLabel = if (allowFollowGlobalPermMode && effectiveDraftPerm.isEmpty()) {
+                    followGlobalLabel
+                } else {
+                    store.t("permMode_$effectiveDisplayPerm")
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -428,15 +470,33 @@ internal fun ChatSettingsSheet(
                     Box {
                         TextButton(onClick = { permMenuOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                             Text(
-                                text = store.t("permMode_$effectiveDraftPerm"),
-                                color = if (effectiveDraftPerm == "plan") p.lilacInk else p.text2,
+                                text = triggerPermLabel,
+                                color = if (effectiveDisplayPerm == "plan") p.lilacInk else p.text2,
                                 fontSize = PebbleFont.secondary,
                                 fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 200.dp),
                             )
                             Spacer(Modifier.width(2.dp))
                             Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = store.t("permMode"), tint = p.mute, modifier = Modifier.size(16.dp))
                         }
                         DropdownMenu(expanded = permMenuOpen, onDismissRequest = { permMenuOpen = false }, containerColor = p.card) {
+                            if (allowFollowGlobalPermMode) {
+                                val followActive = effectiveDraftPerm.isEmpty()
+                                DropdownMenuItem(
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(text = followGlobalLabel, color = p.text, fontSize = PebbleFont.body, fontWeight = if (followActive) FontWeight.SemiBold else FontWeight.Normal)
+                                            Text(text = store.t("permDesc_$draftGlobalPermMode"), color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    },
+                                    trailingIcon = if (followActive) {
+                                        { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp)) }
+                                    } else { null },
+                                    onClick = { userTouchedDraft = true; draftPermMode = ""; permMenuOpen = false },
+                                )
+                            }
                             supportedModes.forEach { mode ->
                                 val active = effectiveDraftPerm == mode
                                 DropdownMenuItem(
@@ -515,7 +575,11 @@ internal fun ChatSettingsSheet(
             }
             draftHarness = cleanH
             draftModel = cleanM
-            draftPermMode = store.clampPermissionMode(draftPermMode, cleanH)
+            draftPermMode = if (allowFollowGlobalPermMode) {
+                store.clampBotPermissionModeSelection(draftPermMode, cleanH)
+            } else {
+                store.clampPermissionMode(draftPermMode, cleanH)
+            }
             if (!store.supportsNativeSandbox(cleanH)) {
                 draftWorkspaceSandbox = false
             }
@@ -532,7 +596,11 @@ internal fun ChatSettingsSheet(
                 nextOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
                 draftModelOptions = nextOptions
             }
-            val nextPerm = store.clampPermissionMode(draftPermMode, cleanH)
+            val nextPerm = if (allowFollowGlobalPermMode) {
+                store.clampBotPermissionModeSelection(draftPermMode, cleanH)
+            } else {
+                store.clampPermissionMode(draftPermMode, cleanH)
+            }
             val nextSandbox = if (store.supportsNativeSandbox(cleanH)) draftWorkspaceSandbox else false
             draftHarness = cleanH
             draftModel = cleanM

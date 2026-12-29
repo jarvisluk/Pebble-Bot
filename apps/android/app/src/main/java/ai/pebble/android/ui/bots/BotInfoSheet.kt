@@ -290,7 +290,7 @@ fun BotInfoSheet(
     var editDesktopTarget by remember(botId) { mutableStateOf("") }
     var editProjectTarget by remember(botId) { mutableStateOf("") }
     var editBrowserMode by remember(botId) { mutableStateOf("") }
-    var editPermMode by remember(botId) { mutableStateOf("auto") }
+    var editPermMode by remember(botId) { mutableStateOf("") }
     var editWorkspaceSandbox by remember(botId) { mutableStateOf(false) }
     var editRestrictProjects by remember(botId) { mutableStateOf(false) }
     var editAllowedProjects by remember(botId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -334,8 +334,8 @@ fun BotInfoSheet(
         editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst,
         editRestrictProjects, editAllowedProjects, editEnvRefs, canBindDesktop, canIsolateBrowser,
     ) {
-        val activePerm = store.clampPermissionMode(active?.permissionMode, active?.harness)
-        val effectiveEditPerm = store.clampPermissionMode(editPermMode, editHarness)
+        val activePerm = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(active), active?.harness)
+        val effectiveEditPerm = store.clampBotPermissionModeSelection(editPermMode, editHarness)
         val effectiveEditSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
         val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
         val baseModelOptions = normalizeBotModelOptions(active?.modelOptions)
@@ -424,7 +424,7 @@ fun BotInfoSheet(
         editDesktopTarget = d.desktopTarget.orEmpty()
         editProjectTarget = d.projectTarget.orEmpty()
         editBrowserMode = d.browserMode.orEmpty()
-        editPermMode = store.clampPermissionMode(d.permissionMode, d.harness)
+        editPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(d), d.harness)
         editWorkspaceSandbox = d.workspaceSandbox
         val allowed = d.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         editAllowedProjects = allowed
@@ -456,7 +456,7 @@ fun BotInfoSheet(
         editDesktopTarget = src?.desktopTarget.orEmpty()
         editProjectTarget = src?.projectTarget.orEmpty()
         editBrowserMode = src?.browserMode.orEmpty()
-        editPermMode = store.clampPermissionMode(src?.permissionMode, src?.harness)
+        editPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(src), src?.harness)
         editWorkspaceSandbox = src?.workspaceSandbox == true
         val initialAllowed = src?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         editAllowedProjects = initialAllowed
@@ -491,7 +491,7 @@ fun BotInfoSheet(
                 "subagentModel" to editSubagentModel.trim(),
                 "instructions" to editInst,
                 "privateSessions" to editPrivate,
-                "permissionMode" to store.clampPermissionMode(editPermMode, editHarness),
+                "permissionMode" to store.clampBotPermissionModeSelection(editPermMode, editHarness),
             )
             if (canBindDesktop) payload["desktopTarget"] = editDesktopTarget
             payload["projectTarget"] = editProjectTarget
@@ -833,7 +833,7 @@ fun BotInfoSheet(
                             onSelect = { nextH, nextM ->
                                 if (nextH.isNotEmpty() && nextH != editHarness) {
                                     editHarness = nextH
-                                    editPermMode = store.clampPermissionMode(editPermMode, nextH)
+                                    editPermMode = store.clampBotPermissionModeSelection(editPermMode, nextH)
                                     if (!store.supportsNativeSandbox(nextH)) {
                                         editWorkspaceSandbox = false
                                     }
@@ -977,7 +977,10 @@ fun BotInfoSheet(
                         )
                         CardDivider()
                         val permModes = store.supportedPermissionModes(editHarness)
-                        val activePermMode = store.clampPermissionMode(editPermMode, editHarness)
+                        val selectedPermMode = store.clampBotPermissionModeSelection(editPermMode, editHarness)
+                        val globalPermMode = store.resolveGlobalPermissionMode(editHarness, active?.permissionMode)
+                        val effectivePermMode = selectedPermMode.ifEmpty { globalPermMode }
+                        val followGlobalLabel = store.t("permModeFollowGlobal", mapOf("mode" to store.t("permMode_$globalPermMode")))
                         if (permModes.size <= 1) {
                             val onlyMode = permModes.firstOrNull() ?: "auto"
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -997,15 +1000,31 @@ fun BotInfoSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(store.t("permMode"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                                        Text(text = store.t("permMode_$activePermMode"), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = if (selectedPermMode.isEmpty()) followGlobalLabel else store.t("permMode_$selectedPermMode"),
+                                            color = p.text2,
+                                            fontSize = PebbleFont.secondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 200.dp),
+                                        )
                                         Icon(painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
                                     }
                                     DropdownMenu(expanded = permMenuOpen, onDismissRequest = { permMenuOpen = false }, containerColor = p.card) {
+                                        DropdownMenuItem(
+                                            text = { Text(followGlobalLabel, color = p.text, fontSize = PebbleFont.body) },
+                                            trailingIcon = {
+                                                if (selectedPermMode.isEmpty()) {
+                                                    Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp))
+                                                }
+                                            },
+                                            onClick = { editPermMode = ""; permMenuOpen = false },
+                                        )
                                         permModes.forEach { m ->
                                             DropdownMenuItem(
                                                 text = { Text(store.t("permMode_$m"), color = p.text, fontSize = PebbleFont.body) },
                                                 trailingIcon = {
-                                                    if (activePermMode == m) {
+                                                    if (selectedPermMode == m) {
                                                         Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp))
                                                     }
                                                 },
@@ -1014,7 +1033,7 @@ fun BotInfoSheet(
                                         }
                                     }
                                 }
-                                Text(store.t("permDesc_$activePermMode"), color = p.mute, fontSize = PebbleFont.caption)
+                                Text(store.t("permDesc_$effectivePermMode"), color = p.mute, fontSize = PebbleFont.caption)
                             }
                         }
                         CardDivider()

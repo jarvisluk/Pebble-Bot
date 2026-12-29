@@ -124,6 +124,13 @@ internal fun buildNodeWorkspacesPath(id: String? = null, peerId: String? = null)
     val cleanPeer = peerId?.trim().orEmpty()
     return if (cleanPeer.isEmpty()) base else "$base?peerId=${encodeURIComponent(cleanPeer)}"
 }
+internal fun buildNodeWorkspacePolicyPath(peerId: String? = null): String {
+    val base = "/api/node/workspaces/policy"
+    val cleanPeer = peerId?.trim().orEmpty()
+    return if (cleanPeer.isEmpty()) base else "$base?peerId=${encodeURIComponent(cleanPeer)}"
+}
+internal fun buildNodeWorkspacePolicyBody(restrictWorkspaces: Boolean): Map<String, Any?> =
+    mapOf("restrictWorkspaces" to restrictWorkspaces)
 fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); if (error.code == "upload_timeout" || error.code == "tunnel_timeout") return L.t("netTimeout"); if (error.code == "upload_interrupted" || error.code == "tunnel_bad_gateway") return L.t("netUnreachable"); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true) || msg.contains("timeout", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
 private val HEX_LOWER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
@@ -1022,6 +1029,12 @@ class ApiClient(
     }
     suspend fun removeNodeWorkspace(id: String, peerId: String? = null): RemoveNodeWorkspaceResponse =
         call(buildNodeWorkspacesPath(id = id, peerId = peerId), method = "DELETE")
+    suspend fun updateNodeWorkspacePolicy(restrictWorkspaces: Boolean, peerId: String? = null): NodeWorkspacesResponse =
+        call(
+            buildNodeWorkspacePolicyPath(peerId = peerId),
+            method = "PUT",
+            body = buildNodeWorkspacePolicyBody(restrictWorkspaces),
+        )
     suspend fun listTerminalTargets(): List<TerminalTarget> { val resp: TerminalTargetsResponse = call("/api/terminals/targets"); return resp.targets.orEmpty() }
     suspend fun listTerminals(botId: String): List<TerminalSession> { val resp: TerminalListResponse = call("/api/bots/${encodeURIComponent(botId)}/terminals"); return resp.terminals.orEmpty() }
     suspend fun createTerminal(botId: String, taskId: String? = null, command: String? = null, target: String? = null): TerminalSession { val body = buildMap<String, Any?> { if (!taskId.isNullOrBlank()) put("taskId", taskId); if (!command.isNullOrBlank()) put("command", command); if (!target.isNullOrBlank()) put("target", target) }; val resp: TerminalSessionEnvelope = call("/api/bots/${encodeURIComponent(botId)}/terminals", method = "POST", body = body); return resp.terminal }
