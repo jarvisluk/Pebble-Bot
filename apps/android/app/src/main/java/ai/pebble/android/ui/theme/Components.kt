@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.theme
 import ai.pebble.android.ui.theme.PebbleFont; import android.content.ClipData; import android.content.ClipboardManager; import android.content.Context; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.foundation.background; import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ColumnScope; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Switch; import androidx.compose.material3.SwitchDefaults; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBarColors; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.alpha; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.drawBehind; import androidx.compose.ui.graphics.Brush; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.layout.Layout; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.unit.Dp; import androidx.compose.ui.unit.dp; import ai.pebble.android.i18n.L; import androidx.compose.ui.res.painterResource; data class ConfirmItem(val title: String, val message: String, val destructive: Boolean = true, val onConfirm: () -> Unit)
@@ -28,6 +29,96 @@ fun readClipboardText(context: Context): String { val cm = context.getSystemServ
 @Composable fun StatusIndicator(text: String, color: Color, showDot: Boolean = true, modifier: Modifier = Modifier) { Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) { if (showDot) { Box(modifier = Modifier .size(6.dp) .clip(CircleShape) .background(color)) }; Text(text = text, color = color, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) } }
 @Composable fun ContextThermalPill(text: String, hot: Boolean, modifier: Modifier = Modifier) { val p = LocalPalette.current; Surface(modifier = modifier, color = if (hot) p.sage else p.s1, shape = CircleShape) { Text(text = text, color = if (hot) p.sageInk else p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, fontFamily = MonoFont, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)) } }
 @Composable fun StatusTextBanner(text: String, error: Boolean = true, modifier: Modifier = Modifier) { val p = LocalPalette.current; val fg = if (error) p.danger else p.sageInk; Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Icon(painter = painterResource(if (error) PebbleIcons.Warning else PebbleIcons.CheckCircle), contentDescription = null, tint = fg, modifier = Modifier.size(18.dp)); Text(text = text, color = fg, fontSize = PebbleFont.body) } }
+@Composable
+fun TakeoverBannerContent(
+    takeoverId: String,
+    titleText: String,
+    reasonText: String,
+    expandLabel: String,
+    collapseLabel: String,
+    iconTint: Color,
+    titleColor: Color,
+    reasonColor: Color,
+    toggleColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember(takeoverId) { mutableStateOf(false) }
+    var hasOverflow by remember(takeoverId, reasonText) { mutableStateOf(false) }
+    val canToggle = reasonText.isNotEmpty() && (hasOverflow || expanded)
+    val iconSize = scaledIconDp(16.dp)
+    Column(
+        modifier = modifier
+            .then(
+                if (canToggle) {
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { expanded = !expanded }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                painter = painterResource(PebbleIcons.PanTool),
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize),
+            )
+            Text(
+                text = titleText,
+                color = titleColor,
+                fontSize = PebbleFont.secondary,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (reasonText.isNotEmpty()) {
+            Text(
+                text = reasonText,
+                color = reasonColor,
+                fontSize = PebbleFont.secondary,
+                lineHeight = PebbleFont.secondary * 1.4f,
+                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                onTextLayout = { result ->
+                    if (!expanded) {
+                        hasOverflow = result.hasVisualOverflow
+                    }
+                },
+                modifier = Modifier.padding(start = iconSize + 6.dp),
+            )
+            if (canToggle) {
+                Row(
+                    modifier = Modifier.padding(start = iconSize + 6.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = if (expanded) collapseLabel else expandLabel,
+                        color = toggleColor,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Icon(
+                        painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                        contentDescription = null,
+                        tint = toggleColor,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                }
+            }
+        }
+    }
+}
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdaptiveBannerRow(
