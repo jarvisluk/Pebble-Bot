@@ -212,6 +212,12 @@ func (c *Client) ListNodes(ctx context.Context) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/nodes", nil)
 }
+func (c *Client) ListDevices(ctx context.Context) ([]byte, error) {
+	if err := c.Check(CapNodeList, "list_devices"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/devices", nil)
+}
 func (c *Client) NodeExec(ctx context.Context, req NodeExecRequest) (string, bool) {
 	if err := c.Check(CapNodeExec, "node_exec"); err != nil {
 		return err.Error(), true

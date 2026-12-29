@@ -280,13 +280,13 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, action := authPrincipalFromRequest(r), strings.TrimSpace(req.Action)
-	if p.Kind == principalDevice && (strings.HasPrefix(action, "project_") || strings.HasPrefix(action, "worktree_") || strings.HasPrefix(action, "mcp.")) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to invoke project, worktree, or MCP RPCs", "code": "forbidden"})
+	if p.Kind == principalDevice && (strings.HasPrefix(action, "project_") || strings.HasPrefix(action, "worktree_") || strings.HasPrefix(action, "workspace_") || strings.HasPrefix(action, "mcp.")) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to invoke project, worktree, workspace, or MCP RPCs", "code": "forbidden"})
 		return
 	}
 	isScoped := p.Kind == principalScoped
-	if isScoped && strings.HasPrefix(action, "worktree_") {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "worktree RPCs are internal; use task, ripple, or worktree APIs instead", "code": "forbidden"})
+	if isScoped && (strings.HasPrefix(action, "worktree_") || strings.HasPrefix(action, "workspace_")) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "worktree and workspace RPCs are internal; use task, ripple, or workspace APIs instead", "code": "forbidden"})
 		return
 	}
 	var enforcedSlot string
@@ -452,7 +452,21 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			if effNodeID != "" && s.hub.HasRemoteMeshPeer(effNodeID) {
 				cwd := strings.TrimSpace(execArgs.Cwd)
 				zzIf(cwd == "", func() { cwd = strings.TrimSpace(execArgs.Workdir) })
-				sr, shellErr := s.hub.RunRemoteShell(r.Context(), effNodeID, execplane.ShellRequest{Command: execArgs.Command, Cwd: cwd, Env: execArgs.Env, TimeoutSec: req.TimeoutSec})
+				shellReq := execplane.ShellRequest{Command: execArgs.Command, Cwd: cwd, Env: execArgs.Env, TimeoutSec: req.TimeoutSec}
+				sr, shellErr := s.hub.RunRemoteShell(r.Context(), effNodeID, shellReq)
+				if werr, isWSUnauth := protocol.AsWorkspaceNotAuthorized(shellErr); isWSUnauth {
+					targetPath := strings.TrimSpace(werr.Path)
+					zzIf(targetPath == "", func() { targetPath = cwd })
+					authReq := s.buildNodeCallWorkspaceAuthReq(p, req.BotID, effNodeID, targetPath, action)
+					if authErr := s.hub.HandleWorkspaceNotAuthorized(r.Context(), authReq, shellErr); authErr != nil {
+						writeJSON(w, http.StatusForbidden, map[string]any{
+							"error": authErr.Error(),
+							"code":  protocol.ErrCodeWorkspaceNotAuthorized,
+						})
+						return
+					}
+					sr, shellErr = s.hub.RunRemoteShell(r.Context(), effNodeID, shellReq)
+				}
 				if shellErr == nil && sr != nil {
 					writeJSON(w, http.StatusOK, &node.Result{NodeID: effNodeID, OK: sr.OK, Output: sr.Output, ExitCode: sr.ExitCode, Error: sr.Error})
 					return
@@ -469,6 +483,21 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res, resolvedID, err := s.nodes().Call(r.Context(), nodeID, req.Action, callArgs, timeout)
+	if err == nil && res != nil && !res.OK && strings.TrimSpace(res.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized && s.hub != nil {
+		targetPath := strings.TrimSpace(res.ErrorPath)
+		if targetPath == "" {
+			targetPath = extractNodeCallPath(callArgs)
+		}
+		targetDev := resolvedID
+		zzIf(targetDev == "", func() { targetDev = nodeID })
+		authReq := s.buildNodeCallWorkspaceAuthReq(p, req.BotID, targetDev, targetPath, action)
+		origErr := &protocol.WorkspaceNotAuthorizedError{Path: targetPath, Message: res.Error}
+		if authErr := s.hub.HandleWorkspaceNotAuthorized(r.Context(), authReq, origErr); authErr != nil {
+			res.Error = authErr.Error()
+		} else {
+			res, resolvedID, err = s.nodes().Call(r.Context(), nodeID, req.Action, callArgs, timeout)
+		}
+	}
 	if err != nil {
 		var ue *protocol.UpgradeError
 		if errors.As(err, &ue) && ue != nil {
@@ -484,6 +513,57 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *HTTPServer) buildNodeCallWorkspaceAuthReq(p authPrincipal, reqBotID, deviceID, targetPath, action string) hub.WorkspaceAuthPromptRequest {
+	botID := strings.TrimSpace(reqBotID)
+	if p.Kind == principalScoped && p.BotID != "" {
+		botID = p.BotID
+	}
+	authReq := hub.WorkspaceAuthPromptRequest{
+		BotID:           botID,
+		TaskID:          strings.TrimSpace(p.TaskID),
+		TaskKind:        strings.TrimSpace(p.TaskKind),
+		TaskTitle:       fmt.Sprintf("Remote %s", action),
+		DeviceID:        strings.TrimSpace(deviceID),
+		Path:            strings.TrimSpace(targetPath),
+		MCPRole:         strings.TrimSpace(p.Role),
+		UseOneShotGrant: true,
+	}
+	if s.hub != nil && authReq.TaskID != "" {
+		if meta, ok := s.hub.LookupTaskAuthMeta(authReq.TaskID); ok {
+			if authReq.TaskKind == "" {
+				authReq.TaskKind = meta.Kind
+			}
+			authReq.Trigger = meta.Trigger
+			if meta.Title != "" {
+				authReq.TaskTitle = meta.Title
+			}
+			authReq.TaskSummary = meta.Prompt
+		}
+	}
+	return authReq
+}
+
+func extractNodeCallPath(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var args struct {
+		Path    string `json:"path"`
+		Cwd     string `json:"cwd"`
+		Workdir string `json:"workdir"`
+	}
+	if json.Unmarshal(raw, &args) != nil {
+		return ""
+	}
+	if p := strings.TrimSpace(args.Path); p != "" {
+		return p
+	}
+	if p := strings.TrimSpace(args.Cwd); p != "" {
+		return p
+	}
+	return strings.TrimSpace(args.Workdir)
 }
 func (s *HTTPServer) saveNodeBinary(botID, nodeID string, res *node.Result) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(res.DataBase64)

@@ -3,6 +3,7 @@ package execplane
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/protocol"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bufio"
 	"bytes"
@@ -79,6 +80,8 @@ type meshTurnFrame struct {
 	Result              *harness.TurnResult         `cbor:"11,keyasint,omitempty"`
 	ContextTokens       int                         `cbor:"12,keyasint,omitempty"`
 	ContextWindowTokens int                         `cbor:"13,keyasint,omitempty"`
+	ErrorCode           string                      `cbor:"14,keyasint,omitempty"`
+	ErrorPath           string                      `cbor:"15,keyasint,omitempty"`
 }
 const maxPooledMeshBufBytes = 64 << 10
 
@@ -271,7 +274,8 @@ func appendMeshCBORHead(dst *bytes.Buffer, major byte, n uint64) {
 func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 	if f.Start != nil || f.ApprovalReq != nil || f.ApprovalResp != nil ||
 		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil ||
-		f.ContextTokens != 0 || f.ContextWindowTokens != 0 {
+		f.ContextTokens != 0 || f.ContextWindowTokens != 0 ||
+		f.ErrorCode != "" || f.ErrorPath != "" {
 		return false
 	}
 	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
@@ -605,7 +609,12 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	}
 	policy, authErr := s.auth(remotePeer, start)
 	if authErr != nil {
-		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: authErr.Error()})
+		errFrame := meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: authErr.Error()}
+		if werr, ok := protocol.AsWorkspaceNotAuthorized(authErr); ok {
+			errFrame.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
+			errFrame.ErrorPath = werr.Path
+		}
+		_ = fw.WriteFrame(errFrame)
 		return
 	}
 	s.wg.Add(1)
@@ -892,7 +901,12 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	<-keepaliveDone
 	chunkBatcher.Flush()
 	if runErr != nil {
-		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: runErr.Error()})
+		errFrame := meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: runErr.Error()}
+		if werr, ok := protocol.AsWorkspaceNotAuthorized(runErr); ok {
+			errFrame.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
+			errFrame.ErrorPath = werr.Path
+		}
+		_ = fw.WriteFrame(errFrame)
 		_ = stream.Close()
 		<-readerDone
 		return
@@ -1127,7 +1141,11 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			if taskID != "" {
 				e.EvictTask(taskID)
 			}
-			return buildPartial(), errors.New(normalizeRemoteError(f.Text))
+			msg := normalizeRemoteError(f.Text)
+			if strings.TrimSpace(f.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
+				return buildPartial(), &protocol.WorkspaceNotAuthorizedError{Path: strings.TrimSpace(f.ErrorPath), Message: msg}
+			}
+			return buildPartial(), errors.New(msg)
 		}
 	}
 }

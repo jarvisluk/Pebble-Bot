@@ -56,7 +56,7 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 			if cb.OnEvent == nil {
 				return
 			}
-			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error})
+			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath})
 		},
 		OnApproval: func(pCtx context.Context, pReq AgentApprovalRequest) (harness.PermissionResponse, error) {
 			if cb.OnApproval == nil {

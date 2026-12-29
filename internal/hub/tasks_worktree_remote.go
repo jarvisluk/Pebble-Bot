@@ -36,6 +36,9 @@ func (h *Hub) callNodeWorktreeRPC(ctx context.Context, deviceID, action string, 
 	if !res.OK {
 		msg := strings.TrimSpace(res.Error)
 		zzIf(msg == "", func() { msg = fmt.Sprintf("remote %s failed on device %q", action, deviceID) })
+		if strings.TrimSpace(res.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
+			return &protocol.WorkspaceNotAuthorizedError{Path: strings.TrimSpace(res.ErrorPath), Message: msg}
+		}
 		return errors.New(msg)
 	}
 	if out != nil && strings.TrimSpace(res.Output) != "" {
@@ -67,8 +70,34 @@ func (h *Hub) prepareRemoteTaskIsolation(ctx context.Context, task *state.BotTas
 	timeout := 60 * time.Second
 	zzIf(strings.TrimSpace(setupCmd) != "", func() { timeout = taskWorktreeSetupTimeout + 30*time.Second })
 	var out node.WorktreePrepareResult
-	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_prepare", node.WorktreePrepareArgs{TaskID: task.ID, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, Isolation: iso, AutoWorktree: autoWorktree, ExplicitBranch: strings.TrimSpace(explicitBranch), Title: task.Title, RippleID: task.RippleID, Alias: task.Alias, IncludeDirty: includeDirty, FromRef: strings.TrimSpace(fromRef), RefNamespace: h.ProjectRefNamespace(projectID), SetupCmd: strings.TrimSpace(setupCmd)}, &out, timeout); err != nil {
-		return err
+	prepArgs := node.WorktreePrepareArgs{TaskID: task.ID, WorkspaceID: task.WorkspaceID, Workdir: task.Workdir, Isolation: iso, AutoWorktree: autoWorktree, ExplicitBranch: strings.TrimSpace(explicitBranch), Title: task.Title, RippleID: task.RippleID, Alias: task.Alias, IncludeDirty: includeDirty, FromRef: strings.TrimSpace(fromRef), RefNamespace: h.ProjectRefNamespace(projectID), SetupCmd: strings.TrimSpace(setupCmd)}
+	if err := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_prepare", prepArgs, &out, timeout); err != nil {
+		if werr, isWSUnauth := protocol.AsWorkspaceNotAuthorized(err); isWSUnauth {
+			targetPath := strings.TrimSpace(werr.Path)
+			if targetPath == "" {
+				targetPath = strings.TrimSpace(task.Workdir)
+			}
+			if targetPath == "" {
+				targetPath = strings.TrimSpace(task.WorkspaceID)
+			}
+			if authErr := h.HandleWorkspaceNotAuthorized(ctx, WorkspaceAuthPromptRequest{
+				BotID:       task.BotID,
+				TaskID:      task.ID,
+				TaskKind:    task.Kind,
+				Trigger:     task.Trigger,
+				TaskTitle:   task.Title,
+				TaskSummary: task.Prompt,
+				DeviceID:    task.DeviceID,
+				Path:        targetPath,
+			}, err); authErr != nil {
+				return authErr
+			}
+			if retryErr := h.callNodeWorktreeRPC(ctx, task.DeviceID, "worktree_prepare", prepArgs, &out, timeout); retryErr != nil {
+				return retryErr
+			}
+		} else {
+			return err
+		}
 	}
 	zzIf(out.Isolation != "", func() { task.Isolation = out.Isolation })
 	task.WorktreePath, task.WorktreeBranch, task.BaseRef = out.WorktreePath, out.Branch, out.BaseRef

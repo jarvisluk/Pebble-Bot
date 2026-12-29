@@ -1,0 +1,93 @@
+package channel
+
+import (
+	"bot-hub/internal/cluster"
+	"bot-hub/internal/execplane"
+	"bot-hub/internal/node"
+	"cmp"
+	"net/http"
+	"strings"
+)
+
+type DeviceWorkspaceDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	ProjectID string `json:"projectId,omitempty"`
+	IsGit     bool   `json:"isGit"`
+}
+
+type DeviceViewDTO struct {
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	IsSelf       bool                 `json:"isSelf"`
+	Online       bool                 `json:"online"`
+	OS           string               `json:"os,omitempty"`
+	Arch         string               `json:"arch,omitempty"`
+	ScheduleMode string               `json:"scheduleMode"`
+	Permissions  []string             `json:"permissions"`
+	Harnesses    []string             `json:"harnesses"`
+	Workspaces   []DeviceWorkspaceDTO `json:"workspaces"`
+}
+
+func projectDeviceWorkspaces(raw []any) []DeviceWorkspaceDTO {
+	out := make([]DeviceWorkspaceDTO, 0, len(raw))
+	for _, item := range raw {
+		switch w := item.(type) {
+		case execplane.WorkspaceCap:
+			out = append(out, DeviceWorkspaceDTO{
+				ID:        strings.TrimSpace(w.ID),
+				Name:      strings.TrimSpace(w.Name),
+				Path:      strings.TrimSpace(w.Path),
+				ProjectID: strings.TrimSpace(w.ProjectID),
+				IsGit:     w.IsGit,
+			})
+		case node.NodeWorkspace:
+			out = append(out, DeviceWorkspaceDTO{
+				ID:        strings.TrimSpace(w.ID),
+				Name:      strings.TrimSpace(w.Name),
+				Path:      strings.TrimSpace(w.Path),
+				ProjectID: strings.TrimSpace(w.ProjectID),
+				IsGit:     w.IsGit,
+			})
+		case cluster.PeerWorkspace:
+			isGit := w.IsGit || strings.TrimSpace(w.DefaultBranch) != "" || strings.TrimSpace(w.CurrentBranch) != "" || strings.TrimSpace(w.ProjectID) != ""
+			out = append(out, DeviceWorkspaceDTO{
+				ID:        strings.TrimSpace(w.ID),
+				Name:      strings.TrimSpace(w.Name),
+				Path:      strings.TrimSpace(w.Path),
+				ProjectID: strings.TrimSpace(w.ProjectID),
+				IsGit:     isGit,
+			})
+		}
+	}
+	return out
+}
+
+func (s *HTTPServer) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	peers := s.currentMeshPeersSnapshot(r.Context())
+	devices := make([]DeviceViewDTO, 0, len(peers))
+	for _, p := range peers {
+		perms := append([]string{}, p.Permissions...)
+		if perms == nil {
+			perms = []string{}
+		}
+		harnesses := append([]string{}, p.Harnesses...)
+		if harnesses == nil {
+			harnesses = []string{}
+		}
+		devices = append(devices, DeviceViewDTO{
+			ID:           strings.TrimSpace(p.ID),
+			Name:         cmp.Or(strings.TrimSpace(p.Name), strings.TrimSpace(p.ID)),
+			IsSelf:       p.IsSelf,
+			Online:       p.Online,
+			OS:           strings.TrimSpace(p.OS),
+			Arch:         strings.TrimSpace(p.Arch),
+			ScheduleMode: strings.TrimSpace(p.ScheduleMode),
+			Permissions:  perms,
+			Harnesses:    harnesses,
+			Workspaces:   projectDeviceWorkspaces(p.Workspaces),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": devices})
+}

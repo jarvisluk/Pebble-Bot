@@ -731,7 +731,7 @@ func splitBotRoute(reqPath string) (botID string, rest []string, ok bool) {
 }
 func isMCPRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
-	if p == "/api/bots" || p == "/api/intranet/services" {
+	if p == "/api/bots" || p == "/api/devices" || p == "/api/intranet/services" {
 		return method == http.MethodGet
 	}
 	if botID, rest, ok := splitBotRoute(p); ok {
@@ -1274,7 +1274,7 @@ func scopedTokenAllowsRequestForHost(p authPrincipal, method, reqPath, selfHostI
 			return p.CanApprove && p.TaskID == ""
 		}
 	}
-	if cp == "/api/nodes" && method == http.MethodGet {
+	if (cp == "/api/nodes" || cp == "/api/devices") && method == http.MethodGet {
 		return true
 	}
 	if isNodeCallRoute(method, cp) {

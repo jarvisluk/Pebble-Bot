@@ -598,6 +598,9 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	if isUpdateApproval(item) {
 		return nil, fmt.Errorf("%w: runtime update requires human approval", ErrForbidden)
 	}
+	if isWorkspaceAuthApproval(item) {
+		return nil, fmt.Errorf("%w: workspace authorization requires human approval", ErrForbidden)
+	}
 	authorizedOwner := item.BotID == callerBotID
 	if !authorizedOwner && h.store != nil {
 		if t, found, _ := h.store.GetBotTask(item.TaskID); found && t.ParentTaskID != "" {
@@ -730,7 +733,10 @@ func isUpdateApproval(item PendingApproval) bool {
 }
 
 func isHumanOnlyOnceApprovalRequest(req harness.PermissionRequest) bool {
-	return strings.EqualFold(strings.TrimSpace(req.ToolName), UpdateApprovalToolName) || strings.EqualFold(strings.TrimSpace(req.Kind), UpdateApprovalKind)
+	return strings.EqualFold(strings.TrimSpace(req.ToolName), UpdateApprovalToolName) ||
+		strings.EqualFold(strings.TrimSpace(req.Kind), UpdateApprovalKind) ||
+		strings.EqualFold(strings.TrimSpace(req.ToolName), WorkspaceAuthApprovalToolName) ||
+		strings.EqualFold(strings.TrimSpace(req.Kind), WorkspaceAuthApprovalKind)
 }
 
 type UpdateApprovalRequest struct {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -90,7 +91,29 @@ func workspaceCapsToAny(ws []execplane.WorkspaceCap) []any {
 	}
 	return out
 }
+func peerWorkspacesToAny(ws []cluster.PeerWorkspace) []any {
+	if len(ws) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(ws))
+	for _, item := range ws {
+		syncEnabled := strings.TrimSpace(item.ProjectID) != "" && (item.SyncEnabled == nil || *item.SyncEnabled)
+		isGit := item.IsGit || strings.TrimSpace(item.DefaultBranch) != "" || strings.TrimSpace(item.CurrentBranch) != "" || strings.TrimSpace(item.ProjectID) != ""
+		out = append(out, execplane.WorkspaceCap{
+			ID:          item.ID,
+			Name:        item.Name,
+			Path:        item.Path,
+			ProjectID:   item.ProjectID,
+			IsGit:       isGit,
+			SyncEnabled: syncEnabled,
+		})
+	}
+	return out
+}
 func permissionsForCap(c execplane.PeerCapability) []string {
+	if c.PermsKnown {
+		return append([]string{}, c.Permissions...)
+	}
 	var out []string
 	if c.HasAgent {
 		out = append(out, "agent")
@@ -148,6 +171,9 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 		if view.Name = cmp.Or(view.Name, id); h.IsSelf {
 			view.DesktopTarget = "host:" + id
 			view.Workspaces = workspaceCapsToAny(localCap.Workspaces)
+			if len(view.Workspaces) == 0 && len(h.Workspaces) > 0 {
+				view.Workspaces = peerWorkspacesToAny(h.Workspaces)
+			}
 			if view.Permissions = permissionsForCap(localCap); len(view.Harnesses) == 0 {
 				view.Harnesses = localCap.ReadyHarnesses()
 			}
@@ -155,6 +181,12 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 			view.InstalledBins = append([]string(nil), localCap.InstalledBins...)
 		} else {
 			view.DesktopTarget = "host:" + id
+			if len(h.Workspaces) > 0 {
+				view.Workspaces = peerWorkspacesToAny(h.Workspaces)
+			}
+			if h.Permissions != nil {
+				view.Permissions = append([]string{}, (*h.Permissions)...)
+			}
 			if cap, ok := capsByPeerID[key]; ok {
 				if len(view.Harnesses) == 0 {
 					view.Harnesses = cap.ReadyHarnesses()
@@ -170,6 +202,9 @@ func (s *HTTPServer) buildMeshPeersViewWithSchedule(selfHostID string, hosts []c
 				}
 				if len(view.Workspaces) == 0 {
 					view.Workspaces = workspaceCapsToAny(cap.Workspaces)
+				}
+				if len(view.Permissions) == 0 && h.Permissions == nil {
+					view.Permissions = permissionsForCap(cap)
 				}
 				if view.RTTMs == 0 {
 					view.RTTMs = cap.RTTMs
@@ -386,7 +421,7 @@ func (s *HTTPServer) currentMeshPeersSnapshotWithAllCaps(ctx context.Context) ([
 		ns := s.hub.NodeSettings()
 		selfTier, selfWeight = ns.PriorityTier, ns.PriorityWeight
 	}
-	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, IsSelf: true, Online: true, Version: selfVersion, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), PriorityTier: selfTier, PriorityWeight: selfWeight}}
+	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, IsSelf: true, Online: true, Version: selfVersion, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), PriorityTier: selfTier, PriorityWeight: selfWeight}}
 	s.fleetObsMu.Lock()
 	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
 	for k, v := range s.fleetPeerObs {
@@ -400,14 +435,23 @@ func (s *HTTPServer) currentMeshPeersSnapshotWithAllCaps(ctx context.Context) ([
 		}
 		peerIDs[p.ID] = true
 		obs := peerObsSnap[p.ID]
-		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: p.Label, Online: obs.Online, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, Harnesses: append([]string(nil), obs.Harnesses...)})
+		var peerPermsPtr *[]string
+		if obs.PermsKnown {
+			cp := append([]string{}, obs.Permissions...)
+			peerPermsPtr = &cp
+		}
+		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: p.Label, OS: obs.OS, Arch: obs.Arch, Online: obs.Online, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, Harnesses: append([]string(nil), obs.Harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), Permissions: peerPermsPtr})
 	}
 	nodesOut := make([]clusterNodeView, 0)
 	for _, n := range s.nodes().List() {
 		if peerIDs[n.ID] {
 			continue
 		}
-		nodesOut = append(nodesOut, clusterNodeView{ID: n.ID, Name: n.Name, Online: n.Connected, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, Permissions: n.Permissions})
+		wsList := make([]any, 0, len(n.Workspaces))
+		for _, ws := range n.Workspaces {
+			wsList = append(wsList, ws)
+		}
+		nodesOut = append(nodesOut, clusterNodeView{ID: n.ID, Name: n.Name, OS: n.OS, Arch: n.Arch, Online: n.Connected, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, Permissions: n.Permissions, Workspaces: wsList})
 	}
 	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(ctx)
 	peers, _ := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, nil)

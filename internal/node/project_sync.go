@@ -2,6 +2,7 @@ package node
 
 import (
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -166,6 +167,14 @@ func projectErrorResult(err error) Result {
 		return Result{OK: true}
 	}
 	res := Result{OK: false, Error: err.Error()}
+	if werr, ok := protocol.AsWorkspaceNotAuthorized(err); ok {
+		res.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
+		res.ErrorPath = werr.Path
+		if b, merr := json.Marshal(map[string]string{"code": protocol.ErrCodeWorkspaceNotAuthorized, "error": err.Error(), "path": werr.Path}); merr == nil {
+			res.Output = string(b)
+		}
+		return res
+	}
 	if code := project.ErrorCode(err); code != "" {
 		if b, merr := json.Marshal(map[string]string{"code": code, "error": err.Error()}); merr == nil {
 			res.Output = string(b)

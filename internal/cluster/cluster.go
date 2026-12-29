@@ -263,6 +263,7 @@ type PeerWorkspace struct {
 	ID              string `json:"id"`
 	Name            string `json:"name,omitempty"`
 	Path            string `json:"path"`
+	IsGit           bool   `json:"isGit,omitempty"`
 	ProjectID       string `json:"projectId,omitempty"`
 	DefaultBranch   string `json:"defaultBranch,omitempty"`
 	CurrentBranch   string `json:"currentBranch,omitempty"`

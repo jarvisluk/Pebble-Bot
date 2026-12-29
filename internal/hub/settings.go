@@ -21,10 +21,12 @@ import (
 const localSetupCompletedMetaKey = "local_setup_completed"
 
 type NodeSettingsSnapshot struct {
-	ID             string `json:"id,omitempty"`
-	Name           string `json:"name,omitempty"`
-	PriorityTier   string `json:"priorityTier"`
-	PriorityWeight int    `json:"priorityWeight"`
+	ID             string              `json:"id,omitempty"`
+	Name           string              `json:"name,omitempty"`
+	PriorityTier   string              `json:"priorityTier"`
+	PriorityWeight int                 `json:"priorityWeight"`
+	HomeDir        string              `json:"homeDir,omitempty"`
+	Workspaces     []NodeWorkspaceView `json:"workspaces,omitempty"`
 }
 
 func (h *Hub) NodeSettings() NodeSettingsSnapshot {
@@ -45,6 +47,9 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 			snap.Name = strings.TrimSpace(h.HostID())
 		}
 	}
+	wsSnap := h.ListNodeWorkspaces()
+	snap.HomeDir = wsSnap.HomeDir
+	snap.Workspaces = wsSnap.Workspaces
 	return snap
 }
 func (h *Hub) SetNodePriority(tier *string, weight *int) error {

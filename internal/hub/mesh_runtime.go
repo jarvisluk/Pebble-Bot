@@ -1489,6 +1489,9 @@ func (h *Hub) localMeshNodePermissions() (tier string, perms []string, explicitP
 	return tier, out, true
 }
 func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string, string, []string, bool, error) {
+	return h.authorizeMeshWorkspaceForTask(peer, requested, "")
+}
+func (h *Hub) authorizeMeshWorkspaceForTask(peer mesh.PeerID, requested, taskID string) (string, string, []string, bool, error) {
 	if peer.IsZero() {
 		return "", "", nil, false, errors.New("missing authenticated mesh peer identity")
 	}
@@ -1503,11 +1506,14 @@ func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string
 		return "", "", nil, false, errors.New("client_only peer does not permit workspace execution or access")
 	}
 	workspaces := h.snapshotLocalWorkspaces()
-	if len(workspaces) == 0 {
-		return "", "", nil, false, errors.New("no authorized workspaces configured")
-	}
 	reqWS := strings.TrimSpace(requested)
 	if reqWS == "" {
+		if len(workspaces) == 0 {
+			return "", "", nil, false, &protocol.WorkspaceNotAuthorizedError{
+				Reason:  "no_authorized_workspaces",
+				Message: "no authorized workspaces configured",
+			}
+		}
 		for _, ws := range workspaces {
 			if dir, err := resolveExistingDir(ws.Path); err == nil {
 				return dir, dir, perms, explicitPerms, nil
@@ -1515,21 +1521,76 @@ func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string
 		}
 		return "", "", nil, false, errors.New("no accessible authorized workspace available")
 	}
-	reqReal, _ := resolveExistingDir(reqWS)
-	for _, ws := range workspaces {
-		wsID, wsProj, wsName := strings.TrimSpace(ws.ID), strings.TrimSpace(ws.ProjectID), strings.TrimSpace(ws.Name)
-		wsReal, err := resolveExistingDir(ws.Path)
-		if err != nil {
-			continue
-		}
-		if (wsID != "" && wsID == reqWS) || (wsProj != "" && wsProj == reqWS) || (wsName != "" && strings.EqualFold(wsName, reqWS)) || (reqReal != "" && reqReal == wsReal) {
-			return wsReal, wsReal, perms, explicitPerms, nil
-		}
-		if reqReal != "" && isPathWithinDir(wsReal, reqReal) {
-			return wsReal, reqReal, perms, explicitPerms, nil
+	// 1. Direct match by workspace ID, ProjectID, or Name (when no path traversal segment).
+	if !protocol.HasDotDotSegment(reqWS) {
+		for _, ws := range workspaces {
+			wsID, wsProj, wsName := strings.TrimSpace(ws.ID), strings.TrimSpace(ws.ProjectID), strings.TrimSpace(ws.Name)
+			if (wsID != "" && wsID == reqWS) || (wsProj != "" && wsProj == reqWS) || (wsName != "" && strings.EqualFold(wsName, reqWS)) {
+				wsExpanded := expandMeshWorkspacePath(ws.Path)
+				if wsReal, err := protocol.ResolvePathFollowingSymlinks(wsExpanded); err == nil && wsReal != "" {
+					return wsReal, wsReal, perms, explicitPerms, nil
+				}
+			}
 		}
 	}
-	return "", "", nil, false, fmt.Errorf("workspace %q is not authorized", reqWS)
+	// 2. Path-based authorization: reject ".." traversal and relative paths strictly.
+	if protocol.HasDotDotSegment(reqWS) {
+		return "", "", nil, false, fmt.Errorf("workspace path %q contains invalid path traversal segment", reqWS)
+	}
+	expanded := expandMeshWorkspacePath(reqWS)
+	if !filepath.IsAbs(expanded) {
+		return "", "", nil, false, fmt.Errorf("workspace path %q must be an absolute path or authorized workspace id", reqWS)
+	}
+	cleanCand := filepath.Clean(expanded)
+	reqReal, err := protocol.ResolvePathFollowingSymlinks(cleanCand)
+	if err != nil {
+		return "", "", nil, false, fmt.Errorf("workspace path %q cannot be resolved: %w", reqWS, err)
+	}
+	bestRoot := ""
+	symlinkEscape := false
+	for _, ws := range workspaces {
+		wsExpanded := expandMeshWorkspacePath(ws.Path)
+		if strings.TrimSpace(wsExpanded) == "" {
+			continue
+		}
+		wsClean := filepath.Clean(wsExpanded)
+		wsReal, werr := protocol.ResolvePathFollowingSymlinks(wsClean)
+		if werr != nil || wsReal == "" {
+			continue
+		}
+		if protocol.IsSubpath(wsReal, reqReal) {
+			if len(wsReal) > len(bestRoot) {
+				bestRoot = wsReal
+			}
+			continue
+		}
+		if protocol.IsLexicallyWithin(wsClean, cleanCand) || protocol.IsLexicallyWithin(wsReal, cleanCand) {
+			symlinkEscape = true
+		}
+	}
+	if bestRoot != "" {
+		return bestRoot, reqReal, perms, explicitPerms, nil
+	}
+	if symlinkEscape {
+		return "", "", nil, false, fmt.Errorf("workspace path %q resolves outside authorized workspaces via symlink", reqWS)
+	}
+	if grantRoot, ok, grantEscape := h.matchTempWorkspaceGrant(peer.String(), reqReal, cleanCand, taskID); ok {
+		return grantRoot, reqReal, perms, explicitPerms, nil
+	} else if grantEscape {
+		return "", "", nil, false, fmt.Errorf("workspace path %q resolves outside authorized workspaces via symlink", reqWS)
+	}
+	if len(workspaces) == 0 {
+		return "", "", nil, false, &protocol.WorkspaceNotAuthorizedError{
+			Path:    cleanCand,
+			Reason:  "no_authorized_workspaces",
+			Message: fmt.Sprintf("workspace %q is rejected: no authorized workspaces configured", reqWS),
+		}
+	}
+	return "", "", nil, false, &protocol.WorkspaceNotAuthorizedError{
+		Path:    cleanCand,
+		Reason:  "outside_authorized_workspaces",
+		Message: fmt.Sprintf("workspace %q is not authorized", reqWS),
+	}
 }
 func meshPermAllows(perms []string, explicit bool, want string) bool {
 	if !explicit {
@@ -1695,21 +1756,25 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 	var allowedWorkdir string
 	switch {
 	case wsID != "":
-		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspace(peer, wsID)
+		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceForTask(peer, wsID, taskID)
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}
 		allowedWorkdir = workDir
 		if wd != "" {
+			if protocol.HasDotDotSegment(wd) {
+				return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("workdir %q contains invalid path traversal segment", wd)
+			}
 			cand := expandMeshWorkspacePath(wd)
 			if !filepath.IsAbs(cand) {
 				cand = filepath.Join(allowedRoot, cand)
 			}
-			realSub, subErr := resolveExistingDir(cand)
+			cand = filepath.Clean(cand)
+			realSub, subErr := protocol.ResolvePathFollowingSymlinks(cand)
 			if subErr != nil {
 				return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("workdir %q is not accessible: %w", wd, subErr)
 			}
-			if !isPathWithinDir(allowedRoot, realSub) {
+			if !protocol.IsSubpath(allowedRoot, realSub) {
 				return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("workdir %q escapes authorized workspace %q", wd, wsID)
 			}
 			allowedWorkdir = realSub
@@ -1722,7 +1787,7 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 			allowedWorkdir = realWT
 		}
 	case wd != "":
-		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspace(peer, wd)
+		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceForTask(peer, wd, taskID)
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}

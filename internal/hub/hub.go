@@ -319,6 +319,13 @@ type Hub struct {
 	projectsMu                                                   sync.Mutex
 	projectMounts                                                map[string]*projectMountRuntime
 	meshPeerWorkspaces                                           map[string]meshPeerWorkspaceState
+	tempWorkspaceGrantsMu                                        sync.RWMutex
+	tempWorkspaceGrants                                          []*hubTempWorkspaceGrant
+	taskTempGrantTargetsMu                                       sync.Mutex
+	taskTempGrantTargets                                         map[string]map[string]struct{}
+	remoteWorkspaceHookMu                                        sync.RWMutex
+	remoteWorkspaceAddHook                                       func(ctx context.Context, deviceID, path, name string) error
+	remoteWorkspaceGrantOnceHook                                 func(ctx context.Context, deviceID string, req TempWorkspaceGrantRequest) error
 	projectUpstreamState                                         map[string]*projectUpstreamSyncState
 	projectDivergenceFingerprints                                map[string]string
 	projectStandbyLastSync                                       time.Time

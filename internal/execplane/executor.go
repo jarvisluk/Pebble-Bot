@@ -3,6 +3,7 @@ package execplane
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/protocol"
 	"bytes"
 	"cmp"
 	"context"
@@ -256,7 +257,7 @@ type RemoteTurnEvent struct {
 	Tools                                          []string
 	DurationMs                                     int64
 	Usage                                          *harness.Usage
-	CheckpointRef, Error                           string
+	CheckpointRef, Error, ErrorCode, ErrorPath     string
 }
 type RemoteTurnCallbacks struct {
 	OnEvent    func(RemoteTurnEvent)
@@ -478,7 +479,11 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 					req.OnCheckpoint(ckpt)
 				}
 				failed = true
-				return buildPartial(), errors.New(normalizeRemoteError(evt.Error))
+				msg := normalizeRemoteError(evt.Error)
+				if strings.TrimSpace(evt.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
+					return buildPartial(), &protocol.WorkspaceNotAuthorizedError{Path: strings.TrimSpace(evt.ErrorPath), Message: msg}
+				}
+				return buildPartial(), errors.New(msg)
 			}
 		}
 		select {

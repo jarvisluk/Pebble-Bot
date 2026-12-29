@@ -171,7 +171,7 @@ func (a *Agent) worktreeStateDir() (string, error) {
 	}
 	return nodeScratchParentDir(filepath.Join("state", sanitizeTaskSegment(a.nodeID)))
 }
-func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir string, required bool) (string, error) {
+func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir, taskID string, required bool) (string, error) {
 	wsID, rawDir := strings.TrimSpace(workspaceID), strings.TrimSpace(workdir)
 	if wsID == "" && rawDir == "" {
 		if required {
@@ -179,7 +179,7 @@ func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir string, required boo
 		}
 		return "", nil
 	}
-	dir, _, err := a.resolveTaskWorkdir(wsID, rawDir, "")
+	dir, _, err := a.resolveTaskWorkdir(wsID, rawDir, taskID)
 	if err != nil {
 		return "", err
 	}
@@ -221,9 +221,9 @@ func (a *Agent) rpcWorktreePrepare(ctx context.Context, raw json.RawMessage) Res
 	}
 	iso := strings.ToLower(strings.TrimSpace(args.Isolation))
 	requireBase := iso == worktree.IsolationWorktree || (iso == "" && args.AutoWorktree)
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, requireBase)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, requireBase)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	prep, err := worktree.Prepare(ctx, a.wtLocker, worktree.PrepareRequest{TaskID: args.TaskID, StateDir: stateDir, BaseDir: baseDir, Isolation: iso, AutoWorktree: args.AutoWorktree, ExplicitBranch: args.ExplicitBranch, Title: args.Title, RippleID: args.RippleID, Alias: args.Alias, IncludeDirty: args.IncludeDirty, FromRef: args.FromRef, RefNamespace: args.RefNamespace, SetupCmd: args.SetupCmd})
 	if err != nil {
@@ -243,9 +243,9 @@ func (a *Agent) rpcWorktreeCheckpoint(ctx context.Context, raw json.RawMessage) 
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	ref, err := worktree.CaptureCheckpoint(ctx, a.wtLocker, worktree.CheckpointRequest{TaskID: args.TaskID, Isolation: strings.ToLower(strings.TrimSpace(args.Isolation)), Workdir: baseDir, WorktreePath: strings.TrimSpace(args.WorktreePath), BaseRef: strings.TrimSpace(args.BaseRef)})
 	if err != nil {
@@ -265,9 +265,9 @@ func (a *Agent) rpcWorktreeDiff(ctx context.Context, raw json.RawMessage) Result
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	res, err := worktree.Diff(ctx, worktree.DiffRequest{TaskID: args.TaskID, Isolation: strings.ToLower(strings.TrimSpace(args.Isolation)), Workdir: baseDir, WorktreePath: strings.TrimSpace(args.WorktreePath), Branch: strings.TrimSpace(args.Branch), BaseRef: strings.TrimSpace(args.BaseRef), CheckpointRef: strings.TrimSpace(args.CheckpointRef)})
 	if err != nil {
@@ -292,9 +292,9 @@ func (a *Agent) rpcWorktreeLand(ctx context.Context, raw json.RawMessage) Result
 			return Result{OK: false, Error: fmt.Sprintf("targetDir %q is outside node managed worktree directory", args.TargetDir)}
 		}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	res, upd, lerr := worktree.Land(ctx, a.wtLocker, worktree.LandRequest{TaskID: args.TaskID, StateDir: stateDir, Isolation: strings.ToLower(strings.TrimSpace(args.Isolation)), Workdir: baseDir, WorktreePath: strings.TrimSpace(args.WorktreePath), Branch: strings.TrimSpace(args.Branch), BaseRef: strings.TrimSpace(args.BaseRef), CheckpointRef: strings.TrimSpace(args.CheckpointRef), TargetDir: strings.TrimSpace(args.TargetDir), CommitMessage: args.CommitMessage, RemoveWorktree: args.RemoveWorktree, LandToMain: args.LandToMain})
 	if lerr != nil {
@@ -317,9 +317,9 @@ func (a *Agent) rpcWorktreeRollback(ctx context.Context, raw json.RawMessage) Re
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	res, upd, rerr := worktree.Rollback(ctx, a.wtLocker, worktree.RollbackRequest{TaskID: args.TaskID, StateDir: stateDir, Isolation: strings.ToLower(strings.TrimSpace(args.Isolation)), Workdir: baseDir, WorktreePath: strings.TrimSpace(args.WorktreePath), Branch: strings.TrimSpace(args.Branch), BaseRef: strings.TrimSpace(args.BaseRef), CheckpointRef: strings.TrimSpace(args.CheckpointRef), RemoveWorktree: args.RemoveWorktree})
 	if rerr != nil {
@@ -339,9 +339,9 @@ func (a *Agent) rpcWorktreeRemove(ctx context.Context, raw json.RawMessage) Resu
 	if err := a.validateManagedDirPath(stateDir, args.WorktreePath); err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, args.TaskID, false)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	iso := strings.ToLower(strings.TrimSpace(args.Isolation))
 	if iso == "" && strings.TrimSpace(args.WorktreePath) != "" {
@@ -365,9 +365,9 @@ func (a *Agent) rpcWorktreeEnsureTarget(ctx context.Context, raw json.RawMessage
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, true)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, "", true)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	res, err := worktree.EnsureTargetWorktree(ctx, a.wtLocker, worktree.EnsureTargetRequest{StateDir: stateDir, RepoDir: baseDir, RippleID: args.RippleID, TargetBranch: args.TargetBranch, TitleOrGoal: args.TitleOrGoal, AutoBranch: args.AutoBranch, SetupCmd: args.SetupCmd})
 	if err != nil {
@@ -390,9 +390,9 @@ func (a *Agent) rpcWorktreeCleanupTarget(ctx context.Context, raw json.RawMessag
 	if !worktree.IsManagedWorktreePath(stateDir, args.TargetWorktreePath) {
 		return Result{OK: false, Error: fmt.Sprintf("targetWorktreePath %q is outside node managed worktree directory", args.TargetWorktreePath)}
 	}
-	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, false)
+	baseDir, err := a.resolveWorktreeBaseDir(args.WorkspaceID, args.Workdir, "", false)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	if err := worktree.CleanupTargetWorktree(ctx, a.wtLocker, worktree.CleanupTargetRequest{StateDir: stateDir, RepoRoot: baseDir, TargetWorktreePath: strings.TrimSpace(args.TargetWorktreePath), TargetBranch: strings.TrimSpace(args.TargetBranch), DeleteBranch: args.DeleteBranch}); err != nil {
 		return Result{OK: false, Error: err.Error()}
@@ -425,7 +425,7 @@ func (a *Agent) rpcWorktreeList(ctx context.Context, raw json.RawMessage) Result
 			}
 			knownPaths[worktree.EvalCleanPath(wtPath)] = true
 		}
-		baseDir, _ := a.resolveWorktreeBaseDir(spec.WorkspaceID, spec.Workdir, false)
+		baseDir, _ := a.resolveWorktreeBaseDir(spec.WorkspaceID, spec.Workdir, spec.TaskID, false)
 		st := WorktreeStatusItem{TaskID: spec.TaskID, Path: wtPath, Branch: strings.TrimSpace(spec.Branch), Kind: strings.ToLower(strings.TrimSpace(spec.Isolation))}
 		if wtPath != "" {
 			if info, statErr := os.Stat(wtPath); statErr == nil && info.IsDir() {

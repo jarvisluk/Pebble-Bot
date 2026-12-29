@@ -114,6 +114,14 @@ func meshProjectErrorResult(err error) node.Result {
 		return node.Result{OK: true}
 	}
 	res := node.Result{OK: false, Error: err.Error()}
+	if werr, ok := protocol.AsWorkspaceNotAuthorized(err); ok {
+		res.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
+		res.ErrorPath = werr.Path
+		if b, merr := json.Marshal(map[string]string{"code": protocol.ErrCodeWorkspaceNotAuthorized, "error": err.Error(), "path": werr.Path}); merr == nil {
+			res.Output = string(b)
+		}
+		return res
+	}
 	if code := project.ErrorCode(err); code != "" {
 		if b, merr := json.Marshal(map[string]string{"code": code, "error": err.Error()}); merr == nil {
 			res.Output = string(b)
@@ -206,10 +214,78 @@ func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerI
 		res = s.hub.handleRPCMCPCatalog(execCtx, req.Args)
 	case ActionMCPCall:
 		res = s.hub.handleRPCMCPCall(execCtx, req.Args)
+	case "workspace_check":
+		res = s.rpcWorkspaceCheck(peer, req.Args)
+	case "workspace_add":
+		res = s.rpcWorkspaceAdd(req.Args)
+	case "workspace_grant_once":
+		res = s.rpcWorkspaceGrantOnce(peer, req.Args)
+	case "workspace_revoke_task":
+		res = s.rpcWorkspaceRevokeTask(req.Args)
 	default:
 		res = node.Result{OK: false, Error: fmt.Sprintf("unsupported mesh project rpc action %q", req.Action)}
 	}
 	writeResp(res)
+}
+
+func (s *meshProjectRPCServer) rpcWorkspaceCheck(peer mesh.PeerID, raw json.RawMessage) node.Result {
+	var args struct {
+		Path   string `json:"path"`
+		Perm   string `json:"perm,omitempty"`
+		TaskID string `json:"taskId,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return node.Result{OK: false, Error: "invalid workspace_check args"}
+	}
+	if perm := strings.TrimSpace(args.Perm); perm != "" {
+		if err := s.authorizePeerPerm(perm); err != nil {
+			return node.Result{OK: false, Error: err.Error()}
+		}
+	}
+	_, _, _, _, err := s.hub.authorizeMeshWorkspaceForTask(peer, args.Path, args.TaskID)
+	if err != nil {
+		return meshProjectErrorResult(err)
+	}
+	return node.Result{OK: true}
+}
+
+func (s *meshProjectRPCServer) rpcWorkspaceAdd(raw json.RawMessage) node.Result {
+	var args node.WorkspaceAddArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return node.Result{OK: false, Error: "invalid workspace_add args"}
+	}
+	ws, all, err := s.hub.AddNodeWorkspace(args.Path, args.Name)
+	if err != nil {
+		return node.Result{OK: false, Error: err.Error()}
+	}
+	b, _ := json.Marshal(map[string]any{"workspace": ws, "workspaces": all})
+	return node.Result{OK: true, Output: string(b)}
+}
+
+func (s *meshProjectRPCServer) rpcWorkspaceGrantOnce(peer mesh.PeerID, raw json.RawMessage) node.Result {
+	var args TempWorkspaceGrantRequest
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return node.Result{OK: false, Error: "invalid workspace_grant_once args"}
+	}
+	if strings.TrimSpace(args.PeerID) == "" && !peer.IsZero() {
+		args.PeerID = peer.String()
+	}
+	grant, err := s.hub.GrantTempWorkspaceOnce(args)
+	if err != nil {
+		return node.Result{OK: false, Error: err.Error()}
+	}
+	b, _ := json.Marshal(grant)
+	return node.Result{OK: true, Output: string(b)}
+}
+
+func (s *meshProjectRPCServer) rpcWorkspaceRevokeTask(raw json.RawMessage) node.Result {
+	var args node.WorkspaceRevokeTaskArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return node.Result{OK: false, Error: "invalid workspace_revoke_task args"}
+	}
+	removed := s.hub.RevokeTempWorkspaceGrantsByTask(args.TaskID)
+	b, _ := json.Marshal(map[string]any{"removed": removed})
+	return node.Result{OK: true, Output: string(b)}
 }
 
 func (s *meshProjectRPCServer) rpcProjectProbe(ctx context.Context, raw json.RawMessage) node.Result {

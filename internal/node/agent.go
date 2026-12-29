@@ -135,6 +135,8 @@ type Agent struct {
 	connected                                             bool
 	updateState                                           string
 	workspaces                                            []NodeWorkspace
+	tempGrantsMu                                          sync.RWMutex
+	tempGrants                                            []*tempWorkspaceGrant
 	maxPermissionMode                                     string
 	harnesses                                             []NodeHarnessInfo
 	harnessRegistry                                       *harness.Registry
@@ -957,6 +959,14 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 		return a.fileWrite(cmd.Args)
 	case "file_list":
 		return a.fileList(cmd.Args)
+	case "workspace_add":
+		return a.rpcWorkspaceAdd(cmd.Args)
+	case "workspace_remove":
+		return a.rpcWorkspaceRemove(cmd.Args)
+	case "workspace_grant_once":
+		return a.rpcWorkspaceGrantOnce(cmd.Args)
+	case "workspace_revoke_task":
+		return a.rpcWorkspaceRevokeTask(cmd.Args)
 	case "project_probe":
 		return a.rpcProjectProbe(ctx, cmd.Args)
 	case "project_context":

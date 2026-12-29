@@ -453,6 +453,17 @@ func (a *Agent) sendAgentWSFrame(frameType string, payload any, queueIfOffline b
 func (a *Agent) sendAgentError(taskID string, dispatchSeq int64, msg string) {
 	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: taskID, DispatchSeq: dispatchSeq, Type: AgentEventError, Error: msg}, true)
 }
+func (a *Agent) sendAgentErrorWithErr(taskID string, dispatchSeq int64, err error) {
+	if err == nil {
+		return
+	}
+	evt := AgentEvent{TaskID: taskID, DispatchSeq: dispatchSeq, Type: AgentEventError, Error: err.Error()}
+	if werr, ok := protocol.AsWorkspaceNotAuthorized(err); ok {
+		evt.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
+		evt.ErrorPath = werr.Path
+	}
+	a.sendAgentWSFrame(FrameAgentEvent, evt, true)
+}
 func sanitizeTaskSegment(id string) string {
 	var b strings.Builder
 	for _, r := range id {
@@ -593,41 +604,92 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 			}
 		}
 		if matched == nil {
-			return "", "", fmt.Errorf("workspace %q is not authorized on this node", wsID)
+			errPath := rawDir
+			if errPath == "" {
+				errPath = wsID
+			}
+			return "", "", &protocol.WorkspaceNotAuthorizedError{
+				Path:    errPath,
+				Reason:  "workspace_id_not_authorized",
+				Message: fmt.Sprintf("workspace %q is not authorized on this node", wsID),
+			}
 		}
 		if rawDir == "" {
 			return matched.Path, "", nil
+		}
+		if protocol.HasDotDotSegment(rawDir) {
+			return "", "", fmt.Errorf("workdir %q contains invalid path traversal segment and escapes authorized workspace %q", workdir, wsID)
 		}
 		cand := expandHome(rawDir, a.homeDir)
 		if !filepath.IsAbs(cand) {
 			cand = filepath.Join(matched.Path, cand)
 		}
-		if cand = filepath.Clean(cand); !isWithinRoot(matched.Path, cand) {
+		cand = filepath.Clean(cand)
+		if !pathWithinAuthorizedRoot(matched.Path, cand) {
 			return "", "", fmt.Errorf("workdir %q escapes authorized workspace %q", workdir, wsID)
 		}
 		return cand, "", nil
 	}
 	if rawDir != "" {
-		if hasDotDotSegment(rawDir) {
-			return "", "", fmt.Errorf("workdir %q contains invalid path traversal segment", workdir)
+		if protocol.HasDotDotSegment(rawDir) {
+			return "", "", fmt.Errorf("workdir %q contains invalid path traversal segment and escapes authorized workspace %q", workdir, wsID)
 		}
 		cand := expandHome(rawDir, a.homeDir)
 		if !filepath.IsAbs(cand) {
 			return "", "", fmt.Errorf("workdir %q must be an absolute path when workspaceId is omitted", workdir)
 		}
 		cand = filepath.Clean(cand)
+		realCand, rerr := protocol.ResolvePathFollowingSymlinks(cand)
+		if rerr != nil {
+			return "", "", fmt.Errorf("workdir %q cannot be resolved: %w", workdir, rerr)
+		}
+		symlinkEscape := false
 		for _, ws := range workspaces {
-			if strings.TrimSpace(ws.Path) != "" && isWithinRoot(ws.Path, cand) {
+			wsPath := strings.TrimSpace(ws.Path)
+			if wsPath == "" {
+				continue
+			}
+			wsReal, werr := protocol.ResolvePathFollowingSymlinks(wsPath)
+			if werr != nil {
+				continue
+			}
+			if protocol.IsSubpath(wsReal, realCand) {
 				return cand, "", nil
 			}
+			if protocol.IsLexicallyWithin(wsPath, cand) || protocol.IsLexicallyWithin(wsReal, cand) {
+				symlinkEscape = true
+			}
 		}
-		if scratchRoot := nodeScratchRootDir(); scratchRoot != "" && isWithinRoot(scratchRoot, cand) {
+		if scratchRoot := nodeScratchRootDir(); scratchRoot != "" {
+			if scratchReal, serr := protocol.ResolvePathFollowingSymlinks(scratchRoot); serr == nil {
+				if protocol.IsSubpath(scratchReal, realCand) {
+					return cand, "", nil
+				}
+				if protocol.IsLexicallyWithin(scratchRoot, cand) || protocol.IsLexicallyWithin(scratchReal, cand) {
+					symlinkEscape = true
+				}
+			}
+		}
+		if symlinkEscape {
+			return "", "", fmt.Errorf("workdir %q resolves outside authorized workspaces via symlink", workdir)
+		}
+		if _, ok, grantEscape := a.matchTempWorkspaceGrant(realCand, cand, taskID); ok {
 			return cand, "", nil
+		} else if grantEscape {
+			return "", "", fmt.Errorf("workdir %q resolves outside authorized workspaces via symlink", workdir)
 		}
 		if len(workspaces) == 0 {
-			return "", "", fmt.Errorf("workdir %q is rejected: no authorized workspaces configured", workdir)
+			return "", "", &protocol.WorkspaceNotAuthorizedError{
+				Path:    cand,
+				Reason:  "no_authorized_workspaces",
+				Message: fmt.Sprintf("workdir %q is rejected: no authorized workspaces configured", workdir),
+			}
 		}
-		return "", "", fmt.Errorf("workdir %q is outside authorized workspaces", workdir)
+		return "", "", &protocol.WorkspaceNotAuthorizedError{
+			Path:    cand,
+			Reason:  "outside_authorized_workspaces",
+			Message: fmt.Sprintf("workdir %q is outside authorized workspaces", workdir),
+		}
 	}
 	parent, err := nodeScratchParentDir("tasks")
 	if err != nil {
@@ -760,7 +822,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		baseWorkdir = ""
 	} else {
 		if baseWorkdir, scratchDir, err = a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID); err != nil {
-			a.sendAgentError(taskID, req.DispatchSeq, err.Error())
+			a.sendAgentErrorWithErr(taskID, req.DispatchSeq, err)
 			return
 		}
 	}
@@ -902,6 +964,7 @@ func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 	if taskID == "" {
 		return
 	}
+	a.RevokeTempWorkspaceGrantsByTask(taskID)
 	a.tasksMu.Lock()
 	task := a.tasks[taskID]
 	a.tasksMu.Unlock()

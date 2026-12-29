@@ -170,6 +170,7 @@ func (h *Hub) removeRemoteBridge(taskID string) {
 	}
 	h.tasksMu.Unlock()
 	h.evictRemoteExecutorTask(nodeID, taskID)
+	h.revokeRemoteTaskTempWorkspaceGrants(taskID)
 	if h.nodes != nil {
 		h.nodes.RemoveAgentTask(taskID)
 	}
@@ -225,6 +226,7 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 	h.tasksMu.Unlock()
 	for _, tid := range evicted {
 		h.evictRemoteExecutorTask("", tid)
+		h.revokeRemoteTaskTempWorkspaceGrants(tid)
 	}
 	if h.nodes != nil {
 		for _, tid := range evicted {
@@ -563,6 +565,28 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		},
 	}
 	res, err := remoteExec.RunTurn(turnCtx, turnReq)
+	if werr, isWSUnauth := protocol.AsWorkspaceNotAuthorized(err); isWSUnauth {
+		targetPath := cmp.Or(strings.TrimSpace(werr.Path), strings.TrimSpace(task.Workdir), strings.TrimSpace(task.WorkspaceID))
+		if authErr := h.HandleWorkspaceNotAuthorized(turnCtx, WorkspaceAuthPromptRequest{
+			BotID:       task.BotID,
+			TaskID:      task.ID,
+			TaskKind:    task.Kind,
+			Trigger:     task.Trigger,
+			TaskTitle:   task.Title,
+			TaskSummary: task.Prompt,
+			DeviceID:    brainNodeID,
+			Path:        targetPath,
+			MCPRole:     req.MCPRole,
+		}, err); authErr != nil {
+			err = authErr
+		} else {
+			if tracker, ok := remoteExec.(meshRemoteTaskTracker); ok {
+				tracker.EvictTask(task.ID)
+			}
+			turnReq.IsFollowUp = false
+			res, err = remoteExec.RunTurn(turnCtx, turnReq)
+		}
+	}
 	if activeRun != nil {
 		if err == nil {
 			h.markTaskAllPendingRead(task, activeRun)

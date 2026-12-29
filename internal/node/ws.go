@@ -210,6 +210,8 @@ type AgentEvent struct {
 	Usage         *harness.Usage `json:"usage,omitempty"`
 	CheckpointRef string         `json:"checkpointRef,omitempty"`
 	Error         string         `json:"error,omitempty"`
+	ErrorCode     string         `json:"errorCode,omitempty"`
+	ErrorPath     string         `json:"errorPath,omitempty"`
 }
 type AgentApprovalRequest struct {
 	RequestID string                    `json:"requestId"`
@@ -436,6 +438,14 @@ func appendAgentEventJSON(dst []byte, e AgentEvent) ([]byte, bool) {
 	if e.Error != "" {
 		dst = append(dst, `,"error":`...)
 		dst = appendWSJSONString(dst, e.Error)
+	}
+	if e.ErrorCode != "" {
+		dst = append(dst, `,"errorCode":`...)
+		dst = appendWSJSONString(dst, e.ErrorCode)
+	}
+	if e.ErrorPath != "" {
+		dst = append(dst, `,"errorPath":`...)
+		dst = appendWSJSONString(dst, e.ErrorPath)
 	}
 	return append(dst, '}'), true
 }
@@ -677,6 +687,14 @@ func appendResultJSON(dst []byte, r Result) ([]byte, bool) {
 	if r.Error != "" {
 		dst = append(dst, `,"error":`...)
 		dst = appendWSJSONString(dst, r.Error)
+	}
+	if r.ErrorCode != "" {
+		dst = append(dst, `,"errorCode":`...)
+		dst = appendWSJSONString(dst, r.ErrorCode)
+	}
+	if r.ErrorPath != "" {
+		dst = append(dst, `,"errorPath":`...)
+		dst = appendWSJSONString(dst, r.ErrorPath)
 	}
 	if r.SavedPath != "" {
 		dst = append(dst, `,"savedPath":`...)
@@ -1785,6 +1803,20 @@ func unmarshalRPCResult(data []byte) (Result, error) {
 				return dst, json.Unmarshal(data, &dst)
 			}
 			out.Error, i = string(val), ni
+		case "errorCode":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.ErrorCode, i = string(val), ni
+		case "errorPath":
+			val, ni, ok := parseWSJSONSimpleString(data, i)
+			if !ok {
+				var dst Result
+				return dst, json.Unmarshal(data, &dst)
+			}
+			out.ErrorPath, i = string(val), ni
 		case "savedPath":
 			val, ni, ok := parseWSJSONSimpleString(data, i)
 			if !ok {
@@ -3016,6 +3048,20 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 				return evt, json.Unmarshal(data, &evt)
 			}
 			out.Error = string(b)
+		case "errorCode":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.ErrorCode = string(b)
+		case "errorPath":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.ErrorPath = string(b)
 		case "dispatchSeq":
 			v, end, ok := parseWSJSONInt64(data, i)
 			if !ok {

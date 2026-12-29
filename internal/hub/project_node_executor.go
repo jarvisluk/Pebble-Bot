@@ -290,15 +290,99 @@ func (h *Hub) SnapshotLocalProjectWorkspaces(ctx context.Context) []cluster.Peer
 	if len(filtered) == 0 {
 		return []cluster.PeerWorkspace{}
 	}
+	return h.probeLocalProjectWorkspaceSlice(ctx, localID, filtered)
+}
+
+// SnapshotLocalFastWorkspaces returns all local authorized workspaces purely
+// from in-memory config with zero filesystem or git probing, used as a fast
+// cold-cache fallback in cluster/status.
+func (h *Hub) SnapshotLocalFastWorkspaces() []cluster.PeerWorkspace {
+	if h == nil {
+		return nil
+	}
+	raw := h.snapshotLocalWorkspaces()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]cluster.PeerWorkspace, 0, len(raw))
+	for _, ws := range raw {
+		if strings.TrimSpace(ws.Path) == "" {
+			continue
+		}
+		item := cluster.PeerWorkspace{
+			ID:        ws.ID,
+			Name:      ws.Name,
+			Path:      ws.Path,
+			IsGit:     ws.IsGit,
+			ProjectID: strings.TrimSpace(ws.ProjectID),
+		}
+		if item.ProjectID != "" {
+			syncEnabled := ws.IsSyncEnabled()
+			item.DefaultBranch = ws.DefaultBranch
+			item.CurrentBranch = ws.DefaultBranch
+			item.SyncEnabled = &syncEnabled
+			item.AutoFastForward = ws.AutoFastForward
+			item.ShadowWIP = cloneBoolPtrHub(ws.ShadowWIP)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// SnapshotLocalAdvertisedWorkspaces returns all local authorized workspaces for
+// cluster/status broadcast. General folders (ProjectID == "") bypass git probes
+// completely (zero fork) while synced project mounts retain branch/dirty probing.
+func (h *Hub) SnapshotLocalAdvertisedWorkspaces(ctx context.Context) []cluster.PeerWorkspace {
+	if h == nil {
+		return nil
+	}
+	localID, raw := h.localProjectNodeID(), h.snapshotLocalWorkspaces()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]cluster.PeerWorkspace, len(raw))
+	type projItem struct {
+		outIdx int
+		ws     config.NodeWorkspaceConfig
+	}
+	var projItems []projItem
+	for i, ws := range raw {
+		if strings.TrimSpace(ws.ProjectID) == "" {
+			out[i] = cluster.PeerWorkspace{
+				ID:    ws.ID,
+				Name:  ws.Name,
+				Path:  ws.Path,
+				IsGit: ws.IsGit,
+			}
+			continue
+		}
+		projItems = append(projItems, projItem{outIdx: i, ws: ws})
+	}
+	if len(projItems) == 0 {
+		return out
+	}
+	toProbe := make([]config.NodeWorkspaceConfig, len(projItems))
+	for i, it := range projItems {
+		toProbe[i] = it.ws
+	}
+	probed := h.probeLocalProjectWorkspaceSlice(ctx, localID, toProbe)
+	for i, it := range projItems {
+		out[it.outIdx] = probed[i]
+	}
+	return out
+}
+
+func (h *Hub) probeLocalProjectWorkspaceSlice(ctx context.Context, localID string, filtered []config.NodeWorkspaceConfig) []cluster.PeerWorkspace {
 	probeOne := func(ws config.NodeWorkspaceConfig) cluster.PeerWorkspace {
 		pid := strings.TrimSpace(ws.ProjectID)
 		lastSync, lastErr, branch, dirty := h.getMountRuntime(pid, localID, ws.Path)
-		if b, d, isGit := project.FastProbeBranchAndDirty(ctx, ws.Path); isGit {
-			branch, dirty = b, d
+		isGit := ws.IsGit
+		if b, d, gitDetected := project.FastProbeBranchAndDirty(ctx, ws.Path); gitDetected {
+			branch, dirty, isGit = b, d, true
 		}
 		branch = cmp.Or(branch, ws.DefaultBranch)
 		syncEnabled := ws.IsSyncEnabled()
-		return cluster.PeerWorkspace{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: pid, DefaultBranch: ws.DefaultBranch, CurrentBranch: branch, Dirty: dirty, SyncEnabled: &syncEnabled, AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr}
+		return cluster.PeerWorkspace{ID: ws.ID, Name: ws.Name, Path: ws.Path, IsGit: isGit, ProjectID: pid, DefaultBranch: ws.DefaultBranch, CurrentBranch: branch, Dirty: dirty, SyncEnabled: &syncEnabled, AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr}
 	}
 	if len(filtered) == 1 {
 		return []cluster.PeerWorkspace{probeOne(filtered[0])}
@@ -916,13 +1000,21 @@ func parseNodeRPCError(res *node.Result, fallback string) error {
 	if res == nil {
 		return errors.New(fallback)
 	}
+	if strings.TrimSpace(res.ErrorCode) == protocol.ErrCodeWorkspaceNotAuthorized {
+		msg := cmp.Or(strings.TrimSpace(res.Error), fallback)
+		return &protocol.WorkspaceNotAuthorizedError{Path: strings.TrimSpace(res.ErrorPath), Message: msg}
+	}
 	if strings.TrimSpace(res.Output) != "" {
 		var structured struct {
 			Code  string `json:"code"`
 			Error string `json:"error"`
+			Path  string `json:"path"`
 		}
 		if json.Unmarshal([]byte(res.Output), &structured) == nil && structured.Code != "" {
 			msg := cmp.Or(structured.Error, res.Error)
+			if structured.Code == protocol.ErrCodeWorkspaceNotAuthorized {
+				return &protocol.WorkspaceNotAuthorizedError{Path: cmp.Or(strings.TrimSpace(structured.Path), strings.TrimSpace(res.ErrorPath)), Message: msg}
+			}
 			var cause error
 			switch structured.Code {
 			case project.ErrCodeRootCommitMismatch:
@@ -993,8 +1085,20 @@ func (e localProjectNodeExecutor) NodeID() string { return e.hub.localProjectNod
 func (e localProjectNodeExecutor) IsLocal() bool  { return true }
 
 func isPathWithinConfiguredWorkspaces(candidate string, workspaces []config.NodeWorkspaceConfig) bool {
+	realCand, err := protocol.ResolvePathFollowingSymlinks(candidate)
+	if err != nil {
+		return false
+	}
 	for i := range workspaces {
-		if strings.TrimSpace(workspaces[i].Path) != "" && isPathWithinDir(workspaces[i].Path, candidate) {
+		wsPath := strings.TrimSpace(expandMeshWorkspacePath(workspaces[i].Path))
+		if wsPath == "" {
+			continue
+		}
+		wsReal, werr := protocol.ResolvePathFollowingSymlinks(wsPath)
+		if werr != nil {
+			continue
+		}
+		if protocol.IsSubpath(wsReal, realCand) {
 			return true
 		}
 	}
@@ -1016,13 +1120,17 @@ func (e localProjectNodeExecutor) resolveLocalDir(projectID, workspaceID, rawPat
 		}
 		if p == "" {
 			if e.strictRemotePaths {
-				return "", nil, fmt.Errorf("workspace %q not found on node", wsID)
+				return "", nil, &protocol.WorkspaceNotAuthorizedError{
+					Path:    wsID,
+					Reason:  "workspace_id_not_authorized",
+					Message: fmt.Sprintf("workspace %q not found on node", wsID),
+				}
 			}
 			return "", nil, errors.New("path or workspaceId is required")
 		}
 	}
 	if p != "" {
-		if hasDotDotPathSegment(p) {
+		if protocol.HasDotDotSegment(p) {
 			return "", nil, fmt.Errorf("path %q contains invalid path traversal segment", rawPath)
 		}
 		expanded := expandHomePath(p)
@@ -1034,33 +1142,60 @@ func (e localProjectNodeExecutor) resolveLocalDir(projectID, workspaceID, rawPat
 			}
 		}
 		clean := filepath.Clean(expanded)
-		canon := evalCleanPath(clean)
+		canon, rerr := protocol.ResolvePathFollowingSymlinks(clean)
+		if rerr != nil {
+			return "", nil, fmt.Errorf("path %q cannot be resolved: %w", rawPath, rerr)
+		}
 		var matchedWS *config.NodeWorkspaceConfig
 		bestLen := -1
+		symlinkEscape := false
 		for i := range workspaces {
-			wsCanon := evalCleanPath(workspaces[i].Path)
-			if wsCanon == "" {
+			wsPath := expandMeshWorkspacePath(workspaces[i].Path)
+			if strings.TrimSpace(wsPath) == "" {
 				continue
 			}
-			if wsCanon == canon || strings.HasPrefix(canon, wsCanon+string(os.PathSeparator)) {
+			wsClean := filepath.Clean(wsPath)
+			wsCanon, werr := protocol.ResolvePathFollowingSymlinks(wsClean)
+			if werr != nil || wsCanon == "" {
+				continue
+			}
+			if protocol.IsSubpath(wsCanon, canon) {
 				if len(wsCanon) > bestLen {
 					ws := workspaces[i]
 					matchedWS = &ws
 					bestLen = len(wsCanon)
 				}
+				continue
+			}
+			if protocol.IsLexicallyWithin(wsClean, clean) || protocol.IsLexicallyWithin(wsCanon, clean) {
+				symlinkEscape = true
 			}
 		}
 		if matchedWS != nil {
 			if pid != "" && strings.TrimSpace(matchedWS.ProjectID) != "" && strings.TrimSpace(matchedWS.ProjectID) != pid {
 				return "", nil, fmt.Errorf("path %q is bound to project %q, not %q", rawPath, matchedWS.ProjectID, pid)
 			}
-			if evalCleanPath(matchedWS.Path) == canon {
+			if wsCanon, err := protocol.ResolvePathFollowingSymlinks(expandMeshWorkspacePath(matchedWS.Path)); err == nil && wsCanon == canon {
 				return matchedWS.Path, matchedWS, nil
 			}
 			return clean, matchedWS, nil
 		}
-		if e.strictRemotePaths && len(workspaces) > 0 && !isPathWithinConfiguredWorkspaces(clean, workspaces) {
-			return "", nil, fmt.Errorf("path %q is outside authorized workspaces", rawPath)
+		if e.strictRemotePaths {
+			if symlinkEscape {
+				return "", nil, fmt.Errorf("path %q resolves outside authorized workspaces via symlink", rawPath)
+			}
+			if len(workspaces) == 0 {
+				return "", nil, &protocol.WorkspaceNotAuthorizedError{
+					Path:    clean,
+					Reason:  "no_authorized_workspaces",
+					Message: fmt.Sprintf("path %q is rejected: no authorized workspaces configured", rawPath),
+				}
+			}
+			return "", nil, &protocol.WorkspaceNotAuthorizedError{
+				Path:    clean,
+				Reason:  "outside_authorized_workspaces",
+				Message: fmt.Sprintf("path %q is outside authorized workspaces", rawPath),
+			}
 		}
 		return clean, nil, nil
 	}

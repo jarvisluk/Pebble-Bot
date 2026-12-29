@@ -739,8 +739,8 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			}
 			workspaces := make([]execplane.WorkspaceCap, 0, len(obs.Workspaces))
 			for _, ws := range obs.Workspaces {
-				syncEnabled := ws.SyncEnabled == nil || *ws.SyncEnabled
-				isGit := strings.TrimSpace(ws.DefaultBranch) != "" || strings.TrimSpace(ws.CurrentBranch) != "" || strings.TrimSpace(ws.ProjectID) != ""
+				syncEnabled := strings.TrimSpace(ws.ProjectID) != "" && (ws.SyncEnabled == nil || *ws.SyncEnabled)
+				isGit := ws.IsGit || strings.TrimSpace(ws.DefaultBranch) != "" || strings.TrimSpace(ws.CurrentBranch) != "" || strings.TrimSpace(ws.ProjectID) != ""
 				workspaces = append(workspaces, execplane.WorkspaceCap{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: ws.ProjectID, IsGit: isGit, SyncEnabled: syncEnabled})
 			}
 			hasDesktop := !isClientOnly && (obs.AllowPeerControl == nil || *obs.AllowPeerControl)
@@ -1029,6 +1029,14 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 	// into stateHash only so routine ping fluctuations never invalidate slowSnap or
 	// trigger synchronous SQLite/OS re-probes.
 	th := fnvOffset64
+	if s.hub != nil {
+		for _, ws := range s.hub.SnapshotLocalFastWorkspaces() {
+			th.writeString(ws.ID)
+			th.writeString(ws.Name)
+			th.writeString(ws.Path)
+			th.writeString(ws.ProjectID)
+		}
+	}
 	th.writeInt(len(f.configuredPeers))
 	for _, p := range f.configuredPeers {
 		if p.ID == "" || p.ID == f.selfHostID {
@@ -1231,7 +1239,7 @@ func (s *HTTPServer) collectClusterSlowSnapshot(baseCtx context.Context, selfHos
 		}
 		wsCtx, wsCancel := context.WithTimeout(ctx, clusterStatusWorkspaceTimeout)
 		defer wsCancel()
-		ws := s.hub.SnapshotLocalProjectWorkspaces(wsCtx)
+		ws := s.hub.SnapshotLocalAdvertisedWorkspaces(wsCtx)
 		if wsCtx.Err() != nil && len(ws) == 0 && prev != nil && len(prev.localWorkspaces) > 0 {
 			ws = prev.localWorkspaces
 		}
@@ -1325,6 +1333,25 @@ func (s *HTTPServer) collectClusterStorePart(selfHostID, activeHostID string, pr
 		snap.extraMeshCaps = prev.extraMeshCaps
 		snap.localWorkspaces = prev.localWorkspaces
 	}
+	if s.hub != nil {
+		fastWS := s.hub.SnapshotLocalFastWorkspaces()
+		if prev != nil && len(prev.localWorkspaces) > 0 && len(fastWS) > 0 {
+			prevByPath := make(map[string]cluster.PeerWorkspace, len(prev.localWorkspaces))
+			for _, pw := range prev.localWorkspaces {
+				prevByPath[pw.Path] = pw
+			}
+			for i := range fastWS {
+				if pw, ok := prevByPath[fastWS[i].Path]; ok && fastWS[i].ProjectID != "" && pw.ProjectID == fastWS[i].ProjectID {
+					fastWS[i].CurrentBranch = pw.CurrentBranch
+					fastWS[i].Dirty = pw.Dirty
+					fastWS[i].IsGit = pw.IsGit || fastWS[i].IsGit
+					fastWS[i].LastSyncAt = pw.LastSyncAt
+					fastWS[i].LastError = pw.LastError
+				}
+			}
+		}
+		snap.localWorkspaces = fastWS
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -1342,12 +1369,17 @@ func (s *HTTPServer) collectClusterStorePart(selfHostID, activeHostID string, pr
 
 func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, slow *clusterSlowSnapshot) *clusterStatusResponse {
 	if slow == nil {
+		var fastWS []cluster.PeerWorkspace
+		if s.hub != nil {
+			fastWS = s.hub.SnapshotLocalFastWorkspaces()
+		}
 		slow = &clusterSlowSnapshot{
-			capsByPeerID: map[string]execplane.PeerCapability{},
-			botsByDevice: map[string][]clusterBotBadge{},
-			mobiles:      []clusterMobileView{},
-			conflicts:    []state.SyncConflict{},
-			mesh:         s.meshStatus(),
+			capsByPeerID:    map[string]execplane.PeerCapability{},
+			localWorkspaces: fastWS,
+			botsByDevice:    map[string][]clusterBotBadge{},
+			mobiles:         []clusterMobileView{},
+			conflicts:       []state.SyncConflict{},
+			mesh:            s.meshStatus(),
 		}
 	}
 	var selfPermsPtr *[]string

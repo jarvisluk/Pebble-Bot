@@ -94,7 +94,7 @@ func RequiredPerm(action string) (string, error) {
 		return PermDesktop, nil
 	case "agent_start", "agent_send", "agent_cancel", "worktree_prepare", "worktree_checkpoint", "worktree_diff", "worktree_land", "worktree_rollback", "worktree_remove", "worktree_ensure_target", "worktree_cleanup_target", "worktree_list", "worktree_prune":
 		return PermAgent, nil
-	case "embed":
+	case "embed", "workspace_add", "workspace_remove", "workspace_grant_once", "workspace_revoke_task":
 		return "", nil
 	default:
 		return "", fmt.Errorf("unsupported node action %q", action)
@@ -326,6 +326,8 @@ type Result struct {
 	MimeType   string `json:"mimeType,omitempty"`
 	ExitCode   int    `json:"exitCode,omitempty"`
 	Error      string `json:"error,omitempty"`
+	ErrorCode  string `json:"errorCode,omitempty"`
+	ErrorPath  string `json:"errorPath,omitempty"`
 	SavedPath  string `json:"savedPath,omitempty"`
 }
 type NodeAuth struct {

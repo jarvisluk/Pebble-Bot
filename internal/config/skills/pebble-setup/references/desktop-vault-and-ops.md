@@ -7,7 +7,7 @@
 - Prefer `desktop_task(goal, mode="browser"|"desktop")` (`async=true` defaults to `delivery="wake"`).
 - Login/anti-bot/payment pages: use a headed persistent browser (`--headed`/`--auto-connect --pin-tab`).
 - Visual or hardware blockers (QR/CAPTCHA/Passkey, SSO/push verification, OS prompts, payment/final confirmation) or `takeover_requested`: keep the visible browser foregrounded, take a screenshot, and call `request_takeover`.
-- Fleet & focus: use `pebble desktop focus` and `pebble node list` (`send_card` for priority).
+- Fleet & focus: use `list_devices` (MCP) / `GET /api/devices` to inspect online devices, permissions, harnesses, and authorized workspaces before remote `task_spawn`, `node_exec`, or `node_file`; use `pebble desktop focus` and `pebble node list` (`send_card` for priority). Remote paths must stay inside an authorized folder on the target device (interactive sessions prompt an approval card with allow-once / always-allow / reject when unauthorized; non-interactive routines fail with Settings guidance).
 - Quick checks: direct `pebble gui`/`pebble browser` only for quick checks (`--session <bot-id>`).
 
 ## Private Secrets & Vault

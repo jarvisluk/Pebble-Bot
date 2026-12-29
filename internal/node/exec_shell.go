@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bot-hub/internal/protocol"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -38,7 +39,7 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 	if rawCwd != "" {
 		validCwd, err := a.validateWorkspacePath(rawCwd)
 		if err != nil {
-			return Result{OK: false, Error: err.Error()}
+			return nodeErrorResult(err)
 		}
 		resolvedCwd = validCwd
 	} else {
@@ -138,7 +139,7 @@ func (a *Agent) fileRead(raw json.RawMessage) Result {
 	}
 	p, err := a.validateWorkspacePath(args.Path)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	capBytes := args.MaxBytes
 	if capBytes <= 0 {
@@ -175,7 +176,7 @@ func (a *Agent) fileWrite(raw json.RawMessage) Result {
 	}
 	p, err := a.validateWorkspacePath(args.Path)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return Result{OK: false, Error: err.Error()}
@@ -209,7 +210,7 @@ func (a *Agent) fileList(raw json.RawMessage) Result {
 	}
 	p, err := a.validateWorkspacePath(args.Path)
 	if err != nil {
-		return Result{OK: false, Error: err.Error()}
+		return nodeErrorResult(err)
 	}
 	entries, err := os.ReadDir(p)
 	if err != nil {
@@ -274,62 +275,31 @@ func nodeScratchRootDir() string {
 	return filepath.Join(base, "pebble-node")
 }
 func resolvePathFollowingSymlinks(p string) (string, error) {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return "", err
-	}
-	cur := filepath.Clean(abs)
-	var suffix []string
-	const maxSymlinkHops = 40
-	hops := 0
-	for {
-		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
-			for i := len(suffix) - 1; i >= 0; i-- {
-				resolved = filepath.Join(resolved, suffix[i])
-			}
-			return filepath.Clean(resolved), nil
-		}
-		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			hops++
-			if hops > maxSymlinkHops {
-				return "", fmt.Errorf("too many symlink levels resolving %q", p)
-			}
-			target, rerr := os.Readlink(cur)
-			if rerr != nil {
-				return "", rerr
-			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(cur), target)
-			}
-			for i := len(suffix) - 1; i >= 0; i-- {
-				target = filepath.Join(target, suffix[i])
-			}
-			suffix, cur = nil, filepath.Clean(target)
-			continue
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			for i := len(suffix) - 1; i >= 0; i-- {
-				cur = filepath.Join(cur, suffix[i])
-			}
-			return filepath.Clean(cur), nil
-		}
-		suffix, cur = append(suffix, filepath.Base(cur)), parent
-	}
+	return protocol.ResolvePathFollowingSymlinks(p)
 }
 func pathWithinAuthorizedRoot(root, candidate string) bool {
-	realRoot, err1 := resolvePathFollowingSymlinks(root)
-	realCand, err2 := resolvePathFollowingSymlinks(candidate)
+	realRoot, err1 := protocol.ResolvePathFollowingSymlinks(root)
+	realCand, err2 := protocol.ResolvePathFollowingSymlinks(candidate)
 	if err1 != nil || err2 != nil {
 		return false
 	}
-	rel, err := filepath.Rel(realRoot, realCand)
-	if err != nil {
-		return false
+	return protocol.IsSubpath(realRoot, realCand)
+}
+func nodeErrorResult(err error) Result {
+	if err == nil {
+		return Result{OK: true}
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	res := Result{OK: false, Error: err.Error()}
+	if werr, ok := protocol.AsWorkspaceNotAuthorized(err); ok {
+		res.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
+		res.ErrorPath = werr.Path
+	}
+	return res
 }
 func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
+	if protocol.HasDotDotSegment(rawPath) {
+		return "", fmt.Errorf("path %q contains invalid path traversal segment outside authorized workspaces", rawPath)
+	}
 	p := expandHome(rawPath, a.homeDir)
 	if p == "" {
 		return "", errors.New("path is required")
@@ -343,18 +313,57 @@ func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 		}
 		cleaned = filepath.Clean(abs)
 	}
+	realCand, rerr := protocol.ResolvePathFollowingSymlinks(cleaned)
+	if rerr != nil {
+		return "", fmt.Errorf("path %q cannot be resolved outside authorized workspaces: %w", rawPath, rerr)
+	}
+	symlinkEscape := false
 	for _, ws := range workspaces {
-		if strings.TrimSpace(ws.Path) != "" && pathWithinAuthorizedRoot(ws.Path, cleaned) {
+		wsPath := strings.TrimSpace(ws.Path)
+		if wsPath == "" {
+			continue
+		}
+		wsReal, werr := protocol.ResolvePathFollowingSymlinks(wsPath)
+		if werr != nil {
+			continue
+		}
+		if protocol.IsSubpath(wsReal, realCand) {
 			return cleaned, nil
 		}
+		if protocol.IsLexicallyWithin(wsPath, cleaned) || protocol.IsLexicallyWithin(wsReal, cleaned) {
+			symlinkEscape = true
+		}
 	}
-	if scratchRoot := nodeScratchRootDir(); scratchRoot != "" && pathWithinAuthorizedRoot(scratchRoot, cleaned) {
+	if scratchRoot := nodeScratchRootDir(); scratchRoot != "" {
+		if scratchReal, serr := protocol.ResolvePathFollowingSymlinks(scratchRoot); serr == nil {
+			if protocol.IsSubpath(scratchReal, realCand) {
+				return cleaned, nil
+			}
+			if protocol.IsLexicallyWithin(scratchRoot, cleaned) || protocol.IsLexicallyWithin(scratchReal, cleaned) {
+				symlinkEscape = true
+			}
+		}
+	}
+	if symlinkEscape {
+		return "", fmt.Errorf("path %q resolves outside authorized workspaces via symlink", rawPath)
+	}
+	if _, ok, grantEscape := a.matchTempWorkspaceGrant(realCand, cleaned, ""); ok {
 		return cleaned, nil
+	} else if grantEscape {
+		return "", fmt.Errorf("path %q resolves outside authorized workspaces via symlink", rawPath)
 	}
 	if len(workspaces) == 0 {
-		return "", fmt.Errorf("path %q is rejected: no authorized workspaces configured", rawPath)
+		return "", &protocol.WorkspaceNotAuthorizedError{
+			Path:    cleaned,
+			Reason:  "no_authorized_workspaces",
+			Message: fmt.Sprintf("path %q is rejected: no authorized workspaces configured", rawPath),
+		}
 	}
-	return "", fmt.Errorf("path %q is outside authorized workspaces", rawPath)
+	return "", &protocol.WorkspaceNotAuthorizedError{
+		Path:    cleaned,
+		Reason:  "outside_authorized_workspaces",
+		Message: fmt.Sprintf("path %q is outside authorized workspaces", rawPath),
+	}
 }
 func (a *Agent) defaultAuthorizedExecDir() string {
 	workspaces := a.snapshotWorkspaces()
