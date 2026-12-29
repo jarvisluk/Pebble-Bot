@@ -408,7 +408,7 @@ export function projectChatMessages(
   if (visibleOutbox.length === 0) {
     return durableMsgs;
   }
-  return mergeOutboxIntoMessages(durableMsgs, visibleOutbox, opts);
+  return mergeOutboxIntoMessagesWithConfirmed(durableMsgs, visibleOutbox, durableConfirmed, opts);
 }
 
 /**
@@ -455,6 +455,15 @@ export function mergeOutboxIntoMessages(
   }
 
   const confirmedIds = extractConfirmedClientMsgIds(messages, undefined, outboxItems, opts);
+  return mergeOutboxIntoMessagesWithConfirmed(messages, outboxItems, confirmedIds, opts);
+}
+
+function mergeOutboxIntoMessagesWithConfirmed(
+  messages: ChatMessage[],
+  outboxItems: BotOutboxItem[],
+  confirmedIds: Set<string>,
+  opts?: { serverSupportsClientMsgIDEcho?: boolean },
+): ChatMessage[] {
   const activeByClientId = new Map<string, BotOutboxItem>();
   for (let i = 0; i < outboxItems.length; i += 1) {
     const item = outboxItems[i];

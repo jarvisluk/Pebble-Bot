@@ -285,6 +285,10 @@ const FENCE_MODE_BACKTICK = 4;
 const FENCE_MODE_TRIPLE_SINGLE = 5;
 const FENCE_MODE_TRIPLE_DOUBLE = 6;
 const FENCE_MODE_ALWAYS_MULTILINE = 7;
+const FENCE_MODE_MARKUP_TAG = 8;
+const FENCE_MODE_MARKUP_COMMENT = 9;
+const FENCE_MODE_MARKUP_SINGLE_QUOTE = 10;
+const FENCE_MODE_MARKUP_DOUBLE_QUOTE = 11;
 
 const SLASH_COMMENT_LANGS = new Set([
   'js', 'jsx', 'mjs', 'cjs', 'javascript',
@@ -327,16 +331,90 @@ function normalizeFenceLang(lang: string): string {
   return token;
 }
 
-function initialFenceLexMode(lang: string): number {
-  const lower = normalizeFenceLang(lang);
-  if (MARKUP_LANGS.has(lower)) return FENCE_MODE_ALWAYS_MULTILINE;
+function initialFenceLexMode(_lang: string): number {
   return FENCE_MODE_NORMAL;
+}
+
+function advanceMarkupLexMode(src: string, start: number, end: number, initialMode: number): number {
+  let mode = initialMode;
+  let i = start;
+  while (i < end) {
+    if (mode === FENCE_MODE_MARKUP_COMMENT) {
+      const closeIdx = src.indexOf('-->', i);
+      if (closeIdx === -1 || closeIdx >= end) return FENCE_MODE_MARKUP_COMMENT;
+      i = closeIdx + 3;
+      mode = FENCE_MODE_NORMAL;
+      continue;
+    }
+    if (mode === FENCE_MODE_MARKUP_DOUBLE_QUOTE || mode === FENCE_MODE_MARKUP_SINGLE_QUOTE) {
+      const q = mode === FENCE_MODE_MARKUP_DOUBLE_QUOTE ? '"' : "'";
+      const closeIdx = src.indexOf(q, i);
+      if (closeIdx === -1 || closeIdx >= end) return mode;
+      i = closeIdx + 1;
+      mode = FENCE_MODE_MARKUP_TAG;
+      continue;
+    }
+    if (mode === FENCE_MODE_MARKUP_TAG) {
+      const ch = src.charCodeAt(i);
+      if (ch === 62) {
+        i += 1;
+        mode = FENCE_MODE_NORMAL;
+        continue;
+      }
+      if (ch === 47 && i + 1 < end && src.charCodeAt(i + 1) === 62) {
+        i += 2;
+        mode = FENCE_MODE_NORMAL;
+        continue;
+      }
+      if (ch === 34) {
+        i += 1;
+        mode = FENCE_MODE_MARKUP_DOUBLE_QUOTE;
+        continue;
+      }
+      if (ch === 39) {
+        i += 1;
+        mode = FENCE_MODE_MARKUP_SINGLE_QUOTE;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    // Normal mode
+    const lt = src.indexOf('<', i);
+    if (lt === -1 || lt >= end) return FENCE_MODE_NORMAL;
+    if (
+      lt + 3 < end &&
+      src.charCodeAt(lt + 1) === 33 &&
+      src.charCodeAt(lt + 2) === 45 &&
+      src.charCodeAt(lt + 3) === 45
+    ) {
+      mode = FENCE_MODE_MARKUP_COMMENT;
+      i = lt + 4;
+      continue;
+    }
+    const next = lt + 1 < end ? src.charCodeAt(lt + 1) : 0;
+    if (
+      next === 47 ||
+      next === 33 ||
+      next === 63 ||
+      (next >= 65 && next <= 90) ||
+      (next >= 97 && next <= 122)
+    ) {
+      mode = FENCE_MODE_MARKUP_TAG;
+      i = next === 47 || next === 33 || next === 63 ? lt + 2 : lt + 1;
+      continue;
+    }
+    i = lt + 1;
+  }
+  return mode;
 }
 
 function advanceFenceLexMode(src: string, start: number, end: number, initialMode: number, lang: string): number {
   if (initialMode === FENCE_MODE_ALWAYS_MULTILINE) return FENCE_MODE_ALWAYS_MULTILINE;
   const lower = normalizeFenceLang(lang);
-  if (MARKUP_LANGS.has(lower)) return FENCE_MODE_ALWAYS_MULTILINE;
+  if (MARKUP_LANGS.has(lower)) {
+    return advanceMarkupLexMode(src, start, end, initialMode);
+  }
 
   const isJson = JSON_LANGS.has(lower);
   const isShell = SHELL_LANGS.has(lower);
