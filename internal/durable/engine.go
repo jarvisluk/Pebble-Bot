@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -225,18 +226,9 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 	e.registerActiveTurn(taskID, turnEntry)
 	hbStop := make(chan struct{})
 	var hbWG sync.WaitGroup
-	var lostLeaseMu sync.Mutex
-	var lostLease bool
-	markLostLease := func() {
-		lostLeaseMu.Lock()
-		lostLease = true
-		lostLeaseMu.Unlock()
-	}
-	isLostLease := func() bool {
-		lostLeaseMu.Lock()
-		defer lostLeaseMu.Unlock()
-		return lostLease
-	}
+	var lostLease atomic.Bool
+	markLostLease := func() { lostLease.Store(true) }
+	isLostLease := func() bool { return lostLease.Load() }
 	hbWG.Add(1)
 	go func() {
 		defer hbWG.Done()

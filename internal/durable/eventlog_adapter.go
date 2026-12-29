@@ -88,6 +88,9 @@ func (s *EventLogStepStore) now() time.Time {
 type eventLogTailReader interface {
 	ReadStreamFrom(ctx context.Context, streamID string, afterIdx int) ([]EventLogEntry, int, error)
 }
+type eventLogLeaseTailReader interface {
+	ReadLeaseTailFrom(ctx context.Context, streamID string, afterIdx int) ([]EventLogEntry, int, error)
+}
 
 func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string) (Lease, bool, error) {
 	cur, hasCur := s.leaseCache[taskID]
@@ -104,7 +107,23 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 		best, bestUp, found = cur.best, cur.bestUp, cur.found
 		startIdx = cur.seenLen
 	}
-	if tr, ok := s.sink.(eventLogTailReader); ok {
+	if ltr, ok := s.sink.(eventLogLeaseTailReader); ok {
+		entries, totalLen, err = ltr.ReadLeaseTailFrom(ctx, s.streamID(taskID), startIdx)
+		if err != nil {
+			return Lease{}, false, err
+		}
+		if totalLen < startIdx {
+			best, bestUp, found, startIdx = Lease{}, time.Time{}, false, 0
+			entries, totalLen, err = ltr.ReadLeaseTailFrom(ctx, s.streamID(taskID), 0)
+			if err != nil {
+				return Lease{}, false, err
+			}
+		}
+		if len(entries) == 0 && totalLen == startIdx && hasCur {
+			return best, found, nil
+		}
+		startIdx = 0
+	} else if tr, ok := s.sink.(eventLogTailReader); ok {
 		entries, totalLen, err = tr.ReadStreamFrom(ctx, s.streamID(taskID), startIdx)
 		if err != nil {
 			return Lease{}, false, err
@@ -320,14 +339,22 @@ func (s *EventLogStepStore) LoadSteps(ctx context.Context, taskID string) ([]Ste
 	}
 	out := make([]StepRecord, 0, len(entries))
 	var seq uint64
+	var lastOwner, lastStepKind string
+	var payloadSlab []byte
 	for i := range entries {
 		e := &entries[i]
 		if e.Kind != EventLogKindStep {
 			continue
 		}
 		var rec StepRecord
-		if err := unmarshalStepRecordFast(e.Payload, &rec); err != nil {
+		if err := unmarshalStepRecordFastWithHints(e.Payload, &rec, taskID, lastOwner, lastStepKind, &payloadSlab); err != nil {
 			return nil, fmt.Errorf("decode durable step from eventlog stream %q: %w", e.StreamID, err)
+		}
+		if rec.OwnerPeer != "" {
+			lastOwner = rec.OwnerPeer
+		}
+		if rec.StepKind != "" {
+			lastStepKind = rec.StepKind
 		}
 		seq++
 		if rec.LogSeq = seq; rec.CreatedAt.IsZero() {

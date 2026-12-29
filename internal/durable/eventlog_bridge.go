@@ -27,6 +27,7 @@ type EventLogSinkAdapter struct {
 
 var _ EventLogSink = (*EventLogSinkAdapter)(nil)
 var _ eventLogTailReader = (*EventLogSinkAdapter)(nil)
+var _ eventLogLeaseTailReader = (*EventLogSinkAdapter)(nil)
 
 func NewEventLogSinkAdapter(log *eventlog.Log) (*EventLogSinkAdapter, error) {
 	if log == nil {
@@ -65,6 +66,12 @@ func (a *EventLogSinkAdapter) ReadStream(ctx context.Context, streamID string) (
 	return out, nil
 }
 func (a *EventLogSinkAdapter) ReadStreamFrom(ctx context.Context, streamID string, afterIdx int) ([]EventLogEntry, int, error) {
+	return a.readStreamFrom(ctx, streamID, afterIdx, false)
+}
+func (a *EventLogSinkAdapter) ReadLeaseTailFrom(ctx context.Context, streamID string, afterIdx int) ([]EventLogEntry, int, error) {
+	return a.readStreamFrom(ctx, streamID, afterIdx, true)
+}
+func (a *EventLogSinkAdapter) readStreamFrom(ctx context.Context, streamID string, afterIdx int, leaseOnly bool) ([]EventLogEntry, int, error) {
 	if a == nil || a.reader == nil {
 		return nil, 0, errors.New("event log reader unavailable")
 	}
@@ -122,6 +129,13 @@ func (a *EventLogSinkAdapter) ReadStreamFrom(ctx context.Context, streamID strin
 	}
 	out := make([]EventLogEntry, 0, len(events))
 	for _, ev := range events {
+		if leaseOnly {
+			if ev.Kind != EventLogKindLease {
+				continue
+			}
+			out = append(out, EventLogEntry{StreamID: ev.StreamID, Kind: ev.Kind, Payload: ev.Payload})
+			continue
+		}
 		out = append(out, EventLogEntry{StreamID: ev.StreamID, Kind: ev.Kind, Payload: ev.Payload, AuthorPeer: hex.EncodeToString(ev.AuthorPeer[:]), Timestamp: time.UnixMilli(ev.HLC.PhysicalMs).UTC()})
 	}
 	return out, totalLen, nil

@@ -201,6 +201,9 @@ func marshalStepRecordFast(r StepRecord) ([]byte, error) {
 }
 
 func skipDurableWS(b []byte, i int) int {
+	if i < len(b) && b[i] > ' ' {
+		return i
+	}
 	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
 		i++
 	}
@@ -595,6 +598,10 @@ func unmarshalLeaseEnvelopeFast(raw []byte, out *leaseEnvelope) error {
 }
 
 func unmarshalStepRecordFast(raw []byte, out *StepRecord) error {
+	return unmarshalStepRecordFastWithHints(raw, out, "", "", "", nil)
+}
+
+func unmarshalStepRecordFastWithHints(raw []byte, out *StepRecord, taskIDHint, ownerHint, stepKindHint string, payloadSlab *[]byte) error {
 	var rec StepRecord
 	i := skipDurableWS(raw, 0)
 	if i >= len(raw) || raw[i] != '{' {
@@ -622,7 +629,19 @@ func unmarshalStepRecordFast(raw []byte, out *StepRecord) error {
 		case "logSeq":
 			rec.LogSeq, i, ok = scanJSONUint64(raw, i)
 		case "taskId":
-			rec.TaskID, i, ok = scanSimpleJSONString(raw, i)
+			if taskIDHint != "" {
+				var rawVal []byte
+				rawVal, i, ok = scanSimpleJSONKey(raw, i)
+				if ok {
+					if string(rawVal) == taskIDHint {
+						rec.TaskID = taskIDHint
+					} else {
+						rec.TaskID = string(rawVal)
+					}
+				}
+			} else {
+				rec.TaskID, i, ok = scanSimpleJSONString(raw, i)
+			}
 		case "stepSeq":
 			rec.StepSeq, i, ok = scanJSONUint64(raw, i)
 		case "eventKind":
@@ -632,7 +651,19 @@ func unmarshalStepRecordFast(raw []byte, out *StepRecord) error {
 				rec.EventKind = internEventKind(rawVal)
 			}
 		case "stepKind":
-			rec.StepKind, i, ok = scanSimpleJSONString(raw, i)
+			if stepKindHint != "" {
+				var rawVal []byte
+				rawVal, i, ok = scanSimpleJSONKey(raw, i)
+				if ok {
+					if string(rawVal) == stepKindHint {
+						rec.StepKind = stepKindHint
+					} else {
+						rec.StepKind = string(rawVal)
+					}
+				}
+			} else {
+				rec.StepKind, i, ok = scanSimpleJSONString(raw, i)
+			}
 		case "state":
 			var rawVal []byte
 			rawVal, i, ok = scanSimpleJSONKey(raw, i)
@@ -648,7 +679,19 @@ func unmarshalStepRecordFast(raw []byte, out *StepRecord) error {
 		case "leaseEpoch":
 			rec.LeaseEpoch, i, ok = scanJSONUint64(raw, i)
 		case "ownerPeer":
-			rec.OwnerPeer, i, ok = scanSimpleJSONString(raw, i)
+			if ownerHint != "" {
+				var rawVal []byte
+				rawVal, i, ok = scanSimpleJSONKey(raw, i)
+				if ok {
+					if string(rawVal) == ownerHint {
+						rec.OwnerPeer = ownerHint
+					} else {
+						rec.OwnerPeer = string(rawVal)
+					}
+				}
+			} else {
+				rec.OwnerPeer, i, ok = scanSimpleJSONString(raw, i)
+			}
 		case "idempotencyKey":
 			rec.IdempotencyKey, i, ok = scanSimpleJSONString(raw, i)
 		case "payload":
@@ -656,9 +699,21 @@ func unmarshalStepRecordFast(raw []byte, out *StepRecord) error {
 			i, ok = skipJSONValueFast(raw, i)
 			if ok {
 				slice := raw[valStart:i]
-				cp := make([]byte, len(slice))
-				copy(cp, slice)
-				rec.Payload = cp
+				if payloadSlab != nil && len(slice) > 0 {
+					slab := *payloadSlab
+					if cap(slab)-len(slab) < len(slice) {
+						allocCap := max(len(slice), 4096)
+						slab = make([]byte, 0, allocCap)
+					}
+					off := len(slab)
+					slab = append(slab, slice...)
+					*payloadSlab = slab
+					rec.Payload = slab[off : off+len(slice) : off+len(slice)]
+				} else {
+					cp := make([]byte, len(slice))
+					copy(cp, slice)
+					rec.Payload = cp
+				}
 			}
 		case "error":
 			rec.Error, i, ok = scanSimpleJSONString(raw, i)

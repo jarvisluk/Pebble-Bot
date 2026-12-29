@@ -142,15 +142,29 @@ func (p PeerCapability) DisplayName() string {
 	}
 	return strings.TrimSpace(p.PeerID)
 }
-func isAuthReady(status string) bool { return strings.EqualFold(strings.TrimSpace(status), "ready") }
+func fastTrimASCII(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	first, last := s[0], s[n-1]
+	if first > ' ' && first < 0x7f && last > ' ' && last < 0x7f {
+		return s
+	}
+	return strings.TrimSpace(s)
+}
+func isAuthReady(status string) bool {
+	return status == "ready" || strings.EqualFold(fastTrimASCII(status), "ready")
+}
 func (p PeerCapability) FindHarness(kind string) (HarnessCap, bool) {
-	want := strings.TrimSpace(kind)
+	want := fastTrimASCII(kind)
 	if want == "" {
 		return HarnessCap{}, false
 	}
-	for _, h := range p.Harnesses {
-		if strings.EqualFold(strings.TrimSpace(h.Kind), want) {
-			return h, true
+	for i := range p.Harnesses {
+		h := &p.Harnesses[i]
+		if h.Kind == want || strings.EqualFold(fastTrimASCII(h.Kind), want) {
+			return *h, true
 		}
 	}
 	return HarnessCap{}, false
@@ -216,7 +230,7 @@ func (p PeerCapability) FirstReadyHarness() (string, bool) {
 		if !h.Installed || !isAuthReady(h.AuthStatus) {
 			continue
 		}
-		k := strings.TrimSpace(h.Kind)
+		k := fastTrimASCII(h.Kind)
 		if k == "" {
 			continue
 		}
@@ -226,7 +240,7 @@ func (p PeerCapability) FirstReadyHarness() (string, bool) {
 			if !prev.Installed || !isAuthReady(prev.AuthStatus) {
 				continue
 			}
-			if strings.EqualFold(strings.TrimSpace(prev.Kind), k) {
+			if prev.Kind == k || strings.EqualFold(fastTrimASCII(prev.Kind), k) {
 				dup = true
 				break
 			}

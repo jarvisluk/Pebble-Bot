@@ -54,9 +54,9 @@ func matchesPreferredPeerTrimmed(p *PeerCapability, pref string, prefIsLocal boo
 		return false
 	}
 	if prefIsLocal {
-		return p.IsLocal || strings.EqualFold(strings.TrimSpace(p.PeerID), "local")
+		return p.IsLocal || p.PeerID == "local" || strings.EqualFold(fastTrimASCII(p.PeerID), "local")
 	}
-	return strings.TrimSpace(p.PeerID) == pref
+	return p.PeerID == pref || fastTrimASCII(p.PeerID) == pref
 }
 
 func (r *Router) scoreBrainPeer(p PeerCapability) int {
@@ -70,48 +70,80 @@ func (r *Router) scoreBrainPeer(p PeerCapability) int {
 	}
 	return score
 }
+func (r *Router) scoreBrainPeerWithTier(p *PeerCapability, effTier string) int {
+	var score int
+	if effTier == PriorityClientOnly {
+		score = DefaultWeightClientOnly
+	} else if p.PriorityWeight > 0 {
+		if p.PriorityWeight > 1000 {
+			score = 1000
+		} else {
+			score = p.PriorityWeight
+		}
+	} else {
+		switch effTier {
+		case PriorityPrimary:
+			score = DefaultWeightPrimary
+		case PriorityOnDemand:
+			score = DefaultWeightOnDemand
+		default:
+			score = DefaultWeightStandard
+		}
+	}
+	if score <= 0 {
+		return 0
+	}
+	if p.OnBattery {
+		score -= r.batteryPenalty()
+		score = max(score, 1)
+	}
+	return score
+}
 func evaluateBrainEligibility(p PeerCapability, wantHarness string, allowFallback bool) (eligible bool, selectedHarness string, isFallback bool, diag string) {
-	return evaluateBrainEligibilityOpt(p, wantHarness, allowFallback, true)
+	return evaluateBrainEligibilityOpt(p, fastTrimASCII(wantHarness), allowFallback, true)
 }
 
-func evaluateBrainEligibilityOpt(p PeerCapability, wantHarness string, allowFallback, needDiag bool) (eligible bool, selectedHarness string, isFallback bool, diag string) {
+func evaluateBrainEligibilityOpt(p PeerCapability, want string, allowFallback, needDiag bool) (eligible bool, selectedHarness string, isFallback bool, diag string) {
+	return evaluateBrainEligibilityWithTier(&p, p.EffectiveTier(), want, allowFallback, needDiag)
+}
+
+func evaluateBrainEligibilityWithTier(p *PeerCapability, tier, want string, allowFallback, needDiag bool) (eligible bool, selectedHarness string, isFallback bool, diag string) {
 	if !p.Online {
 		if !needDiag {
 			return false, "", false, ""
 		}
-		tier, label := p.EffectiveTier(), cmp.Or(strings.TrimSpace(p.PeerID), p.DisplayName())
+		label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
 		return false, "", false, fmt.Sprintf("%s (%s): offline", label, tier)
 	}
-	if p.IsClientOnly() {
+	if tier == PriorityClientOnly {
 		if !needDiag {
 			return false, "", false, ""
 		}
-		label := cmp.Or(strings.TrimSpace(p.PeerID), p.DisplayName())
+		label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
 		return false, "", false, fmt.Sprintf("%s (client_only): client_only peer cannot execute brain tasks", label)
 	}
 	if !p.HasAgent {
 		if !needDiag {
 			return false, "", false, ""
 		}
-		tier, label := p.EffectiveTier(), cmp.Or(strings.TrimSpace(p.PeerID), p.DisplayName())
+		label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
 		return false, "", false, fmt.Sprintf("%s (%s): agent execution disabled", label, tier)
 	}
-	want := strings.TrimSpace(wantHarness)
 	if want != "" && !allowFallback {
 		hc, found := p.FindHarness(want)
 		if !found || !hc.Installed {
 			if !needDiag {
 				return false, "", false, ""
 			}
-			tier, label := p.EffectiveTier(), cmp.Or(strings.TrimSpace(p.PeerID), p.DisplayName())
+			label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
 			return false, "", false, fmt.Sprintf("%s (%s): missing harness %q", label, tier, want)
 		}
 		if !isAuthReady(hc.AuthStatus) {
 			if !needDiag {
 				return false, "", false, ""
 			}
-			tier, label := p.EffectiveTier(), cmp.Or(strings.TrimSpace(p.PeerID), p.DisplayName())
-			st := cmp.Or(strings.TrimSpace(hc.AuthStatus), "unknown")
+			label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
+			st := cmp.Or(fastTrimASCII(hc.AuthStatus), "unknown")
 			return false, "", false, fmt.Sprintf("%s (%s): harness %q auth is %q (requires ready)", label, tier, want, st)
 		}
 		return true, hc.Kind, false, ""
@@ -121,7 +153,7 @@ func evaluateBrainEligibilityOpt(p PeerCapability, wantHarness string, allowFall
 		if !needDiag {
 			return false, "", false, ""
 		}
-		tier, label := p.EffectiveTier(), cmp.Or(strings.TrimSpace(p.PeerID), p.DisplayName())
+		label := cmp.Or(fastTrimASCII(p.PeerID), p.DisplayName())
 		if want != "" {
 			return false, "", false, fmt.Sprintf("%s (%s): no ready harness available for fallback from %q", label, tier, want)
 		}
@@ -185,25 +217,25 @@ func selectBestBrain(cands []brainCandidate) (brainCandidate, bool, bool) {
 	return brainCandidate{}, false, false
 }
 func findTargetPeer(peers []PeerCapability, explicitDeviceID, preferredPeerID, targetWorkspaceID, taskKind string) (*PeerCapability, bool, error) {
-	if dev := strings.TrimSpace(explicitDeviceID); dev != "" {
+	if dev := fastTrimASCII(explicitDeviceID); dev != "" {
 		wantLocal := strings.EqualFold(dev, "local")
 		for i := range peers {
 			p := &peers[i]
 			if wantLocal {
-				if p.IsLocal || strings.EqualFold(strings.TrimSpace(p.PeerID), "local") {
+				if p.IsLocal || p.PeerID == "local" || strings.EqualFold(fastTrimASCII(p.PeerID), "local") {
 					return p, true, nil
 				}
 				continue
 			}
-			if strings.TrimSpace(p.PeerID) == dev {
+			if p.PeerID == dev || fastTrimASCII(p.PeerID) == dev {
 				return p, true, nil
 			}
 		}
 		return nil, true, &PlacementError{Code: ErrCodeTargetPeerNotFound, TargetPeerID: dev, Message: fmt.Sprintf("remote device %q not found", dev)}
 	}
-	pref := strings.TrimSpace(preferredPeerID)
+	pref := fastTrimASCII(preferredPeerID)
 	prefIsLocal := pref != "" && strings.EqualFold(pref, "local")
-	if wsID := strings.TrimSpace(targetWorkspaceID); wsID != "" {
+	if wsID := fastTrimASCII(targetWorkspaceID); wsID != "" {
 		firstIdx, firstOnlineIdx, localOnlineIdx, preferredOnlineIdx := -1, -1, -1, -1
 		for i := range peers {
 			if !peers[i].HasWorkspace(wsID) {
@@ -344,11 +376,12 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 			if p.PeerID == target.PeerID && p.IsLocal == target.IsLocal {
 				continue
 			}
-			ok, sel, fb, _ := evaluateBrainEligibilityOpt(*p, wantHarness, allowFallback, false)
+			effTier := p.EffectiveTier()
+			ok, sel, fb, _ := evaluateBrainEligibilityWithTier(p, effTier, wantHarness, allowFallback, false)
 			if !ok {
 				continue
 			}
-			c := brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(*p), isOnDemand: p.EffectiveTier() == PriorityOnDemand, isPreferred: matchesPreferredPeerTrimmed(p, pref, prefIsLocal)}
+			c := brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeerWithTier(p, effTier), isOnDemand: effTier == PriorityOnDemand, isPreferred: matchesPreferredPeerTrimmed(p, pref, prefIsLocal)}
 			if c.isOnDemand && !c.isPreferred {
 				if !hasOnDemand || compareBrainCandidates(c, bestOnDemand) < 0 {
 					bestOnDemand, hasOnDemand = c, true
@@ -399,11 +432,12 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 		if taskKind == TaskKindShell && !p.HasShell {
 			continue
 		}
-		ok, sel, fb, _ := evaluateBrainEligibilityOpt(*p, wantHarness, allowFallback, false)
+		effTier := p.EffectiveTier()
+		ok, sel, fb, _ := evaluateBrainEligibilityWithTier(p, effTier, wantHarness, allowFallback, false)
 		if !ok {
 			continue
 		}
-		c := brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(*p), isOnDemand: p.EffectiveTier() == PriorityOnDemand, isPreferred: matchesPreferredPeerTrimmed(p, pref, prefIsLocal)}
+		c := brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeerWithTier(p, effTier), isOnDemand: effTier == PriorityOnDemand, isPreferred: matchesPreferredPeerTrimmed(p, pref, prefIsLocal)}
 		if c.isOnDemand && !c.isPreferred {
 			if !hasOnDemand || compareBrainCandidates(c, bestOnDemand) < 0 {
 				bestOnDemand, hasOnDemand = c, true
