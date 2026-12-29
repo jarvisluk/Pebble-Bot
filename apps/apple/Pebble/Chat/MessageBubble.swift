@@ -315,12 +315,14 @@ struct MessageBubble: View {
             let (fwdImages, fwdFiles): ([MessageMedia], [MessageMedia]) = {
                 guard isStructuredFwd, !fwdParts.forwardedMedia.isEmpty else { return ([], []) }
                 var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
+                imgs.reserveCapacity(fwdParts.forwardedMedia.count)
                 for m in fwdParts.forwardedMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
             let (commentImages, commentFiles): ([MessageMedia], [MessageMedia]) = {
                 guard isStructuredFwd, !fwdParts.commentMedia.isEmpty else { return ([], []) }
                 var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
+                imgs.reserveCapacity(fwdParts.commentMedia.count)
                 for m in fwdParts.commentMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
@@ -331,8 +333,9 @@ struct MessageBubble: View {
                 for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
-            let hasFwdText = isStructuredFwd && !fastTrimWhitespace(fwdParts.forwardedText).isEmpty
-            let hasCommentText = isStructuredFwd && !fastTrimWhitespace(fwdParts.commentText).isEmpty
+            // resolveForwardedMessageParts already trims forwardedText and commentText.
+            let hasFwdText = isStructuredFwd && !fwdParts.forwardedText.isEmpty
+            let hasCommentText = isStructuredFwd && !fwdParts.commentText.isEmpty
             let hasStructuredComment = isStructuredFwd && (hasCommentText || !fwdParts.commentMedia.isEmpty)
             let hasBody = isStructuredFwd ? (hasFwdText || hasCommentText) : !fastTrimWhitespace(msg.body).isEmpty
             let showBubble = isStructuredFwd
@@ -358,7 +361,8 @@ struct MessageBubble: View {
                 if showBubble {
                     let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
                     let foldTargetText = isStructuredFwd ? (hasStructuredComment ? fwdParts.commentText : fwdParts.forwardedText) : msg.body
-                    let canFold = !fastTrimWhitespace(foldTargetText).isEmpty && ChatBubbleFold.shouldCollapse(role: msg.role, text: foldTargetText)
+                    let foldTargetHasText = isStructuredFwd ? (hasStructuredComment ? hasCommentText : hasFwdText) : hasBody
+                    let canFold = foldTargetHasText && ChatBubbleFold.shouldCollapse(role: msg.role, text: foldTargetText)
                     let userToggleColor = p.dark ? resolvedUserText : resolvedUserText.opacity(0.76)
                     let userUnderlineColor = resolvedUserText.opacity(p.dark ? 0.58 : 0.42)
                     let openMediaAction: (MessageMedia) -> Void = { m in

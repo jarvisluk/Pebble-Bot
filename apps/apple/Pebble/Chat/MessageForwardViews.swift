@@ -5,7 +5,7 @@ func resolveForwardedBotLabel(_ fwd: MessageForwardedFrom, hub: HubStore) -> Str
     if let live = hub.bot(for: fwd.botId)?.displayName, !live.isEmpty {
         return live
     }
-    let explicit = (fwd.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let explicit = fastTrimWhitespace(fwd.botName ?? "")
     if !explicit.isEmpty {
         return explicit
     }
@@ -118,11 +118,14 @@ struct MessageForwardSheet: View {
     }
 
     private var filteredCandidates: [BotStatus] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = fastTrimWhitespace(searchText)
         guard !q.isEmpty else { return candidates }
         return candidates.filter { b in
-            let hay = "\(b.displayName) \(b.id) \(b.tag ?? "") \(b.description ?? "")".lowercased()
-            return hay.contains(q)
+            if b.displayName.range(of: q, options: .caseInsensitive) != nil { return true }
+            if b.id.range(of: q, options: .caseInsensitive) != nil { return true }
+            if let tag = b.tag, !tag.isEmpty, tag.range(of: q, options: .caseInsensitive) != nil { return true }
+            if let desc = b.description, !desc.isEmpty, desc.range(of: q, options: .caseInsensitive) != nil { return true }
+            return false
         }
     }
 

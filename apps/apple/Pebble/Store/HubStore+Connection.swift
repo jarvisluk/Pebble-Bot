@@ -1011,8 +1011,12 @@ extension HubStore {
                         if items.count < 10 && !self.hydratedMessageBots.contains(b.id) { let inMem = self.msgs[b.id] ?? []; let (merged, _) = mergeCachedWithInMemory(cached: items, inMemory: inMem); let withOutbox = self.reconcileBotOutbox(botId: b.id, messages: merged, queuedItems: b.queuedItems); self.hydratedMessageBots.insert(b.id); if self.msgs[b.id] != withOutbox { self.msgs[b.id] = withOutbox }; self.persistBotCacheImmediate(botId: b.id, messages: withOutbox, etag: "") }
                         if let m = pickLastPreviewMessage(from: items), self.last[b.id] != m {
                             let existingIsNewer: Bool = {
-                                guard let cur = self.last[b.id],
-                                      let curD = parseISO(cur.createdAt),
+                                guard let cur = self.last[b.id] else { return false }
+                                if let curMs = parseFastRFC3339EpochMs(cur.createdAt ?? ""),
+                                   let inMs = parseFastRFC3339EpochMs(m.createdAt ?? "") {
+                                    return curMs > inMs
+                                }
+                                guard let curD = parseISO(cur.createdAt),
                                       let inD = parseISO(m.createdAt) else { return false }
                                 return curD > inD
                             }()

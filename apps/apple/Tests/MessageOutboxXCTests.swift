@@ -1200,4 +1200,44 @@ final class MessageOutboxXCTests: XCTestCase {
         XCTAssertEqual(parts.forwardedMedia.map(\.id), ["med_src_1"])
         XCTAssertEqual(parts.commentMedia.map(\.id), ["med_comment_1"])
     }
+
+    func testForwardLogicRun20261230aEdgeCases() {
+        // previewSnippet CRLF/CR/LF collapsing, empty lines, exact-fit & overflow truncation, CJK
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("", maxLen: 180), "")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("   \r\n\t\r  ", maxLen: 180), "")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("hello", maxLen: 0), "")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("  a  \r\n\r\n  b\r  c  ", maxLen: 180), "a b c")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("abc\ndef", maxLen: 3), "abc…")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("abc\ndef", maxLen: 4), "abc …")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("abc\n   \n", maxLen: 3), "abc")
+        XCTAssertEqual(MessageForwardLogic.previewSnippet("  第一行  \r\n  第二行  ", maxLen: 3), "第一行…") // i18n:allow-cjk
+
+        // resolveForwardedMessageParts: empty media, >4 mediaIds (Set path), and whitespace-only mediaIds
+        let manyMedia = (0..<8).map { MessageMedia(id: "m\($0)", kind: "image", url: "/api/media/m\($0)", name: "m\($0).png") }
+        let manyMsg = ChatMessage(
+            id: "msg_many",
+            role: "user",
+            text: "",
+            media: manyMedia,
+            forwardedFrom: MessageForwardedFrom(
+                botId: "alpha",
+                messageId: "orig_many",
+                text: "  body  ",
+                mediaIds: [" m0 ", "m1", "m2", "m3", "m4", ""],
+                comment: "  note  ",
+                hasPayload: true
+            )
+        )
+        let manyParts = MessageForwardLogic.resolveForwardedMessageParts(manyMsg)
+        XCTAssertTrue(manyParts.isStructured)
+        XCTAssertEqual(manyParts.forwardedText, "body")
+        XCTAssertEqual(manyParts.commentText, "note")
+        XCTAssertEqual(manyParts.forwardedMedia.map(\.id), ["m0", "m1", "m2", "m3", "m4"])
+        XCTAssertEqual(manyParts.commentMedia.map(\.id), ["m5", "m6", "m7"])
+
+        // isForwardable: whitespace-only vs non-empty vs media-only
+        XCTAssertFalse(makeMessage(id: "ws_1", role: "user", text: "   \n\t  ").isForwardable)
+        XCTAssertTrue(makeMessage(id: "ok_1", role: "user", text: "x").isForwardable)
+        XCTAssertTrue(ChatMessage(id: "med_1", role: "assistant", text: "", media: [manyMedia[0]]).isForwardable)
+    }
 }

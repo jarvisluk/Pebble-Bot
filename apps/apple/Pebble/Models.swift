@@ -310,19 +310,124 @@ struct ForwardedMessageParts: Equatable, Sendable {
     var commentMedia: [MessageMedia]
 }
 enum MessageForwardLogic {
+    @inline(__always)
+    private static func isASCIIWhitespaceOrNewline(_ b: UInt8) -> Bool {
+        b == 0x20 || (b >= 0x09 && b <= 0x0D)
+    }
+
+    @inline(__always)
+    static func fastTrimWhitespace(_ s: String) -> String {
+        let utf8 = s.utf8
+        guard !utf8.isEmpty else { return s }
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+        let first = utf8[start]
+        let last = utf8[utf8.index(before: end)]
+        let firstIsWS = first < 0x80
+            ? isASCIIWhitespaceOrNewline(first)
+            : s.unicodeScalars[start].properties.isWhitespace
+        let lastIsWS = last < 0x80
+            ? isASCIIWhitespaceOrNewline(last)
+            : s.unicodeScalars[s.unicodeScalars.index(before: end)].properties.isWhitespace
+        if !firstIsWS && !lastIsWS { return s }
+        while start < end {
+            let b = utf8[start]
+            if b < 0x80 {
+                if isASCIIWhitespaceOrNewline(b) { start = utf8.index(after: start) } else { break }
+            } else {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if start == end { return "" }
+        while end > start {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b < 0x80 {
+                if isASCIIWhitespaceOrNewline(b) { end = prev } else { break }
+            } else {
+                return s.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return String(s[start..<end])
+    }
+
+    @inline(__always)
+    static func hasNonWhitespace(_ s: String) -> Bool {
+        let utf8 = s.utf8
+        guard !utf8.isEmpty else { return false }
+        var i = utf8.startIndex
+        while i < utf8.endIndex {
+            let b = utf8[i]
+            if b < 0x80 {
+                if !isASCIIWhitespaceOrNewline(b) { return true }
+                i = utf8.index(after: i)
+            } else {
+                if !s.unicodeScalars[i].properties.isWhitespace { return true }
+                i = s.unicodeScalars.index(after: i)
+            }
+        }
+        return false
+    }
+
+    /// Single-pass line-collapsing preview snippet with early exit at `maxLen + 1` characters.
+    /// Equivalent to normalizing CRLF/CR to LF, trimming each line, dropping empty lines,
+    /// joining with `" "`, and truncating with `"…"`.
     static func previewSnippet(_ text: String, maxLen: Int = 220) -> String {
         guard !text.isEmpty, maxLen > 0 else { return "" }
-        let singleLine = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        if singleLine.count > maxLen {
-            return String(singleLine.prefix(maxLen)) + "…"
+        var out = ""
+        out.reserveCapacity(min(text.utf8.count, maxLen + 4))
+        var outCount = 0
+        var needSpace = false
+        var lineStart = text.startIndex
+        let end = text.endIndex
+
+        @inline(__always)
+        func isWSOrNL(_ ch: Character) -> Bool {
+            ch.isWhitespace || ch.isNewline
         }
-        return singleLine
+
+        while lineStart < end {
+            var lineEnd = lineStart
+            while lineEnd < end && text[lineEnd] != "\n" && text[lineEnd] != "\r" && text[lineEnd] != "\r\n" {
+                lineEnd = text.index(after: lineEnd)
+            }
+            var tStart = lineStart
+            while tStart < lineEnd && isWSOrNL(text[tStart]) {
+                tStart = text.index(after: tStart)
+            }
+            if tStart < lineEnd {
+                var tEnd = lineEnd
+                while tEnd > tStart {
+                    let prev = text.index(before: tEnd)
+                    if isWSOrNL(text[prev]) { tEnd = prev } else { break }
+                }
+                if needSpace {
+                    if outCount == maxLen {
+                        out.append("…")
+                        return out
+                    }
+                    out.append(" ")
+                    outCount += 1
+                }
+                var idx = tStart
+                while idx < tEnd {
+                    if outCount == maxLen {
+                        out.append("…")
+                        return out
+                    }
+                    out.append(text[idx])
+                    outCount += 1
+                    idx = text.index(after: idx)
+                }
+                needSpace = true
+            }
+            if lineEnd < end {
+                lineStart = text.index(after: lineEnd)
+            } else {
+                break
+            }
+        }
+        return out
     }
 
     static func buildPendingForward(
@@ -360,20 +465,75 @@ enum MessageForwardLogic {
                 commentMedia: []
             )
         }
-        let forwardedText = (fwd.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let commentText = (fwd.comment ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let fwdIdSet = Set(
-            (fwd.mediaIds ?? [])
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        )
+        let forwardedText = fastTrimWhitespace(fwd.text ?? "")
+        let commentText = fastTrimWhitespace(fwd.comment ?? "")
+        guard let media = msg.media, !media.isEmpty else {
+            return ForwardedMessageParts(
+                isStructured: true,
+                forwardedText: forwardedText,
+                forwardedMedia: [],
+                commentText: commentText,
+                commentMedia: []
+            )
+        }
+        guard let rawIds = fwd.mediaIds, !rawIds.isEmpty else {
+            return ForwardedMessageParts(
+                isStructured: true,
+                forwardedText: forwardedText,
+                forwardedMedia: [],
+                commentText: commentText,
+                commentMedia: media
+            )
+        }
         var forwardedMedia: [MessageMedia] = []
         var commentMedia: [MessageMedia] = []
-        for item in msg.media ?? [] {
-            if fwdIdSet.contains(item.id) {
-                forwardedMedia.append(item)
-            } else {
-                commentMedia.append(item)
+        if rawIds.count <= 4 {
+            var smallIds: [String] = []
+            smallIds.reserveCapacity(rawIds.count)
+            for raw in rawIds {
+                let t = fastTrimWhitespace(raw)
+                if !t.isEmpty { smallIds.append(t) }
+            }
+            guard !smallIds.isEmpty else {
+                return ForwardedMessageParts(
+                    isStructured: true,
+                    forwardedText: forwardedText,
+                    forwardedMedia: [],
+                    commentText: commentText,
+                    commentMedia: media
+                )
+            }
+            forwardedMedia.reserveCapacity(min(media.count, smallIds.count))
+            for item in media {
+                if smallIds.contains(item.id) {
+                    forwardedMedia.append(item)
+                } else {
+                    commentMedia.append(item)
+                }
+            }
+        } else {
+            var fwdIdSet = Set<String>()
+            fwdIdSet.reserveCapacity(rawIds.count)
+            for raw in rawIds {
+                let t = fastTrimWhitespace(raw)
+                if !t.isEmpty { fwdIdSet.insert(t) }
+            }
+            guard !fwdIdSet.isEmpty else {
+                return ForwardedMessageParts(
+                    isStructured: true,
+                    forwardedText: forwardedText,
+                    forwardedMedia: [],
+                    commentText: commentText,
+                    commentMedia: media
+                )
+            }
+            forwardedMedia.reserveCapacity(min(media.count, fwdIdSet.count))
+            for item in media {
+                if fwdIdSet.contains(item.id) {
+                    forwardedMedia.append(item)
+                } else {
+                    commentMedia.append(item)
+                }
             }
         }
         return ForwardedMessageParts(
@@ -417,9 +577,8 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var isForwardable: Bool {
         guard sendStatus == nil, !isLocalOutboxPlaceholder else { return false }
         guard role == "user" || role == "assistant" else { return false }
-        let hasText = !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasMedia = !(media?.isEmpty ?? true)
-        return hasText || hasMedia
+        if !(media?.isEmpty ?? true) { return true }
+        return MessageForwardLogic.hasNonWhitespace(body)
     }
 }
 struct MemoryItem: Codable, Identifiable, Hashable {
