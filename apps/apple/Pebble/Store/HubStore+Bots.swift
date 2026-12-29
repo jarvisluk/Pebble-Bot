@@ -16,7 +16,7 @@ extension HubStore {
         if changed { scheduleBotSnapshotPersist() }
     }
     func refreshBots() async throws {
-        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; for b in list { if let pw = b.pendingWakeups { let wk = wakeupKey(targetKind: "bot", targetId: b.id); if wakeupsByTarget[wk] != pw { wakeupsByTarget[wk] = pw } } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
+        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; for b in list { reconcileBotOutboxFromQueuedItems(botId: b.id, queuedItems: b.queuedItems); if let pw = b.pendingWakeups { let wk = wakeupKey(targetKind: "bot", targetId: b.id); if wakeupsByTarget[wk] != pw { wakeupsByTarget[wk] = pw } } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
         }
@@ -371,9 +371,26 @@ extension HubStore {
         let deletedCid = bot(for: botId)?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")
         retireBotOutboxByQueueId(botId: botId, itemId: itemId, clientMsgId: deletedCid)
+        if let idx = botIndex(for: botId), var items = bots[idx].queuedItems {
+            let beforeCount = items.count
+            items.removeAll { $0.id == itemId }
+            if items.count != beforeCount {
+                bots[idx].queuedItems = items
+                if let q = bots[idx].queued, q > 0 {
+                    bots[idx].queued = max(items.count, q - 1)
+                }
+            }
+        }
     }
     func updateBotQueueItem(_ botId: String, itemId: Int64, text: String) async throws {
+        let editedCid = bot(for: botId)?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
+        updateBotOutboxTextByQueueId(botId: botId, itemId: itemId, clientMsgId: editedCid, text: text)
+        if let idx = botIndex(for: botId), var items = bots[idx].queuedItems,
+           let qIdx = items.firstIndex(where: { $0.id == itemId }) {
+            items[qIdx].text = text
+            bots[idx].queuedItems = items
+        }
     }
     @discardableResult func steerBotQueueItem(_ botId: String, itemId: Int64) async throws -> String? {
         let r: TextResp = try await callAPI("/api/bots/\(enc(botId))/queue/\(itemId)/steer", method: "POST"); return r.appliedMode
@@ -495,7 +512,7 @@ extension HubStore {
             if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
         }
         let list = upsertBotTaskOrdered(existingList, merged)
-        tasks[merged.botId] = list; syncSingleTaskChannel(merged, botTaskList: list); syncTaskLiveState(merged); reconcileTaskOutbox(taskId: merged.id, events: taskEvents[merged.id], queuedItems: merged.queuedItems); let botName = bot(for: merged.botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
+        tasks[merged.botId] = list; syncSingleTaskChannel(merged, botTaskList: list); syncTaskLiveState(merged); reconcileTaskOutbox(taskId: merged.id, events: taskEvents[merged.id], queuedItems: merged.queuedItems); reconcileTaskOutboxFromQueuedItems(taskId: merged.id, queuedItems: merged.queuedItems); let botName = bot(for: merged.botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
     }
     @discardableResult func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
         let isUnfiltered = (kind ?? "").isEmpty && (status ?? "").isEmpty
@@ -504,7 +521,7 @@ extension HubStore {
             let task = Task<[BotTask], Error> { @MainActor in
                 let r: TasksResp = try await self.callAPI("/api/bots/\(enc(botId))/tasks?limit=\(limit)"); let list = r.tasks ?? []
                 if self.taskLoadSeq[botId] == seq, !Task.isCancelled {
-                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; self.syncBotTaskChannels(for: botId, tasks: list); for tk in list { self.syncTaskLiveState(tk) }; let botName = self.bot(for: botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
+                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; self.syncBotTaskChannels(for: botId, tasks: list); for tk in list { self.syncTaskLiveState(tk); self.reconcileTaskOutboxFromQueuedItems(taskId: tk.id, queuedItems: tk.queuedItems) }; let botName = self.bot(for: botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
                 }
                 return list
             }
@@ -543,12 +560,18 @@ extension HubStore {
     }
     @discardableResult func deleteTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
         let deletedCid = tasksById[taskId]?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE"); upsertBotTask(updated)
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE")
         retireTaskOutboxByQueueId(taskId: taskId, itemId: itemId, clientMsgId: deletedCid)
+        upsertBotTask(updated)
         return updated
     }
     @discardableResult func updateTaskQueueItem(_ taskId: String, itemId: Int64, text: String) async throws -> BotTask {
-        let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text]); upsertBotTask(res.task); return res.task
+        let editedCid = tasksById[taskId]?.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
+        let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
+        let resolvedCid = editedCid ?? res.task.queuedItems?.first(where: { $0.id == itemId })?.clientMsgId
+        updateTaskOutboxTextByQueueId(taskId: taskId, itemId: itemId, clientMsgId: resolvedCid, text: text)
+        upsertBotTask(res.task)
+        return res.task
     }
     @discardableResult func steerTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
         let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)/steer", method: "POST"); upsertBotTask(updated); return updated

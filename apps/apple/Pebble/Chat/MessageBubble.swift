@@ -190,51 +190,106 @@ struct CollapsibleAssistantBody<BodyContent: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubVerticalCompact) private var verticalCompact; var msg: ChatMessage; var soft: Color; var bubbleText: Color? = nil; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var parentColorHex: String? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var inferredRead: Bool = false; var deliveryStatus: UserMessageDeliveryStatus? = nil; var isExpanded: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onForward: ((ChatMessage) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil; var onToggleExpand: (() -> Void)? = nil; var onRetryFailed: ((ChatMessage) -> Void)? = nil; var onDeleteFailed: ((ChatMessage) -> Void)? = nil; var onSteerQueued: ((ChatMessage) -> Void)? = nil; var onDeleteQueued: ((ChatMessage) -> Void)? = nil; var steerQueuedLabel: String? = nil
     static func shouldCollapseText(_ text: String) -> Bool { ChatBubbleFold.shouldCollapseText(text) }
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
         return hub.bot(for: botId)?.displayName ?? botId
     }
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
-    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? {
+    static func buildActionCallbacks(
+        msg: ChatMessage,
+        copyable: Bool = true,
+        hasBody: Bool? = nil,
+        onReply: ((ChatMessage, String?) -> Void)? = nil,
+        onForward: ((ChatMessage) -> Void)? = nil,
+        onSelectText: ((ChatMessage) -> Void)? = nil,
+        onRetryFailed: ((ChatMessage) -> Void)? = nil,
+        onDeleteFailed: ((ChatMessage) -> Void)? = nil,
+        onSteerQueued: ((ChatMessage) -> Void)? = nil,
+        steerQueuedLabel: String? = nil,
+        onDeleteQueued: ((ChatMessage) -> Void)? = nil,
+        copyAction: ((String) -> Void)? = nil
+    ) -> MessageActionCallbacks? {
         let nonEmpty = hasBody ?? !fastTrimWhitespace(msg.body).isEmpty
         let canCopy = copyable && nonEmpty
+        let copyBlock: (() -> Void)? = canCopy ? {
+            if let copyAction { copyAction(msg.body) } else { copyToClipboard(msg.body) }
+        } : nil
         if msg.sendStatus == .failed {
             let retryCb: (() -> Void)? = onRetryFailed != nil ? { onRetryFailed?(msg) } : nil
             let deleteCb: (() -> Void)? = onDeleteFailed != nil ? { onDeleteFailed?(msg) } : nil
-            guard retryCb != nil || canCopy || deleteCb != nil else { return nil }
+            guard retryCb != nil || copyBlock != nil || deleteCb != nil else { return nil }
             return MessageActionCallbacks(
                 messageId: msg.id,
                 onReply: nil,
                 onQuoteSelection: nil,
-                onCopy: canCopy ? { copyToClipboard(msg.body) } : nil,
+                onForward: nil,
+                onCopy: copyBlock,
                 onSelectText: nil,
                 onRetry: retryCb,
                 onDeleteFailed: deleteCb
             )
         }
-        if msg.sendStatus == .sending {
-            guard canCopy else { return nil }
+        if msg.sendStatus == .acceptedQueued {
+            // Queued messages MUST NEVER expose normal message actions (reply / quote / forward / selectText),
+            // only queue actions (promote/steer, copy, delete).
+            let hasQueueId = (msg.queueItemId ?? 0) > 0
+            let steerCb: (() -> Void)? = (hasQueueId && onSteerQueued != nil) ? { onSteerQueued?(msg) } : nil
+            let deleteCb: (() -> Void)? = (hasQueueId && onDeleteQueued != nil) ? { onDeleteQueued?(msg) } : nil
+            guard steerCb != nil || copyBlock != nil || deleteCb != nil else { return nil }
             return MessageActionCallbacks(
                 messageId: msg.id,
                 onReply: nil,
                 onQuoteSelection: nil,
-                onCopy: { copyToClipboard(msg.body) },
+                onForward: nil,
+                onCopy: copyBlock,
+                onSelectText: nil,
+                onRetry: nil,
+                onDeleteFailed: nil,
+                onSteerQueued: steerCb,
+                steerQueuedLabel: steerQueuedLabel,
+                onDeleteQueued: deleteCb
+            )
+        }
+        if msg.sendStatus == .sending || msg.sendStatus == .acceptedDurablePending {
+            guard let copyBlock else { return nil }
+            return MessageActionCallbacks(
+                messageId: msg.id,
+                onReply: nil,
+                onQuoteSelection: nil,
+                onForward: nil,
+                onCopy: copyBlock,
                 onSelectText: nil
             )
         }
         let canReply = onReply != nil
         let canForward = onForward != nil && msg.isForwardable
         let canSelect = onSelectText != nil && nonEmpty
-        guard canReply || canForward || canCopy || canSelect else { return nil }
+        guard canReply || canForward || copyBlock != nil || canSelect else { return nil }
         return MessageActionCallbacks(
             messageId: msg.id,
             onReply: canReply ? { onReply?(msg, nil) } : nil,
             onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil,
             onForward: canForward ? { onForward?(msg) } : nil,
-            onCopy: canCopy ? { copyToClipboard(msg.body) } : nil,
+            onCopy: copyBlock,
             onSelectText: canSelect ? { onSelectText?(msg) } : nil
+        )
+    }
+    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? {
+        let resolvedSteerLabel = steerQueuedLabel ?? ((isBotBusy && hub.bot(for: botId)?.supportsSteer != true) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"))
+        return Self.buildActionCallbacks(
+            msg: msg,
+            copyable: copyable,
+            hasBody: hasBody,
+            onReply: onReply,
+            onForward: onForward,
+            onSelectText: onSelectText,
+            onRetryFailed: onRetryFailed,
+            onDeleteFailed: onDeleteFailed,
+            onSteerQueued: onSteerQueued,
+            steerQueuedLabel: resolvedSteerLabel,
+            onDeleteQueued: onDeleteQueued
         )
     }
     private var failedRetryIconButton: some View {
@@ -262,7 +317,7 @@ struct MessageBubble: View {
                 for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
-            let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed
+            let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody); let isSending = msg.sendStatus == .sending; let isFailed = msg.sendStatus == .failed; let isAcceptedQueued = msg.sendStatus == .acceptedQueued; let isAcceptedDurablePending = msg.sendStatus == .acceptedDurablePending
             VStack(alignment: .trailing, spacing: 6) {
                 if !showBubble, let fwd = msg.forwardedFrom {
                     MessageForwardedTagView(forwardedFrom: fwd, onUserBubble: true)
@@ -276,7 +331,7 @@ struct MessageBubble: View {
                                 .opacity(isSending ? 0.78 : 1.0)
                         }
                     }
-                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                    .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                 }
                 if showBubble {
                     let resolvedUserText = bubbleText ?? (p.dark ? Color.white : p.text)
@@ -323,14 +378,27 @@ struct MessageBubble: View {
                                     .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(soft))
                             }
                         }
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
+                        .accessibilityIdentifier("chat.message.user")
+                    } else if isAcceptedQueued {
+                        ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+                            bubbleBody
+                                .padding(.horizontal, hPad)
+                                .padding(.vertical, vPad)
+                                .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(soft.opacity(0.72)))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                        .stroke(resolvedAccentColor.opacity(0.60), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                                )
+                        }
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                         .accessibilityIdentifier("chat.message.user")
                     } else {
                         ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                             bubbleBody
                         }
                         .opacity(isSending ? 0.78 : 1.0)
-                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed)
+                        .hubMessageBubbleContextMenu(onReply: actions?.onReply, onForward: actions?.onForward, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText, onRetry: actions?.onRetry, onDeleteFailed: actions?.onDeleteFailed, onSteerQueued: actions?.onSteerQueued, steerQueuedLabel: actions?.steerQueuedLabel, onDeleteQueued: actions?.onDeleteQueued)
                         .accessibilityIdentifier("chat.message.user")
                     }
                 }
@@ -368,11 +436,38 @@ struct MessageBubble: View {
                     }
                     .padding(.trailing, 4)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                } else if isAcceptedQueued {
+                    let queuedKey = msg.appliedMode == "queued_front" ? "msgStatusQueuedFront" : "queueItemQueued"
+                    HStack(spacing: 5) {
+                        Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                        Text(hub.t(queuedKey))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chat.message.queuedStatus")
+                } else if isAcceptedDurablePending {
+                    Text(hub.t("msgStatusDelivered"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .padding(.trailing, 4)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .accessibilityIdentifier("chat.message.deliveredStatus")
                 } else {
-                    let isRead = inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
-                    HStack(spacing: 3) {
-                        if isRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
-                        Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    let resolvedStatus: UserMessageDeliveryStatus = deliveryStatus ?? ((inferredRead || !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty) ? .replied : .delivered)
+                    HStack(spacing: 4) {
+                        switch resolvedStatus {
+                        case .replied:
+                            Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true)
+                            Text(hub.t("msgStatusReplied")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        case .processing:
+                            Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                            Text(hub.t("msgStatusProcessing")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        case .delivered:
+                            Text(hub.t("msgStatusDelivered")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        }
                     }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
                 }
             }

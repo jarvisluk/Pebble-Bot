@@ -37,12 +37,20 @@ struct ChatComposerView: View {
         }
         return false
     }
-    private var isImmediateSlashDraft: Bool {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func isImmediateSlashCommandText(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/") else { return false }
         let rest = trimmed.dropFirst()
         let cmd = rest.prefix(while: { !$0.isWhitespace }).lowercased()
-        return !cmd.isEmpty && Self.immediateHubSlashCommands.contains(cmd)
+        guard !cmd.isEmpty, immediateHubSlashCommands.contains(cmd) else { return false }
+        if cmd == "new" {
+            let remainder = rest.dropFirst(cmd.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            return remainder.isEmpty
+        }
+        return true
+    }
+    private var isImmediateSlashDraft: Bool {
+        Self.isImmediateSlashCommandText(input)
     }
     private var hasNonWhitespaceInput: Bool {
         for b in input.utf8 {

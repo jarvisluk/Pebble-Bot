@@ -53,21 +53,21 @@ struct HubTimelineSnapshot {
 struct HubAttentionSnapshot { let revision: UInt64; let takeoverBotIds: Set<String>; let secretBotIds: Set<String>; let approvalBotIds: Set<String>; let questionBotIds: Set<String>; let allAttentionBotIds: Set<String>; let takeoverTargetIds: Set<String> }
 struct HubBotListCacheKey: Equatable { let botsRevision: UInt64; let lastRevision: UInt64; let layout: BotListLayoutState; let sortMode: BotSortMode; let query: String }
 struct HubBotPreviewCacheKey: Hashable { let messageId: String; let role: String; let bodyCount: Int; let mediaCount: Int; let lang: String }
-struct HubReadUserMessageIdsCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastRole: String; let lastBotReadAt: String; let updateSeq: Int; let liveHasOutput: Bool; let liveSession: String; let liveTurnNum: Int }
+struct HubUserMessageStatusesCacheKey: Equatable { let count: Int; let firstId: String; let lastId: String; let lastRole: String; let lastBotReadAt: String; let lastSendStatus: MessageSendStatus?; let updateSeq: Int; let botBusy: Bool; let botCompacting: Bool; let livePresent: Bool; let liveHasOutput: Bool; let liveSession: String; let liveTurnNum: Int }
 final class HubDerivedCacheStore {
-    var timelines: [String: HubTimelineSnapshot] = [:]; var readUserMsgIdsCacheByBot: [String: (key: HubReadUserMessageIdsCacheKey, value: Set<String>)] = [:]; var botListCache: (key: HubBotListCacheKey, value: ResolvedBotList)? = nil; var botIndexCache: (revision: UInt64, indexById: [String: Int])? = nil; var nodeIndexCache: (revision: UInt64, byId: [String: NodeInfo])? = nil; var desktopTargetIndexCache: (revision: UInt64, byId: [String: DesktopTarget])? = nil; var desktopTargetDescriptorsCache: (revision: UInt64, descriptors: [DesktopTargetDescriptor])? = nil; var taskIndexCacheByBot: [String: (revision: UInt64, byId: [String: BotTask])] = [:]; var rippleIndexCacheByBot: [String: (revision: UInt64, byId: [String: Ripple])] = [:]; var attentionCache: HubAttentionSnapshot? = nil; var rowPreviews: [HubBotPreviewCacheKey: String] = [:]; var activeChatOwners: [(owner: ObjectIdentifier, botId: String)] = []; var commandsByBot: [String: (fetchedAt: ContinuousClock.Instant, items: [SlashCommandItem])] = [:]; var commandTasksByBot: [String: (UUID, Task<[SlashCommandItem], Error>)] = [:]; var tasksFetchedAtByBot: [String: ContinuousClock.Instant] = [:]
+    var timelines: [String: HubTimelineSnapshot] = [:]; var userMsgStatusesCacheByBot: [String: (key: HubUserMessageStatusesCacheKey, value: [String: UserMessageDeliveryStatus])] = [:]; var botListCache: (key: HubBotListCacheKey, value: ResolvedBotList)? = nil; var botIndexCache: (revision: UInt64, indexById: [String: Int])? = nil; var nodeIndexCache: (revision: UInt64, byId: [String: NodeInfo])? = nil; var desktopTargetIndexCache: (revision: UInt64, byId: [String: DesktopTarget])? = nil; var desktopTargetDescriptorsCache: (revision: UInt64, descriptors: [DesktopTargetDescriptor])? = nil; var taskIndexCacheByBot: [String: (revision: UInt64, byId: [String: BotTask])] = [:]; var rippleIndexCacheByBot: [String: (revision: UInt64, byId: [String: Ripple])] = [:]; var attentionCache: HubAttentionSnapshot? = nil; var rowPreviews: [HubBotPreviewCacheKey: String] = [:]; var activeChatOwners: [(owner: ObjectIdentifier, botId: String)] = []; var commandsByBot: [String: (fetchedAt: ContinuousClock.Instant, items: [SlashCommandItem])] = [:]; var commandTasksByBot: [String: (UUID, Task<[SlashCommandItem], Error>)] = [:]; var tasksFetchedAtByBot: [String: ContinuousClock.Instant] = [:]
     var taskFetchTasksByBot: [String: (UUID, Task<[BotTask], Error>)] = [:]; var ripplesFetchedAtByBot: [String: ContinuousClock.Instant] = [:]; var rippleFetchTasksByBot: [String: (UUID, Task<[Ripple], Error>)] = [:]; var desktopTargetsFetchedAt: ContinuousClock.Instant? = nil; var desktopTargetsTask: (UUID, Task<[DesktopTarget], Error>)? = nil
-    func resetAll() { timelines.removeAll(keepingCapacity: true); readUserMsgIdsCacheByBot.removeAll(keepingCapacity: true); botListCache = nil; botIndexCache = nil; nodeIndexCache = nil; desktopTargetIndexCache = nil; desktopTargetDescriptorsCache = nil; taskIndexCacheByBot.removeAll(keepingCapacity: true); rippleIndexCacheByBot.removeAll(keepingCapacity: true); attentionCache = nil; rowPreviews.removeAll(keepingCapacity: true); commandsByBot.removeAll(keepingCapacity: true); for (_, pair) in commandTasksByBot { pair.1.cancel() }; commandTasksByBot.removeAll(keepingCapacity: true); tasksFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in taskFetchTasksByBot { pair.1.cancel() }; taskFetchTasksByBot.removeAll(keepingCapacity: true); ripplesFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in rippleFetchTasksByBot { pair.1.cancel() }; rippleFetchTasksByBot.removeAll(keepingCapacity: true); desktopTargetsFetchedAt = nil; desktopTargetsTask?.1.cancel(); desktopTargetsTask = nil }
+    func resetAll() { timelines.removeAll(keepingCapacity: true); userMsgStatusesCacheByBot.removeAll(keepingCapacity: true); botListCache = nil; botIndexCache = nil; nodeIndexCache = nil; desktopTargetIndexCache = nil; desktopTargetDescriptorsCache = nil; taskIndexCacheByBot.removeAll(keepingCapacity: true); rippleIndexCacheByBot.removeAll(keepingCapacity: true); attentionCache = nil; rowPreviews.removeAll(keepingCapacity: true); commandsByBot.removeAll(keepingCapacity: true); for (_, pair) in commandTasksByBot { pair.1.cancel() }; commandTasksByBot.removeAll(keepingCapacity: true); tasksFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in taskFetchTasksByBot { pair.1.cancel() }; taskFetchTasksByBot.removeAll(keepingCapacity: true); ripplesFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in rippleFetchTasksByBot { pair.1.cancel() }; rippleFetchTasksByBot.removeAll(keepingCapacity: true); desktopTargetsFetchedAt = nil; desktopTargetsTask?.1.cancel(); desktopTargetsTask = nil }
     func trimForBackground(keepBotIds: Set<String>) {
         if keepBotIds.isEmpty {
             timelines.removeAll(keepingCapacity: false)
-            readUserMsgIdsCacheByBot.removeAll(keepingCapacity: false)
+            userMsgStatusesCacheByBot.removeAll(keepingCapacity: false)
             taskIndexCacheByBot.removeAll(keepingCapacity: false)
             rippleIndexCacheByBot.removeAll(keepingCapacity: false)
             commandsByBot.removeAll(keepingCapacity: false)
         } else {
             timelines = timelines.filter { keepBotIds.contains($0.key) }
-            readUserMsgIdsCacheByBot = readUserMsgIdsCacheByBot.filter { keepBotIds.contains($0.key) }
+            userMsgStatusesCacheByBot = userMsgStatusesCacheByBot.filter { keepBotIds.contains($0.key) }
             taskIndexCacheByBot = taskIndexCacheByBot.filter { keepBotIds.contains($0.key) }
             rippleIndexCacheByBot = rippleIndexCacheByBot.filter { keepBotIds.contains($0.key) }
             commandsByBot = commandsByBot.filter { keepBotIds.contains($0.key) }
@@ -83,7 +83,7 @@ final class HubDerivedCacheStore {
         ripplesFetchedAtByBot.removeAll(keepingCapacity: false)
         desktopTargetsFetchedAt = nil
     }
-    func removeBot(_ botId: String) { timelines.removeValue(forKey: botId); readUserMsgIdsCacheByBot.removeValue(forKey: botId); botListCache = nil; taskIndexCacheByBot.removeValue(forKey: botId); rippleIndexCacheByBot.removeValue(forKey: botId); commandsByBot.removeValue(forKey: botId); commandTasksByBot.removeValue(forKey: botId)?.1.cancel(); tasksFetchedAtByBot.removeValue(forKey: botId); taskFetchTasksByBot.removeValue(forKey: botId)?.1.cancel(); ripplesFetchedAtByBot.removeValue(forKey: botId); rippleFetchTasksByBot.removeValue(forKey: botId)?.1.cancel() }
+    func removeBot(_ botId: String) { timelines.removeValue(forKey: botId); userMsgStatusesCacheByBot.removeValue(forKey: botId); botListCache = nil; taskIndexCacheByBot.removeValue(forKey: botId); rippleIndexCacheByBot.removeValue(forKey: botId); commandsByBot.removeValue(forKey: botId); commandTasksByBot.removeValue(forKey: botId)?.1.cancel(); tasksFetchedAtByBot.removeValue(forKey: botId); taskFetchTasksByBot.removeValue(forKey: botId)?.1.cancel(); ripplesFetchedAtByBot.removeValue(forKey: botId); rippleFetchTasksByBot.removeValue(forKey: botId)?.1.cancel() }
     static func buildRows(from entries: [CachedTimelineEntry]) -> [CachedTimelineRow] {
         guard !entries.isEmpty else { return [] }
         var out: [CachedTimelineRow] = []
@@ -302,28 +302,43 @@ extension HubStore {
         for (idx, m) in ordered.enumerated() { if m.role == "user" || m.role == "assistant" { latestTurnId = m.id }; if m.role == "internal" { continue }; if m.role == "agent_reply" && !shouldDisplayAgentReply(at: idx, in: ordered) { continue }; if m.role == "stage", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty { stageIds.insert(tid) }; if m.role == "context_rotation" { brokeCollabChain = true; lastCollabItemMs = nil; let entry = CachedTimelineEntry.message(m); entries.append(entry); entryIdByMsgId[m.id] = entry.id; continue }; if m.role == "bot_out" || m.role == "bot_in" { let rawPeer = (m.role == "bot_out" ? (m.to ?? "") : (m.from ?? "")); let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; let curMs = fastEpochMs(m.createdAt); var mergedIntoLast = false; let canMerge: Bool = { guard !brokeCollabChain, case let .collab(_, lastPeer, items, _) = entries.last, lastPeer == peerId, let prevItem = items.last, (prevItem.sessionId ?? "") == (m.sessionId ?? ""), (prevItem.turn ?? 0) == (m.turn ?? 0) else { return false }; if let t1 = lastCollabItemMs, let t2 = curMs { return abs(t2 - t1) <= 300_000 }; return true }(); if canMerge, case .collab(let popId, let popPeer, var popItems, let popTs) = entries.removeLast() { popItems.append(m); entries.append(.collab(id: popId, peerId: popPeer, items: popItems, createdAt: popTs)); entryIdByMsgId[m.id] = popId; mergedIntoLast = true }; if !mergedIntoLast { let cid = "collab_\(m.id)"; entries.append(.collab(id: cid, peerId: peerId, items: [m], createdAt: m.createdAt)); entryIdByMsgId[m.id] = cid }; lastCollabItemMs = curMs; brokeCollabChain = false } else { let entry = CachedTimelineEntry.message(m); entries.append(entry); entryIdByMsgId[m.id] = entry.id; lastCollabItemMs = nil; brokeCollabChain = false } }
         let rows = HubDerivedCacheStore.buildRows(from: entries); let snap = HubTimelineSnapshot(key: key, entries: entries, rows: rows, stageTaskIds: stageIds, entryIdByMessageId: entryIdByMsgId, latestTurnMsgId: latestTurnId); derivedCache.timelines[botId] = snap; return snap
     }
-    func cachedReadUserMessageIds(for botId: String, messages: [ChatMessage], liveTurn: LiveTurn?) -> Set<String> {
-        guard !messages.isEmpty else { return [] }
+    func cachedUserMessageStatuses(
+        for botId: String,
+        messages: [ChatMessage],
+        botBusy: Bool,
+        botCompacting: Bool,
+        liveTurn: LiveTurn?
+    ) -> [String: UserMessageDeliveryStatus] {
+        guard !messages.isEmpty else { return [:] }
         let lastMsg = messages.last
         let liveHasOutput = liveTurnHasOutput(liveTurn)
         let liveSession = liveTurn?.sessionId ?? ""
         let liveTurnNum = liveTurn?.turn ?? 0
-        let key = HubReadUserMessageIdsCacheKey(
+        let key = HubUserMessageStatusesCacheKey(
             count: messages.count,
             firstId: messages.first?.id ?? "",
             lastId: lastMsg?.id ?? "",
             lastRole: lastMsg?.role ?? "",
             lastBotReadAt: lastMsg?.botReadAt ?? "",
+            lastSendStatus: lastMsg?.sendStatus,
             updateSeq: messageUpdateSeq,
+            botBusy: botBusy,
+            botCompacting: botCompacting,
+            livePresent: liveTurn != nil,
             liveHasOutput: liveHasOutput,
             liveSession: liveSession,
             liveTurnNum: liveTurnNum
         )
-        if let hit = derivedCache.readUserMsgIdsCacheByBot[botId], hit.key == key {
+        if let hit = derivedCache.userMsgStatusesCacheByBot[botId], hit.key == key {
             return hit.value
         }
-        let computed = computeReadUserMessageIds(messages: messages, liveTurn: liveTurn)
-        derivedCache.readUserMsgIdsCacheByBot[botId] = (key: key, value: computed)
+        let computed = computeUserMessageStatuses(
+            messages: messages,
+            botBusy: botBusy,
+            botCompacting: botCompacting,
+            liveTurn: liveTurn
+        )
+        derivedCache.userMsgStatusesCacheByBot[botId] = (key: key, value: computed)
         return computed
     }
     func prewarmRecentMarkdown(for botId: String, limit: Int = 16) {

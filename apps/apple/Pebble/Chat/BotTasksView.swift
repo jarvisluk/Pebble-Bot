@@ -56,21 +56,60 @@ struct SubBotHeaderSummary: Equatable {
     }
 }
 func subBotHeaderSummary(_ tasks: [BotTask]) -> SubBotHeaderSummary { var running = 0; var blocked = 0; var firstBlocked: BotTask? = nil; var firstRunning: BotTask? = nil; for tk in tasks { if isSubBotBlocked(tk.status, stalledAt: tk.stalledAt) { blocked += 1; if firstBlocked == nil { firstBlocked = tk } } else if isSubBotRunning(tk.status) { running += 1; if firstRunning == nil { firstRunning = tk } } }; return SubBotHeaderSummary(runningCount: running, blockedCount: blocked, firstBlocked: firstBlocked, firstRunning: firstRunning) }; func isRippleIdle(_ ripple: Ripple, tasks: [BotTask]) -> Bool { guard ripple.isActive else { return false }; let linked = tasks.filter { $0.rippleId == ripple.id }; let members = linked.isEmpty ? (ripple.members ?? []) : linked; if members.contains(where: { isSubBotLive($0.status, stalledAt: $0.stalledAt) }) { return false }; if linked.isEmpty && (ripple.activeCount ?? 0) > 0 { return false }; return true }
+@MainActor
+private func matchingTakeoverForTask(_ task: BotTask?, taskId: String, botId: String, hub: HubStore) -> TakeoverRequest? {
+    if !taskId.isEmpty, let exact = hub.takeovers.first(where: { $0.taskId == taskId }) {
+        return exact
+    }
+    if task?.status == "waiting_takeover" {
+        return hub.takeovers.first(where: { $0.botId == botId }) ?? hub.takeovers.first
+    }
+    return nil
+}
 struct BotChatTaskStrip: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: BotPalette; var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; private var blockedItems: [BotTask] { hub.botTaskSummaryChannel(botId).blockedDockTasks }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var pal: BotPalette; var onSelectTask: (BotTask) -> Void; var onSelectRipple: (Ripple) -> Void; var onOpenTakeoverDesktop: ((BotTask, String) -> Void)? = nil; private var blockedItems: [BotTask] { hub.botTaskSummaryChannel(botId).blockedDockTasks }
     var body: some View {
         if let top = blockedItems.first {
             let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false); let topLabel = subBotLabel(top); let statusLabel = taskStatusText(top.status, stalled: top.isStalled, pendingSummary: top.isPendingSummary, hub: hub)
-            let summaryText = blockedItems.count == 1
+            let isTakeover = top.status == "waiting_takeover"
+            let taskBotId = top.botId.isEmpty ? botId : top.botId
+            let matchedTakeover = isTakeover ? matchingTakeoverForTask(top, taskId: top.id, botId: taskBotId, hub: hub) : nil
+            let resolvedTarget = isTakeover ? StageStateOps.resolveTakeoverTarget(takeover: matchedTakeover, task: top) : ""
+            let deviceLabel = isTakeover ? StageStateOps.resolveTakeoverDeviceName(takeover: matchedTakeover, task: top, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName) : ""
+            let baseSummary = blockedItems.count == 1
                 ? hub.t("subBotNeedAttentionSingle", ["name": topLabel, "status": statusLabel])
                 : hub.t("subBotNeedAttentionMulti", ["n": "\(blockedItems.count)", "name": topLabel])
+            let summaryText = (!deviceLabel.isEmpty && !baseSummary.contains(deviceLabel)) ? "\(baseSummary) · \(deviceLabel)" : baseSummary
             HStack(spacing: 8) {
-                Circle().fill(p.busy).frame(width: 7, height: 7)
-                BotAvatar(id: subBotAvatarSeed(top), size: 18, color: parentBotColorHex(top.botId.isEmpty ? botId : top.botId, hub: hub), busy: false, subBot: true)
-                Text(summaryText).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                Button { onSelectTask(top) } label: { Text(hub.t("subBotHandleAction")).font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
-                .controlSize(platformControlSize)
-            }.padding(.horizontal, 12).padding(.vertical, 7).background(p.busy.opacity(p.dark ? 0.16 : 0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(p.busy.opacity(0.42), lineWidth: 0.75)).padding(.horizontal, hPad).padding(.top, 4).padding(.bottom, 4).frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2).frame(maxWidth: .infinity).accessibilityIdentifier("chat.taskBlockerDock")
+                Button { onSelectTask(top) } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(p.busy).frame(width: 7, height: 7)
+                        BotAvatar(id: subBotAvatarSeed(top), size: 18, color: parentBotColorHex(taskBotId, hub: hub), busy: false, subBot: true)
+                        Text(summaryText).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if isTakeover {
+                    Button {
+                        if let onOpenTakeoverDesktop {
+                            onOpenTakeoverDesktop(top, resolvedTarget)
+                        } else {
+                            onSelectTask(top)
+                        }
+                    } label: {
+                        Text(hub.t("subBotHandleAction")).font(AppFont.font(.caption, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.busy)
+                    .hubProminentForeground(activeForeground: p.onBusy)
+                    .controlSize(platformControlSize)
+                } else {
+                    Button { onSelectTask(top) } label: { Text(hub.t("subBotHandleAction")).font(AppFont.font(.caption, weight: .semibold)) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
+                    .controlSize(platformControlSize)
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 4).background(p.busy.opacity(p.dark ? 0.16 : 0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(p.busy.opacity(0.42), lineWidth: 0.75)).padding(.horizontal, hPad).padding(.top, 4).padding(.bottom, 4).frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2).frame(maxWidth: .infinity).accessibilityIdentifier("chat.taskBlockerDock")
         }
     }
 }
@@ -84,6 +123,7 @@ private struct SubBotTaskCardContent: View, Equatable {
     let metaLine: String
     let metaMonospaced: Bool
     let actionLabel: String
+    let directHandleLabel: String?
     let running: Bool
     let blocked: Bool
     let stalled: Bool
@@ -92,6 +132,7 @@ private struct SubBotTaskCardContent: View, Equatable {
     let mood: PebbleMood?
     let inSidebar: Bool
     let onOpen: () -> Void
+    let onDirectHandle: (() -> Void)?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.avatarSeed == rhs.avatarSeed
@@ -102,6 +143,7 @@ private struct SubBotTaskCardContent: View, Equatable {
             && lhs.metaLine == rhs.metaLine
             && lhs.metaMonospaced == rhs.metaMonospaced
             && lhs.actionLabel == rhs.actionLabel
+            && lhs.directHandleLabel == rhs.directHandleLabel
             && lhs.running == rhs.running
             && lhs.blocked == rhs.blocked
             && lhs.stalled == rhs.stalled
@@ -119,38 +161,80 @@ private struct SubBotTaskCardContent: View, Equatable {
         let strokeColor: Color = (blocked || stalled)
             ? p.busy.opacity(0.45)
             : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal && !pendingSummary ? Color.clear : p.s2))
-        Button(action: onOpen) {
-            HStack(spacing: 10) {
-                BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                        Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        if let directHandleLabel, let onDirectHandle {
+            HStack(spacing: 8) {
+                Button(action: onOpen) {
+                    HStack(spacing: 10) {
+                        BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                                Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            }
+                            if !metaLine.isEmpty {
+                                Text(metaLine)
+                                    .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
+                                    .foregroundStyle(p.text2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if !metaLine.isEmpty {
-                        Text(metaLine)
-                            .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
-                            .foregroundStyle(p.text2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 2) {
-                    Text(actionLabel)
-                    Image(systemName: "chevron.right").accessibilityHidden(true)
-                }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                    .padding(.leading, 10)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: platformMinHitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                Button(action: onDirectHandle) {
+                    Text(directHandleLabel).font(AppFont.font(.caption, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.busy)
+                .hubProminentForeground(activeForeground: p.onBusy)
+                .controlSize(platformControlSize)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 8)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading)
+            .frame(maxWidth: inSidebar ? .infinity : 460, alignment: .leading)
             .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(strokeColor, lineWidth: 0.75))
-            .contentShape(Rectangle())
+            .transaction { $0.animation = nil }
+            .accessibilityIdentifier("chat.subBotCard.task")
+        } else {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    BotAvatar(id: avatarSeed, size: 22, color: parentColorHex, busy: running && !stalled, subBot: true, mood: mood)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                            Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        }
+                        if !metaLine.isEmpty {
+                            Text(metaLine)
+                                .font(AppFont.font(.caption, design: metaMonospaced ? .monospaced : .default))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 2) {
+                        Text(actionLabel)
+                        Image(systemName: "chevron.right").accessibilityHidden(true)
+                    }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading)
+                .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(strokeColor, lineWidth: 0.75))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .transaction { $0.animation = nil }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("chat.subBotCard.task")
         }
-        .buttonStyle(PressStyle())
-        .transaction { $0.animation = nil }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("chat.subBotCard.task")
     }
 }
 
@@ -170,8 +254,19 @@ struct SubBotTimelineCard: View {
             let vis = rippleStatusVisual(status, palette: p)
             return (rippleStatusText(status, hub: hub), vis.fg, vis.bg, false, false)
         }()
+        let firstTakeoverMember = blockedMembers.first(where: { $0.status == "waiting_takeover" })
+        let firstTakeoverRequest = firstTakeoverMember.flatMap { m in matchingTakeoverForTask(m, taskId: m.id, botId: m.botId.isEmpty ? botId : m.botId, hub: hub) }
+        let firstTakeoverDevice = firstTakeoverMember.map { m in
+            StageStateOps.resolveTakeoverDeviceName(takeover: firstTakeoverRequest, task: m, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName)
+        } ?? ""
         let detailLine: String = {
-            if let first = blockedMembers.first { return "\(subBotLabel(first)) · \(taskStatusText(first.status, hub: hub))" }
+            if let first = blockedMembers.first {
+                let base = "\(subBotLabel(first)) · \(taskStatusText(first.status, hub: hub))"
+                if first.status == "waiting_takeover", !firstTakeoverDevice.isEmpty {
+                    return "\(base) · \(firstTakeoverDevice)"
+                }
+                return base
+            }
             if !runningMembers.isEmpty { return runningMembers.prefix(2).map { m in let tool = hub.taskLiveChannel(m.id).activeTool; return tool.isEmpty ? subBotLabel(m) : "\(subBotLabel(m)) · \(tool)" }.joined(separator: " · ") }
             if idle && !members.isEmpty { return hub.t("subBotIdleMembersHint", ["n": "\(members.count)"]) }
             if !members.isEmpty { return hub.t("subBotCountBadge", ["n": "\(members.count)"]) }
@@ -185,6 +280,7 @@ struct SubBotTimelineCard: View {
             ? p.busy.opacity(0.45)
             : (pill.isSettled ? Color.clear : p.s2)
         let colorHex = parentBotColorHex(botId, hub: hub)
+        let hasDirectTakeoverButton = firstTakeoverMember != nil
         HStack(spacing: 8) {
             Button {
                 if let liveRipple { router.openRipple(botId: botId, ripple: liveRipple) } else if let ref = stageRef { router.openStage(botId: botId, ref: ref) }
@@ -202,7 +298,7 @@ struct SubBotTimelineCard: View {
                         }
                         if !detailLine.isEmpty { Text(detailLine).font(AppFont.font(.caption)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    if !(idle && !rippleId.isEmpty) {
+                    if !(idle && !rippleId.isEmpty) && !hasDirectTakeoverButton {
                         HStack(spacing: 2) {
                             Text(blockedMembers.isEmpty ? hub.t("stageOpenAction") : hub.t("subBotHandleAction"))
                             Image(systemName: "chevron.right").accessibilityHidden(true)
@@ -210,7 +306,20 @@ struct SubBotTimelineCard: View {
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).contentShape(Rectangle())
             }.buttonStyle(PressStyle())
-            if idle && !rippleId.isEmpty {
+            if let tm = firstTakeoverMember {
+                let resolvedTarget = StageStateOps.resolveTakeoverTarget(takeover: firstTakeoverRequest, task: tm)
+                Button {
+                    router.openDesktop(resolvedTarget, botId: tm.botId.isEmpty ? botId : tm.botId)
+                } label: {
+                    Text(hub.t("subBotHandleAction")).font(AppFont.font(.caption, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.busy)
+                .hubProminentForeground(activeForeground: p.onBusy)
+                .controlSize(platformControlSize)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, 8)
+            } else if idle && !rippleId.isEmpty {
                 Button {
                     guard !closingRipple else { return }; closingRipple = true
                     Task { defer { closingRipple = false }; _ = try? await hub.updateRipple(rippleId, status: "completed", cleanupWorktrees: true) }
@@ -242,7 +351,12 @@ struct SubBotTimelineCard: View {
         let dur = formatDurationMs(cardState?.durationMs)
         let curAction = formatTaskCurrentAction(liveTool.isEmpty ? cardState?.currentAction : liveTool, hub: hub)
         let progressAgo = status == "running" ? formatTaskProgressAgo(cardState?.lastProgressAt ?? cardState?.startedAt ?? cardState?.createdAt, hub: hub) : ""
-        let metaLine: String = {
+        let liveTask = liveCh?.latestTask ?? task ?? hub.task(for: taskId, botId: botId)
+        let isWaitingTakeover = status == "waiting_takeover"
+        let matchedTakeover = isWaitingTakeover ? matchingTakeoverForTask(liveTask, taskId: taskId, botId: botId, hub: hub) : nil
+        let takeoverTarget = isWaitingTakeover ? StageStateOps.resolveTakeoverTarget(takeover: matchedTakeover, task: liveTask) : ""
+        let takeoverDeviceName = isWaitingTakeover ? StageStateOps.resolveTakeoverDeviceName(takeover: matchedTakeover, task: liveTask, desktopTargets: hub.desktopTargets, nodes: hub.nodes, selfDeviceName: hub.selfDeviceDisplayName) : ""
+        let baseMetaLine: String = {
             if status == "queued" {
                 let parts = [(cardState?.hasDependencies == true) ? hub.t("taskActionWaitingDeps") : nil, (cardState?.harness ?? "").isEmpty ? nil : cardState?.harness].compactMap { $0 }
                 return parts.joined(separator: " · ")
@@ -266,6 +380,12 @@ struct SubBotTimelineCard: View {
             if !base.isEmpty { return base }
             return ""
         }()
+        let metaLine: String = {
+            guard isWaitingTakeover, !takeoverDeviceName.isEmpty else { return baseMetaLine }
+            if baseMetaLine.isEmpty { return takeoverDeviceName }
+            if baseMetaLine.contains(takeoverDeviceName) { return baseMetaLine }
+            return "\(baseMetaLine) · \(takeoverDeviceName)"
+        }()
         let actionLabel = (blocked || stalled)
             ? hub.t("subBotHandleAction")
             : (status == "failed" ? hub.t("subBotViewLogs") : hub.t("stageOpenAction"))
@@ -287,20 +407,25 @@ struct SubBotTimelineCard: View {
             metaLine: metaLine,
             metaMonospaced: !liveTool.isEmpty && progressAgo.isEmpty,
             actionLabel: actionLabel,
+            directHandleLabel: isWaitingTakeover ? hub.t("subBotHandleAction") : nil,
             running: running,
             blocked: blocked,
             stalled: stalled,
             pendingSummary: pendingSummary,
             terminal: terminal,
             mood: mood,
-            inSidebar: inSidebar
-        ) {
-            if let liveTask = liveCh?.latestTask ?? task ?? hub.task(for: taskId, botId: botId) {
-                router.openTask(botId: botId, task: liveTask)
-            } else if let ref = stageRef {
-                router.openStage(botId: botId, ref: ref)
-            }
-        }
+            inSidebar: inSidebar,
+            onOpen: {
+                if let liveTask {
+                    router.openTask(botId: botId, task: liveTask)
+                } else if let ref = stageRef {
+                    router.openStage(botId: botId, ref: ref)
+                }
+            },
+            onDirectHandle: isWaitingTakeover ? {
+                router.openDesktop(takeoverTarget, botId: botId)
+            } : nil
+        )
         .equatable()
         .task(id: TaskFetchKey(taskId: taskId, needsCard: cardState == nil, status: status)) {
             guard cardState == nil, !taskId.isEmpty, isSubBotLive(status) else { return }

@@ -21,10 +21,55 @@ final class QueuedRevealController {
     }
     func reset() { for task in itemTasks.values { task.cancel() }; itemTasks.removeAll(); summaryTask?.cancel(); summaryTask = nil; if !revealedIds.isEmpty { revealedIds.removeAll() }; if summaryRevealed { summaryRevealed = false } }
 }
+struct QueuedTrayItemActionState: Equatable, Sendable {
+    var isInHandoff: Bool
+    var isBusy: Bool
+    var showActions: Bool
+    var canSteer: Bool
+    var canEdit: Bool
+    var canDelete: Bool
+}
+
+enum QueuedTrayLogic {
+    static func resolveActionState(
+        item: QueuedItem,
+        inFlightIds: Set<Int64>,
+        handoffIds: Set<Int64>,
+        outboxEntries: [OutboxEntry],
+        hasSteerHandler: Bool,
+        hasEditHandler: Bool,
+        hasDeleteHandler: Bool
+    ) -> QueuedTrayItemActionState {
+        let outboxInHandoff = outboxEntries.contains { entry in
+            entry.status == .acceptedDurablePending && MessageOutboxLogic.matchesQueuedItem(entry, item: item)
+        }
+        let isInHandoff = handoffIds.contains(item.id) || outboxInHandoff
+        let isBusy = inFlightIds.contains(item.id)
+        if isInHandoff {
+            return QueuedTrayItemActionState(
+                isInHandoff: true,
+                isBusy: isBusy,
+                showActions: false,
+                canSteer: false,
+                canEdit: false,
+                canDelete: false
+            )
+        }
+        return QueuedTrayItemActionState(
+            isInHandoff: false,
+            isBusy: isBusy,
+            showActions: true,
+            canSteer: hasSteerHandler && !isBusy,
+            canEdit: item.isEditable && hasEditHandler && !isBusy,
+            canDelete: hasDeleteHandler && !isBusy
+        )
+    }
+}
+
 struct QueuedTrayView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var ink: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []
-    var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?; var onFireWakeup: ((String) async throws -> Void)? = nil; var onCancelWakeup: ((String) async throws -> Void)? = nil
-    @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var busyWakeupId: String? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubAppActive) private var appActive; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var ink: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []; var outboxEntries: [OutboxEntry] = []
+    var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> String?)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?; var onFireWakeup: ((String) async throws -> Void)? = nil; var onCancelWakeup: ((String) async throws -> Void)? = nil
+    @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var inFlightIds: Set<Int64> = []; @State private var handoffIds: Set<Int64> = []; @State private var busyWakeupId: String? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
     private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
     var body: some View {
         let userItems = visibleUserQueuedItems(items)
@@ -51,7 +96,16 @@ struct QueuedTrayView: View {
                         .frame(width: 0, height: 0).accessibilityHidden(true)
                 }
             }
-            .onAppear { reveal.sync(itemIds: itemIds, queuedCount: effectiveCount, queueHeld: queueHeld) }.onChange(of: itemIds) { _, nextIds in reveal.sync(itemIds: nextIds, queuedCount: effectiveCount, queueHeld: queueHeld) }.onChange(of: effectiveCount) { _, nextCount in reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld) }.onChange(of: queueHeld) { _, nextHeld in reveal.sync(itemIds: itemIds, queuedCount: effectiveCount, queueHeld: nextHeld) }
+            .onAppear { reveal.sync(itemIds: itemIds, queuedCount: effectiveCount, queueHeld: queueHeld) }.onChange(of: itemIds) { _, nextIds in
+                reveal.sync(itemIds: nextIds, queuedCount: effectiveCount, queueHeld: queueHeld)
+                let liveSet = Set(nextIds)
+                handoffIds.formIntersection(liveSet)
+                inFlightIds.formIntersection(liveSet)
+                if let eid = editingId, !liveSet.contains(eid) {
+                    editingId = nil
+                    editDraft = ""
+                }
+            }.onChange(of: effectiveCount) { _, nextCount in reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld) }.onChange(of: queueHeld) { _, nextHeld in reveal.sync(itemIds: itemIds, queuedCount: effectiveCount, queueHeld: nextHeld) }
             .onDisappear { reveal.reset() }
         }
     }
@@ -75,8 +129,38 @@ struct QueuedTrayView: View {
             }
         }.padding(.horizontal, 12).padding(.vertical, 6).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(queueHeld ? p.busy.opacity(0.55) : p.s3, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
     }
+    private func actionState(for item: QueuedItem) -> QueuedTrayItemActionState {
+        QueuedTrayLogic.resolveActionState(
+            item: item,
+            inFlightIds: inFlightIds,
+            handoffIds: handoffIds,
+            outboxEntries: outboxEntries,
+            hasSteerHandler: onSteerItem != nil,
+            hasEditHandler: onEditItem != nil,
+            hasDeleteHandler: onDeleteItem != nil
+        )
+    }
+    @ViewBuilder private func queuedItemContextMenu(item: QueuedItem, state: QueuedTrayItemActionState, steerLabel: String) -> some View {
+        if !state.isInHandoff {
+            if state.canSteer {
+                Button { runSteerAction(item.id) } label: { Label(steerLabel, systemImage: "arrow.up") }
+            }
+            if state.canEdit {
+                Button {
+                    editingId = item.id
+                    editDraft = item.text
+                } label: { Label(hub.t("queueEdit"), systemImage: "pencil") }
+            }
+            if !fastTrimWhitespace(item.text).isEmpty {
+                Button { copyToClipboard(item.text) } label: { Label(hub.t("copy"), systemImage: "doc.on.doc") }
+            }
+            if state.canDelete {
+                Button(role: .destructive) { runDeleteAction(item.id) } label: { Label(hub.t("queueDelete"), systemImage: "trash") }
+            }
+        }
+    }
     @ViewBuilder private func chatBubbleRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
+        let isUser = item.isUserItem; let editable = item.isEditable; let state = actionState(for: item); let isEditing = editable && !state.isInHandoff && editingId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("msgStatusQueuedFront") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
         let resolvedInk = ink ?? accent
         let fill: Color = isUser
             ? (soft ?? accent.opacity(0.14)).opacity(0.72)
@@ -92,8 +176,11 @@ struct QueuedTrayView: View {
                         }
                     }
                     if let reply = item.replyTo { MessageReplyReferenceCard(reply: reply, botName: sourceLabel(for: item), accentColor: resolvedInk, onUserBubble: false) }
-                    if isEditing { inlineEditControls(itemId: item.id, isBusy: isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
+                    if isEditing { inlineEditControls(itemId: item.id, isBusy: state.isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
                 }.padding(.horizontal, hPad).padding(.vertical, vPad).background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous)).overlay(RoundedRectangle(cornerRadius: radius, style: .continuous) .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
+            }
+            .contextMenu {
+                queuedItemContextMenu(item: item, state: state, steerLabel: steerLabel)
             }
             if !isEditing {
                 HStack(spacing: 8) {
@@ -101,13 +188,13 @@ struct QueuedTrayView: View {
                         if isUser { Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true) }
                         Text(statusLabel).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                     }
-                    actionButtons(item: item, editable: editable, isBusy: isBusy, steerLabel: steerLabel)
+                    actionButtons(item: item, state: state, steerLabel: steerLabel)
                 }.padding(.horizontal, 4).frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
             }
         }
     }
     @ViewBuilder private func subBotRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let resolvedInk = ink ?? accent; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.65) : p.s1.opacity(0.55); let stroke: Color = isUser ? resolvedInk.opacity(0.60) : p.s3
+        let isUser = item.isUserItem; let editable = item.isEditable; let state = actionState(for: item); let isEditing = editable && !state.isInHandoff && editingId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("msgStatusQueuedFront") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let resolvedInk = ink ?? accent; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.65) : p.s1.opacity(0.55); let stroke: Color = isUser ? resolvedInk.opacity(0.60) : p.s3
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
@@ -116,10 +203,13 @@ struct QueuedTrayView: View {
                     Text("· \(statusLabel)").font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 }
                 Spacer(minLength: 4)
-                if !isEditing { actionButtons(item: item, editable: editable, isBusy: isBusy, steerLabel: steerLabel) }
+                if !isEditing { actionButtons(item: item, state: state, steerLabel: steerLabel) }
             }
-            if isEditing { inlineEditControls(itemId: item.id, isBusy: isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
+            if isEditing { inlineEditControls(itemId: item.id, isBusy: state.isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
         }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
+        .contextMenu {
+            queuedItemContextMenu(item: item, state: state, steerLabel: steerLabel)
+        }
     }
     @ViewBuilder private func inlineEditControls(itemId: Int64, isBusy: Bool) -> some View {
         HStack(spacing: 6) {
@@ -137,24 +227,28 @@ struct QueuedTrayView: View {
             .disabled(isBusy)
         }
     }
-    @ViewBuilder private func actionButtons(item: QueuedItem, editable: Bool, isBusy: Bool, steerLabel: String) -> some View {
-        HStack(spacing: 0) {
-            if let onSteerItem {
-                Button {
-                    runAction(item.id) { try await onSteerItem(item.id) }
-                } label: { Image(systemName: "arrow.up").font(AppFont.font(.caption, weight: .semibold)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(isBusy).help(steerLabel).accessibilityLabel(steerLabel)
+    @ViewBuilder private func actionButtons(item: QueuedItem, state: QueuedTrayItemActionState, steerLabel: String) -> some View {
+        if state.showActions {
+            HStack(spacing: 0) {
+                if onSteerItem != nil {
+                    Button {
+                        runSteerAction(item.id)
+                    } label: { Image(systemName: "arrow.up").font(AppFont.font(.caption, weight: .semibold)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(!state.canSteer).help(steerLabel).accessibilityLabel(steerLabel)
+                }
+                if item.isEditable && onEditItem != nil {
+                    Button {
+                        editingId = item.id
+                        editDraft = item.text
+                    } label: { Image(systemName: "pencil").font(AppFont.font(.caption, weight: .medium)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(!state.canEdit).help(hub.t("queueEdit")).accessibilityLabel(hub.t("queueEdit"))
+                }
+                if onDeleteItem != nil {
+                    Button {
+                        runDeleteAction(item.id)
+                    } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(!state.canDelete).help(hub.t("queueDelete")).accessibilityLabel(hub.t("queueDelete"))
+                }
             }
-            if editable && onEditItem != nil {
-                Button {
-                    editingId = item.id
-                    editDraft = item.text
-                } label: { Image(systemName: "pencil").font(AppFont.font(.caption, weight: .medium)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(isBusy).help(hub.t("queueEdit")).accessibilityLabel(hub.t("queueEdit"))
-            }
-            if let onDeleteItem {
-                Button {
-                    runAction(item.id) { try await onDeleteItem(item.id) }
-                } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(isBusy).help(hub.t("queueDelete")).accessibilityLabel(hub.t("queueDelete"))
-            }
+        } else if state.isBusy {
+            ProgressView().controlSize(platformInlineProgressControlSize)
         }
     }
     @ViewBuilder private func wakeupBubbleRowView(_ wakeup: DeferredWakeup) -> some View {
@@ -270,7 +364,61 @@ struct QueuedTrayView: View {
         if h > 0 { return String(format: "%dh %02dm", h, m) }
         return String(format: "%02d:%02d", m, sec)
     }
-    private func commitEdit(_ itemId: Int64) { let trimmed = editDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, let onEditItem, busyId != itemId else { return }; busyId = itemId; Task { do { try await onEditItem(itemId, trimmed); editingId = nil; editDraft = "" } catch { errText = error.localizedDescription }; busyId = nil } }
-    private func runAction(_ itemId: Int64, _ action: @escaping () async throws -> Void) { guard busyId != itemId else { return }; busyId = itemId; Task { do { try await action() } catch { errText = error.localizedDescription }; busyId = nil } }
+    private func commitEdit(_ itemId: Int64) {
+        let trimmed = editDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let onEditItem, !inFlightIds.contains(itemId), !handoffIds.contains(itemId) else { return }
+        inFlightIds.insert(itemId)
+        Task {
+            do {
+                try await onEditItem(itemId, trimmed)
+                editingId = nil
+                editDraft = ""
+            } catch {
+                errText = error.localizedDescription
+            }
+            inFlightIds.remove(itemId)
+        }
+    }
+    private func runSteerAction(_ itemId: Int64) {
+        guard let onSteerItem, !inFlightIds.contains(itemId), !handoffIds.contains(itemId) else { return }
+        if editingId == itemId {
+            editingId = nil
+            editDraft = ""
+        }
+        inFlightIds.insert(itemId)
+        handoffIds.insert(itemId)
+        Task {
+            do {
+                let appliedMode = try await onSteerItem(itemId)
+                inFlightIds.remove(itemId)
+                if appliedMode == "queued_front" {
+                    handoffIds.remove(itemId)
+                }
+            } catch {
+                inFlightIds.remove(itemId)
+                handoffIds.remove(itemId)
+                errText = error.localizedDescription
+            }
+        }
+    }
+    private func runDeleteAction(_ itemId: Int64) {
+        guard let onDeleteItem, !inFlightIds.contains(itemId), !handoffIds.contains(itemId) else { return }
+        if editingId == itemId {
+            editingId = nil
+            editDraft = ""
+        }
+        inFlightIds.insert(itemId)
+        handoffIds.insert(itemId)
+        Task {
+            do {
+                try await onDeleteItem(itemId)
+                inFlightIds.remove(itemId)
+            } catch {
+                inFlightIds.remove(itemId)
+                handoffIds.remove(itemId)
+                errText = error.localizedDescription
+            }
+        }
+    }
     private func runWakeupAction(_ wakeupId: String, _ action: @escaping () async throws -> Void) { guard busyWakeupId != wakeupId else { return }; busyWakeupId = wakeupId; Task { do { try await action() } catch { errText = error.localizedDescription }; busyWakeupId = nil } }
 }
