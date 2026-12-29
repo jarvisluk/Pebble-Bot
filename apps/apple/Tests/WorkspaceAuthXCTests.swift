@@ -286,4 +286,187 @@ final class WorkspaceAuthXCTests: XCTestCase {
         XCTAssertFalse(mobilePeer.isHostDevice)
         XCTAssertFalse(mobilePeer.canEditWorkspaces)
     }
+
+    func testBotStatusPermissionModeInheritedDecoding() throws {
+        let inheritedJSON = """
+        {
+          "id": "bot-follow",
+          "name": "Follower",
+          "permissionMode": "ask",
+          "permissionModeInherited": true
+        }
+        """
+        let inheritedBot = try JSONDecoder().decode(BotStatus.self, from: Data(inheritedJSON.utf8))
+        XCTAssertEqual(inheritedBot.permissionMode, "ask")
+        XCTAssertEqual(inheritedBot.permissionModeInherited, true)
+
+        let explicitJSON = """
+        {
+          "id": "bot-explicit",
+          "name": "Explicit",
+          "permissionMode": "plan",
+          "permissionModeInherited": false
+        }
+        """
+        let explicitBot = try JSONDecoder().decode(BotStatus.self, from: Data(explicitJSON.utf8))
+        XCTAssertEqual(explicitBot.permissionMode, "plan")
+        XCTAssertEqual(explicitBot.permissionModeInherited, false)
+
+        let omittedJSON = """
+        {
+          "id": "bot-legacy",
+          "name": "Legacy",
+          "permissionMode": "ask"
+        }
+        """
+        let legacyBot = try JSONDecoder().decode(BotStatus.self, from: Data(omittedJSON.utf8))
+        XCTAssertEqual(legacyBot.permissionMode, "ask")
+        XCTAssertNil(legacyBot.permissionModeInherited)
+        XCTAssertEqual(PermissionModes.resolveExplicitBotMode(for: legacyBot), "ask")
+    }
+
+    func testPermissionModeFollowGlobalAndOverrideHelpers() {
+        let inheritedBot = BotStatus(
+            id: "bot-follow",
+            name: "Follower",
+            permissionMode: "auto",
+            permissionModeInherited: true
+        )
+        let explicitBot = BotStatus(
+            id: "bot-ask",
+            name: "Supervised",
+            permissionMode: "ask",
+            permissionModeInherited: false
+        )
+        let legacyEditBot = BotStatus(
+            id: "bot-edit",
+            name: "Legacy Edit",
+            permissionMode: "edit",
+            permissionModeInherited: nil
+        )
+        let emptyPermBot = BotStatus(
+            id: "bot-empty",
+            name: "Empty",
+            permissionMode: "",
+            permissionModeInherited: nil
+        )
+
+        // Follow-global resolves to empty explicit override; explicit modes normalize cleanly.
+        XCTAssertEqual(PermissionModes.resolveExplicitBotMode(for: inheritedBot), "")
+        XCTAssertEqual(PermissionModes.resolveExplicitBotMode(for: explicitBot), "ask")
+        XCTAssertEqual(PermissionModes.resolveExplicitBotMode(for: legacyEditBot), "ask")
+        XCTAssertEqual(PermissionModes.resolveExplicitBotMode(for: emptyPermBot), "")
+        XCTAssertEqual(PermissionModes.resolveExplicitBotMode(for: nil), "")
+
+        // Clamping bot selection preserves "" for follow-global and clamps unsupported overrides.
+        XCTAssertEqual(PermissionModes.clampBotSelection("", availableModes: ["auto", "ask"]), "")
+        XCTAssertEqual(PermissionModes.clampBotSelection("   ", availableModes: ["auto"]), "")
+        XCTAssertEqual(PermissionModes.clampBotSelection("ask", availableModes: ["auto", "ask", "plan"]), "ask")
+        XCTAssertEqual(PermissionModes.clampBotSelection("plan", availableModes: ["auto", "ask"]), "auto")
+        XCTAssertEqual(PermissionModes.clampBotSelection("plan", availableModes: ["ask"]), "ask")
+
+        // Global mode resolution and immediate linkage for bots following global.
+        XCTAssertEqual(PermissionModes.resolveGlobalMode(defaultPermissionMode: "ask"), "ask")
+        XCTAssertEqual(PermissionModes.resolveGlobalMode(defaultPermissionMode: "plan", availableModes: ["auto", "ask"]), "auto")
+        XCTAssertEqual(PermissionModes.resolveGlobalMode(defaultPermissionMode: nil, fallbackMode: "plan"), "plan")
+
+        // Switching global permission mode immediately updates inherited bots without affecting explicit overrides.
+        XCTAssertEqual(PermissionModes.resolveEffectiveBotMode(for: inheritedBot, defaultPermissionMode: "ask"), "ask")
+        XCTAssertEqual(PermissionModes.resolveEffectiveBotMode(for: inheritedBot, defaultPermissionMode: "plan"), "plan")
+        XCTAssertEqual(PermissionModes.resolveEffectiveBotMode(for: inheritedBot, defaultPermissionMode: "plan", availableModes: ["auto", "ask"]), "auto")
+        XCTAssertEqual(PermissionModes.resolveEffectiveBotMode(for: explicitBot, defaultPermissionMode: "plan"), "ask")
+        XCTAssertEqual(PermissionModes.resolveEffectiveBotMode(for: explicitBot, defaultPermissionMode: "auto"), "ask")
+        XCTAssertEqual(PermissionModes.resolveEffectiveBotMode(for: emptyPermBot, defaultPermissionMode: "plan"), "plan")
+    }
+
+    func testRestrictWorkspacesModelDecoding() throws {
+        let onResp = try JSONDecoder().decode(
+            NodeWorkspacesResponse.self,
+            from: Data(#"{"homeDir":"/Users/alice","workspaces":[],"restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(onResp.restrictWorkspaces, true)
+
+        let offResp = try JSONDecoder().decode(
+            NodeWorkspacesResponse.self,
+            from: Data(#"{"homeDir":"/Users/alice","workspaces":[],"restrictWorkspaces":false}"#.utf8)
+        )
+        XCTAssertEqual(offResp.restrictWorkspaces, false)
+
+        let omittedResp = try JSONDecoder().decode(
+            NodeWorkspacesResponse.self,
+            from: Data(#"{"homeDir":"/Users/alice","workspaces":[]}"#.utf8)
+        )
+        XCTAssertNil(omittedResp.restrictWorkspaces)
+
+        let addResp = try JSONDecoder().decode(
+            NodeWorkspaceAddResponse.self,
+            from: Data(#"{"workspace":{"id":"ws-1","name":"work","path":"/tmp/work"},"workspaces":[],"restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(addResp.restrictWorkspaces, true)
+
+        let rmResp = try JSONDecoder().decode(
+            NodeWorkspaceRemoveResponse.self,
+            from: Data(#"{"ok":true,"workspaces":[],"restrictWorkspaces":false}"#.utf8)
+        )
+        XCTAssertEqual(rmResp.restrictWorkspaces, false)
+
+        let peer = try JSONDecoder().decode(
+            MeshPeerItem.self,
+            from: Data(#"{"id":"mini","name":"Mac mini","isSelf":false,"online":true,"scheduleMode":"auto","scheduleRank":1,"restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(peer.restrictWorkspaces, true)
+
+        let peerOmitted = try JSONDecoder().decode(
+            MeshPeerItem.self,
+            from: Data(#"{"id":"linux","name":"Linux","isSelf":false,"online":false,"scheduleMode":"auto","scheduleRank":2}"#.utf8)
+        )
+        XCTAssertNil(peerOmitted.restrictWorkspaces)
+
+        let host = try JSONDecoder().decode(
+            ClusterHostView.self,
+            from: Data(#"{"hostId":"h1","name":"Host1","priority":1,"rank":1,"isSelf":true,"roleState":"active","online":true,"restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(host.restrictWorkspaces, true)
+
+        let clusterNode = try JSONDecoder().decode(
+            ClusterNodeView.self,
+            from: Data(#"{"id":"n1","name":"Node1","online":true,"restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(clusterNode.restrictWorkspaces, true)
+
+        let nodeInfo = try JSONDecoder().decode(
+            NodeInfo.self,
+            from: Data(#"{"id":"n1","name":"Node1","restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(nodeInfo.restrictWorkspaces, true)
+
+        let nodeSettings = try JSONDecoder().decode(
+            NodeSettingsSnapshot.self,
+            from: Data(#"{"id":"self","name":"MacBook","restrictWorkspaces":true}"#.utf8)
+        )
+        XCTAssertEqual(nodeSettings.restrictWorkspaces, true)
+    }
+
+    func testNodeWorkspacePolicyURLPathAndBody() throws {
+        XCTAssertEqual(APIClient.nodeWorkspacePolicyPath(), "/api/node/workspaces/policy")
+        XCTAssertEqual(APIClient.nodeWorkspacePolicyPath(peerId: "   "), "/api/node/workspaces/policy")
+        XCTAssertEqual(
+            APIClient.nodeWorkspacePolicyPath(peerId: "peer/mac mini"),
+            "/api/node/workspaces/policy?peerId=peer%2Fmac%20mini"
+        )
+        XCTAssertEqual(
+            APIClient.nodeWorkspacePolicyPath(peerId: "host:alpha&1"),
+            "/api/node/workspaces/policy?peerId=host%3Aalpha%261"
+        )
+
+        let enableBody = APIClient.nodeWorkspacePolicyBody(restrictWorkspaces: true)
+        let enableData = try JSONSerialization.data(withJSONObject: enableBody)
+        let enableObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: enableData) as? [String: Bool])
+        XCTAssertEqual(enableObj, ["restrictWorkspaces": true])
+
+        let disableBody = APIClient.nodeWorkspacePolicyBody(restrictWorkspaces: false)
+        let disableData = try JSONSerialization.data(withJSONObject: disableBody)
+        let disableObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: disableData) as? [String: Bool])
+        XCTAssertEqual(disableObj, ["restrictWorkspaces": false])
+    }
 }

@@ -26,7 +26,7 @@ struct BotInfoSheet: View {
     @State private var editDesktopTarget = ""
     @State private var editProjectTarget = ""
     @State private var editBrowserMode = ""
-    @State private var editPermMode = "auto"
+    @State private var editPermMode = ""
     @State private var editWorkspaceSandbox = false
     @State private var editRecentMessages = ""
     @State private var editRestrictProjects = false
@@ -145,8 +145,8 @@ struct BotInfoSheet: View {
     }
     private var dirty: Bool {
         guard let a = active else { return false }
-        let activePerm = hub.clampPermissionMode(a.permissionMode, harnessId: a.harness)
-        let currentEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
+        let activePerm = hub.clampBotPermissionModeSelection(hub.resolveExplicitBotPermissionMode(a), harnessId: a.harness)
+        let currentEditPerm = hub.clampBotPermissionModeSelection(editPermMode, harnessId: editHarness)
         let baseModel = (a.modelInherited == true ? "" : (a.model ?? "")).trimmingCharacters(in: .whitespaces)
         let baseRecentMessages = a.sessionContext?.recentMessages.map(String.init) ?? ""
         return editName != (a.name ?? botId)
@@ -480,7 +480,7 @@ struct BotInfoSheet: View {
                         placeholder: hub.t("inheritDefaultPh"),
                         accentColor: accent,
                         onChanged: { nextH, _ in
-                            editPermMode = hub.clampPermissionMode(editPermMode, harnessId: nextH)
+                            editPermMode = hub.clampBotPermissionModeSelection(editPermMode, harnessId: nextH)
                             if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
                                 editWorkspaceSandbox = false
                             }
@@ -575,10 +575,16 @@ struct BotInfoSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                let activeEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
+                let selectedEditPerm = hub.clampBotPermissionModeSelection(editPermMode, harnessId: editHarness)
+                let globalEditPerm = hub.resolveGlobalPermissionMode(harnessId: editHarness, fallbackMode: active?.permissionMode)
+                let effectiveEditPerm = selectedEditPerm.isEmpty ? globalEditPerm : selectedEditPerm
                 VStack(alignment: .leading, spacing: 3) {
-                    HubMenuPicker(title: hub.t("permMode"), selection: Binding(get: { activeEditPerm }, set: { editPermMode = $0 }), options: permModes.map { ($0, hub.t("permMode_\($0)")) })
-                    Text(hub.t("permDesc_\(activeEditPerm)"))
+                    HubMenuPicker(
+                        title: hub.t("permMode"),
+                        selection: Binding(get: { selectedEditPerm }, set: { editPermMode = $0 }),
+                        options: hub.botPermissionModeOptions(for: editHarness, fallbackMode: active?.permissionMode)
+                    )
+                    Text(hub.t("permDesc_\(effectiveEditPerm)"))
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -733,7 +739,7 @@ struct BotInfoSheet: View {
         editDesktopTarget = src?.desktopTarget ?? ""
         editProjectTarget = src?.projectTarget ?? ""
         editBrowserMode = src?.browserMode ?? ""
-        editPermMode = hub.clampPermissionMode(src?.permissionMode, harnessId: src?.harness)
+        editPermMode = hub.resolveExplicitBotPermissionMode(src)
         editWorkspaceSandbox = src?.workspaceSandbox ?? false
         editRecentMessages = src?.sessionContext?.recentMessages.map(String.init) ?? ""
         let initialProjects = Set(src?.allowedProjects ?? [])
@@ -771,7 +777,7 @@ struct BotInfoSheet: View {
         editDesktopTarget = d.desktopTarget ?? ""
         editProjectTarget = d.projectTarget ?? ""
         editBrowserMode = d.browserMode ?? ""
-        editPermMode = hub.clampPermissionMode(d.permissionMode, harnessId: d.harness)
+        editPermMode = hub.resolveExplicitBotPermissionMode(d)
         editWorkspaceSandbox = d.workspaceSandbox ?? false
         editRecentMessages = d.sessionContext?.recentMessages.map(String.init) ?? ""
         let nextProjects = Set(d.allowedProjects ?? [])
@@ -822,7 +828,7 @@ struct BotInfoSheet: View {
                     "subagentModel": editSubagentModel.trimmingCharacters(in: .whitespaces),
                     "instructions": editInst,
                     "privateSessions": editPrivate,
-                    "permissionMode": hub.clampPermissionMode(editPermMode, harnessId: editHarness),
+                    "permissionMode": hub.clampBotPermissionModeSelection(editPermMode, harnessId: editHarness),
                     "workspaceSandbox": effectiveWorkspaceSandbox
                 ]
                 if canBindDesktop { body["desktopTarget"] = editDesktopTarget }

@@ -22,12 +22,12 @@ struct ChatSettingsSheet: View {
     @State private var origHarness = ""
     @State private var origModel = ""
     @State private var origModelOptions: [String: String] = [:]
-    @State private var origPermMode = "auto"
+    @State private var origPermMode = ""
     @State private var origWorkspaceSandbox = false
     @State private var draftHarness = ""
     @State private var draftModel = ""
     @State private var draftModelOptions: [String: String] = [:]
-    @State private var draftPermMode = "auto"
+    @State private var draftPermMode = ""
     @State private var draftWorkspaceSandbox = false
     @State private var saving = false
     @State private var err = ""
@@ -50,6 +50,7 @@ struct ChatSettingsSheet: View {
     private var separatorColor: Color { Color.primary.opacity(p.dark ? 0.11 : 0.08) }
 
     private var snapshotKey: String { runtimeOverride?.id ?? botId }
+    private var allowFollowGlobalPermMode: Bool { runtimeOverride == nil }
 
     private var currentSnapshot: (
         harness: String,
@@ -70,7 +71,12 @@ struct ChatSettingsSheet: View {
             return (current?.modelInherited == true ? "" : (current?.model ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
         }()
         let fallbackModel = (runtimeOverride?.model ?? current?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? current?.permissionMode, harnessId: resolvedHarness)
+        let resolvedPerm: String = {
+            if let ov = runtimeOverride {
+                return hub.clampPermissionMode(ov.permissionMode, harnessId: resolvedHarness)
+            }
+            return hub.clampBotPermissionModeSelection(hub.resolveExplicitBotPermissionMode(current), harnessId: resolvedHarness)
+        }()
         let normOpts = normalizedOptions(current?.modelOptions)
         let sandbox = current?.workspaceSandbox ?? false
         return (resolvedHarness, explicitModel, fallbackModel, normOpts, resolvedPerm, sandbox)
@@ -236,7 +242,9 @@ struct ChatSettingsSheet: View {
                 if harnessChanged {
                     draftModelOptions = preservedThinkingOptions(for: nextH, from: draftModelOptions)
                 }
-                draftPermMode = hub.clampPermissionMode(draftPermMode, harnessId: nextH)
+                draftPermMode = allowFollowGlobalPermMode
+                    ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: nextH)
+                    : hub.clampPermissionMode(draftPermMode, harnessId: nextH)
                 if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
                     draftWorkspaceSandbox = false
                 }
@@ -283,11 +291,17 @@ struct ChatSettingsSheet: View {
                     if !optionDescriptors.isEmpty {
                         Rectangle().fill(separatorColor).frame(height: 0.5).padding(.leading, 16)
                     }
-                    let activePerm = hub.clampPermissionMode(draftPermMode, harnessId: draftHarness)
+                    let activePerm = allowFollowGlobalPermMode
+                        ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: effectiveDraftHarness)
+                        : hub.clampPermissionMode(draftPermMode, harnessId: effectiveDraftHarness)
                     HubMenuPicker(
                         title: hub.t("permMode"),
                         selection: Binding(get: { activePerm }, set: { draftPermMode = $0 }),
-                        options: supportedPermModes.map { ($0, hub.t("permMode_\($0)")) }
+                        options: hub.botPermissionModeOptions(
+                            for: effectiveDraftHarness,
+                            fallbackMode: runtimeOverride?.permissionMode ?? bot?.permissionMode,
+                            allowFollowGlobal: allowFollowGlobalPermMode
+                        )
                     )
                     .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 40 : 0, alignment: .leading)
                     .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 4 : 11)
@@ -350,7 +364,9 @@ struct ChatSettingsSheet: View {
         guard !saving else { return }
         let cleanHarness = draftHarness.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModel = draftModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanPermMode = hub.clampPermissionMode(draftPermMode, harnessId: cleanHarness)
+        let cleanPermMode = allowFollowGlobalPermMode
+            ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: cleanHarness)
+            : hub.clampPermissionMode(draftPermMode, harnessId: cleanHarness)
         let cleanOpts = normalizedOptions(draftModelOptions)
         let harnessChanged = cleanHarness != origHarness
         let modelChanged = cleanModel != origModel

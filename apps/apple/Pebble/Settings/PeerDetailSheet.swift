@@ -20,8 +20,11 @@ struct PeerDetailSheet: View {
     var onWorkspacesChanged: (() -> Void)? = nil
 
     @State private var fetchedWorkspaces: [NodeAuthorizedWorkspace]? = nil
+    @State private var fetchedRestrictWorkspaces: Bool? = nil
+    @State private var optimisticRestrictWorkspaces: Bool? = nil
     @State private var wsLoading = false
     @State private var wsBusy = false
+    @State private var policyBusy = false
     @State private var wsError = ""
     @State private var newWorkspacePath = ""
     @State private var pendingRemoveWorkspace: NodeAuthorizedWorkspace? = nil
@@ -37,6 +40,15 @@ struct PeerDetailSheet: View {
             return fetchedWorkspaces
         }
         return peer.fallbackAuthorizedWorkspaces
+    }
+    private var displayedRestrictWorkspaces: Bool {
+        if let optimisticRestrictWorkspaces {
+            return optimisticRestrictWorkspaces
+        }
+        if canEditWorkspaces, let fetchedRestrictWorkspaces {
+            return fetchedRestrictWorkspaces
+        }
+        return peer.restrictWorkspaces == true
     }
     private var workspaceTaskKey: String {
         "\(peer.id)|\(peer.isSelf)|\(peer.online)|\(peer.scheduleMode)"
@@ -192,6 +204,39 @@ struct PeerDetailSheet: View {
     @ViewBuilder
     private var authorizedFoldersSection: some View {
         Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(
+                    isOn: Binding(
+                        get: { displayedRestrictWorkspaces },
+                        set: { next in
+                            guard next != displayedRestrictWorkspaces else { return }
+                            Task { await toggleRestrictWorkspaces(next) }
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("peerWorkspaceRestrictTitle"))
+                            .font(AppFont.font(.body))
+                            .foregroundStyle(p.text)
+                        Text(
+                            displayedRestrictWorkspaces
+                                ? hub.t("peerWorkspaceRestrictOnSummary")
+                                : hub.t("peerWorkspaceRestrictOffSummary")
+                        )
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(displayedRestrictWorkspaces ? p.sageInk : p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(p.sageInk)
+                .disabled(!canEditWorkspaces || busy || wsBusy || policyBusy)
+
+                Text(hub.t("peerWorkspaceRestrictHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text(canEditWorkspaces ? hub.t("peerAuthorizedFoldersHint") : hub.t("peerAuthorizedFolderOfflineHint"))
                 .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
@@ -227,7 +272,7 @@ struct PeerDetailSheet: View {
                         .monoInput()
                         .submitLabel(.done)
                         .accessibilityLabel(hub.t("peerAuthorizedFolderPathPlaceholder"))
-                        .disabled(busy || wsBusy)
+                        .disabled(busy || wsBusy || policyBusy)
                         .onSubmit { Task { await addWorkspace() } }
                         .onChange(of: newWorkspacePath) { _, _ in
                             if !wsError.isEmpty { wsError = "" }
@@ -237,7 +282,7 @@ struct PeerDetailSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
-                    .disabled(busy || wsBusy || newWorkspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || wsBusy || policyBusy || newWorkspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         } header: {
@@ -260,7 +305,7 @@ struct PeerDetailSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
-                .disabled(busy || wsBusy || isSyncedProject)
+                .disabled(busy || wsBusy || policyBusy || isSyncedProject)
                 .help(isSyncedProject ? hub.t("peerAuthorizedFolderBoundHint") : hub.t("peerAuthorizedFolderRemoveBtn"))
             }
         } label: {
@@ -298,9 +343,12 @@ struct PeerDetailSheet: View {
 
     private func loadWorkspaces() async {
         fetchedWorkspaces = nil
+        fetchedRestrictWorkspaces = nil
+        optimisticRestrictWorkspaces = nil
         wsError = ""
         newWorkspacePath = ""
         wsBusy = false
+        policyBusy = false
         pendingRemoveWorkspace = nil
         guard canEditWorkspaces else {
             wsLoading = false
@@ -312,6 +360,7 @@ struct PeerDetailSheet: View {
             let res = try await hub.fetchNodeWorkspaces(peerId: targetPeerId)
             guard !Task.isCancelled else { return }
             fetchedWorkspaces = res.workspaces
+            fetchedRestrictWorkspaces = res.restrictWorkspaces
             wsError = ""
         } catch {
             guard !Task.isCancelled, !isCancellationError(error) else { return }
@@ -320,9 +369,33 @@ struct PeerDetailSheet: View {
         }
     }
 
+    private func toggleRestrictWorkspaces(_ next: Bool) async {
+        guard !busy, !wsBusy, !policyBusy, canEditWorkspaces else { return }
+        let previous = fetchedRestrictWorkspaces
+        optimisticRestrictWorkspaces = next
+        policyBusy = true
+        wsError = ""
+        defer {
+            optimisticRestrictWorkspaces = nil
+            policyBusy = false
+        }
+        do {
+            let res = try await hub.updateNodeWorkspacePolicy(restrictWorkspaces: next, peerId: targetPeerId)
+            fetchedRestrictWorkspaces = res.restrictWorkspaces ?? next
+            if !res.workspaces.isEmpty || fetchedWorkspaces == nil {
+                fetchedWorkspaces = res.workspaces
+            }
+            onWorkspacesChanged?()
+        } catch {
+            fetchedRestrictWorkspaces = previous
+            if let hubErr = error as? HubError, hubErr.isAuthRevoked { return }
+            wsError = errText(error, hub.t("saveFailed"))
+        }
+    }
+
     private func addWorkspace() async {
         let trimmed = newWorkspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !busy, !wsBusy, canEditWorkspaces else { return }
+        guard !trimmed.isEmpty, !busy, !wsBusy, !policyBusy, canEditWorkspaces else { return }
         wsBusy = true
         wsError = ""
         defer { wsBusy = false }
@@ -333,6 +406,9 @@ struct PeerDetailSheet: View {
             } else if let added = res.workspace {
                 fetchedWorkspaces = displayedWorkspaces + [added]
             }
+            if let restrict = res.restrictWorkspaces {
+                fetchedRestrictWorkspaces = restrict
+            }
             newWorkspacePath = ""
             onWorkspacesChanged?()
         } catch {
@@ -342,7 +418,7 @@ struct PeerDetailSheet: View {
     }
 
     private func removeWorkspace(_ ws: NodeAuthorizedWorkspace) async {
-        guard !ws.isSyncedProject, !busy, !wsBusy, canEditWorkspaces else { return }
+        guard !ws.isSyncedProject, !busy, !wsBusy, !policyBusy, canEditWorkspaces else { return }
         wsBusy = true
         wsError = ""
         defer { wsBusy = false }
@@ -352,6 +428,9 @@ struct PeerDetailSheet: View {
                 fetchedWorkspaces = list
             } else {
                 fetchedWorkspaces = displayedWorkspaces.filter { $0.id != ws.id }
+            }
+            if let restrict = res.restrictWorkspaces {
+                fetchedRestrictWorkspaces = restrict
             }
             onWorkspacesChanged?()
         } catch {

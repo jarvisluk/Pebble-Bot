@@ -212,6 +212,11 @@ extension HubStore {
         _ = try? await fetchClusterStatus()
         return res
     }
+    @discardableResult func updateNodeWorkspacePolicy(restrictWorkspaces: Bool, peerId: String? = nil) async throws -> NodeWorkspacesResponse {
+        let res = try await performAPI { try await $0.updateNodeWorkspacePolicy(restrictWorkspaces: restrictWorkspaces, peerId: peerId) }
+        _ = try? await fetchClusterStatus()
+        return res
+    }
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
         try await performAPI { try await $0.previewClusterJoin(request) }
     }

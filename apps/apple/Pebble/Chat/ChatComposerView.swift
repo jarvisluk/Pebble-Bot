@@ -409,7 +409,13 @@ struct ChatComposerView: View {
         focusRequestSeq += 1
     }
     @ViewBuilder private func composerInputBar(hasContent: Bool, hasUploading: Bool) -> some View {
-        let effectiveHarness = effectiveHarnessId; let botPerm = hub.clampPermissionMode(runtimeOverride?.permissionMode ?? currentBot?.permissionMode, harnessId: effectiveHarness)
+        let effectiveHarness = effectiveHarnessId
+        let botPerm: String = {
+            if let ov = runtimeOverride {
+                return hub.clampPermissionMode(ov.permissionMode, harnessId: effectiveHarness)
+            }
+            return hub.resolveEffectiveBotPermissionMode(currentBot, harnessId: effectiveHarness)
+        }()
         let ghost = activeGhostPrediction
         VStack(spacing: 4) {
             HubComposerTextView(
@@ -555,8 +561,9 @@ struct ChatComposerView: View {
                 let primaryModelLabel = preferShortModelLabel ? shortModelLabel : fullModelLabel
                 let compactNoThinkingLabel = hasShortModelLabel ? shortModelLabel : fullModelLabel
                 let modelHelpText = [fullModelLabel, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
-                let defaultPerm = (hub.settings?.defaultPermissionMode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
-                let showNonDefaultPerm = botPerm == "plan" || (botPerm == "ask" && defaultPerm != "ask")
+                let defaultPerm = hub.resolveGlobalPermissionMode(harnessId: effectiveHarness, fallbackMode: runtimeOverride?.permissionMode ?? currentBot?.permissionMode)
+                let isPermModeInherited = runtimeOverride == nil && currentBot != nil && hub.resolveExplicitBotPermissionMode(currentBot).isEmpty
+                let showNonDefaultPerm = botPerm == "plan" || (!isPermModeInherited && botPerm != defaultPerm) || (botPerm == "ask" && defaultPerm != "ask")
                 Button { showChatSettings = true } label: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {

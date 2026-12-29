@@ -160,7 +160,7 @@ struct SettingsModelsTab: View {
         } header: {
             Text(hub.t("globalDefaults"))
         } footer: {
-            Text(hub.t("permDefaultModeDesc"))
+            Text(hub.t("permGlobalModeDesc"))
         }
     }
 
@@ -346,6 +346,7 @@ struct SettingsModelsTab: View {
             try await hub.saveModelsSettings(changed: true, defaultPermissionMode: mode, botUpdates: [])
             saveFeedbackSeq += 1
         } catch {
+            defaultPermMode = baseDefaultPermMode
             self.error = errText(error, hub.t("saveFailed"))
         }
     }

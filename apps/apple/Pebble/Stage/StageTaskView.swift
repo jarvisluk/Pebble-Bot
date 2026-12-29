@@ -41,7 +41,7 @@ struct StageTaskView: View {
         let idx = hub.botIndex(for: botId) ?? -1; let custom = hub.bot(for: botId)?.color; return p.bot(botId, idx, custom: custom)
     }
     private var runtimeOverride: ChatRuntimeOverride? {
-        guard let t = task else { return nil }; let explicitModel = (t.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let inheritedModel = explicitModel.isEmpty ? (bot?.model ?? "") : explicitModel; return ChatRuntimeOverride(id: t.id, harness: (t.harness ?? "").isEmpty ? bot?.harness : t.harness, model: inheritedModel, modelInherited: explicitModel.isEmpty, permissionMode: (t.permissionMode ?? "").isEmpty ? bot?.permissionMode : t.permissionMode)
+        guard let t = task else { return nil }; let explicitModel = (t.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let inheritedModel = explicitModel.isEmpty ? (bot?.model ?? "") : explicitModel; let resolvedHarness = (t.harness ?? "").isEmpty ? bot?.harness : t.harness; let fallbackBotPerm = hub.resolveEffectiveBotPermissionMode(bot, harnessId: resolvedHarness); return ChatRuntimeOverride(id: t.id, harness: resolvedHarness, model: inheritedModel, modelInherited: explicitModel.isEmpty, permissionMode: (t.permissionMode ?? "").isEmpty ? fallbackBotPerm : t.permissionMode)
     }
     private var matchingApproval: PendingApproval? {
         hub.approvals.first { $0.taskId == taskId }

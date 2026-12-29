@@ -877,7 +877,12 @@ extension HubStore {
         case .settingsChanged:
             let seq = connSeq
             Task { [weak self] in
-                guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
+                guard let self, self.connSeq == seq else { return }
+                let prevPerm = self.settings?.defaultPermissionMode
+                let updated = try? await self.loadSettings()
+                if let updated, updated.defaultPermissionMode != prevPerm {
+                    try? await self.refreshBots()
+                }
             }
         case .clusterStatusChanged:
             let seq = connSeq

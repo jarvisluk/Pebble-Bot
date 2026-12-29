@@ -231,7 +231,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
     var subagentHarness: String? = nil; var subagentModel: String? = nil
     var isPrimary: Bool? = nil
-    var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?
+    var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?; var permissionModeInherited: Bool? = nil
     var workspaceSandbox: Bool? = nil
     var allowedProjects: [String]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var pendingWakeups: [DeferredWakeup]? = nil; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
     var lastMessage: ChatMessage? = nil
@@ -436,6 +436,46 @@ enum PermissionModes {
     static let canonical: [String] = ["auto", "ask", "plan"]
     static func normalize(_ raw: String?) -> String { let cur = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); switch cur { case "auto", "ask", "plan": return cur; case "edit": return "ask"; default: return "" } }
     static func sanitizeList(_ raw: [String]?) -> [String] { guard let raw, !raw.isEmpty else { return canonical }; var seen: Set<String> = []; for item in raw { let mode = normalize(item); if !mode.isEmpty { seen.insert(mode) } }; guard !seen.isEmpty else { return canonical }; return canonical.filter { seen.contains($0) } }
+    static func clamp(_ raw: String?, availableModes: [String] = canonical) -> String {
+        let modes = availableModes.isEmpty ? canonical : availableModes
+        let cur = normalize(raw)
+        if !cur.isEmpty && modes.contains(cur) { return cur }
+        return modes.contains("auto") ? "auto" : (modes.first ?? "auto")
+    }
+    static func clampBotSelection(_ raw: String?, availableModes: [String] = canonical) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        return clamp(trimmed, availableModes: availableModes)
+    }
+    static func resolveExplicitBotMode(permissionMode: String?, inherited: Bool?) -> String {
+        if inherited == true { return "" }
+        return normalize(permissionMode)
+    }
+    static func resolveExplicitBotMode(for bot: BotStatus?) -> String {
+        guard let bot else { return "" }
+        return resolveExplicitBotMode(permissionMode: bot.permissionMode, inherited: bot.permissionModeInherited)
+    }
+    static func resolveGlobalMode(defaultPermissionMode: String?, availableModes: [String] = canonical, fallbackMode: String? = nil) -> String {
+        let candidate = (defaultPermissionMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let chosen = candidate.isEmpty ? (fallbackMode ?? "auto") : candidate
+        return clamp(chosen, availableModes: availableModes)
+    }
+    static func resolveEffectiveBotMode(permissionMode: String?, inherited: Bool?, defaultPermissionMode: String?, availableModes: [String] = canonical) -> String {
+        if inherited == true {
+            return resolveGlobalMode(defaultPermissionMode: defaultPermissionMode, availableModes: availableModes, fallbackMode: permissionMode)
+        }
+        let explicit = normalize(permissionMode)
+        if !explicit.isEmpty {
+            return clamp(explicit, availableModes: availableModes)
+        }
+        return resolveGlobalMode(defaultPermissionMode: defaultPermissionMode, availableModes: availableModes)
+    }
+    static func resolveEffectiveBotMode(for bot: BotStatus?, defaultPermissionMode: String?, availableModes: [String] = canonical) -> String {
+        guard let bot else {
+            return resolveGlobalMode(defaultPermissionMode: defaultPermissionMode, availableModes: availableModes)
+        }
+        return resolveEffectiveBotMode(permissionMode: bot.permissionMode, inherited: bot.permissionModeInherited, defaultPermissionMode: defaultPermissionMode, availableModes: availableModes)
+    }
 }
 struct PermissionCapabilities: Codable, Hashable {
     var modes: [String]?; var interactiveApproval: Bool?; var supportsAllowAlways: Bool?
@@ -478,7 +518,7 @@ enum NodePriorityTiers {
     static func labelKey(_ raw: String?) -> String { switch normalize(raw) { case "primary": return "nodePriorityPrimary"; case "on_demand": return "nodePriorityOnDemand"; case "client_only": return "nodePriorityClientOnly"; default: return "nodePriorityStandard" } }
     static func descKey(_ raw: String?) -> String { switch normalize(raw) { case "primary": return "nodePriorityPrimaryDesc"; case "on_demand": return "nodePriorityOnDemandDesc"; case "client_only": return "nodePriorityClientOnlyDesc"; default: return "nodePriorityStandardDesc" } }
 }
-struct NodeSettingsSnapshot: Codable, Equatable, Hashable { var id: String? = nil; var name: String? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil }
+struct NodeSettingsSnapshot: Codable, Equatable, Hashable { var id: String? = nil; var name: String? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var restrictWorkspaces: Bool? = nil }
 struct IPv6DirectWarning: Codable, Equatable, Hashable, Identifiable {
     var code: String
     var severity: String?
@@ -727,27 +767,32 @@ struct NodeAuthorizedWorkspace: Codable, Hashable, Identifiable {
 struct NodeWorkspacesResponse: Codable, Equatable {
     var homeDir: String? = nil
     var workspaces: [NodeAuthorizedWorkspace]
+    var restrictWorkspaces: Bool? = nil
 
-    enum CodingKeys: String, CodingKey { case homeDir, workspaces }
+    enum CodingKeys: String, CodingKey { case homeDir, workspaces, restrictWorkspaces }
 
-    init(homeDir: String? = nil, workspaces: [NodeAuthorizedWorkspace] = []) {
+    init(homeDir: String? = nil, workspaces: [NodeAuthorizedWorkspace] = [], restrictWorkspaces: Bool? = nil) {
         self.homeDir = homeDir
         self.workspaces = workspaces
+        self.restrictWorkspaces = restrictWorkspaces
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         homeDir = try? c.decodeIfPresent(String.self, forKey: .homeDir)
         workspaces = (try? c.decodeIfPresent([NodeAuthorizedWorkspace].self, forKey: .workspaces)) ?? []
+        restrictWorkspaces = try? c.decodeIfPresent(Bool.self, forKey: .restrictWorkspaces)
     }
 }
 struct NodeWorkspaceAddResponse: Codable, Equatable {
     var workspace: NodeAuthorizedWorkspace? = nil
     var workspaces: [NodeAuthorizedWorkspace]? = nil
+    var restrictWorkspaces: Bool? = nil
 }
 struct NodeWorkspaceRemoveResponse: Codable, Equatable {
     var ok: Bool? = nil
     var workspaces: [NodeAuthorizedWorkspace]? = nil
+    var restrictWorkspaces: Bool? = nil
 }
 func workspacePathBasename(_ rawPath: String) -> String {
     var clean = rawPath
@@ -762,7 +807,7 @@ func workspacePathBasename(_ rawPath: String) -> String {
 struct NodeInfo: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var os: String?; var arch: String?; var hostname: String?; var homeDir: String?; var permissions: [String]?; var protocolVersion: Int?; var capabilities: [String]?; var version: String?
     var installKind: String? = nil; var selfUpdateSupported: Bool? = nil; var updateState: String? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
-    var connected: Bool?; var reconnecting: Bool?; var transport: String?; var lastSeenAt: String?; var harnesses: [NodeHarnessInfo]?; var workspaces: [NodeWorkspace]?; var maxPermissionMode: String?; var activeTaskIds: [String]?
+    var connected: Bool?; var reconnecting: Bool?; var transport: String?; var lastSeenAt: String?; var harnesses: [NodeHarnessInfo]?; var workspaces: [NodeWorkspace]?; var restrictWorkspaces: Bool? = nil; var maxPermissionMode: String?; var activeTaskIds: [String]?
     var priorityTier: String? = nil; var priorityWeight: Int? = nil; var activeTaskCount: Int? = nil; var onBattery: Bool? = nil; var rttMs: Int? = nil; var isOutdated: Bool { (protocolVersion ?? 1) < ClientProtocol.current }
 }
 struct ScreenState: Codable, Hashable { var target: String?; var owner: String?; var ownerClientId: String?; var ownerClientName: String?; var botId: String?; var botName: String?; var taskId: String?; var originHostId: String?; var since: String? }
@@ -1427,14 +1472,14 @@ struct ClusterHostView: Decodable, Identifiable, Hashable {
     var hostId: String; var name: String; var os: String?; var arch: String?
     var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
     var priority: Int; var rank: Int; var isSelf: Bool; var roleState: String; var online: Bool; var lastSyncAt: String?; var allowPeerView: Bool?; var allowPeerControl: Bool?
-    var allowPeerIntranet: Bool? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil
+    var allowPeerIntranet: Bool? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var restrictWorkspaces: Bool? = nil
     var activeBots: [ClusterBotBadge]?
     var id: String { hostId }
 }
 struct ClusterNodeView: Decodable, Identifiable, Hashable {
     var id: String; var name: String?; var os: String?; var arch: String?
     var version: String? = nil; var installKind: String? = nil; var selfUpdateSupported: Bool? = nil; var updateState: String? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var online: Bool; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var activeTaskCount: Int? = nil; var onBattery: Bool? = nil; var rttMs: Int? = nil
-    var permissions: [String]?; var workspaces: [NodeWorkspace]?; var maxPermissionMode: String?; var activeBots: [ClusterBotBadge]?
+    var permissions: [String]?; var workspaces: [NodeWorkspace]?; var restrictWorkspaces: Bool? = nil; var maxPermissionMode: String?; var activeBots: [ClusterBotBadge]?
     var displayName: String { (name ?? "").isEmpty ? id : name! }
 }
 struct ClusterMobileView: Decodable, Identifiable, Hashable {
@@ -1449,7 +1494,7 @@ struct SyncConflictsResp: Decodable { var items: [SyncConflictDetail]? }
 struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var id: String; var name: String; var isSelf: Bool; var isClientDevice: Bool? = nil
     var online: Bool; var os: String?; var arch: String?
-    var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var scheduleMode: String; var scheduleRank: Int; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var onBattery: Bool? = nil; var activeTaskCount: Int? = nil; var rttMs: Int? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil; var allowPeerIntranet: Bool? = nil; var desktopTarget: String? = nil; var sourceKind: String? = nil; var canRemove: Bool? = nil; var workspaces: [NodeWorkspace]? = nil; var harnesses: [String]? = nil; var embeddingModels: [String]? = nil; var embeddingWarm: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil; var activeBots: [ClusterBotBadge]? = nil
+    var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var scheduleMode: String; var scheduleRank: Int; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var onBattery: Bool? = nil; var activeTaskCount: Int? = nil; var rttMs: Int? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil; var allowPeerIntranet: Bool? = nil; var desktopTarget: String? = nil; var sourceKind: String? = nil; var canRemove: Bool? = nil; var workspaces: [NodeWorkspace]? = nil; var restrictWorkspaces: Bool? = nil; var harnesses: [String]? = nil; var embeddingModels: [String]? = nil; var embeddingWarm: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil; var activeBots: [ClusterBotBadge]? = nil
     var isHostDevice: Bool { scheduleMode != "client_only" }
     var canEditWorkspaces: Bool { isHostDevice && (isSelf || online) }
     var fallbackAuthorizedWorkspaces: [NodeAuthorizedWorkspace] { (workspaces ?? []).map(NodeAuthorizedWorkspace.init(from:)) }
