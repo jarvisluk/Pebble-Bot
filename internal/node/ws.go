@@ -181,14 +181,19 @@ type AgentStartRequest struct {
 	TunnelProxy        string             `json:"tunnelProxy,omitempty"`
 	TimeoutSec         int                `json:"timeoutSec,omitempty"`
 	ExtraEnv           map[string]string  `json:"extraEnv,omitempty"`
+	UserEnv            map[string]string  `json:"userEnv,omitempty"`
+	SensitiveEnvKeys   []string           `json:"sensitiveEnvKeys,omitempty"`
+	SetupCommand       string             `json:"setupCommand,omitempty"`
 }
 type AgentSendRequest struct {
-	TaskID         string            `json:"taskId"`
-	DispatchSeq    int64             `json:"dispatchSeq,omitempty"`
-	Prompt         string            `json:"prompt"`
-	PermissionMode string            `json:"permissionMode,omitempty"`
-	TimeoutSec     int               `json:"timeoutSec,omitempty"`
-	ExtraEnv       map[string]string `json:"extraEnv,omitempty"`
+	TaskID           string            `json:"taskId"`
+	DispatchSeq      int64             `json:"dispatchSeq,omitempty"`
+	Prompt           string            `json:"prompt"`
+	PermissionMode   string            `json:"permissionMode,omitempty"`
+	TimeoutSec       int               `json:"timeoutSec,omitempty"`
+	ExtraEnv         map[string]string `json:"extraEnv,omitempty"`
+	UserEnv          map[string]string `json:"userEnv,omitempty"`
+	SensitiveEnvKeys []string          `json:"sensitiveEnvKeys,omitempty"`
 }
 type AgentCancelRequest struct {
 	TaskID      string `json:"taskId"`
@@ -196,7 +201,7 @@ type AgentCancelRequest struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-const AgentEventChunk, AgentEventToolUse, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError = "chunk", "tool_use", "usage", "status", "done", "error"
+const AgentEventChunk, AgentEventToolUse, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError, AgentEventNotice = "chunk", "tool_use", "usage", "status", "done", "error", "notice"
 
 type AgentEvent struct {
 	TaskID        string         `json:"taskId"`
@@ -214,6 +219,8 @@ type AgentEvent struct {
 	Error         string         `json:"error,omitempty"`
 	ErrorCode     string         `json:"errorCode,omitempty"`
 	ErrorPath     string         `json:"errorPath,omitempty"`
+	Code          string         `json:"code,omitempty"`
+	Details       map[string]any `json:"details,omitempty"`
 }
 type AgentApprovalRequest struct {
 	RequestID string                    `json:"requestId"`
@@ -393,7 +400,7 @@ func appendWSPingPayloadJSON(dst []byte, p WSPingPayload) ([]byte, bool) {
 }
 
 func appendAgentEventJSON(dst []byte, e AgentEvent) ([]byte, bool) {
-	if e.Usage != nil {
+	if e.Usage != nil || e.Code != "" || len(e.Details) > 0 {
 		return dst, false
 	}
 	dst = append(dst, `{"taskId":`...)
@@ -2243,7 +2250,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	graceSec := int(r.disconnectGracePeriod.Seconds())
 	r.mu.RUnlock()
 	offer := r.currentUpdateOffer()
-	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: true, NodeID: nodeID, ProtocolVersion: protocol.CurrentProtocol, Version: offer.Version, MinNodeVersion: offer.MinNodeVersion, CompatStatus: info.CompatStatus, RequiredVersion: info.RequiredVersion, UpdateOffer: &offer, Capabilities: protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees, protocol.CapNodeSelfUpdate}), GracePeriodSec: graceSec}); err != nil {
+	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: true, NodeID: nodeID, ProtocolVersion: protocol.CurrentProtocol, Version: offer.Version, MinNodeVersion: offer.MinNodeVersion, CompatStatus: info.CompatStatus, RequiredVersion: info.RequiredVersion, UpdateOffer: &offer, Capabilities: protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees, protocol.CapNodeSelfUpdate, protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup}), GracePeriodSec: graceSec}); err != nil {
 		r.requeuePendingPromptFrames(nodeID, pendingPrompts)
 		r.handleWSDisconnect(nodeID, wsc)
 		return
@@ -3017,6 +3024,8 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 				out.Type = AgentEventDone
 			case AgentEventError:
 				out.Type = AgentEventError
+			case AgentEventNotice:
+				out.Type = AgentEventNotice
 			default:
 				out.Type = string(b)
 			}
@@ -3083,6 +3092,16 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 				return evt, json.Unmarshal(data, &evt)
 			}
 			out.ErrorPath = string(b)
+		case "code":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.Code = string(b)
+		case "details":
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
 		case "dispatchSeq":
 			v, end, ok := parseWSJSONInt64(data, i)
 			if !ok {

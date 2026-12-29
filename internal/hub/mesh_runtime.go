@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"context"
 	"crypto/tls"
@@ -1778,19 +1779,34 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 		return execplane.MeshTurnAuthPolicy{}, errors.New("node permissions do not permit agent execution")
 	}
 	maxPerm := h.localNodeMaxPermissionMode()
-	var taskID, wsID, wd, wtPath, reqPerm string
+	allowExec := meshPermAllows(perms, explicitPerms, node.PermExec)
+	stateDir := strings.TrimSpace(h.stateDir())
+	var taskID, wsID, wd, wtPath, iso, reqPerm string
 	if req != nil {
 		taskID = strings.TrimSpace(req.TaskID)
 		wsID = strings.TrimSpace(req.WorkspaceID)
 		wd = strings.TrimSpace(req.Workdir)
 		wtPath = strings.TrimSpace(req.WorktreePath)
+		iso = strings.ToLower(strings.TrimSpace(req.Isolation))
 		reqPerm = strings.TrimSpace(req.PermissionMode)
 		if reqPerm == "" {
 			reqPerm = strings.TrimSpace(req.Bot.PermissionMode)
 		}
 	}
+	isIsolated := iso == state.TaskIsolationWorktree || iso == state.TaskIsolationTempDir
+	if isIsolated && wtPath == "" {
+		return execplane.MeshTurnAuthPolicy{}, errors.New("isolated task workspace was removed or missing")
+	}
+	validateWorktreeGit := func(realWT string) error {
+		if iso == state.TaskIsolationWorktree {
+			if _, err := os.Stat(filepath.Join(realWT, ".git")); err != nil {
+				return fmt.Errorf("isolated worktree directory %q is not a valid git worktree", realWT)
+			}
+		}
+		return nil
+	}
 	effPerm := node.IntersectPermissionMode(reqPerm, maxPerm)
-	var allowedWorkdir string
+	var allowedWorkdir, baseWorkdir string
 	switch {
 	case wsID != "":
 		allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspaceWithMode(peer, wsID, taskID, effPerm, true)
@@ -1816,9 +1832,13 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 			}
 			allowedWorkdir = realSub
 		}
+		baseWorkdir = allowedWorkdir
 		if wtPath != "" {
 			realWT, err := h.authorizeManagedWorktreeDir(wtPath, taskID, allowedRoot)
 			if err != nil {
+				return execplane.MeshTurnAuthPolicy{}, err
+			}
+			if err := validateWorktreeGit(realWT); err != nil {
 				return execplane.MeshTurnAuthPolicy{}, err
 			}
 			allowedWorkdir = realWT
@@ -1829,9 +1849,13 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 			return execplane.MeshTurnAuthPolicy{}, err
 		}
 		allowedWorkdir = workDir
+		baseWorkdir = allowedWorkdir
 		if wtPath != "" {
 			realWT, err := h.authorizeManagedWorktreeDir(wtPath, taskID, allowedRoot)
 			if err != nil {
+				return execplane.MeshTurnAuthPolicy{}, err
+			}
+			if err := validateWorktreeGit(realWT); err != nil {
 				return execplane.MeshTurnAuthPolicy{}, err
 			}
 			allowedWorkdir = realWT
@@ -1841,12 +1865,15 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 		if err != nil {
 			return execplane.MeshTurnAuthPolicy{}, err
 		}
+		if err := validateWorktreeGit(realWT); err != nil {
+			return execplane.MeshTurnAuthPolicy{}, err
+		}
 		allowedWorkdir = realWT
 	default:
-		return execplane.MeshTurnAuthPolicy{UseScratchDir: true, PermissionCeiling: maxPerm}, nil
+		return execplane.MeshTurnAuthPolicy{UseScratchDir: true, PermissionCeiling: maxPerm, AllowExec: allowExec, StateDir: stateDir}, nil
 	}
 	if strings.TrimSpace(allowedWorkdir) == "" {
 		return execplane.MeshTurnAuthPolicy{}, errors.New("no authorized working directory available")
 	}
-	return execplane.MeshTurnAuthPolicy{AllowedWorkdir: allowedWorkdir, PermissionCeiling: maxPerm}, nil
+	return execplane.MeshTurnAuthPolicy{AllowedWorkdir: allowedWorkdir, BaseWorkdir: baseWorkdir, PermissionCeiling: maxPerm, AllowExec: allowExec, StateDir: stateDir}, nil
 }

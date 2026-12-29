@@ -56,7 +56,7 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 			if cb.OnEvent == nil {
 				return
 			}
-			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath})
+			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath, NoticeCode: evt.Code, NoticeDetails: evt.Details})
 		},
 		OnApproval: func(pCtx context.Context, pReq AgentApprovalRequest) (harness.PermissionResponse, error) {
 			if cb.OnApproval == nil {
@@ -73,7 +73,7 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 	}
 	timeoutSec := req.TimeoutSec
 	zzIf(timeoutSec <= 0, func() { timeoutSec = req.Bot.TimeoutSec })
-	return b.reg.StartAgentTask(ctx, peerID, AgentStartRequest{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, BotID: req.Bot.ID, BotName: req.Bot.Name, Harness: req.Bot.Harness, Model: req.Bot.Model, Agent: req.Bot.Agent, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, SessionID: req.SessionID, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, Prompt: req.Prompt, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, TimeoutSec: timeoutSec, ExtraEnv: req.ExtraEnv}, nodeCB)
+	return b.reg.StartAgentTask(ctx, peerID, AgentStartRequest{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, BotID: req.Bot.ID, BotName: req.Bot.Name, Harness: req.Bot.Harness, Model: req.Bot.Model, Agent: req.Bot.Agent, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, SessionID: req.SessionID, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, Prompt: req.Prompt, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, TimeoutSec: timeoutSec, ExtraEnv: req.ExtraEnv, UserEnv: req.UserEnv, SensitiveEnvKeys: append([]string(nil), req.SensitiveEnvKeys...), SetupCommand: strings.TrimSpace(req.SetupCommand)}, nodeCB)
 }
 func (b *RegistryBridge) SendTurn(ctx context.Context, peerID string, req execplane.TurnRequest) error {
 	if b == nil || b.reg == nil {
@@ -81,7 +81,7 @@ func (b *RegistryBridge) SendTurn(ctx context.Context, peerID string, req execpl
 	}
 	timeoutSec := req.TimeoutSec
 	zzIf(timeoutSec <= 0, func() { timeoutSec = req.Bot.TimeoutSec })
-	return b.reg.SendAgentTask(ctx, peerID, AgentSendRequest{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, Prompt: req.Prompt, PermissionMode: req.PermissionMode, TimeoutSec: timeoutSec, ExtraEnv: req.ExtraEnv})
+	return b.reg.SendAgentTask(ctx, peerID, AgentSendRequest{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, Prompt: req.Prompt, PermissionMode: req.PermissionMode, TimeoutSec: timeoutSec, ExtraEnv: req.ExtraEnv, UserEnv: req.UserEnv, SensitiveEnvKeys: append([]string(nil), req.SensitiveEnvKeys...)})
 }
 func (b *RegistryBridge) CancelTurn(ctx context.Context, peerID, taskID string, dispatchSeq int64, reason string) error {
 	if b == nil || b.reg == nil {

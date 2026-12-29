@@ -4,12 +4,16 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runtimeenv"
+	"bot-hub/internal/worktree"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bufio"
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
@@ -26,7 +30,7 @@ import (
 
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
 const defaultMeshTurnKeepaliveInterval = 5 * time.Second
-const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping"
+const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice"
 
 var meshTurnKeepaliveIntervalNs atomic.Int64
 
@@ -65,6 +69,10 @@ type MeshTurnStartReq struct {
 	MCPHubURL           string               `cbor:"22,keyasint,omitempty"`
 	ExtraEnv            map[string]string    `cbor:"23,keyasint,omitempty"`
 	TimeoutSec          int                  `cbor:"24,keyasint,omitempty"`
+	UserEnv             map[string]string    `cbor:"25,keyasint,omitempty"`
+	SensitiveEnvKeys    []string             `cbor:"26,keyasint,omitempty"`
+	SetupCommand        string               `cbor:"27,keyasint,omitempty"`
+	RuntimeCapsVersion  uint16               `cbor:"28,keyasint,omitempty"`
 }
 type meshTurnFrame struct {
 	Kind         string                      `cbor:"1,keyasint"`
@@ -82,6 +90,9 @@ type meshTurnFrame struct {
 	ContextWindowTokens int                         `cbor:"13,keyasint,omitempty"`
 	ErrorCode           string                      `cbor:"14,keyasint,omitempty"`
 	ErrorPath           string                      `cbor:"15,keyasint,omitempty"`
+	Code                string                      `cbor:"16,keyasint,omitempty"`
+	Caps                []string                    `cbor:"17,keyasint,omitempty"`
+	Details             map[string]any              `cbor:"18,keyasint,omitempty"`
 }
 const maxPooledMeshBufBytes = 64 << 10
 
@@ -275,7 +286,8 @@ func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 	if f.Start != nil || f.ApprovalReq != nil || f.ApprovalResp != nil ||
 		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil ||
 		f.ContextTokens != 0 || f.ContextWindowTokens != 0 ||
-		f.ErrorCode != "" || f.ErrorPath != "" {
+		f.ErrorCode != "" || f.ErrorPath != "" ||
+		f.Code != "" || len(f.Caps) > 0 || len(f.Details) > 0 {
 		return false
 	}
 	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
@@ -435,7 +447,10 @@ func decodeFastMeshTurnFrame(buf []byte, f *meshTurnFrame) bool {
 
 type MeshTurnAuthPolicy struct {
 	AllowedWorkdir, PermissionCeiling string
+	BaseWorkdir                       string
 	UseScratchDir                     bool
+	AllowExec                         bool
+	StateDir                          string
 }
 type MeshTurnAuthorizer func(peer mesh.PeerID, start *MeshTurnStartReq) (MeshTurnAuthPolicy, error)
 type MeshAttachmentMaterializer func(ctx context.Context, peer mesh.PeerID, taskID string, atts []harness.Attachment) ([]harness.Attachment, []string, error)
@@ -444,18 +459,40 @@ type activeMeshTurn struct {
 	cancel      context.CancelFunc
 }
 type MeshTurnServer struct {
-	local        Executor
-	auth         MeshTurnAuthorizer
-	materializer MeshAttachmentMaterializer
-	mu           sync.Mutex
-	closed       bool
-	node         *mesh.Node
-	active       map[string]*activeMeshTurn
-	wg           sync.WaitGroup
+	local         Executor
+	auth          MeshTurnAuthorizer
+	materializer  MeshAttachmentMaterializer
+	wtLocker      *worktree.Locker
+	mu            sync.Mutex
+	closed        bool
+	node          *mesh.Node
+	active        map[string]*activeMeshTurn
+	bootstrapMgrs map[string]*runtimeenv.BootstrapManager
+	wg            sync.WaitGroup
 }
 
 func NewMeshTurnServer(local Executor, auth MeshTurnAuthorizer) *MeshTurnServer {
-	return &MeshTurnServer{local: local, auth: auth, active: make(map[string]*activeMeshTurn)}
+	return &MeshTurnServer{
+		local:         local,
+		auth:          auth,
+		wtLocker:      worktree.NewLocker(),
+		active:        make(map[string]*activeMeshTurn),
+		bootstrapMgrs: make(map[string]*runtimeenv.BootstrapManager),
+	}
+}
+func (s *MeshTurnServer) bootstrapManagerFor(stateDir string) *runtimeenv.BootstrapManager {
+	key := strings.TrimSpace(stateDir)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bootstrapMgrs == nil {
+		s.bootstrapMgrs = make(map[string]*runtimeenv.BootstrapManager)
+	}
+	if mgr := s.bootstrapMgrs[key]; mgr != nil {
+		return mgr
+	}
+	mgr := runtimeenv.NewBootstrapManager(key)
+	s.bootstrapMgrs[key] = mgr
+	return mgr
 }
 func (s *MeshTurnServer) SetAttachmentMaterializer(fn MeshAttachmentMaterializer) {
 	if s == nil {
@@ -731,6 +768,15 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	defer stopKeepalive()
 	// Always strip caller-local filesystem paths and untrusted BotConfig fields
 	// before applying host-authorized policy.
+	iso := strings.ToLower(strings.TrimSpace(start.Isolation))
+	isIsolated := iso == worktree.IsolationWorktree || iso == worktree.IsolationTempDir
+	if isIsolated && (strings.TrimSpace(start.WorktreePath) == "" || policy.UseScratchDir || strings.TrimSpace(policy.AllowedWorkdir) == "") {
+		stopKeepalive()
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "isolated task workspace was removed or missing"})
+		_ = stream.Close()
+		<-readerDone
+		return
+	}
 	effWorkdir := strings.TrimSpace(policy.AllowedWorkdir)
 	effWorktreePath := ""
 	if policy.UseScratchDir || effWorkdir == "" {
@@ -747,8 +793,22 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		effWorkdir = scratchDir
 	} else if strings.TrimSpace(start.WorktreePath) != "" {
 		effWorktreePath = effWorkdir
+		effWorkdir = worktree.EffectiveExecDir(effWorktreePath, iso, strings.TrimSpace(policy.BaseWorkdir), effWorktreePath)
 	}
 	effPermMode := restrictPermissionMode(cmp.Or(strings.TrimSpace(start.PermissionMode), strings.TrimSpace(start.Bot.PermissionMode)), policy.PermissionCeiling)
+	filteredUserEnv, blockedUserEnvKeys := config.FilterRemoteUserEnv(start.UserEnv)
+	defer func() {
+		clear(filteredUserEnv)
+		clear(start.UserEnv)
+	}()
+	var redactSecrets []string
+	if len(start.SensitiveEnvKeys) > 0 && len(filteredUserEnv) > 0 {
+		for _, k := range start.SensitiveEnvKeys {
+			if v := filteredUserEnv[k]; v != "" {
+				redactSecrets = append(redactSecrets, v)
+			}
+		}
+	}
 	botCfg := config.BotConfig{
 		ID:               cmp.Or(strings.TrimSpace(start.Bot.ID), "remote-task"),
 		Name:             strings.TrimSpace(start.Bot.Name),
@@ -757,6 +817,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		Model:            strings.TrimSpace(start.Bot.Model),
 		ModelOptions:     config.CloneModelOptions(start.Bot.ModelOptions),
 		Agent:            strings.TrimSpace(start.Bot.Agent),
+		Env:              filteredUserEnv,
 		PermissionMode:   effPermMode,
 		WorkspaceSandbox: start.WorkspaceSandbox || start.Bot.WorkspaceSandbox,
 		TimeoutSec:       cmp.Or(start.TimeoutSec, start.Bot.TimeoutSec),
@@ -800,7 +861,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	mcpHubURL := sanitizeRemoteMCPHubURL(start.MCPHubURL)
 	req := TurnRequest{
 		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: "", Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: effWorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
-		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: mcpHubURL, ExtraEnv: filteredExtraEnv, TimeoutSec: start.TimeoutSec,
+		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: mcpHubURL, ExtraEnv: filteredExtraEnv, RedactSecrets: redactSecrets, TimeoutSec: start.TimeoutSec,
 		OnText: func(chunk string) {
 			harness.TouchTurnTimeout(turnCtx)
 			chunkBatcher.Append(chunk)
@@ -907,12 +968,64 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		},
 	}
-	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "running"})
+	emitNotice := func(code, message string, details map[string]any) {
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameNotice, TaskID: taskID, DispatchSeq: start.DispatchSeq, Code: code, Text: message, Details: details})
+	}
+	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "running", Caps: []string{protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup}})
+	if len(blockedUserEnvKeys) > 0 {
+		emitNotice(protocol.NoticeRemoteEnvKeysBlocked, fmt.Sprintf("Blocked restricted remote environment variable(s): %s", strings.Join(blockedUserEnvKeys, ", ")), map[string]any{"keys": blockedUserEnvKeys})
+	}
+	if setupCmd := strings.TrimSpace(start.SetupCommand); setupCmd != "" {
+		switch {
+		case !policy.AllowExec:
+			emitNotice(protocol.NoticeRemoteSetupSkippedNoExecPerm, "Skipped remote setup command because exec permission is not enabled on the target node.", nil)
+		case effPermMode == config.PermissionModePlan:
+			emitNotice(protocol.NoticeRemoteSetupSkippedPlanMode, "Skipped remote setup command because effective permission mode is plan.", nil)
+		case policy.UseScratchDir:
+			emitNotice(protocol.NoticeRemoteSetupSkippedScratchDir, "Skipped remote setup command because the task is running in a temporary scratch directory without an authorized workspace.", nil)
+		default:
+			wdSum := sha256.Sum256([]byte(effWorkdir))
+			stampBotID := botCfg.ID + "-" + hex.EncodeToString(wdSum[:6])
+			if _, bErr := s.bootstrapManagerFor(policy.StateDir).EnsureReady(turnCtx, runtimeenv.BootstrapRequest{
+				BotID:         stampBotID,
+				Workdir:       effWorkdir,
+				SetupCommand:  setupCmd,
+				ExtraEnv:      filteredUserEnv,
+				RedactSecrets: redactSecrets,
+			}); bErr != nil {
+				redactedErr := harness.RedactString(bErr.Error(), redactSecrets)
+				emitNotice(protocol.NoticeRemoteSetupFailed, fmt.Sprintf("Remote setup command failed: %s", redactedErr), map[string]any{"error": redactedErr})
+				if strings.EqualFold(filteredExtraEnv["PEBBLE_TASK_KIND"], "routine") {
+					stopKeepalive()
+					chunkBatcher.Flush()
+					_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: redactedErr})
+					_ = stream.Close()
+					<-readerDone
+					return
+				}
+			}
+		}
+	}
 	res, runErr := s.local.RunTurn(turnCtx, req)
 	stopKeepalive()
 	chunkBatcher.Flush()
+	if iso == worktree.IsolationWorktree || iso == worktree.IsolationCurrent {
+		ckptCtx, ckptCancel := worktree.DetachedGitContext(ctx, 20*time.Second)
+		ckptRef, ckptErr := worktree.CaptureCheckpoint(ckptCtx, s.wtLocker, worktree.CheckpointRequest{
+			TaskID:       taskID,
+			Isolation:    iso,
+			Workdir:      cmp.Or(strings.TrimSpace(policy.BaseWorkdir), effWorkdir),
+			WorktreePath: effWorktreePath,
+			BaseRef:      strings.TrimSpace(start.BaseRef),
+		})
+		ckptCancel()
+		if ckptErr == nil && strings.TrimSpace(ckptRef) != "" {
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: strings.TrimSpace(ckptRef)})
+		}
+	}
 	if runErr != nil {
-		errFrame := meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: runErr.Error()}
+		errText := harness.RedactString(runErr.Error(), redactSecrets)
+		errFrame := meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: errText}
 		if werr, ok := protocol.AsWorkspaceNotAuthorized(runErr); ok {
 			errFrame.ErrorCode = protocol.ErrCodeWorkspaceNotAuthorized
 			errFrame.ErrorPath = werr.Path
@@ -1071,7 +1184,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	remoteAddr := meshStreamRemoteAddr(stream, e.node, e.peer)
 	e.touchActivity()
 	taskID, fw := strings.TrimSpace(req.TaskID), &meshTurnFrameWriter{w: stream}
-	startFrame := meshTurnFrame{Kind: meshTurnFrameStart, TaskID: taskID, DispatchSeq: req.DispatchSeq, Start: &MeshTurnStartReq{TaskID: taskID, DispatchSeq: req.DispatchSeq, IsFollowUp: req.IsFollowUp, Bot: req.Bot, Prompt: req.Prompt, Attachments: append([]harness.Attachment(nil), req.Attachments...), SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox, PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, ExtraEnv: cloneStringMap(req.ExtraEnv), TimeoutSec: req.TimeoutSec}}
+	startFrame := meshTurnFrame{Kind: meshTurnFrameStart, TaskID: taskID, DispatchSeq: req.DispatchSeq, Start: &MeshTurnStartReq{TaskID: taskID, DispatchSeq: req.DispatchSeq, IsFollowUp: req.IsFollowUp, Bot: req.Bot, Prompt: req.Prompt, Attachments: append([]harness.Attachment(nil), req.Attachments...), SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox, PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, ExtraEnv: cloneStringMap(req.ExtraEnv), TimeoutSec: req.TimeoutSec, UserEnv: cloneStringMap(req.UserEnv), SensitiveEnvKeys: append([]string(nil), req.SensitiveEnvKeys...), SetupCommand: strings.TrimSpace(req.SetupCommand), RuntimeCapsVersion: 1}}
 	if err := fw.WriteFrame(startFrame); err != nil {
 		if ctx.Err() == nil {
 			e.reportDirectPathFailure(remoteAddr, err)
@@ -1115,6 +1228,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		return &harness.TurnResult{BotID: req.Bot.ID, SessionID: req.SessionID, Text: strings.TrimSpace(chunkBuf.String()), Tools: append([]string(nil), tools...)}
 	}
 	markedStarted := false
+	sawFirstStatus := false
 	markStarted := func() {
 		if markedStarted || taskID == "" {
 			return
@@ -1167,8 +1281,18 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			}
 		case meshTurnFrameStatus:
 			markStarted()
+			if !sawFirstStatus {
+				sawFirstStatus = true
+				if req.OnRemoteCaps != nil {
+					req.OnRemoteCaps(append([]string(nil), f.Caps...))
+				}
+			}
 			if req.OnStatus != nil {
 				req.OnStatus(f.Text)
+			}
+		case meshTurnFrameNotice:
+			if req.OnNotice != nil {
+				req.OnNotice(f.Code, f.Text, f.Details)
 			}
 		case meshTurnFrameCheckpoint:
 			if f.Text != "" && req.OnCheckpoint != nil {

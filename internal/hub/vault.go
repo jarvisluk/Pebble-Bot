@@ -805,38 +805,94 @@ func MirrorExternalAgentTokenToHome(tokPath string) {
 		_ = os.Remove(tmpPath)
 	}
 }
+func (h *Hub) customHarnessEnvRefs(harnessKind string) []string {
+	kind := strings.TrimSpace(harnessKind)
+	if h == nil || kind == "" {
+		return nil
+	}
+	h.lanesMu.RLock()
+	var customList []config.CustomHarnessConfig
+	if h.cfg != nil && len(h.cfg.CustomHarnesses) > 0 {
+		customList = h.cfg.CustomHarnesses
+	}
+	h.lanesMu.RUnlock()
+	for _, ch := range customList {
+		if strings.TrimSpace(ch.ID) == kind && len(ch.EnvRefs) > 0 {
+			return config.CloneEnvRefs(ch.EnvRefs)
+		}
+	}
+	return nil
+}
+
 func (h *Hub) ResolveExecutionVaultEnv(bot config.BotConfig, extraRefs []string, taskID string) (map[string]string, []string) {
-	if h == nil || (len(bot.EnvRefs) == 0 && len(extraRefs) == 0) {
-		return nil, nil
+	resolved, missing, _ := h.ResolveExecutionVaultEnvForTarget(bot, extraRefs, taskID, h.HostID())
+	return resolved, missing
+}
+
+func (h *Hub) ResolveExecutionVaultEnvForTarget(bot config.BotConfig, extraRefs []string, taskID, targetNodeID string) (map[string]string, []string, error) {
+	if h == nil {
+		return nil, nil, nil
+	}
+	customRefs := h.customHarnessEnvRefs(bot.Harness)
+	layers := [][]string{customRefs, bot.EnvRefs, extraRefs}
+	allCombined := make([]string, 0, len(customRefs)+len(bot.EnvRefs)+len(extraRefs))
+	seenAll := make(map[string]struct{}, len(customRefs)+len(bot.EnvRefs)+len(extraRefs))
+	for _, layer := range layers {
+		for _, raw := range layer {
+			r := strings.TrimSpace(raw)
+			if r == "" {
+				continue
+			}
+			if _, dup := seenAll[r]; dup {
+				continue
+			}
+			seenAll[r] = struct{}{}
+			allCombined = append(allCombined, r)
+		}
+	}
+	if len(allCombined) == 0 {
+		return nil, nil, nil
+	}
+	target := strings.TrimSpace(targetNodeID)
+	if target == "" || strings.EqualFold(target, "local") {
+		target = h.HostID()
 	}
 	svc, err := h.EnsureVault()
 	if err != nil {
-		return nil, append(config.CloneEnvRefs(bot.EnvRefs), extraRefs...)
+		return nil, allCombined, err
 	}
-	combined := make([]string, 0, len(bot.EnvRefs)+len(extraRefs))
-	combined = append(combined, bot.EnvRefs...)
-	combined = append(combined, extraRefs...)
-	resolved, used, missing, err := svc.ResolveEnvRefs(combined, h.HostID(), bot.ID)
-	if err != nil {
-		log.Printf("[vault] resolve envRefs for bot %s failed: %v", bot.ID, err)
-		return nil, combined
+	if svc == nil {
+		return nil, allCombined, errors.New("vault service unavailable")
 	}
-	if len(missing) > 0 {
-		log.Printf("[vault] bot %s missing or unauthorized envRefs: %s", bot.ID, strings.Join(missing, ", "))
+	out := make(map[string]string)
+	var allMissing []string
+	seenMissing := make(map[string]struct{})
+	auditTaskKey := taskID
+	if auditTaskKey == "" {
+		auditTaskKey = "env_inject"
 	}
-	out := make(map[string]string, len(resolved))
-	for k, v := range resolved {
-		if config.IsBlockedVaultEnvKey(k) {
+	recorded := false
+	for _, layer := range layers {
+		if len(layer) == 0 {
 			continue
 		}
-		out[k] = v
-	}
-	if len(used) > 0 {
-		auditTaskKey := taskID
-		if auditTaskKey == "" {
-			auditTaskKey = "env_inject"
+		resolved, used, missing, rErr := svc.ResolveEnvRefs(layer, target, bot.ID)
+		if rErr != nil {
+			log.Printf("[vault] resolve envRefs for bot %s target=%s failed: %v", bot.ID, target, rErr)
+			return nil, allCombined, rErr
 		}
-		recorded := false
+		for _, m := range missing {
+			if _, dup := seenMissing[m]; !dup {
+				seenMissing[m] = struct{}{}
+				allMissing = append(allMissing, m)
+			}
+		}
+		for k, v := range resolved {
+			if config.IsBlockedVaultEnvKey(k) {
+				continue
+			}
+			out[k] = v
+		}
 		for _, rec := range used {
 			if !h.wasVaultItemRecentlyServed(bot.ID, auditTaskKey, rec.ID) {
 				svc.RecordUsage(rec, "bot", bot.ID, bot.Workspace, "env_inject")
@@ -844,20 +900,26 @@ func (h *Hub) ResolveExecutionVaultEnv(bot config.BotConfig, extraRefs []string,
 				recorded = true
 			}
 		}
-		if recorded {
-			h.BroadcastVaultUpdated()
-		}
+	}
+	if len(allMissing) > 0 {
+		log.Printf("[vault] bot %s target=%s missing or unauthorized envRefs: %s", bot.ID, target, strings.Join(allMissing, ", "))
+	}
+	if recorded {
+		h.BroadcastVaultUpdated()
 	}
 	if len(out) == 0 {
-		return nil, missing
+		return nil, allMissing, nil
 	}
-	return out, missing
+	return out, allMissing, nil
 }
 func (h *Hub) injectVaultEnv(bot config.BotConfig, extraRefs []string, taskID string, dst map[string]string) []string {
-	if h == nil || dst == nil || (len(bot.EnvRefs) == 0 && len(extraRefs) == 0) {
+	if h == nil || dst == nil {
 		return nil
 	}
-	vaultEnv, _ := h.ResolveExecutionVaultEnv(bot, extraRefs, taskID)
+	vaultEnv, _, _ := h.ResolveExecutionVaultEnvForTarget(bot, extraRefs, taskID, h.HostID())
+	if len(vaultEnv) == 0 {
+		return nil
+	}
 	var secrets []string
 	for k, v := range vaultEnv {
 		if config.IsBlockedVaultEnvKey(k) {

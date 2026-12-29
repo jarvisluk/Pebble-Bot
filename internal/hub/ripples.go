@@ -1394,6 +1394,16 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		}
 		if err := h.enqueueRippleTaskDeliveryAndWake(ctx, m.ID, r.ID, post.Seq); err != nil {
 			log.Printf("[ripple] wake member @%s (task=%s) failed: %v", m.Alias, m.ID, err)
+			if post.AuthorKind != state.RippleAuthorSystem {
+				_, _ = h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{
+					AuthorKind:   state.RippleAuthorSystem,
+					AuthorID:     "system",
+					AuthorAlias:  "system",
+					Kind:         state.RipplePostKindSystem,
+					SuppressWake: true,
+					Body:         fmt.Sprintf("Could not wake @%s: %s", m.Alias, firstLineSummary(err.Error(), 200)),
+				})
+			}
 		}
 	}
 	if wakeCoord && post.AuthorKind != state.RippleAuthorCoordinator {

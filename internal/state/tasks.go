@@ -12,7 +12,7 @@ import (
 const TaskKindWorker, TaskKindRoutine, TaskKindDesktop, TaskIsolationCurrent, TaskIsolationWorktree, TaskIsolationTempDir, TaskStatusQueued, TaskStatusRunning, TaskStatusWaiting, TaskStatusPausedQuota, TaskStatusWaitingApproval, TaskStatusWaitingQuestion = "worker", "routine", "desktop", "current", "worktree", "temp_dir", "queued", "running", "waiting", "paused_quota", "waiting_approval", "waiting_question"
 const TaskStatusWaitingSecret, TaskStatusWaitingTakeover, TaskStatusWaitingConfirm, TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled, TaskRoleWorker, TaskRoleVerifier, TaskRoleReviewer, TaskDeliveryWake, TaskDeliveryReceipt, TaskDeliverySilent, TaskReplyDeliveryRecord = "waiting_secret", "waiting_takeover", "waiting_confirm", "completed", "failed", "cancelled", "worker", "verifier", "reviewer", "wake", "receipt", "silent", "record"
 const TaskRecoveryAutoResumed, TaskRecoveryNeedsConfirm, TaskRecoveryDeviceOffline = "auto_resumed", "needs_confirm", "device_offline"
-const TaskReplyDeliveryWake, TaskEventStatus, TaskEventChunk, TaskEventToolUse, TaskEventMessage, TaskEventApproval, TaskEventQuestion, TaskEventSecret, TaskEventTakeover, TaskEventError = "wake", "status", "chunk", "tool_use", "message", "approval", "question", "secret", "takeover", "error"
+const TaskReplyDeliveryWake, TaskEventStatus, TaskEventChunk, TaskEventToolUse, TaskEventMessage, TaskEventApproval, TaskEventQuestion, TaskEventSecret, TaskEventTakeover, TaskEventError, TaskEventNotice = "wake", "status", "chunk", "tool_use", "message", "approval", "question", "secret", "takeover", "error", "notice"
 
 var ErrTaskNotFound = errors.New("task not found")
 

@@ -34,7 +34,9 @@ type TurnRequest struct {
 	ReadOnlyPaths                                                                                                                                          []string
 	PermissionMode, ConfigWorkspace, Workdir, WorkspaceID, Isolation, WorktreePath, WorktreeBranch, BaseRef, ContextSummary, SystemPromptAppend, MCPHubURL string
 	MCPCommand                                                                                                                                             []string
-	MCPEnv, ExtraEnv                                                                                                                                       map[string]string
+	MCPEnv, ExtraEnv, UserEnv                                                                                                                              map[string]string
+	SensitiveEnvKeys                                                                                                                                       []string
+	SetupCommand                                                                                                                                           string
 	RedactSecrets                                                                                                                                          []string
 	TimeoutSec                                                                                                                                             int
 	ContextWindowTokens, AutoCompactThresholdPct                                                                                                           int
@@ -46,6 +48,8 @@ type TurnRequest struct {
 	OnSteerConsumed                                                                                                                                        func()
 	OnStatus                                                                                                                                               func(status string)
 	OnCheckpoint                                                                                                                                           func(checkpointRef string)
+	OnNotice                                                                                                                                               func(code, message string, details map[string]any)
+	OnRemoteCaps                                                                                                                                           func(caps []string)
 	OnQuestion                                                                                                                                             func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	OnPermission                                                                                                                                           func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	SteerCh                                                                                                                                                <-chan harness.SteerRequest
@@ -249,7 +253,7 @@ func (b *cappedBuffer) String() string {
 	return b.buf.String()
 }
 
-const RemoteEventChunk, RemoteEventToolUse, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError = "chunk", "tool_use", "usage", "status", "done", "error"
+const RemoteEventChunk, RemoteEventToolUse, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError, RemoteEventNotice = "chunk", "tool_use", "usage", "status", "done", "error", "notice"
 
 type RemoteTurnEvent struct {
 	TaskID                                         string
@@ -259,6 +263,8 @@ type RemoteTurnEvent struct {
 	DurationMs                                     int64
 	Usage                                          *harness.Usage
 	CheckpointRef, Error, ErrorCode, ErrorPath     string
+	NoticeCode                                     string
+	NoticeDetails                                  map[string]any
 }
 type RemoteTurnCallbacks struct {
 	OnEvent    func(RemoteTurnEvent)
@@ -369,6 +375,10 @@ func normalizeRemoteError(errMsg string) string {
 	}
 	return cmp.Or(msg, "remote task failed")
 }
+func isUnknownRemoteTaskError(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(lower, "unknown remote agent task") || strings.Contains(lower, "unknown remote task")
+}
 func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
 	if e == nil || e.bridge == nil {
 		return nil, fmt.Errorf("remote device %q is unavailable", e.peerID)
@@ -413,9 +423,17 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		},
 	}
 	var dispatchErr error
+	usedSendTurn := false
+	retriedAfterUnknown := false
 	if req.IsFollowUp && wasStarted {
-		if dispatchErr = e.bridge.SendTurn(ctx, e.peerID, req); dispatchErr != nil && strings.Contains(dispatchErr.Error(), "unknown remote agent task") {
-			dispatchErr = e.bridge.StartTurn(ctx, e.peerID, req, callbacks)
+		usedSendTurn = true
+		if dispatchErr = e.bridge.SendTurn(ctx, e.peerID, req); dispatchErr != nil && isUnknownRemoteTaskError(dispatchErr.Error()) {
+			usedSendTurn = false
+			retriedAfterUnknown = true
+			e.EvictTask(taskID)
+			startReq := req
+			startReq.IsFollowUp = false
+			dispatchErr = e.bridge.StartTurn(ctx, e.peerID, startReq, callbacks)
 		}
 	} else {
 		dispatchErr = e.bridge.StartTurn(ctx, e.peerID, req, callbacks)
@@ -458,6 +476,10 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				if req.OnStatus != nil {
 					req.OnStatus(evt.Status)
 				}
+			case RemoteEventNotice:
+				if req.OnNotice != nil {
+					req.OnNotice(evt.NoticeCode, evt.Text, evt.NoticeDetails)
+				}
 			case RemoteEventDone:
 				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" && req.OnCheckpoint != nil {
 					req.OnCheckpoint(ckpt)
@@ -476,6 +498,20 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				}
 				return &harness.TurnResult{BotID: req.Bot.ID, SessionID: evt.SessionID, Text: text, Tools: finalTools, DurationMs: evt.DurationMs, Usage: usage}, nil
 			case RemoteEventError:
+				if usedSendTurn && !retriedAfterUnknown && isUnknownRemoteTaskError(evt.Error) {
+					usedSendTurn = false
+					retriedAfterUnknown = true
+					e.EvictTask(taskID)
+					chunkBuf.Reset()
+					tools = nil
+					startReq := req
+					startReq.IsFollowUp = false
+					if startErr := e.bridge.StartTurn(ctx, e.peerID, startReq, callbacks); startErr != nil {
+						failed = true
+						return buildPartial(), startErr
+					}
+					continue
+				}
 				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" && req.OnCheckpoint != nil {
 					req.OnCheckpoint(ckpt)
 				}

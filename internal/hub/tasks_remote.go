@@ -9,12 +9,14 @@ import (
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -374,17 +376,159 @@ type remoteTaskReceiptMeta struct {
 	projectMemoryInjected    bool
 }
 
+func (h *Hub) emitTaskNotice(taskID, botID, code, message string, details map[string]any) {
+	if h == nil || h.store == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	code = strings.TrimSpace(code)
+	message = strings.TrimSpace(message)
+	if taskID == "" || code == "" || message == "" {
+		return
+	}
+	detailsKey := ""
+	if len(details) > 0 {
+		if b, err := json.Marshal(details); err == nil {
+			detailsKey = string(b)
+		}
+	}
+	dedupKey := code + "|" + detailsKey
+	h.tasksMu.Lock()
+	if len(h.tasks) > maxTaskFrozenSysPrompts {
+		for id, st := range h.tasks {
+			if id == taskID || st == nil || st.run != nil || len(st.emittedNotices) == 0 {
+				continue
+			}
+			st.emittedNotices = nil
+			h.gcTaskStateLocked(id)
+			if len(h.tasks) <= maxTaskFrozenSysPrompts {
+				break
+			}
+		}
+	}
+	st := h.taskStateLocked(taskID)
+	if st.emittedNotices == nil {
+		st.emittedNotices = make(map[string]struct{}, 4)
+	}
+	if _, exists := st.emittedNotices[dedupKey]; exists {
+		h.tasksMu.Unlock()
+		return
+	}
+	st.emittedNotices[dedupKey] = struct{}{}
+	h.tasksMu.Unlock()
+
+	payload := map[string]any{
+		"code":    code,
+		"message": message,
+	}
+	if len(details) > 0 {
+		payload["details"] = details
+	}
+	if ev, err := h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventNotice, payload); err == nil {
+		h.broadcast(Event{Type: "task_event", BotID: botID, Payload: ev})
+	}
+}
+
+type remoteTaskEnvPayload struct {
+	userEnv          map[string]string
+	sensitiveEnvKeys []string
+	vaultSecrets     []string
+	setupCommand     string
+}
+
+func (h *Hub) prepareRemoteTaskEnvAndSetup(task *state.BotTask, bot config.BotConfig, req TaskSpawnRequest, brainNodeID string, nodeInfo node.NodeInfo, isMeshExec bool) remoteTaskEnvPayload {
+	var out remoteTaskEnvPayload
+	if h == nil || task == nil {
+		return out
+	}
+	vaultEnv, missingRefs, vaultErr := h.ResolveExecutionVaultEnvForTarget(bot, req.EnvRefs, task.ID, brainNodeID)
+	if vaultErr != nil {
+		details := map[string]any{}
+		if len(missingRefs) > 0 {
+			details["refs"] = missingRefs
+		}
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeVaultUnavailable, "Vault is unavailable; configured environment variable references could not be injected.", details)
+	} else if len(missingRefs) > 0 {
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeVaultEnvRefMissing, fmt.Sprintf("Some Vault environment variable references are missing or unauthorized for node %q: %s", brainNodeID, strings.Join(missingRefs, ", ")), map[string]any{"refs": missingRefs, "nodeId": brainNodeID})
+	}
+
+	rawUserEnv := make(map[string]string, len(vaultEnv)+len(bot.Env))
+	sensitiveSet := make(map[string]struct{}, len(vaultEnv))
+	for k, v := range vaultEnv {
+		if k == "" {
+			continue
+		}
+		rawUserEnv[k] = v
+		if v != "" {
+			sensitiveSet[k] = struct{}{}
+		}
+	}
+	for k, v := range bot.Env {
+		if k == "" {
+			continue
+		}
+		rawUserEnv[k] = v
+		delete(sensitiveSet, k)
+	}
+
+	filteredUserEnv, blockedKeys := config.FilterRemoteUserEnv(rawUserEnv)
+	clear(rawUserEnv)
+	if len(blockedKeys) > 0 {
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteEnvKeysBlocked, fmt.Sprintf("Blocked restricted remote environment variable(s): %s", strings.Join(blockedKeys, ", ")), map[string]any{"keys": blockedKeys})
+	}
+
+	var sensitiveKeys []string
+	var vaultSecrets []string
+	for k := range sensitiveSet {
+		if v, ok := filteredUserEnv[k]; ok && v != "" {
+			sensitiveKeys = append(sensitiveKeys, k)
+			vaultSecrets = append(vaultSecrets, v)
+		}
+	}
+	if len(sensitiveKeys) > 1 {
+		sort.Strings(sensitiveKeys)
+	}
+
+	setupCmd := firstNonEmptyTrimmed(req.RuntimeSetupCommand, bot.SetupCommand)
+
+	// Check known WS capabilities before dispatching.
+	// Never transmit secrets to a WS node that explicitly lacks CapNodeRemoteEnv.
+	knownCaps := len(nodeInfo.Capabilities) > 0
+	if !isMeshExec || knownCaps {
+		if len(filteredUserEnv) > 0 && !nodeInfo.HasCapability(protocol.CapNodeRemoteEnv) {
+			h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteNodeEnvUnsupported, fmt.Sprintf("Remote node %q does not support remote environment variable injection; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
+			clear(filteredUserEnv)
+			filteredUserEnv = nil
+			sensitiveKeys = nil
+		}
+		if setupCmd != "" && !nodeInfo.HasCapability(protocol.CapNodeRemoteSetup) {
+			h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteSetupSkippedUnsupported, fmt.Sprintf("Remote node %q does not support remote setup commands; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
+			setupCmd = ""
+		}
+	}
+
+	out.userEnv = filteredUserEnv
+	out.sensitiveEnvKeys = sensitiveKeys
+	out.vaultSecrets = vaultSecrets
+	out.setupCommand = setupCmd
+	return out
+}
+
 func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask, bot config.BotConfig, permMode, hubURL string, extraEnv map[string]string, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, isFollowUp bool, dispatchSeq int64, excludeEventSeqs map[int64]bool) (*harness.TurnResult, remoteTaskReceiptMeta, error) {
 	brainNodeID := strings.TrimSpace(task.DeviceID)
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
 	if hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" {
 		brainNodeID = strings.TrimSpace(placementRec.Decision.BrainPeerID)
 	}
-	if _, err := h.validateRemoteAgentNode(brainNodeID); err != nil {
+	nodeInfo, err := h.validateRemoteAgentNode(brainNodeID)
+	if err != nil {
 		return nil, remoteTaskReceiptMeta{}, err
 	}
 	bridge, existed := h.getOrCreateRemoteBridge(task.ID, brainNodeID, bot, permMode, dispatchSeq)
 	remoteExec := h.remoteExecutorForExecution(brainNodeID)
+	_, isMeshExec := remoteExec.(*execplane.MeshRemoteExecutor)
+	envPayload := h.prepareRemoteTaskEnvAndSetup(task, bot, req, brainNodeID, nodeInfo, isMeshExec)
+	defer clear(envPayload.userEnv)
 	if !existed || !bridge.hasStartedOnNode() {
 		if tracker, ok := remoteExec.(meshRemoteTaskTracker); ok {
 			tracker.EvictTask(task.ID)
@@ -486,19 +630,38 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	remoteBot.Workspace = ""
 	remoteBot.Env = nil
 	remoteBot.SetupCommand = ""
+	rawOnText := func(chunk string) {
+		bridge.markStartedOnNode()
+		if progressTracker != nil {
+			progressTracker.onText(chunk)
+		}
+		if chunk != "" {
+			h.markTaskInitialRead(task, activeRun)
+			streamer.AppendText(chunk)
+		}
+		if req.OnText != nil {
+			req.OnText(chunk)
+		}
+	}
+	wrappedRedactOpts, finalizeRedaction := harness.WrapRunOptionsWithRedaction(harness.RunOptions{
+		RedactSecrets: envPayload.vaultSecrets,
+		OnText:        rawOnText,
+	})
+	sentUserEnv := len(envPayload.userEnv) > 0
+	sentSetupCmd := strings.TrimSpace(envPayload.setupCommand) != ""
 	turnReq := execplane.TurnRequest{
-		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: remoteBot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv,
-		OnText: func(chunk string) {
-			bridge.markStartedOnNode()
-			if progressTracker != nil {
-				progressTracker.onText(chunk)
+		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: remoteBot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv, UserEnv: envPayload.userEnv, SensitiveEnvKeys: envPayload.sensitiveEnvKeys, SetupCommand: envPayload.setupCommand,
+		OnText: wrappedRedactOpts.OnText,
+		OnNotice: func(code, message string, details map[string]any) {
+			redactedMsg := harness.RedactString(message, envPayload.vaultSecrets)
+			h.emitTaskNotice(task.ID, task.BotID, code, redactedMsg, details)
+		},
+		OnRemoteCaps: func(caps []string) {
+			if sentUserEnv && !slices.Contains(caps, protocol.CapNodeRemoteEnv) {
+				h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteNodeEnvUnsupported, fmt.Sprintf("Remote node %q did not confirm remote environment variable support; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
 			}
-			if chunk != "" {
-				h.markTaskInitialRead(task, activeRun)
-				streamer.AppendText(chunk)
-			}
-			if req.OnText != nil {
-				req.OnText(chunk)
+			if sentSetupCmd && !slices.Contains(caps, protocol.CapNodeRemoteSetup) {
+				h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeRemoteSetupSkippedUnsupported, fmt.Sprintf("Remote node %q did not confirm remote setup command support; upgrade the node to enable it.", brainNodeID), map[string]any{"nodeId": brainNodeID})
 			}
 		},
 		OnToolUse: func(toolName string) {
@@ -587,6 +750,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 			res, err = remoteExec.RunTurn(turnCtx, turnReq)
 		}
 	}
+	res, err = finalizeRedaction(res, err)
 	if activeRun != nil {
 		if err == nil {
 			h.markTaskAllPendingRead(task, activeRun)

@@ -93,6 +93,20 @@ const (
 	CapNodeWorktrees          = "node.worktrees"
 	CapNodeExecPlane          = "node.execplane"
 	CapNodeSelfUpdate         = "node.self_update"
+	CapNodeRemoteEnv          = "node.remote_env"
+	CapNodeRemoteSetup        = "node.remote_setup"
+)
+
+const (
+	NoticeVaultUnavailable              = "vault_unavailable"
+	NoticeVaultEnvRefMissing            = "vault_env_ref_missing"
+	NoticeRemoteEnvKeysBlocked          = "remote_env_keys_blocked"
+	NoticeRemoteNodeEnvUnsupported      = "remote_node_env_unsupported"
+	NoticeRemoteSetupSkippedPlanMode    = "remote_setup_skipped_plan_mode"
+	NoticeRemoteSetupSkippedNoExecPerm  = "remote_setup_skipped_no_exec_perm"
+	NoticeRemoteSetupSkippedUnsupported = "remote_setup_skipped_unsupported"
+	NoticeRemoteSetupSkippedScratchDir  = "remote_setup_skipped_scratch_dir"
+	NoticeRemoteSetupFailed             = "remote_setup_failed"
 )
 const (
 	CapDaemonLocalNode = "daemon.local_node"

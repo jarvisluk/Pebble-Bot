@@ -5,9 +5,12 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/worktree"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +33,7 @@ type remoteAgentTask struct {
 	bot                                                                                        config.BotConfig
 	harnessKind, workdir, baseWorkdir, isolation, worktreePath, baseRef, scratchDir, mcpHubURL string
 	extraEnv                                                                                   map[string]string
-	permissionMode, systemPromptAppend                                                         string
+	permissionMode, systemPromptAppend, setupCommand                                           string
 	turnMu, mu                                                                                 sync.Mutex
 	running, inTurn, cancelled                                                                 bool
 	lastActiveAt                                                                               time.Time
@@ -465,6 +468,72 @@ func (a *Agent) sendAgentErrorWithErr(taskID string, dispatchSeq int64, err erro
 	}
 	a.sendAgentWSFrame(FrameAgentEvent, evt, true)
 }
+func (a *Agent) sendAgentNotice(taskID string, dispatchSeq int64, code, message string, details map[string]any) {
+	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: taskID, DispatchSeq: dispatchSeq, Type: AgentEventNotice, Code: code, Text: message, Details: details}, false)
+}
+func (a *Agent) runtimeBootstrapManager() *runtimeenv.BootstrapManager {
+	a.bootstrapOnce.Do(func() {
+		sd, _ := a.worktreeStateDir()
+		a.bootstrapMgr = runtimeenv.NewBootstrapManager(sd)
+	})
+	return a.bootstrapMgr
+}
+func managedDirEntrySegment(stateDir, wtPath string) (string, bool) {
+	clean := worktree.EvalCleanPath(wtPath)
+	if clean == "" {
+		return "", false
+	}
+	for _, sub := range []string{"worktrees", "task-dirs"} {
+		root := worktree.EvalCleanPath(filepath.Join(stateDir, sub))
+		if root == "" || clean == root || !worktree.IsPathWithinDir(root, clean) {
+			continue
+		}
+		rel, err := filepath.Rel(root, clean)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		seg, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if seg != "" {
+			return seg, true
+		}
+	}
+	return "", false
+}
+func (a *Agent) validateIsolatedWorktreeDir(taskID, isolation, wtPath string) error {
+	iso := strings.ToLower(strings.TrimSpace(isolation))
+	isIsolated := iso == worktree.IsolationWorktree || iso == worktree.IsolationTempDir
+	wtPath = strings.TrimSpace(wtPath)
+	if !isIsolated && wtPath == "" {
+		return nil
+	}
+	if wtPath == "" {
+		return errors.New("isolated task workspace was removed or missing")
+	}
+	stateDir, serr := a.worktreeStateDir()
+	if serr != nil {
+		return serr
+	}
+	if err := a.validateManagedDirPath(stateDir, wtPath); err != nil {
+		return err
+	}
+	seg, ok := managedDirEntrySegment(stateDir, wtPath)
+	if !ok {
+		return fmt.Errorf("path %q is outside node managed worktree directory", wtPath)
+	}
+	if expected := worktree.SanitizeSegment(strings.TrimSpace(taskID)); expected != "" && seg != expected {
+		return fmt.Errorf("worktree path %q does not belong to task %q", wtPath, taskID)
+	}
+	info, statErr := os.Stat(wtPath)
+	if statErr != nil || !info.IsDir() {
+		return fmt.Errorf("isolated worktree directory %q is missing", wtPath)
+	}
+	if iso == worktree.IsolationWorktree {
+		if _, gErr := os.Stat(filepath.Join(wtPath, ".git")); gErr != nil {
+			return fmt.Errorf("isolated worktree directory %q is not a valid git worktree", wtPath)
+		}
+	}
+	return nil
+}
 func sanitizeTaskSegment(id string) string {
 	var b strings.Builder
 	for _, r := range id {
@@ -837,6 +906,12 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	var baseWorkdir, scratchDir string
 	var err error
 	isolation, wtPath := strings.ToLower(strings.TrimSpace(req.Isolation)), strings.TrimSpace(req.WorktreePath)
+	if isolation == worktree.IsolationWorktree || isolation == worktree.IsolationTempDir {
+		if err := a.validateIsolatedWorktreeDir(taskID, isolation, wtPath); err != nil {
+			a.sendAgentError(taskID, req.DispatchSeq, err.Error())
+			return
+		}
+	}
 	if wtPath != "" && strings.TrimSpace(req.WorkspaceID) == "" && strings.TrimSpace(req.Workdir) == "" {
 		baseWorkdir = ""
 	} else {
@@ -852,20 +927,9 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	}
 	execDir := baseWorkdir
 	if wtPath != "" {
-		stateDir, serr := a.worktreeStateDir()
-		if serr != nil {
-			cleanupEarlyScratch()
-			a.sendAgentError(taskID, req.DispatchSeq, serr.Error())
-			return
-		}
-		if err := a.validateManagedDirPath(stateDir, wtPath); err != nil {
+		if err := a.validateIsolatedWorktreeDir(taskID, isolation, wtPath); err != nil {
 			cleanupEarlyScratch()
 			a.sendAgentError(taskID, req.DispatchSeq, err.Error())
-			return
-		}
-		if info, statErr := os.Stat(wtPath); statErr != nil || !info.IsDir() {
-			cleanupEarlyScratch()
-			a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("isolated worktree directory %q is missing", wtPath))
 			return
 		}
 		execDir = worktree.EffectiveExecDir(wtPath, isolation, baseWorkdir, wtPath)
@@ -907,7 +971,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 			}
 		}
 	}
-	task := &remoteAgentTask{taskID: taskID, bot: bot, harnessKind: runner.Kind(), workdir: workdir, baseWorkdir: baseWorkdir, isolation: isolation, worktreePath: wtPath, baseRef: strings.TrimSpace(req.BaseRef), scratchDir: scratchDir, mcpHubURL: mcpHubURL, extraEnv: filteredExtraEnv, permissionMode: effectiveMode, systemPromptAppend: sysPromptAppend, lastActiveAt: time.Now(), sessionID: strings.TrimSpace(req.SessionID), latestDispatchSeq: req.DispatchSeq}
+	task := &remoteAgentTask{taskID: taskID, bot: bot, harnessKind: runner.Kind(), workdir: workdir, baseWorkdir: baseWorkdir, isolation: isolation, worktreePath: wtPath, baseRef: strings.TrimSpace(req.BaseRef), scratchDir: scratchDir, mcpHubURL: mcpHubURL, extraEnv: filteredExtraEnv, permissionMode: effectiveMode, systemPromptAppend: sysPromptAppend, setupCommand: strings.TrimSpace(req.SetupCommand), lastActiveAt: time.Now(), sessionID: strings.TrimSpace(req.SessionID), latestDispatchSeq: req.DispatchSeq}
 	a.pruneIdleTasks(time.Now())
 	var replaced *remoteAgentTask
 	var prevCancel context.CancelFunc
@@ -934,7 +998,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		replaced.cleanupScratch()
 	}
 	prompt := buildRemotePrompt(req.Prompt, req.ContextSummary, contextPaths)
-	a.executeAgentTurn(task, runner, prompt, effectiveMode, req.TimeoutSec, nil, req.DispatchSeq)
+	a.executeAgentTurn(task, runner, prompt, effectiveMode, req.TimeoutSec, nil, req.UserEnv, req.SensitiveEnvKeys, req.DispatchSeq)
 }
 func (a *Agent) handleAgentSend(req AgentSendRequest) {
 	taskID := strings.TrimSpace(req.TaskID)
@@ -951,6 +1015,18 @@ func (a *Agent) handleAgentSend(req AgentSendRequest) {
 	if task == nil {
 		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("unknown remote task %q", taskID))
 		return
+	}
+	if task.isolation == worktree.IsolationWorktree || task.isolation == worktree.IsolationTempDir || strings.TrimSpace(task.worktreePath) != "" {
+		if err := a.validateIsolatedWorktreeDir(task.taskID, task.isolation, task.worktreePath); err != nil {
+			a.tasksMu.Lock()
+			if a.tasks[taskID] == task {
+				delete(a.tasks, taskID)
+			}
+			a.tasksMu.Unlock()
+			task.cleanupScratch()
+			a.sendAgentError(taskID, req.DispatchSeq, err.Error())
+			return
+		}
 	}
 	reg, _ := a.ensureHarnessRegistry()
 	runner, err := reg.Get(task.harnessKind)
@@ -976,7 +1052,7 @@ func (a *Agent) handleAgentSend(req AgentSendRequest) {
 	}
 	reqMode := cmp.Or(strings.TrimSpace(req.PermissionMode), task.permissionMode)
 	effectiveMode := IntersectPermissionMode(reqMode, a.snapshotMaxPermissionMode())
-	a.executeAgentTurn(task, runner, req.Prompt, effectiveMode, req.TimeoutSec, req.ExtraEnv, req.DispatchSeq)
+	a.executeAgentTurn(task, runner, req.Prompt, effectiveMode, req.TimeoutSec, req.ExtraEnv, req.UserEnv, req.SensitiveEnvKeys, req.DispatchSeq)
 }
 func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 	taskID := strings.TrimSpace(req.TaskID)
@@ -1055,9 +1131,22 @@ func effectiveRemoteTurnTimeoutSec(requestedSec, botTimeoutSec int, permMode str
 	zzSet(mode != "" && mode != config.PermissionModeAuto && timeoutSec < minInteractiveRemoteTimeoutSec, &timeoutSec, minInteractiveRemoteTimeoutSec)
 	return timeoutSec
 }
-func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string, dispatchSeq int64) {
+func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string, turnUserEnvIn map[string]string, turnSensitiveKeys []string, dispatchSeq int64) {
 	task.turnMu.Lock()
 	defer task.turnMu.Unlock()
+	turnUserEnv, blockedUserEnvKeys := config.FilterRemoteUserEnv(turnUserEnvIn)
+	defer func() {
+		clear(turnUserEnv)
+		clear(turnUserEnvIn)
+	}()
+	var redactSecrets []string
+	if len(turnSensitiveKeys) > 0 && len(turnUserEnv) > 0 {
+		for _, k := range turnSensitiveKeys {
+			if v := turnUserEnv[k]; v != "" {
+				redactSecrets = append(redactSecrets, v)
+			}
+		}
+	}
 	a.tasksMu.Lock()
 	curRegistered := a.tasks[task.taskID]
 	a.tasksMu.Unlock()
@@ -1167,7 +1256,44 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	}
 	botCopy := task.bot
 	botCopy.PermissionMode, botCopy.TimeoutSec = effectiveMode, timeoutSec
+	botCopy.Env = turnUserEnv
 	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventStatus, Status: "running"}, false)
+	if len(blockedUserEnvKeys) > 0 {
+		a.sendAgentNotice(task.taskID, dispatchSeq, protocol.NoticeRemoteEnvKeysBlocked, fmt.Sprintf("Blocked restricted remote environment variable(s): %s", strings.Join(blockedUserEnvKeys, ", ")), map[string]any{"keys": blockedUserEnvKeys})
+	}
+	if setupCmd := strings.TrimSpace(task.setupCommand); setupCmd != "" {
+		prioTier, _ := a.snapshotPriority()
+		switch {
+		case protocol.EffectivePriorityTier(prioTier) == protocol.PeerPriorityClientOnly:
+			a.sendAgentNotice(task.taskID, dispatchSeq, protocol.NoticeRemoteSetupSkippedNoExecPerm, "Skipped remote setup command because this node is client_only.", nil)
+		case !a.hasPerm(PermExec):
+			a.sendAgentNotice(task.taskID, dispatchSeq, protocol.NoticeRemoteSetupSkippedNoExecPerm, "Skipped remote setup command because exec permission is not enabled on the target node.", nil)
+		case effectiveMode == config.PermissionModePlan:
+			a.sendAgentNotice(task.taskID, dispatchSeq, protocol.NoticeRemoteSetupSkippedPlanMode, "Skipped remote setup command because effective permission mode is plan.", nil)
+		case task.scratchDir != "":
+			a.sendAgentNotice(task.taskID, dispatchSeq, protocol.NoticeRemoteSetupSkippedScratchDir, "Skipped remote setup command because the task is running in a temporary scratch directory without an authorized workspace.", nil)
+		default:
+			wdSum := sha256.Sum256([]byte(task.workdir))
+			stampBotID := botCopy.ID + "-" + hex.EncodeToString(wdSum[:6])
+			if _, bErr := a.runtimeBootstrapManager().EnsureReady(turnCtx, runtimeenv.BootstrapRequest{
+				BotID:         stampBotID,
+				Workdir:       task.workdir,
+				SetupCommand:  setupCmd,
+				ExtraEnv:      turnUserEnv,
+				RedactSecrets: redactSecrets,
+			}); bErr != nil {
+				redactedErr := harness.RedactString(bErr.Error(), redactSecrets)
+				a.sendAgentNotice(task.taskID, dispatchSeq, protocol.NoticeRemoteSetupFailed, fmt.Sprintf("Remote setup command failed: %s", redactedErr), map[string]any{"error": redactedErr})
+				if strings.EqualFold(extraEnv["PEBBLE_TASK_KIND"], "routine") {
+					if isCurrentTurn() {
+						ckptRef := a.captureRemoteTaskCheckpoint(task)
+						a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventError, CheckpointRef: ckptRef, Error: redactedErr}, true)
+					}
+					return
+				}
+			}
+		}
+	}
 	effectivePrompt := prompt
 	const agentChunkBatchDelay = 30 * time.Millisecond
 	const agentChunkBatchBytes = 512
@@ -1194,8 +1320,8 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventChunk, Chunk: text}, false)
 	}
 	defer flushChunks()
-	res, err := runner.RunTurn(turnCtx, harness.RunOptions{
-		Bot: botCopy, Prompt: effectivePrompt, SessionID: sessionID, PermissionMode: effectiveMode, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: botCopy.WorkspaceSandbox, SystemPromptAppend: task.systemPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv,
+	res, err := harness.RunTurnWithRedaction(turnCtx, runner, harness.RunOptions{
+		Bot: botCopy, Prompt: effectivePrompt, SessionID: sessionID, PermissionMode: effectiveMode, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: botCopy.WorkspaceSandbox, SystemPromptAppend: task.systemPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: redactSecrets,
 		OnText: func(chunk string) {
 			if chunk == "" || !isCurrentTurn() {
 				return
@@ -1262,7 +1388,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		if !isCurrentTurn() {
 			return
 		}
-		msg := err.Error()
+		msg := harness.RedactString(err.Error(), redactSecrets)
 		zzSet(errors.Is(err, context.Canceled), &msg, "task cancelled")
 		ckptRef := a.captureRemoteTaskCheckpoint(task)
 		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventError, CheckpointRef: ckptRef, Error: msg}, true)

@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/update"
 	"bot-hub/internal/worktree"
@@ -109,6 +110,8 @@ func DefaultIdentity() (id, name string) {
 type Agent struct {
 	nodeID, baseURL, hostname, homeDir, stateDir          string
 	wtLocker                                              *worktree.Locker
+	bootstrapOnce                                         sync.Once
+	bootstrapMgr                                          *runtimeenv.BootstrapManager
 	client                                                *http.Client
 	onState                                               func()
 	onWorkspacesChanged                                   func([]NodeWorkspace)
@@ -819,7 +822,7 @@ func (a *Agent) capabilities() []string {
 		}
 	}
 	if a.hasPerm(PermAgent) {
-		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeWorktrees)
+		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeWorktrees, protocol.CapNodeRemoteEnv, protocol.CapNodeRemoteSetup)
 	}
 	if a.hasPerm(PermFiles) {
 		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)

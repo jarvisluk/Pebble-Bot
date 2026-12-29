@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"bot-hub/internal/worktree"
@@ -66,6 +67,7 @@ type TaskSpawnRequest struct {
 	MCPRole                                 string                `json:"mcpRole,omitempty"`
 	TimeoutSec                              int                   `json:"timeoutSec,omitempty"`
 	EnvRefs                                 []string              `json:"envRefs,omitempty"`
+	RuntimeSetupCommand                     string                `json:"runtimeSetupCommand,omitempty"`
 	ExtraEnv                                map[string]string     `json:"-"`
 	Attachments                             []harness.Attachment  `json:"-"`
 	Hop                                     int                   `json:"hop,omitempty"`
@@ -176,6 +178,7 @@ type taskRuntimeState struct {
 	op                string
 	opDone            chan struct{}
 	clientMsgInFlight map[string]chan struct{}
+	emittedNotices    map[string]struct{}
 }
 
 func (s *taskRuntimeState) isEmpty() bool {
@@ -188,7 +191,8 @@ func (s *taskRuntimeState) isEmpty() bool {
 		s.remoteBridge == nil &&
 		s.op == "" &&
 		s.opDone == nil &&
-		len(s.clientMsgInFlight) == 0)
+		len(s.clientMsgInFlight) == 0 &&
+		len(s.emittedNotices) == 0)
 }
 
 func (h *Hub) taskStateLocked(taskID string) *taskRuntimeState {
@@ -1575,7 +1579,7 @@ type taskWakeSpec struct {
 func buildWakeTaskSpawnRequest(latest state.BotTask, prompt string) TaskSpawnRequest {
 	return TaskSpawnRequest{
 		BotID: latest.BotID, Kind: latest.Kind, Title: latest.Title, Prompt: prompt,
-		DeviceID: latest.DeviceID, WorkspaceID: latest.WorkspaceID, Isolation: latest.Isolation,
+		DeviceID: latest.DeviceID, WorkspaceID: latest.WorkspaceID, ProjectID: latest.ProjectID, Isolation: latest.Isolation,
 		RippleID: latest.RippleID, Alias: latest.Alias, Role: latest.Role, GroupName: latest.GroupName,
 		Harness: latest.Harness, Model: latest.Model, PermissionMode: latest.PermissionMode,
 		Workdir: latest.Workdir, Delivery: latest.Delivery, ReplyToBotID: latest.ReplyToBotID,
@@ -1784,11 +1788,20 @@ func (h *Hub) wakeOrDeliverTask(ctx context.Context, taskID string, spec taskWak
 			return nil, SendReceipt{}, ErrHubClosed
 		}
 		if isRemoteAgentTask(latest.Kind, latest.DeviceID) {
-			if latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir {
-				return nil, SendReceipt{}, fmt.Errorf("isolation %q is not supported for remote device %q", latest.Isolation, latest.DeviceID)
-			}
-			if _, err := h.validateRemoteAgentNode(latest.DeviceID); err != nil {
+			info, err := h.validateRemoteAgentNode(latest.DeviceID)
+			if err != nil {
 				return nil, SendReceipt{}, err
+			}
+			if latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir {
+				if len(info.Capabilities) > 0 && !info.HasCapability(protocol.CapNodeWorktrees) {
+					return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", latest.DeviceID)}
+				}
+				if strings.TrimSpace(latest.WorktreePath) == "" {
+					if spec.allowDesktopRunning {
+						return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+					}
+					return nil, SendReceipt{}, errors.New("isolated task workspace was removed")
+				}
 			}
 		}
 		if !isRemoteAgentTask(latest.Kind, latest.DeviceID) && (latest.Isolation == state.TaskIsolationWorktree || latest.Isolation == state.TaskIsolationTempDir) {
@@ -2005,11 +2018,17 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		h.commitInboundAttachments(opts.MediaIDs, "", "")
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
-			return nil, SendReceipt{}, fmt.Errorf("isolation %q is not supported for remote device %q", task.Isolation, task.DeviceID)
-		}
-		if _, err := h.validateRemoteAgentNode(task.DeviceID); err != nil {
+		info, err := h.validateRemoteAgentNode(task.DeviceID)
+		if err != nil {
 			return nil, SendReceipt{}, err
+		}
+		if task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir {
+			if len(info.Capabilities) > 0 && !info.HasCapability(protocol.CapNodeWorktrees) {
+				return nil, SendReceipt{}, &protocol.UpgradeError{Code: protocol.ErrCodeNodeUpgradeRequired, RequiredCapability: protocol.CapNodeWorktrees, Message: fmt.Sprintf("remote node %q is outdated and does not support isolated worktrees", task.DeviceID)}
+			}
+			if strings.TrimSpace(task.WorktreePath) == "" {
+				return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
+			}
 		}
 	}
 	callerTaskID, callerBotID := callerTaskIDFromContext(ctx), callerBotIDFromContext(ctx)
@@ -4065,16 +4084,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	scopedTok := h.IssueScopedToken(ScopedTokenClaims{BotID: bot.ID, TaskID: task.ID, TaskKind: task.Kind, DeviceID: scopedDeviceID, Role: role, CanApprove: canApprove})
 	defer h.RevokeScopedToken(scopedTok)
 	if isRemoteBrain {
-		remoteSessionID, _, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
-		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
-			activeRun.mu.Lock()
-			if activeRun.divergenceNotice != "" && !activeRun.divergenceInjected {
-				activeRun.divergenceInjected = true
-				remotePrompt = activeRun.divergenceNotice + "\n\n" + remotePrompt
-			}
-			activeRun.mu.Unlock()
-		}
-		task.RuntimeSessionID = remoteSessionID
 		remoteEnv := make(map[string]string, len(req.ExtraEnv)+19)
 		if session, _, _, _ := h.GetBotBrowserInfo(bot.ID); session != "" {
 			remoteEnv["AGENT_BROWSER_SESSION"] = session
@@ -4128,7 +4137,41 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		delete(remoteEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
 		remoteAtts := h.EnsureAttachmentBlobs(ctx, attachments)
-		remoteRes, remoteMeta, remoteErr := h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
+		brainNodeID := strings.TrimSpace(task.DeviceID)
+		if hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" {
+			brainNodeID = strings.TrimSpace(placementRec.Decision.BrainPeerID)
+		}
+		var remoteRes *harness.TurnResult
+		var remoteMeta remoteTaskReceiptMeta
+		var remoteErr error
+		remoteFollowUp := isFollowUp
+		fatalSessionRetried := false
+		for {
+			remoteSessionID, remoteHandoffKind, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
+			if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+				activeRun.mu.Lock()
+				if activeRun.divergenceNotice != "" && !activeRun.divergenceInjected {
+					activeRun.divergenceInjected = true
+					remotePrompt = activeRun.divergenceNotice + "\n\n" + remotePrompt
+				}
+				activeRun.mu.Unlock()
+			}
+			task.RuntimeSessionID = remoteSessionID
+			remoteRes, remoteMeta, remoteErr = h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, remoteFollowUp, dispatchSeq, excludeEventSeqs)
+			if remoteErr != nil && !fatalSessionRetried && h.store != nil && (remoteHandoffKind == handoffDelta || isMissingRuntimeSessionError(remoteErr)) && remoteSessionID != "" && isFatalSessionError(remoteErr) {
+				b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)
+				if pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB); !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil, bot.Env).ModelChanged {
+					log.Printf("[tasks] remote runtime session %s for task=%s bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context", remoteSessionID, task.ID, bot.ID, bot.Harness, remoteErr)
+					fatalSessionRetried = true
+					_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: bot.Harness, RuntimeSessionID: "", LastSyncedSeq: 0, LastModel: bot.Model, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
+					task.RuntimeSessionID = ""
+					h.evictRemoteExecutorTask(brainNodeID, task.ID)
+					remoteFollowUp = false
+					continue
+				}
+			}
+			break
+		}
 		if remoteRes != nil {
 			harness.EnsureUsageCost(firstNonEmptyTrimmed(remoteRes.Model, bot.Model), &remoteRes.Usage)
 		}
@@ -4271,9 +4314,35 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			extraEnv[k] = v
 		}
 	}
-	vaultSecrets := h.injectVaultEnv(bot, req.EnvRefs, task.ID, extraEnv)
-	if task.Kind != state.TaskKindRoutine && strings.TrimSpace(bot.SetupCommand) != "" {
-		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", req.EnvRefs, false); bErr != nil {
+	vaultEnv, missingRefs, vaultErr := h.ResolveExecutionVaultEnvForTarget(bot, req.EnvRefs, task.ID, h.HostID())
+	if vaultErr != nil {
+		details := map[string]any{}
+		if len(missingRefs) > 0 {
+			details["refs"] = missingRefs
+		}
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeVaultUnavailable, "Vault is unavailable; configured environment variable references could not be injected.", details)
+	} else if len(missingRefs) > 0 {
+		h.emitTaskNotice(task.ID, task.BotID, protocol.NoticeVaultEnvRefMissing, fmt.Sprintf("Some Vault environment variable references are missing or unauthorized: %s", strings.Join(missingRefs, ", ")), map[string]any{"refs": missingRefs})
+	}
+	var vaultSecrets []string
+	for k, v := range vaultEnv {
+		if config.IsBlockedVaultEnvKey(k) {
+			continue
+		}
+		if _, hasLocalOverride := bot.Env[k]; hasLocalOverride {
+			continue
+		}
+		if _, alreadySet := extraEnv[k]; alreadySet {
+			continue
+		}
+		extraEnv[k] = v
+		if v != "" {
+			vaultSecrets = append(vaultSecrets, v)
+		}
+	}
+	localSetupCmd := firstNonEmptyTrimmed(req.RuntimeSetupCommand, bot.SetupCommand)
+	if task.Kind != state.TaskKindRoutine && localSetupCmd != "" {
+		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, req.RuntimeSetupCommand, req.EnvRefs, false); bErr != nil {
 			log.Printf("[pebble] runtime bootstrap warning for task %s (bot %s): %v", task.ID, bot.ID, bErr)
 		}
 	}

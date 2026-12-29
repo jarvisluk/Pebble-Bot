@@ -97,7 +97,7 @@ func mergeUniqueEnvRefs(botRefs, extraRefs []string) []string {
 }
 
 func (h *Hub) missingVaultEnvRefs(bot config.BotConfig, extraRefs []string) []string {
-	refs := mergeUniqueEnvRefs(bot.EnvRefs, extraRefs)
+	refs := mergeUniqueEnvRefs(h.customHarnessEnvRefs(bot.Harness), mergeUniqueEnvRefs(bot.EnvRefs, extraRefs))
 	if len(refs) == 0 {
 		return nil
 	}
