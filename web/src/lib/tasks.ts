@@ -385,8 +385,61 @@ export function upsertTaskList(list: BotTask[], task: BotTask): BotTask[] {
   return upsertSortedDescByTs(list, task, taskCreatedTs, mergeTaskPlacement);
 }
 export function isRippleActive(status?: string): boolean { return status === 'active' || status === 'paused'; } export function subBotAvatarSeed(task: Pick<BotTask, 'id' | 'botId' | 'alias'>): string { const key = (task.alias || task.id || '').trim(); return task.botId ? `${task.botId}:${key}` : key; } export function subBotLabel(task: BotTask): string { const alias = (task.alias || '').trim(); if (alias) return `@${alias}`; return taskDisplayTitle(task); }
-export function subBotComposerPlaceholder(task: Pick<BotTask, 'alias'> | null | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const alias = (task?.alias || '').trim(); if (alias) return t('subBotComposerPh', { name: `@${alias}` }); return t('subBotComposerPhDefault'); } export function resolveTakeoverTarget(
-  takeover?: Pick<TakeoverRequest, 'target' | 'deviceId'> | null,
+export function subBotComposerPlaceholder(task: Pick<BotTask, 'alias'> | null | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const alias = (task?.alias || '').trim(); if (alias) return t('subBotComposerPh', { name: `@${alias}` }); return t('subBotComposerPhDefault'); } export function normalizeTakeoverTarget(
+  rawTarget?: string | null,
+  originHostId?: string | null,
+  deviceId?: string | null,
+): string {
+  const raw = (rawTarget || '').trim();
+  const originRaw = (originHostId || '').trim();
+  const bareOrigin = originRaw.toLowerCase().startsWith('host:') ? originRaw.slice(5).trim() : originRaw;
+  const dev = (deviceId || '').trim();
+
+  const rewriteLocal = (candidate: string): string => {
+    const lower = candidate.toLowerCase();
+    if (lower === 'local') {
+      return bareOrigin ? `host:${bareOrigin}` : 'local';
+    }
+    if (lower.startsWith('local:virtual:')) {
+      const slot = candidate.slice('local:virtual:'.length).trim();
+      if (bareOrigin) return slot ? `host:${bareOrigin}:virtual:${slot}` : `host:${bareOrigin}:virtual`;
+      return candidate;
+    }
+    if (lower === 'local:virtual') {
+      return bareOrigin ? `host:${bareOrigin}:virtual` : candidate;
+    }
+    return candidate;
+  };
+
+  if (raw) {
+    const lower = raw.toLowerCase();
+    if (lower === 'local' && dev && dev.toLowerCase() !== 'local') {
+      return rewriteLocal(dev);
+    }
+    return rewriteLocal(raw);
+  }
+  if (dev) {
+    return rewriteLocal(dev);
+  }
+  return bareOrigin ? `host:${bareOrigin}` : 'local';
+}
+
+export function isExtremeTakeoverReason(reason?: string | null): boolean {
+  const text = (reason || '').trim();
+  if (!text) return false;
+  if (text.length > 260) return true;
+  let lines = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      lines += 1;
+      if (lines > 4) return true;
+    }
+  }
+  return false;
+}
+
+export function resolveTakeoverTarget(
+  takeover?: Pick<TakeoverRequest, 'target' | 'deviceId' | 'originHostId'> | null,
   task?: Pick<BotTask, 'deviceId' | 'placement'> | null,
 ): string {
   const candidates = [takeover?.target, takeover?.deviceId, task?.placement?.targetDeviceId, task?.deviceId];
@@ -398,9 +451,12 @@ export function subBotComposerPlaceholder(task: Pick<BotTask, 'alias'> | null | 
       sawLocal = true;
       continue;
     }
-    return trimmed;
+    return normalizeTakeoverTarget(trimmed, takeover?.originHostId);
   }
-  return sawLocal ? 'local' : 'local';
+  if (sawLocal || takeover?.originHostId) {
+    return normalizeTakeoverTarget('local', takeover?.originHostId);
+  }
+  return 'local';
 }
 
 function stripHostPrefix(raw: string): string {

@@ -27,7 +27,7 @@ import {
   requestElementFullscreen,
   unlockFullscreenKeyboard,
 } from '../lib/desktopFullscreen';
-import { matchesTakeoverTarget, resolveTakeoverDeviceName } from '../lib/tasks';
+import { isExtremeTakeoverReason, matchesTakeoverTarget, resolveTakeoverDeviceName } from '../lib/tasks';
 import { translate } from '../lib/i18n';
 import { useSoftKeyboard } from '../hooks/useSoftKeyboard';
 import { shouldShowTouchAccessoryBar } from '../lib/softKeyboard';
@@ -934,6 +934,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
     .join(' · ');
   const activeTakeoverReason = (activeTakeover?.reason || '').trim();
+  const activeTakeoverLongReason = isExtremeTakeoverReason(activeTakeoverReason);
   const activeTakeoverExpanded = Boolean(activeTakeover && expandedTakeoverId === activeTakeover.id);
   const effectiveRtt = rtt || control.controlRttMs;
   healthMetricsRef.current = { fps, rtt: effectiveRtt, bitrate: liveBitrateKbps || bitrateKbps };
@@ -1574,16 +1575,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
             {activeTakeover && (
               <div id="deskAlert" className={`d-pill top-alert takeover${activeTakeoverExpanded ? ' expanded' : ''}`}>
                 <div className="d-takeover-row">
-                  <button
-                    type="button"
-                    className="d-takeover-trigger"
-                    aria-expanded={activeTakeoverExpanded}
-                    title={activeTakeoverReason || activeTakeoverTitle}
-                    onClick={() => {
-                      if (!activeTakeoverReason) return;
-                      setExpandedTakeoverId((cur) => (cur === activeTakeover.id ? null : activeTakeover.id));
-                    }}
-                  >
+                  <div className="d-takeover-head">
                     <svg className="d-takeover-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M18 11V6a2 2 0 0 0-4 0v4" />
                       <path d="M14 10V4a2 2 0 0 0-4 0v6" />
@@ -1591,18 +1583,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                       <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
                     </svg>
                     <span className="d-takeover-title">{activeTakeoverTitle}</span>
-                    {!activeTakeoverExpanded && activeTakeoverReason && (
-                      <>
-                        <span className="d-takeover-sep" aria-hidden="true">·</span>
-                        <span id="deskAlertText" className="d-takeover-reason">{activeTakeoverReason}</span>
-                      </>
-                    )}
-                    {activeTakeoverReason && (
-                      <svg className="d-takeover-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M6 9l6 6 6-6" />
-                      </svg>
-                    )}
-                  </button>
+                  </div>
                   <button
                     type="button"
                     id="deskAlertBtn"
@@ -1622,8 +1603,22 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                     {t('resumeAI')}
                   </button>
                 </div>
-                {activeTakeoverExpanded && activeTakeoverReason && (
-                  <div id="deskAlertText" className="d-takeover-full text-wrap-word">{activeTakeoverReason}</div>
+                {activeTakeoverReason && (
+                  <div className="d-takeover-reason-wrap">
+                    <div id="deskAlertText" className={`d-takeover-reason${activeTakeoverLongReason && !activeTakeoverExpanded ? ' is-clamped' : ''}`}>
+                      {activeTakeoverReason}
+                    </div>
+                    {activeTakeoverLongReason && (
+                      <button
+                        type="button"
+                        className="d-takeover-toggle"
+                        aria-expanded={activeTakeoverExpanded}
+                        onClick={() => setExpandedTakeoverId((cur) => (cur === activeTakeover.id ? null : activeTakeover.id))}
+                      >
+                        {t(activeTakeoverExpanded ? 'collapse' : 'expand')}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

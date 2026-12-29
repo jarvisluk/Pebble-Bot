@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+  formatVaultAutoReuseText,
+  isVaultAutoReusedReceipt,
+  resolveCardActionLabel,
+  resolveSystemCardCopy,
+  resolveSystemFieldLabel,
+  resolveTakeoverBadge,
+  resolveTakeoverOpenDesktopInvocation,
+  resolveTakeoverTerminalState,
+} from './actionCardModel.ts';
+import { SUPPORTED_LANGS, translate } from './i18n.ts';
+import { classifyI18nKey } from './i18nNamespaces.ts';
+
+const FROZEN_KEYS = [
+  'secretReceiptVaultAuto',
+  'cardTakeoverBadge',
+  'cardTakeoverTitle',
+  'cardTakeoverOpenAction',
+  'cardTakeoverResolved',
+  'cardTakeoverRevoked',
+  'cardTakeoverSuperseded',
+  'cardTakeoverCancelled',
+  'cardFieldApp',
+];
+
+test('frozen 9-locale i18n keys exist across all locales and classify into core', () => {
+  for (const key of FROZEN_KEYS) {
+    assert.equal(classifyI18nKey(key), 'core', `${key} should belong to core namespace`);
+    for (const loc of SUPPORTED_LANGS) {
+      const val = translate(loc, key, { name: 'GitHub' });
+      assert.notEqual(val, key, `missing translation for ${key} in ${loc}`);
+      assert.ok(val.trim().length > 0, `empty translation for ${key} in ${loc}`);
+      if (key === 'secretReceiptVaultAuto') {
+        assert.ok(val.includes('GitHub'), `secretReceiptVaultAuto should interpolate {name} in ${loc}`);
+      }
+    }
+  }
+  assert.equal(translate('en', 'secretReceiptVaultAuto', { name: 'AWS' }), 'Auto-reused Vault · AWS');
+  assert.equal(translate('zh-CN', 'secretReceiptVaultAuto', { name: 'AWS' }), '已自动复用 Vault · AWS');
+  assert.equal(translate('zh-TW', 'secretReceiptVaultAuto', { name: 'AWS' }), '已自動復用 Vault · AWS');
+});
+
+test('vault auto-reuse receipt is distinguished from manual secret receipt', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+
+  const autoCard = {
+    id: 'rcpt_1',
+    kind: 'secret_receipt',
+    code: 'vault_auto_reused',
+    title: 'Fallback Title',
+    resultSummary: 'Binance Login',
+    status: 'confirmed',
+    resolvedActionId: 'saved',
+  };
+  const manualCard = {
+    id: 'rcpt_2',
+    kind: 'secret_receipt',
+    title: 'API Key',
+    status: 'confirmed',
+    resolvedActionId: 'saved',
+  };
+
+  assert.equal(isVaultAutoReusedReceipt(autoCard), true);
+  assert.equal(isVaultAutoReusedReceipt(manualCard), false);
+  assert.equal(formatVaultAutoReuseText(autoCard, tEn), 'Auto-reused Vault · Binance Login');
+  assert.equal(formatVaultAutoReuseText(autoCard, tZh), '已自动复用 Vault · Binance Login');
+  assert.equal(
+    formatVaultAutoReuseText({ title: 'Stripe Key', resultSummary: '' }, tEn),
+    'Auto-reused Vault · Stripe Key',
+  );
+});
+
+test('takeover_progress card localizes badge, title, App/Device fields, actions, and terminal outcomes', () => {
+  const tEn = (k) => translate('en', k);
+  const tZh = (k) => translate('zh-CN', k);
+
+  const pendingCard = {
+    id: 'card_to_1',
+    kind: 'info',
+    code: 'takeover_progress',
+    badge: 'Takeover · predator',
+    title: 'Human takeover required',
+    description: 'Scan the QR code in Chrome and approve the passkey prompt.\nClick Resume once the dashboard loads.',
+    fields: [
+      { label: 'Device', value: 'predator' },
+      { label: 'App', value: 'Google Chrome' },
+    ],
+    actions: [
+      {
+        id: 'open_desktop',
+        label: 'Take over',
+        kind: 'takeover_open_desktop',
+        style: 'primary',
+        payload: { target: 'local', originHostId: 'predator-a0c1', botId: 'forge' },
+      },
+    ],
+    status: 'pending',
+  };
+
+  const copyEn = resolveSystemCardCopy(pendingCard, tEn);
+  assert.equal(copyEn.badge, 'Takeover · predator');
+  assert.equal(copyEn.title, 'Human takeover required');
+  assert.equal(copyEn.description, pendingCard.description);
+  assert.equal(copyEn.isTakeover, true);
+
+  const copyZh = resolveSystemCardCopy(pendingCard, tZh);
+  assert.equal(copyZh.badge, '人工接管 · predator');
+  assert.equal(copyZh.title, '需要人工接管');
+  assert.equal(copyZh.description, pendingCard.description);
+
+  assert.equal(resolveTakeoverBadge({ badge: 'Mac mini' }, tZh), '人工接管 · Mac mini');
+  assert.equal(resolveTakeoverBadge({ badge: 'Takeover' }, tEn), 'Takeover');
+  assert.equal(resolveTakeoverBadge({ badge: '', actions: [{ id: 'a', label: 'Open', payload: { targetName: 'Studio' } }] }, tZh), '人工接管 · Studio');
+
+  assert.equal(resolveSystemFieldLabel('takeover_progress', 'App', tEn), 'App');
+  assert.equal(resolveSystemFieldLabel('takeover_progress', 'App', tZh), '应用');
+  assert.equal(resolveSystemFieldLabel('takeover_progress', 'Device', tZh), '设备');
+
+  assert.equal(resolveCardActionLabel(pendingCard.actions[0], tEn), 'Take over');
+  assert.equal(resolveCardActionLabel(pendingCard.actions[0], tZh), '前往接管');
+
+  assert.deepEqual(resolveTakeoverOpenDesktopInvocation(pendingCard.actions[0], { activeBotId: 'main' }), {
+    target: 'host:predator-a0c1',
+    botId: 'forge',
+  });
+  assert.deepEqual(
+    resolveTakeoverOpenDesktopInvocation(
+      { payload: { target: 'local:virtual:work' } },
+      { messageOriginHost: 'node-b', activeBotId: 'main' },
+    ),
+    { target: 'host:node-b:virtual:work', botId: 'main' },
+  );
+
+  assert.equal(resolveTakeoverTerminalState(pendingCard), null);
+  assert.deepEqual(
+    resolveTakeoverTerminalState({ code: 'takeover_progress', status: 'confirmed', resolvedActionId: 'resolved' }),
+    { key: 'cardTakeoverResolved', tone: 'confirmed' },
+  );
+  assert.deepEqual(
+    resolveTakeoverTerminalState({ code: 'takeover_progress', status: 'dismissed', resolvedActionId: 'revoked' }),
+    { key: 'cardTakeoverRevoked', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveTakeoverTerminalState({ code: 'takeover_progress', status: 'dismissed', resolvedActionId: 'superseded' }),
+    { key: 'cardTakeoverSuperseded', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveTakeoverTerminalState({ code: 'takeover_progress', status: 'dismissed', resolvedActionId: 'cancelled' }),
+    { key: 'cardTakeoverCancelled', tone: 'dismissed' },
+  );
+  assert.deepEqual(
+    resolveTakeoverTerminalState({ code: 'takeover_progress', status: 'superseded' }),
+    { key: 'cardTakeoverSuperseded', tone: 'dismissed' },
+  );
+});
+
+test('ActionCard wiring and non-truncating takeover banner CSS remain intact', () => {
+  const msgRowSrc = readFileSync(new URL('../components/chat/MessageRow.tsx', import.meta.url), 'utf8');
+  assert.ok(msgRowSrc.includes('onOpenDesktopTarget={onOpenDesktopTarget}'), 'MessageRow must pass onOpenDesktopTarget to ActionCard');
+
+  const actionCardSrc = readFileSync(new URL('../components/ActionCard.tsx', import.meta.url), 'utf8');
+  assert.ok(actionCardSrc.includes("act.kind === 'takeover_open_desktop'"), 'ActionCard must intercept takeover_open_desktop');
+  assert.ok(actionCardSrc.includes('sc-vault-auto-receipt'), 'ActionCard must render lightweight vault auto-reuse receipt');
+
+  const stageCss = readFileSync(new URL('../styles/features/stage.css', import.meta.url), 'utf8');
+  const toReasonRule = stageCss.match(/\.to-banner-reason\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(toReasonRule.includes('white-space: normal'), '.to-banner-reason must wrap lines');
+  assert.ok(toReasonRule.includes('word-break: break-word'), '.to-banner-reason must break long words');
+  assert.equal(toReasonRule.includes('nowrap'), false, '.to-banner-reason must not use nowrap');
+  assert.equal(toReasonRule.includes('ellipsis'), false, '.to-banner-reason must not use ellipsis');
+
+  const desktopCss = readFileSync(new URL('../styles/features/desktop-stage.css', import.meta.url), 'utf8');
+  const dReasonRule = desktopCss.match(/\.d-takeover-reason\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(dReasonRule.includes('white-space: normal'), '.d-takeover-reason must wrap lines');
+  assert.ok(dReasonRule.includes('word-break: break-word'), '.d-takeover-reason must break long words');
+  assert.equal(dReasonRule.includes('nowrap'), false, '.d-takeover-reason must not use nowrap');
+  assert.equal(dReasonRule.includes('ellipsis'), false, '.d-takeover-reason must not use ellipsis');
+});
