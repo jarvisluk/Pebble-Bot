@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"context"
@@ -223,38 +222,6 @@ func (h *Hub) HarnessSupportsCompact(kind string) bool {
 	}
 	return harness.SupportsCompact(r)
 }
-func (h *Hub) PreExpiryWarmHarnesses() []string {
-	var reg *harness.Registry
-	if h != nil && h.registry != nil {
-		reg = h.registry
-	} else {
-		reg = harness.NewDefaultRegistry(nil)
-	}
-	runners := reg.All()
-	defaultModels := make(map[string]string, len(runners))
-	if h != nil && h.cfg != nil {
-		h.lanesMu.RLock()
-		for _, r := range runners {
-			defaultModels[r.Kind()] = h.cfg.DefaultModelFor(r.Kind())
-		}
-		h.lanesMu.RUnlock()
-	}
-	out := make([]string, 0, len(runners))
-	for _, r := range runners {
-		if !harness.SupportsCompact(r) {
-			continue
-		}
-		kind := r.Kind()
-		defaultTarget := cachewindow.NormalizeTarget(kind, "", "", "")
-		configuredTarget := cachewindow.NormalizeTarget(kind, "", "", defaultModels[kind])
-		if cachewindow.HasDeterministicTTL(defaultTarget) ||
-			cachewindow.HasDeterministicTTL(configuredTarget) ||
-			(cachewindow.IsMultiProviderDefault(defaultTarget) && cachewindow.HasDeterministicTTL(cachewindow.NormalizeTarget(kind, "anthropic", "", ""))) {
-			out = append(out, kind)
-		}
-	}
-	return out
-}
 func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	kind = strings.TrimSpace(kind)
 	r, err := h.registry.Get(kind)
@@ -358,24 +325,40 @@ func (h *Hub) ValidateGlobalDefaultModel(ctx context.Context, defaultHarness, de
 	}
 	defaultHarness = strings.TrimSpace(defaultHarness)
 	zzIf(defaultHarness == "", func() { defaultHarness = h.DefaultHarness() })
-	effective := (&config.HubConfig{DefaultModel: defaultModel}).DefaultModelFor(defaultHarness)
+	effective := (&config.HubConfig{DefaultHarness: defaultHarness, DefaultModel: defaultModel}).DefaultModelFor(defaultHarness)
 	if effective == "" {
 		return fmt.Errorf("defaultModel %q does not apply to defaultHarness %q; set a compatible model or use --harness-model", defaultModel, defaultHarness)
 	}
 	return h.ValidateModelForHarness(ctx, defaultHarness, effective)
 }
 func (h *Hub) PreviewDefaultModelsImpact(nextDefaultModel string, nextPerHarness map[string]string) []string {
-	tmpCfg := &config.HubConfig{DefaultModel: strings.TrimSpace(nextDefaultModel), DefaultModels: nextPerHarness}
+	return h.PreviewDefaultModelsImpactForHarness(h.DefaultHarness(), nextDefaultModel, nextPerHarness)
+}
+func (h *Hub) PreviewDefaultModelsImpactForHarness(nextDefaultHarness, nextDefaultModel string, nextPerHarness map[string]string) []string {
+	effHarness := strings.TrimSpace(nextDefaultHarness)
+	if effHarness == "" {
+		effHarness = h.DefaultHarness()
+	}
+	tmpCfg := &config.HubConfig{DefaultHarness: effHarness, DefaultModel: strings.TrimSpace(nextDefaultModel), DefaultModels: nextPerHarness}
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	affected := make([]string, 0)
 	for _, id := range h.order {
 		lane := h.lanes[id]
-		if lane == nil || !lane.bot.ModelInherited {
+		if lane == nil {
 			continue
 		}
-		next := tmpCfg.DefaultModelFor(lane.bot.Harness)
-		zzIf(next != lane.bot.Model, func() { affected = append(affected, lane.bot.ID) })
+		targetHarness := lane.bot.Harness
+		if lane.bot.HarnessInherited {
+			targetHarness = effHarness
+		}
+		harnessChanged := targetHarness != lane.bot.Harness
+		modelChanged := false
+		if lane.bot.ModelInherited {
+			next := tmpCfg.DefaultModelFor(targetHarness)
+			modelChanged = next != lane.bot.Model
+		}
+		zzIf(harnessChanged || modelChanged, func() { affected = append(affected, lane.bot.ID) })
 	}
 	return affected
 }

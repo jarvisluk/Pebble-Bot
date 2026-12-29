@@ -24,7 +24,7 @@ func (n NodeInfo) ToPeerCapability() execplane.PeerCapability {
 	}
 	activeTasks := n.ActiveTaskCount
 	zzIf(len(n.ActiveTaskIDs) > activeTasks, func() { activeTasks = len(n.ActiveTaskIDs) })
-	return execplane.PeerCapability{PeerID: n.ID, Name: n.Name, IsLocal: false, Online: n.Connected && !n.Reconnecting, PriorityTier: tier, PriorityWeight: weight, OnBattery: n.OnBattery, ActiveTasks: activeTasks, RTTMs: n.RTTMs, Harnesses: harnesses, Workspaces: workspaces, RestrictWorkspaces: n.RestrictWorkspaces, HasDesktop: slices.Contains(n.Permissions, PermDesktop), HasShell: !isClientOnly && slices.Contains(n.Permissions, PermExec), HasAgent: !isClientOnly && wsCapable && slices.Contains(n.Permissions, PermAgent), HasEmbedding: !isClientOnly && len(n.EmbeddingModels) > 0, EmbeddingModels: append([]string(nil), n.EmbeddingModels...), EmbeddingWarm: n.EmbeddingWarm, Permissions: append([]string{}, n.Permissions...), PermsKnown: true}
+	return execplane.PeerCapability{PeerID: n.ID, Name: n.Name, IsLocal: false, Online: n.Connected && !n.Reconnecting, PriorityTier: tier, PriorityWeight: weight, OnBattery: n.OnBattery, ActiveTasks: activeTasks, RTTMs: n.RTTMs, Harnesses: harnesses, Workspaces: workspaces, RestrictWorkspaces: n.RestrictWorkspaces, HasDesktop: slices.Contains(n.Permissions, PermDesktop), HasShell: !isClientOnly && slices.Contains(n.Permissions, PermExec), HasAgent: !isClientOnly && wsCapable && slices.Contains(n.Permissions, PermAgent), HasEmbedding: !isClientOnly && len(n.EmbeddingModels) > 0, EmbeddingModels: append([]string(nil), n.EmbeddingModels...), EmbeddingWarm: n.EmbeddingWarm, Permissions: append([]string{}, n.Permissions...), PermsKnown: true, MaxPermissionMode: strings.TrimSpace(n.MaxPermissionMode)}
 }
 
 type RegistryBridge struct {
@@ -56,7 +56,12 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 			if cb.OnEvent == nil {
 				return
 			}
-			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath, NoticeCode: evt.Code, NoticeDetails: evt.Details})
+			var clampCopy *execplane.PermissionClampInfo
+			if evt.PermissionClamp != nil {
+				cp := *evt.PermissionClamp
+				clampCopy = &cp
+			}
+			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error, ErrorCode: evt.ErrorCode, ErrorPath: evt.ErrorPath, NoticeCode: evt.Code, NoticeDetails: evt.Details, PermissionClamp: clampCopy})
 		},
 		OnApproval: func(pCtx context.Context, pReq AgentApprovalRequest) (harness.PermissionResponse, error) {
 			if cb.OnApproval == nil {

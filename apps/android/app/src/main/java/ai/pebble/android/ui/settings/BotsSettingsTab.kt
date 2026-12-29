@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
+import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.isBotCustomHarness; import ai.pebble.android.data.resolveEffectiveBotHarness; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.pebbleFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,15 +96,28 @@ fun BotsSettingsTab(
             } else {
                 filteredBots.forEachIndexed { listIdx, (origIdx, bot) ->
                     if (listIdx > 0) CardDivider()
+                    val isCustomHarness = isBotCustomHarness(bot, store.settings)
                     val rawModel = bot.model.orEmpty().trim()
                     val isCustomModel = bot.modelInherited != true && rawModel.isNotEmpty()
-                    val modelLabel = if (isCustomModel) rawModel else store.t("botsFollowDefault")
-                    val hId = bot.harness.orEmpty().trim()
-                    val effectiveH = hId.ifEmpty { defaultHarness }
+                    val effectiveH = resolveEffectiveBotHarness(bot, store.settings).ifEmpty { defaultHarness }
                     val hLabel = if (effectiveH.isEmpty()) "" else (harnessTitles[effectiveH] ?: effectiveH)
+                    val effModel = resolveEffectiveBotModel(bot, store.settings)
                     val rawTarget = (bot.projectTarget ?: bot.desktopTarget).orEmpty().removePrefix("host:").trim()
                     val devLabel = if (rawTarget.isNotEmpty() && rawTarget != "local") (nodeNames[rawTarget] ?: rawTarget) else ""
-                    val metaParts = listOf(hLabel, modelLabel, devLabel).filter { it.isNotEmpty() }
+                    val engineModelPart = if (!isCustomHarness && !isCustomModel) {
+                        val cur = listOf(hLabel, effModel).filter { it.isNotEmpty() }.joinToString(" · ")
+                        if (cur.isNotEmpty()) store.t("followGlobalCurrent", mapOf("current" to cur)) else store.t("followGlobalDefault")
+                    } else {
+                        listOf(
+                            if (hLabel.isNotEmpty()) {
+                                if (isCustomHarness) "$hLabel (${store.t("botCustomHarnessOverride")})" else hLabel
+                            } else {
+                                ""
+                            },
+                            if (isCustomModel) rawModel else store.t("botsFollowDefault"),
+                        ).filter { it.isNotEmpty() }.joinToString(" · ")
+                    }
+                    val metaParts = listOf(engineModelPart, devLabel).filter { it.isNotEmpty() }
                     val isPrimary = bot.id == primaryId || bot.isPrimary
 
                     Row(

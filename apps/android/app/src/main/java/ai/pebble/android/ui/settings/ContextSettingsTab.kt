@@ -23,7 +23,6 @@ fun ContextSettingsTab(
     val showDev = store.resolvedUIMode.showDeveloperSettings
 
     fun currentBaseAutoRotate(): Boolean = store.settings?.sessionContext?.autoRotate ?: false
-    fun currentBasePreExpiryWarmCompact(): Boolean = store.settings?.sessionContext?.preExpiryWarmCompact == true
     fun currentBaseShowContextStats(): Boolean = store.settings?.sessionContext?.showContextStats == true
     fun currentBaseRecentMessages(): Int = (store.settings?.sessionContext?.recentMessages ?: 16).coerceIn(0, 100)
     fun currentBaseMinRotateTokens(): Int = (store.settings?.sessionContext?.minRotateTokens ?: 24000).coerceAtLeast(0)
@@ -36,7 +35,6 @@ fun ContextSettingsTab(
         ?.coerceIn(MIN_AUTO_COMPACT_THRESHOLD_PCT, MAX_AUTO_COMPACT_THRESHOLD_PCT) ?: DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
 
     var autoRotate by remember { mutableStateOf(currentBaseAutoRotate()) }
-    var preExpiryWarmCompact by remember { mutableStateOf(currentBasePreExpiryWarmCompact()) }
     var showContextStats by remember { mutableStateOf(currentBaseShowContextStats()) }
     var recentMessagesText by remember { mutableStateOf(currentBaseRecentMessages().toString()) }
     var minRotateTokensText by remember { mutableStateOf(currentBaseMinRotateTokens().toString()) }
@@ -91,7 +89,6 @@ fun ContextSettingsTab(
         if (store.settings == null) return
         if (!formTouched) {
             autoRotate = currentBaseAutoRotate()
-            preExpiryWarmCompact = currentBasePreExpiryWarmCompact()
             showContextStats = currentBaseShowContextStats()
             recentMessagesText = currentBaseRecentMessages().toString()
             minRotateTokensText = currentBaseMinRotateTokens().toString()
@@ -105,7 +102,6 @@ fun ContextSettingsTab(
     val dirty = run {
         if (store.settings == null || !formTouched) return@run false
         autoRotate != currentBaseAutoRotate() ||
-            preExpiryWarmCompact != currentBasePreExpiryWarmCompact() ||
             showContextStats != currentBaseShowContextStats() ||
             recentMessagesText.trim() != currentBaseRecentMessages().toString() ||
             minRotateTokensText.trim() != currentBaseMinRotateTokens().toString() ||
@@ -148,7 +144,6 @@ fun ContextSettingsTab(
         val patch = mutableMapOf<String, Any?>()
 
         if (autoRotate != currentBaseAutoRotate()) patch["autoRotate"] = autoRotate
-        if (preExpiryWarmCompact != currentBasePreExpiryWarmCompact()) patch["preExpiryWarmCompact"] = preExpiryWarmCompact
         if (showContextStats != currentBaseShowContextStats()) patch["showContextStats"] = showContextStats
 
         val rmRaw = recentMessagesText.trim()
@@ -412,28 +407,6 @@ fun ContextSettingsTab(
                         }
                     }
                 }
-            }
-            CardDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(text = store.t("sessionContextPreExpiryWarmCompact"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                    PebbleSwitch(
-                        checked = preExpiryWarmCompact,
-                        enabled = !saving,
-                        onCheckedChange = { next ->
-                            if (next != preExpiryWarmCompact) {
-                                preExpiryWarmCompact = next
-                                formTouched = true
-                                onSaved("")
-                            }
-                        },
-                    )
-                }
-                Text(text = store.t("sessionContextPreExpiryWarmCompactDesc"), color = p.mute, fontSize = PebbleFont.caption)
             }
             CardDivider()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

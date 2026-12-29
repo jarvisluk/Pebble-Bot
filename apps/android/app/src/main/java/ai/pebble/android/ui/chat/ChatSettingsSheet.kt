@@ -38,9 +38,12 @@ import ai.pebble.android.data.ModelOptionDescriptor
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.SettingsData
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.formatFollowGlobalSummary
 import ai.pebble.android.data.getModelCatalogIndex
 import ai.pebble.android.data.resolveActiveThinkingMatch
+import ai.pebble.android.data.resolveEffectiveBotHarness
 import ai.pebble.android.data.resolveEffectiveHarnessDefaultModel
+import ai.pebble.android.data.resolveExplicitBotHarness
 import ai.pebble.android.ui.settings.ModelPickerSheet
 import ai.pebble.android.ui.settings.installedHarnessList
 import ai.pebble.android.ui.theme.BotAccent
@@ -102,10 +105,18 @@ internal data class ChatSettingsInitialSeed(
     val workspaceSandbox: Boolean,
 )
 
-internal fun resolveInitialChatSettingsSeed(bot: BotStatus?, settings: SettingsData?): ChatSettingsInitialSeed {
-    val harness = bot?.harness.orEmpty().trim()
-        .ifEmpty { settings?.defaultHarness.orEmpty().trim() }
-        .ifEmpty { settings?.harnesses.orEmpty().firstOrNull { it.isAvailableInMesh }?.id.orEmpty() }
+internal fun resolveInitialChatSettingsSeed(
+    bot: BotStatus?,
+    settings: SettingsData?,
+    allowFollowGlobalHarness: Boolean = false,
+): ChatSettingsInitialSeed {
+    val harness = if (allowFollowGlobalHarness) {
+        resolveExplicitBotHarness(bot)
+    } else {
+        bot?.harness.orEmpty().trim()
+            .ifEmpty { settings?.defaultHarness.orEmpty().trim() }
+            .ifEmpty { settings?.harnesses.orEmpty().firstOrNull { it.isAvailableInMesh }?.id.orEmpty() }
+    }
     val explicitModel = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim()
     val fallbackModel = bot?.model.orEmpty().trim()
     return ChatSettingsInitialSeed(
@@ -151,6 +162,7 @@ internal fun buildChatSettingsPatch(
     currentModelOptions: Map<String, String> = emptyMap(),
     nextModelOptions: Map<String, String> = currentModelOptions,
     allowEmptyPermMode: Boolean = true,
+    allowEmptyHarness: Boolean = false,
 ): Map<String, Any?> {
     val payload = mutableMapOf<String, Any?>()
     val hCur = currentHarness.trim()
@@ -161,7 +173,7 @@ internal fun buildChatSettingsPatch(
     val pNext = nextPermMode.trim()
     val oCur = normalizeModelOptions(currentModelOptions)
     val oNext = normalizeModelOptions(nextModelOptions)
-    val harnessChanged = hNext.isNotEmpty() && hNext != hCur
+    val harnessChanged = hNext != hCur && (allowEmptyHarness || hNext.isNotEmpty())
     if (harnessChanged) { payload["harness"] = hNext }
     if (mNext != mCur) { payload["model"] = mNext }
     if ((harnessChanged && oNext.isNotEmpty()) || (!harnessChanged && oNext != oCur)) { payload["modelOptions"] = oNext }
@@ -183,18 +195,25 @@ internal fun ChatSettingsSheet(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
 
+    val allowFollowGlobalHarness = allowFollowGlobalPermMode
     val initialSeed = remember(
         botId,
         bot?.harness,
+        bot?.harnessInherited,
         bot?.model,
         bot?.modelInherited,
         bot?.modelOptions,
         bot?.workspaceSandbox,
         store.settings,
+        allowFollowGlobalHarness,
     ) {
-        resolveInitialChatSettingsSeed(bot, store.settings)
+        resolveInitialChatSettingsSeed(bot, store.settings, allowFollowGlobalHarness = allowFollowGlobalHarness)
     }
     val initialHarness = initialSeed.harness
+    val initialEffectiveHarness = remember(bot, store.settings) {
+        resolveEffectiveBotHarness(bot, store.settings)
+            .ifEmpty { store.settings?.harnesses.orEmpty().firstOrNull { it.isAvailableInMesh }?.id.orEmpty() }
+    }
     val initialExplicitModel = initialSeed.explicitModel
     val initialFallbackModel = initialSeed.fallbackModel
     val initialModelOptions = initialSeed.modelOptions
@@ -202,14 +221,14 @@ internal fun ChatSettingsSheet(
         botId,
         bot?.permissionMode,
         bot?.permissionModeInherited,
-        initialHarness,
+        initialEffectiveHarness,
         store.settings,
         allowFollowGlobalPermMode,
     ) {
         if (allowFollowGlobalPermMode) {
-            store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(bot), initialHarness)
+            store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(bot), initialEffectiveHarness)
         } else {
-            store.clampPermissionMode(bot?.permissionMode, initialHarness)
+            store.clampPermissionMode(bot?.permissionMode, initialEffectiveHarness)
         }
     }
     val initialWorkspaceSandbox = initialSeed.workspaceSandbox
@@ -239,11 +258,11 @@ internal fun ChatSettingsSheet(
     }
 
     val installed = remember(store.settings?.harnesses) { installedHarnessList(store) }
-    val harnesses = remember(installed, store.settings?.harnesses, initialHarness, draftHarness) {
+    val harnesses = remember(installed, store.settings?.harnesses, initialHarness, initialEffectiveHarness, draftHarness) {
         buildList {
             val seen = mutableSetOf<String>()
             fun addUnique(h: HarnessInfo) { if (h.id.isNotEmpty() && seen.add(h.id)) add(h) }
-            val topId = initialHarness.ifEmpty { draftHarness }
+            val topId = initialHarness.ifEmpty { initialEffectiveHarness }.ifEmpty { draftHarness }
             if (topId.isNotEmpty()) {
                 val topInfo = installed.firstOrNull { it.id == topId }
                     ?: store.settings?.harnesses?.firstOrNull { it.id == topId }
@@ -253,22 +272,28 @@ internal fun ChatSettingsSheet(
             installed.forEach(::addUnique)
         }
     }
+    val effectiveDraftHarness = draftHarness.trim()
+        .ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }
+        .ifEmpty { initialEffectiveHarness }
+    val globalFollowSummary = remember(store.settings, store.modelsGeneration, store.langRevision) {
+        formatFollowGlobalSummary(store.settings, store.models, store.modelNames, store::t)
+    }
 
-    val supportedModes = store.supportedPermissionModes(draftHarness)
+    val supportedModes = store.supportedPermissionModes(effectiveDraftHarness)
     val effectiveDraftPerm = if (allowFollowGlobalPermMode) {
-        store.clampBotPermissionModeSelection(draftPermMode, draftHarness)
+        store.clampBotPermissionModeSelection(draftPermMode, effectiveDraftHarness)
     } else {
-        store.clampPermissionMode(draftPermMode, draftHarness)
+        store.clampPermissionMode(draftPermMode, effectiveDraftHarness)
     }
-    val draftGlobalPermMode = store.resolveGlobalPermissionMode(draftHarness, bot?.permissionMode)
+    val draftGlobalPermMode = store.resolveGlobalPermissionMode(effectiveDraftHarness, bot?.permissionMode)
     val effectiveDisplayPerm = effectiveDraftPerm.ifEmpty { draftGlobalPermMode }
-    val effectiveFallbackDefaultModel = remember(draftHarness, initialHarness, initialFallbackModel, store.settings) {
-        val fallback = if (draftHarness == initialHarness) initialFallbackModel else ""
-        resolveEffectiveHarnessDefaultModel(draftHarness, store.settings, fallback)
+    val effectiveFallbackDefaultModel = remember(effectiveDraftHarness, initialEffectiveHarness, initialFallbackModel, store.settings) {
+        val fallback = if (effectiveDraftHarness == initialEffectiveHarness) initialFallbackModel else ""
+        resolveEffectiveHarnessDefaultModel(effectiveDraftHarness, store.settings, fallback)
     }
-    val activeThinkingMatch = remember(harnesses, draftHarness, draftModel, effectiveFallbackDefaultModel, store.settings, store.modelsGeneration) {
+    val activeThinkingMatch = remember(harnesses, effectiveDraftHarness, draftModel, effectiveFallbackDefaultModel, store.settings, store.modelsGeneration) {
         resolveActiveThinkingMatch(
-            draftHarness = draftHarness,
+            draftHarness = effectiveDraftHarness,
             draftModel = draftModel,
             orderedHarnesses = harnesses,
             allowDefault = true,
@@ -278,7 +303,7 @@ internal fun ChatSettingsSheet(
             catalogIndexFor = { hId -> getModelCatalogIndex(store.models[hId], store.modelNames[hId]) },
         )
     }
-    val draftHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == draftHarness }
+    val draftHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == effectiveDraftHarness }
     val resolvedOptionDescriptors = remember(draftHarnessInfo) {
         ensureThinkingOptionDescriptors(draftHarnessInfo?.modelOptions.orEmpty())
     }
@@ -305,18 +330,18 @@ internal fun ChatSettingsSheet(
     }
 
     val showSandboxOption = onCustomSave == null
-    val sandboxSupported = store.supportsNativeSandbox(draftHarness)
+    val sandboxSupported = store.supportsNativeSandbox(effectiveDraftHarness)
     val effectiveDraftSandbox = if (sandboxSupported) draftWorkspaceSandbox else false
 
-    val currentBotHarness = bot?.harness.orEmpty().trim()
+    val currentBotHarness = if (allowFollowGlobalHarness) resolveExplicitBotHarness(bot) else bot?.harness.orEmpty().trim()
     val currentBotExplicitModel = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim()
     val currentBotPermMode = if (allowFollowGlobalPermMode) {
         store.clampBotPermissionModeSelection(
             store.resolveExplicitBotPermissionMode(bot),
-            currentBotHarness.ifEmpty { draftHarness },
+            initialEffectiveHarness.ifEmpty { effectiveDraftHarness },
         )
     } else {
-        store.clampPermissionMode(bot?.permissionMode, currentBotHarness.ifEmpty { draftHarness })
+        store.clampPermissionMode(bot?.permissionMode, initialEffectiveHarness.ifEmpty { effectiveDraftHarness })
     }
     val currentBotWorkspaceSandbox = bot?.workspaceSandbox == true
     val currentBotModelOptions = normalizeModelOptions(bot?.modelOptions)
@@ -333,6 +358,7 @@ internal fun ChatSettingsSheet(
         currentModelOptions = currentBotModelOptions,
         nextModelOptions = draftModelOptions,
         allowEmptyPermMode = allowFollowGlobalPermMode,
+        allowEmptyHarness = allowFollowGlobalHarness,
     )
     val hasChanges = pendingPatch.isNotEmpty()
 
@@ -345,13 +371,14 @@ internal fun ChatSettingsSheet(
     ) {
         if (saving) return
         val cleanH = finalHarness.trim()
+        val resolvedNextH = cleanH.ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }.ifEmpty { initialEffectiveHarness }
         val cleanM = finalModel.trim()
         val clampedPerm = if (allowFollowGlobalPermMode) {
-            store.clampBotPermissionModeSelection(finalPerm, cleanH)
+            store.clampBotPermissionModeSelection(finalPerm, resolvedNextH)
         } else {
-            store.clampPermissionMode(finalPerm, cleanH)
+            store.clampPermissionMode(finalPerm, resolvedNextH)
         }
-        val effectiveSandbox = if (store.supportsNativeSandbox(cleanH)) finalSandbox else false
+        val effectiveSandbox = if (store.supportsNativeSandbox(resolvedNextH)) finalSandbox else false
         val patch = buildChatSettingsPatch(
             currentHarness = currentBotHarness,
             currentExplicitModel = currentBotExplicitModel,
@@ -364,6 +391,7 @@ internal fun ChatSettingsSheet(
             currentModelOptions = currentBotModelOptions,
             nextModelOptions = finalOptions,
             allowEmptyPermMode = allowFollowGlobalPermMode,
+            allowEmptyHarness = allowFollowGlobalHarness,
         )
         if (patch.isEmpty()) { onDismiss(); return }
         err = ""
@@ -554,6 +582,9 @@ internal fun ChatSettingsSheet(
         allowDefault = true,
         defaultModelRaw = effectiveFallbackDefaultModel,
         unifiedHarnessMode = true,
+        allowFollowParent = allowFollowGlobalHarness,
+        followParentLabel = store.t("followGlobalDefault"),
+        followParentSub = globalFollowSummary,
         accentColor = pal.accent,
         loading = saving,
         externalError = err,
@@ -567,20 +598,21 @@ internal fun ChatSettingsSheet(
             userTouchedDraft = true
             val cleanH = nextH.trim()
             val cleanM = nextM.trim()
+            val resolvedNextH = cleanH.ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }.ifEmpty { initialEffectiveHarness }
             if (cleanH != draftHarness) {
                 openOptionMenuId = null
                 permMenuOpen = false
-                val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == cleanH }?.modelOptions.orEmpty()
+                val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == resolvedNextH }?.modelOptions.orEmpty()
                 draftModelOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
             }
             draftHarness = cleanH
             draftModel = cleanM
             draftPermMode = if (allowFollowGlobalPermMode) {
-                store.clampBotPermissionModeSelection(draftPermMode, cleanH)
+                store.clampBotPermissionModeSelection(draftPermMode, resolvedNextH)
             } else {
-                store.clampPermissionMode(draftPermMode, cleanH)
+                store.clampPermissionMode(draftPermMode, resolvedNextH)
             }
-            if (!store.supportsNativeSandbox(cleanH)) {
+            if (!store.supportsNativeSandbox(resolvedNextH)) {
                 draftWorkspaceSandbox = false
             }
         },
@@ -588,20 +620,21 @@ internal fun ChatSettingsSheet(
             userTouchedDraft = true
             val cleanH = finalH.trim()
             val cleanM = finalM.trim()
+            val resolvedNextH = cleanH.ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }.ifEmpty { initialEffectiveHarness }
             var nextOptions = draftModelOptions
             if (cleanH != draftHarness) {
                 openOptionMenuId = null
                 permMenuOpen = false
-                val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == cleanH }?.modelOptions.orEmpty()
+                val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == resolvedNextH }?.modelOptions.orEmpty()
                 nextOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
                 draftModelOptions = nextOptions
             }
             val nextPerm = if (allowFollowGlobalPermMode) {
-                store.clampBotPermissionModeSelection(draftPermMode, cleanH)
+                store.clampBotPermissionModeSelection(draftPermMode, resolvedNextH)
             } else {
-                store.clampPermissionMode(draftPermMode, cleanH)
+                store.clampPermissionMode(draftPermMode, resolvedNextH)
             }
-            val nextSandbox = if (store.supportsNativeSandbox(cleanH)) draftWorkspaceSandbox else false
+            val nextSandbox = if (store.supportsNativeSandbox(resolvedNextH)) draftWorkspaceSandbox else false
             draftHarness = cleanH
             draftModel = cleanM
             draftPermMode = nextPerm

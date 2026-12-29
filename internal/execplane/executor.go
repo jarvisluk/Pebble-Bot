@@ -50,6 +50,7 @@ type TurnRequest struct {
 	OnCheckpoint                                                                                                                                           func(checkpointRef string)
 	OnNotice                                                                                                                                               func(code, message string, details map[string]any)
 	OnRemoteCaps                                                                                                                                           func(caps []string)
+	OnPermissionClamped                                                                                                                                    func(info PermissionClampInfo)
 	OnQuestion                                                                                                                                             func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	OnPermission                                                                                                                                           func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	SteerCh                                                                                                                                                <-chan harness.SteerRequest
@@ -253,7 +254,7 @@ func (b *cappedBuffer) String() string {
 	return b.buf.String()
 }
 
-const RemoteEventChunk, RemoteEventToolUse, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError, RemoteEventNotice = "chunk", "tool_use", "usage", "status", "done", "error", "notice"
+const RemoteEventChunk, RemoteEventToolUse, RemoteEventUsage, RemoteEventStatus, RemoteEventDone, RemoteEventError, RemoteEventNotice, RemoteEventPermissionClamped = "chunk", "tool_use", "usage", "status", "done", "error", "notice", "permission_clamped"
 
 type RemoteTurnEvent struct {
 	TaskID                                         string
@@ -265,6 +266,7 @@ type RemoteTurnEvent struct {
 	CheckpointRef, Error, ErrorCode, ErrorPath     string
 	NoticeCode                                     string
 	NoticeDetails                                  map[string]any
+	PermissionClamp                                *PermissionClampInfo
 }
 type RemoteTurnCallbacks struct {
 	OnEvent    func(RemoteTurnEvent)
@@ -479,6 +481,17 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			case RemoteEventNotice:
 				if req.OnNotice != nil {
 					req.OnNotice(evt.NoticeCode, evt.Text, evt.NoticeDetails)
+				}
+			case RemoteEventPermissionClamped:
+				if evt.PermissionClamp != nil && req.OnPermissionClamped != nil {
+					info := *evt.PermissionClamp
+					if strings.TrimSpace(info.DeviceID) == "" {
+						info.DeviceID = e.peerID
+					}
+					if strings.TrimSpace(info.Reason) == "" {
+						info.Reason = PermissionClampReasonDeviceCeiling
+					}
+					req.OnPermissionClamped(info)
 				}
 			case RemoteEventDone:
 				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" && req.OnCheckpoint != nil {

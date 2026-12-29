@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/state"
@@ -284,7 +285,16 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 			} else {
 				requestedMode = parentCeiling
 			}
-			req.PermissionMode = node.IntersectPermissionMode(requestedMode, parentCeiling)
+			clampedMode := node.IntersectPermissionMode(requestedMode, parentCeiling)
+			req.PermissionMode = clampedMode
+			if clampedMode != requestedMode {
+				req.PermissionClamp = &state.PermissionClampInfo{
+					RequestedMode: requestedMode,
+					EffectiveMode: clampedMode,
+					CeilingMode:   parentCeiling,
+					Reason:        execplane.PermissionClampReasonParentCeiling,
+				}
+			}
 		}
 	} else if p.IsChief && p.BotID != "" && strings.TrimSpace(req.CallerBotID) == "" {
 		req.CallerBotID = p.BotID

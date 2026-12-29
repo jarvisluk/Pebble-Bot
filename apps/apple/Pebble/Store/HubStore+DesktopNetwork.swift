@@ -217,6 +217,12 @@ extension HubStore {
         _ = try? await fetchClusterStatus()
         return res
     }
+    func updatePeerGates(peer: MeshPeerItem, patch: PeerGatesPatch) async throws {
+        _ = try await performAPI { try await $0.patchPeerGates(peerId: peer.id, isSelf: peer.isSelf, sourceKind: peer.sourceKind, patch: patch) }
+        _ = try? await fetchClusterStatus()
+        if peer.isSelf { _ = try? await loadSettings() }
+        if peer.sourceKind == "node" { _ = try? await refreshNodes() }
+    }
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
         try await performAPI { try await $0.previewClusterJoin(request) }
     }

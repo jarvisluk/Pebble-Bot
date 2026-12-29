@@ -120,6 +120,7 @@ private struct SubBotTaskCardContent: View, Equatable {
     let title: String
     let status: String
     let statusText: String
+    let clampBadgeText: String?
     let metaLine: String
     let metaMonospaced: Bool
     let actionLabel: String
@@ -140,6 +141,7 @@ private struct SubBotTaskCardContent: View, Equatable {
             && lhs.title == rhs.title
             && lhs.status == rhs.status
             && lhs.statusText == rhs.statusText
+            && lhs.clampBadgeText == rhs.clampBadgeText
             && lhs.metaLine == rhs.metaLine
             && lhs.metaMonospaced == rhs.metaMonospaced
             && lhs.actionLabel == rhs.actionLabel
@@ -170,6 +172,9 @@ private struct SubBotTaskCardContent: View, Equatable {
                             HStack(spacing: 6) {
                                 Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
                                 Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                if let clampBadge = clampBadgeText, !clampBadge.isEmpty {
+                                    Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                }
                             }
                             if !metaLine.isEmpty {
                                 Text(metaLine)
@@ -209,6 +214,9 @@ private struct SubBotTaskCardContent: View, Equatable {
                         HStack(spacing: 6) {
                             Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
                             Text(statusText).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            if let clampBadge = clampBadgeText, !clampBadge.isEmpty {
+                                Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                         if !metaLine.isEmpty {
                             Text(metaLine)
@@ -398,12 +406,16 @@ struct SubBotTimelineCard: View {
         }()
         let colorHex = parentColorHexOverride ?? parentBotColorHex(botId, hub: hub)
         let mood: PebbleMood? = (blocked || stalled) ? .wait : (running ? pebbleMoodFor(tool: liveTool, interimKind: nil, waiting: false) : nil)
+        let clampBadge: String? = (cardState?.permissionClamp ?? task?.permissionClamp).map {
+            formatPermissionClampBadgeText($0) { key, vars in hub.t(key, vars) }
+        }
         SubBotTaskCardContent(
             avatarSeed: avatarSeed,
             parentColorHex: colorHex,
             title: title,
             status: status,
             statusText: taskStatusText(status, stalled: stalled, pendingSummary: pendingSummary, hub: hub),
+            clampBadgeText: clampBadge,
             metaLine: metaLine,
             metaMonospaced: !liveTool.isEmpty && progressAgo.isEmpty,
             actionLabel: actionLabel,
@@ -475,6 +487,6 @@ struct BotTasksSection: View {
             guard !Task.isCancelled, isActive, hub.online else { return }; await reload()
         }
     }
-    private func taskRow(_ task: BotTask) -> some View { let vis = taskStatusVisual(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, palette: p); let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes); let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""; let progressAgo = task.status == "running" ? formatTaskProgressAgo(task.lastProgressAt ?? task.startedAt ?? task.createdAt, hub: hub) : ""; let resumedNote = task.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil; let dur = formatDurationMs(task.durationMs); let stamp = fastFormatShortTime(task.startedAt ?? task.createdAt); let meta = [taskKindText(task.kind, hub: hub), progressAgo.isEmpty ? nil : progressAgo, resumedNote, deviceLabel, dur.isEmpty ? nil : dur, stamp.isEmpty ? nil : stamp].compactMap { $0 }.joined(separator: " · "); return Button { onSelectTask(task) } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); StatusIndicator(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, hub: hub), color: vis.fg) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) }; if !activeTool.isEmpty { Text(hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.busyInk).lineLimit(1) } else if let e = task.error, !e.isEmpty { Text(e).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) } }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 12)) }
+    private func taskRow(_ task: BotTask) -> some View { let vis = taskStatusVisual(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, palette: p); let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes); let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""; let progressAgo = task.status == "running" ? formatTaskProgressAgo(task.lastProgressAt ?? task.startedAt ?? task.createdAt, hub: hub) : ""; let resumedNote = task.recoveryState == "auto_resumed" ? hub.t("taskResumedAfterRestart") : nil; let dur = formatDurationMs(task.durationMs); let stamp = fastFormatShortTime(task.startedAt ?? task.createdAt); let meta = [taskKindText(task.kind, hub: hub), progressAgo.isEmpty ? nil : progressAgo, resumedNote, deviceLabel, dur.isEmpty ? nil : dur, stamp.isEmpty ? nil : stamp].compactMap { $0 }.joined(separator: " · "); let clampBadge = task.permissionClamp.map { formatPermissionClampBadgeText($0) { key, vars in hub.t(key, vars) } }; return Button { onSelectTask(task) } label: { VStack(alignment: .leading, spacing: 4) { HStack(spacing: 6) { Text(task.displayTitle).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); if let clampBadge, !clampBadge.isEmpty { Text(clampBadge).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.busy.opacity(0.16), in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false) }; StatusIndicator(text: taskStatusText(task.status, stalled: task.isStalled, pendingSummary: task.isPendingSummary, hub: hub), color: vis.fg) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) }; if !activeTool.isEmpty { Text(hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.busyInk).lineLimit(1) } else if let e = task.error, !e.isEmpty { Text(e).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) } }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(HubListRowButtonStyle(cornerRadius: 12)) }
     private func reload() async { guard hub.online else { return }; loading = true; defer { loading = false }; do { _ = try await hub.fetchBotTasks(botId, limit: 30); err = "" } catch { guard !isCancellationError(error) else { return }; if hub.connState == .connected && !hub.online { return }; err = errText(error, hub.t("connFailed")) } }
 }

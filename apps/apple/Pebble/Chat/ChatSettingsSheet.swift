@@ -51,9 +51,11 @@ struct ChatSettingsSheet: View {
 
     private var snapshotKey: String { runtimeOverride?.id ?? botId }
     private var allowFollowGlobalPermMode: Bool { runtimeOverride == nil }
+    private var allowFollowGlobalHarness: Bool { runtimeOverride == nil }
 
     private var currentSnapshot: (
         harness: String,
+        effectiveHarness: String,
         explicitModel: String,
         fallbackModel: String,
         modelOptions: [String: String],
@@ -61,9 +63,22 @@ struct ChatSettingsSheet: View {
         workspaceSandbox: Bool
     ) {
         let current = bot
-        let rawHarness = (runtimeOverride?.harness ?? current?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackHarness = (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedHarness = rawHarness.isEmpty ? fallbackHarness : rawHarness
+        let explicitHarness: String = {
+            if let ov = runtimeOverride {
+                let h = (ov.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return h.isEmpty ? fallbackHarness : h
+            }
+            return resolveExplicitBotHarness(current)
+        }()
+        let resolvedEffectiveHarness: String = {
+            if let ov = runtimeOverride {
+                let h = (ov.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return h.isEmpty ? fallbackHarness : h
+            }
+            let eff = resolveEffectiveBotHarness(current, settings: hub.settings)
+            return eff.isEmpty ? fallbackHarness : eff
+        }()
         let explicitModel: String = {
             if let ov = runtimeOverride {
                 return (ov.modelInherited ? "" : (ov.model ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,13 +88,13 @@ struct ChatSettingsSheet: View {
         let fallbackModel = (runtimeOverride?.model ?? current?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedPerm: String = {
             if let ov = runtimeOverride {
-                return hub.clampPermissionMode(ov.permissionMode, harnessId: resolvedHarness)
+                return hub.clampPermissionMode(ov.permissionMode, harnessId: resolvedEffectiveHarness)
             }
-            return hub.clampBotPermissionModeSelection(hub.resolveExplicitBotPermissionMode(current), harnessId: resolvedHarness)
+            return hub.clampBotPermissionModeSelection(hub.resolveExplicitBotPermissionMode(current), harnessId: resolvedEffectiveHarness)
         }()
         let normOpts = normalizedOptions(current?.modelOptions)
         let sandbox = current?.workspaceSandbox ?? false
-        return (resolvedHarness, explicitModel, fallbackModel, normOpts, resolvedPerm, sandbox)
+        return (explicitHarness, resolvedEffectiveHarness, explicitModel, fallbackModel, normOpts, resolvedPerm, sandbox)
     }
 
     private var effectiveOrigHarness: String {
@@ -91,6 +106,11 @@ struct ChatSettingsSheet: View {
     private var effectiveDraftHarness: String {
         initializedForId == snapshotKey ? draftHarness : currentSnapshot.harness
     }
+    private var resolvedDraftHarness: String {
+        let h = effectiveDraftHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !h.isEmpty { return h }
+        return currentSnapshot.effectiveHarness
+    }
     private var effectiveDraftModel: String {
         initializedForId == snapshotKey ? draftModel : currentSnapshot.explicitModel
     }
@@ -98,9 +118,9 @@ struct ChatSettingsSheet: View {
         initializedForId == snapshotKey ? draftModelOptions : currentSnapshot.modelOptions
     }
     private var effectiveFallbackDefaultModel: String {
-        let h = effectiveDraftHarness
+        let h = resolvedDraftHarness
         let snap = currentSnapshot
-        let fallback = (h == snap.harness) ? snap.fallbackModel : ""
+        let fallback = (h == snap.effectiveHarness) ? snap.fallbackModel : ""
         return resolveEffectiveHarnessDefaultModel(harnessId: h, settings: hub.settings, fallbackModel: fallback)
     }
 
@@ -108,7 +128,7 @@ struct ChatSettingsSheet: View {
         let installed = installedHarnessList(from: hub)
         var list: [HarnessInfo] = []
         var seen: Set<String> = []
-        let primaryId = effectiveOrigHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryId = (effectiveOrigHarness.isEmpty ? currentSnapshot.effectiveHarness : effectiveOrigHarness).trimmingCharacters(in: .whitespacesAndNewlines)
         if !primaryId.isEmpty {
             if let match = hub.settings?.harnesses?.first(where: { $0.id == primaryId }) {
                 list.append(match)
@@ -123,11 +143,11 @@ struct ChatSettingsSheet: View {
         return list
     }
 
-    private var supportedPermModes: [String] { hub.supportedPermissionModes(for: effectiveDraftHarness) }
+    private var supportedPermModes: [String] { hub.supportedPermissionModes(for: resolvedDraftHarness) }
 
     private var draftHarnessSupportsSandbox: Bool {
-        let h = effectiveDraftHarness
-        guard let info = hub.harnessInfo(h) else { return origWorkspaceSandbox && h == effectiveOrigHarness }
+        let h = resolvedDraftHarness
+        guard let info = hub.harnessInfo(h) else { return origWorkspaceSandbox && h == currentSnapshot.effectiveHarness }
         return info.supportsNativeSandbox
     }
 
@@ -164,7 +184,7 @@ struct ChatSettingsSheet: View {
 
     private var activeThinkingMatch: (group: GroupedModel, variant: ModelVariant)? {
         resolveActiveThinkingMatch(
-            draftHarness: effectiveDraftHarness,
+            draftHarness: resolvedDraftHarness,
             draftModel: effectiveDraftModel,
             orderedHarnesses: orderedHarnesses,
             allowDefault: true,
@@ -176,7 +196,7 @@ struct ChatSettingsSheet: View {
     }
 
     private var resolvedOptionDescriptors: [ModelOptionDescriptor] {
-        let all = hub.harnessInfo(effectiveDraftHarness)?.modelOptions ?? []
+        let all = hub.harnessInfo(resolvedDraftHarness)?.modelOptions ?? []
         if all.contains(where: { isThinkingOption($0.id) }) { return all }
         return [Self.defaultThinkingOptionDescriptor] + all
     }
@@ -227,6 +247,9 @@ struct ChatSettingsSheet: View {
             allowDefault: true,
             defaultModelRaw: effectiveFallbackDefaultModel,
             unifiedHarnessMode: true,
+            allowFollowParent: allowFollowGlobalHarness,
+            followParentLabel: hub.t("followGlobalDefault"),
+            followParentSub: hub.followGlobalSummaryText(),
             accentColor: pal.accent,
             loading: saving,
             externalError: err,
@@ -236,16 +259,18 @@ struct ChatSettingsSheet: View {
             searchIdentifier: "chatSettings.search",
             onDraftChange: { nextH, nextM in
                 seedDraftIfNeeded()
-                let harnessChanged = nextH != draftHarness
+                let resolvedNextH = nextH.isEmpty ? currentSnapshot.effectiveHarness : nextH
+                let prevResolvedH = draftHarness.isEmpty ? currentSnapshot.effectiveHarness : draftHarness
+                let harnessChanged = resolvedNextH != prevResolvedH
                 draftHarness = nextH
                 draftModel = nextM
                 if harnessChanged {
-                    draftModelOptions = preservedThinkingOptions(for: nextH, from: draftModelOptions)
+                    draftModelOptions = preservedThinkingOptions(for: resolvedNextH, from: draftModelOptions)
                 }
                 draftPermMode = allowFollowGlobalPermMode
-                    ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: nextH)
-                    : hub.clampPermissionMode(draftPermMode, harnessId: nextH)
-                if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
+                    ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: resolvedNextH)
+                    : hub.clampPermissionMode(draftPermMode, harnessId: resolvedNextH)
+                if hub.harnessInfo(resolvedNextH) != nil && !hub.supportsNativeSandbox(for: resolvedNextH) {
                     draftWorkspaceSandbox = false
                 }
             },
@@ -292,13 +317,13 @@ struct ChatSettingsSheet: View {
                         Rectangle().fill(separatorColor).frame(height: 0.5).padding(.leading, 16)
                     }
                     let activePerm = allowFollowGlobalPermMode
-                        ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: effectiveDraftHarness)
-                        : hub.clampPermissionMode(draftPermMode, harnessId: effectiveDraftHarness)
+                        ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: resolvedDraftHarness)
+                        : hub.clampPermissionMode(draftPermMode, harnessId: resolvedDraftHarness)
                     HubMenuPicker(
                         title: hub.t("permMode"),
                         selection: Binding(get: { activePerm }, set: { draftPermMode = $0 }),
                         options: hub.botPermissionModeOptions(
-                            for: effectiveDraftHarness,
+                            for: resolvedDraftHarness,
                             fallbackMode: runtimeOverride?.permissionMode ?? bot?.permissionMode,
                             allowFollowGlobal: allowFollowGlobalPermMode
                         )
@@ -364,9 +389,10 @@ struct ChatSettingsSheet: View {
         guard !saving else { return }
         let cleanHarness = draftHarness.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModel = draftModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSaveH = cleanHarness.isEmpty ? currentSnapshot.effectiveHarness : cleanHarness
         let cleanPermMode = allowFollowGlobalPermMode
-            ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: cleanHarness)
-            : hub.clampPermissionMode(draftPermMode, harnessId: cleanHarness)
+            ? hub.clampBotPermissionModeSelection(draftPermMode, harnessId: resolvedSaveH)
+            : hub.clampPermissionMode(draftPermMode, harnessId: resolvedSaveH)
         let cleanOpts = normalizedOptions(draftModelOptions)
         let harnessChanged = cleanHarness != origHarness
         let modelChanged = cleanModel != origModel

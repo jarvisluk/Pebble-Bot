@@ -37,7 +37,7 @@ func TestCrossBotWorkerAllowsSendMessageAndForwardsNotifyUser(t *testing.T) {
 		t.Setenv("PEBBLE_REPLY_TO_BOT_ID", "flint")
 		t.Setenv("PEBBLE_RIPPLE_ID", "")
 		cbSrv := NewServerWithOptions(ServerOptions{HubURL: ts.URL, SelfBotID: "prism", Toolset: ToolsetSlim, Cwd: t.TempDir()})
-		if !cbSrv.isToolAllowedForDiscovery("send_message") {
+		if !cbSrv.isToolAllowedForDiscovery(context.Background(), "send_message") {
 			t.Fatalf("expected send_message discoverable for cross-bot handoff worker")
 		}
 		vis := cbSrv.visibleTools(context.Background())
@@ -67,7 +67,7 @@ func TestCrossBotWorkerAllowsSendMessageAndForwardsNotifyUser(t *testing.T) {
 		t.Setenv("PEBBLE_REPLY_TO_BOT_ID", "")
 		t.Setenv("PEBBLE_RIPPLE_ID", "")
 		normSrv := NewServerWithOptions(ServerOptions{HubURL: ts.URL, SelfBotID: "prism", Toolset: ToolsetSlim, Cwd: t.TempDir()})
-		if normSrv.isToolAllowedForDiscovery("send_message") {
+		if normSrv.isToolAllowedForDiscovery(context.Background(), "send_message") {
 			t.Fatalf("normal sub-bot worker must NOT discover send_message")
 		}
 		if _, isErr := normSrv.callTool(context.Background(), "send_message", json.RawMessage(`{"text":"nope"}`)); !isErr {
@@ -82,7 +82,7 @@ func TestCrossBotWorkerAllowsSendMessageAndForwardsNotifyUser(t *testing.T) {
 		t.Setenv("PEBBLE_REPLY_TO_BOT_ID", "flint")
 		t.Setenv("PEBBLE_RIPPLE_ID", "rpl_1")
 		ripSrv := NewServerWithOptions(ServerOptions{HubURL: ts.URL, SelfBotID: "prism", Toolset: ToolsetSlim, Cwd: t.TempDir()})
-		if ripSrv.isToolAllowedForDiscovery("send_message") {
+		if ripSrv.isToolAllowedForDiscovery(context.Background(), "send_message") {
 			t.Fatalf("ripple worker must NOT discover send_message")
 		}
 		if _, isErr := ripSrv.callTool(context.Background(), "send_message", json.RawMessage(`{"text":"nope"}`)); !isErr {

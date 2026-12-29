@@ -11,9 +11,11 @@ struct SettingsModelsTab: View {
 
     @State var defaultHarness = ""
     @State private var defaultPermMode = "auto"
+    @State private var coordCanApprove = false
     @State private var defaultModel = ""
     @State private var subagentHarness = ""
     @State private var subagentModel = ""
+    @State private var resettingBotId = ""
 
     @State var bgProvider = "harness"
     @State var bgHarness = ""
@@ -41,7 +43,15 @@ struct SettingsModelsTab: View {
     private var baseDefaultModel: String {
         let override = (hub.settings?.defaultModels?[baseDefaultHarness] ?? "").trimmingCharacters(in: .whitespaces)
         if !override.isEmpty { return override }
-        return (hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces)
+        return resolveDefaultModel(
+            (hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces),
+            baseDefaultHarness,
+            defaultHarness: (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespaces)
+        )
+    }
+
+    private var baseCoordCanApprove: Bool {
+        hub.settings?.coordinatorCanApprove == true
     }
 
     private var baseSubagentHarness: String {
@@ -59,8 +69,7 @@ struct SettingsModelsTab: View {
 
     private var overriddenBots: [(offset: Int, element: BotStatus)] {
         Array(hub.bots.enumerated()).filter { _, b in
-            let raw = (b.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return b.modelInherited != true && !raw.isEmpty
+            isBotOverridingGlobalEngineOrModel(b, settings: hub.settings)
         }
     }
 
@@ -109,6 +118,7 @@ struct SettingsModelsTab: View {
         }
         .onChange(of: hub.settings?.defaultHarness) { _, _ in sync() }
         .onChange(of: hub.settings?.defaultPermissionMode) { _, _ in sync() }
+        .onChange(of: hub.settings?.coordinatorCanApprove) { _, _ in sync() }
         .onChange(of: hub.settings?.defaultModel) { _, _ in sync() }
         .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
         .onChange(of: hub.settings?.subagentHarness) { _, _ in sync() }
@@ -157,6 +167,24 @@ struct SettingsModelsTab: View {
                 ),
                 options: PermissionModes.canonical.map { ($0, hub.t("permMode_\($0)")) }
             )
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle(
+                    hub.t("coordCanApproveLabel"),
+                    isOn: Binding(
+                        get: { coordCanApprove },
+                        set: { next in
+                            guard next != coordCanApprove else { return }
+                            coordCanApprove = next
+                            Task { await saveCoordCanApproveInstant(next) }
+                        }
+                    )
+                )
+                .tint(p.sageInk)
+                Text(hub.t("coordCanApproveDesc"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } header: {
             Text(hub.t("globalDefaults"))
         } footer: {
@@ -223,32 +251,57 @@ struct SettingsModelsTab: View {
                 .controlSize(platformControlSize)
             }
             ForEach(overrides.prefix(6), id: \.element.id) { idx, bot in
-                Button {
-                    router.selectSettingsBot(bot.id, compact: compact)
-                } label: {
-                    HStack(spacing: 10) {
-                        BotAvatar(id: bot.id, size: 24, index: idx, avatar: bot.avatar, color: bot.color)
-                        Text(bot.displayName)
-                            .font(AppFont.font(.body))
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Text((bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
-                            .accessibilityHidden(true)
+                let isCustomH = isBotCustomHarness(bot, settings: hub.settings)
+                let rawModel = (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isCustomM = bot.modelInherited != true && !rawModel.isEmpty
+                let hLabel = harnessDisplayLabel(resolveEffectiveBotHarness(bot, settings: hub.settings), from: hub)
+                let overrideSummary: String = {
+                    var parts: [String] = []
+                    if isCustomH && !hLabel.isEmpty {
+                        parts.append("\(hLabel) (\(hub.t("botCustomHarnessOverride")))")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    if isCustomM {
+                        parts.append(rawModel)
+                    }
+                    return parts.joined(separator: " · ")
+                }()
+                HStack(spacing: 10) {
+                    Button {
+                        router.selectSettingsBot(bot.id, compact: compact)
+                    } label: {
+                        HStack(spacing: 10) {
+                            BotAvatar(id: bot.id, size: 24, index: idx, avatar: bot.avatar, color: bot.color)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bot.displayName)
+                                    .font(AppFont.font(.body))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(1)
+                                if !overrideSummary.isEmpty {
+                                    Text(overrideSummary)
+                                        .font(AppFont.font(.caption, design: .monospaced))
+                                        .foregroundStyle(p.text2)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    Button(hub.t("botResetToGlobal")) {
+                        Task { await resetBotToGlobal(bot.id) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(!resettingBotId.isEmpty)
                 }
-                .buttonStyle(.borderless)
             }
         } header: {
             Text(hub.t("botModelOverridesSection"))
+        } footer: {
+            Text(hub.t("botOverridesSectionDesc"))
         }
     }
 
@@ -299,6 +352,7 @@ struct SettingsModelsTab: View {
         guard hub.settings != nil else { return }
         defaultHarness = baseDefaultHarness
         defaultPermMode = baseDefaultPermMode
+        coordCanApprove = baseCoordCanApprove
         defaultModel = baseDefaultModel
         subagentHarness = baseSubagentHarness
         subagentModel = baseSubagentModel
@@ -323,16 +377,42 @@ struct SettingsModelsTab: View {
         error = ""
         saved = ""
         do {
-            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasLegacy = !(hub.settings?.defaultModels?[harness] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let patch: [String: String]? = hasLegacy ? [harness: ""] : nil
+            let patch = buildGlobalDefaultModelPatch(harnessId: harness, modelId: model)
             try await hub.saveModelsSettings(
                 changed: true,
-                defaultHarness: harness,
-                defaultModel: trimmed,
-                defaultModelsPatch: patch,
+                defaultHarness: patch.defaultHarness,
+                defaultModel: patch.defaultModel,
+                defaultModelsPatch: patch.defaultModelsPatch,
                 botUpdates: []
             )
+            saveFeedbackSeq += 1
+        } catch {
+            self.error = errText(error, hub.t("saveFailed"))
+        }
+    }
+
+    private func saveCoordCanApproveInstant(_ enabled: Bool) async {
+        error = ""
+        saved = ""
+        do {
+            try await hub.setCoordinatorCanApprove(enabled)
+            saveFeedbackSeq += 1
+        } catch {
+            coordCanApprove = baseCoordCanApprove
+            self.error = errText(error, hub.t("saveFailed"))
+        }
+    }
+
+    private func resetBotToGlobal(_ botId: String) async {
+        guard resettingBotId.isEmpty else { return }
+        resettingBotId = botId
+        error = ""
+        saved = ""
+        defer { resettingBotId = "" }
+        do {
+            try await hub.updateBot(botId, ["harness": "", "model": ""])
+            try await hub.refreshBots()
+            saved = hub.t("settingsSaved")
             saveFeedbackSeq += 1
         } catch {
             self.error = errText(error, hub.t("saveFailed"))

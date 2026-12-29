@@ -7,9 +7,8 @@ func BenchmarkR10_SessionContextMerge(b *testing.B) {
 	fa := false
 	rm := 24
 	base := &SessionContextConfig{
-		AutoRotate:           &tr,
-		PreExpiryWarmCompact: &tr,
-		RecentMessages:       &rm,
+		AutoRotate:       &tr,
+		RecentMessages:   &rm,
 		ShowContextStats:     &tr,
 		MinRotateTokens:      12000,
 		SeedMaxChars:         24000,
@@ -28,8 +27,8 @@ func BenchmarkR10_SessionContextMerge(b *testing.B) {
 		UpdatedAt: "2026-12-18T00:00:00Z",
 	}
 	override := &SessionContextConfig{
-		PreExpiryWarmCompact: &fa,
-		MinRotateTokens:      16000,
+		ShowContextStats: &fa,
+		MinRotateTokens:  16000,
 		HarnessAutoRotate: map[string]bool{
 			"claude": false,
 			"agy":    true,

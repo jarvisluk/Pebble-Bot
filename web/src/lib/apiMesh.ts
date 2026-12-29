@@ -6,9 +6,12 @@ import type {
   ClusterJoinResponse,
   IntranetCreateSessionResponse,
   IntranetForwardView,
+  MeshPeerView,
   MeshStatus,
   NodeAuthorizedWorkspace,
   NodeWorkspacesResponse,
+  PermissionMode,
+  PriorityTier,
   SettingsData,
 } from '../types';
 
@@ -80,4 +83,28 @@ export async function updateNodeWorkspacePolicy(
     `/api/node/workspaces/policy${buildPeerQuery(peerId)}`,
     { method: 'PUT', body: { restrictWorkspaces } },
   );
+}
+
+export interface PeerGatesPatch {
+  priorityTier?: PriorityTier | string;
+  permissions?: string[];
+  maxPermissionMode?: PermissionMode | '';
+  allowPeerView?: boolean;
+  allowPeerControl?: boolean;
+  allowPeerIntranet?: boolean;
+}
+
+export async function updatePeerGates(
+  peer: Pick<MeshPeerView, 'id' | 'isSelf' | 'sourceKind'>,
+  patch: PeerGatesPatch,
+): Promise<unknown> {
+  if (peer.sourceKind === 'node') {
+    const body: Record<string, unknown> = {};
+    if (patch.priorityTier !== undefined) body.priorityTier = patch.priorityTier;
+    if (patch.permissions !== undefined) body.permissions = patch.permissions;
+    if (patch.maxPermissionMode !== undefined) body.maxPermissionMode = patch.maxPermissionMode;
+    return api(`/api/nodes/${encodeURIComponent(peer.id)}`, { method: 'PATCH', body });
+  }
+  const target = peer.isSelf ? 'local' : peer.id;
+  return api(`/api/cluster/hosts/${encodeURIComponent(target)}`, { method: 'PATCH', body: patch });
 }

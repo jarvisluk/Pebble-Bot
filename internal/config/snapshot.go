@@ -123,10 +123,6 @@ func SanitizePortableBundleForSnapshot(in PortableBundle) PortableBundle {
 	if in.SessionContext != nil {
 		sc := *in.SessionContext
 		sc.UpdatedAt = ""
-		if len(in.SessionContext.PreExpiryWarmHarnesses) > 0 {
-			sc.PreExpiryWarmHarnesses = append([]string(nil), in.SessionContext.PreExpiryWarmHarnesses...)
-			sort.Strings(sc.PreExpiryWarmHarnesses)
-		}
 		if in.SessionContext.HarnessAutoRotate != nil {
 			sc.HarnessAutoRotate = maps.Clone(in.SessionContext.HarnessAutoRotate)
 		}

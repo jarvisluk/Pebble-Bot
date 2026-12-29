@@ -716,6 +716,12 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 				}
 			}
 		},
+		OnPermissionClamped: func(info execplane.PermissionClampInfo) {
+			if strings.TrimSpace(info.DeviceID) == "" {
+				info.DeviceID = brainNodeID
+			}
+			h.recordTaskPermissionClamp(task, dispatchSeq, info)
+		},
 		OnPermission: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
 			defer harness.PauseTurnTimeout(turnCtx)()
 			bCfg, pMode := bridge.snapshotBot()
@@ -900,6 +906,106 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 		}
 	}
 }
+func (h *Hub) resolveDeviceDisplayName(deviceID string) string {
+	id := strings.TrimSpace(deviceID)
+	if id == "" || strings.EqualFold(id, "local") {
+		if h != nil {
+			ns := h.NodeSettings()
+			return cmp.Or(strings.TrimSpace(ns.Name), strings.TrimSpace(h.HostID()), "local")
+		}
+		return "local"
+	}
+	if h == nil {
+		return id
+	}
+	if h.nodes != nil {
+		if info, ok := h.nodes.Get(id); ok && strings.TrimSpace(info.Name) != "" {
+			return strings.TrimSpace(info.Name)
+		}
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	if cap, ok := st.meshDeviceCaps[id]; ok && strings.TrimSpace(cap.Name) != "" {
+		st.mu.Unlock()
+		return strings.TrimSpace(cap.Name)
+	}
+	for _, cap := range st.meshDeviceCaps {
+		if strings.EqualFold(strings.TrimSpace(cap.PeerID), id) && strings.TrimSpace(cap.Name) != "" {
+			st.mu.Unlock()
+			return strings.TrimSpace(cap.Name)
+		}
+	}
+	st.mu.Unlock()
+	h.lanesMu.RLock()
+	if h.cfg != nil {
+		for _, peer := range h.cfg.Sync.Peers {
+			if strings.EqualFold(strings.TrimSpace(peer.ID), id) && strings.TrimSpace(peer.Label) != "" {
+				h.lanesMu.RUnlock()
+				return strings.TrimSpace(peer.Label)
+			}
+		}
+	}
+	h.lanesMu.RUnlock()
+	return id
+}
+
+func (h *Hub) recordTaskPermissionClamp(task *state.BotTask, dispatchSeq int64, info execplane.PermissionClampInfo) {
+	if h == nil || task == nil {
+		return
+	}
+	devID := strings.TrimSpace(info.DeviceID)
+	if devID == "" {
+		devID = strings.TrimSpace(task.DeviceID)
+	}
+	devName := strings.TrimSpace(info.DeviceName)
+	if devName == "" && devID != "" {
+		devName = h.resolveDeviceDisplayName(devID)
+	}
+	reason := strings.TrimSpace(info.Reason)
+	if reason == "" {
+		reason = execplane.PermissionClampReasonDeviceCeiling
+	}
+	clamp := &state.PermissionClampInfo{
+		RequestedMode: strings.TrimSpace(info.RequestedMode),
+		EffectiveMode: strings.TrimSpace(info.EffectiveMode),
+		CeilingMode:   strings.TrimSpace(info.CeilingMode),
+		DeviceID:      devID,
+		DeviceName:    devName,
+		Reason:        reason,
+	}
+	if clamp.EffectiveMode != "" {
+		task.PermissionMode = clamp.EffectiveMode
+	}
+	task.PermissionClamp = clamp
+	if h.store == nil {
+		return
+	}
+	var updatedTask state.BotTask
+	var didUpdate bool
+	h.tasksMu.Lock()
+	if cur, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok {
+		if clamp.EffectiveMode != "" {
+			cur.PermissionMode = clamp.EffectiveMode
+		}
+		cur.PermissionClamp = clamp
+		if dispatchSeq > 0 {
+			if updated, uErr := h.store.UpdateBotTaskFenced(cur, dispatchSeq); uErr == nil && updated {
+				updatedTask, didUpdate = cur, true
+			}
+		} else if h.store.UpdateBotTask(cur) == nil {
+			updatedTask, didUpdate = cur, true
+		}
+	}
+	h.tasksMu.Unlock()
+	if ev, evErr := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventPermissionClamped, clamp); evErr == nil {
+		h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
+	}
+	if didUpdate {
+		h.hydrateTaskLiveState(&updatedTask)
+		h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: updatedTask})
+	}
+}
+
 func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 	if h.store == nil {
 		return

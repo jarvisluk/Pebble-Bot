@@ -61,8 +61,6 @@ func makeR15SampleConfig() (*config.HubConfig, *config.HubConfig) {
 			SessionContext: &config.SessionContextConfig{
 				AutoRotate:              &tVal,
 				HarnessAutoRotate:       map[string]bool{"claude": true, "codex": false},
-				PreExpiryWarmCompact:    &tVal,
-				PreExpiryWarmHarnesses:  []string{"claude", "codex"},
 				RecentMessages:          &ten,
 				MinRotateTokens:         8000,
 				SeedMaxChars:            4000,

@@ -65,6 +65,7 @@ interface SettingsViewProps {
   nodes: NodeInfo[];
   nodesFromEvents: NodeInfo[] | null;
   clusterRefreshSeq?: number;
+  focusPeerRequest?: { seq: number; peerId: string } | null;
   projectRefreshSeq?: number;
   routineRefreshSeq?: number;
   vaultRefreshSeq?: number;
@@ -147,6 +148,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   nodes,
   nodesFromEvents,
   clusterRefreshSeq = 0,
+  focusPeerRequest = null,
   projectRefreshSeq = 0,
   routineRefreshSeq = 0,
   vaultRefreshSeq = 0,
@@ -673,6 +675,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               settings={settings}
               clientSameHost={serverInfo?.clientSameHost}
               clusterRefreshSeq={clusterRefreshSeq}
+              focusPeerRequest={focusPeerRequest}
               nodesFromEvents={nodesFromEvents}
               lang={lang}
               onToast={onToast}

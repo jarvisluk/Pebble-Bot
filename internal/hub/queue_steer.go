@@ -1341,6 +1341,13 @@ func (h *Hub) recoverPendingTaskWakes() {
 	if err != nil || len(rows) == 0 {
 		return
 	}
+	h.recoverPendingTaskWakeRows(rows)
+}
+
+func (h *Hub) recoverPendingTaskWakeRows(rows []state.PendingTaskWakeRow) {
+	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() || len(rows) == 0 {
+		return
+	}
 	byBot := make(map[string][]pendingTaskWakeEntry)
 	for _, r := range rows {
 		var stage *state.StageRef

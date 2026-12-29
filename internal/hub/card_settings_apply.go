@@ -52,9 +52,6 @@ func applySessionContextField(sc *config.SessionContextConfig, field string, val
 	case "autoRotate":
 		b := val.(bool)
 		sc.AutoRotate = &b
-	case "preExpiryWarmCompact":
-		b := val.(bool)
-		sc.PreExpiryWarmCompact = &b
 	case "showContextStats":
 		b := val.(bool)
 		sc.ShowContextStats = &b
@@ -121,6 +118,8 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		defPermVal        string
 		hasDefRunningMode     bool
 		defRunningModeVal     string
+		hasDefCoordApprove    bool
+		defCoordApproveVal    bool
 		hasDefComposerPred    bool
 		defComposerPredVal    bool
 		defPerHarness     map[string]string
@@ -222,6 +221,8 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			hasDefPerm, defPermVal = true, val.(string)
 		case item.Key == "defaults.runningSendMode":
 			hasDefRunningMode, defRunningModeVal = true, val.(string)
+		case item.Key == "defaults.coordinatorCanApprove":
+			hasDefCoordApprove, defCoordApproveVal = true, val.(bool)
 		case item.Key == "defaults.composerPredictionsEnabled":
 			hasDefComposerPred, defComposerPredVal = true, val.(bool)
 		case strings.HasPrefix(item.Key, "defaults.models."):
@@ -392,7 +393,13 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 			return nil, "", false, false, err
 		}
 		effHarness := curBot.Harness
-		zzIf(upd.Harness != nil && *upd.Harness != "", func() { effHarness = *upd.Harness })
+		if upd.Harness != nil {
+			if *upd.Harness == "" {
+				effHarness = nextDefHarness
+			} else {
+				effHarness = *upd.Harness
+			}
+		}
 		if upd.PermissionMode != nil && *upd.PermissionMode != "" {
 			if runner, err := h.registry.Get(effHarness); err == nil {
 				if caps := harness.CapabilitiesOf(runner); !caps.SupportsMode(*upd.PermissionMode) {
@@ -477,6 +484,13 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	}
 	if hasDefRunningMode {
 		if err := h.SetDefaultRunningSendMode(defRunningModeVal); err != nil {
+			return nil, "", false, false, err
+		}
+		mutatedSettings = true
+		mutatedBots = true
+	}
+	if hasDefCoordApprove {
+		if err := h.SetCoordinatorCanApprove(defCoordApproveVal); err != nil {
 			return nil, "", false, false, err
 		}
 		mutatedSettings = true

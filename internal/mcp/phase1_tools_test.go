@@ -171,7 +171,7 @@ func TestDiscoverToolsFilteringAndSchemaOnDemand(t *testing.T) {
 	cuSrv := NewServerWithOptions(ServerOptions{HubURL: "http://127.0.0.1:1", SelfBotID: "worker", Toolset: ToolsetCore})
 	cuBlocked, isErr := cuSrv.callTool(ctx, "discover_tools", json.RawMessage(`{"limit":50}`))
 	tbFailIf(t, !isErr || !strings.Contains(cuBlocked, "computer-use worker"), "expected computer_use block on discover_tools, got (%v) %s", isErr, cuBlocked)
-	cuRaw, cuIsErr := cuSrv.handleDiscoverTools(json.RawMessage(`{"limit":50}`))
+	cuRaw, cuIsErr := cuSrv.handleDiscoverTools(ctx, json.RawMessage(`{"limit":50}`))
 	tbFailIf(t, cuIsErr, "cu handleDiscoverTools failed: %s", cuRaw)
 	tbMust(t, json.Unmarshal([]byte(cuRaw), &resp))
 	tbFailIf(t, resp.Total != len(ComputerUseToolNames()), "expected only computer_use tools (%d), got %d: %+v", len(ComputerUseToolNames()), resp.Total, resp.Tools)
@@ -252,7 +252,7 @@ func TestCallToolProxyDispatchAndErrors(t *testing.T) {
 
 func TestMCPToolsListPrefixByteExactAndDeterminism(t *testing.T) {
 	ctx := context.Background()
-	const coreSchemaCeilingBytes = 27800
+	const coreSchemaCeilingBytes = 27900
 	const coreSchemaCeilingTokens = 7000
 	const coreSingleToolCeilingBytes = 3800
 

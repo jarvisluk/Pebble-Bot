@@ -320,17 +320,20 @@ func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	} else if claims.DynamicApprove && claims.BotID != "" {
 		isPrimary := h.IsPrimaryBot(claims.BotID)
 		claims.IsChief = isPrimary
+		claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
 		if isPrimary {
-			claims.CanApprove = true
 			claims.CanManageBots = true
 			claims.AllowedProjects = nil
 		} else {
-			claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
 			claims.CanManageBots = false
 			claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
 		}
 	} else if claims.IsChief {
-		claims.CanApprove = true
+		if claims.BotID != "" {
+			claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
+		} else {
+			claims.CanApprove = false
+		}
 		claims.CanManageBots = true
 		claims.AllowedProjects = nil
 	}

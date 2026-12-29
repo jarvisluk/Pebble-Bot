@@ -11,7 +11,7 @@ func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	var nilSC *SessionContextConfig
-	tbFailIf(t, nilSC.IsAutoRotate() || nilSC.IsPreExpiryWarmCompact() || nilSC.EffectiveIdleCompactGraceSec() != 0 || nilSC.ShouldShowContextStats() || nilSC.HasExplicitContextWindow() || nilSC.EffectiveContextWindowTokens() != DefaultSessionContextWindowTokens || nilSC.EffectiveContextWindowTokens() != 200000 || nilSC.EffectiveSoftCompactThresholdPct() != 50 || nilSC.EffectiveAutoCompactThresholdPct() != DefaultSessionAutoCompactThreshold || nilSC.EffectiveRecentMessages() != DefaultSessionRecentMessages || nilSC.EffectiveMinRotateTokens() != DefaultSessionMinRotateTokens || nilSC.EffectiveSeedMaxChars() != DefaultSessionSeedMaxChars || nilSC.EffectiveFallbackTTLSec() != DefaultSessionFallbackTTLSec, "unexpected nil SessionContextConfig defaults")
+	tbFailIf(t, nilSC.IsAutoRotate() || nilSC.EffectiveIdleCompactGraceSec() != 0 || nilSC.ShouldShowContextStats() || nilSC.HasExplicitContextWindow() || nilSC.EffectiveContextWindowTokens() != DefaultSessionContextWindowTokens || nilSC.EffectiveContextWindowTokens() != 200000 || nilSC.EffectiveSoftCompactThresholdPct() != 50 || nilSC.EffectiveAutoCompactThresholdPct() != DefaultSessionAutoCompactThreshold || nilSC.EffectiveRecentMessages() != DefaultSessionRecentMessages || nilSC.EffectiveMinRotateTokens() != DefaultSessionMinRotateTokens || nilSC.EffectiveSeedMaxChars() != DefaultSessionSeedMaxChars || nilSC.EffectiveFallbackTTLSec() != DefaultSessionFallbackTTLSec, "unexpected nil SessionContextConfig defaults")
 	tbFailIf(t, !(&SessionContextConfig{AutoRotate: boolPtr(true)}).IsAutoRotate(), "expected explicit AutoRotate=true to return IsAutoRotate()==true")
 	zeroSC := &SessionContextConfig{AutoRotate: boolPtr(false), RecentMessages: intPtr(0)}
 	tbFailIf(t, zeroSC.IsAutoRotate(), "expected IsAutoRotate() == false")
@@ -38,15 +38,8 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	*eff.RecentMessages = 55
 	*eff.ShowContextStats = false
 	tbFailIf(t, *bot.SessionContext.RecentMessages != 0 || *hubCfg.SessionContext.RecentMessages != 20 || !*hubCfg.SessionContext.ShowContextStats, "mutating merged SessionContextConfig must not alias source configs")
-	tbFailIf(t, nilSC.IsPreExpiryWarmCompact(), "expected nil SessionContextConfig IsPreExpiryWarmCompact() == false")
-	tbFailIf(t, !(&SessionContextConfig{PreExpiryWarmCompact: boolPtr(true)}).IsPreExpiryWarmCompact(), "expected explicit PreExpiryWarmCompact=true")
-	tbFailIf(t, (&SessionContextConfig{PreExpiryWarmCompact: boolPtr(false)}).IsPreExpiryWarmCompact(), "expected explicit PreExpiryWarmCompact=false")
-	mergedWarm := (&SessionContextConfig{PreExpiryWarmCompact: boolPtr(true), PreExpiryWarmHarnesses: []string{"claude"}}).Merge(&SessionContextConfig{PreExpiryWarmCompact: boolPtr(false), PreExpiryWarmHarnesses: []string{"opencode"}})
-	tbFailIf(t, mergedWarm.IsPreExpiryWarmCompact(), "expected merged PreExpiryWarmCompact=false")
-	tbFailIf(t, len(mergedWarm.PreExpiryWarmHarnesses) != 0, "expected Merge to drop computed PreExpiryWarmHarnesses, got %+v", mergedWarm.PreExpiryWarmHarnesses)
-	botOff := BotConfig{ID: "quiet", SessionContext: &SessionContextConfig{ShowContextStats: boolPtr(false), PreExpiryWarmCompact: boolPtr(false)}}
+	botOff := BotConfig{ID: "quiet", SessionContext: &SessionContextConfig{ShowContextStats: boolPtr(false)}}
 	tbFailIf(t, botOff.EffectiveSessionContext(hubCfg).ShouldShowContextStats(), "expected bot showContextStats=false override")
-	tbFailIf(t, botOff.EffectiveSessionContext(hubCfg).IsPreExpiryWarmCompact(), "expected bot preExpiryWarmCompact=false override")
 }
 func TestSessionContextConfigLoadAndUpdateRaw(t *testing.T) {
 	root := t.TempDir()

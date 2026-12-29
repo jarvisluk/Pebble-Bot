@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
@@ -53,7 +54,7 @@ func (s *HTTPServer) extractTargetPeerID(r *http.Request) string {
 func canPrincipalProxyPeer(p authPrincipal) bool {
 	switch p.Kind {
 	case principalAdmin:
-		return true
+		return !p.IsChief
 	case principalDevice:
 		return !p.isRestrictedDeviceToken() && scopesAllowAll(p.Scopes)
 	default:
@@ -226,10 +227,15 @@ func (s *HTTPServer) tryProxyPeerRequest(w http.ResponseWriter, r *http.Request,
 }
 
 type clusterHostPatchRequest struct {
-	Name           *string `json:"name,omitempty"`
-	PriorityTier   *string `json:"priorityTier,omitempty"`
-	PriorityWeight *int    `json:"priorityWeight,omitempty"`
-	ScheduleMode   *string `json:"scheduleMode,omitempty"`
+	Name              *string   `json:"name,omitempty"`
+	PriorityTier      *string   `json:"priorityTier,omitempty"`
+	PriorityWeight    *int      `json:"priorityWeight,omitempty"`
+	ScheduleMode      *string   `json:"scheduleMode,omitempty"`
+	Permissions       *[]string `json:"permissions,omitempty"`
+	MaxPermissionMode *string   `json:"maxPermissionMode,omitempty"`
+	AllowPeerView     *bool     `json:"allowPeerView,omitempty"`
+	AllowPeerControl  *bool     `json:"allowPeerControl,omitempty"`
+	AllowPeerIntranet *bool     `json:"allowPeerIntranet,omitempty"`
 }
 
 func (s *HTTPServer) handlePatchClusterHost(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +246,7 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 	if !canPrincipalProxyPeer(authPrincipalFromRequest(r)) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error": "updating host settings requires admin privileges",
-			"code":  "forbidden",
+			"code":  "device_gate_admin_required",
 		})
 		return
 	}
@@ -254,8 +260,9 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	if req.Name == nil && req.PriorityTier == nil && req.PriorityWeight == nil && req.ScheduleMode == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name, priorityTier, priorityWeight, or scheduleMode is required"})
+	hasHostMutation := req.Name != nil || req.PriorityTier != nil || req.PriorityWeight != nil || req.Permissions != nil || req.MaxPermissionMode != nil || req.AllowPeerView != nil || req.AllowPeerControl != nil || req.AllowPeerIntranet != nil
+	if !hasHostMutation && req.ScheduleMode == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "at least one device setting is required"})
 		return
 	}
 	if req.Name != nil && len(strings.TrimSpace(*req.Name)) > 64 {
@@ -270,6 +277,18 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 	}
 	if req.PriorityWeight != nil {
 		if err := protocol.ValidatePriorityWeight(*req.PriorityWeight); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if req.Permissions != nil {
+		if _, err := node.ValidatePermissionsList(*req.Permissions); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if req.MaxPermissionMode != nil {
+		if _, err := config.NormalizePermissionMode(*req.MaxPermissionMode); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -308,7 +327,38 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 				return
 			}
 		}
+		if req.Permissions != nil {
+			if err := s.hub.SetNodePermissions(*req.Permissions); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if req.MaxPermissionMode != nil {
+			if err := s.hub.SetNodeMaxPermissionMode(*req.MaxPermissionMode); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if req.AllowPeerView != nil || req.AllowPeerControl != nil {
+			if _, err := s.hub.SetDesktopSharing(req.AllowPeerView, req.AllowPeerControl); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			s.invalidatePeerDesktopStateCache("")
+		}
+		if req.AllowPeerIntranet != nil {
+			snap, err := s.hub.SetIntranetAllowPeerAccess(req.AllowPeerIntranet)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			if !snap.AllowPeerAccess && s.intranetMesh != nil {
+				s.intranetMesh.DisconnectAllPeers()
+			}
+			s.invalidateIntranetServicesCache()
+		}
 		ns := s.hub.NodeSettings()
+		deskSnap := s.hub.DesktopSharingSnapshot()
 		id := cmp.Or(strings.TrimSpace(ns.ID), strings.TrimSpace(s.selfHostID()))
 		if normSchedMode != "" {
 			if ns.PriorityTier == protocol.PeerPriorityClientOnly {
@@ -332,14 +382,22 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		s.invalidateSettingsTopoCache()
+		s.invalidateBootstrapSubCache("settings")
+		s.wakeFleetHeartbeat()
 		s.hub.BroadcastEvent("settings_changed", "", map[string]any{"section": "node"})
+		s.hub.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": id})
 		name := cmp.Or(strings.TrimSpace(ns.Name), s.localDeviceDisplayName(), id)
 		resp := map[string]any{
-			"id":             id,
-			"name":           name,
-			"isSelf":         true,
-			"priorityTier":   ns.PriorityTier,
-			"priorityWeight": ns.PriorityWeight,
+			"id":                id,
+			"name":              name,
+			"isSelf":            true,
+			"priorityTier":      ns.PriorityTier,
+			"priorityWeight":    ns.PriorityWeight,
+			"permissions":       ns.Permissions,
+			"maxPermissionMode": ns.MaxPermissionMode,
+			"allowPeerView":     deskSnap.AllowPeerView,
+			"allowPeerControl":  deskSnap.AllowPeerControl,
+			"allowPeerIntranet": s.peerIntranetAllowed(),
 		}
 		if normSchedMode != "" {
 			resp["scheduleMode"] = normSchedMode
@@ -348,8 +406,9 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Remote peer host: forward host-local mutations (name, priorityTier, priorityWeight)
-	// and apply cluster-level scheduleMode locally via Mesh EventLog.
+	// Remote peer host: forward host-local mutations (name, priorityTier, priorityWeight,
+	// permissions, maxPermissionMode, desktop/intranet sharing) and apply cluster-level
+	// scheduleMode locally via Mesh EventLog.
 	if peer, ok := s.findPeerHost(targetID); ok {
 		if isPeerForwardedRequest(r) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -364,11 +423,16 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 			"name":   s.resolvePeerDisplayName(canonicalID),
 			"isSelf": false,
 		}
-		if req.Name != nil || req.PriorityTier != nil || req.PriorityWeight != nil {
+		if hasHostMutation {
 			forwardBody := clusterHostPatchRequest{
-				Name:           req.Name,
-				PriorityTier:   req.PriorityTier,
-				PriorityWeight: req.PriorityWeight,
+				Name:              req.Name,
+				PriorityTier:      req.PriorityTier,
+				PriorityWeight:    req.PriorityWeight,
+				Permissions:       req.Permissions,
+				MaxPermissionMode: req.MaxPermissionMode,
+				AllowPeerView:     req.AllowPeerView,
+				AllowPeerControl:  req.AllowPeerControl,
+				AllowPeerIntranet: req.AllowPeerIntranet,
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), defaultPeerProxyTimeout)
 			defer cancel()
@@ -406,19 +470,46 @@ func (s *HTTPServer) handlePatchHostOrNode(w http.ResponseWriter, r *http.Reques
 			result["scheduleMode"] = normSchedMode
 		}
 		s.invalidateSettingsTopoCache()
+		s.wakeFleetHeartbeat()
+		if s.hub != nil {
+			s.hub.BroadcastEvent("cluster_status", "", map[string]any{"peerId": canonicalID})
+		}
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
 
 	if allowThinNodeFallback && req.Name == nil && req.ScheduleMode == nil {
-		updated, err := s.nodes().SetPriority(targetID, req.PriorityTier, req.PriorityWeight)
+		if req.AllowPeerView != nil || req.AllowPeerControl != nil || req.AllowPeerIntranet != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "thin node does not support desktop or intranet peer sharing flags",
+				"code":  "unsupported_remote_gate_update",
+			})
+			return
+		}
+		updated, err := s.nodes().UpdateNodeConfig(r.Context(), targetID, node.NodeConfigUpdatePayload{
+			PriorityTier:      req.PriorityTier,
+			PriorityWeight:    req.PriorityWeight,
+			Permissions:       req.Permissions,
+			MaxPermissionMode: req.MaxPermissionMode,
+		})
 		if err != nil {
 			if errors.Is(err, node.ErrNodeNotFound) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 				return
 			}
+			if errors.Is(err, node.ErrUnsupportedRemoteGateUpdate) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{
+					"error": err.Error(),
+					"code":  "unsupported_remote_gate_update",
+				})
+				return
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
+		}
+		s.invalidateSettingsTopoCache()
+		if s.hub != nil {
+			s.hub.BroadcastEvent("cluster_status", "", map[string]any{"nodeId": targetID})
 		}
 		writeJSON(w, http.StatusOK, updated)
 		return

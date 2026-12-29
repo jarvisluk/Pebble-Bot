@@ -292,7 +292,6 @@ fun applyBotSessionContextPatch(payload: MutableMap<String, Any?>, existing: Ses
     val hasOtherOverrides = existing != null && (
         existing.autoRotate != null ||
             !existing.harnessAutoRotate.isNullOrEmpty() ||
-            existing.preExpiryWarmCompact != null ||
             existing.minRotateTokens != null ||
             existing.seedMaxChars != null ||
             existing.fallbackTtlSec != null ||
@@ -305,7 +304,6 @@ fun applyBotSessionContextPatch(payload: MutableMap<String, Any?>, existing: Ses
         if (src == null) return
         src.autoRotate?.let { dst["autoRotate"] = it }
         src.harnessAutoRotate?.takeIf { it.isNotEmpty() }?.let { dst["harnessAutoRotate"] = it }
-        src.preExpiryWarmCompact?.let { dst["preExpiryWarmCompact"] = it }
         src.minRotateTokens?.let { dst["minRotateTokens"] = it }
         src.seedMaxChars?.let { dst["seedMaxChars"] = it }
         src.fallbackTtlSec?.let { dst["fallbackTtlSec"] = it }

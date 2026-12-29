@@ -12,8 +12,68 @@ internal fun stripModelDateSuffix(s: String): String {
     }
     return s.substring(0, n - 9)
 }
+fun resolveExplicitBotHarness(bot: BotStatus?): String {
+    if (bot == null || bot.harnessInherited == true) return ""
+    return fastTrim(bot.harness.orEmpty())
+}
+fun resolveEffectiveBotHarness(bot: BotStatus?, settings: SettingsData?): String {
+    if (bot == null) return fastTrim(settings?.defaultHarness.orEmpty())
+    val explicit = resolveExplicitBotHarness(bot)
+    if (explicit.isNotEmpty()) return explicit
+    return fastTrim(settings?.defaultHarness.orEmpty()).ifEmpty { fastTrim(bot.harness.orEmpty()) }
+}
+fun isBotCustomHarness(bot: BotStatus?, settings: SettingsData?): Boolean {
+    if (bot == null) return false
+    if (bot.harnessInherited != null) return !bot.harnessInherited
+    val h = fastTrim(bot.harness.orEmpty())
+    val dh = fastTrim(settings?.defaultHarness.orEmpty())
+    return h.isNotEmpty() && dh.isNotEmpty() && h != dh
+}
+fun isBotOverridingGlobalEngineOrModel(bot: BotStatus?, settings: SettingsData?): Boolean {
+    if (bot == null) return false
+    val customModel = bot.modelInherited != true && fastTrim(bot.model.orEmpty()).isNotEmpty()
+    return isBotCustomHarness(bot, settings) || customModel
+}
+data class GlobalDefaultModelPatch(
+    val defaultHarness: String,
+    val defaultModel: String,
+    val defaultModelsPatch: Map<String, String>,
+)
+fun buildGlobalDefaultModelPatch(harnessId: String, modelId: String): GlobalDefaultModelPatch {
+    val h = fastTrim(harnessId)
+    val m = fastTrim(modelId)
+    return GlobalDefaultModelPatch(
+        defaultHarness = h,
+        defaultModel = m,
+        defaultModelsPatch = if (h.isNotEmpty()) mapOf(h to m) else emptyMap(),
+    )
+}
+fun formatFollowGlobalSummary(
+    settings: SettingsData?,
+    models: Map<String, List<String>> = emptyMap(),
+    modelNames: Map<String, Map<String, String>> = emptyMap(),
+    t: (String) -> String = { L.t(it) },
+): String {
+    val dh = fastTrim(settings?.defaultHarness.orEmpty())
+        .ifEmpty { settings?.harnesses.orEmpty().firstOrNull { it.isAvailableInMesh }?.id.orEmpty().trim() }
+    if (dh.isEmpty()) return ""
+    val hInfo = settings?.harnesses.orEmpty().firstOrNull { it.id == dh }
+    val hLabel = fastTrim(hInfo?.title.orEmpty()).ifEmpty { dh }
+    val defModel = resolveHarnessDefaultModel(dh, settings)
+    if (defModel.isEmpty()) return hLabel
+    val mSummary = formatCompactModelSummary(defModel, models[dh], modelNames[dh], fallback = defModel, t = t)
+    return if (mSummary.isNotEmpty()) "$hLabel · $mSummary" else hLabel
+}
 fun resolveHarnessDefaultModel(harness: String, settings: SettingsData?): String { val h = harness.trim(); val perHarness = if (h.isNotEmpty()) settings?.defaultModels?.get(h).orEmpty().trim() else ""; if (perHarness.isNotEmpty()) return perHarness; val global = resolveDefaultModel(settings?.defaultModel.orEmpty().trim(), h, settings?.defaultHarness.orEmpty().trim()); if (global.isNotEmpty()) return global; val harnessInfo = if (h.isNotEmpty()) settings?.harnesses?.firstOrNull { it.id == h } else null; return harnessInfo?.defaultModel.orEmpty().trim() }
-fun resolveEffectiveBotModel(bot: BotStatus?, settings: SettingsData?): String { val explicit = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim(); if (explicit.isNotEmpty()) return explicit; val inherited = bot?.model.orEmpty().trim(); if (inherited.isNotEmpty()) return inherited; val harness = bot?.harness.orEmpty().trim().ifEmpty { settings?.defaultHarness.orEmpty().trim() }; return resolveHarnessDefaultModel(harness, settings) }
+fun resolveEffectiveBotModel(bot: BotStatus?, settings: SettingsData?): String {
+    if (bot == null) return ""
+    val explicit = if (bot.modelInherited == true) "" else fastTrim(bot.model.orEmpty())
+    if (explicit.isNotEmpty()) return explicit
+    val harness = resolveEffectiveBotHarness(bot, settings)
+    val fromSettings = resolveHarnessDefaultModel(harness, settings)
+    if (fromSettings.isNotEmpty()) return fromSettings
+    return fastTrim(bot.model.orEmpty())
+}
 fun resolveEffectiveHarnessDefaultModel(harness: String, settings: SettingsData?, fallbackModel: String = ""): String {
     val harnessDef = resolveHarnessDefaultModel(harness, settings)
     if (harnessDef.isNotEmpty()) return harnessDef

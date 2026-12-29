@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
 	"bytes"
@@ -28,7 +29,14 @@ const wsReadLimitBytes, wsHelloTimeout, wsWriteTimeout, wsKeepalivePeriod, maxPe
 var wsMaxConcurrentPrompts = 16
 
 const FrameHello, FramePing, FramePong, FrameRPCResult, FrameAgentEvent, FrameAgentApprovalReq, FrameAgentQuestionReq, FrameProjectSyncPushed, FrameUpdateStatus, FrameDiagLog, FrameHelloAck, FrameRPCCall = "hello", "ping", "pong", "rpc_result", "agent_event", "agent_approval_req", "agent_question_req", "project_sync_pushed", "update_status", "diag_log", "hello_ack", "rpc_call"
-const FrameAgentStart, FrameAgentSend, FrameAgentCancel, FrameAgentApprovalResp, FrameAgentQuestionResp, FrameProjectSyncNotify, FrameUpdateAvailable, FrameDesktopVideoOpen, FrameDesktopInput = "agent_start", "agent_send", "agent_cancel", "agent_approval_resp", "agent_question_resp", "project_sync_notify", "update_available", "desktop_video_open", "desktop_input"
+const FrameAgentStart, FrameAgentSend, FrameAgentCancel, FrameAgentApprovalResp, FrameAgentQuestionResp, FrameProjectSyncNotify, FrameUpdateAvailable, FrameDesktopVideoOpen, FrameDesktopInput, FrameNodeConfigUpdate = "agent_start", "agent_send", "agent_cancel", "agent_approval_resp", "agent_question_resp", "project_sync_notify", "update_available", "desktop_video_open", "desktop_input", "node_config_update"
+
+type NodeConfigUpdatePayload struct {
+	PriorityTier      *string   `json:"priorityTier,omitempty"`
+	PriorityWeight    *int      `json:"priorityWeight,omitempty"`
+	Permissions       *[]string `json:"permissions,omitempty"`
+	MaxPermissionMode *string   `json:"maxPermissionMode,omitempty"`
+}
 
 type WSFrame struct {
 	Type    string          `json:"type"`
@@ -201,26 +209,27 @@ type AgentCancelRequest struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-const AgentEventChunk, AgentEventToolUse, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError, AgentEventNotice = "chunk", "tool_use", "usage", "status", "done", "error", "notice"
+const AgentEventChunk, AgentEventToolUse, AgentEventUsage, AgentEventStatus, AgentEventDone, AgentEventError, AgentEventNotice, AgentEventPermissionClamped = "chunk", "tool_use", "usage", "status", "done", "error", "notice", "permission_clamped"
 
 type AgentEvent struct {
-	TaskID        string         `json:"taskId"`
-	DispatchSeq   int64          `json:"dispatchSeq,omitempty"`
-	Type          string         `json:"type"`
-	Chunk         string         `json:"chunk,omitempty"`
-	ToolName      string         `json:"toolName,omitempty"`
-	Status        string         `json:"status,omitempty"`
-	Text          string         `json:"text,omitempty"`
-	SessionID     string         `json:"sessionId,omitempty"`
-	Tools         []string       `json:"tools,omitempty"`
-	DurationMs    int64          `json:"durationMs,omitempty"`
-	Usage         *harness.Usage `json:"usage,omitempty"`
-	CheckpointRef string         `json:"checkpointRef,omitempty"`
-	Error         string         `json:"error,omitempty"`
-	ErrorCode     string         `json:"errorCode,omitempty"`
-	ErrorPath     string         `json:"errorPath,omitempty"`
-	Code          string         `json:"code,omitempty"`
-	Details       map[string]any `json:"details,omitempty"`
+	TaskID          string                         `json:"taskId"`
+	DispatchSeq     int64                          `json:"dispatchSeq,omitempty"`
+	Type            string                         `json:"type"`
+	Chunk           string                         `json:"chunk,omitempty"`
+	ToolName        string                         `json:"toolName,omitempty"`
+	Status          string                         `json:"status,omitempty"`
+	Text            string                         `json:"text,omitempty"`
+	SessionID       string                         `json:"sessionId,omitempty"`
+	Tools           []string                       `json:"tools,omitempty"`
+	DurationMs      int64                          `json:"durationMs,omitempty"`
+	Usage           *harness.Usage                 `json:"usage,omitempty"`
+	CheckpointRef   string                         `json:"checkpointRef,omitempty"`
+	Error           string                         `json:"error,omitempty"`
+	ErrorCode       string                         `json:"errorCode,omitempty"`
+	ErrorPath       string                         `json:"errorPath,omitempty"`
+	Code            string                         `json:"code,omitempty"`
+	Details         map[string]any                 `json:"details,omitempty"`
+	PermissionClamp *execplane.PermissionClampInfo `json:"permissionClamp,omitempty"`
 }
 type AgentApprovalRequest struct {
 	RequestID string                    `json:"requestId"`
@@ -400,7 +409,7 @@ func appendWSPingPayloadJSON(dst []byte, p WSPingPayload) ([]byte, bool) {
 }
 
 func appendAgentEventJSON(dst []byte, e AgentEvent) ([]byte, bool) {
-	if e.Usage != nil || e.Code != "" || len(e.Details) > 0 {
+	if e.Usage != nil || e.Code != "" || len(e.Details) > 0 || e.PermissionClamp != nil {
 		return dst, false
 	}
 	dst = append(dst, `{"taskId":`...)
@@ -924,6 +933,8 @@ func internWSFrameType(b []byte) string {
 		return FrameUpdateAvailable
 	case FrameUpdateStatus:
 		return FrameUpdateStatus
+	case FrameNodeConfigUpdate:
+		return FrameNodeConfigUpdate
 	case FrameDiagLog:
 		return FrameDiagLog
 	case FrameDesktopVideoOpen:
@@ -3026,6 +3037,8 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 				out.Type = AgentEventError
 			case AgentEventNotice:
 				out.Type = AgentEventNotice
+			case AgentEventPermissionClamped:
+				out.Type = AgentEventPermissionClamped
 			default:
 				out.Type = string(b)
 			}
@@ -3118,7 +3131,7 @@ func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
 			}
 			out.DurationMs = v
 			i = end
-		case "tools", "usage":
+		case "tools", "usage", "permissionClamp":
 			var evt AgentEvent
 			return evt, json.Unmarshal(data, &evt)
 		default:

@@ -1056,7 +1056,7 @@ final class Router {
     var detailOpen = false
     var desktop: DesktopPresentation?
     var htmlPreview: FullscreenMediaPreviewPresentation? = nil
-    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
+    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var modelsSubTab: ModelsSubTab = .routing; var modelsHarnessScope: String = "all"; var quotaSubTab: QuotaSubTab = .buckets; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .items; var botsSubTab: BotsSubTab = .active; var vaultSubTab: VaultSubTab = .credentials; var remoteSubTab: RemoteSubTab = .mesh; var pendingDeviceDetailId: String? = nil; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
     @ObservationIgnored var savedChatScrollStates: [String: SavedChatScrollState] = [:]
@@ -1278,6 +1278,12 @@ final class Router {
     func openSettingsTab(_ tab: SettingsTab, compact: Bool) {
         openSettings(compact: compact)
         settingsTab = tab
+    }
+    func openDeviceSettings(deviceId: String?, compact: Bool) {
+        let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        remoteSubTab = .mesh
+        pendingDeviceDetailId = clean.isEmpty ? nil : clean
+        openSettingsTab(.remote, compact: compact)
     }
     func selectSettingsTab(_ tab: SettingsTab) {
         if settingsSaving || botInfoSaving { return }

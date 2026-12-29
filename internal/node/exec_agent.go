@@ -2,6 +2,7 @@ package node
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -902,7 +903,25 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
 		return
 	}
-	effectiveMode := IntersectPermissionMode(req.PermissionMode, a.snapshotMaxPermissionMode())
+	ceiling := a.snapshotMaxPermissionMode()
+	reqNorm := IntersectPermissionMode(req.PermissionMode, "")
+	effectiveMode := IntersectPermissionMode(req.PermissionMode, ceiling)
+	if effectiveMode != reqNorm {
+		devName, _, _ := a.snapshot()
+		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
+			TaskID:      taskID,
+			DispatchSeq: req.DispatchSeq,
+			Type:        AgentEventPermissionClamped,
+			PermissionClamp: &execplane.PermissionClampInfo{
+				RequestedMode: reqNorm,
+				EffectiveMode: effectiveMode,
+				CeilingMode:   cmp.Or(ceiling, effectiveMode),
+				DeviceID:      a.nodeID,
+				DeviceName:    devName,
+				Reason:        execplane.PermissionClampReasonDeviceCeiling,
+			},
+		}, true)
+	}
 	var baseWorkdir, scratchDir string
 	var err error
 	isolation, wtPath := strings.ToLower(strings.TrimSpace(req.Isolation)), strings.TrimSpace(req.WorktreePath)
@@ -1051,7 +1070,25 @@ func (a *Agent) handleAgentSend(req AgentSendRequest) {
 		}
 	}
 	reqMode := cmp.Or(strings.TrimSpace(req.PermissionMode), task.permissionMode)
-	effectiveMode := IntersectPermissionMode(reqMode, a.snapshotMaxPermissionMode())
+	ceiling := a.snapshotMaxPermissionMode()
+	reqNorm := IntersectPermissionMode(reqMode, "")
+	effectiveMode := IntersectPermissionMode(reqMode, ceiling)
+	if effectiveMode != reqNorm {
+		devName, _, _ := a.snapshot()
+		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
+			TaskID:      taskID,
+			DispatchSeq: req.DispatchSeq,
+			Type:        AgentEventPermissionClamped,
+			PermissionClamp: &execplane.PermissionClampInfo{
+				RequestedMode: reqNorm,
+				EffectiveMode: effectiveMode,
+				CeilingMode:   cmp.Or(ceiling, effectiveMode),
+				DeviceID:      a.nodeID,
+				DeviceName:    devName,
+				Reason:        execplane.PermissionClampReasonDeviceCeiling,
+			},
+		}, true)
+	}
 	a.executeAgentTurn(task, runner, req.Prompt, effectiveMode, req.TimeoutSec, req.ExtraEnv, req.UserEnv, req.SensitiveEnvKeys, req.DispatchSeq)
 }
 func (a *Agent) handleAgentCancel(req AgentCancelRequest) {

@@ -109,18 +109,6 @@ func waitForBotIdleViaEvents(t *testing.T, h *Hub, botID string, subCh <-chan Ev
 	}
 }
 
-func TestPreExpiryWarmHarnessesDefaultRegistry(t *testing.T) {
-	t.Parallel()
-	var nilHub *Hub
-	got := nilHub.PreExpiryWarmHarnesses()
-	set := map[string]bool{}
-	for _, k := range got {
-		set[k] = true
-	}
-	tbFailIf(t, !set["claude"] || !set["opencode"] || !set["pi"], "expected claude, opencode, pi in PreExpiryWarmHarnesses, got %+v", got)
-	tbFailIf(t, set["codex"] || set["dsh"] || set["grok"] || set["agy"], "expected non-deterministic/non-compactable harnesses excluded, got %+v", got)
-}
-
 func TestPreExpiryWarmCompactIsRetiredNoOp(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{
@@ -142,9 +130,8 @@ func TestPreExpiryWarmCompactIsRetiredNoOp(t *testing.T) {
 		},
 	}
 	sc := &config.SessionContextConfig{
-		PreExpiryWarmCompact: boolPtrAC(true),
-		MinRotateTokens:      24000,
-		FallbackTTLSec:       300,
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
 	timers := newFakeHubTimerFactory()
@@ -250,27 +237,27 @@ func TestSetSessionContextConfigSingleFieldPreservesOtherFields(t *testing.T) {
 	t.Parallel()
 	th := &cacheTestHarness{kind: "claude", nativeAutoCompact: true}
 	initSC := &config.SessionContextConfig{
-		AutoRotate:           boolPtrAC(true),
-		PreExpiryWarmCompact: boolPtrAC(true),
-		MinRotateTokens:      28000,
-		FallbackTTLSec:       600,
+		AutoRotate:       boolPtrAC(true),
+		ShowContextStats: boolPtrAC(true),
+		MinRotateTokens:  28000,
+		FallbackTTLSec:   600,
 	}
 	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, initSC)
 
-	// Single-field patch toggling PreExpiryWarmCompact must preserve AutoRotate, MinRotateTokens, FallbackTTLSec.
-	err := h.SetSessionContextConfig(&config.SessionContextConfig{PreExpiryWarmCompact: boolPtrAC(false)})
-	tbFailIf(t, err != nil, "single-field PreExpiryWarmCompact patch failed: %v", err)
+	// Single-field patch toggling ShowContextStats must preserve AutoRotate, MinRotateTokens, FallbackTTLSec.
+	err := h.SetSessionContextConfig(&config.SessionContextConfig{ShowContextStats: boolPtrAC(false)})
+	tbFailIf(t, err != nil, "single-field ShowContextStats patch failed: %v", err)
 	got := h.SessionContextConfig()
-	tbFailIf(t, got.IsPreExpiryWarmCompact(), "expected PreExpiryWarmCompact=false")
+	tbFailIf(t, got.ShouldShowContextStats(), "expected ShowContextStats=false")
 	tbFailIf(t, !got.IsAutoRotate(), "expected AutoRotate=true preserved")
 	tbGotEq(t, got.EffectiveMinRotateTokens(), 28000, "expected MinRotateTokens=28000 preserved, got %d")
 	tbGotEq(t, got.EffectiveFallbackTTLSec(), 600, "expected FallbackTTLSec=600 preserved, got %d")
 
-	// Single-field patch updating MinRotateTokens must preserve PreExpiryWarmCompact=false and AutoRotate=true.
+	// Single-field patch updating MinRotateTokens must preserve ShowContextStats=false and AutoRotate=true.
 	err = h.SetSessionContextConfig(&config.SessionContextConfig{MinRotateTokens: 32000})
 	tbFailIf(t, err != nil, "single-field MinRotateTokens patch failed: %v", err)
 	got2 := h.SessionContextConfig()
-	tbFailIf(t, got2.IsPreExpiryWarmCompact(), "expected PreExpiryWarmCompact=false preserved")
+	tbFailIf(t, got2.ShouldShowContextStats(), "expected ShowContextStats=false preserved")
 	tbFailIf(t, !got2.IsAutoRotate(), "expected AutoRotate=true preserved")
 	tbGotEq(t, got2.EffectiveMinRotateTokens(), 32000, "expected MinRotateTokens=32000, got %d")
 }

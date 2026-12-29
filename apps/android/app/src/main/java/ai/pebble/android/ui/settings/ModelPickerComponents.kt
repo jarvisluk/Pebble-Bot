@@ -1050,9 +1050,17 @@ fun HarnessModelInputWithMenu(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (isFollowing) {
+                        val followingText = when {
+                            followParentLabel == store.t("followGlobalDefault") && followParentSub.isNotEmpty() ->
+                                store.t("followGlobalCurrent", mapOf("current" to followParentSub))
+                            followParentLabel.isNotEmpty() && followParentSub.isNotEmpty() ->
+                                "$followParentLabel · $followParentSub"
+                            followParentLabel.isNotEmpty() -> followParentLabel
+                            else -> placeholder
+                        }
                         Text(
-                            text = followParentLabel.ifEmpty { placeholder },
-                            color = p.mute,
+                            text = followingText,
+                            color = p.text2,
                             fontSize = PebbleFont.secondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

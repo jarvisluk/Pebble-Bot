@@ -28,6 +28,7 @@ struct BotInfoSheet: View {
     @State private var editBrowserMode = ""
     @State private var editPermMode = ""
     @State private var editWorkspaceSandbox = false
+    @State private var editCoordCanApprove = ""
     @State private var editRecentMessages = ""
     @State private var editRestrictProjects = false
     @State private var editAllowedProjects: Set<String> = []
@@ -54,8 +55,20 @@ struct BotInfoSheet: View {
     private var originalRequiresBins: [String] { normalizeRequiredBins(active?.requiresBins ?? []) }
     private var effectiveSetupCommand: String { editSetupCommand.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var originalSetupCommand: String { (active?.setupCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var effectiveEditHarness: String {
+        let clean = editHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty { return clean }
+        let globalDef = hub.effectiveHarnessOrGlobal("")
+        return globalDef.isEmpty ? (active?.harness ?? "") : globalDef
+    }
+    private var origHarness: String { resolveExplicitBotHarness(active) }
+    private var origCoordCanApprove: String {
+        guard let v = active?.coordinatorCanApprove else { return "" }
+        return v ? "true" : "false"
+    }
     private var editHarnessSupportsSandbox: Bool {
-        guard let info = hub.harnessInfo(editHarness) else { return active?.workspaceSandbox == true && editHarness == (active?.harness ?? "") }
+        let effH = effectiveEditHarness
+        guard let info = hub.harnessInfo(effH) else { return active?.workspaceSandbox == true && effH == resolveEffectiveBotHarness(active, settings: hub.settings) }
         return info.supportsNativeSandbox
     }
     private var effectiveWorkspaceSandbox: Bool { editHarnessSupportsSandbox && editWorkspaceSandbox }
@@ -112,15 +125,16 @@ struct BotInfoSheet: View {
         return (choice.label ?? "").isEmpty ? choice.value : choice.label!
     }
     private var visibleModelOptionDescriptors: [ModelOptionDescriptor] {
-        let all = hub.harnessInfo(editHarness)?.modelOptions ?? []
+        let effH = effectiveEditHarness
+        let all = hub.harnessInfo(effH)?.modelOptions ?? []
         let ensured = all.contains(where: { isThinkingOption($0.id) }) ? all : ([Self.defaultThinkingOptionDescriptor] + all)
         let fallbackRaw = resolveEffectiveHarnessDefaultModel(
-            harnessId: editHarness,
+            harnessId: effH,
             settings: hub.settings,
-            fallbackModel: editHarness == (active?.harness ?? "") ? (active?.model ?? "") : ""
+            fallbackModel: effH == resolveEffectiveBotHarness(active, settings: hub.settings) ? (active?.model ?? "") : ""
         )
         let hasSuffixThinking = resolveActiveThinkingMatch(
-            draftHarness: editHarness,
+            draftHarness: effH,
             draftModel: editModel,
             orderedHarnesses: hub.settings?.harnesses ?? [],
             allowDefault: true,
@@ -133,11 +147,19 @@ struct BotInfoSheet: View {
     }
     private var effectiveModelOptions: [String: String] { normalizedModelOptions(editModelOptions) }
     private var originalModelOptions: [String: String] { normalizedModelOptions(active?.modelOptions) }
+    private var isHarnessAndModelInherited: Bool {
+        editHarness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && editModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var isModelInherited: Bool { editModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var inheritedModelHintText: String {
+        if isHarnessAndModelInherited {
+            return hub.followGlobalCurrentLabel()
+        }
         let base = hub.t("botInheritedFromGlobal")
-        if let a = active, a.modelInherited == true, let raw = a.model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            let hId = editHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hId = effectiveEditHarness
+        let resolvedModel = resolveHarnessDefaultModel(hId, settings: hub.settings)
+        let raw = !resolvedModel.isEmpty ? resolvedModel : ((active?.modelInherited == true ? active?.model : nil) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
             let summary = formatCompactModelSummary(raw, catalogModels: hub.models[hId] ?? [], displayNames: hub.modelNames[hId])
             if !summary.isEmpty { return "\(base) · \(summary)" }
         }
@@ -145,8 +167,9 @@ struct BotInfoSheet: View {
     }
     private var dirty: Bool {
         guard let a = active else { return false }
-        let activePerm = hub.clampBotPermissionModeSelection(hub.resolveExplicitBotPermissionMode(a), harnessId: a.harness)
-        let currentEditPerm = hub.clampBotPermissionModeSelection(editPermMode, harnessId: editHarness)
+        let activeEffH = resolveEffectiveBotHarness(a, settings: hub.settings)
+        let activePerm = hub.clampBotPermissionModeSelection(hub.resolveExplicitBotPermissionMode(a), harnessId: activeEffH)
+        let currentEditPerm = hub.clampBotPermissionModeSelection(editPermMode, harnessId: effectiveEditHarness)
         let baseModel = (a.modelInherited == true ? "" : (a.model ?? "")).trimmingCharacters(in: .whitespaces)
         let baseRecentMessages = a.sessionContext?.recentMessages.map(String.init) ?? ""
         return editName != (a.name ?? botId)
@@ -154,7 +177,7 @@ struct BotInfoSheet: View {
             || editDesc != (a.description ?? "")
             || editAvatar != (a.avatar ?? "")
             || editColor != (a.color ?? "")
-            || editHarness != (a.harness ?? "")
+            || editHarness.trimmingCharacters(in: .whitespacesAndNewlines) != origHarness
             || editModel.trimmingCharacters(in: .whitespaces) != baseModel
             || effectiveModelOptions != originalModelOptions
             || editSubagentHarness.trimmingCharacters(in: .whitespaces) != (a.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
@@ -165,6 +188,7 @@ struct BotInfoSheet: View {
             || (canIsolateBrowser && editBrowserMode != (a.browserMode ?? ""))
             || currentEditPerm != activePerm
             || effectiveWorkspaceSandbox != (a.workspaceSandbox ?? false)
+            || editCoordCanApprove != origCoordCanApprove
             || editRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != baseRecentMessages
             || effectiveAllowedProjects != originalAllowedProjects
             || effectiveEnvRefs != originalEnvRefs
@@ -471,6 +495,7 @@ struct BotInfoSheet: View {
     @ViewBuilder
     private func modelPolicySections(accent: Color) -> some View {
         Section(hub.t("botSecModelPolicy")) {
+            let effH = effectiveEditHarness
             VStack(alignment: .leading, spacing: 6) {
                 HubFormField(label: hub.t("statModel")) {
                     HarnessModelFieldRow(
@@ -478,14 +503,19 @@ struct BotInfoSheet: View {
                         harness: $editHarness,
                         model: $editModel,
                         placeholder: hub.t("inheritDefaultPh"),
+                        allowFollowParent: true,
+                        followParentLabel: hub.t("followGlobalDefault"),
+                        followParentSub: hub.followGlobalSummaryText(),
+                        followClosedLabel: hub.followGlobalCurrentLabel(),
                         accentColor: accent,
                         onChanged: { nextH, _ in
-                            editPermMode = hub.clampBotPermissionModeSelection(editPermMode, harnessId: nextH)
-                            if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
+                            let resolvedH = hub.effectiveHarnessOrGlobal(nextH)
+                            editPermMode = hub.clampBotPermissionModeSelection(editPermMode, harnessId: resolvedH)
+                            if hub.harnessInfo(resolvedH) != nil && !hub.supportsNativeSandbox(for: resolvedH) {
                                 editWorkspaceSandbox = false
                             }
-                            editModelOptions = preservedThinkingOptions(for: nextH, from: editModelOptions)
-                            if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                            editModelOptions = preservedThinkingOptions(for: resolvedH, from: editModelOptions)
+                            if !resolvedH.isEmpty { Task { _ = try? await hub.loadModels(resolvedH) } }
                         },
                         onError: { err = $0 }
                     )
@@ -495,6 +525,12 @@ struct BotInfoSheet: View {
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
                         .fixedSize(horizontal: false, vertical: true)
+                    if isHarnessAndModelInherited {
+                        Text(hub.t("followGlobalHarnessModelHint"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             ForEach(visibleModelOptionDescriptors, id: \.id) { opt in
@@ -530,7 +566,7 @@ struct BotInfoSheet: View {
                                 if !editSubagentHarness.isEmpty { return editSubagentHarness }
                                 let globalH = (hub.settings?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
                                 if !globalH.isEmpty { return globalH }
-                                return editHarness
+                                return effH
                             },
                             set: { next in editSubagentHarness = next }
                         ),
@@ -564,7 +600,7 @@ struct BotInfoSheet: View {
             }
             globalJumpRow(title: hub.t("botOpenGlobalModels"), systemImage: "cpu", tab: .models)
 
-            let permModes = hub.supportedPermissionModes(for: editHarness)
+            let permModes = hub.supportedPermissionModes(for: effH)
             if permModes.count <= 1 {
                 let onlyMode = permModes.first ?? "auto"
                 VStack(alignment: .leading, spacing: 3) {
@@ -575,14 +611,14 @@ struct BotInfoSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                let selectedEditPerm = hub.clampBotPermissionModeSelection(editPermMode, harnessId: editHarness)
-                let globalEditPerm = hub.resolveGlobalPermissionMode(harnessId: editHarness, fallbackMode: active?.permissionMode)
+                let selectedEditPerm = hub.clampBotPermissionModeSelection(editPermMode, harnessId: effH)
+                let globalEditPerm = hub.resolveGlobalPermissionMode(harnessId: effH, fallbackMode: active?.permissionMode)
                 let effectiveEditPerm = selectedEditPerm.isEmpty ? globalEditPerm : selectedEditPerm
                 VStack(alignment: .leading, spacing: 3) {
                     HubMenuPicker(
                         title: hub.t("permMode"),
                         selection: Binding(get: { selectedEditPerm }, set: { editPermMode = $0 }),
-                        options: hub.botPermissionModeOptions(for: editHarness, fallbackMode: active?.permissionMode)
+                        options: hub.botPermissionModeOptions(for: effH, fallbackMode: active?.permissionMode)
                     )
                     Text(hub.t("permDesc_\(effectiveEditPerm)"))
                         .font(AppFont.font(.caption))
@@ -596,6 +632,22 @@ struct BotInfoSheet: View {
                     .tint(p.sageInk)
                     .disabled(!supportsSandbox)
                 Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let globalCoordState = (hub.settings?.coordinatorCanApprove == true) ? hub.t("coordCanApproveOn") : hub.t("coordCanApproveOff")
+            VStack(alignment: .leading, spacing: 3) {
+                HubMenuPicker(
+                    title: hub.t("coordCanApproveLabel"),
+                    selection: $editCoordCanApprove,
+                    options: [
+                        ("", hub.t("coordCanApproveFollowGlobal", ["state": globalCoordState])),
+                        ("true", hub.t("coordCanApproveOn")),
+                        ("false", hub.t("coordCanApproveOff")),
+                    ]
+                )
+                Text(hub.t("coordCanApproveBotDesc"))
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .fixedSize(horizontal: false, vertical: true)
@@ -729,7 +781,7 @@ struct BotInfoSheet: View {
         editDesc = src?.description ?? ""
         editAvatar = src?.avatar ?? ""
         editColor = src?.color ?? ""
-        editHarness = src?.harness ?? ""
+        editHarness = resolveExplicitBotHarness(src)
         editModel = (src?.modelInherited == true ? "" : (src?.model ?? "")).trimmingCharacters(in: .whitespaces)
         editModelOptions = normalizedModelOptions(src?.modelOptions)
         editSubagentHarness = (src?.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
@@ -741,6 +793,7 @@ struct BotInfoSheet: View {
         editBrowserMode = src?.browserMode ?? ""
         editPermMode = hub.resolveExplicitBotPermissionMode(src)
         editWorkspaceSandbox = src?.workspaceSandbox ?? false
+        editCoordCanApprove = src?.coordinatorCanApprove.map { $0 ? "true" : "false" } ?? ""
         editRecentMessages = src?.sessionContext?.recentMessages.map(String.init) ?? ""
         let initialProjects = Set(src?.allowedProjects ?? [])
         editAllowedProjects = initialProjects
@@ -754,7 +807,8 @@ struct BotInfoSheet: View {
         Task { if hub.projectsSupported { _ = try? await hub.refreshProjects(quiet: true) } }
         Task {
             if hub.settings == nil { _ = try? await hub.loadSettings() }
-            if !editHarness.isEmpty { _ = try? await hub.loadModels(editHarness) }
+            let effH = effectiveEditHarness
+            if !effH.isEmpty { _ = try? await hub.loadModels(effH) }
         }
         if let d = try? await hub.botDetail(botId) { apply(d) }
         loading = false
@@ -767,7 +821,7 @@ struct BotInfoSheet: View {
         editDesc = d.description ?? ""
         editAvatar = d.avatar ?? ""
         editColor = d.color ?? ""
-        editHarness = d.harness ?? ""
+        editHarness = resolveExplicitBotHarness(d)
         editModel = (d.modelInherited == true ? "" : (d.model ?? "")).trimmingCharacters(in: .whitespaces)
         editModelOptions = normalizedModelOptions(d.modelOptions)
         editSubagentHarness = (d.subagentHarness ?? "").trimmingCharacters(in: .whitespaces)
@@ -779,6 +833,7 @@ struct BotInfoSheet: View {
         editBrowserMode = d.browserMode ?? ""
         editPermMode = hub.resolveExplicitBotPermissionMode(d)
         editWorkspaceSandbox = d.workspaceSandbox ?? false
+        editCoordCanApprove = d.coordinatorCanApprove.map { $0 ? "true" : "false" } ?? ""
         editRecentMessages = d.sessionContext?.recentMessages.map(String.init) ?? ""
         let nextProjects = Set(d.allowedProjects ?? [])
         editAllowedProjects = nextProjects
@@ -786,7 +841,8 @@ struct BotInfoSheet: View {
         editEnvRefs = normalizeVaultEnvRefs(d.envRefs ?? [])
         editRequiresBins = formatRequiredBinsCSV(d.requiresBins ?? [])
         editSetupCommand = d.setupCommand ?? ""
-        if !editHarness.isEmpty { Task { _ = try? await hub.loadModels(editHarness) } }
+        let effH = effectiveEditHarness
+        if !effH.isEmpty { Task { _ = try? await hub.loadModels(effH) } }
         if !editSubagentHarness.isEmpty { Task { _ = try? await hub.loadModels(editSubagentHarness) } }
     }
 
@@ -815,22 +871,35 @@ struct BotInfoSheet: View {
         saving = true
         Task {
             do {
+                let cleanHarness = editHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanModel = editModel.trimmingCharacters(in: .whitespaces)
+                let baseModel = (active?.modelInherited == true ? "" : (active?.model ?? "")).trimmingCharacters(in: .whitespaces)
+                let harnessChanged = cleanHarness != origHarness
+                let modelChanged = cleanModel != baseModel
+                let effH = effectiveEditHarness
                 var body: [String: Any] = [
                     "name": n,
                     "tag": editTag.trimmingCharacters(in: .whitespaces),
                     "description": editDesc.trimmingCharacters(in: .whitespaces),
                     "avatar": editAvatar,
                     "color": editColor,
-                    "harness": editHarness,
-                    "model": editModel.trimmingCharacters(in: .whitespaces),
                     "modelOptions": effectiveModelOptions,
                     "subagentHarness": editSubagentHarness.trimmingCharacters(in: .whitespaces),
                     "subagentModel": editSubagentModel.trimmingCharacters(in: .whitespaces),
                     "instructions": editInst,
                     "privateSessions": editPrivate,
-                    "permissionMode": hub.clampBotPermissionModeSelection(editPermMode, harnessId: editHarness),
+                    "permissionMode": hub.clampBotPermissionModeSelection(editPermMode, harnessId: effH),
                     "workspaceSandbox": effectiveWorkspaceSandbox
                 ]
+                if harnessChanged { body["harness"] = cleanHarness }
+                if modelChanged || (harnessChanged && cleanModel.isEmpty) { body["model"] = cleanModel }
+                if editCoordCanApprove != origCoordCanApprove {
+                    if editCoordCanApprove.isEmpty {
+                        body["clearCoordinatorCanApprove"] = true
+                    } else {
+                        body["coordinatorCanApprove"] = (editCoordCanApprove == "true")
+                    }
+                }
                 if canBindDesktop { body["desktopTarget"] = editDesktopTarget }
                 body["projectTarget"] = editProjectTarget
                 if canIsolateBrowser { body["browserMode"] = editBrowserMode }

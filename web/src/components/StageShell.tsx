@@ -115,6 +115,7 @@ interface StageShellProps {
   onInspectRipple: (rippleId: string) => void;
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onOpenPermissions: () => void;
+  onOpenDeviceSettings?: (deviceId?: string) => void;
   showToast: (msg: string, action?: import('../types').ToastAction) => void;
 }
 const EMPTY_TERMINALS_MAP: Record<string, TerminalSession> = {}; const EMPTY_TASK_LIVE_EVENTS_MAP: Record<string, BotTaskEvent[]> = {}; const EMPTY_MESSAGES: ChatMessage[] = []; const EMPTY_TASKS: BotTask[] = []; const EMPTY_RIPPLES: Ripple[] = []; const EMPTY_APPROVALS: PendingApproval[] = []; const EMPTY_QUESTIONS: PendingQuestion[] = []; const EMPTY_SECRETS: PendingSecretRequest[] = []; const NOOP = () => {};
@@ -215,6 +216,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
   onInspectRipple,
   onCloseRipple,
   onOpenPermissions,
+  onOpenDeviceSettings,
   showToast,
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]); const [gridLayout, setGridLayout] = useState<GridLayoutMode>('grid'); const [terminalTargets, setTerminalTargets] = useState<TerminalTarget[]>([]); const [switchingTerminalTabId, setSwitchingTerminalTabId] = useState<string | null>(null); useEffect(() => { if (!deskOpen || !canUseTerminal || !authenticated) return; let alive = true; void listTerminalTargets() .then((list) => { if (alive) setTerminalTargets(list); }) .catch(() => {}); return () => { alive = false; }; }, [deskOpen, canUseTerminal, authenticated, nodes]); const [deskFullscreenMode, setDeskFullscreenMode] = useState<DesktopFullscreenMode>('none'); const [fileFullscreen, setFileFullscreen] = useState(false); const viewerClientIdRef = useRef(`web-${Math.random().toString(36).slice(2, 10)}`); const stageBodyRef = useRef<HTMLDivElement>(null); const appliedStageScrollSeqRef = useRef(0); const hadReportedFocusRef = useRef(false); const authenticatedRef = useRef(authenticated); authenticatedRef.current = authenticated; const stageState = ensureNonEmptyStageState(botStageState, t);
@@ -316,6 +318,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
                 <Suspense fallback={null}><StageTaskPane
                   taskId={activeTaskId} task={activeTask} bots={bots} tasksMap={tasksMap} wakeups={wakeupsMap?.[`task:${activeTaskId}`] ?? activeTask?.pendingWakeups} onWakeupsChange={onWakeupsChange} onSelectBot={handleSideSelectBot} onInspectTask={onInspectTask} nodes={nodes} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} resolvedUiMode={resolvedUiMode} contextWindowTokens={contextWindowTokens} liveTool={taskToolMap[activeTaskId]} liveChunk={taskChunksMap[activeTaskId] || ''} liveToolEvents={taskLiveEventsMap[activeTaskId]} taskRefreshSeq={taskEventSeqMap[activeTaskId] || 0} approvals={approvals} questions={questions} secrets={secrets} takeovers={takeovers} desktopTargets={desktopTargets} selfDeviceName={selfDeviceName} canUseTerminal={canUseTerminal} serverSupportsClientMsgIDEcho={serverSupportsClientMsgIDEcho} lang={lang} onToast={showToast} onConfirm={onConfirm} onTaskUpdated={onTaskUpdated} onRippleUpdated={onRippleUpdated} onOpenRipple={handleTaskOpenRipple} onLoadModels={onLoadModels} onReplyApproval={handleReplyApproval} onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onResolveTakeover={handleResolveTakeover}
                   onOpenDesktopTarget={handleTaskOpenDesktopTarget}
+                  onOpenDeviceSettings={onOpenDeviceSettings}
                   onOpenMediaFile={handleOpenMediaFileTab}
                 /></Suspense>
               </div>

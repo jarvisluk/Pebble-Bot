@@ -73,9 +73,12 @@ import ai.pebble.android.data.RoutineItem
 import ai.pebble.android.data.applyBotSessionContextPatch
 import ai.pebble.android.data.computeContextFillState
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.formatFollowGlobalSummary
 import ai.pebble.android.data.getModelCatalogIndex
 import ai.pebble.android.data.resolveActiveThinkingMatch
+import ai.pebble.android.data.resolveEffectiveBotHarness
 import ai.pebble.android.data.resolveEffectiveHarnessDefaultModel
+import ai.pebble.android.data.resolveExplicitBotHarness
 import ai.pebble.android.ui.chat.BotTasksBlock
 import ai.pebble.android.ui.chat.ContextUsageDetailBlock
 import ai.pebble.android.ui.chat.isThinkingOptionId
@@ -292,6 +295,7 @@ fun BotInfoSheet(
     var editBrowserMode by remember(botId) { mutableStateOf("") }
     var editPermMode by remember(botId) { mutableStateOf("") }
     var editWorkspaceSandbox by remember(botId) { mutableStateOf(false) }
+    var editCoordCanApprove by remember(botId) { mutableStateOf("") }
     var editRestrictProjects by remember(botId) { mutableStateOf(false) }
     var editAllowedProjects by remember(botId) { mutableStateOf<Set<String>>(emptySet()) }
     var editEnvRefs by remember(botId) { mutableStateOf<List<String>>(emptyList()) }
@@ -306,6 +310,7 @@ fun BotInfoSheet(
     var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }
     var creatingRoutine by remember(botId) { mutableStateOf(false) }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
+    var coordApproveMenuOpen by remember(botId) { mutableStateOf(false) }
     var projectMenuOpen by remember(botId) { mutableStateOf(false) }
     var screenMenuOpen by remember(botId) { mutableStateOf(false) }
     var browserMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -328,15 +333,31 @@ fun BotInfoSheet(
             if (nk.isNotEmpty() && nv.isNotEmpty()) nk to nv else null
         }.toMap()
 
+    fun coordApproveDraftOf(b: BotStatus?): String = when (b?.coordinatorCanApprove) {
+        true -> "true"
+        false -> "false"
+        null -> ""
+    }
+
+    val origHarness = resolveExplicitBotHarness(active)
+    val origEffectiveHarness = resolveEffectiveBotHarness(active, store.settings)
+    val effectiveEditHarness = editHarness.trim()
+        .ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }
+        .ifEmpty { origEffectiveHarness }
+    val globalFollowSummary = remember(store.settings, store.modelsGeneration, store.langRevision) {
+        formatFollowGlobalSummary(store.settings, store.models, store.modelNames, store::t)
+    }
+
     val dirty = remember(
         active, detail, store.settings, editName, editTag, editDesc, editAvatar, editColor,
-        editHarness, editModel, editModelOptions, editSubagentHarness, editSubagentModel, editPrivate, editRecentMessages, editDesktopTarget,
-        editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst,
+        editHarness, origHarness, effectiveEditHarness, origEffectiveHarness,
+        editModel, editModelOptions, editSubagentHarness, editSubagentModel, editPrivate, editRecentMessages, editDesktopTarget,
+        editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editCoordCanApprove, editInst,
         editRestrictProjects, editAllowedProjects, editEnvRefs, canBindDesktop, canIsolateBrowser,
     ) {
-        val activePerm = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(active), active?.harness)
-        val effectiveEditPerm = store.clampBotPermissionModeSelection(editPermMode, editHarness)
-        val effectiveEditSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
+        val activePerm = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(active), origEffectiveHarness)
+        val effectiveEditPerm = store.clampBotPermissionModeSelection(editPermMode, effectiveEditHarness)
+        val effectiveEditSandbox = if (store.supportsNativeSandbox(effectiveEditHarness)) editWorkspaceSandbox else false
         val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
         val baseModelOptions = normalizeBotModelOptions(active?.modelOptions)
         val effectiveModelOptions = normalizeBotModelOptions(editModelOptions)
@@ -345,13 +366,14 @@ fun BotInfoSheet(
         val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
         val baseEnvRefs = normalizeVaultEnvRefs(active?.envRefs)
         val effectiveEnvRefs = normalizeVaultEnvRefs(editEnvRefs)
+        val origCoordCanApprove = coordApproveDraftOf(active)
         active != null && (
             editName != (active.name ?: botId) ||
                 editTag != active.tag.orEmpty() ||
                 editDesc != active.description.orEmpty() ||
                 editAvatar != active.avatar.orEmpty() ||
                 editColor != active.color.orEmpty() ||
-                editHarness != active.harness.orEmpty() ||
+                editHarness.trim() != origHarness ||
                 editModel.trim() != baseModel ||
                 effectiveModelOptions != baseModelOptions ||
                 editSubagentHarness.trim() != active.subagentHarness.orEmpty().trim() ||
@@ -363,6 +385,7 @@ fun BotInfoSheet(
                 (canIsolateBrowser && editBrowserMode != active.browserMode.orEmpty()) ||
                 effectiveEditPerm != activePerm ||
                 effectiveEditSandbox != active.workspaceSandbox ||
+                editCoordCanApprove != origCoordCanApprove ||
                 effectiveAllowed != baseAllowed ||
                 effectiveEnvRefs != baseEnvRefs ||
                 editInst != detail?.instructions.orEmpty()
@@ -413,7 +436,7 @@ fun BotInfoSheet(
         editDesc = d.description.orEmpty()
         editAvatar = d.avatar.orEmpty()
         editColor = d.color.orEmpty()
-        editHarness = d.harness.orEmpty()
+        editHarness = resolveExplicitBotHarness(d)
         editModel = (if (d.modelInherited == true) "" else d.model.orEmpty()).trim()
         editModelOptions = normalizeBotModelOptions(d.modelOptions)
         editSubagentHarness = d.subagentHarness.orEmpty().trim()
@@ -424,14 +447,16 @@ fun BotInfoSheet(
         editDesktopTarget = d.desktopTarget.orEmpty()
         editProjectTarget = d.projectTarget.orEmpty()
         editBrowserMode = d.browserMode.orEmpty()
-        editPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(d), d.harness)
+        val effH = resolveEffectiveBotHarness(d, store.settings)
+        editPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(d), effH)
         editWorkspaceSandbox = d.workspaceSandbox
+        editCoordCanApprove = coordApproveDraftOf(d)
         val allowed = d.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         editAllowedProjects = allowed
         editRestrictProjects = allowed.isNotEmpty()
         editEnvRefs = normalizeVaultEnvRefs(d.envRefs)
-        if (editHarness.isNotEmpty()) {
-            scope.launch { runCatching { store.loadModels(editHarness) } }
+        if (effH.isNotEmpty()) {
+            scope.launch { runCatching { store.loadModels(effH) } }
         }
         if (editSubagentHarness.isNotEmpty()) {
             scope.launch { runCatching { store.loadModels(editSubagentHarness) } }
@@ -445,7 +470,7 @@ fun BotInfoSheet(
         editDesc = src?.description.orEmpty()
         editAvatar = src?.avatar.orEmpty()
         editColor = src?.color.orEmpty()
-        editHarness = src?.harness.orEmpty()
+        editHarness = resolveExplicitBotHarness(src)
         editModel = (if (src?.modelInherited == true) "" else src?.model.orEmpty()).trim()
         editModelOptions = normalizeBotModelOptions(src?.modelOptions)
         editSubagentHarness = src?.subagentHarness.orEmpty().trim()
@@ -456,8 +481,10 @@ fun BotInfoSheet(
         editDesktopTarget = src?.desktopTarget.orEmpty()
         editProjectTarget = src?.projectTarget.orEmpty()
         editBrowserMode = src?.browserMode.orEmpty()
-        editPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(src), src?.harness)
+        val effH = resolveEffectiveBotHarness(src, store.settings)
+        editPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(src), effH)
         editWorkspaceSandbox = src?.workspaceSandbox == true
+        editCoordCanApprove = coordApproveDraftOf(src)
         val initialAllowed = src?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         editAllowedProjects = initialAllowed
         editRestrictProjects = initialAllowed.isNotEmpty()
@@ -465,7 +492,7 @@ fun BotInfoSheet(
         loading = true
         scope.launch { runCatching { store.refreshDesktopTargets() } }
         scope.launch { if (store.supports("projects")) runCatching { store.refreshProjects() } }
-        scope.launch { if (store.settings == null) runCatching { store.loadSettings() }; if (editHarness.isNotEmpty()) runCatching { store.loadModels(editHarness) } }
+        scope.launch { if (store.settings == null) runCatching { store.loadSettings() }; val loadH = resolveEffectiveBotHarness(src, store.settings); if (loadH.isNotEmpty()) runCatching { store.loadModels(loadH) } }
         scope.launch { if (store.isConnected) runCatching { store.fetchRoutines(botId) } }
         scope.launch { if (store.isConnected) runCatching { store.fetchBotTasks(botId) } }
         runCatching { store.botDetail(botId) }.getOrNull()?.let { apply(it) }
@@ -478,26 +505,50 @@ fun BotInfoSheet(
         err = ""
         saving = true
         return try {
+            val cleanEditHarness = editHarness.trim()
+            val harnessChanged = cleanEditHarness != origHarness
+            val baseModel = (if (active?.modelInherited == true) "" else active?.model.orEmpty()).trim()
+            val cleanEditModel = editModel.trim()
+            val baseModelOptions = normalizeBotModelOptions(active?.modelOptions)
+            val effectiveModelOptions = normalizeBotModelOptions(editModelOptions)
+            val origPermMode = store.clampBotPermissionModeSelection(store.resolveExplicitBotPermissionMode(active), origEffectiveHarness)
+            val nextPermMode = store.clampBotPermissionModeSelection(editPermMode, effectiveEditHarness)
+            val origCoordCanApprove = coordApproveDraftOf(active)
             val payload = mutableMapOf<String, Any?>(
                 "name" to n,
                 "tag" to editTag.trim(),
                 "description" to editDesc.trim(),
                 "avatar" to editAvatar,
                 "color" to editColor,
-                "harness" to editHarness,
-                "model" to editModel.trim(),
-                "modelOptions" to normalizeBotModelOptions(editModelOptions),
                 "subagentHarness" to editSubagentHarness.trim(),
                 "subagentModel" to editSubagentModel.trim(),
                 "instructions" to editInst,
                 "privateSessions" to editPrivate,
-                "permissionMode" to store.clampBotPermissionModeSelection(editPermMode, editHarness),
             )
+            if (harnessChanged) {
+                payload["harness"] = cleanEditHarness
+            }
+            if (cleanEditModel != baseModel || (harnessChanged && cleanEditModel.isEmpty())) {
+                payload["model"] = cleanEditModel
+            }
+            if (effectiveModelOptions != baseModelOptions || harnessChanged) {
+                payload["modelOptions"] = effectiveModelOptions
+            }
+            if (nextPermMode != origPermMode || harnessChanged) {
+                payload["permissionMode"] = nextPermMode
+            }
             if (canBindDesktop) payload["desktopTarget"] = editDesktopTarget
             payload["projectTarget"] = editProjectTarget
             if (canIsolateBrowser) payload["browserMode"] = editBrowserMode
-            val effectiveSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
-            if (effectiveSandbox != (active?.workspaceSandbox == true)) { payload["workspaceSandbox"] = effectiveSandbox }
+            val effectiveSandbox = if (store.supportsNativeSandbox(effectiveEditHarness)) editWorkspaceSandbox else false
+            if (effectiveSandbox != (active?.workspaceSandbox == true) || harnessChanged) { payload["workspaceSandbox"] = effectiveSandbox }
+            if (editCoordCanApprove != origCoordCanApprove) {
+                if (editCoordCanApprove.isEmpty()) {
+                    payload["clearCoordinatorCanApprove"] = true
+                } else {
+                    payload["coordinatorCanApprove"] = editCoordCanApprove == "true"
+                }
+            }
             val baseAllowed = active?.allowedProjects.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
             if (effectiveAllowed != baseAllowed) {
@@ -830,39 +881,54 @@ fun BotInfoSheet(
                             model = editModel,
                             placeholder = store.t("inheritDefaultPh"),
                             store = store,
+                            allowFollowParent = true,
+                            followParentLabel = store.t("followGlobalDefault"),
+                            followParentSub = globalFollowSummary,
                             onSelect = { nextH, nextM ->
-                                if (nextH.isNotEmpty() && nextH != editHarness) {
-                                    editHarness = nextH
-                                    editPermMode = store.clampBotPermissionModeSelection(editPermMode, nextH)
-                                    if (!store.supportsNativeSandbox(nextH)) {
+                                val cleanH = nextH.trim()
+                                val cleanM = nextM.trim()
+                                if (cleanH != editHarness.trim()) {
+                                    editHarness = cleanH
+                                    val resolvedNextH = cleanH.ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }.ifEmpty { origEffectiveHarness }
+                                    editPermMode = store.clampBotPermissionModeSelection(editPermMode, resolvedNextH)
+                                    if (!store.supportsNativeSandbox(resolvedNextH)) {
                                         editWorkspaceSandbox = false
                                     }
-                                    val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == nextH }?.modelOptions.orEmpty()
+                                    val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == resolvedNextH }?.modelOptions.orEmpty()
                                     editModelOptions = preserveThinkingOptionsForHarness(editModelOptions, nextDescs)
                                     openModelOptionMenuId = null
+                                    if (resolvedNextH.isNotEmpty()) {
+                                        scope.launch { runCatching { store.loadModels(resolvedNextH) } }
+                                    }
                                 }
-                                editModel = nextM
+                                editModel = cleanM
                             },
                             label = store.t("statModel"),
                             title = store.t("statModel"),
                             accentColor = pal.accent,
                         )
-                        if (editModel.isBlank()) {
+                        if (editHarness.isBlank() && editModel.isBlank()) {
+                            Text(
+                                text = store.t("followGlobalHarnessModelHint"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        } else if (editModel.isBlank()) {
                             Text(
                                 text = store.t("botInheritedFromGlobal"),
                                 color = p.mute,
                                 fontSize = PebbleFont.caption,
                             )
                         }
-                        val editHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == editHarness }
+                        val editHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == effectiveEditHarness }
                         val fallbackDefModel = resolveEffectiveHarnessDefaultModel(
-                            editHarness,
+                            effectiveEditHarness,
                             store.settings,
-                            if (editHarness == active?.harness.orEmpty()) active?.model.orEmpty().trim() else "",
+                            if (effectiveEditHarness == origEffectiveHarness) active?.model.orEmpty().trim() else "",
                         )
-                        val activeThinkingMatch = remember(store.settings, editHarness, editModel, fallbackDefModel, store.modelsGeneration) {
+                        val activeThinkingMatch = remember(store.settings, effectiveEditHarness, editModel, fallbackDefModel, store.modelsGeneration) {
                             resolveActiveThinkingMatch(
-                                draftHarness = editHarness,
+                                draftHarness = effectiveEditHarness,
                                 draftModel = editModel,
                                 orderedHarnesses = store.settings?.harnesses.orEmpty(),
                                 allowDefault = true,
@@ -946,7 +1012,7 @@ fun BotInfoSheet(
                         CardDivider()
                         val hasSubOverride = editSubagentHarness.trim().isNotEmpty() || editSubagentModel.trim().isNotEmpty()
                         HarnessModelInputWithMenu(
-                            harness = editSubagentHarness.ifEmpty { store.settings?.subagentHarness.orEmpty().trim().ifEmpty { editHarness } },
+                            harness = editSubagentHarness.ifEmpty { store.settings?.subagentHarness.orEmpty().trim().ifEmpty { effectiveEditHarness } },
                             model = editSubagentModel,
                             placeholder = store.t("botSubagentInheritGlobalPh"),
                             store = store,
@@ -976,9 +1042,9 @@ fun BotInfoSheet(
                             fontSize = PebbleFont.caption,
                         )
                         CardDivider()
-                        val permModes = store.supportedPermissionModes(editHarness)
-                        val selectedPermMode = store.clampBotPermissionModeSelection(editPermMode, editHarness)
-                        val globalPermMode = store.resolveGlobalPermissionMode(editHarness, active?.permissionMode)
+                        val permModes = store.supportedPermissionModes(effectiveEditHarness)
+                        val selectedPermMode = store.clampBotPermissionModeSelection(editPermMode, effectiveEditHarness)
+                        val globalPermMode = store.resolveGlobalPermissionMode(effectiveEditHarness, active?.permissionMode)
                         val effectivePermMode = selectedPermMode.ifEmpty { globalPermMode }
                         val followGlobalLabel = store.t("permModeFollowGlobal", mapOf("mode" to store.t("permMode_$globalPermMode")))
                         if (permModes.size <= 1) {
@@ -1037,7 +1103,7 @@ fun BotInfoSheet(
                             }
                         }
                         CardDivider()
-                        val sandboxSupported = store.supportsNativeSandbox(editHarness)
+                        val sandboxSupported = store.supportsNativeSandbox(effectiveEditHarness)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1053,6 +1119,84 @@ fun BotInfoSheet(
                             }
                             Text(
                                 text = store.t(if (sandboxSupported) "botWorkspaceSandboxHint" else "botWorkspaceSandboxUnsupported"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                        CardDivider()
+                        val globalCoordApproveState = store.t(
+                            if (store.settings?.coordinatorCanApprove == true) "coordCanApproveOn" else "coordCanApproveOff",
+                        )
+                        val coordFollowLabel = store.t("coordCanApproveFollowGlobal", mapOf("state" to globalCoordApproveState))
+                        val coordSelectedLabel = when (editCoordCanApprove) {
+                            "true" -> store.t("coordCanApproveOn")
+                            "false" -> store.t("coordCanApproveOff")
+                            else -> coordFollowLabel
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(PebbleDimens.rowShape)
+                                        .clickable { coordApproveMenuOpen = true }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = store.t("coordCanApproveLabel"),
+                                        color = p.text,
+                                        fontSize = PebbleFont.body,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = coordSelectedLabel,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 200.dp),
+                                    )
+                                    Icon(
+                                        painterResource(PebbleIcons.ExpandMore),
+                                        contentDescription = null,
+                                        tint = p.mute,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = coordApproveMenuOpen,
+                                    onDismissRequest = { coordApproveMenuOpen = false },
+                                    containerColor = p.card,
+                                ) {
+                                    listOf(
+                                        "" to coordFollowLabel,
+                                        "true" to store.t("coordCanApproveOn"),
+                                        "false" to store.t("coordCanApproveOff"),
+                                    ).forEach { (value, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label, color = p.text, fontSize = PebbleFont.body) },
+                                            trailingIcon = {
+                                                if (editCoordCanApprove == value) {
+                                                    Icon(
+                                                        painterResource(PebbleIcons.Check),
+                                                        contentDescription = null,
+                                                        tint = pal.accent,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                editCoordCanApprove = value
+                                                coordApproveMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = store.t("coordCanApproveBotDesc"),
                                 color = p.mute,
                                 fontSize = PebbleFont.caption,
                             )

@@ -30,7 +30,7 @@ import (
 
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
 const defaultMeshTurnKeepaliveInterval = 5 * time.Second
-const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice"
+const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing, meshTurnFrameNotice, meshTurnFramePermissionClamped = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping", "notice", "permission_clamped"
 
 var meshTurnKeepaliveIntervalNs atomic.Int64
 
@@ -93,6 +93,7 @@ type meshTurnFrame struct {
 	Code                string                      `cbor:"16,keyasint,omitempty"`
 	Caps                []string                    `cbor:"17,keyasint,omitempty"`
 	Details             map[string]any              `cbor:"18,keyasint,omitempty"`
+	PermissionClamp     *PermissionClampInfo        `cbor:"19,keyasint,omitempty"`
 }
 const maxPooledMeshBufBytes = 64 << 10
 
@@ -287,7 +288,7 @@ func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
 		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil ||
 		f.ContextTokens != 0 || f.ContextWindowTokens != 0 ||
 		f.ErrorCode != "" || f.ErrorPath != "" ||
-		f.Code != "" || len(f.Caps) > 0 || len(f.Details) > 0 {
+		f.Code != "" || len(f.Caps) > 0 || len(f.Details) > 0 || f.PermissionClamp != nil {
 		return false
 	}
 	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
@@ -795,7 +796,27 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		effWorktreePath = effWorkdir
 		effWorkdir = worktree.EffectiveExecDir(effWorktreePath, iso, strings.TrimSpace(policy.BaseWorkdir), effWorktreePath)
 	}
-	effPermMode := restrictPermissionMode(cmp.Or(strings.TrimSpace(start.PermissionMode), strings.TrimSpace(start.Bot.PermissionMode)), policy.PermissionCeiling)
+	requestedPermRaw := cmp.Or(strings.TrimSpace(start.PermissionMode), strings.TrimSpace(start.Bot.PermissionMode))
+	requestedPermNorm := restrictPermissionMode(requestedPermRaw, "")
+	effPermMode := restrictPermissionMode(requestedPermRaw, policy.PermissionCeiling)
+	if effPermMode != requestedPermNorm {
+		ceilingNorm := strings.TrimSpace(policy.PermissionCeiling)
+		if ceilingNorm == "" {
+			ceilingNorm = effPermMode
+		}
+		_ = fw.WriteFrame(meshTurnFrame{
+			Kind:        meshTurnFramePermissionClamped,
+			TaskID:      taskID,
+			DispatchSeq: start.DispatchSeq,
+			PermissionClamp: &PermissionClampInfo{
+				RequestedMode: requestedPermNorm,
+				EffectiveMode: effPermMode,
+				CeilingMode:   ceilingNorm,
+				DeviceID:      s.local.PeerID(),
+				Reason:        PermissionClampReasonDeviceCeiling,
+			},
+		})
+	}
 	filteredUserEnv, blockedUserEnvKeys := config.FilterRemoteUserEnv(start.UserEnv)
 	defer func() {
 		clear(filteredUserEnv)
@@ -1297,6 +1318,17 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		case meshTurnFrameCheckpoint:
 			if f.Text != "" && req.OnCheckpoint != nil {
 				req.OnCheckpoint(f.Text)
+			}
+		case meshTurnFramePermissionClamped:
+			if f.PermissionClamp != nil && req.OnPermissionClamped != nil {
+				info := *f.PermissionClamp
+				if id := strings.TrimSpace(info.DeviceID); id == "" || strings.EqualFold(id, "local") {
+					info.DeviceID = e.PeerID()
+				}
+				if strings.TrimSpace(info.Reason) == "" {
+					info.Reason = PermissionClampReasonDeviceCeiling
+				}
+				req.OnPermissionClamped(info)
 			}
 		case meshTurnFrameApprovalReq:
 			if f.ApprovalReq == nil {

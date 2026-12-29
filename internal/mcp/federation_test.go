@@ -251,7 +251,7 @@ func TestFederationCallRoutingOfflineFallbackTimeoutAndLoopGuard(t *testing.T) {
 	defer func() { _ = srv.Close() }()
 
 	// Discover returns provenance, schemaHash, and truncated description with [node/server] prefix.
-	rawOut, isErr := srv.handleDiscoverTools(json.RawMessage(`{"query":"linear"}`))
+	rawOut, isErr := srv.handleDiscoverTools(context.Background(), json.RawMessage(`{"query":"linear"}`))
 	if isErr {
 		t.Fatalf("discover_tools failed: %s", rawOut)
 	}

@@ -371,11 +371,248 @@ func resolveHarnessDefaultModel(_ harnessId: String, settings: SettingsData?) ->
        !harnessDefault.isEmpty { return harnessDefault }
     return ""
 }
+func resolveExplicitBotHarness(_ bot: BotStatus?) -> String {
+    guard let bot, bot.harnessInherited != true else { return "" }
+    return (bot.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+func resolveEffectiveBotHarness(_ bot: BotStatus?, settings: SettingsData?) -> String {
+    guard let bot else {
+        return (settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let explicit = resolveExplicitBotHarness(bot)
+    if !explicit.isEmpty { return explicit }
+    let globalDef = (settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !globalDef.isEmpty { return globalDef }
+    return (bot.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+func isBotCustomHarness(_ bot: BotStatus?, settings: SettingsData?) -> Bool {
+    guard let bot else { return false }
+    if let inherited = bot.harnessInherited { return !inherited }
+    let h = (bot.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let dh = (settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return !h.isEmpty && !dh.isEmpty && h != dh
+}
+func isBotOverridingGlobalEngineOrModel(_ bot: BotStatus?, settings: SettingsData?) -> Bool {
+    guard let bot else { return false }
+    let rawModel = (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let customModel = bot.modelInherited != true && !rawModel.isEmpty
+    return isBotCustomHarness(bot, settings: settings) || customModel
+}
+func buildGlobalDefaultModelPatch(harnessId: String, modelId: String) -> (defaultHarness: String, defaultModel: String, defaultModelsPatch: [String: String]) {
+    let h = harnessId.trimmingCharacters(in: .whitespacesAndNewlines)
+    let m = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+    return (defaultHarness: h, defaultModel: m, defaultModelsPatch: h.isEmpty ? [:] : [h: m])
+}
+func formatFollowGlobalSummary(
+    settings: SettingsData?,
+    models: [String: [String]],
+    modelNames: [String: [String: String]]
+) -> String {
+    let dhRaw = (settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let dh = dhRaw.isEmpty ? (settings?.harnesses?.first(where: { $0.isAvailableInMesh })?.id ?? "") : dhRaw
+    guard !dh.isEmpty else { return "" }
+    let hInfo = settings?.harnesses?.first(where: { $0.id == dh })
+    let hLabel = hInfo?.title ?? dh
+    let defModel = resolveHarnessDefaultModel(dh, settings: settings)
+    guard !defModel.isEmpty else { return hLabel }
+    let mSummary = formatCompactModelSummary(defModel, catalogModels: models[dh], displayNames: modelNames[dh], fallback: defModel)
+    return mSummary.isEmpty ? hLabel : "\(hLabel) · \(mSummary)"
+}
 func resolveEffectiveBotModel(_ bot: BotStatus, settings: SettingsData?) -> String {
     let explicit = bot.modelInherited == true
         ? ""
         : (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !explicit.isEmpty { return explicit }; let inherited = (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !inherited.isEmpty { return inherited }; return resolveHarnessDefaultModel(bot.harness ?? "", settings: settings)
+    if !explicit.isEmpty { return explicit }
+    let harness = resolveEffectiveBotHarness(bot, settings: settings)
+    let fromSettings = resolveHarnessDefaultModel(harness, settings: settings)
+    if !fromSettings.isEmpty { return fromSettings }
+    return (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+struct PeerGatesPatch: Equatable {
+    var priorityTier: String? = nil
+    var permissions: [String]? = nil
+    var maxPermissionMode: String? = nil
+    var allowPeerView: Bool? = nil
+    var allowPeerControl: Bool? = nil
+    var allowPeerIntranet: Bool? = nil
+
+    func requestBody(forSourceKind sourceKind: String?) -> [String: Any] {
+        var body: [String: Any] = [:]
+        if let priorityTier { body["priorityTier"] = NodePriorityTiers.normalize(priorityTier) }
+        if let permissions { body["permissions"] = permissions }
+        if let maxPermissionMode { body["maxPermissionMode"] = DeviceGatesPolicy.normalizeMaxPermMode(maxPermissionMode) }
+        if sourceKind != "node" {
+            if let allowPeerView { body["allowPeerView"] = allowPeerView }
+            if let allowPeerControl { body["allowPeerControl"] = allowPeerControl }
+            if let allowPeerIntranet { body["allowPeerIntranet"] = allowPeerIntranet }
+        }
+        return body
+    }
+}
+enum DeviceGatesPolicy {
+    static let allPermissions: [String] = ["agent", "exec", "files", "desktop"]
+    static let maxPermOptions: [String] = ["", "ask", "plan"]
+
+    static func effectivePermissions(for peer: MeshPeerItem?) -> [String] {
+        effectivePermissions(raw: peer?.permissions)
+    }
+
+    static func effectivePermissions(raw: [String]?) -> [String] {
+        guard let raw else { return allPermissions }
+        var seen: Set<String> = []
+        var out: [String] = []
+        for item in raw {
+            let clean = item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                out.append(clean)
+            }
+        }
+        return out
+    }
+
+    static func normalizeMaxPermMode(_ raw: String?) -> String {
+        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if clean == "ask" || clean == "plan" { return clean }
+        return ""
+    }
+
+    static func resolveRoleTier(priorityTier: String?, scheduleMode: String?) -> String {
+        let tier = (priorityTier ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if NodePriorityTiers.ordered.contains(tier) { return tier }
+        let mode = (scheduleMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mode == "client_only" { return "client_only" }
+        if mode == "on_demand" { return "on_demand" }
+        return "standard"
+    }
+
+    static func resolveRoleTier(for peer: MeshPeerItem?) -> String {
+        resolveRoleTier(priorityTier: peer?.priorityTier, scheduleMode: peer?.scheduleMode)
+    }
+
+    static func isExecutableHost(_ peer: MeshPeerItem?) -> Bool {
+        guard let peer, peer.online else { return false }
+        if resolveRoleTier(for: peer) == "client_only" { return false }
+        return effectivePermissions(for: peer).contains("agent")
+    }
+
+    static func countOnlineExecutableHosts(_ peers: [MeshPeerItem]) -> Int {
+        peers.reduce(0) { $0 + (isExecutableHost($1) ? 1 : 0) }
+    }
+
+    static func wouldLeaveNoExecutableHost(
+        peer: MeshPeerItem,
+        patch: PeerGatesPatch,
+        onlineExecutableHostCount: Int
+    ) -> Bool {
+        guard isExecutableHost(peer) else { return false }
+        guard onlineExecutableHostCount <= 1 else { return false }
+        let nextTier = patch.priorityTier.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? resolveRoleTier(for: peer)
+        if nextTier == "client_only" { return true }
+        if let nextPerms = patch.permissions {
+            let hasAgent = nextPerms.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "agent" }
+            if !hasAgent { return true }
+        }
+        return false
+    }
+
+    static func canEditGates(for peer: MeshPeerItem?) -> Bool {
+        guard let peer else { return false }
+        return peer.isSelf || peer.online
+    }
+
+    static func togglePermission(current: [String], perm: String, enabled: Bool) -> [String] {
+        var next = Set(current.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        let target = perm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if enabled { next.insert(target) } else { next.remove(target) }
+        var ordered: [String] = []
+        for k in allPermissions {
+            if next.remove(k) != nil { ordered.append(k) }
+        }
+        for extra in next.sorted() { ordered.append(extra) }
+        return ordered
+    }
+
+    static func permLabelKey(_ perm: String) -> String {
+        switch perm {
+        case "agent": return "devicePermAgent"
+        case "exec": return "devicePermExec"
+        case "files": return "devicePermFiles"
+        case "desktop": return "devicePermDesktop"
+        default: return perm
+        }
+    }
+
+    static func formatGateError(_ error: Error, translate: (String) -> String) -> String {
+        if let e = error as? HubError {
+            let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines)
+            if code == HubError.codeDeviceGateAdminRequired || code == HubError.codePeerProxyForbidden || e.status == 403 {
+                return translate("deviceGatesAdminOnlyHint")
+            }
+            if code == HubError.codeUnsupportedRemoteGateUpdate {
+                return translate("deviceGateUnsupportedNode")
+            }
+            if code == "upload_timeout" || code == "tunnel_timeout" {
+                return translate("netTimeout")
+            }
+            if code == "upload_interrupted" || code == "tunnel_bad_gateway" {
+                return translate("netUnreachable")
+            }
+            if !e.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return e.message
+            }
+        }
+        if let u = error as? URLError {
+            switch u.code {
+            case .timedOut:
+                return translate("netTimeout")
+            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+                return translate("netUnreachable")
+            default:
+                break
+            }
+        }
+        return translate("saveFailed")
+    }
+}
+func resolveTaskPermissionClamp(task: BotTask?, events: [BotTaskEvent]? = nil) -> PermissionClampInfo? {
+    if let clamp = task?.permissionClamp {
+        let req = clamp.requestedMode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eff = clamp.effectiveMode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !req.isEmpty && !eff.isEmpty { return clamp }
+    }
+    if let events, !events.isEmpty {
+        for ev in events.reversed() where ev.eventType == "permission_clamped" {
+            if let parsed = PermissionClampInfo.parse(from: ev.payload) { return parsed }
+        }
+    }
+    return nil
+}
+private func localizedClampPermissionMode(_ raw: String, translate: (String, [String: Any]) -> String) -> String {
+    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !clean.isEmpty else { return "" }
+    let key = "permMode_\(clean)"
+    let localized = translate(key, [:])
+    return localized != key ? localized : clean
+}
+func formatPermissionClampBannerText(_ clamp: PermissionClampInfo, translate: (String, [String: Any]) -> String) -> String {
+    let requested = localizedClampPermissionMode(clamp.requestedMode, translate: translate)
+    let effective = localizedClampPermissionMode(clamp.effectiveMode, translate: translate)
+    if clamp.isParentCeiling {
+        return translate("taskPermClampedParentBanner", ["requested": requested, "effective": effective])
+    }
+    return translate("taskPermClampedBanner", ["device": clamp.displayDeviceLabel, "requested": requested, "effective": effective])
+}
+func formatPermissionClampDetailText(_ clamp: PermissionClampInfo, translate: (String, [String: Any]) -> String) -> String {
+    let requested = localizedClampPermissionMode(clamp.requestedMode, translate: translate)
+    let effective = localizedClampPermissionMode(clamp.effectiveMode, translate: translate)
+    if clamp.isParentCeiling {
+        return translate("taskPermClampedParentBanner", ["requested": requested, "effective": effective])
+    }
+    return translate("taskPermClampedDetail", ["effective": effective, "requested": requested, "device": clamp.displayDeviceLabel])
+}
+func formatPermissionClampBadgeText(_ clamp: PermissionClampInfo, translate: (String, [String: Any]) -> String) -> String {
+    let effective = localizedClampPermissionMode(clamp.effectiveMode, translate: translate)
+    return translate("taskPermClampedBadge", ["effective": effective])
 }
 func resolveEffectiveHarnessDefaultModel(
     harnessId: String,
@@ -2771,6 +3008,7 @@ struct SubBotTaskCardState: Equatable {
     let recoverySummary: String?
     let pendingSummary: Bool
     let hasDependencies: Bool
+    let permissionClamp: PermissionClampInfo?
 
     init(task: BotTask) {
         self.id = task.id
@@ -2792,6 +3030,7 @@ struct SubBotTaskCardState: Equatable {
         self.recoverySummary = task.recoverySummary
         self.pendingSummary = task.pendingSummary == true
         self.hasDependencies = !(task.dependsOn ?? []).isEmpty
+        self.permissionClamp = task.permissionClamp
     }
 
     var isStalled: Bool {
@@ -4116,6 +4355,14 @@ enum TaskStreamItem: Identifiable, Equatable {
                 return ("\(translate("taskRoutingLabel")): \(detail)", nil)
             }
             return (translate("taskRoutingLabel"), nil)
+        case "permission_clamped":
+            if let clamp = PermissionClampInfo.parse(from: ev.payload) {
+                let text = formatPermissionClampBannerText(clamp) { key, vars in
+                    vars.isEmpty ? translate(key) : L.interpolate(translate(key), vars: vars)
+                }
+                return (text, nil)
+            }
+            return (translate("permMode"), nil)
         default:
             return (ev.eventType, nil)
         }

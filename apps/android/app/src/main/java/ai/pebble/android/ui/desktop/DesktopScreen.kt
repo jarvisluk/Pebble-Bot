@@ -765,6 +765,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                             },
                                             onOpenRipple = { rid -> router.openRippleById(resolvedBotId.orEmpty(), rid) },
                                             onOpenMediaInStage = { media -> router.openStage(botId = stageBotKey, tab = StageStateOps.mediaFileTab(media = media, botId = resolvedBotId), replaceNew = false) },
+                                            onOpenDeviceSettings = { peerId -> router.openDeviceSettings(peerId) },
                                         )
                                     }
                                 }

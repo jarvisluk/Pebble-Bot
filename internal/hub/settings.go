@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"cmp"
@@ -21,13 +22,24 @@ import (
 const localSetupCompletedMetaKey = "local_setup_completed"
 
 type NodeSettingsSnapshot struct {
-	ID                 string              `json:"id,omitempty"`
-	Name               string              `json:"name,omitempty"`
-	PriorityTier       string              `json:"priorityTier"`
-	PriorityWeight     int                 `json:"priorityWeight"`
-	HomeDir            string              `json:"homeDir,omitempty"`
-	RestrictWorkspaces bool                `json:"restrictWorkspaces"`
-	Workspaces         []NodeWorkspaceView `json:"workspaces,omitempty"`
+	ID                  string              `json:"id,omitempty"`
+	Name                string              `json:"name,omitempty"`
+	PriorityTier        string              `json:"priorityTier"`
+	PriorityWeight      int                 `json:"priorityWeight"`
+	Permissions         []string            `json:"permissions"`
+	PermissionsExplicit bool                `json:"permissionsExplicit"`
+	MaxPermissionMode   string              `json:"maxPermissionMode,omitempty"`
+	HomeDir             string              `json:"homeDir,omitempty"`
+	RestrictWorkspaces  bool                `json:"restrictWorkspaces"`
+	Workspaces          []NodeWorkspaceView `json:"workspaces,omitempty"`
+}
+
+func defaultCanonicalNodePermissions() []string {
+	return []string{node.PermAgent, node.PermExec, node.PermFiles, node.PermDesktop}
+}
+
+func (h *Hub) LocalNodeMaxPermissionMode() string {
+	return h.localNodeMaxPermissionMode()
 }
 
 func (h *Hub) NodeSettings() NodeSettingsSnapshot {
@@ -36,9 +48,27 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	if h.cfg != nil {
 		nc = h.cfg.Node
 	}
-	snap := NodeSettingsSnapshot{PriorityTier: nc.EffectivePriorityTier(), PriorityWeight: nc.EffectivePriorityWeight()}
+	snap := NodeSettingsSnapshot{
+		PriorityTier:   nc.EffectivePriorityTier(),
+		PriorityWeight: nc.EffectivePriorityWeight(),
+		Permissions:    defaultCanonicalNodePermissions(),
+	}
 	if nc != nil {
 		snap.ID, snap.Name = strings.TrimSpace(nc.ID), strings.TrimSpace(nc.Name)
+		if nc.Permissions != nil {
+			snap.PermissionsExplicit = true
+			valid, err := node.ValidatePermissionsList(nc.Permissions)
+			if err != nil {
+				valid = node.ValidPerms(nc.Permissions)
+			}
+			if valid == nil {
+				valid = []string{}
+			}
+			snap.Permissions = valid
+		}
+		if norm, err := config.NormalizePermissionMode(nc.MaxPermissionMode); err == nil && norm != config.PermissionModeAuto {
+			snap.MaxPermissionMode = norm
+		}
 	}
 	h.lanesMu.RUnlock()
 	if snap.Name == "" {
@@ -53,6 +83,81 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	snap.RestrictWorkspaces = wsSnap.RestrictWorkspaces
 	snap.Workspaces = wsSnap.Workspaces
 	return snap
+}
+func (h *Hub) SetNodePermissions(perms []string) error {
+	if h == nil || h.cfg == nil {
+		return errors.New("hub unavailable")
+	}
+	norm, err := node.ValidatePermissionsList(perms)
+	if err != nil {
+		return err
+	}
+	if norm == nil {
+		norm = []string{}
+	}
+	h.lanesMu.Lock()
+	if h.cfg.ConfigPath != "" {
+		normCopy := append([]string{}, norm...)
+		if err := h.cfgPersist.updateRawSync(
+			h.cfg,
+			func(raw *config.HubConfig) error {
+				if raw.Node == nil {
+					raw.Node = &config.NodeConfig{}
+				}
+				raw.Node.Permissions = append([]string{}, normCopy...)
+				return nil
+			},
+		); err != nil {
+			h.lanesMu.Unlock()
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	var nextNode config.NodeConfig
+	if h.cfg.Node != nil {
+		nextNode = *h.cfg.Node
+	}
+	nextNode.Permissions = append([]string{}, norm...)
+	h.cfg.Node = &nextNode
+	h.lanesMu.Unlock()
+	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": h.HostID(), "permissions": norm})
+	return nil
+}
+func (h *Hub) SetNodeMaxPermissionMode(mode string) error {
+	if h == nil || h.cfg == nil {
+		return errors.New("hub unavailable")
+	}
+	norm, err := config.NormalizePermissionMode(mode)
+	if err != nil {
+		return err
+	}
+	if norm == config.PermissionModeAuto {
+		norm = ""
+	}
+	h.lanesMu.Lock()
+	if h.cfg.ConfigPath != "" {
+		if err := h.cfgPersist.updateRawSync(
+			h.cfg,
+			func(raw *config.HubConfig) error {
+				if raw.Node == nil {
+					raw.Node = &config.NodeConfig{}
+				}
+				raw.Node.MaxPermissionMode = norm
+				return nil
+			},
+		); err != nil {
+			h.lanesMu.Unlock()
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	var nextNode config.NodeConfig
+	if h.cfg.Node != nil {
+		nextNode = *h.cfg.Node
+	}
+	nextNode.MaxPermissionMode = norm
+	h.cfg.Node = &nextNode
+	h.lanesMu.Unlock()
+	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": h.HostID(), "maxPermissionMode": norm})
+	return nil
 }
 func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 	if tier == nil && weight == nil {
@@ -141,6 +246,25 @@ func (h *Hub) SetNodeName(name string) error {
 	h.cfg.Node = &nextNode
 	return nil
 }
+func (h *Hub) detectDefaultHarness() string {
+	if installed, _ := detectHarnessFunc("opencode"); installed {
+		return "opencode"
+	}
+	if h != nil && h.registry != nil {
+		for _, r := range h.registry.All() {
+			if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+				continue
+			}
+			if installed, _ := detectHarnessFunc(r.Kind()); installed {
+				return r.Kind()
+			}
+		}
+	}
+	return "opencode"
+}
+func (h *Hub) EffectiveDetectedDefaultHarness() string {
+	return h.detectDefaultHarness()
+}
 func (h *Hub) DefaultHarness() string {
 	h.lanesMu.RLock()
 	explicit := strings.TrimSpace(h.cfg.DefaultHarness)
@@ -148,23 +272,43 @@ func (h *Hub) DefaultHarness() string {
 	if explicit != "" {
 		return explicit
 	}
-	if installed, _ := detectHarnessFunc("opencode"); installed {
-		return "opencode"
-	}
-	for _, r := range h.registry.All() {
-		if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
-			continue
-		}
-		if installed, _ := detectHarnessFunc(r.Kind()); installed {
-			return r.Kind()
-		}
-	}
-	return "opencode"
+	return h.detectDefaultHarness()
 }
-func (h *Hub) SetDefaultHarness(harness string) error {
-	if harness = strings.TrimSpace(harness); harness != "" {
-		if _, err := h.registry.Get(harness); err != nil {
+func (h *Hub) SetDefaultHarness(harnessKind string) error {
+	return h.applyDefaultHarnessModelsChange(true, harnessKind, false, "", nil)
+}
+func (h *Hub) SetDefaultHarnessAndModels(harnessKind, defaultModel string, perHarness map[string]string) error {
+	return h.applyDefaultHarnessModelsChange(true, harnessKind, true, defaultModel, perHarness)
+}
+func (h *Hub) applyDefaultHarnessModelsChange(setHarness bool, harnessKind string, setModels bool, defaultModel string, perHarness map[string]string) error {
+	var detectedDefault string
+	if setHarness {
+		harnessKind = strings.TrimSpace(harnessKind)
+		if harnessKind != "" {
+			if _, err := h.registry.Get(harnessKind); err != nil {
+				return err
+			}
+		} else {
+			detectedDefault = h.detectDefaultHarness()
+		}
+	}
+	var clean map[string]string
+	if setModels {
+		defaultModel = strings.TrimSpace(defaultModel)
+		if err := config.ValidateModelID(defaultModel); err != nil {
 			return err
+		}
+		clean = map[string]string{}
+		for k, v := range perHarness {
+			if v = strings.TrimSpace(v); v != "" {
+				if _, err := h.registry.Get(k); err != nil {
+					return err
+				}
+				if err := config.ValidateModelID(v); err != nil {
+					return err
+				}
+				clean[k] = v
+			}
 		}
 	}
 	h.lanesMu.Lock()
@@ -175,62 +319,169 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultHarnessUpdatedAt)
-	h.cfg.DefaultHarness = harness
-	h.cfg.DefaultHarnessUpdatedAt = updatedAt
-	effHarness := h.cfg.EffectiveDefaultHarness()
+	var harnessUpdatedAt, modelsUpdatedAt string
+	var prevDefault string
+	var prevModels map[string]string
+	effHarness := strings.TrimSpace(h.cfg.DefaultHarness)
+	if setHarness {
+		harnessUpdatedAt = nextMonotonicEmbedTimestamp(h.cfg.DefaultHarnessUpdatedAt)
+		h.cfg.DefaultHarness = harnessKind
+		h.cfg.DefaultHarnessUpdatedAt = harnessUpdatedAt
+		effHarness = harnessKind
+		if effHarness == "" {
+			effHarness = detectedDefault
+		}
+	} else if effHarness == "" {
+		effHarness = h.cfg.EffectiveDefaultHarness()
+	}
+	if setModels {
+		modelsUpdatedAt = nextMonotonicEmbedTimestamp(h.cfg.DefaultModelsUpdatedAt)
+		prevDefault = h.cfg.DefaultModel
+		prevModels = make(map[string]string, len(h.cfg.DefaultModels))
+		for k, v := range h.cfg.DefaultModels {
+			prevModels[k] = v
+		}
+		h.cfg.DefaultModel = defaultModel
+		h.cfg.DefaultModels = clean
+		h.cfg.DefaultModelsUpdatedAt = modelsUpdatedAt
+	}
+	type harnessChangedEntry struct {
+		bot         config.BotConfig
+		prevHarness string
+	}
 	var changedSnaps []botLaneSnapshot
+	var harnessChangedBots []harnessChangedEntry
 	var changedBotIDs []string
-	var invalidateBotIDs []string
+	var modelOnlyInvalidateIDs []string
 	var permChangedBotIDs []string
 	hasSubs := h.hasActiveSubscribers()
 	effDefaultPM := h.cfg.EffectiveDefaultPermissionMode()
 	for i := range h.cfg.Bots {
 		b := &h.cfg.Bots[i]
 		prevHarness, prevModel, prevPerm := b.Harness, b.Model, b.EffectivePermissionMode()
-		if b.HarnessInherited {
+		prevSandbox := b.WorkspaceSandbox
+		if setHarness && b.HarnessInherited {
 			b.Harness = effHarness
+		}
+		harnessChanged := b.Harness != prevHarness
+		if harnessChanged {
+			b.ModelOptions = nil
+			if b.PermissionModeInherited {
+				b.PermissionMode = effDefaultPM
+			}
+			if runner, err := h.registry.Get(b.Harness); err == nil {
+				caps := harness.CapabilitiesOf(runner)
+				if !caps.SupportsMode(b.EffectivePermissionMode()) {
+					b.PermissionMode = config.PermissionModeAuto
+					if !b.PermissionModeInherited {
+						b.AutoApprove = nil
+					}
+				}
+				if b.WorkspaceSandbox && !caps.SupportsNativeSandbox {
+					b.WorkspaceSandbox = false
+				}
+			}
+		} else if setHarness && b.PermissionModeInherited {
+			b.PermissionMode = h.clampPermissionModeForHarness(b.Harness, effDefaultPM)
 		}
 		if b.ModelInherited {
 			b.Model = h.cfg.DefaultModelFor(b.Harness)
 		}
-		if b.PermissionModeInherited {
-			b.PermissionMode = h.clampPermissionModeForHarness(b.Harness, effDefaultPM)
-		}
 		if lane := h.lanes[b.ID]; lane != nil {
 			lane.bot.Harness = b.Harness
 			lane.bot.Model = b.Model
+			lane.bot.ModelOptions = b.ModelOptions
 			lane.bot.PermissionMode = b.PermissionMode
+			lane.bot.AutoApprove = b.AutoApprove
+			lane.bot.WorkspaceSandbox = b.WorkspaceSandbox
 			permChanged := b.EffectivePermissionMode() != prevPerm
-			if permChanged {
+			sandboxChanged := b.WorkspaceSandbox != prevSandbox
+			if harnessChanged || permChanged {
 				permChangedBotIDs = append(permChangedBotIDs, b.ID)
 			}
-			if b.Harness != prevHarness || b.Model != prevModel || permChanged {
-				if b.Harness != prevHarness || !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
-					lane.sessionGen.Add(1)
-					invalidateBotIDs = append(invalidateBotIDs, b.ID)
-				}
+			if harnessChanged || b.Model != prevModel || permChanged || sandboxChanged {
 				changedBotIDs = append(changedBotIDs, b.ID)
-				if hasSubs {
-					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+				if harnessChanged {
+					lane.sessionGen.Add(1)
+					harnessChangedBots = append(harnessChangedBots, harnessChangedEntry{
+						bot:         cloneBotsSlice([]config.BotConfig{*b})[0],
+						prevHarness: prevHarness,
+					})
+				} else {
+					if !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
+						lane.sessionGen.Add(1)
+						modelOnlyInvalidateIDs = append(modelOnlyInvalidateIDs, b.ID)
+					}
+					if hasSubs {
+						changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+					}
 				}
 			}
 		}
 	}
 	h.lanesMu.Unlock()
 	if cfgPath != "" {
-		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultHarness", func(raw *config.HubConfig) error {
-			raw.DefaultHarness = harness
-			raw.DefaultHarnessUpdatedAt = updatedAt
+		var cleanCopy map[string]string
+		if setModels {
+			cleanCopy = make(map[string]string, len(clean))
+			for k, v := range clean {
+				cleanCopy[k] = v
+			}
+		}
+		tag := "defaultHarness"
+		if setModels && !setHarness {
+			tag = "defaultModels"
+		} else if setModels && setHarness {
+			tag = "defaultHarnessAndModels"
+		}
+		h.cfgPersist.enqueue(cfgPath, projectRoot, tag, func(raw *config.HubConfig) error {
+			if setHarness {
+				raw.DefaultHarness = harnessKind
+				raw.DefaultHarnessUpdatedAt = harnessUpdatedAt
+			}
+			if setModels {
+				if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
+					raw.DefaultModel = defaultModel
+				}
+				if len(cleanCopy) == 0 {
+					raw.DefaultModels = nil
+				} else {
+					merged := make(map[string]string, len(cleanCopy))
+					for k, v := range cleanCopy {
+						if raw.DefaultModels != nil && v == prevModels[k] && config.ContainsEnvRef(raw.DefaultModels[k]) {
+							merged[k] = raw.DefaultModels[k]
+						} else {
+							merged[k] = v
+						}
+					}
+					raw.DefaultModels = merged
+				}
+				raw.DefaultModelsUpdatedAt = modelsUpdatedAt
+			}
 			return nil
 		})
+	}
+	for _, hc := range harnessChangedBots {
+		if hc.bot.Harness == "claude" {
+			_ = config.EnsureWorkspaceSkill(&hc.bot)
+		}
+		h.InvalidateBotCommandsCache(hc.bot.ID)
+		if h.store != nil {
+			if switched, existed, _ := h.store.SwitchActiveSessionHarness(hc.bot.ID, hc.prevHarness, hc.bot.Harness, hc.bot.Model); existed {
+				text := fmt.Sprintf("Switched harness to %s (continuing session %s).", hc.bot.Harness, switched.ID)
+				if hc.prevHarness != "" {
+					text = fmt.Sprintf("Switched harness from %s to %s (continuing session %s).", hc.prevHarness, hc.bot.Harness, switched.ID)
+				}
+				h.appendMessage(state.ChatMessage{BotID: hc.bot.ID, SessionID: switched.ID, Role: "system", From: "system", Text: text})
+			}
+		}
 	}
 	for _, id := range permChangedBotIDs {
 		h.CancelApprovalsByBot(id)
 		h.clearSessionAllow(id)
 	}
-	if h.store != nil && len(invalidateBotIDs) > 0 {
-		idsCopy := invalidateBotIDs
+	if h.store != nil && len(modelOnlyInvalidateIDs) > 0 {
+		idsCopy := modelOnlyInvalidateIDs
 		h.GoBackground(func() {
 			_ = h.store.InvalidateActiveSessionModelContextBatch(idsCopy)
 		})
@@ -238,9 +489,16 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	for _, id := range changedBotIDs {
 		h.InvalidateBotStatusCache(id)
 	}
-	for _, snap := range changedSnaps {
-		st := h.buildBotStatus(snap)
-		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
+	if hasSubs {
+		for _, hc := range harnessChangedBots {
+			if st, err := h.statusOne(hc.bot.ID); err == nil {
+				h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
+			}
+		}
+		for _, snap := range changedSnaps {
+			st := h.buildBotStatus(snap)
+			h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
+		}
 	}
 	h.InvalidateAppliedPortableHashes()
 	h.broadcast(Event{Type: "settings_changed"})
@@ -615,6 +873,62 @@ func (h *Hub) clampPermissionModeForHarness(harnessKind, mode string) string {
 	}
 	return pm
 }
+func (h *Hub) CoordinatorCanApprove() bool {
+	if h == nil || h.cfg == nil {
+		return false
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg.CoordinatorCanApprove != nil && *h.cfg.CoordinatorCanApprove
+}
+func (h *Hub) SetCoordinatorCanApprove(enabled bool) error {
+	if h == nil || h.cfg == nil {
+		return errors.New("hub unavailable")
+	}
+	h.lanesMu.Lock()
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
+			h.lanesMu.Unlock()
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.CoordinatorCanApproveUpdatedAt)
+	val := enabled
+	h.cfg.CoordinatorCanApprove = &val
+	h.cfg.CoordinatorCanApproveUpdatedAt = updatedAt
+	hasSubs := h.hasActiveSubscribers()
+	var changedBotIDs []string
+	var changedSnaps []botLaneSnapshot
+	for _, id := range h.order {
+		if lane := h.lanes[id]; lane != nil && lane.bot.CoordinatorCanApprove == nil {
+			changedBotIDs = append(changedBotIDs, id)
+			if hasSubs {
+				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+			}
+		}
+	}
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "coordinatorCanApprove", func(raw *config.HubConfig) error {
+			v := enabled
+			raw.CoordinatorCanApprove = &v
+			raw.CoordinatorCanApproveUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	for _, id := range changedBotIDs {
+		h.InvalidateBotStatusCache(id)
+	}
+	for _, snap := range changedSnaps {
+		st := h.buildBotStatus(snap)
+		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
+}
 func (h *Hub) DefaultPermissionMode() string {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -692,105 +1006,7 @@ func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
 	return h.cfg.DefaultModel, m
 }
 func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string) error {
-	defaultModel = strings.TrimSpace(defaultModel)
-	if err := config.ValidateModelID(defaultModel); err != nil {
-		return err
-	}
-	clean := map[string]string{}
-	for k, v := range perHarness {
-		if v = strings.TrimSpace(v); v != "" {
-			if _, err := h.registry.Get(k); err != nil {
-				return err
-			}
-			if err := config.ValidateModelID(v); err != nil {
-				return err
-			}
-			clean[k] = v
-		}
-	}
-	h.lanesMu.Lock()
-	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
-	if cfgPath != "" {
-		if err := validateConfigFileWritable(cfgPath); err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
-	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultModelsUpdatedAt)
-	prevDefault := h.cfg.DefaultModel
-	prevModels := make(map[string]string, len(h.cfg.DefaultModels))
-	for k, v := range h.cfg.DefaultModels {
-		prevModels[k] = v
-	}
-	h.cfg.DefaultModel = defaultModel
-	h.cfg.DefaultModels = clean
-	h.cfg.DefaultModelsUpdatedAt = updatedAt
-	var changedSnaps []botLaneSnapshot
-	var changedBotIDs []string
-	var invalidateBotIDs []string
-	hasSubs := h.hasActiveSubscribers()
-	for i := range h.cfg.Bots {
-		if b := &h.cfg.Bots[i]; b.ModelInherited {
-			prevModel := b.Model
-			b.Model = h.cfg.DefaultModelFor(b.Harness)
-			if lane := h.lanes[b.ID]; lane != nil {
-				if lane.bot.Model = b.Model; b.Model != prevModel {
-					if !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
-						lane.sessionGen.Add(1)
-						invalidateBotIDs = append(invalidateBotIDs, b.ID)
-					}
-					changedBotIDs = append(changedBotIDs, b.ID)
-					if hasSubs {
-						changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
-					}
-				}
-			}
-		}
-	}
-	h.lanesMu.Unlock()
-	if cfgPath != "" {
-		cleanCopy := make(map[string]string, len(clean))
-		for k, v := range clean {
-			cleanCopy[k] = v
-		}
-		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultModels", func(raw *config.HubConfig) error {
-			if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
-				raw.DefaultModel = defaultModel
-			}
-			if len(cleanCopy) == 0 {
-				raw.DefaultModels = nil
-			} else {
-				merged := make(map[string]string, len(cleanCopy))
-				for k, v := range cleanCopy {
-					if raw.DefaultModels != nil && v == prevModels[k] && config.ContainsEnvRef(raw.DefaultModels[k]) {
-						merged[k] = raw.DefaultModels[k]
-					} else {
-						merged[k] = v
-					}
-				}
-				raw.DefaultModels = merged
-			}
-			raw.DefaultModelsUpdatedAt = updatedAt
-			return nil
-		})
-	}
-	if h.store != nil && len(invalidateBotIDs) > 0 {
-		idsCopy := invalidateBotIDs
-		h.GoBackground(func() {
-			_ = h.store.InvalidateActiveSessionModelContextBatch(idsCopy)
-		})
-	}
-	for _, id := range changedBotIDs {
-		h.InvalidateBotStatusCache(id)
-	}
-	for _, snap := range changedSnaps {
-		st := h.buildBotStatus(snap)
-		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
-	}
-	h.InvalidateAppliedPortableHashes()
-	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSettingsSync()
-	return nil
+	return h.applyDefaultHarnessModelsChange(false, "", true, defaultModel, perHarness)
 }
 func (h *Hub) OnboardingCompleted() bool {
 	h.lanesMu.RLock()
@@ -1077,7 +1293,7 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	h.lanesMu.RLock()
 	sc := h.cfg.SessionContext
 	h.lanesMu.RUnlock()
-	autoRotate, preExpiryWarm, recent, showStats, explicitWindow := sc.IsAutoRotate(), sc.IsPreExpiryWarmCompact(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), 0
+	autoRotate, recent, showStats, explicitWindow := sc.IsAutoRotate(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), 0
 	if sc != nil && sc.HasExplicitContextWindow() {
 		explicitWindow = sc.ContextWindowTokens
 	}
@@ -1097,7 +1313,7 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 			}
 		}
 	}
-	return &config.SessionContextConfig{AutoRotate: &autoRotate, HarnessAutoRotate: harnessAutoRotate, PreExpiryWarmCompact: &preExpiryWarm, PreExpiryWarmHarnesses: h.PreExpiryWarmHarnesses(), RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
+	return &config.SessionContextConfig{AutoRotate: &autoRotate, HarnessAutoRotate: harnessAutoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
 }
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
 	if patch == nil {

@@ -70,10 +70,7 @@ struct ChatComposerView: View {
     private var effectiveHarnessId: String {
         let ovHarness = (runtimeOverride?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !ovHarness.isEmpty { return ovHarness }
-        let botHarness = (currentBot?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return botHarness.isEmpty
-            ? (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            : botHarness
+        return resolveEffectiveBotHarness(currentBot, settings: hub.settings)
     }
     private var effectiveRawModel: String {
         if let ov = runtimeOverride {

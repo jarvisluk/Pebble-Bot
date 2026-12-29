@@ -651,6 +651,72 @@ export function resolveDefaultModel(globalModel: string, harnessId: string, defa
   return g;
 }
 
+export function resolveExplicitBotHarness(bot?: Pick<BotStatus, 'harness' | 'harnessInherited'> | null): string {
+  if (!bot || bot.harnessInherited) return '';
+  return fastTrim(bot.harness);
+}
+
+export function resolveEffectiveBotHarness(
+  bot?: Pick<BotStatus, 'harness' | 'harnessInherited'> | null,
+  settings?: Pick<SettingsData, 'defaultHarness' | 'harnesses'> | null
+): string {
+  if (!bot) return fastTrim(settings?.defaultHarness);
+  const explicit = resolveExplicitBotHarness(bot);
+  if (explicit) return explicit;
+  return fastTrim(settings?.defaultHarness) || fastTrim(bot.harness);
+}
+
+export function isBotCustomHarness(
+  bot?: Pick<BotStatus, 'harness' | 'harnessInherited'> | null,
+  settings?: Pick<SettingsData, 'defaultHarness'> | null
+): boolean {
+  if (!bot) return false;
+  if (typeof bot.harnessInherited === 'boolean') {
+    return !bot.harnessInherited;
+  }
+  const h = fastTrim(bot.harness);
+  const dh = fastTrim(settings?.defaultHarness);
+  return Boolean(h && dh && h !== dh);
+}
+
+export function isBotOverridingGlobalEngineOrModel(
+  bot?: Pick<BotStatus, 'harness' | 'harnessInherited' | 'model' | 'modelInherited'> | null,
+  settings?: Pick<SettingsData, 'defaultHarness'> | null
+): boolean {
+  if (!bot) return false;
+  const customModel = !bot.modelInherited && Boolean(fastTrim(bot.model));
+  return isBotCustomHarness(bot, settings) || customModel;
+}
+
+export function buildGlobalDefaultModelPatch(
+  harnessId: string,
+  modelId: string
+): { defaultHarness: string; defaultModel: string; defaultModelsPatch: Record<string, string> } {
+  const h = fastTrim(harnessId);
+  const m = fastTrim(modelId);
+  return {
+    defaultHarness: h,
+    defaultModel: m,
+    defaultModelsPatch: h ? { [h]: m } : {},
+  };
+}
+
+export function formatFollowGlobalSummary(
+  settings?: Pick<SettingsData, 'defaultHarness' | 'defaultModel' | 'defaultModels' | 'harnesses'> | null,
+  models?: Readonly<Record<string, readonly string[]>> | null,
+  modelNames?: Readonly<Record<string, Readonly<Record<string, string>>>> | null,
+  t?: (k: string, vars?: Record<string, string | number>) => string
+): string {
+  const dh = fastTrim(settings?.defaultHarness) || settings?.harnesses?.find((h) => h.installed)?.id || '';
+  if (!dh) return '';
+  const hInfo = findHarnessById(settings?.harnesses, dh);
+  const hLabel = fastTrim(hInfo?.label) || dh;
+  const defModel = resolveHarnessDefaultModel(dh, settings);
+  if (!defModel) return hLabel;
+  const mSummary = formatCompactModelSummary(defModel, models?.[dh], modelNames?.[dh], t, defModel);
+  return mSummary ? `${hLabel} · ${mSummary}` : hLabel;
+}
+
 export function resolveExplicitBotModel(bot?: Pick<BotStatus, 'model' | 'modelInherited'> | null): string {
   if (!bot || bot.modelInherited) return '';
   return fastTrim(bot.model);
@@ -688,16 +754,16 @@ export function resolveHarnessDefaultModel(
 }
 
 export function resolveEffectiveBotModel(
-  bot?: Pick<BotStatus, 'harness' | 'model' | 'modelInherited'> | null,
+  bot?: Pick<BotStatus, 'harness' | 'harnessInherited' | 'model' | 'modelInherited'> | null,
   settings?: Pick<SettingsData, 'defaultHarness' | 'defaultModel' | 'defaultModels' | 'harnesses'> | null
 ): string {
   if (!bot) return '';
   const explicit = resolveExplicitBotModel(bot);
   if (explicit) return explicit;
-  const populated = fastTrim(bot.model);
-  if (populated) return populated;
-  const harness = fastTrim(bot.harness) || fastTrim(settings?.defaultHarness);
-  return resolveHarnessDefaultModel(harness, settings);
+  const harness = resolveEffectiveBotHarness(bot, settings);
+  const fromSettings = resolveHarnessDefaultModel(harness, settings);
+  if (fromSettings) return fromSettings;
+  return fastTrim(bot.model);
 }
 
 export function formatCompactModelName(rawModel: string | null | undefined, fallbackLabel = ''): string {

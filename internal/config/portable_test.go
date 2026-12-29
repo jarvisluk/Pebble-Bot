@@ -335,7 +335,7 @@ func TestExportAndApplyPortableSessionContextAndGlobalDefaultsLWW(t *testing.T) 
 	localCfg := &HubConfig{
 		ConfigPath:                      cfgPath,
 		Bots:                            []BotConfig{{ID: "a", Name: "A", Workspace: filepath.Join(dir, "a")}},
-		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 30000, PreExpiryWarmHarnesses: []string{"claude"}, UpdatedAt: "2026-12-16T02:00:00Z"},
+		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 30000, UpdatedAt: "2026-12-16T02:00:00Z"},
 		DefaultPermissionMode:           PermissionModeAsk,
 		DefaultPermissionModeUpdatedAt:  "2026-12-16T02:00:00Z",
 		DefaultRunningSendMode:          RunningSendModeQueue,
@@ -346,10 +346,9 @@ func TestExportAndApplyPortableSessionContextAndGlobalDefaultsLWW(t *testing.T) 
 		BackgroundModel:                 &BackgroundModelConfig{Provider: BackgroundModelProviderHarness, Harness: "claude", Model: "haiku", UpdatedAt: "2026-12-16T02:00:00Z"},
 	}
 
-	// Export must strip runtime-derived PreExpiryWarmHarnesses.
 	exported := ExportPortable(localCfg, "host-a")
-	if exported.SessionContext == nil || len(exported.SessionContext.PreExpiryWarmHarnesses) != 0 {
-		t.Fatalf("expected PreExpiryWarmHarnesses stripped on export, got %+v", exported.SessionContext)
+	if exported.SessionContext == nil || !exported.SessionContext.IsAutoRotate() {
+		t.Fatalf("expected exported SessionContext preserved, got %+v", exported.SessionContext)
 	}
 	if exported.DefaultPermissionMode != PermissionModeAsk || exported.DefaultRunningSendMode != RunningSendModeQueue || exported.CoordinatorCanApprove == nil || !*exported.CoordinatorCanApprove {
 		t.Fatalf("missing exported global defaults: %+v", exported)
@@ -377,7 +376,7 @@ func TestExportAndApplyPortableSessionContextAndGlobalDefaultsLWW(t *testing.T) 
 	// Strictly newer remote bundle MUST apply and persist to disk.
 	newerRemote := PortableBundle{
 		Version:                         1,
-		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 48000, PreExpiryWarmHarnesses: []string{"codex"}, UpdatedAt: "2026-12-16T03:00:00Z"},
+		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 48000, UpdatedAt: "2026-12-16T03:00:00Z"},
 		DefaultPermissionMode:           PermissionModePlan,
 		DefaultPermissionModeUpdatedAt:  "2026-12-16T03:00:00Z",
 		DefaultRunningSendMode:          RunningSendModeSteer,
@@ -392,7 +391,7 @@ func TestExportAndApplyPortableSessionContextAndGlobalDefaultsLWW(t *testing.T) 
 	if !resNewer.Changed {
 		t.Fatalf("expected strictly newer bundle to apply")
 	}
-	if localCfg.SessionContext.IsAutoRotate() || localCfg.SessionContext.MinRotateTokens != 48000 || len(localCfg.SessionContext.PreExpiryWarmHarnesses) != 0 {
+	if localCfg.SessionContext.IsAutoRotate() || localCfg.SessionContext.MinRotateTokens != 48000 {
 		t.Fatalf("unexpected SessionContext after apply: %+v", localCfg.SessionContext)
 	}
 	if localCfg.DefaultPermissionMode != PermissionModePlan || localCfg.DefaultRunningSendMode != RunningSendModeSteer || localCfg.CoordinatorCanApprove == nil || *localCfg.CoordinatorCanApprove {
@@ -459,11 +458,11 @@ func TestPortableBotDigestIncludesProjectTargetAndBotSyncFields(t *testing.T) {
 			TimeoutSec:            600,
 			BrowserMode:           "attach",
 			CoordinatorCanApprove: boolPtr(true),
-			SessionContext:        &SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 42000, PreExpiryWarmHarnesses: []string{"claude"}},
+			SessionContext:        &SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 42000},
 		}},
 	}
 	bundle := ExportPortable(remoteCfg, "host-b")
-	if len(bundle.Bots) != 1 || bundle.Bots[0].SessionContext == nil || len(bundle.Bots[0].SessionContext.PreExpiryWarmHarnesses) != 0 {
+	if len(bundle.Bots) != 1 || bundle.Bots[0].SessionContext == nil || bundle.Bots[0].SessionContext.MinRotateTokens != 42000 {
 		t.Fatalf("unexpected exported bot: %+v", bundle.Bots)
 	}
 	res, err := ApplyPortableWithOptions(localCfg, bundle, PortableApplyOptions{})
