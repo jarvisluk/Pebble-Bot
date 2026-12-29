@@ -718,14 +718,21 @@ func (h *Hub) startWakeupRecovery() {
 	if err != nil {
 		pending = nil
 	}
-	h.GoBackground(func() { h.recoverPendingWakeups(pending) })
+	pendingTaskWakes, err := h.store.ListAllPendingTaskWakes()
+	if err != nil {
+		pendingTaskWakes = nil
+	}
+	if len(pending) == 0 && len(pendingTaskWakes) == 0 {
+		return
+	}
+	h.GoBackground(func() { h.recoverPendingWakeups(pending, pendingTaskWakes) })
 }
 
-func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup) {
+func (h *Hub) recoverPendingWakeups(pending []state.DeferredWakeup, pendingTaskWakes []state.PendingTaskWakeRow) {
 	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
 		return
 	}
-	h.recoverPendingTaskWakes()
+	h.recoverPendingTaskWakeRows(pendingTaskWakes)
 	if len(pending) == 0 {
 		return
 	}
