@@ -8,7 +8,15 @@ import type {
   SettingsData,
 } from '../../types';
 import { api } from '../../lib/api';
-import { ALL_PERMISSION_MODES, clampPermissionMode } from '../../lib/composerModel';
+import { updateBot } from '../../lib/apiExtra';
+import {
+  ALL_PERMISSION_MODES,
+  buildGlobalDefaultModelPatch,
+  clampPermissionMode,
+  isBotCustomHarness,
+  isBotOverridingGlobalEngineOrModel,
+  resolveDefaultModel,
+} from '../../lib/composerModel';
 import { installedHarnesses as getInstalledHarnesses, isHarnessAvailableInMesh } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
@@ -79,9 +87,11 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [defaultHarness, setDefaultHarness] = useState('');
   const [defaultPermMode, setDefaultPermMode] = useState<PermissionMode>('auto');
+  const [coordCanApprove, setCoordCanApprove] = useState(false);
   const [defaultModel, setDefaultModel] = useState('');
   const [subagentHarness, setSubagentHarness] = useState('');
   const [subagentModel, setSubagentModel] = useState('');
+  const [resettingBotId, setResettingBotId] = useState('');
   const [bgDraft, setBgDraft] = useState<BackgroundModelDraft>({
     provider: 'harness',
     harness: '',
@@ -107,7 +117,10 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const baseline = useMemo(() => {
     const installed = getInstalledHarnesses(settings);
     const dh = settings?.defaultHarness || installed[0]?.id || '';
-    const dm = (settings?.defaultModels?.[dh] || settings?.defaultModel || '').trim();
+    const dm = (
+      settings?.defaultModels?.[dh] ||
+      resolveDefaultModel(settings?.defaultModel || '', dh, settings?.defaultHarness || '')
+    ).trim();
     const bgCfg = settings?.backgroundModel;
     const bgBase: BackgroundModelDraft = {
       provider: bgCfg?.provider === 'openai' ? 'openai' : 'harness',
@@ -120,6 +133,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     return {
       defaultHarness: dh,
       defaultPermMode: clampPermissionMode(settings?.defaultPermissionMode || 'auto', ALL_PERMISSION_MODES),
+      coordCanApprove: Boolean(settings?.coordinatorCanApprove),
       defaultModel: dm,
       subagentHarness: (settings?.subagentHarness || '').trim(),
       subagentModel: (settings?.subagentModel || '').trim(),
@@ -131,6 +145,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     if (!settings) return;
     setDefaultHarness(baseline.defaultHarness);
     setDefaultPermMode(baseline.defaultPermMode);
+    setCoordCanApprove(baseline.coordCanApprove);
     setDefaultModel(baseline.defaultModel);
     setSubagentHarness(baseline.subagentHarness);
     setSubagentModel(baseline.subagentModel);
@@ -242,9 +257,36 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   }, [saveRef, resetRef, saveOpenAIBg, resetDrafts]);
 
   const installedHarnesses = getInstalledHarnesses(settings);
+  const harnessLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const h of settings?.harnesses || []) {
+      if (h.id) map.set(h.id, h.label || h.id);
+    }
+    return map;
+  }, [settings?.harnesses]);
   const overriddenBots = useMemo(
-    () => bots.filter((b) => !b.modelInherited && Boolean((b.model || '').trim())),
-    [bots],
+    () => bots.filter((b) => isBotOverridingGlobalEngineOrModel(b, settings)),
+    [bots, settings],
+  );
+  const handleResetBotToGlobal = useCallback(
+    async (botId: string) => {
+      if (resettingBotId) return;
+      setResettingBotId(botId);
+      setErr('');
+      try {
+        await updateBot(botId, { harness: '', model: '' });
+        await onReloadBots();
+        onToast(translate(lang, 'saved'));
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          setErr(e.message);
+          onToast(e.message);
+        }
+      } finally {
+        setResettingBotId('');
+      }
+    },
+    [lang, onReloadBots, onToast, resettingBotId],
   );
 
   return (
@@ -306,13 +348,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                       void onLoadModels(resolvedH);
                     }
                     setDefaultModel(nextM);
-                    const body: Record<string, unknown> = {
-                      defaultHarness: resolvedH,
-                      defaultModel: nextM.trim(),
-                    };
-                    if (settings?.defaultModels?.[resolvedH]?.trim()) {
-                      body.defaultModelsPatch = { [resolvedH]: '' };
-                    }
+                    const body = buildGlobalDefaultModelPatch(resolvedH, nextM);
                     void saveSettingsPatch(body, true);
                   }}
                   onLoadModels={onLoadModels}
@@ -340,6 +376,22 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                   ))}
                 </select>
               </div>
+              <div className="mem-toggle-row">
+                <label htmlFor="sCoordinatorCanApprove">{t('coordCanApproveLabel')}</label>
+                <button
+                  type="button"
+                  id="sCoordinatorCanApprove"
+                  role="switch"
+                  aria-checked={coordCanApprove}
+                  className={`sw${coordCanApprove ? ' on' : ''}`}
+                  onClick={() => {
+                    const nextVal = !coordCanApprove;
+                    setCoordCanApprove(nextVal);
+                    void saveSettingsPatch({ coordinatorCanApprove: nextVal }, true);
+                  }}
+                />
+              </div>
+              <div className="set-card-desc">{t('coordCanApproveDesc')}</div>
             </section>
             <p className="set-group-ft">{t('permGlobalModeDesc')}</p>
           </div>
@@ -431,23 +483,44 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                       ? t('botModelOverridesCount', { n: overriddenBots.length })
                       : t('botModelOverridesNone')}
                   </div>
+                  <div className="set-card-desc mt-4">{t('botOverridesSectionDesc')}</div>
                   {overriddenBots.length > 0 && (
                     <div className="bot-ov-chips">
-                      {overriddenBots.slice(0, 6).map((b) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          className="bot-ov-chip"
-                          onClick={() => {
-                            if (onOpenBotSettings) onOpenBotSettings(b.id);
-                            else onOpenBotsTab?.();
-                          }}
-                        >
-                          <BotAvatar id={b.id} bots={bots} />
-                          <span className="bot-ov-chip-name">{b.name}</span>
-                          <span className="bot-ov-chip-model">{b.model}</span>
-                        </button>
-                      ))}
+                      {overriddenBots.slice(0, 8).map((b) => {
+                        const customH = isBotCustomHarness(b, settings);
+                        const customM = !b.modelInherited && Boolean((b.model || '').trim());
+                        const hLbl = b.harness ? harnessLabelById.get(b.harness) || b.harness : '';
+                        const summary = [
+                          customH ? hLbl || t('botCustomHarnessOverride') : '',
+                          customM ? (b.model || '').trim() : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
+                        return (
+                          <div key={b.id} className="bot-ov-chip">
+                            <button
+                              type="button"
+                              className="bot-ov-chip-open"
+                              onClick={() => {
+                                if (onOpenBotSettings) onOpenBotSettings(b.id);
+                                else onOpenBotsTab?.();
+                              }}
+                            >
+                              <BotAvatar id={b.id} bots={bots} />
+                              <span className="bot-ov-chip-name">{b.name}</span>
+                              {summary && <span className="bot-ov-chip-model">{summary}</span>}
+                            </button>
+                            <button
+                              type="button"
+                              className="bot-ov-chip-reset"
+                              disabled={resettingBotId === b.id}
+                              onClick={() => void handleResetBotToGlobal(b.id)}
+                            >
+                              {t('botResetToGlobal')}
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

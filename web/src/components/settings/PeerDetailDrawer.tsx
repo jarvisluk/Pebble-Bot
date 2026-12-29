@@ -12,7 +12,23 @@ import {
   fetchNodeWorkspaces,
   removeNodeWorkspace,
   updateNodeWorkspacePolicy,
+  updatePeerGates,
+  type PeerGatesPatch,
 } from '../../lib/apiMesh';
+import {
+  ALL_DEVICE_PERMISSIONS,
+  DEVICE_MAX_PERM_OPTIONS,
+  DEVICE_ROLE_TIERS,
+  canEditPeerGates,
+  effectivePeerPermissions,
+  formatDeviceGateError,
+  normalizeDeviceMaxPermMode,
+  resolvePeerRoleTier,
+  toggleDevicePermission,
+  wouldLeaveNoExecutableHost,
+  type DeviceMaxPermOption,
+  type DevicePermissionKey,
+} from '../../lib/deviceGates';
 import { translate } from '../../lib/i18n';
 import {
   canEditPeerWorkspaces,
@@ -25,6 +41,7 @@ interface PeerDetailDrawerProps {
   peer: MeshPeerView | null;
   autoIndex: number;
   autoTotal: number;
+  onlineExecutableHostCount?: number;
   selfVersion: string;
   selfCanUpdate: boolean;
   minPeerVersion?: string;
@@ -41,6 +58,7 @@ interface PeerDetailDrawerProps {
   onToast?: (msg: string) => void;
   onConfirm?: (opts: ConfirmOptions) => void;
   onWorkspacesChanged?: () => Promise<void> | void;
+  onGatesChanged?: () => Promise<void> | void;
   isNewerVersion: (candidate?: string, current?: string) => boolean;
 }
 
@@ -64,6 +82,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   peer,
   autoIndex,
   autoTotal,
+  onlineExecutableHostCount = 1,
   selfVersion,
   selfCanUpdate,
   minPeerVersion = '',
@@ -80,6 +99,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   onToast,
   onConfirm,
   onWorkspacesChanged,
+  onGatesChanged,
   isNewerVersion,
 }) => {
   const peerId = peer?.id ?? '';
@@ -88,12 +108,15 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   const peerScheduleMode = peer?.scheduleMode ?? '';
   const isHostDevice = Boolean(peer && peerScheduleMode !== 'client_only');
   const canEditWorkspaces = canEditPeerWorkspaces(peer);
+  const canEditGates = canEditPeerGates(peer);
 
   const [fetchedWorkspaces, setFetchedWorkspaces] = useState<NodeAuthorizedWorkspace[] | null>(null);
   const [fetchedRestrictWorkspaces, setFetchedRestrictWorkspaces] = useState<boolean | null>(null);
   const [wsLoading, setWsLoading] = useState(false);
   const [wsBusy, setWsBusy] = useState(false);
   const [policyBusy, setPolicyBusy] = useState(false);
+  const [gateBusy, setGateBusy] = useState(false);
+  const [gateError, setGateError] = useState('');
   const [wsError, setWsError] = useState('');
   const [newPath, setNewPath] = useState('');
 
@@ -101,9 +124,11 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
     setFetchedWorkspaces(null);
     setFetchedRestrictWorkspaces(null);
     setWsError('');
+    setGateError('');
     setNewPath('');
     setWsBusy(false);
     setPolicyBusy(false);
+    setGateBusy(false);
 
     if (!peerId || !canEditWorkspaces) {
       setWsLoading(false);
@@ -176,6 +201,80 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
       : Boolean(peer.restrictWorkspaces);
 
   const targetPeerId = peer.isSelf ? undefined : peer.id;
+  const currentRoleTier = resolvePeerRoleTier(peer);
+  const currentMaxPermMode = normalizeDeviceMaxPermMode(peer.maxPermissionMode);
+  const currentPerms = effectivePeerPermissions(peer);
+  const isThinNode = peer.sourceKind === 'node';
+
+  const permLabelKey = (perm: DevicePermissionKey): string => {
+    switch (perm) {
+      case 'agent':
+        return 'devicePermAgent';
+      case 'exec':
+        return 'devicePermExec';
+      case 'files':
+        return 'devicePermFiles';
+      case 'desktop':
+        return 'devicePermDesktop';
+    }
+  };
+
+  const roleTierLabel = (tier: string): string => {
+    switch (tier) {
+      case 'primary':
+        return t('nodePriorityPrimary');
+      case 'standard':
+        return t('nodePriorityStandard');
+      case 'on_demand':
+        return t('nodePriorityOnDemand');
+      case 'client_only':
+        return t('nodePriorityClientOnly');
+      default:
+        return tier;
+    }
+  };
+
+  const executeGatePatch = async (patch: PeerGatesPatch) => {
+    if (busy || gateBusy || !canEditGates) return;
+    setGateBusy(true);
+    setGateError('');
+    try {
+      await updatePeerGates(peer, patch);
+      onToast?.(t('saved'));
+      if (onGatesChanged) {
+        await onGatesChanged();
+      } else {
+        await onWorkspacesChanged?.();
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'unauthorized') return;
+      const msg = formatDeviceGateError(err, t);
+      setGateError(msg);
+      onToast?.(msg);
+    } finally {
+      setGateBusy(false);
+    }
+  };
+
+  const applyGatePatchWithSafeguard = (patch: PeerGatesPatch) => {
+    if (busy || gateBusy || !canEditGates) return;
+    if (
+      onConfirm &&
+      wouldLeaveNoExecutableHost(peer, patch, onlineExecutableHostCount)
+    ) {
+      onConfirm({
+        title: t('deviceRoleLastHostWarnTitle'),
+        text: t('deviceRoleLastHostWarnDesc'),
+        okText: t('ok'),
+        okClass: 'bad',
+        onOk: async () => {
+          await executeGatePatch(patch);
+        },
+      });
+      return;
+    }
+    void executeGatePatch(patch);
+  };
 
   const handleToggleRestrictWorkspaces = async () => {
     if (busy || wsBusy || policyBusy || !canEditWorkspaces) return;
@@ -303,82 +402,203 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
 
           <div className="dev-drawer-sec">
             <div className="dev-drawer-lbl">{t('meshScheduleSection')}</div>
-            {peer.scheduleMode === 'client_only' ? (
-              <div className="dev-drawer-val">
-                <span className="mp">{t('meshScheduleClientOnly')}</span>{' '}
-                <span className="set-card-desc">{t('nodePriorityClientOnlyDesc')}</span>
+            <div className="stack6">
+              <div className="fld">
+                <label htmlFor={`peer-role-${peer.id}`}>{t('deviceRoleLabel')}</label>
+                <select
+                  id={`peer-role-${peer.id}`}
+                  value={currentRoleTier}
+                  disabled={!canEditGates || busy || gateBusy}
+                  onChange={(e) => {
+                    const nextTier = e.target.value;
+                    if (nextTier === currentRoleTier) return;
+                    applyGatePatchWithSafeguard({ priorityTier: nextTier });
+                  }}
+                >
+                  {DEVICE_ROLE_TIERS.map((tier) => (
+                    <option key={tier} value={tier}>
+                      {roleTierLabel(tier)}
+                    </option>
+                  ))}
+                </select>
               </div>
-            ) : (
-              <div className="stack6">
+              {peer.scheduleMode === 'client_only' ? (
                 <div className="row-inline-sm row-wrap">
-                  <div className="mem-scope-seg" role="group" aria-label={t('meshScheduleSection')}>
+                  <span className="mp">{t('meshScheduleClientOnly')}</span>
+                  {canEditGates && (
                     <button
                       type="button"
-                      className={`mp${peer.scheduleMode === 'auto' ? ' on' : ''}`}
-                      disabled={busy || peer.scheduleMode === 'auto'}
-                      onClick={() => onChangeScheduleMode(peer.id, 'auto')}
+                      className="mp go"
+                      disabled={busy || gateBusy}
+                      onClick={() => void executeGatePatch({ priorityTier: 'standard' })}
                     >
-                      {t('meshScheduleAuto')}
-                      {peer.scheduleMode === 'auto' && peer.scheduleRank > 0 ? ` · #${peer.scheduleRank}` : ''}
+                      {t('deviceRoleRestoreHost')}
                     </button>
-                    <button
-                      type="button"
-                      className={`mp${peer.scheduleMode === 'on_demand' ? ' on' : ''}`}
-                      disabled={busy || peer.scheduleMode === 'on_demand'}
-                      onClick={() => onChangeScheduleMode(peer.id, 'on_demand')}
-                    >
-                      {t('meshScheduleOnDemand')}
-                    </button>
-                  </div>
-                  {peer.scheduleMode === 'auto' && autoTotal > 1 && (
-                    <div className="row-inline-sm">
+                  )}
+                  <span className="set-card-desc">{t('nodePriorityClientOnlyDesc')}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="row-inline-sm row-wrap">
+                    <div className="mem-scope-seg" role="group" aria-label={t('meshScheduleSection')}>
                       <button
                         type="button"
-                        className="mp"
-                        disabled={busy || autoIndex <= 0}
-                        onClick={() => onMoveAutoPeer(peer.id, -1)}
+                        className={`mp${peer.scheduleMode === 'auto' ? ' on' : ''}`}
+                        disabled={busy || gateBusy || peer.scheduleMode === 'auto'}
+                        onClick={() => onChangeScheduleMode(peer.id, 'auto')}
                       >
-                        ↑ {t('meshMoveUp')}
+                        {t('meshScheduleAuto')}
+                        {peer.scheduleMode === 'auto' && peer.scheduleRank > 0 ? ` · #${peer.scheduleRank}` : ''}
                       </button>
                       <button
                         type="button"
-                        className="mp"
-                        disabled={busy || autoIndex < 0 || autoIndex >= autoTotal - 1}
-                        onClick={() => onMoveAutoPeer(peer.id, 1)}
+                        className={`mp${peer.scheduleMode === 'on_demand' ? ' on' : ''}`}
+                        disabled={busy || gateBusy || peer.scheduleMode === 'on_demand'}
+                        onClick={() => onChangeScheduleMode(peer.id, 'on_demand')}
                       >
-                        ↓ {t('meshMoveDown')}
+                        {t('meshScheduleOnDemand')}
                       </button>
                     </div>
+                    {peer.scheduleMode === 'auto' && autoTotal > 1 && (
+                      <div className="row-inline-sm">
+                        <button
+                          type="button"
+                          className="mp"
+                          disabled={busy || gateBusy || autoIndex <= 0}
+                          onClick={() => onMoveAutoPeer(peer.id, -1)}
+                        >
+                          ↑ {t('meshMoveUp')}
+                        </button>
+                        <button
+                          type="button"
+                          className="mp"
+                          disabled={busy || gateBusy || autoIndex < 0 || autoIndex >= autoTotal - 1}
+                          onClick={() => onMoveAutoPeer(peer.id, 1)}
+                        >
+                          ↓ {t('meshMoveDown')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {peer.scheduleMode === 'on_demand' && (
+                    <div className="set-card-desc">{t('meshOnDemandHint')}</div>
                   )}
-                </div>
-                {peer.scheduleMode === 'on_demand' && (
-                  <div className="set-card-desc">{t('meshOnDemandHint')}</div>
-                )}
-              </div>
-            )}
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="dev-drawer-sec">
-            <div className="dev-drawer-lbl">{t('desktopSharingTitle')}</div>
-            <div className="dev-drawer-pills">
-              <span className={`mp${peer.allowPeerView ? ' ok' : ''}`}>
-                {t('desktopAllowPeerView')}: {peer.allowPeerView ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
-              </span>
-              <span className={`mp${peer.allowPeerControl ? ' ok' : ''}`}>
-                {t('desktopAllowPeerControl')}: {peer.allowPeerControl ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
-              </span>
-              {peer.scheduleMode !== 'client_only' && (
-                <span className={`mp${peer.allowPeerIntranet !== false ? ' ok' : ''}`}>
-                  {t('intranetAllowPeerAccessShort')}:{' '}
-                  {peer.allowPeerIntranet !== false ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
-                </span>
+          <div className="dev-drawer-sec peer-ws-sec">
+            <div className="dev-drawer-lbl">{t('deviceGatesSection')}</div>
+            <div className="peer-ws-policy">
+              <div className="fld">
+                <label htmlFor={`peer-max-perm-${peer.id}`}>{t('deviceMaxPermModeLabel')}</label>
+                <select
+                  id={`peer-max-perm-${peer.id}`}
+                  value={currentMaxPermMode}
+                  disabled={!canEditGates || busy || gateBusy}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as DeviceMaxPermOption;
+                    if (nextMode === currentMaxPermMode) return;
+                    applyGatePatchWithSafeguard({ maxPermissionMode: nextMode });
+                  }}
+                >
+                  {DEVICE_MAX_PERM_OPTIONS.map((opt) => (
+                    <option key={opt || '_unlimited'} value={opt}>
+                      {opt === '' ? t('deviceMaxPermModeUnlimited') : t(`permMode_${opt}`)}
+                    </option>
+                  ))}
+                </select>
+                <div className="set-card-desc">{t('deviceMaxPermModeHint')}</div>
+              </div>
+
+              <div className="dev-drawer-lbl">{t('deviceCapabilitiesLabel')}</div>
+              {ALL_DEVICE_PERMISSIONS.map((perm) => {
+                const enabled = currentPerms.includes(perm);
+                const switchId = `peer-perm-${peer.id}-${perm}`;
+                return (
+                  <div key={perm} className="peer-ws-policy-row">
+                    <label htmlFor={switchId} className="peer-ws-policy-title">
+                      {t(permLabelKey(perm))}
+                    </label>
+                    <button
+                      type="button"
+                      id={switchId}
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={t(permLabelKey(perm))}
+                      className={`sw peer-ws-policy-sw${enabled ? ' on' : ''}`}
+                      disabled={!canEditGates || busy || gateBusy}
+                      onClick={() => {
+                        const nextPerms = toggleDevicePermission(currentPerms, perm, !enabled);
+                        applyGatePatchWithSafeguard({ permissions: nextPerms });
+                      }}
+                    />
+                  </div>
+                );
+              })}
+
+              {!isThinNode && (
+                <>
+                  <div className="dev-drawer-lbl">{t('desktopSharingTitle')}</div>
+                  <div className="peer-ws-policy-row">
+                    <label htmlFor={`peer-view-${peer.id}`} className="peer-ws-policy-title">
+                      {t('desktopAllowPeerView')}
+                    </label>
+                    <button
+                      type="button"
+                      id={`peer-view-${peer.id}`}
+                      role="switch"
+                      aria-checked={Boolean(peer.allowPeerView)}
+                      aria-label={t('desktopAllowPeerView')}
+                      className={`sw peer-ws-policy-sw${peer.allowPeerView ? ' on' : ''}`}
+                      disabled={!canEditGates || busy || gateBusy}
+                      onClick={() => void executeGatePatch({ allowPeerView: !peer.allowPeerView })}
+                    />
+                  </div>
+                  <div className="peer-ws-policy-row">
+                    <label htmlFor={`peer-ctrl-${peer.id}`} className="peer-ws-policy-title">
+                      {t('desktopAllowPeerControl')}
+                    </label>
+                    <button
+                      type="button"
+                      id={`peer-ctrl-${peer.id}`}
+                      role="switch"
+                      aria-checked={Boolean(peer.allowPeerControl)}
+                      aria-label={t('desktopAllowPeerControl')}
+                      className={`sw peer-ws-policy-sw${peer.allowPeerControl ? ' on' : ''}`}
+                      disabled={!canEditGates || busy || gateBusy}
+                      onClick={() => void executeGatePatch({ allowPeerControl: !peer.allowPeerControl })}
+                    />
+                  </div>
+                  {peer.scheduleMode !== 'client_only' && (
+                    <div className="peer-ws-policy-row">
+                      <label htmlFor={`peer-intranet-${peer.id}`} className="peer-ws-policy-title">
+                        {t('intranetAllowPeerAccessShort')}
+                      </label>
+                      <button
+                        type="button"
+                        id={`peer-intranet-${peer.id}`}
+                        role="switch"
+                        aria-checked={peer.allowPeerIntranet !== false}
+                        aria-label={t('intranetAllowPeerAccessShort')}
+                        className={`sw peer-ws-policy-sw${peer.allowPeerIntranet !== false ? ' on' : ''}`}
+                        disabled={!canEditGates || busy || gateBusy}
+                        onClick={() =>
+                          void executeGatePatch({ allowPeerIntranet: peer.allowPeerIntranet === false })
+                        }
+                      />
+                    </div>
+                  )}
+                </>
               )}
+
+              {gateError && <div className="msg-err">{gateError}</div>}
             </div>
           </div>
 
           {(harnesses.length > 0 ||
             embeddingModels.length > 0 ||
-            (peer.permissions && peer.permissions.length > 0) ||
             peer.onBattery ||
             (peer.rttMs ?? 0) > 0) && (
             <div className="dev-drawer-sec">
@@ -392,11 +612,6 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
                 {embeddingModels.map((m) => (
                   <span key={`emb:${m}`} className={`mp${peer.embeddingWarm ? ' ok' : ''}`}>
                     {t('meshEmbeddingLabel')}: {m} {peer.embeddingWarm ? ` · ${t('meshEmbeddingWarm')}` : ''}
-                  </span>
-                ))}
-                {(peer.permissions || []).map((perm) => (
-                  <span key={perm} className="mp">
-                    {perm}
                   </span>
                 ))}
                 {peer.onBattery && <span className="node-tag-mono">{t('meshBatteryBadge')}</span>}

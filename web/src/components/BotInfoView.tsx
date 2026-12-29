@@ -24,6 +24,7 @@ import { updateBot } from '../lib/apiExtra';
 import {
   clampBotPermissionModeSelection,
   ensureThinkingOptionDescriptors,
+  formatFollowGlobalSummary,
   formatThinkingLevelLabel,
   harnessSupportsNativeSandbox,
   isThinkingOptionId,
@@ -32,7 +33,9 @@ import {
   preserveThinkingOptionForHarness,
   resolveActiveThinkingMatch,
   resolveDefaultModel,
+  resolveEffectiveBotHarness,
   resolveEffectiveHarnessDefaultModel,
+  resolveExplicitBotHarness,
   resolveExplicitBotPermissionMode,
   resolveGlobalPermissionMode,
   resolveHarnessModelOptions,
@@ -149,7 +152,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editColor, setEditColor] = useState('');
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [editPrivate, setEditPrivate] = useState(false);
-  const [editHarness, setEditHarness] = useState('opencode');
+  const [editHarness, setEditHarness] = useState('');
   const [editModel, setEditModel] = useState('');
   const [editModelOptions, setEditModelOptions] = useState<Record<string, string>>({});
   const [editSubagentHarness, setEditSubagentHarness] = useState('');
@@ -159,6 +162,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editBrowserMode, setEditBrowserMode] = useState('');
   const [editPermissionMode, setEditPermissionMode] = useState<BotPermissionModeValue>('');
   const [editWorkspaceSandbox, setEditWorkspaceSandbox] = useState(false);
+  const [editCoordCanApprove, setEditCoordCanApprove] = useState<'' | 'true' | 'false'>('');
   const [editRecentMessages, setEditRecentMessages] = useState('');
   const [desktopTargets, setDesktopTargets] = useState<DesktopTarget[]>([]);
   const [botRoutines, setBotRoutines] = useState<RoutineItem[]>([]);
@@ -275,7 +279,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     setEditAvatar(detail.avatar || '');
     setEditColor(detail.color || '');
     setEditPrivate(Boolean(detail.privateSessions));
-    setEditHarness(detail.harness || settings?.defaultHarness || 'opencode');
+    setEditHarness(resolveExplicitBotHarness(detail));
     setEditModel((detail.modelInherited ? '' : detail.model || '').trim());
     setEditModelOptions(normalizeModelOptionsMap(detail.modelOptions));
     setEditSubagentHarness((detail.subagentHarness || '').trim());
@@ -285,6 +289,13 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     setEditBrowserMode(detail.browserMode || '');
     setEditPermissionMode(resolveExplicitBotPermissionMode(detail));
     setEditWorkspaceSandbox(Boolean(detail.workspaceSandbox));
+    setEditCoordCanApprove(
+      typeof detail.coordinatorCanApprove === 'boolean'
+        ? detail.coordinatorCanApprove
+          ? 'true'
+          : 'false'
+        : ''
+    );
     setEditRecentMessages(
       typeof detail.sessionContext?.recentMessages === 'number'
         ? String(detail.sessionContext.recentMessages)
@@ -319,6 +330,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     detail?.color,
     detail?.privateSessions,
     detail?.harness,
+    detail?.harnessInherited,
     detail?.model,
     origModelOptionsKey,
     detail?.subagentHarness,
@@ -330,6 +342,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     detail?.permissionMode,
     detail?.permissionModeInherited,
     detail?.workspaceSandbox,
+    detail?.coordinatorCanApprove,
     detail?.sessionContext?.recentMessages,
     origAllowedProjectsKey,
     origEnvRefsKey,
@@ -344,17 +357,26 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     : undefined;
 
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
-  const origHarness = detail?.harness || settings?.defaultHarness || 'opencode';
+  const origHarness = resolveExplicitBotHarness(detail);
+  const effectiveEditHarness =
+    editHarness || (settings?.defaultHarness || '').trim() || resolveEffectiveBotHarness(detail, settings) || 'opencode';
+  const origEffectiveHarness = resolveEffectiveBotHarness(detail, settings) || 'opencode';
   const origModelOptions = normalizeModelOptionsMap(detail?.modelOptions);
   const effectiveModelOptions = normalizeModelOptionsMap(editModelOptions);
   const modelOptionsChanged = !modelOptionsEqual(origModelOptions, effectiveModelOptions);
   const origSubagentHarness = (detail?.subagentHarness || '').trim();
   const origSubagentModel = (detail?.subagentModel || '').trim();
   const origPermissionMode = resolveExplicitBotPermissionMode(detail);
+  const origCoordCanApprove: '' | 'true' | 'false' =
+    typeof detail?.coordinatorCanApprove === 'boolean'
+      ? detail.coordinatorCanApprove
+        ? 'true'
+        : 'false'
+      : '';
   const harnessesLoaded = Boolean(settings?.harnesses?.length);
   const sandboxSupported = harnessesLoaded
-    ? harnessSupportsNativeSandbox(editHarness, settings?.harnesses)
-    : editHarness === origHarness && Boolean(detail?.workspaceSandbox);
+    ? harnessSupportsNativeSandbox(effectiveEditHarness, settings?.harnesses)
+    : effectiveEditHarness === origEffectiveHarness && Boolean(detail?.workspaceSandbox);
   const effectiveWorkspaceSandbox = sandboxSupported && editWorkspaceSandbox;
   const origRecentMessages =
     typeof detail?.sessionContext?.recentMessages === 'number'
@@ -391,6 +413,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         (canIsolateBrowser && editBrowserMode !== (detail.browserMode || '')) ||
         editPermissionMode !== origPermissionMode ||
         effectiveWorkspaceSandbox !== Boolean(detail.workspaceSandbox) ||
+        editCoordCanApprove !== origCoordCanApprove ||
         editRecentMessages.trim() !== origRecentMessages ||
         allowedProjectsChanged ||
         envRefsChanged ||
@@ -432,20 +455,38 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         description: editDesc.trim(),
         avatar: editAvatar,
         color: editColor,
-        harness: editHarness,
-        model: editModel.trim(),
-        modelOptions: effectiveModelOptions,
         subagentHarness: editSubagentHarness.trim(),
         subagentModel: editSubagentModel.trim(),
         instructions: editInst,
         privateSessions: editPrivate,
       };
+      if (editHarness !== origHarness) {
+        body.harness = editHarness;
+      }
+      if (editModel.trim() !== origModel || (editHarness !== origHarness && editModel.trim() === '')) {
+        body.model = editModel.trim();
+      }
+      if (modelOptionsChanged || editHarness !== origHarness) {
+        body.modelOptions = effectiveModelOptions;
+      }
       if (canBindDesktop) body.desktopTarget = editDesktopTarget;
       body.projectTarget = editProjectTarget;
       if (canIsolateBrowser) body.browserMode = editBrowserMode;
-      const supportedModes = resolveHarnessPermissionModes(editHarness, settings?.harnesses);
-      body.permissionMode = clampBotPermissionModeSelection(editPermissionMode, supportedModes);
-      body.workspaceSandbox = effectiveWorkspaceSandbox;
+      const supportedModes = resolveHarnessPermissionModes(effectiveEditHarness, settings?.harnesses);
+      const nextPerm = clampBotPermissionModeSelection(editPermissionMode, supportedModes);
+      if (nextPerm !== origPermissionMode || editHarness !== origHarness) {
+        body.permissionMode = nextPerm;
+      }
+      if (effectiveWorkspaceSandbox !== Boolean(detail.workspaceSandbox) || editHarness !== origHarness) {
+        body.workspaceSandbox = effectiveWorkspaceSandbox;
+      }
+      if (editCoordCanApprove !== origCoordCanApprove) {
+        if (editCoordCanApprove === '') {
+          body.clearCoordinatorCanApprove = true;
+        } else {
+          body.coordinatorCanApprove = editCoordCanApprove === 'true';
+        }
+      }
       if (allowedProjectsChanged) body.allowedProjects = effectiveAllowedProjects;
       if (envRefsChanged) body.envRefs = effectiveEnvRefs;
       if (requiresBinsChanged) body.requiresBins = effectiveRequiresBins;
@@ -477,7 +518,11 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     editAvatar,
     editColor,
     editHarness,
+    origHarness,
+    effectiveEditHarness,
     editModel,
+    origModel,
+    modelOptionsChanged,
     effectiveModelOptions,
     editSubagentHarness,
     editSubagentModel,
@@ -490,7 +535,10 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     editBrowserMode,
     settings?.harnesses,
     editPermissionMode,
+    origPermissionMode,
     effectiveWorkspaceSandbox,
+    editCoordCanApprove,
+    origCoordCanApprove,
     allowedProjectsChanged,
     effectiveAllowedProjects,
     envRefsChanged,
@@ -523,27 +571,29 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       setEditHarness(nextH);
       setEditModel(nextM);
       if (harnessChanged) {
-        const nextSupported = resolveHarnessPermissionModes(nextH, settings?.harnesses);
+        const resolvedNextH = nextH || (settings?.defaultHarness || '').trim() || origEffectiveHarness;
+        const nextSupported = resolveHarnessPermissionModes(resolvedNextH, settings?.harnesses);
         const nextMode = clampBotPermissionModeSelection(editPermissionMode, nextSupported);
         if (nextMode !== editPermissionMode) setEditPermissionMode(nextMode);
-        if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses) && editWorkspaceSandbox) {
+        if (!harnessSupportsNativeSandbox(resolvedNextH, settings?.harnesses) && editWorkspaceSandbox) {
           setEditWorkspaceSandbox(false);
         }
-        setEditModelOptions((prev) => preserveThinkingOptionForHarness(prev, nextH, settings?.harnesses));
-        void onLoadModels(nextH);
+        setEditModelOptions((prev) => preserveThinkingOptionForHarness(prev, resolvedNextH, settings?.harnesses));
+        if (resolvedNextH) void onLoadModels(resolvedNextH);
       }
     },
-    [editHarness, editPermissionMode, editWorkspaceSandbox, settings?.harnesses, onLoadModels]
+    [editHarness, editPermissionMode, editWorkspaceSandbox, origEffectiveHarness, settings?.defaultHarness, settings?.harnesses, onLoadModels]
   );
 
   if (!open) return null;
 
-  const perHarnessDef = settings?.defaultModels?.[editHarness]?.trim() || '';
+  const perHarnessDef = settings?.defaultModels?.[effectiveEditHarness]?.trim() || '';
   const resolvedDefModel =
     perHarnessDef ||
-    resolveDefaultModel((settings?.defaultModel || '').trim(), editHarness, settings?.defaultHarness || '');
+    resolveDefaultModel((settings?.defaultModel || '').trim(), effectiveEditHarness, settings?.defaultHarness || '');
+  const globalFollowSummary = formatFollowGlobalSummary(settings, models, modelNames, t);
 
-  const supportedModes = resolveHarnessPermissionModes(editHarness, settings?.harnesses);
+  const supportedModes = resolveHarnessPermissionModes(effectiveEditHarness, settings?.harnesses);
   const selectedPermMode = clampBotPermissionModeSelection(editPermissionMode, supportedModes);
   const isPermModeInherited = selectedPermMode === '';
   const globalPermMode = resolveGlobalPermissionMode(settings, supportedModes, detail?.permissionMode);
@@ -983,9 +1033,15 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                     <div className="fld">
                       <div className="bot-fld-hd">
                         <label htmlFor="peModel">{t('model')}</label>
-                        {isModelInherited && (
-                          <span className="bot-inherited-pill">{t('botInheritedFromGlobal')}</span>
-                        )}
+                        {!editHarness && isModelInherited ? (
+                          <span className="bot-inherited-pill">
+                            {globalFollowSummary
+                              ? t('followGlobalCurrent', { current: globalFollowSummary })
+                              : t('followGlobalDefault')}
+                          </span>
+                        ) : isModelInherited ? (
+                          <span className="bot-inherited-pill">{t('botCustomHarnessOverride')}</span>
+                        ) : null}
                       </div>
                       <ModelPickerField
                         id="peModel"
@@ -995,23 +1051,30 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                         onChangeHarnessModel={handleChangeHarnessModel}
                         harness={editHarness}
                         harnesses={settings?.harnesses}
+                        settings={settings}
                         models={models}
                         modelNames={modelNames}
                         lang={lang}
                         placeholder={t('inheritGlobalPh')}
                         resolvedDefaultModel={resolvedDefModel}
+                        allowFollowParent
+                        followParentLabel={t('followGlobalDefault')}
+                        followParentSub={globalFollowSummary}
                         onLoadModels={onLoadModels}
                       />
+                      {!editHarness && isModelInherited && (
+                        <div className="set-card-desc mt-4">{t('followGlobalHarnessModelHint')}</div>
+                      )}
                     </div>
                     {(() => {
                       const fallbackDefModel = resolveEffectiveHarnessDefaultModel(
-                        editHarness,
+                        effectiveEditHarness,
                         settings,
-                        editHarness === origHarness ? detail.model || '' : ''
+                        effectiveEditHarness === origEffectiveHarness ? detail.model || '' : ''
                       );
                       const hasSuffixThinking = Boolean(
                         resolveActiveThinkingMatch({
-                          draftHarness: editHarness,
+                          draftHarness: effectiveEditHarness,
                           draftModel: editModel,
                           harnesses: settings?.harnesses || [],
                           allowDefault: true,
@@ -1023,7 +1086,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                         })
                       );
                       const descriptors = ensureThinkingOptionDescriptors(
-                        resolveHarnessModelOptions(editHarness, settings?.harnesses)
+                        resolveHarnessModelOptions(effectiveEditHarness, settings?.harnesses)
                       ).filter((opt) => !(hasSuffixThinking && isThinkingOptionId(opt.id)));
                       if (descriptors.length === 0) return null;
                       return descriptors.map((opt) => {
@@ -1111,8 +1174,9 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                           setEditSubagentModel(nextM);
                           if (nextH && nextH !== editSubagentHarness) void onLoadModels(nextH);
                         }}
-                        harness={editSubagentHarness || settings?.subagentHarness || editHarness}
+                        harness={editSubagentHarness || settings?.subagentHarness || effectiveEditHarness}
                         harnesses={settings?.harnesses}
+                        settings={settings}
                         models={models}
                         modelNames={modelNames}
                         lang={lang}
@@ -1167,6 +1231,30 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                       <div className="set-card-desc">
                         {sandboxSupported ? t('botWorkspaceSandboxHint') : t('botWorkspaceSandboxUnsupported')}
                       </div>
+                    </div>
+                    <div className="fld">
+                      <div className="bot-fld-hd">
+                        <label htmlFor="peCoordCanApprove">{t('coordCanApproveLabel')}</label>
+                        {editCoordCanApprove === '' && (
+                          <span className="bot-inherited-pill">{t('followGlobalDefault')}</span>
+                        )}
+                      </div>
+                      <select
+                        id="peCoordCanApprove"
+                        value={editCoordCanApprove}
+                        onChange={(e) => setEditCoordCanApprove(e.target.value as '' | 'true' | 'false')}
+                      >
+                        <option value="">
+                          {t('coordCanApproveFollowGlobal', {
+                            state: settings?.coordinatorCanApprove
+                              ? t('coordCanApproveOn')
+                              : t('coordCanApproveOff'),
+                          })}
+                        </option>
+                        <option value="true">{t('coordCanApproveOn')}</option>
+                        <option value="false">{t('coordCanApproveOff')}</option>
+                      </select>
+                      <div className="set-card-desc mt-4">{t('coordCanApproveBotDesc')}</div>
                     </div>
                   </div>
                 </section>

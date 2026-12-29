@@ -6,10 +6,9 @@ import {
   resolveSessionContextBaseline,
 } from './sessionContextPatch.ts';
 
-test('buildBotSessionContextPatch preserves preExpiryWarmCompact, harnessAutoRotate, harnessDefaultTtlSec, and unknown fields when updating recentMessages', () => {
+test('buildBotSessionContextPatch preserves harnessAutoRotate, harnessDefaultTtlSec, and unknown fields when updating recentMessages', () => {
   const existing = {
     autoRotate: true,
-    preExpiryWarmCompact: false,
     harnessAutoRotate: { claude: false, codex: true },
     harnessDefaultTtlSec: { claude: 300, codex: 600 },
     minRotateTokens: 32000,
@@ -21,7 +20,6 @@ test('buildBotSessionContextPatch preserves preExpiryWarmCompact, harnessAutoRot
   assert.equal(updated.clearSessionContext, undefined);
   assert.deepEqual(updated.sessionContext, {
     autoRotate: true,
-    preExpiryWarmCompact: false,
     harnessAutoRotate: { claude: false, codex: true },
     harnessDefaultTtlSec: { claude: 300, codex: 600 },
     minRotateTokens: 32000,
@@ -35,14 +33,12 @@ test('buildBotSessionContextPatch preserves preExpiryWarmCompact, harnessAutoRot
 test('buildBotSessionContextPatch preserves other overrides when clearing recentMessages', () => {
   const existing = {
     recentMessages: 10,
-    preExpiryWarmCompact: false,
     harnessAutoRotate: { claude: true },
     harnessDefaultTtlSec: { claude: 300 },
   };
   const cleared = buildBotSessionContextPatch(existing, null);
   assert.equal(cleared.clearSessionContext, undefined);
   assert.deepEqual(cleared.sessionContext, {
-    preExpiryWarmCompact: false,
     harnessAutoRotate: { claude: true },
     harnessDefaultTtlSec: { claude: 300 },
   });
@@ -54,7 +50,7 @@ test('buildBotSessionContextPatch sends clearSessionContext when all fields beco
   });
   assert.deepEqual(
     buildBotSessionContextPatch(
-      { recentMessages: 8, harnessAutoRotate: {}, harnessDefaultTtlSec: {}, preExpiryWarmHarnesses: [] },
+      { recentMessages: 8, harnessAutoRotate: {}, harnessDefaultTtlSec: {} },
       null,
     ),
     { clearSessionContext: true },
@@ -70,18 +66,20 @@ test('buildBotSessionContextPatch keeps explicit zero recentMessages', () => {
   });
 });
 
-test('buildSessionContextSettingsPatch emits only changed scalar fields', () => {
+test('buildSessionContextSettingsPatch emits only changed scalar fields and ignores removed legacy preExpiryWarmCompact', () => {
   const baseline = resolveSessionContextBaseline({
     autoRotate: false,
     showContextStats: false,
-    preExpiryWarmCompact: true,
     recentMessages: 16,
     minRotateTokens: 24000,
     seedMaxChars: 28000,
     fallbackTtlSec: 300,
     contextWindowTokens: 200000,
     autoCompactThresholdPct: 75,
+    // Legacy field from older servers must be safely ignored.
+    preExpiryWarmCompact: true,
   });
+  assert.equal('scPreExpiryWarmCompact' in baseline, false);
 
   const unchanged = buildSessionContextSettingsPatch(baseline, { ...baseline });
   assert.equal(unchanged.ok, true);
@@ -96,25 +94,18 @@ test('buildSessionContextSettingsPatch emits only changed scalar fields', () => 
 
   const multiEdit = buildSessionContextSettingsPatch(baseline, {
     ...baseline,
-    scPreExpiryWarmCompact: false,
+    scShowContextStats: true,
     scRecentMessages: '24',
     scContextWindowTokens: '',
     scAutoCompactThresholdPct: '80',
   });
   assert.equal(multiEdit.ok, true);
   assert.deepEqual(multiEdit.patch, {
-    preExpiryWarmCompact: false,
+    showContextStats: true,
     recentMessages: 24,
     contextWindowTokens: 0,
     autoCompactThresholdPct: 80,
   });
-});
-
-test('resolveSessionContextBaseline defaults preExpiryWarmCompact to false to match backend', () => {
-  const empty = resolveSessionContextBaseline(undefined);
-  assert.equal(empty.scPreExpiryWarmCompact, false);
-  const enabled = resolveSessionContextBaseline({ preExpiryWarmCompact: true });
-  assert.equal(enabled.scPreExpiryWarmCompact, true);
 });
 
 test('buildSessionContextSettingsPatch validates only modified numeric fields', () => {

@@ -5,6 +5,7 @@ import {
   clampBotPermissionModeSelection,
   clampPermissionMode,
   ensureThinkingOptionDescriptors,
+  formatFollowGlobalSummary,
   formatThinkingLevelLabel,
   harnessSupportsNativeSandbox,
   isThinkingOptionId,
@@ -13,7 +14,9 @@ import {
   preserveThinkingOptionForHarness,
   resolveActiveThinkingMatch,
   resolveActiveThinkingOption,
+  resolveEffectiveBotHarness,
   resolveEffectiveHarnessDefaultModel,
+  resolveExplicitBotHarness,
   resolveExplicitBotModel,
   resolveExplicitBotPermissionMode,
   resolveGlobalPermissionMode,
@@ -75,11 +78,16 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   const effectiveHarnesses = harnesses ?? settings?.harnesses;
 
   const installed = useMemo(() => getInstalledHarnesses(settings), [settings]);
-  const origHarness = (activeBot.harness || settings?.defaultHarness || installed[0]?.id || '').trim();
+  const allowFollowGlobalHarness = allowFollowGlobalPermMode;
+  const origHarness = allowFollowGlobalHarness
+    ? resolveExplicitBotHarness(activeBot)
+    : (activeBot.harness || settings?.defaultHarness || installed[0]?.id || '').trim();
+  const origEffectiveHarness =
+    resolveEffectiveBotHarness(activeBot, settings) || installed[0]?.id || '';
   const origModel = resolveExplicitBotModel(activeBot);
   const origModes = useMemo(
-    () => resolveHarnessPermissionModes(origHarness, effectiveHarnesses),
-    [origHarness, effectiveHarnesses]
+    () => resolveHarnessPermissionModes(origEffectiveHarness, effectiveHarnesses),
+    [origEffectiveHarness, effectiveHarnesses]
   );
   const origPermMode: BotPermissionModeValue = allowFollowGlobalPermMode
     ? clampBotPermissionModeSelection(resolveExplicitBotPermissionMode(activeBot), origModes)
@@ -157,8 +165,9 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     const avail = all.filter((h) => h.installed === true);
     const out: HarnessInfo[] = [];
     const seen = new Set<string>();
-    if (origHarness) {
-      const top = all.find((h) => h.id === origHarness) || { id: origHarness, label: origHarness, installed: true };
+    const topHarnessId = origHarness || origEffectiveHarness;
+    if (topHarnessId) {
+      const top = all.find((h) => h.id === topHarnessId) || { id: topHarnessId, label: topHarnessId, installed: true };
       out.push(top);
       seen.add(top.id);
     }
@@ -169,36 +178,44 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
       }
     }
     return out;
-  }, [effectiveHarnesses, origHarness]);
+  }, [effectiveHarnesses, origHarness, origEffectiveHarness]);
+
+  const effectiveDraftHarness =
+    draftHarness || (settings?.defaultHarness || '').trim() || origEffectiveHarness;
+
+  const globalFollowSummary = useMemo(
+    () => formatFollowGlobalSummary(settings, models, modelNames, t),
+    [settings, models, modelNames, t]
+  );
 
   const draftAvailableModes = useMemo(
-    () => resolveHarnessPermissionModes(draftHarness, effectiveHarnesses),
-    [draftHarness, effectiveHarnesses]
+    () => resolveHarnessPermissionModes(effectiveDraftHarness, effectiveHarnesses),
+    [effectiveDraftHarness, effectiveHarnesses]
   );
   const draftSandboxSupported = useMemo(
-    () => harnessSupportsNativeSandbox(draftHarness, effectiveHarnesses),
-    [draftHarness, effectiveHarnesses]
+    () => harnessSupportsNativeSandbox(effectiveDraftHarness, effectiveHarnesses),
+    [effectiveDraftHarness, effectiveHarnesses]
   );
   const draftOptionDescriptors = useMemo(
-    () => ensureThinkingOptionDescriptors(resolveHarnessModelOptions(draftHarness, effectiveHarnesses)),
-    [draftHarness, effectiveHarnesses]
+    () => ensureThinkingOptionDescriptors(resolveHarnessModelOptions(effectiveDraftHarness, effectiveHarnesses)),
+    [effectiveDraftHarness, effectiveHarnesses]
   );
 
   const effectiveFallbackDefaultModel = useMemo(
     () =>
       resolveEffectiveHarnessDefaultModel(
-        draftHarness,
+        effectiveDraftHarness,
         settings,
-        draftHarness === origHarness ? activeBot.model || '' : ''
+        effectiveDraftHarness === origEffectiveHarness ? activeBot.model || '' : ''
       ),
-    [draftHarness, origHarness, activeBot.model, settings]
+    [effectiveDraftHarness, origEffectiveHarness, activeBot.model, settings]
   );
 
   const hasSuffixThinkingVariants = useMemo(
     () =>
       Boolean(
         resolveActiveThinkingMatch({
-          draftHarness,
+          draftHarness: effectiveDraftHarness,
           draftModel,
           harnesses: orderedHarnesses,
           allowDefault: true,
@@ -209,7 +226,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
           modelNames,
         })
       ),
-    [draftHarness, draftModel, orderedHarnesses, effectiveFallbackDefaultModel, settings, models, modelNames]
+    [effectiveDraftHarness, draftModel, orderedHarnesses, effectiveFallbackDefaultModel, settings, models, modelNames]
   );
 
   const handleDraftChange = useCallback(
@@ -221,38 +238,42 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
       if (cleanHarness === draftHarnessRef.current) return;
       draftHarnessRef.current = cleanHarness;
       setDraftHarness(cleanHarness);
-      const nextModes = resolveHarnessPermissionModes(cleanHarness, effectiveHarnesses);
+      const resolvedNextH = cleanHarness || (settings?.defaultHarness || '').trim() || origEffectiveHarness;
+      const nextModes = resolveHarnessPermissionModes(resolvedNextH, effectiveHarnesses);
       setDraftPermMode((cur) =>
         allowFollowGlobalPermMode
           ? clampBotPermissionModeSelection(cur, nextModes)
           : clampPermissionMode(cur, nextModes)
       );
-      if (!harnessSupportsNativeSandbox(cleanHarness, effectiveHarnesses)) {
+      if (!harnessSupportsNativeSandbox(resolvedNextH, effectiveHarnesses)) {
         setDraftWorkspaceSandbox(false);
       }
-      setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, cleanHarness, effectiveHarnesses));
+      setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, resolvedNextH, effectiveHarnesses));
     },
-    [allowFollowGlobalPermMode, effectiveHarnesses]
+    [allowFollowGlobalPermMode, effectiveHarnesses, origEffectiveHarness, settings?.defaultHarness]
   );
 
   const handleConfirm = async (nextHarness: string, nextModel: string) => {
     if (saving) return;
-    const nextModes = resolveHarnessPermissionModes(nextHarness, effectiveHarnesses);
+    const cleanNextH = nextHarness.trim();
+    const cleanNextM = nextModel.trim();
+    const resolvedNextH = cleanNextH || (settings?.defaultHarness || '').trim() || origEffectiveHarness;
+    const nextModes = resolveHarnessPermissionModes(resolvedNextH, effectiveHarnesses);
     const nextPerm: BotPermissionModeValue = allowFollowGlobalPermMode
       ? clampBotPermissionModeSelection(draftPermMode, nextModes)
       : clampPermissionMode(draftPermMode, nextModes);
     const nextOpts = normalizeModelOptionsMap(draftModelOptions);
     const origOpts = normalizeModelOptionsMap(activeBot.modelOptions);
     const patch: BotRuntimePatch = {};
-    if (nextHarness && nextHarness !== origHarness) {
-      patch.harness = nextHarness;
+    if (cleanNextH !== origHarness) {
+      patch.harness = cleanNextH;
     }
-    if (nextModel !== origModel) {
-      patch.model = nextModel;
+    if (cleanNextM !== origModel) {
+      patch.model = cleanNextM;
     }
     if (
-      (nextHarness !== origHarness && Object.keys(nextOpts).length > 0) ||
-      (nextHarness === origHarness && !modelOptionsEqual(nextOpts, origOpts))
+      (cleanNextH !== origHarness && Object.keys(nextOpts).length > 0) ||
+      (cleanNextH === origHarness && !modelOptionsEqual(nextOpts, origOpts))
     ) {
       patch.modelOptions = nextOpts;
     }
@@ -261,7 +282,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     }
     if (allowWorkspaceSandbox) {
       const origSandbox = Boolean(activeBot.workspaceSandbox);
-      const nextSandbox = harnessSupportsNativeSandbox(nextHarness, effectiveHarnesses) ? draftWorkspaceSandbox : false;
+      const nextSandbox = harnessSupportsNativeSandbox(resolvedNextH, effectiveHarnesses) ? draftWorkspaceSandbox : false;
       if (nextSandbox !== origSandbox) {
         patch.workspaceSandbox = nextSandbox;
       }
@@ -427,6 +448,9 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         modelNames={modelNames}
         lang={lang}
         unifiedHarnessMode
+        allowFollowParent={allowFollowGlobalHarness}
+        followParentLabel={t('followGlobalDefault')}
+        followParentSub={globalFollowSummary}
         allowDefault
         defaultRowModel={effectiveFallbackDefaultModel}
         saving={saving}

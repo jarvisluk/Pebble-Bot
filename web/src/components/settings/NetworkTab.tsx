@@ -28,6 +28,7 @@ interface NetworkTabProps {
   settings?: SettingsData | null;
   clientSameHost?: boolean;
   clusterRefreshSeq?: number;
+  focusPeerRequest?: { seq: number; peerId: string } | null;
   nodesFromEvents: NodeInfo[] | null;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -45,6 +46,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   settings,
   clientSameHost,
   clusterRefreshSeq = 0,
+  focusPeerRequest = null,
   nodesFromEvents,
   lang,
   onToast,
@@ -328,6 +330,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
           mesh={meshStatus}
           clientSameHost={clientSameHost}
           refreshSeq={clusterRefreshSeq + localClusterRefresh}
+          focusPeerRequest={focusPeerRequest}
           lang={lang}
           onToast={onToast}
           onConfirm={onConfirm}

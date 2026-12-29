@@ -775,7 +775,7 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
   // Re-render with fetched workspaces & toggle directory restriction switch
   drawerMod.__beginRender();
   const tree1 = drawerMod.PeerDetailDrawer(props);
-  const policySwitch = collectNodes(tree1, (n) => n.type === 'button' && n.props.role === 'switch')[0];
+  const policySwitch = collectNodes(tree1, (n) => n.type === 'button' && n.props.role === 'switch' && String(n.props.id || '').startsWith('peer-ws-restrict-'))[0];
   assert.ok(policySwitch, 'online drawer should render directory restriction switch');
   assert.equal(policySwitch.props['aria-checked'], false);
   assert.equal(policySwitch.props.disabled, false);
@@ -791,7 +791,7 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
   );
   drawerMod.__beginRender();
   const treeAfterPolicy = drawerMod.PeerDetailDrawer(props);
-  const policySwitchAfter = collectNodes(treeAfterPolicy, (n) => n.type === 'button' && n.props.role === 'switch')[0];
+  const policySwitchAfter = collectNodes(treeAfterPolicy, (n) => n.type === 'button' && n.props.role === 'switch' && String(n.props.id || '').startsWith('peer-ws-restrict-'))[0];
   assert.equal(policySwitchAfter.props['aria-checked'], true);
   assert.ok(textContentOf(treeAfterPolicy).includes(translate('en', 'peerWorkspaceRestrictOnSummary')));
 

@@ -1,5 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import type { BotStatus, ConfirmOptions, NodeInfo, ResolvedLang, SettingsData } from '../../types';
+import {
+  isBotCustomHarness,
+  resolveEffectiveBotHarness,
+  resolveEffectiveBotModel,
+} from '../../lib/composerModel';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
 import { BotTrashSection } from './BotTrashSection';
@@ -120,13 +125,26 @@ export const BotsTab: React.FC<BotsTabProps> = ({
               </div>
             ) : (
               filteredBots.map((b) => {
+                const isCustomHarness = isBotCustomHarness(b, settings);
                 const isCustomModel = !b.modelInherited && Boolean((b.model || '').trim());
-                const modelLabel = isCustomModel ? (b.model || '').trim() : t('botsFollowDefault');
-                const hId = (b.harness || settings?.defaultHarness || '').trim();
+                const hId = resolveEffectiveBotHarness(b, settings);
                 const hLabel = hId ? harnessLabelById.get(hId) || hId : '';
+                const effModel = resolveEffectiveBotModel(b, settings);
                 const targetRaw = (b.projectTarget || b.desktopTarget || '').replace(/^host:/, '').trim();
                 const devLabel = targetRaw && targetRaw !== 'local' ? nodeNameById.get(targetRaw) || targetRaw : '';
-                const metaParts = [hLabel, modelLabel, devLabel].filter(Boolean);
+                const engineModelPart =
+                  !isCustomHarness && !isCustomModel
+                    ? (() => {
+                        const cur = [hLabel, effModel].filter(Boolean).join(' · ');
+                        return cur ? t('followGlobalCurrent', { current: cur }) : t('followGlobalDefault');
+                      })()
+                    : [
+                        hLabel ? (isCustomHarness ? `${hLabel} (${t('botCustomHarnessOverride')})` : hLabel) : '',
+                        isCustomModel ? (b.model || '').trim() : t('botsFollowDefault'),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                const metaParts = [engineModelPart, devLabel].filter(Boolean);
                 const isPrimary = b.id === primaryId || Boolean(b.isPrimary);
 
                 return (

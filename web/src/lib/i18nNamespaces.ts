@@ -112,6 +112,7 @@ const CORE_KEY_OVERRIDES: ReadonlySet<string> = new Set([
   // tasks
   'taskActionResuming',
   'taskActionWaitingDeps',
+  'taskPermClampedBadge',
   'taskProgressAgo',
   'taskProgressJustNow',
   'taskRoutingSplitSummary',
