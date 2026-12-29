@@ -194,6 +194,7 @@ CONTRACT_TESTS=(
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "SplitColumnLayoutTests|apps/apple/Tests/SplitColumnLayoutTests.swift apps/apple/Pebble/SplitColumnLayoutPolicy.swift apps/apple/Pebble/MacWindowFrameStore.swift"
   "StreamSyncTests|apps/apple/Tests/StreamSyncTests.swift apps/apple/Pebble/Store/StreamSyncHelpers.swift"
+  "VaultDedupHelpersTests|apps/apple/Tests/VaultDedupHelpersTests.swift apps/apple/Pebble/Settings/VaultDedupHelpers.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "VaultOTPTests|apps/apple/Tests/VaultOTPTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
   "VoiceInputTests|apps/apple/Tests/VoiceInputTests.swift apps/apple/Pebble/Voice/VoicePolishModels.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift apps/apple/Pebble/Voice/VoiceAudioCaptureSource.swift apps/apple/Pebble/Voice/SystemSpeechEngine.swift apps/apple/Pebble/Voice/LocalQwenASREngine.swift apps/apple/Pebble/Voice/CustomAPISpeechEngine.swift apps/apple/Pebble/Voice/VoiceInputController.swift"
   "VoiceModelManagerTests|apps/apple/Tests/VoiceModelManagerTests.swift apps/apple/Pebble/Voice/VoiceSettings.swift apps/apple/Pebble/Voice/VoiceModelCatalog.swift apps/apple/Pebble/Voice/VoiceModelManager.swift"

@@ -66,7 +66,7 @@ struct HubError: LocalizedError, Equatable {
         let fallbackMsg = (status == 401 && defaultUnauthorizedMessage != nil) ? defaultUnauthorizedMessage! : "HTTP \(status)"
         var vaultDuplicate: VaultDuplicateDetectedPayload? = nil
         if status == 409 && effectiveCode == Self.codeVaultDuplicateDetected {
-            if let decoded = try? SharedJSONCodec.decode(VaultDuplicateDetectedPayload.self, from: data), !decoded.candidates.isEmpty {
+            if let decoded = try? JSONDecoder().decode(VaultDuplicateDetectedPayload.self, from: data), !decoded.candidates.isEmpty {
                 vaultDuplicate = decoded
             }
         }
