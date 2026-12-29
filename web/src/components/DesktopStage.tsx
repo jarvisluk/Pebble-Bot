@@ -27,6 +27,7 @@ import {
   requestElementFullscreen,
   unlockFullscreenKeyboard,
 } from '../lib/desktopFullscreen';
+import { matchesTakeoverTarget, resolveTakeoverDeviceName } from '../lib/tasks';
 import { translate } from '../lib/i18n';
 import { useSoftKeyboard } from '../hooks/useSoftKeyboard';
 import { shouldShowTouchAccessoryBar } from '../lib/softKeyboard';
@@ -923,12 +924,15 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   );
   const firstOtherTarget = otherTargets[0] || null;
   const activeTakeover =
-    takeovers.find((to) => to.target === target && !resolvingTakeoverIds[to.id]) || null;
+    takeovers.find((to) => !resolvingTakeoverIds[to.id] && matchesTakeoverTarget(to, target, targets)) || null;
   const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null);
   const activeTakeoverBotLabel = (activeTakeover?.botName || '').trim();
-  const activeTakeoverTitle = activeTakeoverBotLabel
-    ? `${t('takeoverTitle')} · ${activeTakeoverBotLabel}`
-    : t('takeoverTitle');
+  const activeTakeoverDevice = activeTakeover
+    ? resolveTakeoverDeviceName(activeTakeover, undefined, targets)
+    : '';
+  const activeTakeoverTitle = [t('takeoverTitle'), activeTakeoverDevice, activeTakeoverBotLabel]
+    .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+    .join(' · ');
   const activeTakeoverReason = (activeTakeover?.reason || '').trim();
   const activeTakeoverExpanded = Boolean(activeTakeover && expandedTakeoverId === activeTakeover.id);
   const effectiveRtt = rtt || control.controlRttMs;

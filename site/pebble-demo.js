@@ -264,7 +264,7 @@ export function initPebbleDemo(container, hooks) {
       return `
         <div class="pb-msg user">
           <div class="pb-bubble user${hit ? ' search-hit' : ''}">${txt}</div>
-          ${m.steered ? `<div class="pb-steer-caption">${isZh ? '✓ 已引导 · Bot 已读' : '✓ Steered · Read by Bot'}</div>` : ''}
+          ${m.steered ? `<div class="pb-steer-caption">${isZh ? '✓ 已回复' : '✓ Replied'}</div>` : ''}
         </div>
       `;
     }
@@ -430,8 +430,8 @@ export function initPebbleDemo(container, hooks) {
                 <span class="pb-to-chev">${ICONS.chev}</span>
               </button>
               <div class="pb-to-acts">
-                <button type="button" class="pb-mini-btn" data-action="open-stage-desktop">${isZh ? '打开桌面' : 'Open Desktop'}</button>
-                <button type="button" class="pb-mini-btn go" data-action="resolve-takeover">${isZh ? '恢复 AI' : 'Resume AI'}</button>
+                <button type="button" class="pb-mini-btn" data-action="resolve-takeover">${isZh ? '继续' : 'Resume'}</button>
+                <button type="button" class="pb-mini-btn takeover-primary" data-action="open-stage-desktop">${isZh ? '去处理' : 'Handle'}</button>
               </div>
             </div>
             ${

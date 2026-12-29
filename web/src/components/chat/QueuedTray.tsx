@@ -503,7 +503,7 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
         const isBusy = busyId === item.id;
         const steerLabel = running && !supportsSteer ? t('sendSteerQueuedFront') : t('queueSteerNow');
         const displayText = item.text || (item.mediaCount ? `[${item.mediaCount}]` : '');
-        const statusLabel = item.mode === 'queued_front' ? t('queueFrontBadge') : t('queueItemQueued');
+        const statusLabel = item.mode === 'queued_front' ? t('msgStatusQueuedFront') : t('queueItemQueued');
         if (variant === 'subbot') {
           return (
             <div key={item.id} className={`queued-sub-card${meta.isUser ? ' is-user' : ' is-sys'}`}>

@@ -27,7 +27,7 @@ import {
   projectTaskOutboxItems,
   resolveUserSendStatusView,
 } from './chatOutbox.ts';
-import { computeReadUserMessageIds } from './chatTimeline.ts';
+import { computeUserMessageStatuses } from './chatTimeline.ts';
 import {
   isSyntheticLocalMessage,
   mergeFetchedMessages,
@@ -269,8 +269,8 @@ test('upsertIncomingMessage and mergeFetchedMessages deduplicate and replace loc
     ['m0'],
   );
 
-  // Sending/failed user messages are never marked read
-  assert.equal(computeReadUserMessageIds([localMsg, later]).has(localMsg.id), false);
+  // Sending/failed/queued/pending outbox user messages are skipped by computeUserMessageStatuses
+  assert.equal(computeUserMessageStatuses([localMsg, later]).has(localMsg.id), false);
 
   // areMessagesEquivalent detects sendStatus / sendError transitions
   const failedCopy = { ...localMsg, sendStatus: 'failed', sendError: 'timeout' };
@@ -538,6 +538,18 @@ test('MessageRow and MessageContextMenu expose failed/sending states, block Repl
     showRetryButton: true,
     showHoverReply: false,
     statusLabelKey: 'msgSendFailedTapRetry',
+  });
+  assert.deepEqual(resolveUserSendStatusView({ sendStatus: 'accepted_queued' }), {
+    kind: 'queued',
+    showRetryButton: false,
+    showHoverReply: false,
+    statusLabelKey: 'queueItemQueued',
+  });
+  assert.deepEqual(resolveUserSendStatusView({ sendStatus: 'accepted_queued', appliedMode: 'queued_front' }), {
+    kind: 'queued',
+    showRetryButton: false,
+    showHoverReply: false,
+    statusLabelKey: 'msgStatusQueuedFront',
   });
   assert.deepEqual(resolveUserSendStatusView({}), {
     kind: 'sent',
@@ -937,13 +949,20 @@ test('monotonic outbox state machine & pure view projection guarantee zero-bubbl
   assert.equal(projected.length, 1);
   assert.equal(projected[0].sendStatus, 'sending');
 
-  // HTTP 202 queued(queueItemId=42), bot_status NOT arrived yet -> STILL visible in message list!
-  store.markBotItemAcceptedQueued('bot-1', 'cid-q1', 42);
+  // HTTP 202 queued(queueItemId=42), bot_status NOT arrived yet -> STILL visible in message list as queued!
+  store.markBotItemAcceptedQueued('bot-1', 'cid-q1', 42, 'queued_front');
   assert.equal(isAcceptedOutboxStatus(store.getBotItem('bot-1', 'cid-q1')?.sendStatus), true);
   projected = projectChatMessages([], [], store.getBotItems('bot-1'), { serverSupportsClientMsgIDEcho: true });
   assert.equal(projected.length, 1);
   assert.equal(projected[0].sendStatus, 'accepted_queued');
-  assert.equal(resolveUserSendStatusView(projected[0]).kind, 'sent');
+  assert.equal(projected[0].appliedMode, 'queued_front');
+  assert.equal(projected[0].steered, undefined);
+  assert.deepEqual(resolveUserSendStatusView(projected[0]), {
+    kind: 'queued',
+    showRetryButton: false,
+    showHoverReply: false,
+    statusLabelKey: 'msgStatusQueuedFront',
+  });
 
   // bot_status arrives with queuedItems containing id=42 -> QueuedTray renders it, message list hides duplicate
   const serverQueue = [{ id: 42, clientMsgId: 'cid-q1', text: 'follow up while busy', mode: 'queue', kind: 'user' }];

@@ -1,4 +1,4 @@
-import test from 'node:test'; import assert from 'node:assert/strict'; import { computeReadUserMessageIds, effectiveUserQueuedCount, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isUserQueuedItem, orderMessagesForDisplay, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant bubbles without crossing stage boundaries', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'a1', 'st1', 'r1', 'u2', 'r2', 'a2']); const afterStage = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(afterStage).map((m) => m.id), ['u1', 'st1', 'r1', 'a1']); });
+import test from 'node:test'; import assert from 'node:assert/strict'; import { computeUserMessageStatuses, effectiveUserQueuedCount, filterUnpersistedQueuedItems, filterUserQueuedItems, findLiveTurnInsertIndex, findSubBotLiveInsertIndex, findTimelineOverlayInsertIndex, groupTimelineOverlays, isUserQueuedItem, orderMessagesForDisplay, shouldDisplayAgentReply, shouldDisplayAgentReplyEntry } from './chatTimeline.ts'; test('orderMessagesForDisplay places same-turn agent_reply above assistant bubbles without crossing stage boundaries', () => { const msgs = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'a1', 'st1', 'r1', 'u2', 'r2', 'a2']); const afterStage = [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(afterStage).map((m) => m.id), ['u1', 'st1', 'r1', 'a1']); });
 test('orderMessagesForDisplay does not cross different turns or sessions', () => { const msgs = [{ id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: '', createdAt: '' }, { id: 'r2', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 2, text: '', createdAt: '' }, { id: 'a3', botId: 'b1', role: 'assistant', sessionId: 's2', turn: 2, text: '', createdAt: '' }, { id: 'r3', botId: 'b1', role: 'agent_reply', sessionId: 's2', turn: 2, text: '', createdAt: '' }]; assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['a1', 'r2', 'r3', 'a3']); }); test('findLiveTurnInsertIndex places active live turn before same-turn outbound bubbles', () => { const entries = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(entries, 's1', 3), 1); assert.equal(findLiveTurnInsertIndex(entries, 's1', 4), 3); });
 test('findLiveTurnInsertIndex anchors active live turn above trailing queued user messages', () => {
   const singleQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 1), 1); assert.equal(findLiveTurnInsertIndex(singleQueued, 's1', 3, 0), 2); const outboundThenTwoQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' } }, { kind: 'msg', msg: { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 3, text: '', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued 2', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(outboundThenTwoQueued, 's1', 3, 2), 1); const interleavedOutbound = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 1', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }, { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'msg 2', createdAt: '' } }];
@@ -128,49 +128,81 @@ test('buildLinearTimeline splits alternating tool bursts and prose/thought segme
   assert.deepEqual(items[2].steps.map((s) => s.tool), ['edit_file']);
   assert.deepEqual(items[4].steps.map((s) => s.tool), ['bash']);
 });
-test('computeReadUserMessageIds marks user read on live thinking/tools, subsequent agent_reply, and persisted botReadAt', () => {
-  // (a) Thinking/tool-call live turn marks normal user message read, not steered without receipt
-  const liveRead = computeReadUserMessageIds(
+test('computeUserMessageStatuses classifies mutually exclusive durable statuses and skips all sendStatus != null', () => {
+  // 1. Live turn marks active non-steered message processing, skips steered without botReadAt, and marks earlier replied messages replied
+  const liveStatuses = computeUserMessageStatuses(
     [
       { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'first', createdAt: '' },
       { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', durationMs: 6800, createdAt: '' },
       { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'second', createdAt: '' },
+      { id: 'u3', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'steer unread', steered: true, createdAt: '' },
+      { id: 'u4', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'steer read', steered: true, botReadAt: '2026-12-29T10:00:00Z', createdAt: '' },
     ],
-    { sessionId: 's1', turn: 1, interimText: 'thinking...', toolCount: 2, tools: ['which uv'] }
+    { botBusy: true, botCompacting: false, liveTurn: { sessionId: 's1', turn: 1, afterMessageId: 'u2' } }
   );
-  assert.equal(liveRead.has('u1'), true);
-  assert.equal(liveRead.has('u2'), true);
+  assert.equal(liveStatuses.get('u1'), 'replied');
+  assert.equal(liveStatuses.get('u2'), 'processing');
+  assert.equal(liveStatuses.get('u3'), 'delivered');
+  assert.equal(liveStatuses.get('u4'), 'processing');
 
-  // Steered user message is NOT marked read solely from pre-steer live turn chunks
-  const steeredGuard = computeReadUserMessageIds(
+  // 2. Later assistant, card, or stage in same session marks prior durable user messages replied
+  const repliedByCard = computeUserMessageStatuses(
     [
       { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'first', createdAt: '' },
-      { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', durationMs: 6800, createdAt: '' },
-      { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'steer', steered: true, createdAt: '' },
+      { id: 'c1', botId: 'b1', role: 'card', sessionId: 's1', turn: 1, text: 'confirm', createdAt: '' },
+      { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: 'second', createdAt: '' },
+      { id: 'st1', botId: 'b1', role: 'stage', sessionId: 's1', turn: 2, text: 'sub-bot', createdAt: '' },
     ],
-    { sessionId: 's1', turn: 1, interimText: 'pre-steer thinking', toolCount: 1 }
+    { botBusy: false }
   );
-  assert.equal(steeredGuard.has('u1'), true);
-  assert.equal(steeredGuard.has('u2'), false);
+  assert.equal(repliedByCard.get('u1'), 'replied');
+  assert.equal(repliedByCard.get('u2'), 'replied');
 
-  // (b) Completed assistant/agent_reply marks prior user messages in that session read
-  const completedRead = computeReadUserMessageIds(
+  // 3. When botBusy && !botCompacting && liveTurn == null, only latest unreplied non-steered is processing
+  const noLiveTurnBusy = computeUserMessageStatuses(
     [
-      { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'first', createdAt: '' },
-      { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'steer', steered: true, createdAt: '' },
-      { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 1, text: 'done', createdAt: '' },
+      { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'older unreplied', createdAt: '' },
+      { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: 'latest unreplied', createdAt: '' },
     ],
-    null
+    { botBusy: true, botCompacting: false, liveTurn: null }
   );
-  assert.equal(completedRead.has('u1'), true);
-  assert.equal(completedRead.has('u2'), true);
+  assert.equal(noLiveTurnBusy.get('u1'), 'delivered');
+  assert.equal(noLiveTurnBusy.get('u2'), 'processing');
 
-  // (c) Reload/history view preserves persisted botReadAt even without a later reply
-  const historyRead = computeReadUserMessageIds(
-    [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: 'saved', botReadAt: '2026-12-22T12:16:00Z', createdAt: '' }],
-    null
+  // 4. Compacting suppresses processing state -> delivered
+  const compacting = computeUserMessageStatuses(
+    [{ id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'waiting', createdAt: '' }],
+    { botBusy: true, botCompacting: true, liveTurn: { sessionId: 's1', turn: 1 } }
   );
-  assert.equal(historyRead.has('u1'), true);
+  assert.equal(compacting.get('u1'), 'delivered');
+
+  // 5. Explicitly skips ALL messages with sendStatus != null
+  const outboxSkipped = computeUserMessageStatuses(
+    [
+      { id: 'm_send', botId: 'b1', role: 'user', text: 'a', sendStatus: 'sending', createdAt: '' },
+      { id: 'm_fail', botId: 'b1', role: 'user', text: 'b', sendStatus: 'failed', createdAt: '' },
+      { id: 'm_q', botId: 'b1', role: 'user', text: 'c', sendStatus: 'accepted_queued', createdAt: '' },
+      { id: 'm_p', botId: 'b1', role: 'user', text: 'd', sendStatus: 'accepted_durable_pending', createdAt: '' },
+      { id: 'a1', botId: 'b1', role: 'assistant', text: 'reply', createdAt: '' },
+    ],
+    { botBusy: true }
+  );
+  assert.equal(outboxSkipped.size, 0);
+
+  // 6. filterUnpersistedQueuedItems removes queued items already persisted in durable stream, ignores synthetic outbox rows
+  const queued = [
+    { id: 1, text: 'already durable', mode: 'queue', priority: 0, clientMsgId: 'c1' },
+    { id: 2, text: 'only in outbox', mode: 'queue', priority: 0, clientMsgId: 'c2' },
+    { id: 3, text: 'still queued', mode: 'queue', priority: 0, clientMsgId: 'c3' },
+  ];
+  const durableAndSynthetic = [
+    { id: 'srv-1', role: 'user', clientMsgId: 'c1' },
+    { id: 'local_c2', role: 'user', clientMsgId: 'c2', sendStatus: 'accepted_queued' },
+  ];
+  assert.deepEqual(
+    filterUnpersistedQueuedItems(queued, durableAndSynthetic).map((q) => q.id),
+    [2, 3],
+  );
 });
 
 test('findTimelineOverlayInsertIndex and groupTimelineOverlays anchor live cards chronologically without jumping below newer messages', () => {

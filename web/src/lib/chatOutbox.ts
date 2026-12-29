@@ -44,6 +44,7 @@ export interface BotOutboxItem {
   createdAt: string;
   sendStatus: MessageSendStatus;
   sendError?: string;
+  appliedMode?: string;
   queueItemId?: number;
   serverMsgId?: string;
 }
@@ -60,6 +61,7 @@ export interface TaskOutboxItem {
   createdAt: string;
   sendStatus: MessageSendStatus;
   sendError?: string;
+  appliedMode?: string;
   queueItemId?: number;
 }
 
@@ -221,6 +223,7 @@ let defaultPreviewResolver: ((blobKey: string) => string | undefined) | null = n
 
 export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
   const accepted = isAcceptedOutboxStatus(item.sendStatus);
+  const isQueued = item.sendStatus === 'accepted_queued';
   return {
     id: (accepted && item.serverMsgId) ? item.serverMsgId : (item.id || localOutboxMessageId(item.clientMsgId)),
     botId: item.botId,
@@ -231,9 +234,10 @@ export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
     replyTo: item.replyTo || undefined,
     createdAt: item.createdAt,
     clientMsgId: item.clientMsgId,
-    steered: item.mode === 'steer' ? true : undefined,
+    steered: isQueued ? undefined : (item.mode === 'steer' ? true : undefined),
     sendStatus: item.sendStatus,
     sendError: accepted ? undefined : item.sendError,
+    appliedMode: item.appliedMode,
     localRetryPayload: accepted
       ? undefined
       : {
@@ -507,6 +511,8 @@ function mergeOutboxIntoMessagesWithConfirmed(
         if (
           m.sendStatus !== nextMsg.sendStatus ||
           m.sendError !== nextMsg.sendError ||
+          m.appliedMode !== nextMsg.appliedMode ||
+          m.steered !== nextMsg.steered ||
           m.text !== nextMsg.text ||
           mediaChanged
         ) {
@@ -1133,7 +1139,7 @@ export class ChatOutboxStore {
   updateBotItem(
     botId: string,
     clientMsgId: string,
-    patch: Partial<Pick<BotOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments' | 'queueItemId' | 'serverMsgId'>>,
+    patch: Partial<Pick<BotOutboxItem, 'sendStatus' | 'sendError' | 'appliedMode' | 'mediaIds' | 'attachments' | 'queueItemId' | 'serverMsgId'>>,
     scope = this.activeScope,
   ): BotOutboxItem | null {
     if (!botId || !clientMsgId) return null;
@@ -1163,14 +1169,17 @@ export class ChatOutboxStore {
     botId: string,
     clientMsgId: string,
     queueItemId?: number,
+    appliedMode?: string,
     scope = this.activeScope,
   ): BotOutboxItem | null {
+    const cleanMode = (appliedMode || '').trim() || undefined;
     return this.updateBotItem(
       botId,
       clientMsgId,
       {
         sendStatus: 'accepted_queued',
         sendError: undefined,
+        appliedMode: cleanMode,
         queueItemId: queueItemId && queueItemId > 0 ? queueItemId : undefined,
       },
       scope,
@@ -1390,7 +1399,7 @@ export class ChatOutboxStore {
   updateTaskItem(
     taskId: string,
     clientMsgId: string,
-    patch: Partial<Pick<TaskOutboxItem, 'sendStatus' | 'sendError' | 'mediaIds' | 'attachments' | 'queueItemId'>>,
+    patch: Partial<Pick<TaskOutboxItem, 'sendStatus' | 'sendError' | 'appliedMode' | 'mediaIds' | 'attachments' | 'queueItemId'>>,
     scope = this.activeScope,
   ): TaskOutboxItem | null {
     if (!taskId || !clientMsgId) return null;
@@ -1419,14 +1428,17 @@ export class ChatOutboxStore {
     taskId: string,
     clientMsgId: string,
     queueItemId?: number,
+    appliedMode?: string,
     scope = this.activeScope,
   ): TaskOutboxItem | null {
+    const cleanMode = (appliedMode || '').trim() || undefined;
     return this.updateTaskItem(
       taskId,
       clientMsgId,
       {
         sendStatus: 'accepted_queued',
         sendError: undefined,
+        appliedMode: cleanMode,
         queueItemId: queueItemId && queueItemId > 0 ? queueItemId : undefined,
       },
       scope,
@@ -1768,7 +1780,7 @@ export type MessageContextMenuActionId = 'retry' | 'quote' | 'reply' | 'forward'
 export function isForwardableChatMessage(
   msg: Pick<ChatMessage, 'role' | 'sendStatus' | 'text' | 'media'>,
 ): boolean {
-  if (msg.sendStatus === 'sending' || msg.sendStatus === 'failed') return false;
+  if (msg.sendStatus === 'sending' || msg.sendStatus === 'failed' || msg.sendStatus === 'accepted_queued') return false;
   if (msg.role !== 'user' && msg.role !== 'assistant') return false;
   return Boolean((msg.text || '').trim() || (msg.media && msg.media.length > 0));
 }
@@ -1799,13 +1811,13 @@ export function getMessageContextMenuActions(
 }
 
 export interface UserSendStatusView {
-  kind: 'sending' | 'failed' | 'sent';
+  kind: 'sending' | 'failed' | 'queued' | 'sent';
   showRetryButton: boolean;
   showHoverReply: boolean;
-  statusLabelKey: 'msgSending' | 'msgSendFailedTapRetry' | null;
+  statusLabelKey: 'msgSending' | 'msgSendFailedTapRetry' | 'queueItemQueued' | 'msgStatusQueuedFront' | null;
 }
 
-export function resolveUserSendStatusView(msg: Pick<ChatMessage, 'sendStatus'>): UserSendStatusView {
+export function resolveUserSendStatusView(msg: Pick<ChatMessage, 'sendStatus' | 'appliedMode'>): UserSendStatusView {
   if (msg.sendStatus === 'sending') {
     return {
       kind: 'sending',
@@ -1820,6 +1832,14 @@ export function resolveUserSendStatusView(msg: Pick<ChatMessage, 'sendStatus'>):
       showRetryButton: true,
       showHoverReply: false,
       statusLabelKey: 'msgSendFailedTapRetry',
+    };
+  }
+  if (msg.sendStatus === 'accepted_queued') {
+    return {
+      kind: 'queued',
+      showRetryButton: false,
+      showHoverReply: false,
+      statusLabelKey: msg.appliedMode === 'queued_front' ? 'msgStatusQueuedFront' : 'queueItemQueued',
     };
   }
   return {

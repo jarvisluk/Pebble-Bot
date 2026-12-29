@@ -1,4 +1,4 @@
-import type { BotTask, NodeInfo, Ripple, TakeoverRequest } from '../types';
+import type { BotTask, DesktopTarget, NodeInfo, Ripple, TakeoverRequest } from '../types';
 import { parseIsoMs } from './theme.ts';
 
 function isoMsOrZero(iso?: string): number {
@@ -385,7 +385,147 @@ export function upsertTaskList(list: BotTask[], task: BotTask): BotTask[] {
   return upsertSortedDescByTs(list, task, taskCreatedTs, mergeTaskPlacement);
 }
 export function isRippleActive(status?: string): boolean { return status === 'active' || status === 'paused'; } export function subBotAvatarSeed(task: Pick<BotTask, 'id' | 'botId' | 'alias'>): string { const key = (task.alias || task.id || '').trim(); return task.botId ? `${task.botId}:${key}` : key; } export function subBotLabel(task: BotTask): string { const alias = (task.alias || '').trim(); if (alias) return `@${alias}`; return taskDisplayTitle(task); }
-export function subBotComposerPlaceholder(task: Pick<BotTask, 'alias'> | null | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const alias = (task?.alias || '').trim(); if (alias) return t('subBotComposerPh', { name: `@${alias}` }); return t('subBotComposerPhDefault'); } export function resolveTakeoverTarget(takeover?: Pick<TakeoverRequest, 'target' | 'deviceId'> | null, task?: Pick<BotTask, 'deviceId' | 'placement'> | null): string { const candidates = [takeover?.target, takeover?.deviceId, task?.placement?.targetDeviceId, task?.deviceId]; for (const raw of candidates) { const trimmed = (raw || '').trim(); if (trimmed) return trimmed; } return 'local'; }
+export function subBotComposerPlaceholder(task: Pick<BotTask, 'alias'> | null | undefined, t: (k: string, vars?: Record<string, string | number>) => string): string { const alias = (task?.alias || '').trim(); if (alias) return t('subBotComposerPh', { name: `@${alias}` }); return t('subBotComposerPhDefault'); } export function resolveTakeoverTarget(
+  takeover?: Pick<TakeoverRequest, 'target' | 'deviceId'> | null,
+  task?: Pick<BotTask, 'deviceId' | 'placement'> | null,
+): string {
+  const candidates = [takeover?.target, takeover?.deviceId, task?.placement?.targetDeviceId, task?.deviceId];
+  let sawLocal = false;
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase() === 'local') {
+      sawLocal = true;
+      continue;
+    }
+    return trimmed;
+  }
+  return sawLocal ? 'local' : 'local';
+}
+
+function stripHostPrefix(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('host:') && !lower.includes(':virtual')) {
+    return raw.slice(5);
+  }
+  return raw;
+}
+
+export function findDesktopTargetMatch(
+  rawTarget?: string | null,
+  desktopTargets?: readonly DesktopTarget[],
+): DesktopTarget | null {
+  const clean = (rawTarget || '').trim();
+  if (!clean || !desktopTargets || desktopTargets.length === 0) return null;
+  const cleanNoHost = stripHostPrefix(clean);
+  for (let i = 0; i < desktopTargets.length; i += 1) {
+    const tr = desktopTargets[i];
+    if (tr.id === clean || (tr.canonicalId && tr.canonicalId === clean)) return tr;
+  }
+  for (let i = 0; i < desktopTargets.length; i += 1) {
+    const tr = desktopTargets[i];
+    if (tr.hostId && (tr.hostId === clean || tr.hostId === cleanNoHost || `host:${tr.hostId}` === clean)) {
+      return tr;
+    }
+    if (tr.canonicalId && stripHostPrefix(tr.canonicalId) === cleanNoHost && !clean.toLowerCase().includes(':virtual')) {
+      return tr;
+    }
+  }
+  if (clean.toLowerCase() === 'local') {
+    const localMatch = desktopTargets.find((tr) => tr.local && !tr.virtual) || desktopTargets.find((tr) => tr.local);
+    if (localMatch) return localMatch;
+  }
+  return null;
+}
+
+export function resolveTakeoverDeviceName(
+  to?: Pick<TakeoverRequest, 'target' | 'targetName' | 'deviceId'> | null,
+  task?: Pick<BotTask, 'deviceId' | 'placement'> | null,
+  desktopTargets?: readonly DesktopTarget[],
+  nodes?: readonly NodeInfo[],
+  selfDeviceName?: string,
+): string {
+  const explicitName = (to?.targetName || '').trim();
+  if (explicitName) return explicitName;
+  const resolved = resolveTakeoverTarget(to, task);
+  const dtMatch = findDesktopTargetMatch(resolved, desktopTargets);
+  if (dtMatch?.name?.trim()) return dtMatch.name.trim();
+  if (nodes && nodes.length > 0 && resolved.toLowerCase() !== 'local') {
+    const bare = stripHostPrefix(resolved);
+    const nodeMatch = nodes.find((n) => n.id === resolved || n.id === bare || `host:${n.id}` === resolved);
+    if (nodeMatch?.name?.trim()) return nodeMatch.name.trim();
+  }
+  const placementName = (task?.placement?.targetDeviceName || '').trim();
+  if (placementName) return placementName;
+  if (resolved && resolved.toLowerCase() !== 'local') {
+    return resolved;
+  }
+  const selfName = (selfDeviceName || '').trim();
+  if (selfName) return selfName;
+  return '';
+}
+
+export function findTaskTakeover(
+  task?: Pick<BotTask, 'id' | 'botId' | 'status'> | null,
+  takeovers?: readonly TakeoverRequest[],
+): TakeoverRequest | null {
+  if (!task || !takeovers || takeovers.length === 0) return null;
+  const exact = takeovers.find((item) => item.taskId === task.id);
+  if (exact) return exact;
+  if (task.status === 'waiting_takeover') {
+    return (
+      takeovers.find((item) => item.botId === task.botId && !item.taskId) ||
+      takeovers.find((item) => item.botId === task.botId) ||
+      null
+    );
+  }
+  return null;
+}
+
+function collectTargetEquivalenceKeys(raw: string, desktopTargets?: readonly DesktopTarget[]): Set<string> {
+  const keys = new Set<string>();
+  const clean = (raw || '').trim();
+  if (!clean) return keys;
+  keys.add(clean);
+  const bare = stripHostPrefix(clean);
+  if (bare && bare !== clean) keys.add(bare);
+  if (!clean.includes(':') && clean.toLowerCase() !== 'local') {
+    keys.add(`host:${clean}`);
+  }
+  const match = findDesktopTargetMatch(clean, desktopTargets);
+  if (match) {
+    if (match.id) keys.add(match.id);
+    if (match.canonicalId) {
+      keys.add(match.canonicalId);
+      keys.add(stripHostPrefix(match.canonicalId));
+    }
+    if (match.hostId) {
+      keys.add(match.hostId);
+      keys.add(`host:${match.hostId}`);
+    }
+    if (match.local && !match.virtual) {
+      keys.add('local');
+    }
+  }
+  return keys;
+}
+
+export function matchesTakeoverTarget(
+  to: Pick<TakeoverRequest, 'target' | 'deviceId'> | null | undefined,
+  target: string,
+  desktopTargets?: readonly DesktopTarget[],
+): boolean {
+  if (!to) return false;
+  const resolvedTo = resolveTakeoverTarget(to);
+  const cleanTarget = (target || '').trim() || 'local';
+  if (resolvedTo === cleanTarget) return true;
+  const toKeys = collectTargetEquivalenceKeys(resolvedTo, desktopTargets);
+  const targetKeys = collectTargetEquivalenceKeys(cleanTarget, desktopTargets);
+  for (const k of toKeys) {
+    if (targetKeys.has(k)) return true;
+  }
+  return false;
+}
 
 const rippleSortTs = (r: Ripple) => isoMsOrZero(r.updatedAt || r.createdAt);
 export function upsertRippleList(list: Ripple[], ripple: Ripple): Ripple[] {

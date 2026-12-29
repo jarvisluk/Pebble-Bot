@@ -41,7 +41,11 @@ export function isImmediateSlashCommand(draft: string): boolean {
     end += 1;
   }
   if (end <= 1) return false;
-  return IMMEDIATE_HUB_SLASH_COMMANDS.has(trimmed.slice(1, end).toLowerCase());
+  const cmd = trimmed.slice(1, end).toLowerCase();
+  if (cmd === 'new') {
+    return trimmed.slice(end).trim().length === 0;
+  }
+  return IMMEDIATE_HUB_SLASH_COMMANDS.has(cmd);
 }
 
 function isWhitespaceCode(code: number): boolean {
