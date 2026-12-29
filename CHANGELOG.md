@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.161] - 2026-12-29
+
+### Features
+- **desktop**: bump pebble-kit, add HiDPI gui click/focus, fix remote input wire, and update computer-use prompts (`fea510c71`)
+- **android**: upgrade message forwarding to Telegram paradigm (`44d9f479b`)
+- **apple**: upgrade message forwarding to Telegram paradigm with v2 structured bubbles (`8eba09b96`)
+- **forward**: upgrade web message forwarding to Telegram paradigm and sync 9-locale i18n (`1180d9634`)
+- **forward**: upgrade message forwarding payload, single-turn prompt, and warm-route mapping (`59b11efd2`)
+- **hub**: add vault auto-reuse receipts, takeover progress cards, and persistent desktop task sessions (`00928fa9b`)
+- **android**: add Vault auto-reuse receipt, takeover progress card, and multi-line takeover banners (`171bfeb6c`)
+- **apple**: add vault auto-reuse receipt, takeover progress card, and non-truncating takeover banners (`a183438f6`)
+- **web**: add 9-locale takeover/vault i18n, vault auto-reuse receipt, takeover progress card, and 2-row non-truncating banners (`3a926bc1c`)
+- **browser**: add process-aware CDP auto-discovery and WS-only flat-session support (`1bf908d5a`)
+- **android**: implement Vault dedup wizard, manual merge compare, and pre-write interception (`52acb88fd`)
+- **apple**: implement Vault dedup wizard, manual merge compare, and pre-write interception (`56f0b258d`)
+- **vault**: implement Web dedup wizard, merge compare, pre-write interception, and 9-locale i18n (`7bd703106`)
+- **vault**: implement backend dedup scan, merge, atomic ref migration, and pre-write interception (`d834e0f54`)
+- **takeover**: add 3-tier login ladder, coordinator takeover revoke, and remote target fidelity (`0fc011106`)
+- **hub**: rotate session with divider before /new body and tighten lane dequeue status emit (`2a3f21bee`)
+- **apple**: implement takeover 1-step desktop, vault approve, /new body, and exclusive message status (`ebe0b60d1`)
+- **web**: implement Slice UI-1 takeover UX, vault approve, /new body & unified user message status (`d0ff2f7de`)
+- **android**: implement takeover target lock, vault approve card, /new body fix, and exclusive message status (`7f41ea560`)
+
+### Bug Fixes
+- **apple**: use JSONDecoder in HubError vaultDuplicate and register VaultDedupHelpersTests (`1315d8c1b`)
+- **ci**: remove API.swift dependency in StoreHelpers and stabilize wake/web perf tests (`f50ef6787`)
+- **android**: harden queued outbox lifecycle, handoff controls, edit writeback, and context menu policy (`fd88b0665`)
+- **apple**: harden queued lifecycle, handoff actions, edit writeback, and context menus (`9fc4e76ed`)
+- **web**: enforce Item 6 queue handoff, cross-device delete retirement, edit writeback & menu alignment (`616d339ee`)
+- **vault**: preserve paired login credentials and add one-click vault approval contract (`d5641d4d5`)
+- **hub**: make live turn/task hop state authoritative on fresh turns and steers (`4f1ce94ae`)
+
+### Performance
+- **android**: eliminate forward UI allocations and preserve forwardedFrom in cache merge (`686e3483d`)
+- **apple**: optimize v2 forward bubble parsing, preview snippets, and reconnect timestamp check (`695a77cf0`)
+- **web**: bounded forward/reply snippet scan, memoized modal index & forwardedFrom equivalence (20261230a) (`f47be60f2`)
+- **network**: run 20261230a pool intranet resp encoder, inline splice/broadcast, cut flow key allocs (`de87dca80`)
+- **state**: coalesce message updates and wakeup lease sweep via RETURNING (20261230a) (`739b8132e`)
+- **core**: cut forward/warm-route map allocs and duplicate session lookups (20261230a) (`a5d22d5dc`)
+
+### Maintenance
+- **hub**: wait past divider millisecond before /new msg3 (`86c470392`)
+- **deps**: bump pebble-kit to 674ea41 (`abf6dd754`)
+- **perf**: revert t.Parallel() in timing-sensitive hub, harness, and channel tests (`9d492061f`)
+- **perf**: parallelize isolated unit tests across 7 packages (`40d7a11da`)
+- **hub**: align TestRunDesktopTaskOverrideGuardAndInterrupt with persistent desktop sessions (`155d4fe4b`)
+- **i18n**: prune unused legacy user message status keys across all 9 locales (`570d95ba4`)
+
 ## [v0.3.156] - 2026-12-29
 
 ### Features
