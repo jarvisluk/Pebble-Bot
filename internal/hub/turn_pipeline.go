@@ -105,6 +105,7 @@ type preparedTurn struct {
 	turn1RotSeedChars          int
 	turn1PromptVarEstTokens    int
 	turn1PromptNoisy           bool
+	sysPromptAppend            string
 }
 
 type turnInvocation struct {
@@ -475,7 +476,11 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 			curCtx = pt.binding.LastContextTokens
 		}
 		target := cachewindow.NormalizeTarget(bot.Harness, pt.sess.Provider, pt.sess.Model, bot.Model)
-		compactThresholdTokens := pt.effCtxWindow * compactThresholdPct / 100
+		cliffModel := strings.TrimSpace(bot.Model)
+		if cliffModel == "" {
+			cliffModel = strings.TrimSpace(target.Model)
+		}
+		compactThresholdTokens := effectiveAutoCompactThresholdTokens(pt.effCtxWindow, compactThresholdPct, cliffModel)
 		sameHarnessSession := pt.sess.Harness == "" || pt.sess.Harness == bot.Harness
 		hasCrossHarnessUnseen := false
 		if pt.hasBinding && pt.effectiveRuntimeSessionID != "" {
@@ -1056,6 +1061,7 @@ func (h *Hub) invokeHarness(ctx context.Context, lane *botLane, bot config.BotCo
 	}
 
 	sysPromptAppend := h.buildMainTurnSystemPromptAppend(bot, rtEnv.platPath, pt.isSlashCmd, false, false)
+	pt.sysPromptAppend = sysPromptAppend
 	runOpts := harness.RunOptions{
 		Bot:                      runBot,
 		Prompt:                   pt.effectivePrompt,
@@ -2270,12 +2276,12 @@ func (h *Hub) postTurnMaintenance(lane *botLane, bot config.BotConfig, pt *prepa
 		var prefixHash string
 		prefixHashCarriedForward := false
 		if pt.isFreshSession || pt.handoffKind == handoffSeed {
-			prefixHash = computeContextPrefixHash(bot.Harness, pt.turnStartAgentsDigest, pt.memSnapshot, pt.currentProjCtx)
+			prefixHash = computeContextPrefixHash(bot.Harness, pt.turnStartAgentsDigest, pt.memSnapshot, pt.currentProjCtx, pt.sysPromptAppend)
 		} else if prev, _ := h.store.GetLatestContextReceipt("session", pt.sess.ID); prev != nil && prev.Harness == bot.Harness && prev.PrefixHash != "" {
 			prefixHash = prev.PrefixHash
 			prefixHashCarriedForward = true
 		} else {
-			prefixHash = computeContextPrefixHash(bot.Harness, pt.turnStartAgentsDigest, pt.memSnapshot, pt.currentProjCtx)
+			prefixHash = computeContextPrefixHash(bot.Harness, pt.turnStartAgentsDigest, pt.memSnapshot, pt.currentProjCtx, pt.sysPromptAppend)
 		}
 		warmHit := -1
 		if ct.cacheHitRate != nil {
