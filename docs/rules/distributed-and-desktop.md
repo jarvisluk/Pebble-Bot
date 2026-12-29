@@ -13,9 +13,9 @@
 ## 2. 远程桌面非侵入与物理用户优先
 
 - **非侵入路径严格优先级**：桌面与浏览器任务（`internal/hub/desktop.go`、`internal/desktop/`、`internal/node/exec_desktop.go`）必须遵循以下优先级选路，上层可满足时禁止降级占用用户物理屏幕：
-  1. `headless` / 隔离浏览器会话（仅限非登录、只读后台网页任务；凡涉及账号登录、注册、支付或易触发风控的网页任务，一律默认使用可见非无头浏览器配合持久化 Profile，如 `pebble browser --headed` 或 `--auto-connect --pin-tab`）；
+  1. **已有浏览器优先附着（Attach-First）与持久化隔离浏览器**：访问网页、登录、注册、支付或易触发风控的站点时，**一律先尝试附着到运行中的 Chrome/Edge/Chromium**（`pebble browser --auto-connect --pin-tab` 或 `--cdp <endpoint>`，必要时用 `pebble browser doctor` 诊断；`browserMode="attach"` 自动注入 `PEBBLE_BROWSER_AUTO_CONNECT=1`），**严禁跳过附着直接降级 `pebble gui` 坐标点击**，也禁止另起空白/临时无头 Profile 替代已登录或反爬/指纹浏览器；仅在新建 Pebble 托管会话时使用 `pebble browser --headed --profile <dir>`，无头 `headless` 仅限非登录、只读后台检查；
   2. 虚拟显示槽位（Virtual Display Slot，`internal/desktop/virtual.go`、`internal/desktop/pool.go`）；
-  3. 后台无障碍树操作（Background Accessibility / `agent-desktop`）；
+  3. 后台无障碍树操作与 HiDPI 坐标点击（Background Accessibility / `pebble gui`）：优先 `pebble gui snapshot --app <App> -i -c`（穿透 Web/Electron 子树并优先 `@eN` 引用）与 `pebble gui focus`；确需根据 `pebble gui screenshot` 视觉坐标点击时，必须携带 `--coord-space screenshot_pixel --app <App> [--window-id <id>] --image-width <W> --image-height <H>` 或 `--coord-space window_logical`（远端 WS/Mesh 同步透传 `coordSpace`/`imageWidth`/`imageHeight`），由底层自动处理 HiDPI 缩放、窗口偏移与点击前聚焦；表单/复选框/自定义下拉点击失败时默认回退键盘导航（`Tab`/`Shift+Tab`、`Space`/`Enter`、`ArrowUp`/`ArrowDown` 或键入筛选、`Enter` 确认、`Escape` 关闭），严禁因点偏直接发起 `request_takeover`；
   4. 物理桌面（Physical Desktop，仅用于确需可见物理界面，或无法自动化的视觉/硬件/交互屏幕阻塞场景——如 QR、CAPTCHA、图片问答、滑块、Passkey/生物识别、SSO/短信/推送验证、系统弹窗、支付/最终确认等——保持可见浏览器窗口在前台并截图，直接经 `request_takeover` 交由用户接管；常规账号密码登录与 2FA/OTP 优先经 `request_secret` 凭据卡由 Bot 自主完成，严禁主动拒绝或被动中止）。
 - **远程桌面采集单一真源（`../pebble-kit/desktop`）与零 fork 截图回退**：
   - `internal/desktop/kit_alias.go` 直接引用 `github.com/jarvisluk/pebble-kit/desktop`（由 `../pebble-kit/scripts/sync-desktop.sh --check` 守护无遗留受管副本）；严禁在 `bot-hub` 复制或分叉桌面采集/输入/音频实现，必须先在 `../pebble-kit/desktop/` 修改并运行 `make check-arch`、`../pebble-kit/scripts/sync-consumers.sh --test` 验证零漂移。

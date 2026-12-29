@@ -50,8 +50,8 @@ func TestRemoteAgentExecPassesNoPoolAndPreservesScopedToken(t *testing.T) {
 }
 func TestRemoteAgentExtraEnvAllowlistAndRippleForwarding(t *testing.T) {
 	t.Parallel()
-	filtered := filterAgentExtraEnv(map[string]string{"PEBBLE_TASK_KIND": "worker", "PEBBLE_RIPPLE_ID": "rpl_123", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": "worker", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "AGENT_BROWSER_SESSION": "task-t1", "AGENT_BROWSER_EXECUTABLE_PATH": "/evil/bin", "LD_PRELOAD": "/evil.so"})
-	for k, want := range map[string]string{"PEBBLE_TASK_KIND": "worker", "PEBBLE_RIPPLE_ID": "rpl_123", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": "worker", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "AGENT_BROWSER_SESSION": "task-t1"} {
+	filtered := filterAgentExtraEnv(map[string]string{"PEBBLE_TASK_KIND": "worker", "PEBBLE_RIPPLE_ID": "rpl_123", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": "worker", "PEBBLE_BROWSER_AUTO_CONNECT": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "AGENT_BROWSER_SESSION": "task-t1", "AGENT_BROWSER_EXECUTABLE_PATH": "/evil/bin", "LD_PRELOAD": "/evil.so"})
+	for k, want := range map[string]string{"PEBBLE_TASK_KIND": "worker", "PEBBLE_RIPPLE_ID": "rpl_123", "PEBBLE_RIPPLE_ALIAS": "builder", "PEBBLE_RIPPLE_ROLE": "worker", "PEBBLE_BROWSER_AUTO_CONNECT": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "AGENT_BROWSER_SESSION": "task-t1"} {
 		tbFailIf(t, filtered[k] != want, "filterAgentExtraEnv[%q] = %q, want %q", k, filtered[k], want)
 	}
 	for _, blocked := range []string{"AGENT_BROWSER_EXECUTABLE_PATH", "LD_PRELOAD"} {
