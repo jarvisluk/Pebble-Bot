@@ -20,6 +20,7 @@ func writeFakeExecutable(t *testing.T, path, content string) {
 }
 
 func TestClaudeAutoCompactFlagCacheInvalidatesOnUpgradeAndReload(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fixture")
 	}
@@ -50,6 +51,7 @@ func TestClaudeAutoCompactFlagCacheInvalidatesOnUpgradeAndReload(t *testing.T) {
 }
 
 func TestCodexAppServerCacheInvalidatesOnBinaryUpgrade(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fixture")
 	}
@@ -73,6 +75,7 @@ func TestCodexAppServerCacheInvalidatesOnBinaryUpgrade(t *testing.T) {
 }
 
 func TestAgyACPCacheAndModelsInvalidateOnBinaryUpgrade(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fixture")
 	}
@@ -104,6 +107,7 @@ func TestAgyACPCacheAndModelsInvalidateOnBinaryUpgrade(t *testing.T) {
 }
 
 func TestPiModelsCacheInvalidatesOnBinaryUpgrade(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fixture")
 	}

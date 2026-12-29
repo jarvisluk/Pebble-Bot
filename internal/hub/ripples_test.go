@@ -165,6 +165,7 @@ func TestRippleQuotaPauseAndCrossHarnessModelSwitch(t *testing.T) {
 	tbFailIf(t, !strings.Contains(gotPrompt, "Continued on harness backup"), "expected cross-harness handoff brief in prompt, got: %s", gotPrompt)
 }
 func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
+	t.Parallel()
 	var repoDir string
 	th := &taskTestHarness{
 		kind: "wtfake",
@@ -265,6 +266,7 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 	tbGotEq(t, countWatchdog(), 1, "expected watchdog runaway guard to prevent duplicate notice, got %d")
 }
 func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) {
+	t.Parallel()
 	extRepo := filepath.Join(t.TempDir(), "ext-project")
 	initRippleTestGitRepo(t, extRepo)
 	tbMust(t, os.WriteFile(filepath.Join(extRepo, ".gitignore"), []byte(".setup_ran\n"), 0o644))
@@ -422,6 +424,7 @@ func TestRippleAddMembersPreValidationAndNonGitFallback(t *testing.T) {
 	tbFailIf(t, err != nil || len(members) != 1 || members[0].Isolation != state.TaskIsolationCurrent, "expected non-git worker fallback to current, got %+v err=%v", members, err)
 }
 func TestRippleRetireStopsActiveWorkerAndFailsClosed(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	var repoDir string
 	th := &taskTestHarness{

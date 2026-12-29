@@ -22,6 +22,7 @@ import (
 
 func boolPtrR3(v bool) *bool { return &v }
 func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeout(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	tbMust(t, err)
@@ -175,6 +176,7 @@ func runGitCmdR3(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")
 	}

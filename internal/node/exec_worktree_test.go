@@ -31,6 +31,7 @@ func callAgentRPC(t *testing.T, a *Agent, action string, args any) Result {
 	return a.execute(context.Background(), Command{CallID: "call-1", Action: action, Args: raw})
 }
 func TestNodeWorktreeRPCLifecycleAndSecurity(t *testing.T) {
+	t.Parallel()
 	repoDir, outsideRepo, stateDir := initNodeWorktreeTestRepo(t), initNodeWorktreeTestRepo(t), t.TempDir()
 	noPermAgent := NewAgent(AgentOptions{NodeID: "no-agent-perm", Permissions: []string{PermFiles}, StateDir: stateDir, Workspaces: []NodeWorkspace{{ID: "ws-demo", Name: "Demo", Path: repoDir}}})
 	defer noPermAgent.Close()

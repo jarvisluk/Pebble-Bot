@@ -274,6 +274,7 @@ func TestApplyAppSwapHelperAtomicSwap(t *testing.T) {
 	}
 }
 func TestApplyLocalBinaryWithIdleWaitAndSupersede(t *testing.T) {
+	t.Parallel()
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("in-place binary self-update is unix-only") })
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
@@ -667,6 +668,7 @@ func TestAuthHeaderNotLeakedCrossHostOrToUntrustedAPI(t *testing.T) {
 }
 
 func TestInspectLocalArtifactReadOnlyValidation(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix shell stub test")
 	}

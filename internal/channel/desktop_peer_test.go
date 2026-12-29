@@ -352,6 +352,7 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 }
 
 func TestPeerDesktopStateCacheHardening(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newPerfR2TestServer(t, "tok")
 
 	// 1. Invalid/arbitrary slot keys must never populate peerDesktopStateCache.

@@ -97,6 +97,7 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 }
 func ptr(s string) *string { return &s }
 func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	extRepo := filepath.Join(tmp, "ext-repo")
 	initRippleTestGitRepo(t, extRepo)

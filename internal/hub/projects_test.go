@@ -43,6 +43,7 @@ func initHubTestRepo(t *testing.T, dir, filename, content string) string {
 	return runHubTestGit(t, dir, "rev-parse", "HEAD")
 }
 func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"} })
 	upstreamBare := filepath.Join(tmp, "github-upstream.git")
@@ -89,6 +90,7 @@ func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 	tbFailNowIf(t, h.Mirrors().MirrorExists("pebble-demo"), "expected bare mirror deleted on RemoveProject(deleteMirror=true)")
 }
 func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-primary"} })
 	h1.SetProjectSyncIntervals(50*time.Millisecond, 50*time.Millisecond, time.Hour)
@@ -795,6 +797,7 @@ func makeHubMultiRootRepo(t *testing.T, dir string) (origRoot, newerRoot string)
 }
 
 func TestHubAttachAndAddProjectMultiRootCommit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
 	multiRepo := filepath.Join(tmp, "multi-repo")

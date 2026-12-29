@@ -114,6 +114,7 @@ func TestPlanALocalRippleAutoTargetBranchAndCleanHead(t *testing.T) {
 	}
 }
 func TestPlanBRemoteNodeWorktreeAndRippleEndToEnd(t *testing.T) {
+	t.Parallel()
 	remoteRepo := initWorktreeTestRepo(t, map[string][]byte{"README.md": []byte("# remote table\n")})
 	tbMust(t, os.WriteFile(filepath.Join(remoteRepo, "root-draft.txt"), []byte("do not touch\n"), 0o644))
 	localHarness := &taskTestHarness{

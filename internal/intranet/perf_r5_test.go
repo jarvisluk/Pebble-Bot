@@ -10,6 +10,7 @@ import (
 )
 
 func TestProbeLocalHTTPPort_EarlyExitKeepAlive(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		resp      string
