@@ -42,6 +42,72 @@ func TestFix1_BuildMainTurnSystemPromptAppendStableAcrossTurnTypes(t *testing.T)
 	}
 }
 
+func TestBuildMainTurnSystemPromptAppend_AgyEmptyWorkspaceFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("non_empty_user_md_empty_workspace_appends_and_is_stable", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		sharedDir := filepath.Join(tmp, "_shared")
+		tbMust(t, os.MkdirAll(sharedDir, 0o755))
+		userMD := "Always use concise answers.\n"
+		tbMust(t, os.WriteFile(filepath.Join(sharedDir, config.SharedUserMDFilename), []byte(userMD), 0o644))
+		platPath := filepath.Join(tmp, "PEBBLE.md")
+		tbMust(t, os.WriteFile(platPath, []byte("# Pebble Platform Guide\n"), 0o644))
+
+		h := &Hub{cfg: &config.HubConfig{SharedDir: sharedDir}}
+		bot := config.BotConfig{ID: "agy-no-ws", Harness: "agy", Workspace: ""}
+		want := pebbleCompactionSystemDoctrine + "\n\n" + formatSharedUserRulesBlock(userMD)
+
+		normal := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, false)
+		slash := h.buildMainTurnSystemPromptAppend(bot, platPath, true, false, false)
+		autoC := h.buildMainTurnSystemPromptAppend(bot, platPath, false, true, false)
+		pebbleC := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, true)
+		tbFailIf(t, normal != want, "expected %q, got %q", want, normal)
+		tbFailIf(t, normal != slash || normal != autoC || normal != pebbleC,
+			"agy SystemPromptAppend diverged across turn types: normal=%q slash=%q autoCompact=%q pebbleCompact=%q",
+			normal, slash, autoC, pebbleC)
+	})
+
+	t.Run("non_empty_user_md_with_workspace_returns_doctrine_only_without_writes", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		sharedDir := filepath.Join(tmp, "_shared")
+		tbMust(t, os.MkdirAll(sharedDir, 0o755))
+		tbMust(t, os.WriteFile(filepath.Join(sharedDir, config.SharedUserMDFilename), []byte("Prefer Go.\n"), 0o644))
+		ws := filepath.Join(tmp, "bot-ws")
+		tbMust(t, os.MkdirAll(ws, 0o755))
+		platPath := filepath.Join(tmp, "PEBBLE.md")
+		tbMust(t, os.WriteFile(platPath, []byte("# Pebble Platform Guide\n"), 0o644))
+
+		h := &Hub{cfg: &config.HubConfig{SharedDir: sharedDir}}
+		bot := config.BotConfig{ID: "agy-ws", Harness: "agy", Workspace: ws}
+
+		got := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, false)
+		tbFailIf(t, got != pebbleCompactionSystemDoctrine, "expected doctrine only (%q), got %q", pebbleCompactionSystemDoctrine, got)
+
+		entries, err := os.ReadDir(ws)
+		tbMust(t, err)
+		tbFailIf(t, len(entries) != 0, "buildMainTurnSystemPromptAppend must not write inside workspace, found %d entries", len(entries))
+	})
+
+	t.Run("empty_user_md_empty_workspace_returns_doctrine_only", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		sharedDir := filepath.Join(tmp, "_shared")
+		tbMust(t, os.MkdirAll(sharedDir, 0o755))
+		tbMust(t, os.WriteFile(filepath.Join(sharedDir, config.SharedUserMDFilename), []byte("   \n\t\n"), 0o644))
+		platPath := filepath.Join(tmp, "PEBBLE.md")
+		tbMust(t, os.WriteFile(platPath, []byte("# Pebble Platform Guide\n"), 0o644))
+
+		h := &Hub{cfg: &config.HubConfig{SharedDir: sharedDir}}
+		bot := config.BotConfig{ID: "agy-empty", Harness: "agy", Workspace: ""}
+
+		got := h.buildMainTurnSystemPromptAppend(bot, platPath, false, false, false)
+		tbFailIf(t, got != pebbleCompactionSystemDoctrine, "expected doctrine only (%q), got %q", pebbleCompactionSystemDoctrine, got)
+	})
+}
+
 // Fix #2: Gemini/Google thinking-level suffix changes and ModelOptions (effort/thinking/thought_level)
 // changes must trigger cache-breaking model switch (ForceFreshRuntime + ColdReasonModelSwitched)
 // and skip passive TTL learning.

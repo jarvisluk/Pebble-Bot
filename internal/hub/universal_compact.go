@@ -2162,7 +2162,11 @@ func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath str
 		}
 		return userBlock
 	case "agy":
-		// AGY loads full _shared/USER.md natively via .agents/rules/user-prefs.md (trigger: always_on).
+		// AGY loads full _shared/USER.md natively via <workspace>/.agents/rules/user-prefs.md (trigger: always_on).
+		// Only fall back to appending userBlock when no workspace is configured so USER.md is not silently dropped.
+		if userBlock != "" && strings.TrimSpace(bot.Workspace) == "" {
+			return pebbleCompactionSystemDoctrine + "\n\n" + userBlock
+		}
 		return pebbleCompactionSystemDoctrine
 	case "claude":
 		// Claude loads PEBBLE.md + AGENTS.md via CLAUDE.md, and receives full _shared/USER.md once via --append-system-prompt.
