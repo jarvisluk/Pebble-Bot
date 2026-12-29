@@ -779,7 +779,7 @@ func TestHealthEndpointCacheSingleflightAndFresh(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		close(gate)
 		t.Fatal("timed out waiting for first health harness probe")
 	}

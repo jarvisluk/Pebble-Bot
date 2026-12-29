@@ -64,11 +64,50 @@ def _resolve_or_build_pebble_bin() -> tuple[str, tempfile.TemporaryDirectory[str
     if not go_bin: raise unittest.SkipTest("go toolchain and bin/pebble unavailable")
     req_ver = _go_mod_required_version(REPO_ROOT); got_ver = _installed_go_version(go_bin)
     if req_ver is not None and (got_ver is None or got_ver < req_ver): raise unittest.SkipTest(f"bin/pebble not built and installed Go {got_ver} < go.mod requirement {req_ver}")
-    temp_dir = tempfile.TemporaryDirectory(prefix="pebble-test-bin-"); built = Path(temp_dir.name) / "pebble"; tags_file = SCRIPTS_DIR / "go-build-tags.txt"; cmd = [go_bin, "build"]
+    temp_dir = tempfile.TemporaryDirectory(prefix="pebble-test-bin-"); built = Path(temp_dir.name) / "pebble"; tags_file = SCRIPTS_DIR / "go-build-tags.txt"; tags: list[str] = []
     if tags_file.is_file():
         tags = [ln.strip() for ln in tags_file.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        if tags: cmd.append(f"-tags={','.join(tags)}")
-    cmd.extend(["-o", str(built), "./cmd/pebble"]); env = dict(os.environ); env["GOTOOLCHAIN"] = "local"; subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=True, capture_output=True, text=True)
+    tags_arg = ",".join(tags)
+    env = dict(os.environ); env["GOTOOLCHAIN"] = "local"
+    cache_script = SCRIPTS_DIR / "build-cache.py"
+    cache_key_file = Path(temp_dir.name) / "go-pebble-test.key"
+    cache_stamp = Path(temp_dir.name) / "go-pebble-test.stamp"
+    cache_base_args: list[str] = []
+    if cache_script.is_file() and os.environ.get("PEBBLE_NO_BUILD_CACHE", "0") != "1":
+        meta_proc = subprocess.run([go_bin, "env", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED"], cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+        go_meta = "|".join(line.strip() for line in meta_proc.stdout.splitlines() if line.strip()) if meta_proc.returncode == 0 else str(got_ver)
+        cache_base_args = [
+            sys.executable, str(cache_script),
+            "fetch", "--namespace", "go-pebble-test",
+            "--git-path", "cmd/pebble", "--git-path", "internal",
+            "--git-path", "go.mod", "--git-path", "go.sum",
+            "--git-path", "scripts/go-build-tags.txt",
+            "--salt", f"go={go_meta}", "--salt", f"tags={tags_arg}",
+            "--output", str(built), "--stamp", str(cache_stamp),
+            "--executable", "--quiet",
+        ]
+        if (REPO_ROOT / "internal" / "web" / "dist").exists():
+            cache_base_args.extend(["--extra-path", "internal/web/dist"])
+        fetch_proc = subprocess.run(cache_base_args + ["--key-out", str(cache_key_file)], cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
+        if fetch_proc.returncode == 0 and built.is_file() and os.access(built, os.X_OK):
+            _CACHED_PEBBLE_BIN = str(built); _CACHED_PEBBLE_TMP = temp_dir
+            return _CACHED_PEBBLE_BIN, None
+    cmd = [go_bin, "build"]
+    go_jobs = os.environ.get("PEBBLE_GO_JOBS", "").strip()
+    if go_jobs:
+        cmd.extend(["-p", go_jobs])
+    if tags_arg:
+        cmd.append(f"-tags={tags_arg}")
+    cmd.extend(["-o", str(built), "./cmd/pebble"]); subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=True, capture_output=True, text=True)
+    if cache_base_args:
+        store_args = [sys.executable, str(cache_script), "store"] + cache_base_args[3:]
+        store_args = [a for a in store_args if a not in ("--executable", "--quiet")]
+        if cache_key_file.is_file():
+            key = cache_key_file.read_text(encoding="utf-8").strip()
+            if key:
+                store_args.extend(["--key", key])
+        store_args.extend(["--max-entries", "2"])
+        subprocess.run(store_args, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False)
     _CACHED_PEBBLE_BIN = str(built); _CACHED_PEBBLE_TMP = temp_dir
     return _CACHED_PEBBLE_BIN, None
 class RegressionSeedTests(unittest.TestCase):
