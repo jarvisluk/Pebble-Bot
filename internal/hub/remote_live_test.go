@@ -243,13 +243,12 @@ func TestRemoteLiveSecretRequestsOverlayLookupAndExpiry(t *testing.T) {
 		if ev.Type != "secret_requests" {
 			t.Fatalf("expected secret_requests event, got %q", ev.Type)
 		}
-		m, ok := ev.Payload.(map[string]any)
+		p, ok := ev.Payload.(SecretRequestsPayload)
 		if !ok {
 			t.Fatalf("unexpected payload type: %T", ev.Payload)
 		}
-		items, _ := m["items"].([]PendingSecretRequest)
-		if len(items) != 1 || items[0].ID != "sec_remote_1" {
-			t.Fatalf("unexpected secret_requests items: %+v", items)
+		if len(p.Items) != 1 || p.Items[0].ID != "sec_remote_1" {
+			t.Fatalf("unexpected secret_requests items: %+v", p.Items)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for local SSE secret_requests")

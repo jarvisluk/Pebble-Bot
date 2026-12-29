@@ -222,7 +222,7 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 				DeletedBy:    win.payload.DeletedBy,
 			}
 			if err := h.store.PutTrashedBot(rec); err == nil {
-				h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "trashed"}})
+				h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: BotTrashUpdatedPayload{ID: id, Action: "trashed"}})
 			}
 		case meshBotTrashClearedKind:
 			existing, ok, err := h.store.GetTrashedBot(id)
@@ -239,11 +239,11 @@ func (h *Hub) SyncMeshBotTrash(ctx context.Context) {
 			}
 			if action == "purged" || action == "expired" {
 				if err := h.purgeTrashedRecord(existing); err == nil {
-					h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": action}})
+					h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: BotTrashUpdatedPayload{ID: id, Action: action}})
 				}
 			} else {
 				if removed, err := h.store.DeleteTrashedBot(id); err == nil && removed {
-					h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": action}})
+					h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: BotTrashUpdatedPayload{ID: id, Action: action}})
 				}
 			}
 		}

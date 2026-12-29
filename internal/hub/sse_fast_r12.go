@@ -51,7 +51,7 @@ func appendJSONStringSSE(dst []byte, s string) []byte {
 			if start < i {
 				dst = append(dst, s[start:i]...)
 			}
-			dst = append(dst, `\ufffd`...)
+			dst = append(dst, '\xef', '\xbf', '\xbd')
 			i += size
 			start = i
 			continue
@@ -203,88 +203,9 @@ func appendEventSuffixFast(dst []byte, evt Event) ([]byte, bool) {
 		dst = appendJSONStringSSE(dst, evt.BotID)
 	}
 	dst = append(dst, `,"payload":`...)
-	switch p := evt.Payload.(type) {
-	case liveTurnChunkPayload:
-		dst = appendLiveTurnChunkPayloadJSON(dst, &p)
-	case *liveTurnChunkPayload:
-		if p == nil {
-			dst = append(dst, "null"...)
-		} else {
-			dst = appendLiveTurnChunkPayloadJSON(dst, p)
-		}
-	case liveToolUseMinimalPayload:
-		dst = append(dst, `{"botId":`...)
-		dst = appendJSONStringSSE(dst, p.BotID)
-		dst = append(dst, `,"tool":`...)
-		dst = appendJSONStringSSE(dst, p.Tool)
-		dst = append(dst, '}')
-	case liveToolUseDetailPayload:
-		dst = appendLiveToolUseDetailPayloadJSON(dst, &p)
-	case *liveToolUseDetailPayload:
-		if p == nil {
-			dst = append(dst, "null"...)
-		} else {
-			dst = appendLiveToolUseDetailPayloadJSON(dst, p)
-		}
-	case liveTurnPlanPayload:
-		dst = append(dst, `{"botId":`...)
-		dst = appendJSONStringSSE(dst, p.BotID)
-		dst = append(dst, `,"turnId":`...)
-		dst = appendJSONStringSSE(dst, p.TurnID)
-		dst = append(dst, `,"sessionId":`...)
-		dst = appendJSONStringSSE(dst, p.SessionID)
-		dst = append(dst, `,"turn":`...)
-		dst = strconv.AppendInt(dst, int64(p.Turn), 10)
-		dst = append(dst, `,"startedAt":`...)
-		dst = strconv.AppendInt(dst, p.StartedAt, 10)
-		if p.AfterMessageID != "" {
-			dst = append(dst, `,"afterMessageId":`...)
-			dst = appendJSONStringSSE(dst, p.AfterMessageID)
-		}
-		dst = append(dst, `,"plan":`...)
-		dst = appendLiveTurnPlanJSON(dst, p.Plan)
-		dst = append(dst, '}')
-	case ResyncRequiredPayload:
-		dst = append(dst, `{"epoch":`...)
-		dst = appendJSONStringSSE(dst, p.Epoch)
-		dst = append(dst, `,"latestSeq":`...)
-		dst = strconv.AppendUint(dst, p.LatestSeq, 10)
-		dst = append(dst, `,"reason":`...)
-		dst = appendJSONStringSSE(dst, p.Reason)
-		dst = append(dst, '}')
-	case liveUsagePayload:
-		dst = appendLiveUsagePayloadJSON(dst, &p)
-	case *liveUsagePayload:
-		if p == nil {
-			dst = append(dst, "null"...)
-		} else {
-			dst = appendLiveUsagePayloadJSON(dst, p)
-		}
-	case taskChunkPayload:
-		dst = appendTaskChunkPayloadJSON(dst, &p)
-	case *taskChunkPayload:
-		if p == nil {
-			dst = append(dst, "null"...)
-		} else {
-			dst = appendTaskChunkPayloadJSON(dst, p)
-		}
-	case taskToolUsePayload:
-		dst = appendTaskToolUsePayloadJSON(dst, &p)
-	case *taskToolUsePayload:
-		if p == nil {
-			dst = append(dst, "null"...)
-		} else {
-			dst = appendTaskToolUsePayloadJSON(dst, p)
-		}
-	case nil:
-		dst = append(dst, "null"...)
-	case map[string]any:
-		var ok bool
-		dst, ok = appendSimpleMapJSON(dst, p)
-		if !ok {
-			return dst[:baseLen], false
-		}
-	default:
+	var ok bool
+	dst, ok = AppendEventPayloadFast(dst, evt.Payload)
+	if !ok {
 		return dst[:baseLen], false
 	}
 	dst = append(dst, '}')

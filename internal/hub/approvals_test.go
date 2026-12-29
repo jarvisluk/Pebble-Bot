@@ -368,8 +368,8 @@ func TestCloneAttributionOnApprovalsAndQuestions(t *testing.T) {
 	tbMust(t, json.Unmarshal(rawApr, &aprJSON))
 	tbFailIf(t, aprJSON["taskAlias"] != "parser" || aprJSON["taskTitle"] != "@parser" || aprJSON["rippleId"] != "rpl_attr_1", "unexpected approval JSON attribution: %s", string(rawApr))
 	aprEv := drainEvent("approvals")
-	evPayload, _ := aprEv.Payload.(map[string]any)
-	if evItems, _ := evPayload["items"].([]PendingApproval); len(evItems) != 1 || evItems[0].TaskAlias != "parser" || evItems[0].TaskTitle != "@parser" || evItems[0].RippleID != "rpl_attr_1" {
+	evPayload, _ := aprEv.Payload.(ApprovalsPayload)
+	if len(evPayload.Items) != 1 || evPayload.Items[0].TaskAlias != "parser" || evPayload.Items[0].TaskTitle != "@parser" || evPayload.Items[0].RippleID != "rpl_attr_1" {
 		t.Fatalf("expected approvals SSE event with clone attribution, got %+v", aprEv.Payload)
 	}
 	taskEvs, sawTaskAttr := tbVal(store.ListBotTaskEvents(rippleClone.ID, 0, 20))(t), false
@@ -404,8 +404,8 @@ func TestCloneAttributionOnApprovalsAndQuestions(t *testing.T) {
 	tbMust(t, json.Unmarshal(rawQ, &qJSON))
 	tbFailIf(t, qJSON["taskAlias"] != "parser" || qJSON["taskTitle"] != "@parser" || qJSON["rippleId"] != "rpl_attr_1", "unexpected question JSON attribution: %s", string(rawQ))
 	qEv := drainEvent("questions")
-	qPayload, _ := qEv.Payload.(map[string]any)
-	if qItems, _ := qPayload["items"].([]PendingQuestion); len(qItems) != 1 || qItems[0].TaskAlias != "parser" || qItems[0].TaskTitle != "@parser" || qItems[0].RippleID != "rpl_attr_1" {
+	qPayload, _ := qEv.Payload.(QuestionsPayload)
+	if len(qPayload.Items) != 1 || qPayload.Items[0].TaskAlias != "parser" || qPayload.Items[0].TaskTitle != "@parser" || qPayload.Items[0].RippleID != "rpl_attr_1" {
 		t.Fatalf("expected questions SSE event with clone attribution, got %+v", qEv.Payload)
 	}
 	tbMust(t, tbDrop1(h.AnswerQuestion(gotQ.ID, map[string]any{"branch": "main"}, false, "")))

@@ -435,10 +435,8 @@ func TestCrossNodeSecretRequestSyncAndRespondEndToEnd(t *testing.T) {
 			if ev.Type != "secret_requests" {
 				continue
 			}
-			if m, ok := ev.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]hub.PendingSecretRequest); ok && len(items) == 1 {
-					seenID = items[0].ID
-				}
+			if p, ok := ev.Payload.(hub.SecretRequestsPayload); ok && len(p.Items) == 1 {
+				seenID = p.Items[0].ID
 			}
 		case <-deadline:
 			t.Fatal("timed out waiting for secret_requests SSE event on node-b")
@@ -573,10 +571,8 @@ func TestCrossNodeQuestionsAndApprovalsSyncAndReplyEndToEnd(t *testing.T) {
 			if ev.Type != "questions" {
 				continue
 			}
-			if m, ok := ev.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]hub.PendingQuestion); ok && len(items) == 1 {
-					seenQID = items[0].ID
-				}
+			if p, ok := ev.Payload.(hub.QuestionsPayload); ok && len(p.Items) == 1 {
+				seenQID = p.Items[0].ID
 			}
 		case <-qDeadline:
 			t.Fatal("timed out waiting for questions SSE event on node-b")
@@ -628,10 +624,8 @@ func TestCrossNodeQuestionsAndApprovalsSyncAndReplyEndToEnd(t *testing.T) {
 			if ev.Type != "approvals" {
 				continue
 			}
-			if m, ok := ev.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]hub.PendingApproval); ok && len(items) == 1 {
-					seenAID = items[0].ID
-				}
+			if p, ok := ev.Payload.(hub.ApprovalsPayload); ok && len(p.Items) == 1 {
+				seenAID = p.Items[0].ID
 			}
 		case <-aDeadline:
 			t.Fatal("timed out waiting for approvals SSE event on node-b")
@@ -738,10 +732,8 @@ func TestCrossNodeTakeoverSyncAndResolveEndToEnd(t *testing.T) {
 			if ev.Type != "takeover" {
 				continue
 			}
-			if m, ok := ev.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]desktop.TakeoverRequest); ok && len(items) == 1 {
-					seenID = items[0].ID
-				}
+			if p, ok := ev.Payload.(hub.TakeoverPayload); ok && len(p.Items) == 1 {
+				seenID = p.Items[0].ID
 			}
 		case <-deadline:
 			t.Fatal("timed out waiting for takeover SSE event on node-b")

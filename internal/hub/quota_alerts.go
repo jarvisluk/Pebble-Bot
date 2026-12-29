@@ -510,7 +510,7 @@ func (h *Hub) SetQuotaAlertsConfig(cfg state.QuotaAlertsConfig) error {
 		_ = h.store.SetQuotaAlertsConfig(cfg)
 	}
 	h.InvalidateAppliedPortableHashes()
-	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "quotaAlerts"}})
+	h.broadcast(Event{Type: "settings_changed", Payload: SettingsChangedPayload{Section: "quotaAlerts"}})
 	h.notifyLocalSettingsSync()
 	return nil
 }
@@ -605,7 +605,7 @@ func (h *Hub) SetPushCategories(v PushCategoriesView) (PushCategoriesView, error
 		h.push.SetCategories(cats)
 	}
 	h.InvalidateAppliedPortableHashes()
-	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "pushCategories"}})
+	h.broadcast(Event{Type: "settings_changed", Payload: SettingsChangedPayload{Section: "pushCategories"}})
 	h.notifyLocalSettingsSync()
 	return v, nil
 }

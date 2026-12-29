@@ -145,3 +145,21 @@ type APNSPayload struct {
 	Target    string  `json:"target,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
 }
+
+// ToolUseEvent is optionally implemented by strongly-typed tool_use payloads
+// so Manager can consume them directly without JSON marshal/unmarshal round-trips.
+type ToolUseEvent interface {
+	PushToolUse() (botID, tool string)
+}
+
+// TaskToolUseEvent is optionally implemented by strongly-typed task_tool_use
+// payloads so Manager can consume them directly without JSON round-trips.
+type TaskToolUseEvent interface {
+	PushTaskToolUse() (botID, taskID, tool, alias, taskAlias, title string)
+}
+
+// BotStatusEvent is optionally implemented by strongly-typed bot_status
+// payloads so Manager can consume them directly without JSON round-trips.
+type BotStatusEvent interface {
+	PushBotStatus() (id, name, avatar, color, status string, busy, isBusy, running bool, queued int)
+}

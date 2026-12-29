@@ -1566,7 +1566,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 		}
 		h.stageGen[rem.botID]++
 		h.stageMu.Unlock()
-		h.broadcast(Event{Type: "bot_deleted", BotID: rem.botID, Payload: map[string]any{"id": rem.botID}})
+		h.broadcast(Event{Type: "bot_deleted", BotID: rem.botID, Payload: BotDeletedPayload{ID: rem.botID}})
 	}
 	for _, id := range permChangedBots {
 		h.CancelApprovalsByBot(id)
@@ -1653,7 +1653,7 @@ func (h *Hub) applyPortableBundleInternal(bundle config.PortableBundle, opts con
 			}
 		}
 		if projectsChanged {
-			h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"action": "synced"}})
+			h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{Action: "synced"}})
 			h.wakeProjectSyncLoop()
 		}
 		if bundle.MeshSchedule != nil && cfgSnap != nil {

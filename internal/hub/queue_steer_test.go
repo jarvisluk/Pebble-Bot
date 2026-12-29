@@ -936,8 +936,8 @@ func TestSteerCheckpointPersistsStreamedProseAsAssistantAndAnchorsLiveTurn(t *te
 		select {
 		case ev := <-evCh:
 			if ev.Type == "turn_steered" && ev.BotID == "alpha" {
-				if payload, ok := ev.Payload.(map[string]any); ok {
-					if payload["afterMessageId"] == steerRec.MessageID && payload["turnId"] == stAfter[0].LiveTurn.TurnID {
+				if payload, ok := ev.Payload.(TurnSteeredPayload); ok {
+					if payload.AfterMessageID == steerRec.MessageID && payload.TurnID == stAfter[0].LiveTurn.TurnID {
 						sawSteeredEvt = true
 					}
 				}

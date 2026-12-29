@@ -545,16 +545,12 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				if checkpointed || ensured || anchored {
 					h.emitStatus(lane)
 				}
-				steerPayload := map[string]any{"botId": botID, "messageId": userMsg.ID, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}
+				steerPayload := TurnSteeredPayload{BotID: botID, MessageID: userMsg.ID, SessionID: sessID, Turn: turnNum, Text: userMsg.Text}
 				if lt := lane.liveTurnSnapshot(); lt != nil {
-					if lt.TurnID != "" {
-						steerPayload["turnId"] = lt.TurnID
-					}
-					if lt.AfterMessageID != "" {
-						steerPayload["afterMessageId"] = lt.AfterMessageID
-					}
+					steerPayload.TurnID = lt.TurnID
+					steerPayload.AfterMessageID = lt.AfterMessageID
 					if lt.StartedAt > 0 {
-						steerPayload["startedAt"] = lt.StartedAt
+						steerPayload.StartedAt = lt.StartedAt
 					}
 				}
 				h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: steerPayload})
@@ -831,16 +827,12 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 			h.SetLiveTurnAfterMessageID(lane, userMsg.ID)
 		}
 		h.emitStatus(lane)
-		steerPayload := map[string]any{"botId": botID, "messageId": userMsg.ID, "queueItemId": target.id, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}
+		steerPayload := TurnSteeredPayload{BotID: botID, MessageID: userMsg.ID, QueueItemID: target.id, SessionID: sessID, Turn: turnNum, Text: userMsg.Text}
 		if lt := lane.liveTurnSnapshot(); lt != nil {
-			if lt.TurnID != "" {
-				steerPayload["turnId"] = lt.TurnID
-			}
-			if lt.AfterMessageID != "" {
-				steerPayload["afterMessageId"] = lt.AfterMessageID
-			}
+			steerPayload.TurnID = lt.TurnID
+			steerPayload.AfterMessageID = lt.AfterMessageID
 			if lt.StartedAt > 0 {
-				steerPayload["startedAt"] = lt.StartedAt
+				steerPayload.StartedAt = lt.StartedAt
 			}
 		}
 		h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: steerPayload})
@@ -1150,7 +1142,7 @@ func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int6
 			}
 			h.hydrateTaskLiveState(&task)
 			h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
-			h.broadcast(Event{Type: "turn_steered", BotID: task.BotID, Payload: map[string]any{"botId": task.BotID, "taskId": task.ID, "queueItemId": itemID, "text": p.Text}})
+			h.broadcast(Event{Type: "turn_steered", BotID: task.BotID, Payload: TurnSteeredPayload{BotID: task.BotID, TaskID: task.ID, QueueItemID: itemID, Text: p.Text}})
 			h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 			return &task, SendReceipt{AppliedMode: AppliedDeliverySteered}, nil
 		}

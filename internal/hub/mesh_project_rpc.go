@@ -256,7 +256,7 @@ func (s *meshProjectRPCServer) rpcProjectAttach(ctx context.Context, raw json.Ra
 		return meshProjectErrorResult(err)
 	}
 	projectID := strings.TrimSpace(args.ProjectID)
-	s.hub.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": projectID, "action": "attached"}})
+	s.hub.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: projectID, Action: "attached"}})
 	s.hub.wakeProjectSyncLoop()
 	b, err := json.Marshal(resp)
 	if err != nil {
@@ -291,7 +291,7 @@ func (s *meshProjectRPCServer) rpcProjectCheckout(ctx context.Context, raw json.
 		return meshProjectErrorResult(err)
 	}
 	projectID := strings.TrimSpace(args.ProjectID)
-	s.hub.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": projectID, "action": "checked_out"}})
+	s.hub.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: projectID, Action: "checked_out"}})
 	s.hub.wakeProjectSyncLoop()
 	b, err := json.Marshal(resp)
 	if err != nil {

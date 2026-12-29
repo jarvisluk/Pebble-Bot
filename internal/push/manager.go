@@ -693,7 +693,9 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		Running bool   `json:"running"`
 		Queued  int    `json:"queued"`
 	}
-	if !decodePayload(payload, &st) {
+	if ev, ok := payload.(BotStatusEvent); ok {
+		st.ID, st.Name, st.Avatar, st.Color, st.Status, st.Busy, st.IsBusy, st.Running, st.Queued = ev.PushBotStatus()
+	} else if !decodePayload(payload, &st) {
 		return
 	}
 	if botID = cmp.Or(botID, st.ID); botID == "" {
@@ -782,8 +784,18 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		Output       string `json:"output"`
 		Error        string `json:"error"`
 	}
-	if !decodePayload(payload, &t) {
-		return
+	switch p := payload.(type) {
+	case state.BotTask:
+		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.Output, p.Error
+	case *state.BotTask:
+		if p == nil {
+			return
+		}
+		t.ID, t.BotID, t.Kind, t.ReplyToBotID, t.Status, t.Alias, t.Title, t.Delivery, t.Output, t.Error = p.ID, p.BotID, p.Kind, p.ReplyToBotID, p.Status, p.Alias, p.Title, p.Delivery, p.Output, p.Error
+	default:
+		if !decodePayload(payload, &t) {
+			return
+		}
 	}
 	taskID := strings.TrimSpace(t.ID)
 	zzSet(taskID == "", &taskID, strings.TrimSpace(t.TaskID))
@@ -955,7 +967,9 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 		TaskAlias string `json:"taskAlias"`
 		Title     string `json:"title"`
 	}
-	if !decodePayload(payload, &p) {
+	if ev, ok := payload.(TaskToolUseEvent); ok {
+		p.BotID, p.TaskID, p.Tool, p.Alias, p.TaskAlias, p.Title = ev.PushTaskToolUse()
+	} else if !decodePayload(payload, &p) {
 		return
 	}
 	botID = strings.TrimSpace(botID)
@@ -1021,7 +1035,9 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 		BotID string `json:"botId"`
 		Tool  string `json:"tool"`
 	}
-	if !decodePayload(payload, &p) {
+	if ev, ok := payload.(ToolUseEvent); ok {
+		p.BotID, p.Tool = ev.PushToolUse()
+	} else if !decodePayload(payload, &p) {
 		return
 	}
 	if botID = cmp.Or(botID, p.BotID); botID == "" {

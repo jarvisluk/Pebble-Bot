@@ -1018,7 +1018,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	h.lanesMu.Unlock()
 	if h.store != nil {
 		if removed, _ := h.store.DeleteTrashedBot(bot.ID); removed {
-			h.broadcast(Event{Type: "bot_trash_updated", BotID: bot.ID, Payload: map[string]any{"id": bot.ID, "action": "replaced"}})
+			h.broadcast(Event{Type: "bot_trash_updated", BotID: bot.ID, Payload: BotTrashUpdatedPayload{ID: bot.ID, Action: "replaced"}})
 			h.recordMeshBotTrashClearedToEventLog(bot.ID, "replaced")
 		}
 	}

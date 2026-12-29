@@ -302,8 +302,8 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	}
 	h.stageGen[botID]++
 	h.stageMu.Unlock()
-	h.broadcast(Event{Type: "bot_deleted", BotID: botID, Payload: map[string]any{"id": botID, "trashed": true}})
-	h.broadcast(Event{Type: "bot_trash_updated", BotID: botID, Payload: map[string]any{"id": botID, "action": "trashed"}})
+	h.broadcast(Event{Type: "bot_deleted", BotID: botID, Payload: BotDeletedPayload{ID: botID, Trashed: true}})
+	h.broadcast(Event{Type: "bot_trash_updated", BotID: botID, Payload: BotTrashUpdatedPayload{ID: botID, Action: "trashed"}})
 	if pinnedChanged {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
@@ -430,7 +430,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	h.InvalidateBotCommandsCache(id)
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{Type: "bot_created", BotID: id, Payload: st})
-	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "restored"}})
+	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: BotTrashUpdatedPayload{ID: id, Action: "restored"}})
 	h.notifySchedulesChanged()
 	h.SyncPortableMetaSnapshotForBot(id)
 	h.notifyLocalSyncChange("portable", "")
@@ -514,7 +514,7 @@ func (h *Hub) PurgeTrashedBot(botID string) error {
 		return err
 	}
 	h.recordMeshBotTrashClearedToEventLog(id, "purged")
-	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "purged"}})
+	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: BotTrashUpdatedPayload{ID: id, Action: "purged"}})
 	return nil
 }
 func (h *Hub) PurgeExpiredTrashedBots(now time.Time) int {

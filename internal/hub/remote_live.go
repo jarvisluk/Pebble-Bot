@@ -1129,7 +1129,7 @@ func (h *Hub) broadcastMergedSecretsLocal() {
 	localItems := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
 	merged := h.mergeRemoteSecrets(localItems, "")
-	h.BroadcastLocalSSE("secret_requests", "", map[string]any{"items": merged})
+	h.BroadcastLocalSSE("secret_requests", "", SecretRequestsPayload{Items: merged})
 }
 
 func (h *Hub) ApplyRemoteQuestions(originHost string, items []PendingQuestion) {
@@ -1156,7 +1156,7 @@ func (h *Hub) broadcastMergedQuestionsLocal() {
 	localItems := h.listQuestionsLocked("")
 	h.questionsMu.Unlock()
 	merged := h.mergeRemoteQuestions(localItems, "")
-	h.BroadcastLocalSSE("questions", "", map[string]any{"items": merged})
+	h.BroadcastLocalSSE("questions", "", QuestionsPayload{Items: merged})
 }
 
 func (h *Hub) ApplyRemoteApprovals(originHost string, items []PendingApproval) {
@@ -1183,7 +1183,7 @@ func (h *Hub) broadcastMergedApprovalsLocal() {
 	localItems := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
 	merged := h.mergeRemoteApprovals(localItems, "")
-	h.BroadcastLocalSSE("approvals", "", map[string]any{"items": merged})
+	h.BroadcastLocalSSE("approvals", "", ApprovalsPayload{Items: merged})
 }
 
 func (h *Hub) ListTakeovers() []desktop.TakeoverRequest {
@@ -1212,9 +1212,9 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 	if items == nil {
 		items = []desktop.TakeoverRequest{}
 	}
-	h.notifyLocalLiveEvent(Event{Type: "takeover", Payload: map[string]any{"items": items}})
+	h.notifyLocalLiveEvent(Event{Type: "takeover", Payload: TakeoverPayload{Items: items}})
 	merged := h.mergeRemoteTakeovers(items)
-	h.BroadcastLocalSSE("takeover", "", map[string]any{"items": merged})
+	h.BroadcastLocalSSE("takeover", "", TakeoverPayload{Items: merged})
 	h.notifyDrainState()
 }
 
@@ -1243,7 +1243,7 @@ func (h *Hub) broadcastMergedTakeoversLocal() {
 		localItems = h.desktop.ListTakeovers()
 	}
 	merged := h.mergeRemoteTakeovers(localItems)
-	h.BroadcastLocalSSE("takeover", "", map[string]any{"items": merged})
+	h.BroadcastLocalSSE("takeover", "", TakeoverPayload{Items: merged})
 }
 
 func (h *Hub) touchRemoteBotLiveTTL(botID, origin string) {

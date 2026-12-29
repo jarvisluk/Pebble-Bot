@@ -423,9 +423,9 @@ func (h *Hub) broadcastSecrets(items []PendingSecretRequest) {
 	if items == nil {
 		items = []PendingSecretRequest{}
 	}
-	h.notifyLocalLiveEvent(Event{Type: "secret_requests", Payload: map[string]any{"items": items}})
+	h.notifyLocalLiveEvent(Event{Type: "secret_requests", Payload: SecretRequestsPayload{Items: items}})
 	merged := h.mergeRemoteSecrets(items, "")
-	h.BroadcastLocalSSE("secret_requests", "", map[string]any{"items": merged})
+	h.BroadcastLocalSSE("secret_requests", "", SecretRequestsPayload{Items: merged})
 	h.notifyDrainState()
 }
 func (h *Hub) hasPendingSecretForTask(taskID string) bool {

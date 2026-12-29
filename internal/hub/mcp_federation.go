@@ -986,7 +986,7 @@ func (h *Hub) UpdateGlobalMCPPolicy(allow, deny []string) error {
 	h.lanesMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 	h.InvalidateMCPCatalogCache()
-	h.broadcast(Event{Type: "settings_changed", Payload: map[string]any{"section": "mcp"}})
+	h.broadcast(Event{Type: "settings_changed", Payload: SettingsChangedPayload{Section: "mcp"}})
 	h.notifyLocalSettingsSync()
 	return nil
 }

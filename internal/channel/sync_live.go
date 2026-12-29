@@ -330,34 +330,55 @@ func (s *HTTPServer) enqueueLiveSyncEvent(evt hub.Event) {
 		}
 		ev = liveSyncEvent{Type: "bot_status", BotID: botID, Payload: raw, hasActive: true, active: botActive}
 	} else {
-		raw, err := json.Marshal(evt.Payload)
+		raw, err := hub.MarshalEventPayloadJSON(evt.Payload)
 		if err != nil {
 			return
 		}
 		ev = liveSyncEvent{Type: evt.Type, BotID: botID, Payload: raw}
-		if evt.Type == "tool_use" || evt.Type == "turn_chunk" || evt.Type == "turn_plan" || evt.Type == "task_created" || evt.Type == "task_updated" {
+		switch evt.Type {
+		case "tool_use", "turn_chunk", "turn_plan", "task_created", "task_updated":
 			scheduleBeat = true
-		} else if evt.Type == "secret_requests" {
-			if m, ok := evt.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]hub.PendingSecretRequest); ok && len(items) > 0 {
+		case "secret_requests":
+			switch p := evt.Payload.(type) {
+			case hub.SecretRequestsPayload:
+				scheduleBeat = len(p.Items) > 0
+			case *hub.SecretRequestsPayload:
+				scheduleBeat = p != nil && len(p.Items) > 0
+			case map[string]any:
+				if items, ok := p["items"].([]hub.PendingSecretRequest); ok && len(items) > 0 {
 					scheduleBeat = true
 				}
 			}
-		} else if evt.Type == "questions" {
-			if m, ok := evt.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]hub.PendingQuestion); ok && len(items) > 0 {
+		case "questions":
+			switch p := evt.Payload.(type) {
+			case hub.QuestionsPayload:
+				scheduleBeat = len(p.Items) > 0
+			case *hub.QuestionsPayload:
+				scheduleBeat = p != nil && len(p.Items) > 0
+			case map[string]any:
+				if items, ok := p["items"].([]hub.PendingQuestion); ok && len(items) > 0 {
 					scheduleBeat = true
 				}
 			}
-		} else if evt.Type == "approvals" {
-			if m, ok := evt.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]hub.PendingApproval); ok && len(items) > 0 {
+		case "approvals":
+			switch p := evt.Payload.(type) {
+			case hub.ApprovalsPayload:
+				scheduleBeat = len(p.Items) > 0
+			case *hub.ApprovalsPayload:
+				scheduleBeat = p != nil && len(p.Items) > 0
+			case map[string]any:
+				if items, ok := p["items"].([]hub.PendingApproval); ok && len(items) > 0 {
 					scheduleBeat = true
 				}
 			}
-		} else if evt.Type == "takeover" {
-			if m, ok := evt.Payload.(map[string]any); ok {
-				if items, ok := m["items"].([]desktop.TakeoverRequest); ok && len(items) > 0 {
+		case "takeover":
+			switch p := evt.Payload.(type) {
+			case hub.TakeoverPayload:
+				scheduleBeat = len(p.Items) > 0
+			case *hub.TakeoverPayload:
+				scheduleBeat = p != nil && len(p.Items) > 0
+			case map[string]any:
+				if items, ok := p["items"].([]desktop.TakeoverRequest); ok && len(items) > 0 {
 					scheduleBeat = true
 				}
 			}

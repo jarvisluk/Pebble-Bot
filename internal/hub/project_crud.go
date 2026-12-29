@@ -769,7 +769,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 	}
 	h.SyncPortableMetaSnapshotForProject(proj.ID)
 	h.notifyLocalSyncChange("portable", "")
-	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "created"}})
+	h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: proj.ID, Action: "created"}})
 	h.wakeProjectSyncLoop()
 	return h.GetProject(ctx, proj.ID)
 }
@@ -941,7 +941,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	h.SyncPortableMetaSnapshot()
 	h.notifyLocalSyncChange("portable", "")
 	h.broadcastProjectPolicyToNodes(ctx, updated, "config", "", nil)
-	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": pid, "action": "updated"}})
+	h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: pid, Action: "updated"}})
 	h.wakeProjectSyncLoop()
 	return h.GetProject(ctx, pid)
 }
@@ -1023,7 +1023,7 @@ func (h *Hub) removeProjectInternal(_ context.Context, pid string, deleteMirror 
 	h.RecordProjectDeletionTombstone(pid)
 	h.SyncPortableMetaSnapshot()
 	h.notifyLocalSyncChange("portable", "")
-	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": pid, "action": "deleted"}})
+	h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: pid, Action: "deleted"}})
 	return nil
 }
 
@@ -1279,7 +1279,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		ExpectedRoot:       proj.RootCommit,
 	})
 	h.recordMountSync(proj.ID, execNode.NodeID(), wsPath, branch, dirty, syncErr)
-	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "attached"}})
+	h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: proj.ID, Action: "attached"}})
 	h.wakeProjectSyncLoop()
 	view, err := h.GetProject(ctx, proj.ID)
 	if err != nil {
@@ -1344,7 +1344,7 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 		if out.Checkout != nil && out.Checkout.RootCommit != "" && proj.RootCommit == "" {
 			_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{IsGit: true, RootCommit: out.Checkout.RootCommit, DefaultBranch: out.Checkout.CurrentBranch})
 		}
-		h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "checked_out"}})
+		h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: proj.ID, Action: "checked_out"}})
 		h.wakeProjectSyncLoop()
 		return &ProjectCheckoutResponse{CheckoutResult: *out.Checkout, WorkspaceID: out.WorkspaceID, NodeID: execNode.NodeID()}, nil
 	}
@@ -1359,7 +1359,7 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 			CurrentBranch: out.Checkout.CurrentBranch,
 		})
 	}
-	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "checked_out"}})
+	h.broadcast(Event{Type: "projects_changed", Payload: ProjectsChangedPayload{ProjectID: proj.ID, Action: "checked_out"}})
 	return &ProjectCheckoutResponse{CheckoutResult: *out.Checkout, WorkspaceID: out.WorkspaceID, NodeID: execNode.NodeID()}, nil
 }
 
