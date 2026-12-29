@@ -406,25 +406,68 @@ func (p AggregatorPolicy) AllowsServer(serverName string) bool {
 // AllowsServerConfig checks allow/deny rules across all canonical identifiers of a
 // server (serverID, serverName, and endpointKey). Any deny match wins globally.
 func (p AggregatorPolicy) AllowsServerConfig(serverID, serverName, endpointKey string) bool {
-	ids := make([]string, 0, 3)
-	for _, raw := range []string{serverID, serverName, endpointKey} {
-		if clean := strings.ToLower(strings.TrimSpace(raw)); clean != "" {
-			if isSelfServerName(clean) {
-				return false
-			}
-			if !slices.Contains(ids, clean) {
-				ids = append(ids, clean)
+	var idBuf [3]string
+	idLen := 0
+	for i := 0; i < 3; i++ {
+		var raw string
+		switch i {
+		case 0:
+			raw = serverID
+		case 1:
+			raw = serverName
+		default:
+			raw = endpointKey
+		}
+		clean := strings.ToLower(strings.TrimSpace(raw))
+		if clean == "" {
+			continue
+		}
+		if isSelfServerName(clean) {
+			return false
+		}
+		dup := false
+		for j := 0; j < idLen; j++ {
+			if idBuf[j] == clean {
+				dup = true
+				break
 			}
 		}
+		if !dup {
+			idBuf[idLen] = clean
+			idLen++
+		}
 	}
-	if len(ids) == 0 {
+	if idLen == 0 {
 		return false
 	}
+	ids := idBuf[:idLen]
 	if !p.DefaultAllow && len(p.Allow) == 0 {
 		return false
 	}
+	if cp := p.compiled; cp != nil && p.DefaultAllow && len(p.Allow) == 0 && !cp.hasDynamicDeny {
+		if cp.denyAll {
+			return false
+		}
+		if cp.denyServers != nil {
+			for _, id := range ids {
+				if _, ok := cp.denyServers[id]; ok {
+					return false
+				}
+				if !isLowerIdentASCII(id) && !isMCPEndpointKey(id) {
+					san := strings.ToLower(sanitizeMCPIdent(id))
+					if _, ok := cp.denyServers[san]; ok {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
 	for _, id := range ids {
-		san := strings.ToLower(sanitizeMCPIdent(id))
+		san := id
+		if !isLowerIdentASCII(id) {
+			san = strings.ToLower(sanitizeMCPIdent(id))
+		}
 		for _, pat := range p.Deny {
 			if pat == "*" || pat == id || pat == id+":*" || pat == id+"__*" || pat == externalToolPrefix+san+"__*" {
 				return false
@@ -435,7 +478,10 @@ func (p AggregatorPolicy) AllowsServerConfig(serverID, serverName, endpointKey s
 		return true
 	}
 	for _, id := range ids {
-		san := strings.ToLower(sanitizeMCPIdent(id))
+		san := id
+		if !isLowerIdentASCII(id) {
+			san = strings.ToLower(sanitizeMCPIdent(id))
+		}
 		for _, pat := range p.Allow {
 			if pat == "*" || pat == id || strings.HasPrefix(pat, id+":") || strings.HasPrefix(pat, id+"__") || strings.HasPrefix(pat, externalToolPrefix+san+"__") {
 				return true
@@ -1529,7 +1575,7 @@ type Aggregator struct {
 	timeout time.Duration
 
 	listMu  sync.Mutex
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	clients map[string]upstreamMCPClient
 	routes  map[string]externalToolRoute
 	cached  []externalToolEntry
@@ -1731,24 +1777,32 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	if a == nil {
 		return nil
 	}
-	a.mu.Lock()
+	a.mu.RLock()
+	if a.closed {
+		a.mu.RUnlock()
+		return nil
+	}
 	if a.listed {
-		out := slices.Clone(a.cached)
-		a.mu.Unlock()
+		out := a.cached
+		a.mu.RUnlock()
 		return out
 	}
-	a.mu.Unlock()
+	a.mu.RUnlock()
 
 	a.listMu.Lock()
 	defer a.listMu.Unlock()
 
-	a.mu.Lock()
-	if a.listed || a.closed {
-		out := slices.Clone(a.cached)
-		a.mu.Unlock()
+	a.mu.RLock()
+	if a.closed {
+		a.mu.RUnlock()
+		return nil
+	}
+	if a.listed {
+		out := a.cached
+		a.mu.RUnlock()
 		return out
 	}
-	a.mu.Unlock()
+	a.mu.RUnlock()
 
 	names := a.ServerNames()
 	perServer := make([][]externalToolEntry, len(names))
@@ -1826,10 +1880,14 @@ func (a *Aggregator) ensureListed(ctx context.Context) []externalToolEntry {
 	})
 
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return nil
+	}
 	a.routes = routes
 	a.cached = entries
 	a.listed = true
-	out := slices.Clone(a.cached)
+	out := a.cached
 	a.mu.Unlock()
 	return out
 }
@@ -1850,18 +1908,18 @@ func (a *Aggregator) HasTool(ctx context.Context, name string) bool {
 	if a == nil || !isExternalToolName(name) {
 		return false
 	}
-	a.mu.Lock()
+	a.mu.RLock()
 	_, ok := a.routes[name]
 	listed := a.listed
-	a.mu.Unlock()
+	a.mu.RUnlock()
 	if ok {
 		return true
 	}
 	if !listed {
 		_ = a.ensureListed(ctx)
-		a.mu.Lock()
+		a.mu.RLock()
 		_, ok = a.routes[name]
-		a.mu.Unlock()
+		a.mu.RUnlock()
 	}
 	return ok
 }
@@ -1874,15 +1932,15 @@ func (a *Aggregator) CallToolWithChain(ctx context.Context, namespacedName strin
 	if a == nil {
 		return "no external MCP servers are configured or permitted", true
 	}
-	a.mu.Lock()
+	a.mu.RLock()
 	route, ok := a.routes[namespacedName]
 	listed := a.listed
-	a.mu.Unlock()
+	a.mu.RUnlock()
 	if !ok && !listed {
 		_ = a.ensureListed(ctx)
-		a.mu.Lock()
+		a.mu.RLock()
 		route, ok = a.routes[namespacedName]
-		a.mu.Unlock()
+		a.mu.RUnlock()
 	}
 	if !ok {
 		return fmt.Sprintf("unknown or disallowed external tool %q", namespacedName), true
@@ -2005,13 +2063,39 @@ func (c *stdioUpstreamClient) notify(method string) error {
 	return err
 }
 
+type upstreamRPCRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int64  `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+func parseRPCInt64ID(raw json.RawMessage) (int64, bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || (len(b) == 4 && b[0] == 'n' && b[1] == 'u' && b[2] == 'l' && b[3] == 'l') {
+		return 0, false
+	}
+	var v int64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			var got int64
+			if json.Unmarshal(b, &got) != nil {
+				return 0, false
+			}
+			return got, true
+		}
+		v = v*10 + int64(c-'0')
+	}
+	return v, true
+}
+
 func (c *stdioUpstreamClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
-	payload, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
+	payload, err := json.Marshal(upstreamRPCRequest{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
 	})
 	if err != nil {
 		return nil, err
@@ -2056,8 +2140,7 @@ func (c *stdioUpstreamClient) rpc(ctx context.Context, method string, params any
 				// Ignore server-initiated notifications.
 				continue
 			}
-			var gotID int64
-			if json.Unmarshal(resp.ID, &gotID) != nil || gotID != id {
+			if gotID, ok := parseRPCInt64ID(resp.ID); !ok || gotID != id {
 				continue
 			}
 			if resp.Error != nil {
@@ -2161,11 +2244,11 @@ func newHTTPUpstreamClient(ctx context.Context, name string, cfg HostMCPServerCo
 
 func (c *httpUpstreamClient) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
-	body, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
+	body, err := json.Marshal(upstreamRPCRequest{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
 	})
 	if err != nil {
 		return nil, err
@@ -2230,7 +2313,16 @@ func extractJSONFromHTTPBody(raw []byte, contentType string) []byte {
 		return trimmed
 	}
 	var lastData []byte
-	for _, line := range bytes.Split(trimmed, []byte("\n")) {
+	rem := trimmed
+	for len(rem) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			line = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
 		l := bytes.TrimSpace(line)
 		if after, ok := bytes.CutPrefix(l, []byte("data:")); ok {
 			d := bytes.TrimSpace(after)

@@ -73,7 +73,7 @@ type RemoteMCPProvider interface {
 // CatalogCache caches mcp.catalog responses for a lightweight TTL window.
 type CatalogCache struct {
 	ttl       time.Duration
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	entries   []RemoteMCPToolEntry
 	fetched   time.Time
 	expiresAt time.Time
@@ -87,12 +87,12 @@ func NewCatalogCache(ttl time.Duration) *CatalogCache {
 	return &CatalogCache{ttl: ttl, nowFn: time.Now}
 }
 
-func (c *CatalogCache) Get() ([]RemoteMCPToolEntry, bool) {
+func (c *CatalogCache) getReadOnly() ([]RemoteMCPToolEntry, bool) {
 	if c == nil {
 		return nil, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	if c.fetched.IsZero() {
 		return nil, false
 	}
@@ -104,7 +104,15 @@ func (c *CatalogCache) Get() ([]RemoteMCPToolEntry, bool) {
 	} else if now.Sub(c.fetched) > c.ttl {
 		return nil, false
 	}
-	return slices.Clone(c.entries), true
+	return c.entries, true
+}
+
+func (c *CatalogCache) Get() ([]RemoteMCPToolEntry, bool) {
+	entries, ok := c.getReadOnly()
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(entries), true
 }
 
 func (c *CatalogCache) Set(entries []RemoteMCPToolEntry) {
@@ -246,17 +254,20 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 	if strings.TrimSpace(localNodeID) == "" {
 		localNodeID = localNodeIDDefault
 	}
-	groups := make(map[string][]federatedCandidate, len(localEntries)+len(remoteEntries))
-	var groupOrder []string
+	capHint := len(localEntries) + len(remoteEntries)
+	groupIndex := make(map[string]int, capHint)
+	groupCands := make([][]federatedCandidate, 0, capHint)
 	add := func(c federatedCandidate) {
 		if strings.TrimSpace(c.remoteName) == "" {
 			return
 		}
 		k := c.dedupKey()
-		if _, exists := groups[k]; !exists {
-			groupOrder = append(groupOrder, k)
+		if idx, exists := groupIndex[k]; exists {
+			groupCands[idx] = append(groupCands[idx], c)
+			return
 		}
-		groups[k] = append(groups[k], c)
+		groupIndex[k] = len(groupCands)
+		groupCands = append(groupCands, []federatedCandidate{c})
 	}
 
 	for _, e := range localEntries {
@@ -324,62 +335,68 @@ func resolveFederatedTools(localEntries []externalToolEntry, remoteEntries []Rem
 	}
 
 	// Count distinct entries per (serverName, remoteName) to detect multi-identity or per-node collisions.
-	collisionCounts := make(map[string]int, len(groupOrder))
-	hasUnmergedImplicit := make(map[string]bool, len(groupOrder))
-	for _, k := range groupOrder {
-		cands := groups[k]
+	srKeys := make([]string, len(groupCands))
+	collisionCounts := make(map[string]int, len(groupCands))
+	hasUnmergedImplicit := make(map[string]bool)
+	for i, cands := range groupCands {
 		if len(cands) == 0 {
 			continue
 		}
 		srKey := strings.ToLower(cands[0].serverName) + "::" + strings.ToLower(cands[0].remoteName)
+		srKeys[i] = srKey
 		collisionCounts[srKey]++
 		if !cands[0].hasExplicitIdentity {
 			hasUnmergedImplicit[srKey] = true
 		}
 	}
 
-	routes := make([]federatedToolRoute, 0, len(groupOrder))
-	usedKeys := make(map[string]struct{}, len(groupOrder))
-	for _, k := range groupOrder {
-		cands := groups[k]
+	routes := make([]federatedToolRoute, 0, len(groupCands))
+	usedKeys := make(map[string]struct{}, len(groupCands))
+	for i, cands := range groupCands {
 		if len(cands) == 0 {
 			continue
 		}
-		slices.SortFunc(cands, func(a, b federatedCandidate) int {
-			if a.isLocal != b.isLocal {
-				if a.isLocal {
-					return -1
-				}
-				return 1
-			}
-			if a.online != b.online {
-				if a.online {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Compare(a.nodeID, b.nodeID)
-		})
-
-		availSet := make(map[string]struct{}, len(cands))
 		var availNodes []string
-		onlineSet := make(map[string]struct{}, len(cands))
 		var onlineNodes []string
-		for _, c := range cands {
-			if _, seen := availSet[c.nodeID]; !seen {
-				availSet[c.nodeID] = struct{}{}
-				availNodes = append(availNodes, c.nodeID)
+		if len(cands) == 1 {
+			availNodes = []string{cands[0].nodeID}
+			if cands[0].online {
+				onlineNodes = availNodes
 			}
-			if c.online {
-				if _, seen := onlineSet[c.nodeID]; !seen {
-					onlineSet[c.nodeID] = struct{}{}
-					onlineNodes = append(onlineNodes, c.nodeID)
+		} else {
+			slices.SortFunc(cands, func(a, b federatedCandidate) int {
+				if a.isLocal != b.isLocal {
+					if a.isLocal {
+						return -1
+					}
+					return 1
+				}
+				if a.online != b.online {
+					if a.online {
+						return -1
+					}
+					return 1
+				}
+				return cmp.Compare(a.nodeID, b.nodeID)
+			})
+			availSet := make(map[string]struct{}, len(cands))
+			onlineSet := make(map[string]struct{}, len(cands))
+			for _, c := range cands {
+				if _, seen := availSet[c.nodeID]; !seen {
+					availSet[c.nodeID] = struct{}{}
+					availNodes = append(availNodes, c.nodeID)
+				}
+				if c.online {
+					if _, seen := onlineSet[c.nodeID]; !seen {
+						onlineSet[c.nodeID] = struct{}{}
+						onlineNodes = append(onlineNodes, c.nodeID)
+					}
 				}
 			}
 		}
 
 		primary := cands[0]
-		srKey := strings.ToLower(primary.serverName) + "::" + strings.ToLower(primary.remoteName)
+		srKey := srKeys[i]
 		isMulti := collisionCounts[srKey] > 1
 		includeNode := isMulti && hasUnmergedImplicit[srKey] && !primary.hasExplicitIdentity
 		multiID := isMulti && primary.hasExplicitIdentity
@@ -509,7 +526,7 @@ func (s *Server) listFederatedTools(ctx context.Context) []federatedToolRoute {
 	}
 	var remote []RemoteMCPToolEntry
 	if s.remoteMCP != nil {
-		if cached, ok := s.catalogCache.Get(); ok {
+		if cached, ok := s.catalogCache.getReadOnly(); ok {
 			remote = cached
 		} else if r, err := s.remoteMCP.ListRemoteTools(ctx); err == nil {
 			remote = r
@@ -612,7 +629,7 @@ func (s *Server) callFederatedTool(ctx context.Context, target, targetNodeID, ta
 	if targetNodeID != "" && !strings.EqualFold(targetNodeID, matched.nodeID) {
 		if s.remoteMCP != nil {
 			var remoteEntries []RemoteMCPToolEntry
-			if cached, ok := s.catalogCache.Get(); ok {
+			if cached, ok := s.catalogCache.getReadOnly(); ok {
 				remoteEntries = cached
 			} else {
 				remoteEntries, _ = s.remoteMCP.ListRemoteTools(ctx)
