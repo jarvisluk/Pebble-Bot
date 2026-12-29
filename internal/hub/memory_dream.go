@@ -111,7 +111,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 		if ctx.Err() != nil || h.IsDraining() {
 			return
 		}
-		res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts)
+		res.ProjectResults = h.runProjectDreamsForBot(ctx, bot, bgConfigured, minNew, force)
 	}()
 	if !force && msgCount < minNew && len(compactionBlocks) == 0 {
 		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d) and no new compaction blocks", msgCount, minNew)
@@ -222,10 +222,6 @@ func (h *Hub) runProjectDreamsForBot(
 	bgConfigured bool,
 	minNew int,
 	force bool,
-	maxRowID int64,
-	lastSessID string,
-	sessionIDs []string,
-	excerpts []string,
 ) []ProjectDreamResult {
 	if bot.PrivateSessions {
 		h.logCacheDiag("info", "memory_dream_project_skipped", map[string]string{
@@ -246,7 +242,7 @@ func (h *Hub) runProjectDreamsForBot(
 	}
 	results := make([]ProjectDreamResult, 0, len(projIDs))
 	for _, pid := range projIDs {
-		results = append(results, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force, maxRowID, lastSessID, sessionIDs, excerpts))
+		results = append(results, h.runProjectDreamPass(ctx, bot, pid, bgConfigured, minNew, force))
 	}
 	return results
 }
@@ -400,10 +396,6 @@ func (h *Hub) runProjectDreamPass(
 	bgConfigured bool,
 	minNew int,
 	force bool,
-	maxRowID int64,
-	lastSessID string,
-	sessionIDs []string,
-	excerpts []string,
 ) ProjectDreamResult {
 	res := ProjectDreamResult{ProjectID: projectID}
 	if bot.PrivateSessions {
@@ -600,7 +592,7 @@ func (h *Hub) applyProjectDreamPlan(ctx context.Context, projectID string, plan 
 				continue
 			}
 			title := memory.DeriveTitle(op.Title, op.Text)
-			if h.memory.IsDismissed(ctx, memory.ScopeProject, "", title, op.Text) {
+			if h.memory.IsDismissed(ctx, memory.ScopeProject, projectID, title, op.Text) {
 				res.Blocked++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD %q: matches dismissed memory", title))
 				continue
