@@ -55,6 +55,7 @@ func newDelayedMCPServer(t testing.TB, toolName string, delay time.Duration, lis
 }
 
 func TestAggregatorParallelEnsureListedAndSingleflight(t *testing.T) {
+	t.Parallel()
 	const numServers = 4
 	const perServerDelay = 80 * time.Millisecond
 	servers := make(map[string]HostMCPServerConfig, numServers)

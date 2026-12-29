@@ -131,6 +131,7 @@ func TestLoadHostMCPServersFiveSourcesAndCorruptSkip(t *testing.T) {
 }
 
 func TestDefaultAllowPolicyAndDenyWins(t *testing.T) {
+	t.Parallel()
 	def := NewDefaultAllowAggregatorPolicy(nil, []string{"github__delete_repo"})
 	if !def.HasRules() || !def.AllowsServer("github") || !def.AllowsTool("github", "list_issues") {
 		t.Fatalf("default-allow policy should allow non-denied external servers/tools")
@@ -144,6 +145,7 @@ func TestDefaultAllowPolicyAndDenyWins(t *testing.T) {
 }
 
 func TestFederationDedupExplicitIdentityVsUnmergedImplicit(t *testing.T) {
+	t.Parallel()
 	// Volatile PATH/HOME differences must NOT break explicit identity fingerprint match.
 	cfgLocal := HostMCPServerConfig{Command: "/opt/homebrew/bin/gh-mcp", Args: []string{"serve"}, Env: map[string]string{"PATH": "/opt/homebrew/bin", "ACCOUNT": "team"}}
 	cfgRemote := HostMCPServerConfig{Command: "/usr/local/bin/gh-mcp", Args: []string{"serve"}, Env: map[string]string{"PATH": "/usr/local/bin", "ACCOUNT": "team"}}
@@ -227,6 +229,7 @@ func TestFederationDedupExplicitIdentityVsUnmergedImplicit(t *testing.T) {
 }
 
 func TestFederationCallRoutingOfflineFallbackTimeoutAndLoopGuard(t *testing.T) {
+	t.Parallel()
 	mock := &mockRemoteMCPProvider{
 		entries: []RemoteMCPToolEntry{
 			{

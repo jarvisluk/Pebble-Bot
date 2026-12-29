@@ -17,6 +17,7 @@ import (
 )
 
 func TestValidateBrowserOpenURL(t *testing.T) {
+	t.Parallel()
 	allowed := []struct {
 		in   string
 		want string
@@ -59,6 +60,7 @@ func TestValidateBrowserOpenURL(t *testing.T) {
 }
 
 func TestFormatAXTreeRootPropsContentEditableAndTruncation(t *testing.T) {
+	t.Parallel()
 	// Deliberately place a child node at index 0 so root is NOT nodes[0].
 	nodes := []axNode{
 		{
@@ -163,6 +165,7 @@ func TestFormatAXTreeRootPropsContentEditableAndTruncation(t *testing.T) {
 }
 
 func TestConcurrentSessionStateMutationsAndTempCleanup(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	const session = "race-test"
 	const workers = 16
@@ -209,6 +212,7 @@ func TestConcurrentSessionStateMutationsAndTempCleanup(t *testing.T) {
 }
 
 func TestResolvePageTargetPinnedMissingErrors(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/json/list" {
 			w.Header().Set("Content-Type", "application/json")
@@ -228,6 +232,7 @@ func TestResolvePageTargetPinnedMissingErrors(t *testing.T) {
 }
 
 func TestEnsureSessionRetriesCDPVersionOnceBeforeKilling(t *testing.T) {
+	t.Parallel()
 	var versionCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -286,6 +291,7 @@ func TestEnsureSessionRetriesCDPVersionOnceBeforeKilling(t *testing.T) {
 }
 
 func TestCDPClientJavaScriptDialogPolicy(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		policy     string
@@ -299,6 +305,7 @@ func TestCDPClientJavaScriptDialogPolicy(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			acceptCh := make(chan bool, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c, err := websocket.Accept(w, r, nil)

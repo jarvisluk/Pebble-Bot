@@ -54,6 +54,7 @@ func buildTestZip(t *testing.T, entries []testZipEntry) []byte {
 }
 
 func TestInstallHeadlessShellLifecycleAndIdempotency(t *testing.T) {
+	t.Parallel()
 	const version = "136.0.7103.92"
 	const platform = "mac-arm64"
 
@@ -189,6 +190,7 @@ func TestInstallHeadlessShellLifecycleAndIdempotency(t *testing.T) {
 }
 
 func TestInstallHeadlessShellRejectsZipSlipAndSymlinks(t *testing.T) {
+	t.Parallel()
 	const version = "136.0.7103.92"
 	const platform = "mac-arm64"
 
@@ -214,6 +216,7 @@ func TestInstallHeadlessShellRejectsZipSlipAndSymlinks(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			zipBytes := buildTestZip(t, tc.entries)
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +267,7 @@ func TestInstallHeadlessShellRejectsZipSlipAndSymlinks(t *testing.T) {
 }
 
 func TestInstallHeadlessShellUnsupportedPlatform(t *testing.T) {
+	t.Parallel()
 	_, err := installHeadlessShellFor(context.Background(), InstallOptions{
 		CacheRoot: t.TempDir(),
 	}, "linux", "arm64")

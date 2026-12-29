@@ -15,6 +15,7 @@ import (
 )
 
 func TestDailySlotKeyLocalDateAcrossTimezoneShift(t *testing.T) {
+	t.Parallel()
 	// 2026-12-20 01:00 UTC is 2026-12-20 09:00 CST in Asia/Shanghai,
 	// and 2026-12-20 17:00 UTC is 2026-12-20 09:00 PST in America/Los_Angeles.
 	// Both are the SAME local calendar date (2026-12-20), so a mid-day travel
@@ -82,6 +83,7 @@ func TestScheduleLocationFallbackAndWarning(t *testing.T) {
 }
 
 func TestSchedulerRearmsInheritedRoutineOnDefaultTimezoneChange(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	st, err := state.NewStore(filepath.Join(tmp, "hub.db"))
 	if err != nil {
@@ -166,6 +168,7 @@ func TestSchedulerRearmsInheritedRoutineOnDefaultTimezoneChange(t *testing.T) {
 }
 
 func TestAllowRoutineTriageUsesDefaultLocation(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	st, err := state.NewStore(filepath.Join(tmp, "hub.db"))
 	if err != nil {

@@ -78,6 +78,7 @@ func TestDetectInstallTarget(t *testing.T) {
 }
 func TestManagerApplyBinaryWithGracefulDrain(t *testing.T) {
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("in-place binary self-update is unix-only") })
+	t.Parallel()
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	tbFailIf(t, err != nil, "resolve temp dir: %v", err)
 	targetBin := filepath.Join(tmp, "pebble")
@@ -199,6 +200,7 @@ func TestManagerApplyChecksumMismatchNeverDrains(t *testing.T) {
 }
 func TestManagerCancelDuringDrainRestoresHub(t *testing.T) {
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("in-place binary self-update is unix-only") })
+	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755))
@@ -346,6 +348,7 @@ func TestApplyLocalBinaryWithIdleWaitAndSupersede(t *testing.T) {
 }
 func TestApplyLocalMacOSAppStagingAndSwap(t *testing.T) {
 	tbIf(runtime.GOOS != "darwin", func() { t.Skip("macos_app install target detection is darwin-only") })
+	t.Parallel()
 	tmp := t.TempDir()
 	targetApp := filepath.Join(tmp, "Pebble.app")
 	targetBin := filepath.Join(targetApp, "Contents", "Resources", "bin", "pebble")
@@ -367,6 +370,7 @@ func TestApplyLocalMacOSAppStagingAndSwap(t *testing.T) {
 }
 func TestApplyWaitingIdleCancelCleansUpStagedFile(t *testing.T) {
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("in-place binary self-update is unix-only") })
+	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.4.5\"}'\n"), 0o755))
@@ -394,6 +398,7 @@ func TestApplyWaitingIdleCancelCleansUpStagedFile(t *testing.T) {
 	}
 }
 func TestExtractBinaryFromTarGzRejectsUnsafePathAndMissingBinary(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	writeTar := func(name, entryName string, body []byte) string {
 		p := filepath.Join(tmp, name)
@@ -417,6 +422,7 @@ func TestExtractBinaryFromTarGzRejectsUnsafePathAndMissingBinary(t *testing.T) {
 	}
 }
 func TestStreamURLToFileMapsRateLimitAndSizeErrors(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/429":
@@ -514,6 +520,7 @@ func TestApplyAppSwapHelperGuardsTimeoutRollbackAndPathInvariants(t *testing.T) 
 }
 func TestManagerOnRestartNilDoesNotWedgeAndEndsDrain(t *testing.T) {
 	tbIf(runtime.GOOS == "windows", func() { t.Skip("in-place binary self-update is unix-only") })
+	t.Parallel()
 	tmp := t.TempDir()
 	targetBin := filepath.Join(tmp, "pebble")
 	tbMust(t, os.WriteFile(targetBin, []byte("#!/bin/sh\necho '{\"version\":\"0.1.0\"}'\n"), 0o755))

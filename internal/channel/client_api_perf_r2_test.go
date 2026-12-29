@@ -57,6 +57,7 @@ func doPerfReq(srv *HTTPServer, method, target, token, body string) *httptest.Re
 }
 
 func TestSettingsPerfSWRAndInvalidation(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newPerfR2TestServer(t, "tok")
 
 	// Cold request populates topo cache.
@@ -111,6 +112,7 @@ func TestSettingsPerfSWRAndInvalidation(t *testing.T) {
 }
 
 func TestPeerDesktopStatePerfSWRAndInvalidation(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newPerfR2TestServer(t, "tok")
 	var metricCalls atomic.Int32
 	started := make(chan struct{}, 1)

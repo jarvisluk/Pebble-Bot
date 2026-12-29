@@ -14,6 +14,7 @@ import (
 )
 
 func TestBuildCodesignRequirementDeveloperIDOID(t *testing.T) {
+	t.Parallel()
 	req := buildCodesignRequirement(codesignInfo{
 		Identifier:    "local.pebble.desktop",
 		TeamID:        "9SK9K2BH23",
@@ -28,6 +29,7 @@ func TestBuildCodesignRequirementDeveloperIDOID(t *testing.T) {
 }
 
 func TestCheckNowWarm304SkipsRedundantDiskWrite(t *testing.T) {
+	t.Parallel()
 	manifestBody, _ := json.Marshal(Manifest{
 		SchemaVersion: 1,
 		Repo:          "jarvisluk/Pebble-Bot",
@@ -84,6 +86,7 @@ func TestCheckNowWarm304SkipsRedundantDiskWrite(t *testing.T) {
 }
 
 func TestPackageAndExtractMacOSAppZipFast(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	appDir := filepath.Join(tmp, "Pebble.app")
 	binDir := filepath.Join(appDir, "Contents", "Resources", "bin")
@@ -134,6 +137,7 @@ func TestPackageAndExtractMacOSAppZipFast(t *testing.T) {
 }
 
 func TestVerifyPebbleBinaryFastFallbackOnScript(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell script test")
 	}

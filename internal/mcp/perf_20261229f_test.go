@@ -8,6 +8,7 @@ import (
 )
 
 func TestPerf20261229f_ParseRPCInt64ID(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw  string
 		want int64
@@ -30,6 +31,7 @@ func TestPerf20261229f_ParseRPCInt64ID(t *testing.T) {
 }
 
 func TestPerf20261229f_ExtractJSONFromHTTPBody(t *testing.T) {
+	t.Parallel()
 	plain := []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)
 	if got := string(extractJSONFromHTTPBody(plain, "application/json")); got != string(plain) {
 		t.Fatalf("plain mismatch: %q", got)
@@ -43,6 +45,7 @@ func TestPerf20261229f_ExtractJSONFromHTTPBody(t *testing.T) {
 }
 
 func TestPerf20261229f_AllowsServerConfigCompiled(t *testing.T) {
+	t.Parallel()
 	p := NewDefaultAllowAggregatorPolicy(nil, []string{
 		"blocked_srv",
 		"danger:*",
@@ -82,6 +85,7 @@ func TestPerf20261229f_AllowsServerConfigCompiled(t *testing.T) {
 }
 
 func TestPerf20261229f_AggregatorEnsureListedRespectsClose(t *testing.T) {
+	t.Parallel()
 	agg := makeBenchAggregator(2, 3)
 	if err := agg.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -92,6 +96,7 @@ func TestPerf20261229f_AggregatorEnsureListedRespectsClose(t *testing.T) {
 }
 
 func TestPerf20261229f_CatalogCacheGetReadOnlyAndDefCopy(t *testing.T) {
+	t.Parallel()
 	cc := NewCatalogCache(5 * time.Second)
 	now := time.Now()
 	cc.nowFn = func() time.Time { return now }

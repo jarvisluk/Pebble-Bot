@@ -14,6 +14,7 @@ import (
 )
 
 func TestBackgroundModelOpenAIExecutionAndRedaction(t *testing.T) {
+	t.Parallel()
 	var gotAuth, gotModel, gotPrompt string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -57,6 +58,7 @@ func TestBackgroundModelOpenAIExecutionAndRedaction(t *testing.T) {
 	tbFailIf(t, h.BackgroundModelConfig().HasAPIKey, "expected HasAPIKey false after clear")
 }
 func TestBackgroundModelHarnessDecouplesFromBotHarness(t *testing.T) {
+	t.Parallel()
 	dir, botRunner, bgRunner, reg := t.TempDir(), &bgMockHarness{kind: "bot-harness", reply: "from-bot-harness"}, &bgMockHarness{kind: "bg-harness", reply: "from-bg-harness"}, harness.NewRegistry()
 	reg.Register(botRunner)
 	reg.Register(bgRunner)
