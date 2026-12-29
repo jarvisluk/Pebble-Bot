@@ -1237,9 +1237,9 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 	}
 	if !opts.isTextOnly() && len(opts.MCPCommand) > 0 {
 		pebbleSrv := map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:]}
-		if len(opts.MCPEnv) > 0 {
-			envCopy := make(map[string]string, len(opts.MCPEnv))
-			for k, v := range opts.MCPEnv {
+		if mcpEnv := effectiveMCPEnv(opts); len(mcpEnv) > 0 {
+			envCopy := make(map[string]string, len(mcpEnv))
+			for k, v := range mcpEnv {
 				envCopy[k] = v
 			}
 			pebbleSrv["env"] = envCopy

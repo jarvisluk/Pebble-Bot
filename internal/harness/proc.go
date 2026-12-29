@@ -371,7 +371,15 @@ func procEnv(cmd *exec.Cmd, opts RunOptions) []string {
 	} else {
 		env = augmentedEnv(nil)
 	}
+	pooled := !opts.Ephemeral && !opts.NoPool
+	if pooled {
+		env = unsetEnvVar(env, "PEBBLE_HOP")
+		env = unsetEnvVar(env, "BOT_HUB_HOP")
+	}
 	for k, v := range opts.Bot.Env {
+		if pooled && isHopEnvKey(k) {
+			continue
+		}
 		env = setEnvVar(env, k, v)
 	}
 	if opts.Ephemeral || opts.NoPool {
@@ -380,6 +388,9 @@ func procEnv(cmd *exec.Cmd, opts RunOptions) []string {
 		}
 	}
 	for k, v := range opts.ExtraEnv {
+		if pooled && isHopEnvKey(k) {
+			continue
+		}
 		env = setEnvVar(env, k, v)
 	}
 	wd := strings.TrimSpace(opts.Bot.Workspace)
@@ -390,6 +401,34 @@ func procEnv(cmd *exec.Cmd, opts RunOptions) []string {
 		env = runtimeenv.PrependPathEnv(env, dirs)
 	}
 	return env
+}
+func effectiveMCPEnv(opts RunOptions) map[string]string {
+	if opts.Ephemeral || opts.NoPool || len(opts.MCPEnv) == 0 {
+		return opts.MCPEnv
+	}
+	_, hasPebbleHop := opts.MCPEnv["PEBBLE_HOP"]
+	_, hasLegacyHop := opts.MCPEnv["BOT_HUB_HOP"]
+	if !hasPebbleHop && !hasLegacyHop {
+		return opts.MCPEnv
+	}
+	out := make(map[string]string, len(opts.MCPEnv))
+	for k, v := range opts.MCPEnv {
+		if isHopEnvKey(k) {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+func unsetEnvVar(env []string, key string) []string {
+	prefix := key + "="
+	out := env[:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 func augmentedEnv(extra map[string]string) []string {
 	env, pathVal := os.Environ(), os.Getenv("PATH")
@@ -475,8 +514,8 @@ func upsertMCPConfigWithTimeout(path string, opts RunOptions, timeoutSeconds int
 	}
 	delete(servers, config.LegacyMCPServerName)
 	server := map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:]}
-	if len(opts.MCPEnv) > 0 {
-		server["env"] = opts.MCPEnv
+	if mcpEnv := effectiveMCPEnv(opts); len(mcpEnv) > 0 {
+		server["env"] = mcpEnv
 	}
 	if timeoutSeconds != 0 {
 		server["timeoutSeconds"] = timeoutSeconds

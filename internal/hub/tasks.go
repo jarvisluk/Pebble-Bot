@@ -83,6 +83,7 @@ type TaskSendOptions struct {
 	BoardSeq    int64
 	Mode        string
 	ClientMsgID string
+	Hop         int
 }
 type taskDeliveryPayload struct {
 	Text        string               `json:"text,omitempty"`
@@ -1171,12 +1172,10 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	zzSet(hopBotID == "", &hopBotID, botID)
 	hop := h.effectiveCallerHop(hopBotID, parentID, req.Hop)
 	if parentID != "" {
-		parentHop := h.effectiveCallerHop(hopBotID, parentID, 0)
-		h.tasksMu.Lock()
-		if pr := h.activeTaskRunLocked(parentID); pr != nil && pr.hop > parentHop {
-			parentHop = pr.hop
+		parentHop, hasParentHop := h.activeTaskHop(parentID)
+		if !hasParentHop {
+			parentHop = h.effectiveCallerHop(hopBotID, parentID, 0)
 		}
-		h.tasksMu.Unlock()
 		zzSet(parentHop+1 > hop, &hop, parentHop+1)
 		if hop > MaxBotHopDepth {
 			cleanupSplitSnapshot()
@@ -2014,9 +2013,10 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		}
 	}
 	callerTaskID, callerBotID := callerTaskIDFromContext(ctx), callerBotIDFromContext(ctx)
-	hopBotID := callerBotID
-	zzSet(hopBotID == "", &hopBotID, task.BotID)
-	hop := h.effectiveCallerHop(hopBotID, callerTaskID, 0)
+	hop := max(0, opts.Hop)
+	if callerBotID != "" || callerTaskID != "" {
+		hop = h.effectiveCallerHop(callerBotID, callerTaskID, hop)
+	}
 	userEventPayload := func(intent string) map[string]any {
 		ev := map[string]any{"role": "user", "text": message}
 		if len(media) > 0 {

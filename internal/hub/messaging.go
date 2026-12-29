@@ -203,8 +203,8 @@ func callerBotIDFromContext(ctx context.Context) string {
 	v, _ := ctx.Value(callerBotIDCtxKey{}).(string)
 	return strings.TrimSpace(v)
 }
-func (h *Hub) recordTaskHop(botID, taskID string, hop int) {
-	botID, taskID = strings.TrimSpace(botID), strings.TrimSpace(taskID)
+func (h *Hub) recordTaskHop(_, taskID string, hop int) {
+	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return
 	}
@@ -212,36 +212,89 @@ func (h *Hub) recordTaskHop(botID, taskID string, hop int) {
 	if h.taskHops == nil {
 		h.taskHops = make(map[string]int)
 	}
-	if h.taskHops[taskID] = hop; botID != "" {
-		if h.botTaskHops == nil {
-			h.botTaskHops = make(map[string]map[string]int)
-		}
-		if h.botTaskHops[botID] == nil {
-			h.botTaskHops[botID] = make(map[string]int)
-		}
-		h.botTaskHops[botID][taskID] = hop
-	}
+	h.taskHops[taskID] = max(0, hop)
 	h.hopsMu.Unlock()
 }
-func (h *Hub) clearTaskHop(botID, taskID string) {
-	botID, taskID = strings.TrimSpace(botID), strings.TrimSpace(taskID)
+func (h *Hub) clearTaskHop(_, taskID string) {
+	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return
 	}
 	h.hopsMu.Lock()
 	delete(h.taskHops, taskID)
-	if botID != "" {
-		if m := h.botTaskHops[botID]; m != nil {
-			delete(m, taskID)
-			if len(m) == 0 {
-				delete(h.botTaskHops, botID)
-			}
-		}
+	h.hopsMu.Unlock()
+}
+func (h *Hub) setActiveBotHop(botID string, hop int) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	h.hopsMu.Lock()
+	if h.hops == nil {
+		h.hops = make(map[string]int)
+	}
+	h.hops[botID] = max(0, hop)
+	h.hopsMu.Unlock()
+}
+func (h *Hub) raiseActiveBotHop(botID string, hop int) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" || hop <= 0 {
+		return
+	}
+	h.hopsMu.Lock()
+	if h.hops == nil {
+		h.hops = make(map[string]int)
+	}
+	if cur, ok := h.hops[botID]; !ok || hop > cur {
+		h.hops[botID] = hop
 	}
 	h.hopsMu.Unlock()
 }
+func (h *Hub) clearActiveBotHop(botID string) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	h.hopsMu.Lock()
+	delete(h.hops, botID)
+	h.hopsMu.Unlock()
+}
+func (h *Hub) activeTaskHop(taskID string) (int, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0, false
+	}
+	h.hopsMu.Lock()
+	if th, ok := h.taskHops[taskID]; ok {
+		h.hopsMu.Unlock()
+		return max(0, th), true
+	}
+	h.hopsMu.Unlock()
+	h.tasksMu.Lock()
+	if pr := h.activeTaskRunLocked(taskID); pr != nil {
+		hop := max(0, pr.hop)
+		h.tasksMu.Unlock()
+		return hop, true
+	}
+	h.tasksMu.Unlock()
+	return 0, false
+}
+func (h *Hub) HasActiveCallerHop(fromBotID, callerTaskID string) bool {
+	fromBotID, callerTaskID = strings.TrimSpace(fromBotID), strings.TrimSpace(callerTaskID)
+	h.hopsMu.Lock()
+	defer h.hopsMu.Unlock()
+	if callerTaskID != "" {
+		_, ok := h.taskHops[callerTaskID]
+		return ok
+	}
+	if fromBotID != "" {
+		_, ok := h.hops[fromBotID]
+		return ok
+	}
+	return false
+}
 func (h *Hub) effectiveCallerHop(fromBotID, callerTaskID string, suppliedHop int) int {
-	hop := suppliedHop
+	hop := max(0, suppliedHop)
 	fromBotID, callerTaskID = strings.TrimSpace(fromBotID), strings.TrimSpace(callerTaskID)
 	h.hopsMu.Lock()
 	defer h.hopsMu.Unlock()
@@ -249,17 +302,11 @@ func (h *Hub) effectiveCallerHop(fromBotID, callerTaskID string, suppliedHop int
 		if th, ok := h.taskHops[callerTaskID]; ok && th > hop {
 			hop = th
 		}
+		return hop
 	}
 	if fromBotID != "" {
 		if active, ok := h.hops[fromBotID]; ok && active > hop {
 			hop = active
-		}
-		if callerTaskID == "" {
-			for _, th := range h.botTaskHops[fromBotID] {
-				if th > hop {
-					hop = th
-				}
-			}
 		}
 	}
 	return hop
@@ -1179,8 +1226,12 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 		sendOpts.displayText = input
 		return h.Send(ctx, botID, buildCoordinatorDirectivePrompt(*r, goal), sendOpts)
 	}
+	askHop := opts.Hop
+	if isUserDirectSource(opts) {
+		askHop = 0
+	}
 	if targetID, forwarded, ok := parseAskCmd(input); ok {
-		res, err := h.MessageBot(ctx, botID, targetID, forwarded, opts.Hop)
+		res, err := h.MessageBot(ctx, botID, targetID, forwarded, askHop)
 		if err != nil {
 			return nil, err
 		}
@@ -1190,7 +1241,7 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 	if targetID, forwarded, ok := parseMentionBot(input); ok {
 		if targetID != botID {
 			if _, exists := h.GetBot(targetID); exists {
-				res, err := h.MessageBot(ctx, botID, targetID, forwarded, opts.Hop)
+				res, err := h.MessageBot(ctx, botID, targetID, forwarded, askHop)
 				if err != nil {
 					return nil, err
 				}
@@ -1245,8 +1296,12 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 			}
 		}
 	}
+	askHop := opts.Hop
+	if isUserDirectSource(opts) {
+		askHop = 0
+	}
 	dispatchAsk := func(targetID, forwarded string) error {
-		if err := h.validateMessageBotTarget(botID, targetID, opts.Hop); err != nil {
+		if err := h.validateMessageBotTarget(botID, targetID, askHop); err != nil {
 			return err
 		}
 		if !h.tryAddBG() {
@@ -1254,7 +1309,7 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 		}
 		go func() {
 			defer h.bgWG.Done()
-			if _, err := h.MessageBot(h.TurnContext(), botID, targetID, forwarded, opts.Hop); err != nil && !errors.Is(err, context.Canceled) {
+			if _, err := h.MessageBot(h.TurnContext(), botID, targetID, forwarded, askHop); err != nil && !errors.Is(err, context.Canceled) {
 				if _, ok := h.GetBot(botID); ok {
 					var sessID string
 					var turnNum int

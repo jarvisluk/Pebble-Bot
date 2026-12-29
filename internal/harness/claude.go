@@ -696,7 +696,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if textOnly {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
-		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv}}})
+		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": effectiveMCPEnv(opts)}}})
 		args = append(args, "--mcp-config", string(mcp))
 		if strict {
 			args = append(args, "--strict-mcp-config")

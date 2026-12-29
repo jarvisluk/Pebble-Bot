@@ -520,7 +520,8 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	req.ClientMsgID = clientMsgID
 	callerTaskID := strings.TrimSpace(req.FromTaskID)
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && p.BotID != "" {
 		if req.FromBotID = p.BotID; p.TaskID != "" {
 			callerTaskID = p.TaskID
 		}
@@ -528,6 +529,9 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		req.FromBotID = p.BotID
 	}
 	if req.FromBotID != "" {
+		if p.Kind == principalScoped || s.hub.HasActiveCallerHop(req.FromBotID, callerTaskID) {
+			req.Hop = 0
+		}
 		workCtx := s.hub.TurnContext()
 		if callerTaskID != "" {
 			workCtx = hub.WithCallerTaskID(workCtx, callerTaskID)

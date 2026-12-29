@@ -254,7 +254,7 @@ func (h *OpenCodeHarness) opencodeEnvFor(extra map[string]string, strict bool) [
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_CONFIG", "BOT_HUB_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT":
+		case "PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_CONFIG", "BOT_HUB_CONFIG", "PEBBLE_HOP", "BOT_HUB_HOP", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT":
 			continue
 		}
 		filtered = append(filtered, kv)
@@ -563,9 +563,9 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	}
 	if !textOnly && len(opts.MCPCommand) > 0 {
 		srvCfg := map[string]any{"type": "local", "command": opts.MCPCommand, "timeout": 86400000}
-		if len(opts.MCPEnv) > 0 {
-			envCopy := make(map[string]string, len(opts.MCPEnv))
-			for k, v := range opts.MCPEnv {
+		if mcpEnv := effectiveMCPEnv(opts); len(mcpEnv) > 0 {
+			envCopy := make(map[string]string, len(mcpEnv))
+			for k, v := range mcpEnv {
 				envCopy[k] = v
 			}
 			srvCfg["environment"] = envCopy
@@ -1076,14 +1076,24 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		}
 		return nil, nil, err
 	}
+	pooled := !opts.Ephemeral && !opts.NoPool
 	pw, base, extra := randHex(16), fmt.Sprintf("http://127.0.0.1:%d", port), make(map[string]string, len(opts.Bot.Env)+len(opts.MCPEnv)+len(opts.ExtraEnv)+4)
 	for k, v := range opts.Bot.Env {
+		if pooled && isHopEnvKey(k) {
+			continue
+		}
 		extra[k] = v
 	}
 	for k, v := range opts.MCPEnv {
+		if pooled && isHopEnvKey(k) {
+			continue
+		}
 		extra[k] = v
 	}
 	for k, v := range opts.ExtraEnv {
+		if pooled && isHopEnvKey(k) {
+			continue
+		}
 		extra[k] = v
 	}
 	extra["OPENCODE_SERVER_PASSWORD"], extra["OPENCODE_CONFIG"], extra["OPENCODE_CONFIG_CONTENT"] = pw, cfgPath, string(cfgJSON)

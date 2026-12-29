@@ -289,6 +289,9 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 	} else if req.CallerBotID != "" {
 		ctx = hub.WithCallerBotID(ctx, req.CallerBotID)
 	}
+	if p.Kind == principalScoped || s.hub.HasActiveCallerHop(cmp.Or(strings.TrimSpace(req.CallerBotID), botID), req.ParentTaskID) {
+		req.Hop = 0
+	}
 	task, err := s.hub.SpawnTask(ctx, req)
 	if err != nil {
 		writeHubErr(w, err)

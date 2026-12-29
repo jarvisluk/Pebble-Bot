@@ -543,6 +543,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				if isUserDirectSource(steeredOpts) {
 					lane.resetOutboundOnUserSteer()
 					ensured = h.ensureLiveTurn(lane, sessID, turnNum, h.now())
+					h.setActiveBotHop(botID, 0)
+				} else if steeredOpts.Hop > 0 {
+					h.raiseActiveBotHop(botID, steeredOpts.Hop)
 				}
 				anchored := false
 				if !internalWakeup && userMsg.ID != "" {

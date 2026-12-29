@@ -39,7 +39,8 @@ func (s *HTTPServer) handleScheduleWakeup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	callerBotID := s.effectiveCallerBotID(r, queryParamFast(r.URL.RawQuery, "callerBotId"))
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped {
 		if p.BotID != "" {
 			callerBotID = p.BotID
 			req.CreatedByBotID = p.BotID
@@ -47,6 +48,13 @@ func (s *HTTPServer) handleScheduleWakeup(w http.ResponseWriter, r *http.Request
 		if p.TaskID != "" {
 			req.CreatedByTaskID = p.TaskID
 		}
+	}
+	hopBotID := strings.TrimSpace(req.CreatedByBotID)
+	if hopBotID == "" {
+		hopBotID = callerBotID
+	}
+	if p.Kind == principalScoped || s.hub.HasActiveCallerHop(hopBotID, req.CreatedByTaskID) {
+		req.Hop = 0
 	}
 	res, err := s.hub.ScheduleWakeup(r.Context(), callerBotID, req)
 	if err != nil {

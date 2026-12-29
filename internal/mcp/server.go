@@ -73,7 +73,15 @@ func isTextOnlyMCPRole(opts ServerOptions) bool {
 }
 
 func NewServerWithOptions(opts ServerOptions) *Server {
-	client := pebbleapi.NewClientFromWorkspace(pebbleapi.Options{HubURL: opts.HubURL, BotID: opts.SelfBotID, ConfigPath: opts.ConfigPath, Token: opts.Token}, opts.Cwd)
+	apiOpts := pebbleapi.Options{HubURL: opts.HubURL, BotID: opts.SelfBotID, ConfigPath: opts.ConfigPath, Token: opts.Token}
+	// Persistent main-bot MCP servers span multiple turns (including new user
+	// turns and /new resets) and must never freeze a startup PEBBLE_HOP env
+	// value; Hub resolves the active turn's hop authoritatively server-side.
+	if strings.TrimSpace(config.LookupEnv("PEBBLE_TASK_ID", "")) == "" {
+		zeroHop := 0
+		apiOpts.Hop = &zeroHop
+	}
+	client := pebbleapi.NewClientFromWorkspace(apiOpts, opts.Cwd)
 	toolset := resolveToolset(opts.Toolset)
 	textOnly := isTextOnlyMCPRole(opts)
 	localNodeID := strings.TrimSpace(opts.LocalNodeID)

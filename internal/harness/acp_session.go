@@ -220,14 +220,15 @@ func acpMCPServers(opts RunOptions) []any {
 	if opts.isTextOnly() || len(opts.MCPCommand) == 0 {
 		return []any{}
 	}
-	keys := make([]string, 0, len(opts.MCPEnv))
-	for k := range opts.MCPEnv {
+	mcpEnv := effectiveMCPEnv(opts)
+	keys := make([]string, 0, len(mcpEnv))
+	for k := range mcpEnv {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	env := make([]map[string]string, 0, len(keys))
 	for _, k := range keys {
-		env = append(env, map[string]string{"name": k, "value": opts.MCPEnv[k]})
+		env = append(env, map[string]string{"name": k, "value": mcpEnv[k]})
 	}
 	return []any{map[string]any{"name": config.MCPServerName, "command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": env}}
 }

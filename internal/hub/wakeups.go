@@ -868,6 +868,7 @@ func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup
 		if _, _, err := h.SendToTaskWithReceipt(ctx, w.TargetID, fullPrompt, TaskSendOptions{
 			Source: "system:wakeup",
 			Mode:   DeliveryModeQueue,
+			Hop:    w.Hop + 1,
 		}); err != nil {
 			sendErr = err
 			log.Printf("[wakeups] failed to deliver task wakeup id=%s task=%s: %v", w.ID, w.TargetID, err)

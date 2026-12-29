@@ -982,11 +982,12 @@ func codexMCPConfigArgs(opts RunOptions) ([]string, []string) {
 	}
 	prefix := "mcp_servers." + config.MCPServerName
 	args := []string{"-c", prefix + ".command=" + strconv.Quote(opts.MCPCommand[0]), "-c", prefix + ".args=" + tomlStringArray(opts.MCPCommand[1:]), "-c", prefix + ".tool_timeout_sec=86400"}
-	if len(opts.MCPEnv) == 0 {
+	mcpEnv := effectiveMCPEnv(opts)
+	if len(mcpEnv) == 0 {
 		return args, nil
 	}
-	keys := make([]string, 0, len(opts.MCPEnv))
-	for k := range opts.MCPEnv {
+	keys := make([]string, 0, len(mcpEnv))
+	for k := range mcpEnv {
 		if strings.TrimSpace(k) != "" {
 			keys = append(keys, k)
 		}

@@ -170,7 +170,6 @@ func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config
 	platPath, extraEnv := h.platformInstructionsPath(), map[string]string{
 		"PEBBLE_URL":    hubURL,
 		"PEBBLE_BOT_ID": bot.ID,
-		"PEBBLE_HOP":    strconv.Itoa(opts.Hop),
 	}
 	if cfgPath != "" {
 		extraEnv["PEBBLE_CONFIG"] = cfgPath
@@ -197,16 +196,16 @@ func (h *Hub) buildTurnRuntimeEnv(ctx context.Context, lane *botLane, bot config
 			log.Printf("[pebble] runtime bootstrap warning for bot %s: %v", bot.ID, bErr)
 		}
 	}
-	h.hopsMu.Lock()
-	h.hops[bot.ID] = opts.Hop
-	h.hopsMu.Unlock()
+	turnHop := max(0, opts.Hop)
+	if isUserDirectSource(opts) {
+		turnHop = 0
+	}
+	h.setActiveBotHop(bot.ID, turnHop)
 	lane.directUserTurn.Store(isPrimaryBotManageSource(opts))
 	cleanup := func() {
 		lane.clearInFlightSeedContext()
 		lane.directUserTurn.Store(false)
-		h.hopsMu.Lock()
-		delete(h.hops, bot.ID)
-		h.hopsMu.Unlock()
+		h.clearActiveBotHop(bot.ID)
 	}
 	var mcpEnv map[string]string
 	if scopedTok != "" {

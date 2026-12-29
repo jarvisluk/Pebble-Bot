@@ -137,8 +137,12 @@ type poolEnvFingerprint struct {
 	Keys   map[string][32]byte
 }
 
+func isHopEnvKey(key string) bool {
+	return key == "PEBBLE_HOP" || key == "BOT_HUB_HOP"
+}
+
 func isTransientPoolEnvKey(key string) bool {
-	return key == "PEBBLE_HOP" || key == "PEBBLE_PROJECT_TARGET"
+	return isHopEnvKey(key) || key == "PEBBLE_PROJECT_TARGET"
 }
 
 var (
