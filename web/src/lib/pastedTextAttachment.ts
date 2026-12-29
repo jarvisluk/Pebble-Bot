@@ -70,8 +70,10 @@ export function shouldConvertPastedTextToAttachment(
 export function countTextLines(text: string): number {
   if (!text) return 0;
   let lines = 1;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10) lines += 1;
+  let idx = text.indexOf('\n');
+  while (idx !== -1) {
+    lines += 1;
+    idx = text.indexOf('\n', idx + 1);
   }
   return lines;
 }
@@ -97,9 +99,7 @@ export function mimeTypeForPastedTextExt(ext: PastedTextFormat): string {
 export function detectPastedTextFormat(text: string): PastedTextFormat {
   if (!text) return 'txt';
   const sample = text.length > FORMAT_SCAN_MAX_CHARS ? text.slice(0, FORMAT_SCAN_MAX_CHARS) : text;
-  const rawLines = sample.split(/\r?\n/);
-  const lineLimit = Math.min(rawLines.length, FORMAT_SCAN_MAX_LINES);
-  const lines = rawLines.slice(0, lineLimit);
+  const lines = sample.split(/\r?\n/, FORMAT_SCAN_MAX_LINES);
 
   // Strip optional UTF-8 BOM from first line for checks.
   if (lines.length > 0 && lines[0].charCodeAt(0) === 0xfeff) {
@@ -152,40 +152,45 @@ export function detectPastedTextFormat(text: string): PastedTextFormat {
       }
     }
 
+    const firstCode = trimmed.length > 0 ? trimmed.charCodeAt(0) : 0;
     if (inFence) {
-      const closeMatch = FENCE_OPEN_RE.exec(line);
-      if (
-        closeMatch &&
-        closeMatch[1][0] === fenceChar &&
-        closeMatch[1].length >= fenceLen &&
-        closeMatch[2].trim().length === 0
-      ) {
-        inFence = false;
-        hasClosedOrLangFence = true;
+      if (firstCode === 96 || firstCode === 126) {
+        const closeMatch = FENCE_OPEN_RE.exec(line);
+        if (
+          closeMatch &&
+          closeMatch[1][0] === fenceChar &&
+          closeMatch[1].length >= fenceLen &&
+          closeMatch[2].trim().length === 0
+        ) {
+          inFence = false;
+          hasClosedOrLangFence = true;
+        }
       }
       continue;
     }
 
-    const openMatch = FENCE_OPEN_RE.exec(line);
-    if (openMatch) {
-      const marker = openMatch[1];
-      const info = openMatch[2].trim();
-      // Backtick fences cannot have backticks in the info string.
-      if (marker[0] !== '`' || !info.includes('`')) {
-        inFence = true;
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-        hasAnyFence = true;
-        if (info.length > 0) {
-          hasClosedOrLangFence = true;
+    if (firstCode === 96 || firstCode === 126) {
+      const openMatch = FENCE_OPEN_RE.exec(line);
+      if (openMatch) {
+        const marker = openMatch[1];
+        const info = openMatch[2].trim();
+        // Backtick fences cannot have backticks in the info string.
+        if (marker[0] !== '`' || !info.includes('`')) {
+          inFence = true;
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          hasAnyFence = true;
+          if (info.length > 0) {
+            hasClosedOrLangFence = true;
+          }
+          continue;
         }
-        continue;
       }
     }
 
     if (trimmed.length === 0) continue;
 
-    if (ATX_HEADING_RE.test(line)) {
+    if (firstCode === 35 && ATX_HEADING_RE.test(line)) {
       headingCount += 1;
     }
 
@@ -193,24 +198,35 @@ export function detectPastedTextFormat(text: string): PastedTextFormat {
       !hasTable &&
       i > startIdx &&
       lines[i - 1].includes('|') &&
+      trimmed.includes('---') &&
       (TABLE_DELIM_RE.test(line) || TABLE_SINGLE_COL_DELIM_RE.test(line))
     ) {
       hasTable = true;
     }
 
-    if (TASK_LIST_RE.test(line)) {
+    if (
+      (firstCode === 45 || firstCode === 42 || firstCode === 43) &&
+      trimmed.includes('[') &&
+      TASK_LIST_RE.test(line)
+    ) {
       hasTaskList = true;
     }
 
-    if (LIST_LINE_RE.test(line)) {
+    if (
+      (firstCode === 45 ||
+        firstCode === 42 ||
+        firstCode === 43 ||
+        (firstCode >= 48 && firstCode <= 57)) &&
+      LIST_LINE_RE.test(line)
+    ) {
       listLineCount += 1;
     }
 
-    if (BLOCKQUOTE_RE.test(line)) {
+    if (firstCode === 62 && BLOCKQUOTE_RE.test(line)) {
       blockquoteCount += 1;
     }
 
-    if (linkCount < 2) {
+    if (linkCount < 2 && trimmed.includes('](')) {
       MD_LINK_RE.lastIndex = 0;
       while (MD_LINK_RE.exec(line) !== null) {
         linkCount += 1;
@@ -218,7 +234,7 @@ export function detectPastedTextFormat(text: string): PastedTextFormat {
       }
     }
 
-    if (inlineCount < 2) {
+    if (inlineCount < 2 && (trimmed.includes('**') || trimmed.includes('`'))) {
       INLINE_EMPH_OR_CODE_RE.lastIndex = 0;
       while (INLINE_EMPH_OR_CODE_RE.exec(line) !== null) {
         inlineCount += 1;
