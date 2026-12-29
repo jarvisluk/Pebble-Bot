@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble vs. OpenClaw 对比：多端工程编排工作台 vs. IM 聊天式个人 AI 助手</title>
+<meta name="description" content="全面对比 Pebble 与 OpenClaw 两款本地优先自托管 AI Agent 工具：原生跨端编码与并行工作台（14+ Harness、Git Worktree、Vault、4K60 远程桌面）vs WhatsApp/Telegram 个人生活助手网关，帮你快速选型。">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/openclaw/">
+<link rel="alternate" type="text/plain" href="../../../llms.txt" title="LLMs summary">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Pebble">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:title" content="Pebble vs. OpenClaw 对比：多端工程编排工作台 vs. IM 聊天式个人 AI 助手">
+<meta property="og:description" content="全面对比 Pebble 与 OpenClaw 两款本地优先自托管 AI Agent 工具：原生跨端编码与并行工作台（14+ Harness、Git Worktree、Vault、4K60 远程桌面）vs WhatsApp/Telegram 个人生活助手网关，帮你快速选型。">
+<meta property="og:url" content="https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/">
+<meta property="og:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Pebble vs. OpenClaw 对比">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pebble vs. OpenClaw 对比：多端工程编排工作台 vs. IM 聊天式个人 AI 助手">
+<meta name="twitter:description" content="全面对比 Pebble 与 OpenClaw 两款本地优先自托管 AI Agent 工具：原生跨端编码与并行工作台（14+ Harness、Git Worktree、Vault、4K60 远程桌面）vs WhatsApp/Telegram 个人生活助手网关，帮你快速选型。">
+<meta name="twitter:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta name="twitter:image:alt" content="Pebble vs. OpenClaw 对比">
+<link rel="manifest" href="../../../site.webmanifest">
+<link rel="icon" href="../../../favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="../../../favicon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="../../../favicon-48.png">
+<link rel="apple-touch-icon" href="../../../apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/#webpage",
+      "url": "https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/",
+      "name": "Pebble vs. OpenClaw 对比：多端工程编排工作台 vs. IM 聊天式个人 AI 助手",
+      "description": "全面对比 Pebble 与 OpenClaw 两款本地优先自托管 AI Agent 工具：原生跨端编码与并行工作台（14+ Harness、Git Worktree、Vault、4K60 远程桌面）vs WhatsApp/Telegram 个人生活助手网关，帮你快速选型。",
+      "inLanguage": "zh-Hans",
+      "dateModified": "2026-12-29",
+      "isPartOf": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#website"
+      },
+      "about": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#software"
+      },
+      "author": {
+        "@type": "Person",
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#author",
+        "name": "Jarvis Luk",
+        "url": "https://github.com/jarvisluk"
+      },
+      "breadcrumb": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/#breadcrumb"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Pebble",
+          "item": "https://jarvisluk.github.io/Pebble-Bot/zh/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Pebble vs. OpenClaw",
+          "item": "https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/zh/compare/openclaw/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "为什么 Pebble 要做原生全端，而不是像 OpenClaw 那样寄生在 Telegram / WhatsApp 里？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "重度工程协作需要实时审多文件 Diff、调度多分支 Git Worktree、看终端日志、安全注入凭据并在遇到 2FA 时一键接管 4K60 屏幕——这些能力在普通聊天软件的单列气泡里体验会迅速崩塌。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble 能像 OpenClaw 那样做每日定时巡检和主动提醒吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以。Pebble 内置定时 Routine（间隔、每日、Cron、单次与 Webhook），并支持零 Token 本地探测（条件命中才唤醒大模型），同时具备每晚 Dream 自动记忆整理与分类推送开关。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "OpenClaw 和 Pebble 可以在同一台机器上互补使用吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "完全可以。很多开发者用 OpenClaw 在日常聊天软件里处理生活事务，把 Pebble 当作主力多端研发工作台；宿主机上的外部 Agent 也可以通过 pebble mcp 安全调用 Pebble Vault 托管的凭据。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble 支持接入本地开源模型或自定义 Agent 吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "支持。除了 14 款内置编程 Harness，你可以通过 OpenCode、Pi 或 Custom ACP 接入本地模型与自研编程工具。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble Vault 相比直接把密钥写在 .env 里安全在哪里？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble Vault 对每条凭据独立加密，依托系统钥匙串或面容/指纹无主密码解锁，通过后量子混合加密在私有内网设备间同步，并在大模型提示词上下文之外按最小权限注入，杜绝密钥泄露进聊天历史。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble 和 OpenClaw 在开源协议上有什么核心差别？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "OpenClaw 采用宽松的 MIT 协议，可直接商用；Pebble 采用 MIT-NC + No Claude 协议，个人及非商业用途完全免费，商业用途需提前获得作者书面许可，且排除 Anthropic/Claude 相关实体。"
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme') || localStorage.getItem('pebble.site.theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="../../../pebble-motion.css">
+<link rel="stylesheet" href="../../../styles.css">
+<link rel="stylesheet" href="../../../compare/compare.css">
+<script defer src="../../../modules/analytics.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#top">跳至主要内容</a>
+<header class="nav-wrap">
+  <div class="wrap nav">
+    <a class="brand" href="../../">
+      <img class="brand-icon" src="../../../favicon.svg" width="26" height="26" alt="" />
+      <span>Pebble</span>
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="../../">首页</a>
+      <a href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="openclaw-nav-demo">界面演示</a>
+      <a href="../../#clients">多端下载</a>
+      <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="nav">GitHub ↗</a>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/zh/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="nav">Pebble Desktop ↗</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="icon-btn" href="../../../compare/openclaw/" hreflang="en" data-lang-switch="en" data-track-event="language_switch" data-track-from="zh" data-track-to="en">English</a>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题">深色</button>
+      <a class="btn btn-primary btn-sm" href="#download">下载客户端</a>
+      <button id="mobile-menu-toggle" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="打开菜单">
+        <svg class="mobile-menu-icon-open" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <path d="M2.75 4.75h12.5M2.75 9h12.5M2.75 13.25h12.5"/>
+        </svg>
+        <svg class="mobile-menu-icon-close" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" style="display:none">
+          <path d="M4 4l10 10M14 4L4 14"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div id="mobile-nav-drawer" class="mobile-nav-drawer" hidden>
+    <nav class="mobile-nav-links" aria-label="移动端导航">
+      <a href="../../">首页</a>
+      <a href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="openclaw-mobile-demo">界面演示</a>
+      <a href="../../#clients">多端下载</a>
+      <a href="../happy-coder/">Pebble vs. Happy Coder</a>
+      <a href="../conductor/">Pebble vs. Conductor</a>
+      <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="nav">GitHub ↗</a>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/zh/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="nav">Pebble Desktop ↗</a>
+      <a class="btn btn-primary btn-sm mobile-nav-cta" href="#download">下载客户端</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="wrap cmp-main">
+  <nav class="cmp-breadcrumb" aria-label="面包屑导航">
+    <a href="../../">Pebble</a>
+    <span class="cmp-breadcrumb-sep" aria-hidden="true">/</span>
+    <span>产品对比</span>
+    <span class="cmp-breadcrumb-sep" aria-hidden="true">/</span>
+    <span aria-current="page">Pebble vs. OpenClaw</span>
+  </nav>
+
+  <section class="cmp-hero">
+    <div class="section-kicker">产品对比 · 工程编排工作台 vs. IM 聊天助手</div>
+    <h1>Pebble vs. OpenClaw</h1>
+    <div class="cmp-tldr" role="region" aria-label="直答结论">
+      <div class="cmp-tldr-label">一句话选型结论</div>
+      <p><strong>OpenClaw</strong> 是一款 MIT 开源、本地优先的个人 AI 助手网关，擅长将大模型与社区技能（<code>SKILL.md</code>）接入 WhatsApp、Telegram、Discord、Slack 等日常聊天软件，像发微信一样管理邮件、日程与生活事务。<strong>Pebble（Pebble Bot）</strong> 则是专为<strong>多设备软件工程与多 Agent 并发编排</strong>打造的原生工作台：不必在聊天软件气泡里勉强看代码，Pebble 通过内置私有内网连接 macOS、Windows、Linux 显卡机、iPad、iPhone 与 Android，一屏调度 <strong>14+ 款编程 Harness 与自定义 ACP</strong>、并行 Git Worktree、后量子 Vault 凭据库与低干扰 4K60 远程桌面。</p>
+    </div>
+    <nav class="cmp-toc" aria-label="页面导航">
+      <a href="#comparison">核心能力对比</a>
+      <a href="#personas">选型建议</a>
+      <a href="#limitations">坦诚边界</a>
+      <a href="#faq">常见问题</a>
+      <a href="#download">下载 Pebble</a>
+    </nav>
+  </section>
+
+  <section id="comparison" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">核心能力对比</div>
+      <h2>架构定位与全维度差异</h2>
+      <p>对比基于多协议私有内网（Multi-Protocol Private Mesh）的原生工程工作台，与基于聊天软件的个人助手网关。</p>
+    </div>
+    <div class="cmp-table-wrap">
+      <table class="cmp-table">
+        <thead>
+          <tr>
+            <th scope="col" class="cmp-col-dim">对比维度</th>
+            <th scope="col" class="cmp-col-pebble"><span class="cmp-th-badge"><span class="cmp-th-dot" aria-hidden="true"></span>Pebble（Pebble Bot）</span></th>
+            <th scope="col" class="cmp-col-other">OpenClaw</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">核心适用场景</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">跨设备软件开发、多分支并发改代码、远程主机运维与项目常驻 Bot</td>
+            <td class="cmp-cell-other" data-label="OpenClaw">嵌在日常 IM 里的通用个人生活与办公助手（邮件、日程、简报、通用自动化）</td>
+          </tr>
+          <tr>
+            <th scope="row">交互载体</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">专为工程打造的原生全端（macOS、iPad 分屏 Stage、iPhone 灵动岛、Android M3、Windows <code>Pebble.exe</code>、内嵌 Web），原生支持实时 Diff、终端与远程桌面</td>
+            <td class="cmp-cell-other" data-label="OpenClaw">直接接入现有聊天软件（<strong>WhatsApp、Telegram、Discord、Slack、iMessage</strong> 等），无需安装独立客户端</td>
+          </tr>
+          <tr>
+            <th scope="row">模型与编程引擎</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">深度编排 <strong>14+ 款本地编程 CLI 与自定义 ACP</strong>（OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、Copilot、Kimi、Qwen、MiniMax 等），直接复用已有 CLI 订阅</td>
+            <td class="cmp-cell-other" data-label="OpenClaw">模型无关网关，对接云端 LLM API 或本地 Ollama 模型</td>
+          </tr>
+          <tr>
+            <th scope="row">代码并行与审阅</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">原生 <strong>Git Worktree Ripples</strong>（多子 Bot 并发改代码、实时审 Diff、一键合入/回滚、运行中软插话）</td>
+            <td class="cmp-cell-other" data-label="OpenClaw">提供通用 Shell/文件与技能调用，并非面向可视化多分支代码审阅设计</td>
+          </tr>
+          <tr>
+            <th scope="row">多设备私有组网</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">内置纯 Go <strong>多协议私有内网</strong>，直连多台 Mac、Windows、Linux GPU 服务器与手机，支持备机接力与免端口 <code>pebble ssh</code></td>
+            <td class="cmp-cell-other" data-label="OpenClaw">通常部署在单台本机或个人 VPS 上作为网关，对外连接各聊天平台</td>
+          </tr>
+          <tr>
+            <th scope="row">密钥与桌面控制</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">后量子 <strong>Pebble Vault</strong>（面容/钥匙串解锁，明文绝不入上下文）+ 低干扰 <strong>4K60 远程桌面</strong>（键鼠让位、2FA 暂停接管）</td>
+            <td class="cmp-cell-other" data-label="OpenClaw">依赖本地配置与技能权限控制，不含原生远程桌面串流与独立后量子凭据库</td>
+          </tr>
+          <tr>
+            <th scope="row">扩展生态</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）">开放标准 <code>AGENTS.md</code> + Markdown <code>MEMORY.md</code> + 内置 MCP 服务与跨节点联邦宿主 MCP 聚合网关</td>
+            <td class="cmp-cell-other" data-label="OpenClaw">丰富的社区技能生态（<code>SKILL.md</code> / ClawHub），覆盖大量生活与办公集成</td>
+          </tr>
+          <tr>
+            <th scope="row">开源许可</th>
+            <td class="cmp-cell-pebble" data-label="Pebble（Pebble Bot）"><strong>MIT-NC + No Claude</strong>（个人非商用免费；商用需书面授权；排除 Anthropic/Claude）</td>
+            <td class="cmp-cell-other" data-label="OpenClaw"><strong>MIT 协议</strong>（宽松开源，允许直接商用）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="cmp-note-strip">
+      <p><strong>内置 4K60 vs. 姐妹应用 120Hz 说明：</strong>Pebble 内置低干扰 <strong>4K60</strong> 远程桌面，专注 Agent 协同与 2FA 接管；若需要专职最高 <strong>120Hz</strong> 超低延迟硬件串流控屏，欢迎了解独立姐妹应用 <strong>Pebble Desktop</strong>。</p>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/zh/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="compare_note">访问 Pebble Desktop ↗</a>
+    </div>
+  </section>
+
+  <section id="personas" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">选型建议</div>
+      <h2>各自最适合的用户画像</h2>
+      <p>两者并非非此即彼——很多开发者日常聊天用 OpenClaw，写代码与跨机编排用 Pebble。</p>
+    </div>
+    <div class="cmp-persona-grid">
+      <article class="cmp-persona-card">
+        <span class="cmp-persona-tag">IM 聊天式个人助手</span>
+        <h3>更适合选 OpenClaw 的情况</h3>
+        <ul class="cmp-check-list">
+          <li>想直接在 Telegram / WhatsApp / Slack 里给 AI 发消息，不想额外安装专用客户端；</li>
+          <li>核心诉求是日程、邮件、信息汇总等泛生活/个人效率助手，看重 ClawHub 社区现成技能；</li>
+          <li>需要 MIT 宽松协议用于商业化项目或二次开发。</li>
+        </ul>
+      </article>
+      <article class="cmp-persona-card is-pebble">
+        <span class="cmp-persona-tag">多端工程编排工作台</span>
+        <h3>更适合选 Pebble 的情况</h3>
+        <ul class="cmp-check-list">
+          <li>核心场景是真刀真枪写代码、做架构与远程运维，需要分屏看实时 Diff、并发跑 Git Worktree、开终端和远程控屏，而不是在聊天软件里翻长文本；</li>
+          <li>已经在使用多款编程 CLI（Codex、Claude Code、OpenCode、Copilot、DeepSeek、Kimi、Qwen、MiniMax 等），想在一块屏幕里统一调度 <strong>14+ 款工具</strong>；</li>
+          <li>拥有多台个人电脑/显卡机，需要免 VPN 私有内网直连、免端口 SSH、密码/TOTP 不入大模型上下文的安全隔离，以及 iPad/iPhone 原生进度盯盘。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="limitations" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">坦诚边界</div>
+      <h2>Pebble 的坦诚边界</h2>
+      <p>把定位取舍与协议差异坦诚写清，方便按真实场景决策。</p>
+    </div>
+    <div class="cmp-limits">
+      <ul class="cmp-limits-list">
+        <li>
+          <strong>不以 WhatsApp / Telegram 作为主交互入口</strong>
+          Pebble 专注打磨跨平台原生工作台与内嵌网页端，不主打接入消费级社交聊天软件。
+        </li>
+        <li>
+          <strong>聚焦工程编排而非泛生活插件商店</strong>
+          扩展体系围绕 <code>AGENTS.md</code>、MCP 聚合网关与定时 Routine，暂不追求生活类插件市场规模。
+        </li>
+        <li>
+          <strong>开源协议比 MIT 更严格</strong>
+          采用 <code>MIT-NC + No Claude</code>（个人非商用免费，商用需书面授权，排除 Anthropic/Claude），而 OpenClaw 为宽松 MIT。
+        </li>
+        <li>
+          <strong>纯本地自托管</strong>
+          不提供官方云端算力或打包模型额度，需自备运行设备与模型/CLI 订阅。
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="faq" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">常见问题</div>
+      <h2>高频直答 FAQ</h2>
+    </div>
+    <div class="faq-list">
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-1">
+        <summary class="faq-q">为什么 Pebble 要做原生全端，而不是像 OpenClaw 那样寄生在 Telegram / WhatsApp 里？</summary>
+        <div class="faq-a"><p>重度工程协作需要实时审多文件 Diff、调度多分支 Git Worktree、看终端日志、安全注入凭据并在遇到 2FA 时一键接管 4K60 屏幕——这些能力在普通聊天软件的单列气泡里体验会迅速崩塌。</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-2">
+        <summary class="faq-q">Pebble 能像 OpenClaw 那样做每日定时巡检和主动提醒吗？</summary>
+        <div class="faq-a"><p>可以。Pebble 内置 <strong>定时 Routine</strong>（间隔、每日、Cron、单次与 Webhook），并支持零 Token 本地探测（条件命中才唤醒大模型），同时具备每晚 Dream 自动记忆整理与分类推送开关。</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-3">
+        <summary class="faq-q">OpenClaw 和 Pebble 可以在同一台机器上互补使用吗？</summary>
+        <div class="faq-a"><p>完全可以。很多开发者用 OpenClaw 在日常聊天软件里处理生活事务，把 Pebble 当作主力多端研发工作台；宿主机上的外部 Agent 也可以通过 <code>pebble mcp</code> 安全调用 Pebble Vault 托管的凭据。</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-4">
+        <summary class="faq-q">Pebble 支持接入本地开源模型或自定义 Agent 吗？</summary>
+        <div class="faq-a"><p>支持。除了 14 款内置编程 Harness，你可以通过 OpenCode、Pi 或 <strong>Custom ACP</strong> 接入本地模型与自研编程工具。</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-5">
+        <summary class="faq-q">Pebble Vault 相比直接把密钥写在 <code>.env</code> 里安全在哪里？</summary>
+        <div class="faq-a"><p>Pebble Vault 对每条凭据独立加密，依托系统钥匙串或面容/指纹无主密码解锁，通过后量子混合加密在私有内网设备间同步，并在大模型提示词上下文之外按最小权限注入，杜绝密钥泄露进聊天历史。</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="openclaw-faq-6">
+        <summary class="faq-q">Pebble 和 OpenClaw 在开源协议上有什么核心差别？</summary>
+        <div class="faq-a"><p>OpenClaw 采用宽松的 MIT 协议，可直接商用；Pebble 采用 <code>MIT-NC + No Claude</code> 协议，个人及非商业用途完全免费，商业用途需提前获得作者书面许可，且排除 Anthropic/Claude 相关实体。</p></div>
+      </details>
+    </div>
+  </section>
+
+  <section id="download" class="cmp-section">
+    <div class="cmp-cta-card">
+      <div class="cmp-cta-head">
+        <div class="section-kicker">开始使用</div>
+        <h2>为每个代码仓库配一个多端原生工作台</h2>
+        <p>前往 GitHub Latest Release 或移动端官方通道下载 Pebble（个人非商用免费）。</p>
+      </div>
+      <div class="cmp-cta-actions">
+        <a class="btn btn-primary" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="github_releases_all" data-track-placement="compare_cta">免费下载 Pebble（个人非商用）</a>
+        <a class="btn btn-secondary" href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="compare_cta">查看 GitHub 源码</a>
+        <a class="btn btn-secondary" href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="openclaw-demo-cta">在线体验交互界面</a>
+      </div>
+      <p class="cmp-license-note">个人及非商用免费（<code>MIT-NC + No Claude</code>）。最新版本统一发布于 GitHub Latest Release；商业用途需提前获得作者 Jarvis Luk 书面授权。</p>
+      <div class="cmp-dl-grid">
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="macos_arm64_dmg" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">macOS（Apple Silicon） <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Apple 公证直装 .dmg · 菜单栏与分屏工作台</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="macos_intel_cli" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">macOS（Intel） <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">CLI 与内嵌 Web 工作台 · darwin_amd64</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="windows_desktop_exe" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Windows 桌面版 <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">免安装单文件 Pebble.exe · x64 / ARM64</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="linux_cli" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Linux CLI &amp; Web <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">单文件 Go 程序 · 显卡机与常驻主机</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://apps.apple.com/app/id6847233705" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="ios_appstore" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">iOS &amp; iPadOS（App Store） <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">海外 174 区商店（暂不含中国大陆）</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://testflight.apple.com/join/kdArxvms" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="ios_testflight" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">iOS &amp; iPadOS（TestFlight） <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">官方公测通道 · 中国大陆可直接安装</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="android_apk" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Android（.apk） <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">原生 Material 3 · GitHub Releases 直装</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="releases" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">GitHub 全部版本 <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">查看最新安装包、更新日志与校验和</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section id="more-comparisons" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">延伸阅读</div>
+      <h2>查看更多产品对比</h2>
+    </div>
+    <div class="cmp-related-grid">
+      <a class="cmp-related-card" href="../happy-coder/">
+        <span class="cmp-related-kicker">手机远程壳 vs. 私有内网</span>
+        <h3>Pebble vs. Happy Coder / Happier</h3>
+        <p>完整私有内网多 Agent 工作台（14+ Harness、Vault、4K60 远程桌面）对比云中继手机远程伴侣工具。</p>
+        <span class="cmp-related-cta">阅读完整对比 →</span>
+      </a>
+      <a class="cmp-related-card" href="../conductor/">
+        <span class="cmp-related-kicker">Git Worktree 与跨机编排</span>
+        <h3>Pebble vs. Conductor</h3>
+        <p>全端私有内网并行编排（macOS / Windows / Linux / 移动端）对比 macOS 优先工作台与云端微虚拟机。</p>
+        <span class="cmp-related-cta">阅读完整对比 →</span>
+      </a>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap footer">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <img src="../../../favicon.svg" width="20" height="20" alt="" />
+    <span>MIT-NC + No Claude 许可 · Pebble Bot 由 Jarvis Luk 开发。</span>
+  </div>
+  <div class="footer-links">
+    <a href="../../">首页</a>
+    <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="footer">GitHub</a>
+    <a href="https://github.com/jarvisluk/Pebble-Bot/releases" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="releases" data-track-placement="footer">发布版本</a>
+    <a href="https://jarvisluk.github.io/pebble-remote-desktop/zh/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="footer">Pebble Desktop</a>
+    <a href="../../../compare/openclaw/" hreflang="en" data-lang-switch="en" data-track-event="language_switch" data-track-from="zh" data-track-to="en">English</a>
+    <a href="../../privacy.html">隐私政策</a>
+    <a href="../../../llms.txt">llms.txt</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var r = document.documentElement;
+  var themeBtn = document.getElementById('theme-toggle');
+  function syncTheme() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (themeBtn) themeBtn.textContent = dark ? '浅色' : '深色';
+  }
+  syncTheme();
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      syncTheme();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        syncTheme();
+      });
+    }
+  }
+  var menuBtn = document.getElementById('mobile-menu-toggle');
+  var drawer = document.getElementById('mobile-nav-drawer');
+  if (menuBtn && drawer) {
+    var openIcon = menuBtn.querySelector('.mobile-menu-icon-open');
+    var closeIcon = menuBtn.querySelector('.mobile-menu-icon-close');
+    function setDrawer(open) {
+      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      drawer.hidden = !open;
+      drawer.classList.toggle('is-open', open);
+      if (openIcon) openIcon.style.display = open ? 'none' : '';
+      if (closeIcon) closeIcon.style.display = open ? '' : 'none';
+    }
+    menuBtn.addEventListener('click', function () {
+      setDrawer(drawer.hidden);
+    });
+    drawer.addEventListener('click', function (ev) {
+      if (ev.target && ev.target.closest('a')) setDrawer(false);
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !drawer.hidden) setDrawer(false);
+    });
+  }
+  document.querySelectorAll('[data-lang-switch]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      try { localStorage.setItem('pebble-site-lang', el.getAttribute('data-lang-switch')); } catch (e) {}
+    });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble vs. Conductor: Cross-Device Private-Mesh Orchestration vs. macOS Worktree Workspace</title>
+<meta name="description" content="Compare Pebble and Conductor for parallel AI coding agents with Git worktrees. See how they differ on macOS-only vs. cross-device private mesh, 14+ harnesses, mobile apps, cloud VMs, and personal vs. team licensing.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/conductor/">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/">
+<link rel="alternate" type="text/plain" href="../../llms.txt" title="LLMs summary">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Pebble">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:title" content="Pebble vs. Conductor: Cross-Device Private-Mesh Orchestration vs. macOS Worktree Workspace">
+<meta property="og:description" content="Compare Pebble and Conductor for parallel AI coding agents with Git worktrees. See how they differ on macOS-only vs. cross-device private mesh, 14+ harnesses, mobile apps, cloud VMs, and personal vs. team licensing.">
+<meta property="og:url" content="https://jarvisluk.github.io/Pebble-Bot/compare/conductor/">
+<meta property="og:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Pebble vs. Conductor Comparison">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pebble vs. Conductor: Cross-Device Private-Mesh Orchestration vs. macOS Worktree Workspace">
+<meta name="twitter:description" content="Compare Pebble and Conductor for parallel AI coding agents with Git worktrees. See how they differ on macOS-only vs. cross-device private mesh, 14+ harnesses, mobile apps, cloud VMs, and personal vs. team licensing.">
+<meta name="twitter:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta name="twitter:image:alt" content="Pebble vs. Conductor Comparison">
+<link rel="manifest" href="../../site.webmanifest">
+<link rel="icon" href="../../favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="../../favicon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="../../favicon-48.png">
+<link rel="apple-touch-icon" href="../../apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/conductor/#webpage",
+      "url": "https://jarvisluk.github.io/Pebble-Bot/compare/conductor/",
+      "name": "Pebble vs. Conductor: Cross-Device Private-Mesh Orchestration vs. macOS Worktree Workspace",
+      "description": "Compare Pebble and Conductor for parallel AI coding agents with Git worktrees. See how they differ on macOS-only vs. cross-device private mesh, 14+ harnesses, mobile apps, cloud VMs, and personal vs. team licensing.",
+      "inLanguage": "en",
+      "dateModified": "2026-12-29",
+      "isPartOf": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#website"
+      },
+      "about": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#software"
+      },
+      "author": {
+        "@type": "Person",
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#author",
+        "name": "Jarvis Luk",
+        "url": "https://github.com/jarvisluk"
+      },
+      "breadcrumb": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/conductor/#breadcrumb"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/conductor/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Pebble",
+          "item": "https://jarvisluk.github.io/Pebble-Bot/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Pebble vs. Conductor",
+          "item": "https://jarvisluk.github.io/Pebble-Bot/compare/conductor/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/conductor/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How do Pebble's Ripples compare to Conductor's Git worktree workspaces?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Both isolate parallel coding agents inside dedicated Git worktrees so branches never collide. Pebble extends this across your own multi-device private mesh so you can spawn, inspect diffs, soft-steer, and land or roll back Ripples from macOS, Windows, iPad, iPhone, Android, or Web."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Pebble run heavy builds on my Linux GPU server while I steer from my Mac or iPad?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Your CLI OAuth stays on your primary Agent Host, while Pebble executes builds and shells on your paired Linux GPU box over portless pebble ssh (StreamSSH) and Git sync—no external VPN or cloud VM bill required."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Pebble work on Windows and Linux desktops, not just macOS?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Alongside native macOS (Apple Silicon .dmg), Pebble provides a single-file Windows desktop app (Pebble.exe), Linux/macOS Intel CLI binaries, embedded Web UI, and native iOS/iPadOS/Android clients."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Pebble support AGENTS.md and persistent project memory across tasks?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Every bot owns a dedicated workspace (1 Bot = 1 Workspace = 1 Session) with AGENTS.md, plain Markdown memory (MEMORY.md), local hybrid search, and nightly Dream consolidation."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can my company adopt Pebble as a commercial team tool?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Not out of the box—Pebble is licensed under MIT-NC + No Claude (free for personal/non-commercial use). Any commercial use requires prior written authorization from the author; commercial teams seeking turnkey cloud workspaces should evaluate Conductor."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme') || localStorage.getItem('pebble.site.theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="../../pebble-motion.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="../compare.css">
+<script defer src="../../modules/analytics.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#top">Skip to main content</a>
+<header class="nav-wrap">
+  <div class="wrap nav">
+    <a class="brand" href="../../">
+      <img class="brand-icon" src="../../favicon.svg" width="26" height="26" alt="" />
+      <span>Pebble</span>
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="../../">Home</a>
+      <a href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="conductor-nav-demo">Live UI</a>
+      <a href="../../#clients">All Platforms</a>
+      <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="nav">GitHub ↗</a>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="nav">Pebble Desktop ↗</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="icon-btn" href="../../zh/compare/conductor/" hreflang="zh-Hans" data-lang-switch="zh" data-track-event="language_switch" data-track-from="en" data-track-to="zh">简体中文</a>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
+      <a class="btn btn-primary btn-sm" href="#download">Download</a>
+      <button id="mobile-menu-toggle" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Menu">
+        <svg class="mobile-menu-icon-open" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <path d="M2.75 4.75h12.5M2.75 9h12.5M2.75 13.25h12.5"/>
+        </svg>
+        <svg class="mobile-menu-icon-close" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" style="display:none">
+          <path d="M4 4l10 10M14 4L4 14"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div id="mobile-nav-drawer" class="mobile-nav-drawer" hidden>
+    <nav class="mobile-nav-links" aria-label="Mobile navigation">
+      <a href="../../">Home</a>
+      <a href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="conductor-mobile-demo">Live UI</a>
+      <a href="../../#clients">All Platforms</a>
+      <a href="../happy-coder/">Pebble vs. Happy Coder</a>
+      <a href="../openclaw/">Pebble vs. OpenClaw</a>
+      <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="nav">GitHub ↗</a>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="nav">Pebble Desktop ↗</a>
+      <a class="btn btn-primary btn-sm mobile-nav-cta" href="#download">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="wrap cmp-main">
+  <nav class="cmp-breadcrumb" aria-label="Breadcrumb">
+    <a href="../../">Pebble</a>
+    <span class="cmp-breadcrumb-sep" aria-hidden="true">/</span>
+    <span>Compare</span>
+    <span class="cmp-breadcrumb-sep" aria-hidden="true">/</span>
+    <span aria-current="page">Pebble vs. Conductor</span>
+  </nav>
+
+  <section class="cmp-hero">
+    <div class="section-kicker">Comparison · Multi-Device Mesh vs. macOS Worktrees</div>
+    <h1>Pebble vs. Conductor</h1>
+    <div class="cmp-tldr" role="region" aria-label="Direct Answer Summary">
+      <div class="cmp-tldr-label">Direct Answer</div>
+      <p><strong>Conductor</strong> (by Melty Labs) is a polished macOS desktop workspace—plus optional cloud micro-VMs and multiplayer sharing—focused on running parallel Git worktree agents and PR workflows for individuals and engineering teams. <strong>Pebble (Pebble Bot)</strong> brings parallel Git worktree orchestration (<strong>Ripples</strong>) to <strong>all your own hardware</strong> (macOS, Windows, Linux GPU, iPad, iPhone, Android, Web) over a built-in zero-VPN private mesh, supports <strong>14+ harnesses + Custom ACP</strong>, and adds persistent project bots with <code>AGENTS.md</code> memory, scheduled routines, post-quantum Vault, and non-intrusive 4K60 remote desktop.</p>
+    </div>
+    <nav class="cmp-toc" aria-label="On this page">
+      <a href="#comparison">Core Comparison</a>
+      <a href="#personas">Who Should Choose Which</a>
+      <a href="#limitations">Honest Limitations</a>
+      <a href="#faq">FAQ</a>
+      <a href="#download">Download Pebble</a>
+    </nav>
+  </section>
+
+  <section id="comparison" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">Core Comparison</div>
+      <h2>Side-by-side architecture &amp; capabilities</h2>
+      <p>Comparing cross-device Multi-Protocol Private Mesh orchestration on your own hardware against macOS-first worktrees and cloud micro-VMs.</p>
+    </div>
+    <div class="cmp-table-wrap">
+      <table class="cmp-table">
+        <thead>
+          <tr>
+            <th scope="col" class="cmp-col-dim">Dimension</th>
+            <th scope="col" class="cmp-col-pebble"><span class="cmp-th-badge"><span class="cmp-th-dot" aria-hidden="true"></span>Pebble (Pebble Bot)</span></th>
+            <th scope="col" class="cmp-col-other">Conductor</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Core Focus</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Personal multi-device private mesh + persistent project bots + parallel Git worktree orchestration</td>
+            <td class="cmp-cell-other" data-label="Conductor">macOS-first parallel Git worktree dashboard + PR review + team &amp; cloud workspace workflows</td>
+          </tr>
+          <tr>
+            <th scope="row">Platform Coverage</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)"><strong>Full cross-device</strong>: macOS, Windows (<code>Pebble.exe</code>), Linux, iOS &amp; iPadOS, Android, Embedded Web</td>
+            <td class="cmp-cell-other" data-label="Conductor"><strong>macOS desktop native</strong> (plus Conductor Cloud micro-VMs for remote execution)</td>
+          </tr>
+          <tr>
+            <th scope="row">Multi-Machine Execution</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Built-in pure-Go <strong>Multi-Protocol Private Mesh</strong> connecting your own Macs &amp; Linux GPU boxes directly, with portless <code>pebble ssh</code>, Git sync, and standby failover</td>
+            <td class="cmp-cell-other" data-label="Conductor">Local Mac execution or hosted <strong>Conductor Cloud</strong> micro-VMs</td>
+          </tr>
+          <tr>
+            <th scope="row">Supported Agents / Harnesses</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)"><strong>14 built-in + Custom ACP</strong> (OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok, GitHub Copilot, Kimi Code, Qwen Code, MiniMax Code, Custom ACP)</td>
+            <td class="cmp-cell-other" data-label="Conductor">Focuses on top frontier coding agents (Claude Code, Codex, OpenCode, etc.)</td>
+          </tr>
+          <tr>
+            <th scope="row">Parallel Branch UX</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Git worktree <strong>Ripples</strong> with live diffs, mid-turn soft steer, dashed prompt queue, one-click Land All / Rollback, and split-screen Stage</td>
+            <td class="cmp-cell-other" data-label="Conductor">Dedicated worktree-per-workspace dashboard, <code>.worktreeinclude</code> setup scripts, built-in diff &amp; PR workflows</td>
+          </tr>
+          <tr>
+            <th scope="row">Long-Running Memory &amp; Automation</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)"><code>1 Bot = 1 Workspace</code> with <code>AGENTS.md</code>, local <code>MEMORY.md</code> + nightly Dream consolidation, and zero-token Scheduled Routines</td>
+            <td class="cmp-cell-other" data-label="Conductor">Task/workspace-centric coding sessions optimized for active feature &amp; PR delivery</td>
+          </tr>
+          <tr>
+            <th scope="row">Security &amp; GUI Control</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Local-first zero-cloud account, Post-Quantum <strong>Pebble Vault</strong> (off-prompt secrets), built-in non-intrusive <strong>4K60 remote desktop</strong></td>
+            <td class="cmp-cell-other" data-label="Conductor">Standard team/cloud SaaS security model with workspace isolation</td>
+          </tr>
+          <tr>
+            <th scope="row">Pricing &amp; Licensing</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Free for personal &amp; non-commercial use (<strong>MIT-NC + No Claude</strong>; commercial use requires written permission)</td>
+            <td class="cmp-cell-other" data-label="Conductor">Commercial product designed for individual &amp; team commercial workflows (cloud/team tiers available)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="cmp-note-strip">
+      <p><strong>Built-in 4K60 vs. 120Hz Sister App:</strong> Pebble ships built-in non-intrusive <strong>4K60</strong> remote desktop for agent GUI tasks and 2FA pauses. For dedicated high-refresh <strong>120Hz</strong> screen streaming across your own devices, use our standalone sister app <strong>Pebble Desktop</strong>.</p>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="compare_note">Explore Pebble Desktop ↗</a>
+    </div>
+  </section>
+
+  <section id="personas" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">Selection Guide</div>
+      <h2>Who should choose which</h2>
+      <p>Pick the workspace that aligns with your team model, hardware mix, and licensing requirements.</p>
+    </div>
+    <div class="cmp-persona-grid">
+      <article class="cmp-persona-card">
+        <span class="cmp-persona-tag">Commercial Team &amp; Cloud Worktrees</span>
+        <h3>Choose Conductor if you</h3>
+        <ul class="cmp-check-list">
+          <li>Work primarily on macOS inside a commercial software team and want multiplayer workspace sharing, PR-centric review polish, and optional managed cloud micro-VMs;</li>
+          <li>Need clear commercial terms and vendor support without self-hosting your own mesh.</li>
+        </ul>
+      </article>
+      <article class="cmp-persona-card is-pebble">
+        <span class="cmp-persona-tag">Self-Hosted Cross-Device Mesh</span>
+        <h3>Choose Pebble if you</h3>
+        <ul class="cmp-check-list">
+          <li>Code across multiple personal machines (e.g., MacBook + Mac Studio + Linux GPU rig + Windows PC) and want to steer parallel branches from iPad or iPhone away from your desk;</li>
+          <li>Use a wider mix of <strong>14+ harnesses</strong> (including DeepSeek, Kimi Code, Qwen Code, MiniMax Code, Copilot, Trae, Qoder, CodeBuddy, Pi, or Custom ACP);</li>
+          <li>Want persistent bots that remember project context in plain Markdown, run scheduled checks overnight, handle secrets out-of-band via Vault, and let you jump into 4K60 remote desktop without third-party cloud accounts.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="limitations" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">Honest Boundaries</div>
+      <h2>Honest limitations of Pebble</h2>
+      <p>Where Pebble intentionally draws the line compared to commercial team SaaS workspaces.</p>
+    </div>
+    <div class="cmp-limits">
+      <ul class="cmp-limits-list">
+        <li>
+          <strong>No official cloud micro-VMs</strong>
+          Pebble is strictly local-first and self-hosted on your own machines; it does not sell or host managed cloud sandboxes.
+        </li>
+        <li>
+          <strong>Built for individual power users, not commercial team SaaS</strong>
+          Pebble does not offer commercial team multiplayer billing or enterprise admin consoles.
+        </li>
+        <li>
+          <strong>License scope</strong>
+          Under <code>MIT-NC + No Claude</code>, Pebble is free for personal and non-commercial use only; commercial use requires prior written permission, and Anthropic/Claude entities are excluded.
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="faq" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">FAQ</div>
+      <h2>Frequently asked questions</h2>
+    </div>
+    <div class="faq-list">
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-1">
+        <summary class="faq-q">How do Pebble's Ripples compare to Conductor's Git worktree workspaces?</summary>
+        <div class="faq-a"><p>Both isolate parallel coding agents inside dedicated Git worktrees so branches never collide. Pebble extends this across your own multi-device private mesh so you can spawn, inspect diffs, soft-steer, and land or roll back Ripples from macOS, Windows, iPad, iPhone, Android, or Web.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-2">
+        <summary class="faq-q">Can Pebble run heavy builds on my Linux GPU server while I steer from my Mac or iPad?</summary>
+        <div class="faq-a"><p>Yes. Your CLI OAuth stays on your primary Agent Host, while Pebble executes builds and shells on your paired Linux GPU box over portless <code>pebble ssh</code> (StreamSSH) and Git sync—no external VPN or cloud VM bill required.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-3">
+        <summary class="faq-q">Does Pebble work on Windows and Linux desktops, not just macOS?</summary>
+        <div class="faq-a"><p>Yes. Alongside native macOS (Apple Silicon <code>.dmg</code>), Pebble provides a single-file Windows desktop app (<code>Pebble.exe</code>), Linux/macOS Intel CLI binaries, embedded Web UI, and native iOS/iPadOS/Android clients.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-4">
+        <summary class="faq-q">Does Pebble support <code>AGENTS.md</code> and persistent project memory across tasks?</summary>
+        <div class="faq-a"><p>Yes. Every bot owns a dedicated workspace (<code>1 Bot = 1 Workspace = 1 Session</code>) with <code>AGENTS.md</code>, plain Markdown memory (<code>MEMORY.md</code>), local hybrid search, and nightly Dream consolidation.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="conductor-faq-5">
+        <summary class="faq-q">Can my company adopt Pebble as a commercial team tool?</summary>
+        <div class="faq-a"><p>Not out of the box—Pebble is licensed under <code>MIT-NC + No Claude</code> (free for personal/non-commercial use). Any commercial use requires prior written authorization from the author; commercial teams seeking turnkey cloud workspaces should evaluate Conductor.</p></div>
+      </details>
+    </div>
+  </section>
+
+  <section id="download" class="cmp-section">
+    <div class="cmp-cta-card">
+      <div class="cmp-cta-head">
+        <div class="section-kicker">Get Started</div>
+        <h2>Run parallel Git worktrees across all your own hardware</h2>
+        <p>Install Pebble on macOS, Windows, Linux, iOS, iPadOS, and Android directly from GitHub Latest Release.</p>
+      </div>
+      <div class="cmp-cta-actions">
+        <a class="btn btn-primary" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="github_releases_all" data-track-placement="compare_cta">Download Pebble Free (Personal / Non-Commercial)</a>
+        <a class="btn btn-secondary" href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="compare_cta">Explore GitHub Repository</a>
+        <a class="btn btn-secondary" href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="conductor-demo-cta">Try Interactive Workspace UI</a>
+      </div>
+      <p class="cmp-license-note">Free for personal &amp; non-commercial use (<code>MIT-NC + No Claude</code>). Always download the latest release from GitHub Releases; commercial use requires prior written permission from Jarvis Luk.</p>
+      <div class="cmp-dl-grid">
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="macos_arm64_dmg" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">macOS (Apple Silicon) <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Apple Notarized .dmg · Menu bar &amp; Stage</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="macos_intel_cli" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">macOS (Intel) <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">CLI &amp; Embedded Web · darwin_amd64</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="windows_desktop_exe" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Windows Desktop <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Single-file Pebble.exe · x64 / ARM64</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="linux_cli" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Linux CLI &amp; Web <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Single Go binary · Headless &amp; GPU host</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://apps.apple.com/app/id6847233705" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="ios_appstore" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">iOS &amp; iPadOS (App Store) <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">174 regions (excl. Mainland China)</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://testflight.apple.com/join/kdArxvms" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="ios_testflight" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">iOS &amp; iPadOS (TestFlight) <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">Public Beta · Available in Mainland China</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="android_apk" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Android (.apk) <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Native Material 3 · Direct release</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="releases" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">GitHub Latest Release <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">All binaries, changelogs &amp; checksums</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section id="more-comparisons" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">More Comparisons</div>
+      <h2>Explore other Pebble comparisons</h2>
+    </div>
+    <div class="cmp-related-grid">
+      <a class="cmp-related-card" href="../happy-coder/">
+        <span class="cmp-related-kicker">Mobile Remote vs. Private Mesh</span>
+        <h3>Pebble vs. Happy Coder / Happier</h3>
+        <p>Full multi-device private-mesh orchestration with 14+ harnesses, Vault, and 4K60 desktop vs. a lightweight cloud-relayed mobile CLI wrapper.</p>
+        <span class="cmp-related-cta">Read comparison →</span>
+      </a>
+      <a class="cmp-related-card" href="../openclaw/">
+        <span class="cmp-related-kicker">Engineering Workspace vs. IM Gateway</span>
+        <h3>Pebble vs. OpenClaw</h3>
+        <p>Native multi-device coding orchestration (14+ harnesses, Ripples, Vault, 4K60 desktop) vs. WhatsApp/Telegram personal assistant gateways.</p>
+        <span class="cmp-related-cta">Read comparison →</span>
+      </a>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap footer">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <img src="../../favicon.svg" width="20" height="20" alt="" />
+    <span>MIT-NC + No Claude License · Pebble Bot by Jarvis Luk.</span>
+  </div>
+  <div class="footer-links">
+    <a href="../../">Home</a>
+    <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="footer">GitHub</a>
+    <a href="https://github.com/jarvisluk/Pebble-Bot/releases" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="releases" data-track-placement="footer">Releases</a>
+    <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="footer">Pebble Desktop</a>
+    <a href="../../zh/compare/conductor/" hreflang="zh-Hans" data-lang-switch="zh" data-track-event="language_switch" data-track-from="en" data-track-to="zh">简体中文</a>
+    <a href="../../privacy.html">Privacy</a>
+    <a href="../../llms.txt">llms.txt</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var r = document.documentElement;
+  var themeBtn = document.getElementById('theme-toggle');
+  function syncTheme() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (themeBtn) themeBtn.textContent = dark ? 'Light' : 'Dark';
+  }
+  syncTheme();
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      syncTheme();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        syncTheme();
+      });
+    }
+  }
+  var menuBtn = document.getElementById('mobile-menu-toggle');
+  var drawer = document.getElementById('mobile-nav-drawer');
+  if (menuBtn && drawer) {
+    var openIcon = menuBtn.querySelector('.mobile-menu-icon-open');
+    var closeIcon = menuBtn.querySelector('.mobile-menu-icon-close');
+    function setDrawer(open) {
+      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      drawer.hidden = !open;
+      drawer.classList.toggle('is-open', open);
+      if (openIcon) openIcon.style.display = open ? 'none' : '';
+      if (closeIcon) closeIcon.style.display = open ? '' : 'none';
+    }
+    menuBtn.addEventListener('click', function () {
+      setDrawer(drawer.hidden);
+    });
+    drawer.addEventListener('click', function (ev) {
+      if (ev.target && ev.target.closest('a')) setDrawer(false);
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !drawer.hidden) setDrawer(false);
+    });
+  }
+  document.querySelectorAll('[data-lang-switch]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      try { localStorage.setItem('pebble-site-lang', el.getAttribute('data-lang-switch')); } catch (e) {}
+    });
+  });
+})();
+</script>
+</body>
+</html>

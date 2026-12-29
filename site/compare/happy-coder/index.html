@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble vs. Happy Coder (Happier): Mobile Remote Wrapper vs. Private-Mesh Multi-Agent Workspace</title>
+<meta name="description" content="Compare Pebble and Happy Coder (Happier) for controlling Claude Code, Codex, and local AI coding agents from your phone. See differences in relay vs. private mesh, 14+ harnesses, Git worktrees, Vault, and licensing.">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/compare/happy-coder/">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/">
+<link rel="alternate" type="text/plain" href="../../llms.txt" title="LLMs summary">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Pebble">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:title" content="Pebble vs. Happy Coder (Happier): Mobile Remote Wrapper vs. Private-Mesh Multi-Agent Workspace">
+<meta property="og:description" content="Compare Pebble and Happy Coder (Happier) for controlling Claude Code, Codex, and local AI coding agents from your phone. See differences in relay vs. private mesh, 14+ harnesses, Git worktrees, Vault, and licensing.">
+<meta property="og:url" content="https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/">
+<meta property="og:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Pebble vs. Happy Coder (Happier) Comparison">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pebble vs. Happy Coder (Happier): Mobile Remote Wrapper vs. Private-Mesh Multi-Agent Workspace">
+<meta name="twitter:description" content="Compare Pebble and Happy Coder (Happier) for controlling Claude Code, Codex, and local AI coding agents from your phone. See differences in relay vs. private mesh, 14+ harnesses, Git worktrees, Vault, and licensing.">
+<meta name="twitter:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta name="twitter:image:alt" content="Pebble vs. Happy Coder (Happier) Comparison">
+<link rel="manifest" href="../../site.webmanifest">
+<link rel="icon" href="../../favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="../../favicon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="../../favicon-48.png">
+<link rel="apple-touch-icon" href="../../apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/#webpage",
+      "url": "https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/",
+      "name": "Pebble vs. Happy Coder (Happier): Mobile Remote Wrapper vs. Private-Mesh Multi-Agent Workspace",
+      "description": "Compare Pebble and Happy Coder (Happier) for controlling Claude Code, Codex, and local AI coding agents from your phone. See differences in relay vs. private mesh, 14+ harnesses, Git worktrees, Vault, and licensing.",
+      "inLanguage": "en",
+      "dateModified": "2026-12-29",
+      "isPartOf": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#website"
+      },
+      "about": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#software"
+      },
+      "author": {
+        "@type": "Person",
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#author",
+        "name": "Jarvis Luk",
+        "url": "https://github.com/jarvisluk"
+      },
+      "breadcrumb": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/#breadcrumb"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Pebble",
+          "item": "https://jarvisluk.github.io/Pebble-Bot/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Pebble vs. Happy Coder / Happier",
+          "item": "https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/compare/happy-coder/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does Pebble require a third-party relay server like Happy Coder?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Pebble embeds a pure-Go multi-protocol private mesh that connects your devices directly over LAN/USB, WAN QUIC/UDP, or automatic TLS 443 / WSS / HTTP/2 fallback—without external VPNs or open port 22."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I approve agent actions and monitor progress from my iPhone or Android?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Pebble ships native iOS/iPadOS apps (with multi-bot Dynamic Island Live Activities and native inline approval/2FA takeover cards) and a native Android Material 3 app with live progress notifications."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which coding agents work in Pebble compared to Happy Coder?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble unifies 14 built-in harnesses—OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok, GitHub Copilot, Kimi Code, Qwen Code, and MiniMax Code—plus any Custom ACP binary."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do my CLI logins or API keys leave my computer in Pebble?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Never. CLI OAuth sessions and API keys stay strictly on the host where you signed in, and Pebble Vault injects scoped secrets outside LLM chat context."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Pebble free to use at work or for commercial teams?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble is completely free for personal and non-commercial use under MIT-NC + No Claude. Commercial use requires prior written permission from the author."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Pebble control my desktop GUI if an agent hits a browser login or 2FA screen?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Pebble includes non-intrusive 4K60 remote desktop that prefers isolated browsers/virtual displays, yields immediately when you move your mouse, and pauses with a takeover card for 2FA."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<script>
+(function () {
+  var r = document.documentElement;
+  try {
+    var saved = localStorage.getItem('pebble-site-theme') || localStorage.getItem('pebble.site.theme');
+    if (saved === 'dark' || saved === 'light') {
+      r.setAttribute('data-theme', saved);
+    } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      r.setAttribute('data-theme', 'dark');
+    }
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="../../pebble-motion.css">
+<link rel="stylesheet" href="../../styles.css">
+<link rel="stylesheet" href="../compare.css">
+<script defer src="../../modules/analytics.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#top">Skip to main content</a>
+<header class="nav-wrap">
+  <div class="wrap nav">
+    <a class="brand" href="../../">
+      <img class="brand-icon" src="../../favicon.svg" width="26" height="26" alt="" />
+      <span>Pebble</span>
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="../../">Home</a>
+      <a href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="happy-coder-nav-demo">Live UI</a>
+      <a href="../../#clients">All Platforms</a>
+      <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="nav">GitHub ↗</a>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="nav">Pebble Desktop ↗</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="icon-btn" href="../../zh/compare/happy-coder/" hreflang="zh-Hans" data-lang-switch="zh" data-track-event="language_switch" data-track-from="en" data-track-to="zh">简体中文</a>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme">Dark</button>
+      <a class="btn btn-primary btn-sm" href="#download">Download</a>
+      <button id="mobile-menu-toggle" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Menu">
+        <svg class="mobile-menu-icon-open" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+          <path d="M2.75 4.75h12.5M2.75 9h12.5M2.75 13.25h12.5"/>
+        </svg>
+        <svg class="mobile-menu-icon-close" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" style="display:none">
+          <path d="M4 4l10 10M14 4L4 14"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+  <div id="mobile-nav-drawer" class="mobile-nav-drawer" hidden>
+    <nav class="mobile-nav-links" aria-label="Mobile navigation">
+      <a href="../../">Home</a>
+      <a href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="happy-coder-mobile-demo">Live UI</a>
+      <a href="../../#clients">All Platforms</a>
+      <a href="../conductor/">Pebble vs. Conductor</a>
+      <a href="../openclaw/">Pebble vs. OpenClaw</a>
+      <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="nav">GitHub ↗</a>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="nav">Pebble Desktop ↗</a>
+      <a class="btn btn-primary btn-sm mobile-nav-cta" href="#download">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="wrap cmp-main">
+  <nav class="cmp-breadcrumb" aria-label="Breadcrumb">
+    <a href="../../">Pebble</a>
+    <span class="cmp-breadcrumb-sep" aria-hidden="true">/</span>
+    <span>Compare</span>
+    <span class="cmp-breadcrumb-sep" aria-hidden="true">/</span>
+    <span aria-current="page">Pebble vs. Happy Coder / Happier</span>
+  </nav>
+
+  <section class="cmp-hero">
+    <div class="section-kicker">Comparison · Mobile Remote vs. Private Mesh</div>
+    <h1>Pebble vs. Happy Coder / Happier</h1>
+    <div class="cmp-tldr" role="region" aria-label="Direct Answer Summary">
+      <div class="cmp-tldr-label">Direct Answer</div>
+      <p><strong>Happy Coder (Happier)</strong> is a lightweight, E2E-encrypted mobile wrapper built to mirror and approve local terminal coding sessions from your phone via a cloud relay. <strong>Pebble (Pebble Bot)</strong> is a full private-mesh multi-agent workspace: it connects your Macs, Windows PCs, Linux GPU boxes, and phones directly without a third-party relay, orchestrates <strong>14+ coding harnesses + Custom ACP</strong> in parallel Git worktrees, adds persistent project bots with <code>AGENTS.md</code> and Markdown memory, and includes a post-quantum Vault plus non-intrusive 4K60 remote desktop.</p>
+    </div>
+    <nav class="cmp-toc" aria-label="On this page">
+      <a href="#comparison">Core Comparison</a>
+      <a href="#personas">Who Should Choose Which</a>
+      <a href="#limitations">Honest Limitations</a>
+      <a href="#faq">FAQ</a>
+      <a href="#download">Download Pebble</a>
+    </nav>
+  </section>
+
+  <section id="comparison" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">Core Comparison</div>
+      <h2>Side-by-side architecture &amp; capabilities</h2>
+      <p>How a cloud-relayed mobile CLI wrapper compares to a self-hosted Multi-Protocol Private Mesh multi-agent workspace.</p>
+    </div>
+    <div class="cmp-table-wrap">
+      <table class="cmp-table">
+        <thead>
+          <tr>
+            <th scope="col" class="cmp-col-dim">Dimension</th>
+            <th scope="col" class="cmp-col-pebble"><span class="cmp-th-badge"><span class="cmp-th-dot" aria-hidden="true"></span>Pebble (Pebble Bot)</span></th>
+            <th scope="col" class="cmp-col-other">Happy Coder / Happier</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Core Positioning</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Distributed multi-device workspace &amp; multi-agent orchestrator (<code>1 Bot = 1 Workspace = 1 Session</code>)</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">Lightweight mobile &amp; web remote companion for active local CLI sessions</td>
+          </tr>
+          <tr>
+            <th scope="row">Connectivity &amp; Networking</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Built-in pure-Go <strong>Multi-Protocol Private Mesh</strong> (LAN/USB direct, QUIC/UDP, TLS 443, WSS, H2/L7 fallback), zero VPN, zero open port 22, standby failover</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">End-to-end encrypted cloud relay bridging your local CLI wrapper and phone/web app</td>
+          </tr>
+          <tr>
+            <th scope="row">Supported Harnesses</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)"><strong>14 built-in + Custom ACP</strong>: OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok, GitHub Copilot, Kimi Code, Qwen Code, MiniMax Code, Custom ACP</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">Claude Code primary, plus Codex, Grok, Gemini, and selected CLI wrappers</td>
+          </tr>
+          <tr>
+            <th scope="row">Parallelism &amp; Workspace UX</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Parallel Git worktree sub-bots (<strong>Ripples</strong>) with live diffs, one-click Land All / Rollback, Split-Screen Stage, and mid-turn soft steer</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">Mirrors live CLI sessions with mobile diff review, push approvals, and voice prompts</td>
+          </tr>
+          <tr>
+            <th scope="row">Memory &amp; Automation</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">File-first <code>AGENTS.md</code> + <code>MEMORY.md</code> with hybrid search, nightly Dream cleanup, and zero-token Scheduled Routines</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">Session-centric; relies on the underlying CLI's native context and history</td>
+          </tr>
+          <tr>
+            <th scope="row">Credentials &amp; Remote Desktop</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">Post-Quantum <strong>Pebble Vault</strong> (off-prompt secret injection) + built-in non-intrusive <strong>4K60 remote desktop</strong> (mouse-yield &amp; 2FA pause) + portless <code>pebble ssh</code></td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">Focuses on terminal/session control without built-in desktop streaming or credential vault</td>
+          </tr>
+          <tr>
+            <th scope="row">Native Clients</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)">macOS (Apple Silicon <code>.dmg</code>, Intel CLI), Windows (<code>Pebble.exe</code>), Linux CLI, iOS &amp; iPadOS (Dynamic Island), Android, Embedded Web</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">iOS (App Store), Android (Google Play), Web, Node/CLI wrapper</td>
+          </tr>
+          <tr>
+            <th scope="row">License &amp; Commercial Use</th>
+            <td class="cmp-cell-pebble" data-label="Pebble (Pebble Bot)"><strong>MIT-NC + No Claude</strong> (Free for personal &amp; non-commercial use; commercial use requires written permission; Anthropic/Claude excluded)</td>
+            <td class="cmp-cell-other" data-label="Happy Coder / Happier">Open-source (no non-commercial or vendor exclusion restriction)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="cmp-note-strip">
+      <p><strong>Built-in 4K60 vs. 120Hz Sister App:</strong> Pebble includes non-intrusive <strong>4K60</strong> remote desktop tailored for agent collaboration, mouse-yield leases, and 2FA takeover. If you only want dedicated ultra-low-latency <strong>120Hz</strong> screen control, check out our standalone sister app <strong>Pebble Desktop</strong>.</p>
+      <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="compare_note">Explore Pebble Desktop ↗</a>
+    </div>
+  </section>
+
+  <section id="personas" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">Selection Guide</div>
+      <h2>Who should choose which</h2>
+      <p>Both tools let you steer local coding agents from your phone, but they optimize for very different scopes.</p>
+    </div>
+    <div class="cmp-persona-grid">
+      <article class="cmp-persona-card">
+        <span class="cmp-persona-tag">Lightweight Mobile Companion</span>
+        <h3>Choose Happy Coder / Happier if you</h3>
+        <ul class="cmp-check-list">
+          <li>Want the fastest 1-minute terminal wrapper to check and approve a single Claude Code session from your phone;</li>
+          <li>Prefer voice-first mobile prompts and Google Play / global App Store convenience;</li>
+          <li>Need permissive open-source licensing for commercial or company work machines.</li>
+        </ul>
+      </article>
+      <article class="cmp-persona-card is-pebble">
+        <span class="cmp-persona-tag">Private-Mesh Multi-Agent Workspace</span>
+        <h3>Choose Pebble if you</h3>
+        <ul class="cmp-check-list">
+          <li>Run multiple projects and machines (Mac + Linux GPU + Windows + iPad/iPhone) and want direct private-mesh connectivity with no third-party relay dependency;</li>
+          <li>Switch across <strong>14+ coding harnesses</strong> (including OpenCode, Codex, DeepSeek, Copilot, Kimi, Qwen, MiniMax, or Custom ACP) and run parallel Git worktree branches side by side;</li>
+          <li>Want persistent bots with Markdown memory, scheduled routines, off-prompt secret injection (Vault), and non-intrusive 4K60 remote desktop when a task needs browser or GUI interaction.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section id="limitations" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">Honest Boundaries</div>
+      <h2>Honest limitations of Pebble</h2>
+      <p>Trade-offs to know before installing Pebble so you can choose with full context.</p>
+    </div>
+    <div class="cmp-limits">
+      <ul class="cmp-limits-list">
+        <li>
+          <strong>License boundary</strong>
+          Pebble is free for personal and non-commercial use under <code>MIT-NC + No Claude</code>. Commercial usage requires prior written permission, and Anthropic/Claude entities are excluded.
+        </li>
+        <li>
+          <strong>Self-hosted only</strong>
+          There is no developer-hosted cloud relay or cloud compute—your own paired machines run the bots and hold your CLI logins/API keys.
+        </li>
+        <li>
+          <strong>Mobile store nuances</strong>
+          iOS &amp; iPadOS are on the App Store in 174 regions (excluding Mainland China, where TestFlight is available); Android currently distributes via direct <code>.apk</code> releases rather than Google Play.
+        </li>
+        <li>
+          <strong>Heavier than a single-session wrapper</strong>
+          If you only want a quick mobile remote for one temporary terminal window, a lightweight CLI wrapper is simpler to spin up.
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="faq" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">FAQ</div>
+      <h2>Frequently asked questions</h2>
+    </div>
+    <div class="faq-list">
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="happy-coder-faq-1">
+        <summary class="faq-q">Does Pebble require a third-party relay server like Happy Coder?</summary>
+        <div class="faq-a"><p>No. Pebble embeds a pure-Go multi-protocol private mesh that connects your devices directly over LAN/USB, WAN QUIC/UDP, or automatic TLS 443 / WSS / HTTP/2 fallback—without external VPNs or open port 22.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="happy-coder-faq-2">
+        <summary class="faq-q">Can I approve agent actions and monitor progress from my iPhone or Android?</summary>
+        <div class="faq-a"><p>Yes. Pebble ships native iOS/iPadOS apps (with multi-bot Dynamic Island Live Activities and native inline approval/2FA takeover cards) and a native Android Material 3 app with live progress notifications.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="happy-coder-faq-3">
+        <summary class="faq-q">Which coding agents work in Pebble compared to Happy Coder?</summary>
+        <div class="faq-a"><p>Pebble unifies 14 built-in harnesses—OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok, GitHub Copilot, Kimi Code, Qwen Code, and MiniMax Code—plus any Custom ACP binary.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="happy-coder-faq-4">
+        <summary class="faq-q">Do my CLI logins or API keys leave my computer in Pebble?</summary>
+        <div class="faq-a"><p>Never. CLI OAuth sessions and API keys stay strictly on the host where you signed in, and Pebble Vault injects scoped secrets outside LLM chat context.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="happy-coder-faq-5">
+        <summary class="faq-q">Is Pebble free to use at work or for commercial teams?</summary>
+        <div class="faq-a"><p>Pebble is completely free for personal and non-commercial use under <code>MIT-NC + No Claude</code>. Commercial use requires prior written permission from the author.</p></div>
+      </details>
+      <details class="faq-item" data-track-event="product_interact" data-track-interaction="faq_expand" data-track-item="happy-coder-faq-6">
+        <summary class="faq-q">Can Pebble control my desktop GUI if an agent hits a browser login or 2FA screen?</summary>
+        <div class="faq-a"><p>Yes. Pebble includes non-intrusive 4K60 remote desktop that prefers isolated browsers/virtual displays, yields immediately when you move your mouse, and pauses with a takeover card for 2FA.</p></div>
+      </details>
+    </div>
+  </section>
+
+  <section id="download" class="cmp-section">
+    <div class="cmp-cta-card">
+      <div class="cmp-cta-head">
+        <div class="section-kicker">Get Started</div>
+        <h2>Ready to unify your devices on one private mesh?</h2>
+        <p>Download the latest Pebble builds directly from GitHub Releases or mobile channels—zero cloud account required.</p>
+      </div>
+      <div class="cmp-cta-actions">
+        <a class="btn btn-primary" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="github_releases_all" data-track-placement="compare_cta">Download Pebble Free (Personal / Non-Commercial)</a>
+        <a class="btn btn-secondary" href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="compare_cta">Inspect Source on GitHub</a>
+        <a class="btn btn-secondary" href="../../#demo-stage" data-track-event="product_interact" data-track-interaction="demo_interact" data-track-item="happy-coder-demo-cta">Try Interactive UI</a>
+      </div>
+      <p class="cmp-license-note">Free for personal &amp; non-commercial use (<code>MIT-NC + No Claude</code>). Always fetch the latest builds from GitHub Latest Release; commercial use requires prior written permission from Jarvis Luk.</p>
+      <div class="cmp-dl-grid">
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="macos_arm64_dmg" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">macOS (Apple Silicon) <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Apple Notarized .dmg · Menu bar &amp; Stage</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="macos_intel_cli" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">macOS (Intel) <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">CLI &amp; Embedded Web · darwin_amd64</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="windows_desktop_exe" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Windows Desktop <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Single-file Pebble.exe · x64 / ARM64</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="linux_cli" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Linux CLI &amp; Web <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Single Go binary · Headless &amp; GPU host</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://apps.apple.com/app/id6847233705" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="ios_appstore" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">iOS &amp; iPadOS (App Store) <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">174 regions (excl. Mainland China)</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://testflight.apple.com/join/kdArxvms" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="ios_testflight" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">iOS &amp; iPadOS (TestFlight) <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">Public Beta · Available in Mainland China</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="download_click" data-track-platform="android_apk" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">Android (.apk) <span>↓</span></span>
+          <span class="cmp-dl-tile-meta">Native Material 3 · Direct release</span>
+        </a>
+        <a class="cmp-dl-tile" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="releases" data-track-placement="compare_cta">
+          <span class="cmp-dl-tile-title">GitHub Latest Release <span>↗</span></span>
+          <span class="cmp-dl-tile-meta">All binaries, changelogs &amp; checksums</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section id="more-comparisons" class="cmp-section">
+    <div class="section-head">
+      <div class="section-kicker">More Comparisons</div>
+      <h2>Explore other Pebble comparisons</h2>
+    </div>
+    <div class="cmp-related-grid">
+      <a class="cmp-related-card" href="../conductor/">
+        <span class="cmp-related-kicker">Git Worktrees &amp; Multi-Machine</span>
+        <h3>Pebble vs. Conductor</h3>
+        <p>Cross-device private-mesh orchestration across macOS, Windows, Linux, and mobile vs. a macOS-first worktree &amp; cloud micro-VM workspace.</p>
+        <span class="cmp-related-cta">Read comparison →</span>
+      </a>
+      <a class="cmp-related-card" href="../openclaw/">
+        <span class="cmp-related-kicker">Engineering Workspace vs. IM Gateway</span>
+        <h3>Pebble vs. OpenClaw</h3>
+        <p>Native multi-device coding orchestration (14+ harnesses, Ripples, Vault, 4K60 desktop) vs. WhatsApp/Telegram personal assistant gateways.</p>
+        <span class="cmp-related-cta">Read comparison →</span>
+      </a>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap footer">
+  <div style="display:flex;align-items:center;gap:10px;">
+    <img src="../../favicon.svg" width="20" height="20" alt="" />
+    <span>MIT-NC + No Claude License · Pebble Bot by Jarvis Luk.</span>
+  </div>
+  <div class="footer-links">
+    <a href="../../">Home</a>
+    <a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="repo" data-track-placement="footer">GitHub</a>
+    <a href="https://github.com/jarvisluk/Pebble-Bot/releases" target="_blank" rel="noopener noreferrer" data-track-event="github_click" data-track-target="releases" data-track-placement="footer">Releases</a>
+    <a href="https://jarvisluk.github.io/pebble-remote-desktop/" target="_blank" rel="noopener noreferrer" data-track-event="ecosystem_click" data-track-target="sister_pebble_desktop" data-track-placement="footer">Pebble Desktop</a>
+    <a href="../../zh/compare/happy-coder/" hreflang="zh-Hans" data-lang-switch="zh" data-track-event="language_switch" data-track-from="en" data-track-to="zh">简体中文</a>
+    <a href="../../privacy.html">Privacy</a>
+    <a href="../../llms.txt">llms.txt</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var r = document.documentElement;
+  var themeBtn = document.getElementById('theme-toggle');
+  function syncTheme() {
+    var dark = r.getAttribute('data-theme') === 'dark';
+    if (themeBtn) themeBtn.textContent = dark ? 'Light' : 'Dark';
+  }
+  syncTheme();
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      var next = r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      r.setAttribute('data-theme', next);
+      try { localStorage.setItem('pebble-site-theme', next); } catch (e) {}
+      syncTheme();
+    });
+  }
+  if (window.matchMedia) {
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) {
+      mq.addEventListener('change', function (ev) {
+        try { if (localStorage.getItem('pebble-site-theme')) return; } catch (e) {}
+        r.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+        syncTheme();
+      });
+    }
+  }
+  var menuBtn = document.getElementById('mobile-menu-toggle');
+  var drawer = document.getElementById('mobile-nav-drawer');
+  if (menuBtn && drawer) {
+    var openIcon = menuBtn.querySelector('.mobile-menu-icon-open');
+    var closeIcon = menuBtn.querySelector('.mobile-menu-icon-close');
+    function setDrawer(open) {
+      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      drawer.hidden = !open;
+      drawer.classList.toggle('is-open', open);
+      if (openIcon) openIcon.style.display = open ? 'none' : '';
+      if (closeIcon) closeIcon.style.display = open ? '' : 'none';
+    }
+    menuBtn.addEventListener('click', function () {
+      setDrawer(drawer.hidden);
+    });
+    drawer.addEventListener('click', function (ev) {
+      if (ev.target && ev.target.closest('a')) setDrawer(false);
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !drawer.hidden) setDrawer(false);
+    });
+  }
+  document.querySelectorAll('[data-lang-switch]').forEach(function (el) {
+    el.addEventListener('click', function () {
+      try { localStorage.setItem('pebble-site-lang', el.getAttribute('data-lang-switch')); } catch (e) {}
+    });
+  });
+})();
+</script>
+</body>
+</html>
