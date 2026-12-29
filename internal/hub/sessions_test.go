@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -706,6 +707,14 @@ func TestSlashNewConsecutiveAndIdempotentClientMsgID(t *testing.T) {
 	_, err = h.HandleInput(ctx, "a", "/new", SendOptions{Source: "web"})
 	tbMust(t, err)
 	tbFailIf(t, countDividers() != 3, "expected 3 dividers after bare /new, got %d", countDividers())
+	// Advance past the bare /new divider's millisecond before sending a separate /new msg3.
+	if msgs, gErr := h.Messages("a", 100); gErr == nil && len(msgs) > 0 {
+		if lastTS, ok := parseTimestamp(msgs[len(msgs)-1].CreatedAt); ok {
+			for !time.Now().After(lastTS.Add(time.Millisecond)) {
+				runtime.Gosched()
+			}
+		}
+	}
 	_, err = h.HandleInput(ctx, "a", "/new msg3", SendOptions{Source: "web"})
 	tbMust(t, err)
 	tbFailIf(t, countDividers() != 3, "expected still 3 dividers after bare /new + /new msg3, got %d", countDividers())
