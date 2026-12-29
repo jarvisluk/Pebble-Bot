@@ -1556,7 +1556,7 @@ func fetchAndVerifyRemoteData(remote FileEntry, fetchData func() ([]byte, error)
 	actualSHA := strings.TrimSpace(verifiedSHA256)
 	if actualSHA == "" {
 		sum := sha256.Sum256(data)
-		actualSHA = hex.EncodeToString(sum[:])
+		actualSHA = encodeSHA256Hex(sum)
 	}
 	if want := strings.TrimSpace(remote.SHA256); want != "" && !strings.EqualFold(actualSHA, want) {
 		return nil, "", fmt.Errorf("sha256 mismatch for %q: got %s want %s", remote.Path, actualSHA, want)
@@ -1622,7 +1622,7 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 		return nil, FileEntry{}, err
 	}
 	sum := sha256.Sum256(data)
-	return data, FileEntry{Path: cleanSyncRelPath(relPath), Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: hex.EncodeToString(sum[:])}, nil
+	return data, FileEntry{Path: cleanSyncRelPath(relPath), Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: encodeSHA256Hex(sum)}, nil
 }
 
 // OpenSyncedFileWithStore opens a syncable file for streaming without loading
@@ -1688,7 +1688,7 @@ func openSyncedFileWithLookup(
 			return nil, FileEntry{}, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
 		}
 		sum := sha256.Sum256(data)
-		shaHex := hex.EncodeToString(sum[:])
+		shaHex := encodeSHA256Hex(sum)
 		if memStore != nil {
 			memStore(cleanRel, int64(len(data)), mtimeUnix, shaHex)
 		}
@@ -1742,7 +1742,7 @@ func readSyncedFileForPush(projectRoot string, entry FileEntry) ([]byte, FileEnt
 	mtimeUnix := fi.ModTime().Unix()
 	if entry.SHA256 == "" || int64(len(data)) != entry.Size || mtimeUnix != entry.ModTimeUnix || mtimeUnix >= time.Now().Unix()-1 {
 		sum := sha256.Sum256(data)
-		entry.SHA256 = hex.EncodeToString(sum[:])
+		entry.SHA256 = encodeSHA256Hex(sum)
 		entry.Size = int64(len(data))
 		entry.ModTimeUnix = mtimeUnix
 	}

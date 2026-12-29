@@ -3,7 +3,6 @@ package syncer
 import (
 	"bot-hub/internal/state"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -129,7 +128,7 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 		}
 		_ = os.Remove(conflictAbs)
 		sum := sha256.Sum256(data)
-		sha := hex.EncodeToString(sum[:])
+		sha := encodeSHA256Hex(sum)
 		var vc VectorClock
 		if rec, exists, _ := store.GetSyncFile(c.Path); exists {
 			vc = ParseVectorClock(rec.VCJSON)

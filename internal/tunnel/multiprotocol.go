@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -181,15 +182,19 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 	if lane == "" {
 		lane = pathmgr.LaneBulk
 	}
-	var out []pathmgr.Candidate
-	seen := make(map[string]bool)
+	capHint := 1 + len(parsed.ExtraAddrs) + len(parsed.Endpoints) + 2
+	out := make([]pathmgr.Candidate, 0, capHint)
+	seen := make(map[string]struct{}, capHint)
 
 	add := func(c pathmgr.Candidate) {
-		key := string(c.Class) + "|" + c.Metadata["proto"] + "|" + c.Addr
-		if c.Addr == "" || seen[key] {
+		if c.Addr == "" {
 			return
 		}
-		seen[key] = true
+		key := string(c.Class) + "|" + c.Metadata["proto"] + "|" + c.Addr
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
 		out = append(out, c)
 	}
 
@@ -210,7 +215,7 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 			continue
 		}
 		add(pathmgr.Candidate{
-			ID:       fmt.Sprintf("quic-extra-%d-%s", i, addr),
+			ID:       "quic-extra-" + strconv.Itoa(i) + "-" + addr,
 			Addr:     addr,
 			Class:    classifyQUICCandidateClass(addr),
 			IsIPv6:   isIPv6HostPort(addr),
@@ -231,9 +236,19 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 			effPrio = mesh.DefaultEndpointPriority(proto)
 		}
 		scorePrio := 1000 - effPrio
-		meta := map[string]string{
-			"raw_addr": addr,
+		idxStr := strconv.Itoa(i)
+		metaCap := 2
+		if ep.SNI != "" {
+			metaCap++
 		}
+		if ep.ALPN != "" {
+			metaCap++
+		}
+		if ep.Path != "" {
+			metaCap++
+		}
+		meta := make(map[string]string, metaCap)
+		meta["raw_addr"] = addr
 		if ep.SNI != "" {
 			meta["sni"] = ep.SNI
 		}
@@ -248,7 +263,7 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 		case "quic":
 			meta["proto"] = "quic"
 			add(pathmgr.Candidate{
-				ID:       fmt.Sprintf("ep-%d-quic-%s", i, addr),
+				ID:       "ep-" + idxStr + "-quic-" + addr,
 				Addr:     addr,
 				Class:    classifyQUICCandidateClass(addr),
 				IsIPv6:   isIPv6HostPort(addr),
@@ -259,7 +274,7 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 		case "tcp":
 			meta["proto"] = "tcp-tls"
 			add(pathmgr.Candidate{
-				ID:       fmt.Sprintf("ep-%d-tcp-%s", i, addr),
+				ID:       "ep-" + idxStr + "-tcp-" + addr,
 				Addr:     addr,
 				Class:    pathmgr.TransportTCPTLS443,
 				IsIPv6:   isIPv6HostPort(addr),
@@ -270,7 +285,7 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 		case "wss":
 			meta["proto"] = "wss"
 			add(pathmgr.Candidate{
-				ID:       fmt.Sprintf("ep-%d-wss-%s", i, addr),
+				ID:       "ep-" + idxStr + "-wss-" + addr,
 				Addr:     formatHTTPBasedEndpointURL("wss", addr, ep.Path, mesh.DefaultWSSMeshPath),
 				Class:    pathmgr.TransportRelayWSS,
 				IsIPv6:   isIPv6HostPort(addr),
@@ -281,7 +296,7 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 		case "h2":
 			meta["proto"] = "h2stream"
 			add(pathmgr.Candidate{
-				ID:       fmt.Sprintf("ep-%d-h2-%s", i, addr),
+				ID:       "ep-" + idxStr + "-h2-" + addr,
 				Addr:     formatHTTPBasedEndpointURL("https", addr, ep.Path, mesh.DefaultH2StreamPath),
 				Class:    pathmgr.TransportRelayWSS,
 				IsIPv6:   isIPv6HostPort(addr),
@@ -292,7 +307,7 @@ func BuildMultiProtocolCandidates(parsed mesh.ParsedMeshEndpoints, lane pathmgr.
 		case "poll":
 			meta["proto"] = "poll"
 			add(pathmgr.Candidate{
-				ID:       fmt.Sprintf("ep-%d-poll-%s", i, addr),
+				ID:       "ep-" + idxStr + "-poll-" + addr,
 				Addr:     formatHTTPBasedEndpointURL("https", addr, ep.Path, mesh.DefaultPollPath),
 				Class:    pathmgr.TransportRelayWSS,
 				IsIPv6:   isIPv6HostPort(addr),
