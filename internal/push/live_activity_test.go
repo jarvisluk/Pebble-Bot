@@ -314,6 +314,8 @@ func TestManagerLiveActivityToolUseTrailingFlush(t *testing.T) {
 	mgr.startDebounceDelay = 0
 	mgr.idleEndDelay = 2 * time.Minute
 	mgr.toolThrottleDelay = 300 * time.Millisecond
+	fixedClock := time.Date(2026, 3, 21, 15, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return fixedClock }
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{
@@ -355,6 +357,8 @@ func TestManagerLiveActivityTaskToolUseTrailingFlush(t *testing.T) {
 	mgr.startDebounceDelay = 0
 	mgr.idleEndDelay = 2 * time.Minute
 	mgr.toolThrottleDelay = 300 * time.Millisecond
+	fixedClock := time.Date(2026, 3, 21, 15, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return fixedClock }
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{Type: "task_created", BotID: "dev", Payload: map[string]any{
