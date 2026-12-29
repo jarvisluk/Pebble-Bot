@@ -10,9 +10,10 @@ struct HubError: LocalizedError, Equatable {
     static let codePeerTokenMismatch = "peer_token_mismatch"
     static let codeTunnelTransient = "tunnel_transient"
     static let codeWarmRouteAmbiguous = "warm_route_ambiguous"
+    static let codeWorkspaceBoundToProject = "workspace_bound_to_project"
 
     var message: String; var unauthorized = false; var status = 0; var code = ""; var peerId: String? = nil; var retryable: Bool? = nil; var conflicts: [String]? = nil; var files: [String]? = nil; var branch: String? = nil; var ownerClientId: String? = nil; var ownerClientName: String? = nil; var missingMediaIds: [String]? = nil
-    var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var errorDescription: String? { message }
+    var isUnsupportedCapability: Bool { status == 404 || status == 405 || status == 501 || code == "capability_unsupported" }; var isUnlandedWorktreeChanges: Bool { code == "worktree_unlanded_changes" }; var isLandConflict: Bool { code == "land_conflict" || (status == 409 && !(conflicts ?? []).isEmpty) }; var isAttachmentExpired: Bool { status == 410 || code == "attachment_expired" }; var isWorkspaceBoundToProject: Bool { code == Self.codeWorkspaceBoundToProject || (status == 409 && message.contains(Self.codeWorkspaceBoundToProject)) }; var errorDescription: String? { message }
     var isPeerTokenMismatch: Bool { code == Self.codePeerTokenMismatch || code == "peer_unauthorized" }
     var isWarmRouteAmbiguous: Bool { code == Self.codeWarmRouteAmbiguous }
     var isTunnelTransient: Bool {
@@ -127,7 +128,7 @@ func isDefinitelyPreExecutionError(_ error: Error) -> Bool {
     }
     return false
 }
-func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if e.code == "message_too_large" { return L.t("messageTooLarge") }; if e.code == "upload_timeout" || e.code == "tunnel_timeout" { return L.t("netTimeout") }; if e.code == "upload_interrupted" || e.code == "tunnel_bad_gateway" { return L.t("netUnreachable") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
+func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if e.code == "message_too_large" { return L.t("messageTooLarge") }; if e.isWorkspaceBoundToProject { return L.t("peerAuthorizedFolderBoundHint") }; if e.code == "upload_timeout" || e.code == "tunnel_timeout" { return L.t("netTimeout") }; if e.code == "upload_interrupted" || e.code == "tunnel_bad_gateway" { return L.t("netUnreachable") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
 func projectErrText(_ error: Error, fallback: String? = nil) -> String { let resolvedFallback = fallback ?? L.t("projectErrGeneric"); if let e = error as? HubError { let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines); if !code.isEmpty { let key = "projectErr_\(code)"; if L.hasKey(key) { return L.t(key) } }; return e.message.isEmpty ? resolvedFallback : e.message }; return errText(error, resolvedFallback) }
 private let urlQueryAllowedChars: CharacterSet = {
     var allowed = CharacterSet.alphanumerics
@@ -580,6 +581,30 @@ struct APIClient {
     func fetchMeshStatus() async throws -> MeshStatus { try await call("/api/mesh/status") }
     func leaveMeshNetwork() async throws -> MeshLeaveResponse { try await call("/api/mesh/leave", method: "POST", body: [:]) }
     func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil) async throws -> Data { var body: [String: Any] = [:]; if let priorityTier { body["priorityTier"] = NodePriorityTiers.normalize(priorityTier) }; if let priorityWeight { body["priorityWeight"] = priorityWeight }; return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body) }
+    static func nodeWorkspacesPath(id: String? = nil, peerId: String? = nil) -> String {
+        var path = "/api/node/workspaces"
+        if let id, !id.isEmpty {
+            path += "/\(enc(id))"
+        }
+        let trimmedPeer = (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedPeer.isEmpty {
+            path += "?peerId=\(enc(trimmedPeer))"
+        }
+        return path
+    }
+    func fetchNodeWorkspaces(peerId: String? = nil) async throws -> NodeWorkspacesResponse {
+        try await call(Self.nodeWorkspacesPath(peerId: peerId))
+    }
+    func addNodeWorkspace(path: String, name: String? = nil, peerId: String? = nil) async throws -> NodeWorkspaceAddResponse {
+        var body: [String: Any] = ["path": path]
+        if let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedName.isEmpty {
+            body["name"] = trimmedName
+        }
+        return try await call(Self.nodeWorkspacesPath(peerId: peerId), method: "POST", body: body)
+    }
+    func removeNodeWorkspace(id: String, peerId: String? = nil) async throws -> NodeWorkspaceRemoveResponse {
+        try await call(Self.nodeWorkspacesPath(id: id, peerId: peerId), method: "DELETE")
+    }
     func listTerminalTargets() async throws -> [TerminalTarget] { let res: TerminalTargetsResponse = try await call("/api/terminals/targets"); return res.targets ?? [] }
     func listTerminals(botId: String) async throws -> [TerminalSession] { let res: TerminalListResponse = try await call("/api/bots/\(enc(botId))/terminals"); return res.terminals ?? [] }
     func createTerminal(botId: String, taskId: String? = nil, target: String? = nil, command: String? = nil) async throws -> TerminalSession { var body: [String: Any] = [:]; if let taskId, !taskId.isEmpty { body["taskId"] = taskId }; if let target, !target.isEmpty { body["target"] = target }; if let command, !command.isEmpty { body["command"] = command }; let res: TerminalSessionEnvelope = try await call("/api/bots/\(enc(botId))/terminals", method: "POST", body: body); return res.terminal }

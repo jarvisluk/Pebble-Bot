@@ -661,7 +661,104 @@ struct NodeHarnessInfo: Codable, Hashable, Identifiable {
     var kind: String; var label: String?; var installed: Bool?; var authStatus: String?; var authDetail: String?; var permissionCapabilities: PermissionCapabilities?
     var id: String { kind }; var title: String { (label ?? "").isEmpty ? kind : label! }
 }
-struct NodeWorkspace: Codable, Hashable, Identifiable { var id: String; var name: String; var path: String; var isGit: Bool?; var defaultBranch: String?; var projectId: String?; var syncEnabled: Bool?; var autoFastForward: String?; var shadowWip: Bool?; var rootCommit: String?; var canonicalOrigin: String? }
+struct NodeWorkspace: Codable, Hashable, Identifiable { var id: String; var name: String; var path: String; var isGit: Bool?; var defaultBranch: String?; var projectId: String?; var syncEnabled: Bool?; var autoFastForward: String?; var shadowWip: Bool?; var rootCommit: String?; var canonicalOrigin: String?; var displayPath: String? = nil; var exists: Bool? = nil }
+struct NodeAuthorizedWorkspace: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var path: String
+    var displayPath: String? = nil
+    var projectId: String? = nil
+    var exists: Bool? = nil
+
+    var listIdentity: String {
+        let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedId.isEmpty ? path : trimmedId
+    }
+    var displayLabel: String {
+        let dp = (displayPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return dp.isEmpty ? path : dp
+    }
+    var isSyncedProject: Bool {
+        !(projectId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var isMissing: Bool {
+        exists == false
+    }
+
+    init(
+        id: String,
+        name: String = "",
+        path: String,
+        displayPath: String? = nil,
+        projectId: String? = nil,
+        exists: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.displayPath = displayPath
+        self.projectId = projectId
+        self.exists = exists
+    }
+
+    init(from ws: NodeWorkspace) {
+        self.id = ws.id
+        self.name = ws.name
+        self.path = ws.path
+        self.displayPath = ws.displayPath
+        self.projectId = ws.projectId
+        self.exists = ws.exists
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, path, displayPath, projectId, exists
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        path = (try? c.decodeIfPresent(String.self, forKey: .path)) ?? ""
+        displayPath = try? c.decodeIfPresent(String.self, forKey: .displayPath)
+        projectId = try? c.decodeIfPresent(String.self, forKey: .projectId)
+        exists = try? c.decodeIfPresent(Bool.self, forKey: .exists)
+    }
+}
+struct NodeWorkspacesResponse: Codable, Equatable {
+    var homeDir: String? = nil
+    var workspaces: [NodeAuthorizedWorkspace]
+
+    enum CodingKeys: String, CodingKey { case homeDir, workspaces }
+
+    init(homeDir: String? = nil, workspaces: [NodeAuthorizedWorkspace] = []) {
+        self.homeDir = homeDir
+        self.workspaces = workspaces
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        homeDir = try? c.decodeIfPresent(String.self, forKey: .homeDir)
+        workspaces = (try? c.decodeIfPresent([NodeAuthorizedWorkspace].self, forKey: .workspaces)) ?? []
+    }
+}
+struct NodeWorkspaceAddResponse: Codable, Equatable {
+    var workspace: NodeAuthorizedWorkspace? = nil
+    var workspaces: [NodeAuthorizedWorkspace]? = nil
+}
+struct NodeWorkspaceRemoveResponse: Codable, Equatable {
+    var ok: Bool? = nil
+    var workspaces: [NodeAuthorizedWorkspace]? = nil
+}
+func workspacePathBasename(_ rawPath: String) -> String {
+    var clean = rawPath
+    while clean.hasSuffix("/") || clean.hasSuffix("\\") {
+        clean.removeLast()
+    }
+    if let idx = clean.lastIndex(where: { $0 == "/" || $0 == "\\" }) {
+        return String(clean[clean.index(after: idx)...])
+    }
+    return clean
+}
 struct NodeInfo: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var os: String?; var arch: String?; var hostname: String?; var homeDir: String?; var permissions: [String]?; var protocolVersion: Int?; var capabilities: [String]?; var version: String?
     var installKind: String? = nil; var selfUpdateSupported: Bool? = nil; var updateState: String? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
@@ -956,12 +1053,250 @@ struct PendingSecretRequest: Codable, Identifiable, Hashable {
     }
 }
 struct SecretsResp: Decodable { var ok: Bool?; var items: [PendingSecretRequest]? }
-struct PermissionOption: Codable, Identifiable, Hashable { var id: String; var kind: String; var label: String; var description: String? }
+struct PermissionOption: Codable, Identifiable, Hashable {
+    var id: String
+    var kind: String
+    var label: String
+    var description: String?
+
+    init(id: String, kind: String, label: String = "", description: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.description = description
+    }
+
+    enum CodingKeys: String, CodingKey { case id, kind, label, description }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? ""
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        description = try? c.decodeIfPresent(String.self, forKey: .description)
+    }
+}
+struct WorkspaceAuthDetails: Equatable, Hashable {
+    var deviceId: String
+    var deviceName: String
+    var path: String
+    var taskTitle: String
+    var taskSummary: String
+
+    var hasDisplayContent: Bool {
+        !deviceName.isEmpty || !path.isEmpty || !taskTitle.isEmpty || !taskSummary.isEmpty
+    }
+}
+struct ResolvedApprovalActions: Equatable {
+    var allowOnceLabel: String
+    var allowAlwaysLabel: String
+    var rejectLabel: String
+    var allowOnceOpt: PermissionOption?
+    var allowAlwaysOpt: PermissionOption?
+    var rejectOpt: PermissionOption?
+    var showAllowAlways: Bool
+}
 private let prettySortedEncoderLock = NSLock()
 private let prettySortedEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e }()
 struct PendingApproval: Codable, Identifiable, Hashable {
-    var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var toolName: String; var kind: String?; var title: String?; var summary: String?; var rawInput: [String: JSONValue]?; var options: [PermissionOption]?; var mode: String?; var createdAt: String?
-    var rawInputPretty: String? { guard let rawInput, !rawInput.isEmpty else { return nil }; prettySortedEncoderLock.lock(); let data = try? prettySortedEncoder.encode(rawInput); prettySortedEncoderLock.unlock(); guard let data else { return nil }; return String(data: data, encoding: .utf8) }
+    var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var toolName: String; var kind: String?; var title: String?; var summary: String?; var rawInput: [String: JSONValue]?; var rawInputText: String?; var options: [PermissionOption]?; var mode: String?; var createdAt: String?
+
+    init(
+        id: String,
+        botId: String,
+        botName: String? = nil,
+        taskId: String? = nil,
+        taskAlias: String? = nil,
+        taskTitle: String? = nil,
+        rippleId: String? = nil,
+        deviceId: String? = nil,
+        toolName: String,
+        kind: String? = nil,
+        title: String? = nil,
+        summary: String? = nil,
+        rawInput: [String: JSONValue]? = nil,
+        rawInputText: String? = nil,
+        options: [PermissionOption]? = nil,
+        mode: String? = nil,
+        createdAt: String? = nil
+    ) {
+        self.id = id
+        self.botId = botId
+        self.botName = botName
+        self.taskId = taskId
+        self.taskAlias = taskAlias
+        self.taskTitle = taskTitle
+        self.rippleId = rippleId
+        self.deviceId = deviceId
+        self.toolName = toolName
+        self.kind = kind
+        self.title = title
+        self.summary = summary
+        self.rawInput = rawInput
+        self.rawInputText = rawInputText
+        self.options = options
+        self.mode = mode
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, botId, botName, taskId, taskAlias, taskTitle, rippleId, deviceId
+        case toolName, kind, title, summary, rawInput, options, mode, createdAt
+    }
+
+    private static func parseRawInputJSONObject(_ text: String) -> [String: JSONValue]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode([String: JSONValue].self, from: data)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        botId = try c.decode(String.self, forKey: .botId)
+        botName = try? c.decodeIfPresent(String.self, forKey: .botName)
+        taskId = try? c.decodeIfPresent(String.self, forKey: .taskId)
+        taskAlias = try? c.decodeIfPresent(String.self, forKey: .taskAlias)
+        taskTitle = try? c.decodeIfPresent(String.self, forKey: .taskTitle)
+        rippleId = try? c.decodeIfPresent(String.self, forKey: .rippleId)
+        deviceId = try? c.decodeIfPresent(String.self, forKey: .deviceId)
+        toolName = (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? ""
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        title = try? c.decodeIfPresent(String.self, forKey: .title)
+        summary = try? c.decodeIfPresent(String.self, forKey: .summary)
+        options = try? c.decodeIfPresent([PermissionOption].self, forKey: .options)
+        mode = try? c.decodeIfPresent(String.self, forKey: .mode)
+        createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+
+        if let dict = try? c.decodeIfPresent([String: JSONValue].self, forKey: .rawInput) {
+            rawInput = dict
+            rawInputText = nil
+        } else if let str = try? c.decodeIfPresent(String.self, forKey: .rawInput) {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsed = Self.parseRawInputJSONObject(trimmed) {
+                rawInput = parsed
+                rawInputText = nil
+            } else {
+                rawInput = nil
+                rawInputText = trimmed.isEmpty ? nil : trimmed
+            }
+        } else {
+            rawInput = nil
+            rawInputText = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(botId, forKey: .botId)
+        try c.encodeIfPresent(botName, forKey: .botName)
+        try c.encodeIfPresent(taskId, forKey: .taskId)
+        try c.encodeIfPresent(taskAlias, forKey: .taskAlias)
+        try c.encodeIfPresent(taskTitle, forKey: .taskTitle)
+        try c.encodeIfPresent(rippleId, forKey: .rippleId)
+        try c.encodeIfPresent(deviceId, forKey: .deviceId)
+        try c.encode(toolName, forKey: .toolName)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        if let rawInput {
+            try c.encode(rawInput, forKey: .rawInput)
+        } else if let rawInputText {
+            try c.encode(rawInputText, forKey: .rawInput)
+        }
+        try c.encodeIfPresent(options, forKey: .options)
+        try c.encodeIfPresent(mode, forKey: .mode)
+        try c.encodeIfPresent(createdAt, forKey: .createdAt)
+    }
+
+    var isWorkspaceAuth: Bool {
+        kind == "workspace_auth"
+    }
+
+    var parsedRawInputObject: [String: JSONValue]? {
+        if let rawInput, !rawInput.isEmpty { return rawInput }
+        if let rawInputText, let parsed = Self.parseRawInputJSONObject(rawInputText), !parsed.isEmpty {
+            return parsed
+        }
+        return nil
+    }
+
+    var workspaceAuthDetails: WorkspaceAuthDetails? {
+        guard isWorkspaceAuth else { return nil }
+        let obj = parsedRawInputObject
+        func readString(_ key: String) -> String {
+            guard case .string(let value)? = obj?[key] else { return "" }
+            return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let rawDevId = readString("deviceId")
+        let fallbackDevId = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDeviceId = rawDevId.isEmpty ? fallbackDevId : rawDevId
+        let rawDevName = readString("deviceName")
+        let resolvedDeviceName = rawDevName.isEmpty ? resolvedDeviceId : rawDevName
+        let resolvedPath = readString("path")
+        let rawTaskTitle = readString("taskTitle")
+        let fallbackTaskTitle = (taskTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTaskTitle = rawTaskTitle.isEmpty ? fallbackTaskTitle : rawTaskTitle
+        let resolvedTaskSummary = readString("taskSummary")
+        return WorkspaceAuthDetails(
+            deviceId: resolvedDeviceId,
+            deviceName: resolvedDeviceName,
+            path: resolvedPath,
+            taskTitle: resolvedTaskTitle,
+            taskSummary: resolvedTaskSummary
+        )
+    }
+
+    func resolvedActions(translate: (String) -> String) -> ResolvedApprovalActions {
+        let opts = options ?? []
+        let allowOnceOpt = opts.first(where: { $0.kind == "allow_once" })
+        let allowAlwaysOpt = opts.first(where: { $0.kind == "allow_always" })
+        let rejectOpt = opts.first(where: { $0.kind == "reject" })
+        let showAllowAlways = allowAlwaysOpt != nil || (isWorkspaceAuth && opts.isEmpty)
+
+        if isWorkspaceAuth {
+            return ResolvedApprovalActions(
+                allowOnceLabel: translate("approvalWorkspaceAllowOnce"),
+                allowAlwaysLabel: translate("approvalWorkspaceAllowAlways"),
+                rejectLabel: translate("approvalReject"),
+                allowOnceOpt: allowOnceOpt,
+                allowAlwaysOpt: allowAlwaysOpt,
+                rejectOpt: rejectOpt,
+                showAllowAlways: showAllowAlways
+            )
+        }
+
+        func trimmed(_ raw: String?) -> String {
+            (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let onceLabel = trimmed(allowOnceOpt?.label)
+        let alwaysLabel = trimmed(allowAlwaysOpt?.label)
+        let rejectLabel = trimmed(rejectOpt?.label)
+        return ResolvedApprovalActions(
+            allowOnceLabel: onceLabel.isEmpty ? translate("approvalAllowOnce") : onceLabel,
+            allowAlwaysLabel: alwaysLabel.isEmpty ? translate("approvalAllowAlways") : alwaysLabel,
+            rejectLabel: rejectLabel.isEmpty ? translate("approvalReject") : rejectLabel,
+            allowOnceOpt: allowOnceOpt,
+            allowAlwaysOpt: allowAlwaysOpt,
+            rejectOpt: rejectOpt,
+            showAllowAlways: showAllowAlways
+        )
+    }
+
+    var rawInputPretty: String? {
+        if let dict = parsedRawInputObject, !dict.isEmpty {
+            prettySortedEncoderLock.lock()
+            let data = try? prettySortedEncoder.encode(dict)
+            prettySortedEncoderLock.unlock()
+            if let data { return String(data: data, encoding: .utf8) }
+        }
+        if let rawInputText {
+            let trimmed = rawInputText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
 }
 struct ApprovalsResp: Decodable { var ok: Bool?; var items: [PendingApproval]? }
 struct RoutinesResp: Decodable { var routines: [RoutineItem]? }
@@ -1115,6 +1450,9 @@ struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var id: String; var name: String; var isSelf: Bool; var isClientDevice: Bool? = nil
     var online: Bool; var os: String?; var arch: String?
     var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var scheduleMode: String; var scheduleRank: Int; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var onBattery: Bool? = nil; var activeTaskCount: Int? = nil; var rttMs: Int? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil; var allowPeerIntranet: Bool? = nil; var desktopTarget: String? = nil; var sourceKind: String? = nil; var canRemove: Bool? = nil; var workspaces: [NodeWorkspace]? = nil; var harnesses: [String]? = nil; var embeddingModels: [String]? = nil; var embeddingWarm: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil; var activeBots: [ClusterBotBadge]? = nil
+    var isHostDevice: Bool { scheduleMode != "client_only" }
+    var canEditWorkspaces: Bool { isHostDevice && (isSelf || online) }
+    var fallbackAuthorizedWorkspaces: [NodeAuthorizedWorkspace] { (workspaces ?? []).map(NodeAuthorizedWorkspace.init(from:)) }
     var lastSyncAt: String? = nil
 }
 struct MeshDeviceScheduleResp: Decodable { var ok: Bool?; var deviceOrder: [String]; var onDemandDevices: [String]; var updatedAt: String? }

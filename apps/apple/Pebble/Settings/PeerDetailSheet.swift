@@ -1,16 +1,73 @@
 import SwiftUI
 struct PeerDetailSheet: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; let peer: MeshPeerItem; let autoIndex: Int; let autoTotal: Int; let selfVersion: String; let selfCanUpdate: Bool
-    let minPeerVersion: String?; let minNodeVersion: String?; let busy: Bool; let onClose: () -> Void; let onMoveAutoPeer: (String, Int) -> Void; let onChangeScheduleMode: (String, String) -> Void; let onOpenDesktopTarget: (String) -> Void; let onManageHarnesses: ((String) -> Void)?; let onPullUpdate: (MeshPeerItem) -> Void; let onRemovePeer: (MeshPeerItem) -> Void
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let peer: MeshPeerItem
+    let autoIndex: Int
+    let autoTotal: Int
+    let selfVersion: String
+    let selfCanUpdate: Bool
+    let minPeerVersion: String?
+    let minNodeVersion: String?
+    let busy: Bool
+    let onClose: () -> Void
+    let onMoveAutoPeer: (String, Int) -> Void
+    let onChangeScheduleMode: (String, String) -> Void
+    let onOpenDesktopTarget: (String) -> Void
+    let onManageHarnesses: ((String) -> Void)?
+    let onPullUpdate: (MeshPeerItem) -> Void
+    let onRemovePeer: (MeshPeerItem) -> Void
+    var onWorkspacesChanged: (() -> Void)? = nil
+
+    @State private var fetchedWorkspaces: [NodeAuthorizedWorkspace]? = nil
+    @State private var wsLoading = false
+    @State private var wsBusy = false
+    @State private var wsError = ""
+    @State private var newWorkspacePath = ""
+    @State private var pendingRemoveWorkspace: NodeAuthorizedWorkspace? = nil
+
+    private var targetPeerId: String? {
+        peer.isSelf ? nil : peer.id
+    }
+    private var canEditWorkspaces: Bool {
+        peer.canEditWorkspaces
+    }
+    private var displayedWorkspaces: [NodeAuthorizedWorkspace] {
+        if canEditWorkspaces, let fetchedWorkspaces {
+            return fetchedWorkspaces
+        }
+        return peer.fallbackAuthorizedWorkspaces
+    }
+    private var workspaceTaskKey: String {
+        "\(peer.id)|\(peer.isSelf)|\(peer.online)|\(peer.scheduleMode)"
+    }
     private var compatText: String {
         if peer.compatStatus == "incompatible" {
-            let min = peer.requiredVersion ?? ((peer.sourceKind == "node" ? minNodeVersion : minPeerVersion) ?? ""); return peer.compatReason == "local_version_too_old"
+            let min = peer.requiredVersion ?? ((peer.sourceKind == "node" ? minNodeVersion : minPeerVersion) ?? "")
+            return peer.compatReason == "local_version_too_old"
                 ? hub.t("devicesCompatIncompatibleLocal", ["min": min])
                 : hub.t("devicesCompatIncompatiblePeer", ["min": min])
         }
-        if peer.compatStatus == "outdated" { return hub.t("devicesCompatOutdated") }; return ""
+        if peer.compatStatus == "outdated" { return hub.t("devicesCompatOutdated") }
+        return ""
     }
-    private var isActiveUpdateState: Bool { switch peer.updateState { case "downloading", "verifying", "waiting_idle", "draining", "restarting": return true; default: return false } }; private var versionSummary: String { let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/"); let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""; let state = isActiveUpdateState ? hub.t("devicesUpdatingState") : compatText; return [osArch, ver, state].filter { !$0.isEmpty }.joined(separator: " · ") }; private var canOpenDesktop: Bool { guard let target = peer.desktopTarget, !target.isEmpty else { return false }; return peer.isSelf || peer.online }
+    private var isActiveUpdateState: Bool {
+        switch peer.updateState {
+        case "downloading", "verifying", "waiting_idle", "draining", "restarting": return true
+        default: return false
+        }
+    }
+    private var versionSummary: String {
+        let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/")
+        let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""
+        let state = isActiveUpdateState ? hub.t("devicesUpdatingState") : compatText
+        return [osArch, ver, state].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    private var canOpenDesktop: Bool {
+        guard let target = peer.desktopTarget, !target.isEmpty else { return false }
+        return peer.isSelf || peer.online
+    }
+
     var body: some View {
         HubSheetScaffold(title: peer.name, onClose: onClose) {
             Form {
@@ -25,7 +82,10 @@ struct PeerDetailSheet: View {
                     if let rtt = peer.rttMs, rtt > 0 { LabeledContent("RTT", value: "\(rtt) ms") }
                 }
                 Section {
-                    if peer.scheduleMode == "client_only" { LabeledContent(hub.t("meshScheduleSection")) { Tag(text: hub.t("meshScheduleClientOnly"), bg: p.s1, fg: p.mute) }; Text(hub.t("nodePriorityClientOnlyDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute) } else {
+                    if peer.scheduleMode == "client_only" {
+                        LabeledContent(hub.t("meshScheduleSection")) { Tag(text: hub.t("meshScheduleClientOnly"), bg: p.s1, fg: p.mute) }
+                        Text(hub.t("nodePriorityClientOnlyDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                    } else {
                         HubSegmentedPicker(
                             selection: Binding(
                                 get: { peer.scheduleMode },
@@ -41,41 +101,50 @@ struct PeerDetailSheet: View {
                         ).disabled(busy)
                         if peer.scheduleMode == "auto" && autoTotal > 1 {
                             HStack(spacing: 10) {
-                                Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }.buttonStyle(.bordered)
-                                .controlSize(platformControlSize)
-                                .disabled(busy || autoIndex <= 0)
-                                Button { onMoveAutoPeer(peer.id, 1) } label: { Label(hub.t("meshMoveDown"), systemImage: "arrow.down") }.buttonStyle(.bordered)
-                                .controlSize(platformControlSize)
-                                .disabled(busy || autoIndex < 0 || autoIndex >= autoTotal - 1)
+                                Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(platformControlSize)
+                                    .disabled(busy || autoIndex <= 0)
+                                Button { onMoveAutoPeer(peer.id, 1) } label: { Label(hub.t("meshMoveDown"), systemImage: "arrow.down") }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(platformControlSize)
+                                    .disabled(busy || autoIndex < 0 || autoIndex >= autoTotal - 1)
                             }
-                        } else if peer.scheduleMode == "on_demand" { Text(hub.t("meshOnDemandHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                        } else if peer.scheduleMode == "on_demand" {
+                            Text(hub.t("meshOnDemandHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        }
                     }
                 } header: { Text(hub.t("meshScheduleSection")) }
                 Section {
-                    let allowView = peer.allowPeerView ?? true; let allowCtrl = peer.allowPeerControl ?? allowView; let allowIntranet = peer.allowPeerIntranet ?? true
+                    let allowView = peer.allowPeerView ?? true
+                    let allowCtrl = peer.allowPeerControl ?? allowView
+                    let allowIntranet = peer.allowPeerIntranet ?? true
                     LabeledContent(hub.t("desktopAllowPeerView")) { Tag(text: allowView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowView ? p.sage : p.s1, fg: allowView ? p.sageInk : p.mute) }
                     LabeledContent(hub.t("desktopAllowPeerControl")) { Tag(text: allowCtrl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowCtrl ? p.sage : p.s1, fg: allowCtrl ? p.sageInk : p.mute) }
                     LabeledContent(hub.t("intranetAllowPeerAccessShort")) { Tag(text: allowIntranet ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowIntranet ? p.sage : p.s1, fg: allowIntranet ? p.sageInk : p.mute) }
                 } header: { Text(hub.t("desktopSharingTitle")) }
-                let harnesses = peer.harnesses ?? []; let embedModels = peer.embeddingModels ?? []; let workspaces = peer.workspaces ?? []; let bots = peer.activeBots ?? []
-                if !harnesses.isEmpty || !embedModels.isEmpty || !workspaces.isEmpty || !bots.isEmpty {
+                let harnesses = peer.harnesses ?? []
+                let embedModels = peer.embeddingModels ?? []
+                let bots = peer.activeBots ?? []
+                if !harnesses.isEmpty || !embedModels.isEmpty || !bots.isEmpty {
                     Section {
                         if !harnesses.isEmpty { LabeledContent(hub.t("nodeHarnesses"), value: harnesses.joined(separator: ", ")) }
                         if !embedModels.isEmpty {
                             LabeledContent(hub.t("meshEmbeddingLabel")) {
                                 FlowLayout(spacing: 6) {
-                                    ForEach(embedModels, id: \.self) { m in Tag(text: peer.embeddingWarm == true ? "\(m) · \(hub.t("meshEmbeddingWarm"))" : m, bg: peer.embeddingWarm == true ? p.sage : p.s1, fg: peer.embeddingWarm == true ? p.sageInk : p.text2) }
+                                    ForEach(embedModels, id: \.self) { m in
+                                        Tag(text: peer.embeddingWarm == true ? "\(m) · \(hub.t("meshEmbeddingWarm"))" : m, bg: peer.embeddingWarm == true ? p.sage : p.s1, fg: peer.embeddingWarm == true ? p.sageInk : p.text2)
+                                    }
                                 }
                             }
                         }
                         if !bots.isEmpty { LabeledContent(hub.t("meshActiveBots"), value: bots.map { $0.name ?? $0.id }.joined(separator: ", ")) }
-                        ForEach(workspaces) { ws in
-                            LabeledContent(ws.name) { Text(ws.path).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute) }
-                        }
                     } header: { Text(hub.t("meshCapabilitiesSection")) }
                 }
-                if canOpenDesktop || (peer.scheduleMode != "client_only" && onManageHarnesses != nil) || (!peer.isSelf && peer.online && selfCanUpdate && !selfVersion.isEmpty && (peer.version?.isEmpty == false) && isSemVerNewer(peer.version!, than: selfVersion)) || (peer.canRemove == true)
-                {
+                if peer.isHostDevice {
+                    authorizedFoldersSection
+                }
+                if canOpenDesktop || (peer.scheduleMode != "client_only" && onManageHarnesses != nil) || (!peer.isSelf && peer.online && selfCanUpdate && !selfVersion.isEmpty && (peer.version?.isEmpty == false) && isSemVerNewer(peer.version!, than: selfVersion)) || (peer.canRemove == true) {
                     Section {
                         if peer.scheduleMode != "client_only", let onManageHarnesses {
                             Button {
@@ -89,14 +158,211 @@ struct PeerDetailSheet: View {
                                 onOpenDesktopTarget(target)
                             } label: { Label(hub.t("meshOpenDesktopControl"), systemImage: "display") }
                         }
-                        if !peer.isSelf, peer.online, selfCanUpdate, !selfVersion.isEmpty, let ver = peer.version, !ver.isEmpty, isSemVerNewer(ver, than: selfVersion)
-                        {
+                        if !peer.isSelf, peer.online, selfCanUpdate, !selfVersion.isEmpty, let ver = peer.version, !ver.isEmpty, isSemVerNewer(ver, than: selfVersion) {
                             Button(hub.t("devicesPullUpdateFromPeer", ["version": ver])) { onPullUpdate(peer) }.disabled(busy)
                         }
                         if peer.canRemove == true { Button(hub.t("devicesRemoveHost"), role: .destructive) { onRemovePeer(peer) }.disabled(busy) }
                     }
                 }
             }.hubForm()
+        }
+        .task(id: workspaceTaskKey) {
+            await loadWorkspaces()
+        }
+        .alert(
+            hub.t("peerAuthorizedFoldersTitle"),
+            isPresented: Binding(
+                get: { pendingRemoveWorkspace != nil },
+                set: { if !$0 { pendingRemoveWorkspace = nil } }
+            ),
+            presenting: pendingRemoveWorkspace
+        ) { ws in
+            Button(hub.t("cancel"), role: .cancel) {
+                pendingRemoveWorkspace = nil
+            }
+            Button(hub.t("peerAuthorizedFolderRemoveBtn"), role: .destructive) {
+                pendingRemoveWorkspace = nil
+                Task { await removeWorkspace(ws) }
+            }
+        } message: { ws in
+            Text(hub.t("peerAuthorizedFolderRemoveConfirm", ["path": ws.displayLabel]))
+        }
+    }
+
+    @ViewBuilder
+    private var authorizedFoldersSection: some View {
+        Section {
+            Text(canEditWorkspaces ? hub.t("peerAuthorizedFoldersHint") : hub.t("peerAuthorizedFolderOfflineHint"))
+                .font(AppFont.font(.caption))
+                .foregroundStyle(p.mute)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if displayedWorkspaces.isEmpty {
+                if wsLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(platformInlineProgressControlSize)
+                        Text(hub.t("loading"))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.mute)
+                    }
+                } else {
+                    Text(hub.t("peerAuthorizedFoldersEmpty"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                ForEach(displayedWorkspaces, id: \.listIdentity) { ws in
+                    authorizedWorkspaceRow(ws)
+                }
+            }
+
+            if !wsError.isEmpty {
+                StatusText(text: wsError)
+            }
+
+            if canEditWorkspaces {
+                HStack(spacing: 8) {
+                    TextField(hub.t("peerAuthorizedFolderPathPlaceholder"), text: $newWorkspacePath)
+                        .monoInput()
+                        .submitLabel(.done)
+                        .accessibilityLabel(hub.t("peerAuthorizedFolderPathPlaceholder"))
+                        .disabled(busy || wsBusy)
+                        .onSubmit { Task { await addWorkspace() } }
+                        .onChange(of: newWorkspacePath) { _, _ in
+                            if !wsError.isEmpty { wsError = "" }
+                        }
+                    Button(hub.t("peerAuthorizedFolderAddBtn")) {
+                        Task { await addWorkspace() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
+                    .disabled(busy || wsBusy || newWorkspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        } header: {
+            Text(hub.t("peerAuthorizedFoldersTitle"))
+        }
+    }
+
+    @ViewBuilder
+    private func authorizedWorkspaceRow(_ ws: NodeAuthorizedWorkspace) -> some View {
+        let displayPath = ws.displayLabel
+        let base = workspacePathBasename(ws.path)
+        let showName = !ws.name.isEmpty && ws.name != base && ws.name != displayPath
+        let isSyncedProject = ws.isSyncedProject
+        let isMissing = ws.isMissing
+
+        LabeledContent {
+            if canEditWorkspaces {
+                Button(hub.t("peerAuthorizedFolderRemoveBtn"), role: isSyncedProject ? nil : .destructive) {
+                    pendingRemoveWorkspace = ws
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(busy || wsBusy || isSyncedProject)
+                .help(isSyncedProject ? hub.t("peerAuthorizedFolderBoundHint") : hub.t("peerAuthorizedFolderRemoveBtn"))
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(displayPath)
+                    .font(AppFont.font(.secondary, design: .monospaced))
+                    .foregroundStyle(p.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if showName {
+                    Text(ws.name)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if isSyncedProject || isMissing {
+                    FlowLayout(spacing: 6) {
+                        if isSyncedProject {
+                            Tag(text: hub.t("peerAuthorizedFolderSyncedBadge"), bg: p.sage, fg: p.sageInk)
+                        }
+                        if isMissing {
+                            Tag(text: hub.t("peerAuthorizedFolderMissingBadge"), bg: p.pink, fg: p.pinkInk)
+                        }
+                    }
+                }
+                if isSyncedProject {
+                    Text(hub.t("peerAuthorizedFolderBoundHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func loadWorkspaces() async {
+        fetchedWorkspaces = nil
+        wsError = ""
+        newWorkspacePath = ""
+        wsBusy = false
+        pendingRemoveWorkspace = nil
+        guard canEditWorkspaces else {
+            wsLoading = false
+            return
+        }
+        wsLoading = true
+        defer { wsLoading = false }
+        do {
+            let res = try await hub.fetchNodeWorkspaces(peerId: targetPeerId)
+            guard !Task.isCancelled else { return }
+            fetchedWorkspaces = res.workspaces
+            wsError = ""
+        } catch {
+            guard !Task.isCancelled, !isCancellationError(error) else { return }
+            if let hubErr = error as? HubError, hubErr.isAuthRevoked { return }
+            wsError = errText(error, hub.t("opFailed"))
+        }
+    }
+
+    private func addWorkspace() async {
+        let trimmed = newWorkspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !busy, !wsBusy, canEditWorkspaces else { return }
+        wsBusy = true
+        wsError = ""
+        defer { wsBusy = false }
+        do {
+            let res = try await hub.addNodeWorkspace(path: trimmed, peerId: targetPeerId)
+            if let list = res.workspaces {
+                fetchedWorkspaces = list
+            } else if let added = res.workspace {
+                fetchedWorkspaces = displayedWorkspaces + [added]
+            }
+            newWorkspacePath = ""
+            onWorkspacesChanged?()
+        } catch {
+            if let hubErr = error as? HubError, hubErr.isAuthRevoked { return }
+            wsError = errText(error, hub.t("saveFailed"))
+        }
+    }
+
+    private func removeWorkspace(_ ws: NodeAuthorizedWorkspace) async {
+        guard !ws.isSyncedProject, !busy, !wsBusy, canEditWorkspaces else { return }
+        wsBusy = true
+        wsError = ""
+        defer { wsBusy = false }
+        do {
+            let res = try await hub.removeNodeWorkspace(id: ws.id, peerId: targetPeerId)
+            if let list = res.workspaces {
+                fetchedWorkspaces = list
+            } else {
+                fetchedWorkspaces = displayedWorkspaces.filter { $0.id != ws.id }
+            }
+            onWorkspacesChanged?()
+        } catch {
+            if let hubErr = error as? HubError {
+                if hubErr.isAuthRevoked { return }
+                if hubErr.isWorkspaceBoundToProject {
+                    wsError = hub.t("peerAuthorizedFolderBoundHint")
+                    return
+                }
+            }
+            wsError = errText(error, hub.t("opFailed"))
         }
     }
 }

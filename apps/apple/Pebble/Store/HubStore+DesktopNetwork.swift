@@ -199,6 +199,19 @@ extension HubStore {
     func fetchClusterStatus() async throws -> ClusterStatus {
         let st: ClusterStatus = try await callAPI("/api/cluster/status"); clusterStatus = st; if let m = st.mesh { meshStatus = m }; return st
     }
+    func fetchNodeWorkspaces(peerId: String? = nil) async throws -> NodeWorkspacesResponse {
+        try await performAPI(idempotent: true) { try await $0.fetchNodeWorkspaces(peerId: peerId) }
+    }
+    @discardableResult func addNodeWorkspace(path: String, name: String? = nil, peerId: String? = nil) async throws -> NodeWorkspaceAddResponse {
+        let res = try await performAPI { try await $0.addNodeWorkspace(path: path, name: name, peerId: peerId) }
+        _ = try? await fetchClusterStatus()
+        return res
+    }
+    @discardableResult func removeNodeWorkspace(id: String, peerId: String? = nil) async throws -> NodeWorkspaceRemoveResponse {
+        let res = try await performAPI { try await $0.removeNodeWorkspace(id: id, peerId: peerId) }
+        _ = try? await fetchClusterStatus()
+        return res
+    }
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
         try await performAPI { try await $0.previewClusterJoin(request) }
     }

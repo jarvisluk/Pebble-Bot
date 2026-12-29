@@ -86,46 +86,241 @@ struct QuestionCardView: View {
     private func submit(cancelled: Bool) { guard !submitting else { return }; submitFeedbackSeq += 1; replyErr = ""; submitting = true; var answers: [String: Any] = [:]; if !cancelled { for f in question.fields { if f.type == "multiselect" { var list = multis[f.key] ?? []; let c = (customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if f.custom == true, !c.isEmpty, !list.contains(c) { list.append(c) }; answers[f.key] = list } else if f.type == "boolean" { answers[f.key] = bools[f.key] ?? false } else if f.type == "integer" { let raw = (singles[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if let n = Int(raw) { answers[f.key] = n } } else if f.type == "number" { let raw = (singles[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if let n = Double(raw) { answers[f.key] = n } } else if !(f.options ?? []).isEmpty, customActive[f.key] == true { answers[f.key] = (customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) } else { answers[f.key] = singles[f.key] ?? "" } } }; Task { do { try await hub.replyQuestion(id: question.id, answers: answers, cancelled: cancelled) } catch { replyErr = errText(error, hub.t("updateFailed")) }; submitting = false } }
 }
 struct ApprovalCardView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var approval: PendingApproval; var pal: BotPalette; @State private var reason = ""; @State private var showRaw = false; @State private var submitting = false; @State private var err = ""; @State private var submitFeedbackSeq = 0; private var kindColors: (bg: Color, fg: Color) { switch approval.kind ?? "other" { case "shell", "update": return (p.pink, p.pinkInk); case "write": return (p.lilac, p.lilacInk); case "read": return (p.sage, p.sageInk); default: return (p.s1, p.text2) } }; private var kindLabel: String { let k = (approval.kind ?? "").isEmpty ? "other" : approval.kind!; let key = "permKind_\(k)"; let t = hub.t(key); return t == key ? k : t }; private var opts: [PermissionOption] { approval.options ?? [] }; private var allowOnceOpt: PermissionOption? { opts.first(where: { $0.kind == "allow_once" }) }; private var allowAlwaysOpt: PermissionOption? { opts.first(where: { $0.kind == "allow_always" }) }; private var rejectOpt: PermissionOption? { opts.first(where: { $0.kind == "reject" }) }
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    var approval: PendingApproval
+    var pal: BotPalette
+    @State private var reason = ""
+    @State private var showRaw = false
+    @State private var submitting = false
+    @State private var err = ""
+    @State private var submitFeedbackSeq = 0
+
+    private var isWorkspaceAuth: Bool { approval.isWorkspaceAuth }
+    private var kindColors: (bg: Color, fg: Color) {
+        switch approval.kind ?? "other" {
+        case "shell", "update": return (p.pink, p.pinkInk)
+        case "write": return (p.lilac, p.lilacInk)
+        case "read": return (p.sage, p.sageInk)
+        case "workspace_auth": return (p.busy.opacity(0.16), p.busyInk)
+        default: return (p.s1, p.text2)
+        }
+    }
+    private var kindLabel: String {
+        if isWorkspaceAuth { return hub.t("permKind_workspace_auth") }
+        let k = (approval.kind ?? "").isEmpty ? "other" : approval.kind!
+        let key = "permKind_\(k)"
+        let t = hub.t(key)
+        return t == key ? k : t
+    }
+    private var wsDetails: WorkspaceAuthDetails? { approval.workspaceAuthDetails }
+    private var resolvedActions: ResolvedApprovalActions {
+        approval.resolvedActions { hub.t($0) }
+    }
+    private var showToolName: Bool {
+        !approval.toolName.isEmpty && (!isWorkspaceAuth || approval.toolName != "workspace_auth")
+    }
+    private var resolvedTitle: String? {
+        guard let raw = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw != approval.toolName,
+              raw != kindLabel else { return nil }
+        return raw
+    }
+    private var resolvedSummary: String? {
+        guard let raw = approval.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let ws = wsDetails, raw == ws.taskSummary || raw == ws.path { return nil }
+        return raw
+    }
+
     var body: some View {
         let kc = kindColors
+        let actions = resolvedActions
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text(kindLabel).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(kc.fg).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(kc.bg, in: Capsule())
-                Text(approval.toolName).font(AppFont.font(.cardTitle, weight: .semibold, design: .monospaced)).foregroundStyle(p.text).lineLimit(2)
+                Text(kindLabel)
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(kc.fg)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(kc.bg, in: Capsule())
+                if showToolName {
+                    Text(approval.toolName)
+                        .font(AppFont.font(.cardTitle, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .lineLimit(2)
+                }
                 Spacer(minLength: 8)
-                if let devLabel = taskDeviceLabel(approval.deviceId, nodes: hub.nodes) { Tag(text: devLabel, bg: p.lilac, fg: p.lilacInk) }
-                Text(hub.t("approvalWaitingBadge")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk).fixedSize().padding(.horizontal, 8).padding(.vertical, 3).background(p.busy.opacity(0.16), in: Capsule())
+                if (!isWorkspaceAuth || (wsDetails?.deviceName.isEmpty ?? true)),
+                   let devLabel = taskDeviceLabel(approval.deviceId, nodes: hub.nodes) {
+                    Tag(text: devLabel, bg: p.lilac, fg: p.lilacInk)
+                }
+                Text(hub.t("approvalWaitingBadge"))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(p.busy.opacity(0.16), in: Capsule())
             }
-            if let cloneBadge = cloneAttributionBadgeText(taskAlias: approval.taskAlias, taskTitle: approval.taskTitle, taskId: approval.taskId, hub: hub) { CloneAttributionTag(text: cloneBadge) }
-            if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != approval.toolName { Text(title).font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text) }
-            if let summary = approval.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty { ScrollView(.horizontal, showsIndicators: false) { Text(summary).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.padding(10).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5)) }
-            if let rawPretty = approval.rawInputPretty, !rawPretty.isEmpty {
+            if let cloneBadge = cloneAttributionBadgeText(taskAlias: approval.taskAlias, taskTitle: approval.taskTitle, taskId: approval.taskId, hub: hub) {
+                CloneAttributionTag(text: cloneBadge)
+            }
+            if let title = resolvedTitle {
+                Text(title).font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)
+            }
+            if let ws = wsDetails, ws.hasDisplayContent {
+                workspaceAuthDetailsBox(ws)
+            }
+            if let summary = resolvedSummary {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(summary)
+                        .font(AppFont.font(.secondary, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(10)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
+            }
+            if !isWorkspaceAuth, let rawPretty = approval.rawInputPretty, !rawPretty.isEmpty {
                 DisclosureGroup(isExpanded: $showRaw) {
-                    ScrollView([.horizontal, .vertical], showsIndicators: false) { Text(rawPretty).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 240).padding(10).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5)).padding(.top, 4)
-                } label: { Text(hub.t("approvalParams")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).contentShape(Rectangle()) }
+                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                        Text(rawPretty)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 240)
+                    .padding(10)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
+                    .padding(.top, 4)
+                } label: {
+                    Text(hub.t("approvalParams"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.text2)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
             }
-            TextField(hub.t("approvalReasonPh"), text: $reason, prompt: Text(hub.t("approvalReasonPh"))).font(AppFont.font(.body)).submitLabel(.done).accessibilityLabel(hub.t("approvalReasonPh")).disabled(submitting).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
+            TextField(hub.t("approvalReasonPh"), text: $reason, prompt: Text(hub.t("approvalReasonPh")))
+                .font(AppFont.font(.body))
+                .submitLabel(.done)
+                .accessibilityLabel(hub.t("approvalReasonPh"))
+                .disabled(submitting)
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
             if !err.isEmpty { StatusText(text: err) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    actionButtons
+                    actionButtons(actions)
                 }
-                FlowLayout(spacing: 8) { actionButtons }
+                FlowLayout(spacing: 8) { actionButtons(actions) }
             }
-        }.padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).onChange(of: approval.id) { _, _ in
-            reason = ""; showRaw = false; submitting = false
+        }
+        .padding(16)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onChange(of: approval.id) { _, _ in
+            reason = ""
+            showRaw = false
+            submitting = false
             err = ""
-        }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
     }
-    @ViewBuilder private var actionButtons: some View {
-        Button(hub.t("approvalReject")) {
+
+    @ViewBuilder
+    private func workspaceAuthDetailsBox(_ ws: WorkspaceAuthDetails) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !ws.deviceName.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("approvalWorkspaceDeviceLabel"))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                    Text(ws.deviceName)
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !ws.path.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("approvalWorkspacePathLabel"))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                    Text(ws.path)
+                        .font(AppFont.font(.secondary, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !ws.taskTitle.isEmpty || !ws.taskSummary.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("approvalWorkspaceTaskLabel"))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                    if !ws.taskTitle.isEmpty {
+                        Text(ws.taskTitle)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !ws.taskSummary.isEmpty {
+                        Text(ws.taskSummary)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private func actionButtons(_ actions: ResolvedApprovalActions) -> some View {
+        Button(actions.rejectLabel) {
             let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-            submit("reject", optionId: rejectOpt?.id, denyReason: trimmed.isEmpty ? nil : trimmed)
+            submit("reject", optionId: actions.rejectOpt?.id, denyReason: trimmed.isEmpty ? nil : trimmed)
         }.buttonStyle(.bordered).disabled(submitting)
-        if let alwaysOpt = allowAlwaysOpt { Button(hub.t("approvalAllowAlways")) { submit("allow_always", optionId: alwaysOpt.id, denyReason: nil) }.buttonStyle(.bordered).disabled(submitting) }
-        Button(hub.t("approvalAllowOnce")) { submit("allow_once", optionId: allowOnceOpt?.id, denyReason: nil) }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: submitting, activeForeground: pal.text).disabled(submitting)
+        if actions.showAllowAlways {
+            Button(actions.allowAlwaysLabel) {
+                submit("allow_always", optionId: actions.allowAlwaysOpt?.id, denyReason: nil)
+            }.buttonStyle(.bordered).disabled(submitting)
+        }
+        Button(actions.allowOnceLabel) {
+            submit("allow_once", optionId: actions.allowOnceOpt?.id, denyReason: nil)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(pal.accent)
+        .hubProminentForeground(disabled: submitting, activeForeground: pal.text)
+        .disabled(submitting)
     }
-    private func submit(_ decision: String, optionId: String?, denyReason: String?) { guard !submitting else { return }; submitFeedbackSeq += 1; submitting = true; err = ""; Task { do { try await hub.replyApproval(id: approval.id, decision: decision, optionId: optionId, reason: denyReason) } catch { err = errText(error, hub.t("updateFailed")) }; submitting = false } }
+
+    private func submit(_ decision: String, optionId: String?, denyReason: String?) {
+        guard !submitting else { return }
+        submitFeedbackSeq += 1
+        submitting = true
+        err = ""
+        Task {
+            do {
+                try await hub.replyApproval(id: approval.id, decision: decision, optionId: optionId, reason: denyReason)
+            } catch {
+                err = errText(error, hub.t("updateFailed"))
+            }
+            submitting = false
+        }
+    }
 }

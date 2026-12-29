@@ -71,6 +71,9 @@ struct DevicesMatrixCard: View {
                 onRemovePeer: { targetPeer in
                     feedbackSeq += 1
                     Task { await authenticateAndRemovePeer(targetPeer) }
+                },
+                onWorkspacesChanged: {
+                    Task { await refresh() }
                 }
             )
             .hubSheetFrame(width: 520, height: 580)
