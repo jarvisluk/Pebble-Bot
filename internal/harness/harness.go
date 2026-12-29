@@ -414,6 +414,9 @@ type SessionCleaner interface {
 type RuntimeSessionChecker interface {
 	HasRuntimeSession(bot config.BotConfig, sessionID string) bool
 }
+type RuntimeSessionCheckerWithOpts interface {
+	HasRuntimeSessionWithOpts(opts RunOptions) bool
+}
 type BinaryDetector interface {
 	IsCustom() bool
 	DetectBinary() (bool, string)
@@ -425,6 +428,18 @@ func HasRuntimeSession(h Harness, bot config.BotConfig, sessionID string) bool {
 	}
 	if sc, ok := h.(RuntimeSessionChecker); ok {
 		return sc.HasRuntimeSession(bot, sessionID)
+	}
+	return true
+}
+func HasRuntimeSessionWithOpts(h Harness, opts RunOptions) bool {
+	if h == nil || strings.TrimSpace(opts.SessionID) == "" {
+		return true
+	}
+	if sc, ok := h.(RuntimeSessionCheckerWithOpts); ok {
+		return sc.HasRuntimeSessionWithOpts(opts)
+	}
+	if sc, ok := h.(RuntimeSessionChecker); ok {
+		return sc.HasRuntimeSession(opts.Bot, opts.SessionID)
 	}
 	return true
 }

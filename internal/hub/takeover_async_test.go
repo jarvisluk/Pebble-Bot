@@ -3,8 +3,10 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
@@ -725,6 +727,8 @@ func TestRevokeTakeoverAndRedirectResumesSameTaskAndPreservesSession(t *testing.
 	var prompts []string
 	var browserSessions []string
 	var taskIDs []string
+	var sessionIDs []string
+	var ephemerals []bool
 	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
 	th := &taskTestHarness{
 		kind: "deskrevoke",
@@ -734,6 +738,8 @@ func TestRevokeTakeoverAndRedirectResumesSameTaskAndPreservesSession(t *testing.
 			prompts = append(prompts, opts.Prompt)
 			browserSessions = append(browserSessions, opts.ExtraEnv["AGENT_BROWSER_SESSION"])
 			taskIDs = append(taskIDs, opts.ExtraEnv["PEBBLE_TASK_ID"])
+			sessionIDs = append(sessionIDs, opts.SessionID)
+			ephemerals = append(ephemerals, opts.Ephemeral)
 			mu.Unlock()
 			if n == 1 {
 				taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
@@ -801,14 +807,17 @@ func TestRevokeTakeoverAndRedirectResumesSameTaskAndPreservesSession(t *testing.
 	tbFailIf(t, len(prompts) != 2, "expected 2 turns, got %d", len(prompts))
 	tbFailIf(t, browserSessions[0] == "" || browserSessions[0] != browserSessions[1], "expected same browser session across revoke redirect, got %v", browserSessions)
 	tbFailIf(t, taskIDs[0] != taskIDs[1], "expected same taskId across revoke redirect, got %v", taskIDs)
+	tbFailIf(t, ephemerals[0] || ephemerals[1], "expected Ephemeral=false for desktop task turns, got %v", ephemerals)
+	tbFailIf(t, sessionIDs[1] != "rt_sess_1", "expected Turn 2 to preserve RuntimeSessionID='rt_sess_1', got %q", sessionIDs[1])
 	// Verify Turn 1 prompt follows 3-tier login ladder and removed "or visible login".
 	tbFailIf(t, strings.Contains(prompts[0], "or visible login"), "desktop worker prompt must not list 'or visible login' as takeover trigger:\n%s", prompts[0])
 	for _, want := range []string{"list_vault_items", "use_vault_item", "website_login", "authorized delegation"} {
 		tbFailIf(t, !strings.Contains(prompts[0], want), "desktop worker prompt missing %q:\n%s", want, prompts[0])
 	}
-	for _, want := range []string{"[Manual Takeover Revoked", "Skip QR login and use Vault password instead", "Do NOT restart or close the current browser/app session", "Opened login page and paused"} {
+	for _, want := range []string{"[Manual Takeover Revoked", "Skip QR login and use Vault password instead", "previous session context", "close the current browser/app session"} {
 		tbFailIf(t, !strings.Contains(prompts[1], want), "turn 2 redirect prompt missing %q:\n%s", want, prompts[1])
 	}
+	tbFailIf(t, strings.Contains(prompts[1], "Sign in to portal"), "session-preserved Turn 2 redirect prompt must not re-send initial task.Prompt:\n%s", prompts[1])
 	eventsAfter, _ := store.ListBotTaskEvents(res.TaskID, 0, 100)
 	var sawRevokedEvent bool
 	for _, ev := range eventsAfter {
@@ -906,4 +915,454 @@ func TestRevokeTakeoverAmbiguousAndMainBotNoFakeCompletedWake(t *testing.T) {
 	}
 	tbFailIf(t, calls.Load() != 0, "revoking main-bot takeover must not trigger a fake completed wakeup, got calls=%d", calls.Load())
 	h.Desktop().CancelTakeoversByTask("tsk_ambig_1")
+}
+
+func TestTakeoverProgressCardMultiPhaseSupersedeResolveRevokeCancel(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+	turn2Entered, releaseTurn2 := make(chan struct{}), make(chan struct{})
+	var turnNum atomic.Int32
+	th := &taskTestHarness{
+		kind: "tkocard",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := turnNum.Add(1)
+			tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			if n == 1 {
+				if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Phase 1: Scan QR code on login screen with full detail", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover 1 failed")
+				}
+				// Second takeover on the same task must append a fresh bottom card and supersede card 1.
+				if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Phase 2: Approve hardware Passkey prompt on device", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover 2 failed")
+				}
+				close(turn1Entered)
+				<-releaseTurn1
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "tko_sess_1", Text: "waiting passkey"}, nil
+			}
+			if n == 2 {
+				if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Phase 3: Confirm final MFA push", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover 3 failed")
+				}
+				close(turn2Entered)
+				<-releaseTurn2
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "tko_sess_1", Text: "waiting mfa"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "tko_sess_1", Text: "all done"}, nil
+		},
+	}
+	h, store := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness, cfg.DesktopModel = "tkocard", "cheap-desktop"
+		cfg.Node = &config.NodeConfig{Name: "Studio Mac"}
+	})
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeBrowser,
+		Goal:     "Sign in to bank portal",
+		Async:    true,
+		Delivery: state.TaskDeliverySilent,
+	})
+	tbMustf(t, err, "RunDesktopTaskResult: %v")
+	<-turn1Entered
+	close(releaseTurn1)
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		tk, gErr := h.GetTask(res.TaskID)
+		return gErr == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "task waiting on phase 2 takeover")
+
+	// Verify 2 distinct bottom progress cards were appended; card 1 superseded, card 2 pending.
+	msgs, _ := h.Messages("ops", 50)
+	var tkoCards []state.ChatCard
+	for _, m := range msgs {
+		if m.Card != nil && m.Card.Code == CardCodeTakeoverProgress {
+			tkoCards = append(tkoCards, *m.Card)
+		}
+	}
+	if len(tkoCards) != 2 {
+		t.Fatalf("expected 2 takeover_progress cards, got %d: %+v", len(tkoCards), tkoCards)
+	}
+	c1, c2 := tkoCards[0], tkoCards[1]
+	tbFailIf(t, c1.ID == c2.ID || !strings.HasPrefix(c1.ID, "tko_") || !strings.HasPrefix(c2.ID, "tko_"), "expected distinct tko_ card IDs: c1=%q c2=%q", c1.ID, c2.ID)
+	tbFailIf(t, c1.Status != state.ChatCardStatusDismissed || c1.ResolvedActionID != "superseded" || c1.ResolvedLabel != "Replaced by newer takeover", "expected card 1 superseded, got %+v", c1)
+	tbFailIf(t, c2.Status != state.ChatCardStatusPending || c2.Kind != "confirm" || c2.Title != "Human takeover required", "expected card 2 pending confirm card, got %+v", c2)
+	tbFailIf(t, c2.Badge != "Studio Mac" || c2.Description != "Phase 2: Approve hardware Passkey prompt on device", "unexpected card 2 badge/description: %+v", c2)
+	tbFailIf(t, c2.TaskID != res.TaskID, "expected card 2 TaskID=%q, got %q", res.TaskID, c2.TaskID)
+	tbFailIf(t, len(c2.Actions) != 3 || c2.Actions[0].Kind != "takeover_open_desktop" || c2.Actions[1].Kind != "takeover_resolve" || c2.Actions[2].Kind != "takeover_cancel", "unexpected card 2 actions: %+v", c2.Actions)
+	var sawDeviceField, sawTaskField, sawAppField bool
+	for _, f := range c2.Fields {
+		switch f.Label {
+		case "Device":
+			sawDeviceField = f.Value == "Studio Mac"
+		case "Task":
+			sawTaskField = f.Value != ""
+		case "App":
+			sawAppField = f.Value == "Chrome"
+		}
+	}
+	tbFailIf(t, !sawDeviceField || !sawTaskField || !sawAppField, "expected Device/Task/App fields on card 2, got %+v", c2.Fields)
+
+	// Resolve card 2 directly via RespondChatCard ("takeover_resolve" action).
+	resp2, rErr := h.RespondChatCard(context.Background(), c2.ID, ChatCardRespondRequest{ActionID: "resolve"})
+	tbMustf(t, rErr, "RespondChatCard(resolve): %v")
+	tbFailIf(t, resp2.Message.Card.Status != state.ChatCardStatusConfirmed || resp2.Message.Card.ResolvedActionID != "resolved" || resp2.Message.Card.ResolvedLabel != "Continued", "unexpected resolved card 2 state: %+v", resp2.Message.Card)
+
+	<-turn2Entered
+	close(releaseTurn2)
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		tk, gErr := h.GetTask(res.TaskID)
+		return gErr == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "task waiting on phase 3 takeover")
+
+	// Revoke phase 3 takeover -> card 3 marked dismissed/revoked.
+	active3 := h.Desktop().ListTakeovers()[0]
+	_, revErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", active3.ID, res.TaskID, "Skip MFA push and use backup code")
+	tbMustf(t, revErr, "RevokeTakeoverAndRedirect: %v")
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		m, ok, _ := store.GetMessageByUID("tko_" + active3.ID)
+		return ok && m.Card != nil && m.Card.Status == state.ChatCardStatusDismissed && m.Card.ResolvedActionID == "revoked" && m.Card.ResolvedLabel == "Revoked"
+	}, "card 3 marked dismissed/revoked")
+
+	doneTk, wErr := h.WaitTask(context.Background(), res.TaskID)
+	tbFailIf(t, wErr != nil || doneTk.Status != state.TaskStatusCompleted, "expected task completion, got %+v err=%v", doneTk, wErr)
+
+	// Test catch-all cancel reconciliation when a main-bot takeover vanishes directly on desktop coordinator.
+	hCancel, ok := h.BeginBotTakeover("ops", "local", "Ops", "Confirm dialog", "Finder", "local")
+	tbFailNowIf(t, !ok, "BeginBotTakeover failed")
+	h.Desktop().CancelMainSessionTakeoversByBot("ops")
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		m, found, _ := store.GetMessageByUID("tko_" + hCancel.ID)
+		return found && m.Card != nil && m.Card.Status == state.ChatCardStatusDismissed && m.Card.ResolvedActionID == "cancelled" && m.Card.ResolvedLabel == "Cancelled"
+	}, "cancelled takeover card reconciled to dismissed/cancelled")
+
+	// Test cancel via RespondChatCard ("takeover_cancel" action) on a new main-bot takeover.
+	hCardCancel, ok := h.BeginBotTakeover("ops", "local", "Ops", "Approve system prompt", "Settings", "local")
+	tbFailNowIf(t, !ok, "BeginBotTakeover card cancel failed")
+	cancelResp, cErr := h.RespondChatCard(context.Background(), "tko_"+hCardCancel.ID, ChatCardRespondRequest{ActionID: "cancel"})
+	tbMustf(t, cErr, "RespondChatCard(cancel): %v")
+	tbFailIf(t, cancelResp.Message.Card.Status != state.ChatCardStatusDismissed || cancelResp.Message.Card.ResolvedActionID != "cancelled" || cancelResp.Message.Card.ResolvedLabel != "Cancelled", "unexpected cancelled card state: %+v", cancelResp.Message.Card)
+	tbFailIf(t, len(h.Desktop().ListTakeovers()) != 0, "expected 0 active takeovers after card cancel, got %+v", h.Desktop().ListTakeovers())
+
+	// Test remote forwarding hook when clicking resolve on a card whose takeover lives on a remote host.
+	var fwdMu sync.Mutex
+	var fwdOrigin, fwdID string
+	var fwdCancelled bool
+	h.SetRemoteTakeoverResolveHook(func(_ context.Context, originHost, takeoverID string, cancelled bool, _ string) error {
+		fwdMu.Lock()
+		fwdOrigin, fwdID, fwdCancelled = originHost, takeoverID, cancelled
+		fwdMu.Unlock()
+		return nil
+	})
+	remoteReq := desktop.TakeoverRequest{
+		ID:           "to_remote_card_1",
+		Target:       "host:mac-mini",
+		TargetName:   "Mac mini",
+		BotID:        "ops",
+		BotName:      "Ops",
+		OriginHostID: "mac-mini",
+		Reason:       "Remote QR scan",
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	h.ApplyRemoteTakeovers("mac-mini", []desktop.TakeoverRequest{remoteReq})
+	h.appendTakeoverProgressCard(remoteReq)
+	_, remoteRespErr := h.RespondChatCard(context.Background(), "tko_"+remoteReq.ID, ChatCardRespondRequest{ActionID: "resolve"})
+	tbMustf(t, remoteRespErr, "RespondChatCard(remote resolve): %v")
+	fwdMu.Lock()
+	gotOrigin, gotID, gotCancelled := fwdOrigin, fwdID, fwdCancelled
+	fwdMu.Unlock()
+	tbFailIf(t, gotOrigin != "mac-mini" || gotID != remoteReq.ID || gotCancelled, "expected remote hook forwarded (mac-mini, %s, false), got (%q, %q, %v)", remoteReq.ID, gotOrigin, gotID, gotCancelled)
+}
+
+func TestTakeoverMainBotContextInjectedInVolatileParts(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var capturedPrompts []string
+	th := &taskTestHarness{
+		kind: "mainctx",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			capturedPrompts = append(capturedPrompts, opts.Prompt)
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "main_s1", Text: "acknowledged"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{Name: "Main Mac"}
+		cfg.Bots = append(cfg.Bots, config.BotConfig{ID: "other", Name: "Other", Workspace: filepath.Join(cfg.ProjectRoot, "other"), Harness: "mainctx"})
+	})
+	hLocal, ok := h.BeginBotTakeover("ops", "local", "Ops", "Scan WeChat QR code on screen", "WeChat", "local")
+	tbFailNowIf(t, !ok, "BeginBotTakeover ops failed")
+	hOther, ok := h.BeginBotTakeover("other", "local", "Other", "Other bot secret reason", "Safari", "local")
+	tbFailNowIf(t, !ok, "BeginBotTakeover other failed")
+	h.ApplyRemoteTakeovers("peer-mini", []desktop.TakeoverRequest{{
+		ID:           "to_remote_99",
+		Target:       "host:peer-mini",
+		TargetName:   "Peer Mini",
+		BotID:        "ops",
+		BotName:      "Ops",
+		TaskID:       "tsk_remote_99",
+		OriginHostID: "peer-mini",
+		Reason:       "Complete SSO approval on Peer Mini",
+		App:          "Chrome",
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339Nano),
+	}})
+
+	_, err := h.Send(context.Background(), "ops", "Skip the QR and use password", SendOptions{Source: "web"})
+	tbMustf(t, err, "Send 1: %v")
+
+	h.CancelLocalTakeover(hLocal.ID)
+	h.CancelLocalTakeover(hOther.ID)
+	h.RemoveRemoteTakeover("to_remote_99")
+
+	_, err = h.Send(context.Background(), "ops", "All clear now", SendOptions{Source: "web"})
+	tbMustf(t, err, "Send 2: %v")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(capturedPrompts) != 2 {
+		t.Fatalf("expected 2 main-bot prompts, got %d", len(capturedPrompts))
+	}
+	p1, p2 := capturedPrompts[0], capturedPrompts[1]
+	for _, want := range []string{
+		"[Active Human Takeover(s) — Live State]",
+		hLocal.ID,
+		"Scan WeChat QR code on screen",
+		"to_remote_99",
+		"tsk_remote_99",
+		"Complete SSO approval on Peer Mini",
+	} {
+		tbFailIf(t, !strings.Contains(p1, want), "turn 1 main bot prompt missing %q:\n%s", want, p1)
+	}
+	tbFailIf(t, strings.Contains(p1, "Other bot secret reason"), "turn 1 prompt leaked other bot's takeover:\n%s", p1)
+	tbFailIf(t, strings.Contains(p2, "[Active Human Takeover(s) — Live State]"), "turn 2 prompt should not include cleared takeovers:\n%s", p2)
+}
+
+func TestDesktopTaskTakeoverPreservesRuntimeSessionLocalAndRemote(t *testing.T) {
+	t.Parallel()
+	t.Run("local", func(t *testing.T) {
+		t.Parallel()
+		var h *Hub
+		var turnNum atomic.Int32
+		var mu sync.Mutex
+		var seenOpts []harness.RunOptions
+		turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+		th := &taskTestHarness{
+			kind: "desksesslocal",
+			fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				n := turnNum.Add(1)
+				mu.Lock()
+				seenOpts = append(seenOpts, opts)
+				mu.Unlock()
+				if n == 1 {
+					tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+					if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Solve CAPTCHA", "Chrome", "local"); !ok {
+						return nil, errors.New("BeginTaskTakeover failed")
+					}
+					close(turn1Entered)
+					<-releaseTurn1
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "desk_rt_local_1", Text: "Hit CAPTCHA on portal"}, nil
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "desk_rt_local_1", Text: "Downloaded invoice"}, nil
+			},
+		}
+		h, store := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+			cfg.DesktopHarness, cfg.DesktopModel = "desksesslocal", "cheap-desktop"
+		})
+		res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+			BotID:    "ops",
+			Target:   "local",
+			Mode:     DesktopTaskModeBrowser,
+			Goal:     "Open portal and download invoice #42",
+			Async:    true,
+			Delivery: state.TaskDeliverySilent,
+		})
+		tbMustf(t, err, "RunDesktopTaskResult: %v")
+		<-turn1Entered
+		close(releaseTurn1)
+		waitForHubCondition(t, 3*time.Second, func() bool {
+			tk, gErr := h.GetTask(res.TaskID)
+			return gErr == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+		}, "local desktop task waiting_takeover")
+
+		tbFailNowIf(t, !h.ResolveLocalTakeover(h.Desktop().ListTakeovers()[0].ID, "CAPTCHA solved"), "ResolveLocalTakeover failed")
+		doneTk, wErr := h.WaitTask(context.Background(), res.TaskID)
+		tbFailIf(t, wErr != nil || doneTk.Status != state.TaskStatusCompleted || doneTk.RuntimeSessionID != "desk_rt_local_1", "unexpected completion: %+v err=%v", doneTk, wErr)
+
+		b, hasB, _ := store.GetHarnessBinding(state.HarnessBindingOwnerTask, res.TaskID, "desksesslocal")
+		tbFailIf(t, !hasB || b.RuntimeSessionID != "desk_rt_local_1", "expected persisted desktop task harness binding, got has=%v binding=%+v", hasB, b)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seenOpts) != 2 {
+			t.Fatalf("expected 2 turns, got %d", len(seenOpts))
+		}
+		tbFailIf(t, seenOpts[0].Ephemeral || seenOpts[1].Ephemeral, "expected Ephemeral=false on both turns, got %v / %v", seenOpts[0].Ephemeral, seenOpts[1].Ephemeral)
+		tbFailIf(t, seenOpts[1].SessionID != "desk_rt_local_1", "expected Turn 2 SessionID='desk_rt_local_1', got %q", seenOpts[1].SessionID)
+		tbFailIf(t, strings.Contains(seenOpts[1].Prompt, "Open portal and download invoice #42"), "Turn 2 prompt must NOT re-send initial task.Prompt when RuntimeSessionID is preserved:\n%s", seenOpts[1].Prompt)
+		for _, want := range []string{"[Human Takeover Completed]", "CAPTCHA solved", "previous session context", "do NOT re-fetch credentials"} {
+			tbFailIf(t, !strings.Contains(seenOpts[1].Prompt, want), "Turn 2 resume prompt missing %q:\n%s", want, seenOpts[1].Prompt)
+		}
+	})
+
+	t.Run("remote_brain", func(t *testing.T) {
+		t.Parallel()
+		var h *Hub
+		var turnNum atomic.Int32
+		var mu sync.Mutex
+		var remoteSeen []harness.RunOptions
+		turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+
+		localH := &taskTestHarness{
+			kind: "deskrembrain",
+			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "unexpected local"}, nil
+			},
+		}
+		h, _ = newTaskTestHub(t, localH, func(cfg *config.HubConfig) {
+			cfg.Node = &config.NodeConfig{ID: "local-hub", Name: "Local Hub", PriorityTier: config.PeerPriorityStandard}
+			cfg.DesktopHarness, cfg.DesktopModel = "deskrembrain", "cheap-desktop"
+			cfg.Bots[0].PermissionMode = config.PermissionModeAuto
+		})
+		h.SetLocalBatteryHook(func() bool { return false })
+
+		srv := startTestNodeWSServer(t, h, nil)
+		remoteReg := harness.NewRegistry()
+		remoteReg.Register(&taskTestHarness{
+			kind: "deskrembrain",
+			fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				n := turnNum.Add(1)
+				mu.Lock()
+				remoteSeen = append(remoteSeen, opts)
+				mu.Unlock()
+				if n == 1 {
+					tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+					if _, ok := h.BeginTaskTakeover(tid, "remote-desk-node", opts.Bot.ID, opts.Bot.Name, "Scan remote QR", "Chrome", "remote-desk-node"); !ok {
+						return nil, errors.New("BeginTaskTakeover remote failed")
+					}
+					close(turn1Entered)
+					<-releaseTurn1
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "remote_desk_rt_1", Text: "Waiting on remote QR"}, nil
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "remote_desk_rt_1", Text: "Remote desktop goal done"}, nil
+			},
+		})
+		remoteAgent := node.NewAgent(node.AgentOptions{
+			NodeID:          "remote-desk-node",
+			Name:            "Remote Desk Node",
+			PriorityTier:    protocol.PeerPriorityPrimary,
+			OnBatteryFunc:   func() bool { return false },
+			BaseURL:         srv.URL,
+			Permissions:     []string{node.PermAgent, node.PermExec, node.PermFiles, node.PermDesktop},
+			HarnessRegistry: remoteReg,
+			Enabled:         true,
+		})
+		defer remoteAgent.Close()
+
+		waitForHubCondition(t, 5*time.Second, func() bool {
+			p, ok := h.Nodes().Get("remote-desk-node")
+			return ok && p.Connected
+		}, "remote-desk-node connected")
+
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+			BotID:          "ops",
+			Kind:           state.TaskKindDesktop,
+			Title:          "Remote Portal Login",
+			Prompt:         "Open remote admin portal and export CSV #99",
+			DeviceID:       "remote-desk-node",
+			Harness:        "deskrembrain",
+			PermissionMode: config.PermissionModeAuto,
+			MCPRole:        "computer_use",
+			Delivery:       state.TaskDeliverySilent,
+		})
+		tbMustf(t, err, "SpawnTask remote desktop: %v")
+
+		dec, hasDec := h.GetTaskPlacement(tk.ID)
+		if !hasDec || dec.BrainIsLocal || dec.BrainPeerID != "remote-desk-node" || dec.Mode != execplane.ModeRemoteSamePeer {
+			t.Fatalf("expected remote_same_peer placement on remote-desk-node, got has=%v dec=%+v", hasDec, dec)
+		}
+
+		<-turn1Entered
+		close(releaseTurn1)
+		waitForHubCondition(t, 4*time.Second, func() bool {
+			cur, gErr := h.GetTask(tk.ID)
+			return gErr == nil && cur.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+		}, "remote desktop task waiting_takeover")
+
+		tbFailNowIf(t, !h.ResolveLocalTakeover(h.Desktop().ListTakeovers()[0].ID, "Remote QR scanned"), "ResolveLocalTakeover remote failed")
+		doneTk, wErr := h.WaitTask(context.Background(), tk.ID)
+		tbFailIf(t, wErr != nil || doneTk.Status != state.TaskStatusCompleted || doneTk.Output != "Remote desktop goal done", "unexpected remote completion: %+v err=%v", doneTk, wErr)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(remoteSeen) != 2 {
+			t.Fatalf("expected 2 remote turns, got %d", len(remoteSeen))
+		}
+		tbFailIf(t, remoteSeen[0].Ephemeral || remoteSeen[1].Ephemeral, "expected Ephemeral=false on remote desktop turns, got %v / %v", remoteSeen[0].Ephemeral, remoteSeen[1].Ephemeral)
+		tbFailIf(t, remoteSeen[1].SessionID != "remote_desk_rt_1", "expected remote Turn 2 SessionID='remote_desk_rt_1', got %q", remoteSeen[1].SessionID)
+		tbFailIf(t, strings.Contains(remoteSeen[1].Prompt, "Open remote admin portal and export CSV #99"), "remote Turn 2 must NOT re-send initial task.Prompt:\n%s", remoteSeen[1].Prompt)
+		tbFailIf(t, !strings.Contains(remoteSeen[1].Prompt, "Remote QR scanned") || !strings.Contains(remoteSeen[1].Prompt, "previous session context"), "remote Turn 2 missing resume/session reminder:\n%s", remoteSeen[1].Prompt)
+	})
+}
+
+func TestDesktopTaskRevokePreservesRuntimeSession(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum atomic.Int32
+	var mu sync.Mutex
+	var seenOpts []harness.RunOptions
+	turn1Entered, releaseTurn1 := make(chan struct{}), make(chan struct{})
+	th := &taskTestHarness{
+		kind: "deskrevpres",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := turnNum.Add(1)
+			mu.Lock()
+			seenOpts = append(seenOpts, opts)
+			mu.Unlock()
+			if n == 1 {
+				tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Scan QR", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover failed")
+				}
+				close(turn1Entered)
+				<-releaseTurn1
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "desk_rev_rt_1", Text: "Paused at QR screen"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "desk_rev_rt_1", Text: "Logged in with email password"}, nil
+		},
+	}
+	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness, cfg.DesktopModel = "deskrevpres", "cheap-desktop"
+	})
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeBrowser,
+		Goal:     "Sign in to vendor portal #77",
+		Async:    true,
+		Delivery: state.TaskDeliverySilent,
+	})
+	tbMustf(t, err, "RunDesktopTaskResult: %v")
+	<-turn1Entered
+	close(releaseTurn1)
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		tk, gErr := h.GetTask(res.TaskID)
+		return gErr == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "task waiting_takeover")
+
+	_, revErr := h.RevokeTakeoverAndRedirect(context.Background(), "ops", "", res.TaskID, "Switch to email password login using already-fetched Vault credentials")
+	tbMustf(t, revErr, "RevokeTakeoverAndRedirect: %v")
+	doneTk, wErr := h.WaitTask(context.Background(), res.TaskID)
+	tbFailIf(t, wErr != nil || doneTk.Status != state.TaskStatusCompleted, "unexpected completion: %+v err=%v", doneTk, wErr)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenOpts) != 2 {
+		t.Fatalf("expected 2 turns, got %d", len(seenOpts))
+	}
+	tbFailIf(t, seenOpts[0].Ephemeral || seenOpts[1].Ephemeral, "expected Ephemeral=false on both turns, got %v / %v", seenOpts[0].Ephemeral, seenOpts[1].Ephemeral)
+	tbFailIf(t, seenOpts[1].SessionID != "desk_rev_rt_1", "expected Turn 2 SessionID='desk_rev_rt_1', got %q", seenOpts[1].SessionID)
+	tbFailIf(t, strings.Contains(seenOpts[1].Prompt, "Sign in to vendor portal #77"), "Turn 2 redirect prompt must NOT re-send initial task.Prompt:\n%s", seenOpts[1].Prompt)
+	for _, want := range []string{"[Manual Takeover Revoked", "Switch to email password login", "previous session context", "do NOT re-fetch credentials"} {
+		tbFailIf(t, !strings.Contains(seenOpts[1].Prompt, want), "Turn 2 redirect prompt missing %q:\n%s", want, seenOpts[1].Prompt)
+	}
 }

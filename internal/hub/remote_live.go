@@ -1261,6 +1261,7 @@ func (h *Hub) broadcastTakeovers(items []desktop.TakeoverRequest) {
 	if items == nil {
 		items = []desktop.TakeoverRequest{}
 	}
+	h.reconcileActiveTakeoverCards(items)
 	h.notifyLocalLiveEvent(Event{Type: "takeover", Payload: TakeoverPayload{Items: items}})
 	merged := h.mergeRemoteTakeovers(items)
 	if merged == nil {

@@ -201,7 +201,7 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	if targetQuery == "" {
 		targetQuery = strings.TrimSpace(params.Query)
 	}
-	nodeID, _, err := h.resolveSecretNodeTarget(params.NodeID, params.TaskID)
+	nodeID, nodeName, err := h.resolveSecretNodeTarget(params.NodeID, params.TaskID)
 	if err != nil {
 		return VaultCheckoutResult{}, err
 	}
@@ -238,7 +238,46 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 		}
 	}
 	if len(cands) == 1 && cands[0].AutoApprove && !params.ForcePrompt {
-		return h.materializeVaultCheckout(ctx, svc, cands[0], nodeID, actorKind, actorLabel, params)
+		out, err := h.materializeVaultCheckout(ctx, svc, cands[0], nodeID, actorKind, actorLabel, params)
+		if err != nil {
+			return VaultCheckoutResult{}, err
+		}
+		if botID := strings.TrimSpace(params.BotID); actorKind == "bot" && botID != "" && botID != ExternalAgentVirtualBotID {
+			taskID := strings.TrimSpace(params.TaskID)
+			taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+			recTitle := strings.TrimSpace(cands[0].Title)
+			displayTitle := cmp.Or(recTitle, targetQuery, "Vault Credential")
+			resolvedLabel := "Auto-reused Vault · " + displayTitle
+			if displayTitle == "" {
+				resolvedLabel = "Auto-reused Vault"
+			}
+			receiptID := cmp.Or(strings.TrimSpace(out.SecretID), newSecretID())
+			secRes := SecretRequestResult{
+				Status:      out.Status,
+				SecretID:    out.SecretID,
+				VaultItemID: out.VaultItemID,
+				Vault:       out.Vault,
+				NodeID:      out.NodeID,
+				File:        out.File,
+				Files:       out.Files,
+				SSHAuthSock: out.SSHAuthSock,
+				ExpiresAt:   out.ExpiresAt,
+				Note:        out.Note,
+			}
+			h.appendSecretReceiptWithMeta(PendingSecretRequest{
+				ID:        receiptID,
+				BotID:     botID,
+				BotName:   h.BotName(botID),
+				TaskID:    taskID,
+				TaskAlias: taskAlias,
+				TaskTitle: taskTitle,
+				RippleID:  rippleID,
+				NodeID:    nodeID,
+				NodeName:  nodeName,
+				Label:     displayTitle,
+			}, SecretStatusSaved, resolvedLabel, CardCodeVaultAutoReused, recTitle, &secRes)
+		}
+		return out, nil
 	}
 	botID := strings.TrimSpace(params.BotID)
 	if botID == "" {

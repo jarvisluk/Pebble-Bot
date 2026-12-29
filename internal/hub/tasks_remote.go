@@ -614,7 +614,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	}
 	streamer := h.newTaskLiveStreamer(task, brainNodeID)
 	defer streamer.Close()
-	trackInFlight := h.store != nil && !req.ManagedDelivery && task.Kind == state.TaskKindWorker
+	trackInFlight := h.store != nil && !req.ManagedDelivery && taskSupportsPersistentSession(task.Kind)
 	runID := ""
 	var progressTracker *inFlightProgressTracker
 	if trackInFlight {

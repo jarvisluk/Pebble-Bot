@@ -474,6 +474,58 @@ func customACPHostAuthFingerprint(configDir string) string {
 func piHostAuthFingerprint(baseAgentDir string) string {
 	return dirAuthFilesFingerprint(baseAgentDir)
 }
+func taskIDFromOpts(opts RunOptions) string {
+	if id := strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]); id != "" {
+		return id
+	}
+	return strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"])
+}
+func sanitizeTaskKey(taskID string) string {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(taskID))
+	for _, r := range taskID {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "._")
+	if len(out) > 96 {
+		out = out[:96]
+	}
+	return out
+}
+func computerUseTaskIsolatedDir(kind, configuredStateDir, taskID string) string {
+	key := sanitizeTaskKey(taskID)
+	if key == "" {
+		return ""
+	}
+	return filepath.Join(effectiveHarnessStateDir(configuredStateDir, kind), "cu-tasks", key)
+}
+func CleanupTaskIsolatedState(stateRoot, taskID string) {
+	key := sanitizeTaskKey(taskID)
+	if key == "" {
+		return
+	}
+	root := strings.TrimSpace(stateRoot)
+	if root == "" {
+		root = defaultHarnessStateRoot()
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(root, ent.Name(), "cu-tasks", key))
+	}
+}
 func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict bool) (isolatedDirHandle, error) {
 	if opts.ProbeMode && strings.TrimSpace(opts.Bot.Workspace) != "" {
 		dir := filepath.Join(opts.Bot.Workspace, ".pebble-probe-"+kind)
@@ -483,6 +535,19 @@ func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict b
 		return isolatedDirHandle{dir: dir, tempDir: dir}, nil
 	}
 	if strict {
+		if opts.isComputerUseRole() && !opts.Ephemeral {
+			if taskID := taskIDFromOpts(opts); taskID != "" {
+				if dir := computerUseTaskIsolatedDir(kind, configuredStateDir, taskID); dir != "" {
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						return isolatedDirHandle{}, fmt.Errorf("create %s computer_use task dir: %w", kind, err)
+					}
+					if err := os.Chmod(dir, 0o700); err != nil {
+						return isolatedDirHandle{}, err
+					}
+					return isolatedDirHandle{dir: dir}, nil
+				}
+			}
+		}
 		dir, err := os.MkdirTemp("", "pebble-"+kind+"-iso-*")
 		if err != nil {
 			return isolatedDirHandle{}, fmt.Errorf("create isolated %s dir: %w", kind, err)

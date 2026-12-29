@@ -1002,6 +1002,26 @@ func (h *Hub) executeCardAction(ctx context.Context, botID string, action state.
 			return state.ChatCardStatusFailed, "", err
 		}
 		return state.ChatCardStatusConfirmed, "Resumed", nil
+	case "takeover_resolve":
+		tid, _ := cardPayloadString(payload, "takeoverId", "takeover_id", "id")
+		if tid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("takeoverId is required")
+		}
+		originHost, _ := cardPayloadString(payload, "originHostId", "origin_host_id")
+		if err := h.resolveTakeoverFromCard(ctx, tid, originHost, ""); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusConfirmed, "Continued", nil
+	case "takeover_cancel":
+		tid, _ := cardPayloadString(payload, "takeoverId", "takeover_id", "id")
+		if tid == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("takeoverId is required")
+		}
+		originHost, _ := cardPayloadString(payload, "originHostId", "origin_host_id")
+		if err := h.cancelTakeoverFromCard(ctx, tid, originHost); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		return state.ChatCardStatusDismissed, "Cancelled", nil
 	case "set_desktop_worker":
 		harnessKind, hasHarness := cardPayloadString(payload, "harness", "desktopHarness")
 		model, _ := cardPayloadString(payload, "model", "desktopModel")
@@ -1276,7 +1296,16 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	card.Status, card.SelectedOption, card.ResolvedActionID, card.ResolvedLabel, card.ResolvedAt = nextStatus, effectiveOptionID, matchedAction.ID, matchedAction.Label, now
+	resolvedActionID, resolvedLabel := matchedAction.ID, matchedAction.Label
+	if execErr == nil {
+		switch matchedAction.Kind {
+		case "takeover_resolve":
+			resolvedActionID, resolvedLabel = "resolved", "Continued"
+		case "takeover_cancel":
+			resolvedActionID, resolvedLabel = "cancelled", "Cancelled"
+		}
+	}
+	card.Status, card.SelectedOption, card.ResolvedActionID, card.ResolvedLabel, card.ResolvedAt = nextStatus, effectiveOptionID, resolvedActionID, resolvedLabel, now
 	if execErr != nil {
 		card.ErrorText = execErr.Error()
 		if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {

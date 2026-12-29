@@ -1493,3 +1493,208 @@ func TestVaultOneClickApprovalCardAndForcePromptContract(t *testing.T) {
 	tbMustf(t, err, "RevealItem updated: %v")
 	tbFailIf(t, revUpdated.Item.Username != "ops@prod.test" || revUpdated.Secret.Password != "rotated-pass-2026", "expected ForcePrompt update to preserve username and save new password, got user=%q pass=%q", revUpdated.Item.Username, revUpdated.Secret.Password)
 }
+
+func TestSecretVaultAutoReceiptAndApprovedDistinction(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	tk := state.BotTask{
+		ID:        "tsk_vlt_auto_1",
+		BotID:     "ops",
+		Kind:      state.TaskKindDesktop,
+		Title:     "Download Acme Invoices",
+		Alias:     "billing",
+		Prompt:    "download invoices",
+		Status:    state.TaskStatusRunning,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk)), "create task: %v")
+
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	trueVal, falseVal := true, false
+	passAuto := "auto-secret-123"
+	autoItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Acme Prod Login",
+		URL:         "https://billing.acme.test/login",
+		Username:    "billing@acme.test",
+		Password:    &passAuto,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem auto: %v")
+
+	autoRes, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+		TaskID: tk.ID,
+		Label:  "Billing Login",
+		Preset: SecretPresetWebsiteLogin,
+		URL:    "https://billing.acme.test/login",
+	})
+	tbMustf(t, err, "RequestSecret auto: %v")
+	tbFailIf(t, autoRes.Status != SecretStatusSaved || autoRes.VaultItemID != autoItem.ID, "expected auto-reused vault result, got %+v", autoRes)
+
+	msgs, _ := h.Messages("ops", 30)
+	var autoReceipts []state.ChatCard
+	for _, m := range msgs {
+		if m.Card != nil && m.Card.Kind == "secret_receipt" && m.Card.Code == CardCodeVaultAutoReused {
+			autoReceipts = append(autoReceipts, *m.Card)
+		}
+	}
+	if len(autoReceipts) != 1 {
+		t.Fatalf("expected 1 vault_auto_reused receipt, got %+v", autoReceipts)
+	}
+	rc := autoReceipts[0]
+	tbFailIf(t, rc.ResolvedActionID != SecretStatusSaved, "expected resolvedActionId=saved, got %q", rc.ResolvedActionID)
+	tbFailIf(t, rc.Title != "Acme Prod Login", "expected Title='Acme Prod Login', got %q", rc.Title)
+	tbFailIf(t, rc.ResultSummary != "Acme Prod Login", "expected ResultSummary='Acme Prod Login', got %q", rc.ResultSummary)
+	tbFailIf(t, rc.ResolvedLabel != "Auto-reused Vault · Acme Prod Login", "expected ResolvedLabel='Auto-reused Vault · Acme Prod Login', got %q", rc.ResolvedLabel)
+	tbFailIf(t, rc.TaskID != tk.ID || rc.TaskAlias != "billing" || rc.TaskTitle != "Download Acme Invoices", "expected task attribution on auto-reuse receipt, got %+v", rc)
+
+	// User-approved Vault item must emit Code == vault_approved with ResultSummary == rec.Title and zero double-emit.
+	passManual := "manual-approve-456"
+	manualItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Stripe Admin",
+		URL:         "https://dashboard.stripe.test/login",
+		Username:    "admin@stripe.test",
+		Password:    &passManual,
+		AutoApprove: &falseVal,
+	})
+	tbMustf(t, err, "UpsertItem manual: %v")
+
+	doneCh, errCh := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		r, rErr := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			TaskID: tk.ID,
+			Label:  "Stripe Dashboard",
+			Preset: SecretPresetWebsiteLogin,
+			URL:    "https://dashboard.stripe.test/login",
+		})
+		doneCh <- r
+		errCh <- rErr
+	}()
+	pending := waitPendingSecretForTest(t, h, "ops", "Stripe Dashboard")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{
+		Action:   "provider",
+		Provider: "vault",
+		ItemID:   manualItem.ID,
+	})), "RespondSecret vault approve: %v")
+	approvedRes := <-doneCh
+	tbMustf(t, <-errCh, "RequestSecret approved err: %v")
+	tbFailIf(t, approvedRes.Status != SecretStatusSaved || approvedRes.VaultItemID != manualItem.ID, "unexpected approved result: %+v", approvedRes)
+
+	msgsAfter, _ := h.Messages("ops", 50)
+	var approvedReceipts []state.ChatCard
+	for _, m := range msgsAfter {
+		if m.Card != nil && m.Card.Kind == "secret_receipt" && m.Card.Code == CardCodeVaultApproved {
+			approvedReceipts = append(approvedReceipts, *m.Card)
+		}
+	}
+	if len(approvedReceipts) != 1 {
+		t.Fatalf("expected exactly 1 vault_approved receipt, got %+v", approvedReceipts)
+	}
+	tbFailIf(t, approvedReceipts[0].ResultSummary != "Stripe Admin" || approvedReceipts[0].ResolvedActionID != SecretStatusSaved || approvedReceipts[0].TaskID != tk.ID, "unexpected vault_approved receipt: %+v", approvedReceipts[0])
+}
+
+func TestCheckoutVaultAutoReceiptAndNoDoubleReceiptOnApproval(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	tk := state.BotTask{
+		ID:        "tsk_vlt_co_1",
+		BotID:     "ops",
+		Kind:      state.TaskKindDesktop,
+		Title:     "Deploy Console",
+		Alias:     "deployer",
+		Prompt:    "deploy",
+		Status:    state.TaskStatusRunning,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk)), "create task: %v")
+
+	svc, err := h.EnsureVault()
+	tbMustf(t, err, "EnsureVault: %v")
+	trueVal, falseVal := true, false
+	passAuto := "co-auto-pass"
+	autoItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "Cloudflare Prod",
+		URL:         "https://dash.cloudflare.test/login",
+		Username:    "ops@cf.test",
+		Password:    &passAuto,
+		AutoApprove: &trueVal,
+	})
+	tbMustf(t, err, "UpsertItem auto: %v")
+
+	coRes, err := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{
+		ItemID: autoItem.ID,
+		BotID:  "ops",
+		TaskID: tk.ID,
+	})
+	tbMustf(t, err, "CheckoutVault auto bot: %v")
+	tbFailIf(t, coRes.Status != SecretStatusSaved || coRes.VaultItemID != autoItem.ID, "unexpected auto checkout result: %+v", coRes)
+
+	// External agent checkout must NOT emit a bot chat receipt.
+	_, err = h.CheckoutVault(context.Background(), "external_agent", VaultCheckoutParams{
+		ItemID: autoItem.ID,
+		BotID:  ExternalAgentVirtualBotID,
+	})
+	// External agent may be disabled by default; either way no extra receipt should appear on ops.
+	_ = err
+
+	msgs, _ := h.Messages("ops", 30)
+	var autoReceipts []state.ChatCard
+	for _, m := range msgs {
+		if m.Card != nil && m.Card.Kind == "secret_receipt" && m.Card.Code == CardCodeVaultAutoReused {
+			autoReceipts = append(autoReceipts, *m.Card)
+		}
+	}
+	if len(autoReceipts) != 1 {
+		t.Fatalf("expected exactly 1 vault_auto_reused receipt from CheckoutVault, got %+v", autoReceipts)
+	}
+	rc := autoReceipts[0]
+	tbFailIf(t, rc.Title != "Cloudflare Prod" || rc.ResultSummary != "Cloudflare Prod" || rc.ResolvedLabel != "Auto-reused Vault · Cloudflare Prod" || rc.ResolvedActionID != SecretStatusSaved, "unexpected checkout auto-reuse receipt: %+v", rc)
+	tbFailIf(t, rc.TaskID != tk.ID || rc.TaskAlias != "deployer" || rc.TaskTitle != "Deploy Console", "missing task attribution on checkout auto-reuse receipt: %+v", rc)
+
+	// Non-auto-approve CheckoutVault -> user approves via RespondSecret -> exactly ONE receipt (no double emit).
+	passManual := "co-manual-pass"
+	manualItem, err := svc.UpsertItem(vault.UpsertInput{
+		Kind:        vault.KindWebsiteLogin,
+		Title:       "AWS Root Console",
+		URL:         "https://signin.aws.test/login",
+		Username:    "root@aws.test",
+		Password:    &passManual,
+		AutoApprove: &falseVal,
+	})
+	tbMustf(t, err, "UpsertItem manual: %v")
+
+	doneCh, errCh := make(chan VaultCheckoutResult, 1), make(chan error, 1)
+	go func() {
+		r, cErr := h.CheckoutVault(context.Background(), "bot", VaultCheckoutParams{
+			ItemID: manualItem.ID,
+			BotID:  "ops",
+			TaskID: tk.ID,
+		})
+		doneCh <- r
+		errCh <- cErr
+	}()
+	pending := waitPendingSecretForTest(t, h, "ops", "AWS Root Console")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{
+		Action:   "provider",
+		Provider: "vault",
+		ItemID:   manualItem.ID,
+	})), "RespondSecret checkout approve: %v")
+	coManual := <-doneCh
+	tbMustf(t, <-errCh, "CheckoutVault manual err: %v")
+	tbFailIf(t, coManual.Status != SecretStatusSaved || coManual.VaultItemID != manualItem.ID, "unexpected manual checkout result: %+v", coManual)
+
+	msgsAfter, _ := h.Messages("ops", 50)
+	var manualReceipts []state.ChatCard
+	for _, m := range msgsAfter {
+		if m.Card != nil && m.Card.Kind == "secret_receipt" && (m.Card.Title == "AWS Root Console" || m.Card.ResultSummary == "AWS Root Console") {
+			manualReceipts = append(manualReceipts, *m.Card)
+		}
+	}
+	if len(manualReceipts) != 1 {
+		t.Fatalf("expected exactly 1 receipt (no double-emit) on approved CheckoutVault, got %d: %+v", len(manualReceipts), manualReceipts)
+	}
+	tbFailIf(t, manualReceipts[0].Code != CardCodeVaultApproved || manualReceipts[0].ResultSummary != "AWS Root Console", "expected vault_approved receipt, got %+v", manualReceipts[0])
+}

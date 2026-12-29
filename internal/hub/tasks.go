@@ -3002,8 +3002,22 @@ func (h *Hub) resolveTaskHarness(task state.BotTask) string {
 	}
 	return ""
 }
+func taskSupportsPersistentSession(kind string) bool {
+	return kind == state.TaskKindWorker || kind == state.TaskKindDesktop
+}
+func (h *Hub) cleanupTaskHarnessState(taskID string) {
+	harness.CleanupOpenCodeTaskConfig(taskID)
+	var stateRoot string
+	if h != nil {
+		h.lanesMu.RLock()
+		cfg := h.cfg
+		h.lanesMu.RUnlock()
+		stateRoot = harness.ResolveHarnessStateRoot(cfg)
+	}
+	harness.CleanupTaskIsolatedState(stateRoot, taskID)
+}
 func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider, model, runtimeSessionID string, contextTokens, contextWindowTokens int, allowClearContext bool) {
-	if h.store == nil || task.Kind != state.TaskKindWorker {
+	if h.store == nil || !taskSupportsPersistentSession(task.Kind) {
 		return
 	}
 	if harnessKind = strings.TrimSpace(harnessKind); harnessKind == "" {
@@ -3087,7 +3101,7 @@ func (h *Hub) buildTaskDeltaHandoff(ctx context.Context, task state.BotTask, har
 	return strings.Join(parts, "\n\n")
 }
 func (h *Hub) prepareTaskHarnessTurn(ctx context.Context, task *state.BotTask, bot config.BotConfig, prompt string, workdir string, excludeEventSeqs map[int64]bool) (effectiveSessionID string, handoffKind harnessHandoffKind, effectivePrompt string) {
-	if effectivePrompt = prompt; task.Kind != state.TaskKindWorker {
+	if effectivePrompt = prompt; !taskSupportsPersistentSession(task.Kind) {
 		return "", handoffNone, prompt
 	}
 	harnessKind := strings.TrimSpace(bot.Harness)
@@ -3101,7 +3115,21 @@ func (h *Hub) prepareTaskHarnessTurn(ctx context.Context, task *state.BotTask, b
 		effectiveSessionID = strings.TrimSpace(task.RuntimeSessionID)
 	}
 	if effectiveSessionID != "" && !h.isRemoteBrainTask(task) && h.registry != nil {
-		if rn, rErr := h.registry.Get(harnessKind); rErr == nil && !harness.HasRuntimeSession(rn, bot, effectiveSessionID) {
+		checkBot := bot
+		if strings.TrimSpace(workdir) != "" {
+			checkBot.Workspace = workdir
+		}
+		checkOpts := harness.RunOptions{
+			Bot:       checkBot,
+			SessionID: effectiveSessionID,
+			Ephemeral: !taskSupportsPersistentSession(task.Kind),
+			ExtraEnv:  map[string]string{"PEBBLE_TASK_ID": task.ID},
+		}
+		if task.Kind == state.TaskKindDesktop {
+			checkOpts.ExtraEnv["PEBBLE_MCP_ROLE"] = "computer_use"
+			checkOpts.MCPEnv = map[string]string{"PEBBLE_MCP_ROLE": "computer_use", "PEBBLE_TASK_ID": task.ID}
+		}
+		if rn, rErr := h.registry.Get(harnessKind); rErr == nil && !harness.HasRuntimeSessionWithOpts(rn, checkOpts) {
 			log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveSessionID, task.ID, bot.ID, harnessKind)
 			cleared := state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: harnessKind, RuntimeSessionID: "", LastSyncedSeq: 0, LastModel: bot.Model, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)}
 			_ = h.store.UpsertHarnessBinding(cleared)
@@ -3308,7 +3336,7 @@ func (f *taskTurnFence) exitCancelled(res taskFenceCheckResult, opts taskCancelE
 		}
 		f.h.removeRemoteBridge(f.task.ID)
 		f.h.CancelSecretsByTask(f.task.ID)
-		harness.CleanupOpenCodeTaskConfig(f.task.ID)
+		f.h.cleanupTaskHarnessState(f.task.ID)
 		if f.durableRun != nil {
 			f.durableRun.finishCancelled("task cancelled")
 		}
@@ -3741,7 +3769,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if res != nil {
 			_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, map[string]any{"role": "assistant", "text": res.Text, "runtimeSessionId": turnRuntimeSessionID})
 		}
-		if task.Kind == state.TaskKindWorker && h.store != nil {
+		if taskSupportsPersistentSession(task.Kind) && h.store != nil {
 			h.recordTaskHarnessBinding(task, executedHarness, executedProvider, executedModel, turnRuntimeSessionID, turnContextTokens, turnContextWindowTokens, isManualCompact && turnContextTokens == 0)
 		}
 		if res != nil && task.RippleID != "" {
@@ -3859,7 +3887,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if !committed {
 			return
 		}
-		if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		if h.isRemoteBrainTask(&task) {
 			h.markRemoteBridgeIdle(task.ID)
 		}
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusWaiting})
@@ -3898,9 +3926,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	}
 	durableRun.finishCompleted(task.Output)
 	h.CancelSecretsByTask(task.ID)
-	harness.CleanupOpenCodeTaskConfig(task.ID)
-	if isRemoteAgentTask(task.Kind, task.DeviceID) {
-		if task.Kind != state.TaskKindWorker {
+	h.cleanupTaskHarnessState(task.ID)
+	if h.isRemoteBrainTask(&task) {
+		if !taskSupportsPersistentSession(task.Kind) {
 			h.removeRemoteBridge(task.ID)
 		} else {
 			h.markRemoteBridgeIdle(task.ID)
@@ -3943,7 +3971,7 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	h.removeRemoteBridge(task.ID)
 	h.cancelDurableTask(task.ID, "task cancelled")
 	h.CancelSecretsByTask(task.ID)
-	harness.CleanupOpenCodeTaskConfig(task.ID)
+	h.cleanupTaskHarnessState(task.ID)
 	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
 	h.hydrateTaskLiveState(task)
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
@@ -4049,7 +4077,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	})
 	h.removeRemoteBridge(task.ID)
 	h.CancelSecretsByTask(task.ID)
-	harness.CleanupOpenCodeTaskConfig(task.ID)
+	h.cleanupTaskHarnessState(task.ID)
 	if preservedFollowUps > 0 {
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "preservedFollowUps": preservedFollowUps})
 	}
@@ -4485,7 +4513,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		mcpEnv = applyExternalMCPEnv(mcpEnv, mergeMCPPolicyLists(gAllow, bot.MCPAllow), mergeMCPPolicyLists(gDeny, bot.MCPDeny))
 	}
 	delete(extraEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
-	ephemeral := task.Kind != state.TaskKindWorker
+	ephemeral := !taskSupportsPersistentSession(task.Kind)
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
@@ -5114,7 +5142,7 @@ func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *
 	cur := pending
 	for {
 		run.setWaitingCard(cur)
-		if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		if h.isRemoteBrainTask(task) {
 			h.markRemoteBridgeIdle(task.ID)
 		}
 		select {
@@ -5153,7 +5181,7 @@ func (h *Hub) waitTaskSecretResume(ctx context.Context, run *activeTaskRun, task
 		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(task.BotID)
 		defer resumeLaneTimeout()
 	}
-	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+	if h.isRemoteBrainTask(task) {
 		h.markRemoteBridgeIdle(task.ID)
 	}
 	select {
@@ -5190,7 +5218,7 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 		if curCard != nil {
 			run.setWaitingCard(curCard)
 		}
-		if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		if h.isRemoteBrainTask(task) {
 			h.markRemoteBridgeIdle(task.ID)
 		}
 		var takeoverCh <-chan desktop.TakeoverResult
@@ -5211,12 +5239,14 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 				run.clearWaitingCard(curCard)
 			}
 			if !ok {
+				h.MarkTakeoverCardCancelled(curTakeover.ID)
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(task.ID)
 				}
 				return "", false
 			}
 			if res.Replaced {
+				h.MarkTakeoverCardSuperseded(curTakeover.ID)
 				next := run.takePendingTakeover()
 				if next == nil {
 					if curSecret != nil || curCard != nil {
@@ -5231,6 +5261,9 @@ func (h *Hub) waitTaskInteractiveResume(ctx context.Context, run *activeTaskRun,
 			eventState := "resolved"
 			if res.Revoked {
 				eventState = "revoked"
+				h.MarkTakeoverCardRevoked(curTakeover.ID)
+			} else {
+				h.MarkTakeoverCardResolved(curTakeover.ID)
 			}
 			if h.store != nil {
 				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": curTakeover.Req.Target, "state": eventState, "note": res.Note})

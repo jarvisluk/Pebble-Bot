@@ -171,6 +171,33 @@ func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) b
 	}
 	return false
 }
+func (h *AgyHarness) HasRuntimeSessionWithOpts(opts RunOptions) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(opts.SessionID)
+	if !isSafeSessionFileID(sid) {
+		return false
+	}
+	if h.acpPool.has(opts.Bot.ID, func(p *agyACPProc) bool { return p.sessionID == sid }) {
+		return true
+	}
+	bin := h.effectiveBinary()
+	h.acpProbeMu.Lock()
+	supported, cached := h.acpSupported[bin]
+	h.acpProbeMu.Unlock()
+	if cached && !supported {
+		return true
+	}
+	if opts.isComputerUseRole() && !opts.Ephemeral {
+		if taskID := taskIDFromOpts(opts); taskID != "" {
+			if cuDir := computerUseTaskIsolatedDir("agy", h.stateDir, taskID); cuDir != "" {
+				return agySessionFilesExist(filepath.Join(cuDir, agyAppDataDir), sid)
+			}
+		}
+	}
+	return h.HasRuntimeSession(opts.Bot, sid)
+}
 func (h *AgyHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "plan", Description: "Switch to plan mode", Source: "harness"}, {Name: "clear", Description: "Clear session context", Source: "harness"}, {Name: "goal", Description: "Start long-running goal execution", Source: "harness"}, {Name: "schedule", Description: "Create scheduled task or timer", Source: "harness"}, {Name: "browser", Description: "Run browser interaction task", Source: "harness"}, {Name: "grill-me", Description: "Align on plan via Q&A interview", Source: "harness"}, {Name: "teamwork", Description: "Start multi-agent collaboration", Source: "harness"}, {Name: "learn", Description: "Save lessons to configuration", Source: "harness"}, {Name: "boost", Description: "Enable deep thinking and verification", Source: "harness"}, {Name: "plugin", Description: "Manage or create plugins", Source: "harness"}, {Name: "automation", Description: "Configure background automation", Source: "harness"}, {Name: "usage", Description: "Show session context usage and account quota", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	inheritHost := contextInheritsHostConfig(ctx)

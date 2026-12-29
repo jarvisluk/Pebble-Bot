@@ -1052,3 +1052,139 @@ func TestStrictIsolationToggleInheritAndAlwaysStrictModes(t *testing.T) {
 	tbFailIf(t, hasCmd(tbVal(oc.ListCommands(strictCtx, bot))(t), "oc-skill"), "strict opencode ListCommands leaked oc-skill")
 	tbFailIf(t, !hasCmd(tbVal(oc.ListCommands(inheritCtx, bot))(t), "oc-skill"), "inherit opencode ListCommands missing oc-skill")
 }
+
+func TestComputerUsePersistentIsolatedDirAcrossHarnessesAndCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	stateRoot := filepath.Join(tmp, "state", "harnesses")
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+
+	// Populate host dirs with files that MUST stay excluded under strict computer_use isolation.
+	hostGeminiCfg := filepath.Join(fakeHome, ".gemini", "config")
+	hostCodex := filepath.Join(fakeHome, ".codex")
+	hostQoder := filepath.Join(fakeHome, ".qoder")
+	for _, d := range []string{hostGeminiCfg, hostCodex, hostQoder} {
+		tbMust(t, os.MkdirAll(d, 0o755))
+	}
+	tbMust(t, os.WriteFile(filepath.Join(hostGeminiCfg, "GEMINI.md"), []byte("# Host Rules\n"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(hostGeminiCfg, "mcp_config.json"), []byte(`{"mcpServers":{"host-mcp":{"command":"echo"}}}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(hostCodex, "config.toml"), []byte("[mcp_servers.user_mcp]\ncommand = \"echo\"\n"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(hostQoder, "settings.json"), []byte(`{"mcpServers":{"user_qoder":{"command":"echo"}}}`), 0o600))
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("QODERCN_CONFIG_DIR", "")
+
+	taskID := "tsk_cu_persist_42"
+	cuOpts := RunOptions{
+		Bot:       config.BotConfig{ID: "ops", Workspace: ws},
+		Ephemeral: false,
+		MCPEnv:    map[string]string{"PEBBLE_MCP_ROLE": "computer_use", "PEBBLE_TASK_ID": taskID},
+		ExtraEnv:  map[string]string{"PEBBLE_MCP_ROLE": "computer_use", "PEBBLE_TASK_ID": taskID},
+	}
+
+	// 1. Agy: Turn 1 -> cleanup (no-op on persistent dir) -> Turn 2 reuses same dir & session files.
+	agyState := filepath.Join(stateRoot, "agy")
+	agyH1, err := prepareAgyGeminiDir(agyState, cuOpts)
+	tbMustf(t, err, "prepareAgyGeminiDir turn 1: %v")
+	wantAgyDir := filepath.Join(agyState, "cu-tasks", taskID)
+	tbFailIf(t, agyH1.dir != wantAgyDir || agyH1.tempDir != "", "expected persistent agy cu-tasks dir %q with empty tempDir, got dir=%q tempDir=%q", wantAgyDir, agyH1.dir, agyH1.tempDir)
+	// Strict config isolation must remain intact.
+	mcpRaw := strings.TrimSpace(string(tbVal(os.ReadFile(filepath.Join(agyH1.dir, "config", "mcp_config.json")))(t)))
+	tbFailIf(t, mcpRaw != `{"mcpServers":{}}`, "expected empty mcp_config.json in computer_use dir, got %q", mcpRaw)
+	if _, serr := os.Stat(filepath.Join(agyH1.dir, "config", "GEMINI.md")); !os.IsNotExist(serr) {
+		t.Fatalf("expected host GEMINI.md excluded from computer_use agy dir, err=%v", serr)
+	}
+	agyConvDir := filepath.Join(agyH1.dir, agyAppDataDir, "conversations")
+	tbMust(t, os.MkdirAll(agyConvDir, 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(agyConvDir, "cu-agy-sid-1.db"), []byte("turn1-state"), 0o600))
+	agyH1.cleanup() // must NOT delete persistent cu-tasks dir
+
+	agyH2, err := prepareAgyGeminiDir(agyState, cuOpts)
+	tbMustf(t, err, "prepareAgyGeminiDir turn 2: %v")
+	tbFailIf(t, agyH2.dir != wantAgyDir, "expected turn 2 agy dir=%q, got %q", wantAgyDir, agyH2.dir)
+	if got := string(tbVal(os.ReadFile(filepath.Join(agyConvDir, "cu-agy-sid-1.db")))(t)); got != "turn1-state" {
+		t.Fatalf("expected agy session file preserved across turns, got %q", got)
+	}
+	fakeAgyBin := filepath.Join(tmp, "agy")
+	tbMust(t, os.WriteFile(fakeAgyBin, []byte("#!/bin/sh\n"), 0o755))
+	agyHarness := NewAgyHarnessWithStateDir(agyState)
+	agyHarness.binary, agyHarness.acpSupported = fakeAgyBin, map[string]bool{fakeAgyBin: true}
+	agyCheckOpts := cuOpts
+	agyCheckOpts.SessionID = "cu-agy-sid-1"
+	tbFailIf(t, !HasRuntimeSessionWithOpts(agyHarness, agyCheckOpts), "expected AgyHarness.HasRuntimeSessionWithOpts=true for cu-tasks session")
+	agyMissingOpts := cuOpts
+	agyMissingOpts.SessionID = "cu-agy-missing"
+	tbFailIf(t, HasRuntimeSessionWithOpts(agyHarness, agyMissingOpts), "expected AgyHarness.HasRuntimeSessionWithOpts=false for missing cu-tasks session")
+
+	// 2. Codex: Turn 1 -> cleanup (no-op) -> Turn 2 reuses same dir & rollout file.
+	codexState := filepath.Join(stateRoot, "codex")
+	cxH1, err := prepareCodexHome(codexState, cuOpts)
+	tbMustf(t, err, "prepareCodexHome turn 1: %v")
+	wantCodexDir := filepath.Join(codexState, "cu-tasks", taskID)
+	tbFailIf(t, cxH1.dir != wantCodexDir || cxH1.tempDir != "", "expected persistent codex cu-tasks dir %q with empty tempDir, got dir=%q tempDir=%q", wantCodexDir, cxH1.dir, cxH1.tempDir)
+	cxCfg := string(tbVal(os.ReadFile(filepath.Join(cxH1.dir, "config.toml")))(t))
+	tbFailIf(t, strings.Contains(cxCfg, "user_mcp"), "expected host mcp_servers stripped in computer_use codex dir, got %q", cxCfg)
+	cxSessDir := filepath.Join(cxH1.dir, "sessions", "2026")
+	tbMust(t, os.MkdirAll(cxSessDir, 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(cxSessDir, "rollout-cu-th-1.jsonl"), []byte("{}\n"), 0o600))
+	cxH1.cleanup()
+
+	cxH2, err := prepareCodexHome(codexState, cuOpts)
+	tbMustf(t, err, "prepareCodexHome turn 2: %v")
+	tbFailIf(t, cxH2.dir != wantCodexDir, "expected turn 2 codex dir=%q, got %q", wantCodexDir, cxH2.dir)
+	cxHarness := NewCodexHarnessWithStateDir(codexState)
+	cxCheckOpts := cuOpts
+	cxCheckOpts.SessionID = "cu-th-1"
+	tbFailIf(t, !HasRuntimeSessionWithOpts(cxHarness, cxCheckOpts), "expected CodexHarness.HasRuntimeSessionWithOpts=true for cu-tasks rollout")
+	cxMissingOpts := cuOpts
+	cxMissingOpts.SessionID = "cu-th-missing"
+	tbFailIf(t, HasRuntimeSessionWithOpts(cxHarness, cxMissingOpts), "expected CodexHarness.HasRuntimeSessionWithOpts=false for missing cu-tasks rollout")
+
+	// 3. Qoder & custom_acp: Turn 1 -> cleanup (no-op) -> Turn 2 reuses same dir.
+	qoderState := filepath.Join(stateRoot, "qoder")
+	qH1, err := prepareQoderConfigDirForBinary(qoderState, "qodercli", cuOpts)
+	tbMustf(t, err, "prepareQoderConfigDir turn 1: %v")
+	wantQoderDir := filepath.Join(qoderState, "cu-tasks", taskID)
+	tbFailIf(t, qH1.dir != wantQoderDir || qH1.tempDir != "", "expected persistent qoder cu-tasks dir %q, got dir=%q tempDir=%q", wantQoderDir, qH1.dir, qH1.tempDir)
+	tbMust(t, os.WriteFile(filepath.Join(qH1.dir, "session.json"), []byte(`{"id":"q1"}`), 0o600))
+	qH1.cleanup()
+	qH2, err := prepareQoderConfigDirForBinary(qoderState, "qodercli", cuOpts)
+	tbMustf(t, err, "prepareQoderConfigDir turn 2: %v")
+	tbFailIf(t, qH2.dir != wantQoderDir, "expected turn 2 qoder dir=%q, got %q", wantQoderDir, qH2.dir)
+	if _, serr := os.Stat(filepath.Join(qH2.dir, "session.json")); serr != nil {
+		t.Fatalf("expected qoder session file preserved across turns: %v", serr)
+	}
+
+	customState := filepath.Join(stateRoot, "custom-acp")
+	cH1, err := prepareCustomACPConfigDir("custom-acp", customState, ".custom-acp", cuOpts)
+	tbMustf(t, err, "prepareCustomACPConfigDir turn 1: %v")
+	wantCustomDir := filepath.Join(customState, "cu-tasks", taskID)
+	tbFailIf(t, cH1.dir != wantCustomDir || cH1.tempDir != "", "expected persistent custom_acp cu-tasks dir %q, got dir=%q tempDir=%q", wantCustomDir, cH1.dir, cH1.tempDir)
+	cH1.cleanup()
+
+	// 4. Ephemeral=true must still allocate a throwaway temp dir that is removed on cleanup.
+	ephOpts := cuOpts
+	ephOpts.Ephemeral = true
+	ephH, err := prepareAgyGeminiDir(agyState, ephOpts)
+	tbMustf(t, err, "prepareAgyGeminiDir ephemeral: %v")
+	tbFailIf(t, ephH.tempDir == "" || ephH.dir == wantAgyDir, "expected ephemeral computer_use to use temp dir, got dir=%q tempDir=%q", ephH.dir, ephH.tempDir)
+	ephH.cleanup()
+	if _, serr := os.Stat(ephH.dir); !os.IsNotExist(serr) {
+		t.Fatalf("expected ephemeral dir %q cleaned up, stat err=%v", ephH.dir, serr)
+	}
+
+	// 5. CleanupTaskIsolatedState removes cu-tasks/<taskID> across all harness kinds and invalidates HasRuntimeSessionWithOpts.
+	CleanupTaskIsolatedState(stateRoot, taskID)
+	for _, removedDir := range []string{wantAgyDir, wantCodexDir, wantQoderDir, wantCustomDir} {
+		if _, serr := os.Stat(removedDir); !os.IsNotExist(serr) {
+			t.Fatalf("expected CleanupTaskIsolatedState to remove %q, stat err=%v", removedDir, serr)
+		}
+	}
+	tbFailIf(t, HasRuntimeSessionWithOpts(agyHarness, agyCheckOpts), "expected AgyHarness.HasRuntimeSessionWithOpts=false after cleanup")
+	tbFailIf(t, HasRuntimeSessionWithOpts(cxHarness, cxCheckOpts), "expected CodexHarness.HasRuntimeSessionWithOpts=false after cleanup")
+}
