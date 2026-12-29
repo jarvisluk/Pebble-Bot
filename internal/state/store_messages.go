@@ -451,13 +451,10 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	}
 	defer func() { _ = tx.Rollback() }()
 	var botID, text, createdAt string
-	if err = tx.QueryRow(`SELECT bot_id, text, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, msgID).Scan(&botID, &text, &createdAt); err != nil {
+	if err = tx.QueryRow(`UPDATE messages SET session_id = ?, turn = ? WHERE msg_uid = ? RETURNING bot_id, text, created_at`, sessionID, turn, msgID).Scan(&botID, &text, &createdAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE messages SET session_id = ?, turn = ? WHERE msg_uid = ?`, sessionID, turn, msgID); err != nil {
 		return err
 	}
 	if summary := CleanAutoTitle(text, 120); summary != "" {
@@ -487,43 +484,31 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 			toolsJSON = string(b)
 		}
 	}
-	var res sql.Result
-	var err error
+	var row *sql.Row
 	if len(cacheToks) > 0 {
 		cacheRead, cacheWrite := cacheToks[0], 0
 		if len(cacheToks) > 1 {
 			cacheWrite = cacheToks[1]
 		}
-		res, err = s.db.Exec(
+		row = s.db.QueryRow(
 			`
 			UPDATE messages
 			SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
 			    cache_read_tokens = ?, cache_write_tokens = ?
 			WHERE msg_uid = ?
-		`,
+			RETURNING `+messageSelectCols,
 			toolsJSON, durationMs, costUSD, inTok, outTok, cacheRead, cacheWrite, msgID,
 		)
 	} else {
-		res, err = s.db.Exec(
+		row = s.db.QueryRow(
 			`
 			UPDATE messages
 			SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?
 			WHERE msg_uid = ?
-		`,
+			RETURNING `+messageSelectCols,
 			toolsJSON, durationMs, costUSD, inTok, outTok, msgID,
 		)
 	}
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	if affected == 0 {
-		return ChatMessage{}, false, nil
-	}
-	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgID)
 	msg, err := scanMessageRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -535,10 +520,16 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
-func updateMessageTurnMetaTx(tx *sql.Tx, msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
-	if msgID == "" {
-		return ChatMessage{}, false, nil
-	}
+const updateMessageTurnMetaReturningSQL = `
+		UPDATE messages
+		SET tools_json = ?, duration_ms = ?, generation_duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
+		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, first_step_context_tokens = ?, cache_hit_rate = ?,
+		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END,
+		    cold_reason = CASE WHEN ? != '' THEN ? ELSE cold_reason END
+		WHERE msg_uid = ?
+		RETURNING ` + messageSelectCols
+
+func prepareMessageTurnMetaArgs(msgID string, meta MessageTurnMeta) []any {
 	toolsJSON := "[]"
 	if len(meta.Tools) > 0 {
 		if b, err := json.Marshal(meta.Tools); err == nil {
@@ -556,28 +547,18 @@ func updateMessageTurnMetaTx(tx *sql.Tx, msgID string, meta MessageTurnMeta) (Ch
 		}
 	}
 	coldReason := strings.TrimSpace(string(meta.ColdReason))
-	res, err := tx.Exec(
-		`
-		UPDATE messages
-		SET tools_json = ?, duration_ms = ?, generation_duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
-		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, first_step_context_tokens = ?, cache_hit_rate = ?,
-		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END,
-		    cold_reason = CASE WHEN ? != '' THEN ? ELSE cold_reason END
-		WHERE msg_uid = ?
-	`,
-		toolsJSON, meta.DurationMs, meta.GenerationDurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens, meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate, stageJSON, stageJSON, coldReason, coldReason, msgID,
-	)
-	if err != nil {
-		return ChatMessage{}, false, err
+	return []any{
+		toolsJSON, meta.DurationMs, meta.GenerationDurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens,
+		meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate,
+		stageJSON, stageJSON, coldReason, coldReason, msgID,
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	if affected == 0 {
+}
+
+func updateMessageTurnMetaTx(tx *sql.Tx, msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
+	if msgID == "" {
 		return ChatMessage{}, false, nil
 	}
-	row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgID)
+	row := tx.QueryRow(updateMessageTurnMetaReturningSQL, prepareMessageTurnMetaArgs(msgID, meta)...)
 	msg, err := scanMessageRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -589,19 +570,15 @@ func updateMessageTurnMetaTx(tx *sql.Tx, msgID string, meta MessageTurnMeta) (Ch
 }
 
 func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
-	if msgID == "" {
+	if msgID == "" || s == nil || s.db == nil {
 		return ChatMessage{}, false, nil
 	}
-	tx, err := s.db.Begin()
+	row := s.db.QueryRow(updateMessageTurnMetaReturningSQL, prepareMessageTurnMetaArgs(msgID, meta)...)
+	msg, err := scanMessageRow(row)
 	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	msg, ok, err := updateMessageTurnMetaTx(tx, msgID, meta)
-	if err != nil || !ok {
-		return msg, ok, err
-	}
-	if err := tx.Commit(); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
 		return ChatMessage{}, false, err
 	}
 	s.updateHistoryIndexTools(msg.ID, msg.Tools)
@@ -616,25 +593,18 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	var res sql.Result
+	var row *sql.Row
 	if st := s.getLazyStmt(lazyStmtUpdateMessageRotation); st != nil {
-		res, err = st.Exec(string(b), msgUID)
+		row = st.QueryRow(string(b), msgUID)
 	} else {
-		res, err = s.db.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+		row = s.db.QueryRow(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ? RETURNING `+messageSelectCols, string(b), msgUID)
 	}
+	msg, err := scanMessageRow(row)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
 		return ChatMessage{}, false, err
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return ChatMessage{}, false, err
-	}
-	if affected == 0 {
-		return ChatMessage{}, false, nil
-	}
-	msg, ok, err := s.queryMessageByUID(msgUID)
-	if err != nil || !ok {
-		return ChatMessage{}, ok, err
 	}
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil

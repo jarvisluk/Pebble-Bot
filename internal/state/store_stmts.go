@@ -560,7 +560,7 @@ var lazyStmtSpecs = [lazyStmtCount]lazyStmtSpec{
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, isRead: true},
-	lazyStmtUpdateMessageRotation: {query: `UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, isRead: false},
+	lazyStmtUpdateMessageRotation: {query: `UPDATE messages SET rotation_json = ? WHERE msg_uid = ? RETURNING ` + messageSelectCols, isRead: false},
 	lazyStmtCountArchivedSessions: {query: `SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, isRead: true},
 	lazyStmtInvalidateActiveSessionModelCtx: {query: `
 		UPDATE sessions

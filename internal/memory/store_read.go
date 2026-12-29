@@ -197,10 +197,11 @@ func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 		}
 		return nil, err
 	}
-	content, startL, endL, totalL, trunc := sliceLines(string(raw), opts.StartLine, opts.EndLine)
+	rawStr := string(raw)
+	content, startL, endL, totalL, trunc := sliceLines(rawStr, opts.StartLine, opts.EndLine)
 	var itemPtr *Item
 	if strings.Contains(relPath, "/memory/items/") {
-		if fm, body, hasFM := ParseMarkdownItem(string(raw)); hasFM {
+		if fm, body, hasFM := ParseMarkdownItem(rawStr); hasFM {
 			fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
 			it := itemFromFrontmatter(fm, relPath, body, OriginMemory)
 			itemPtr = &it
