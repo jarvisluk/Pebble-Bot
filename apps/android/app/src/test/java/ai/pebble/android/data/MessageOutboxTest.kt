@@ -712,4 +712,49 @@ class MessageOutboxTest {
         assertEquals(3, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 1, startMs, "m_evicted", deterministicAnchor = true))
         assertEquals(3, ai.pebble.android.ui.chat.findLiveTurnInsertIndex(entries, "s1", 5, 0, startMs, null, deterministicAnchor = true))
     }
+
+    @Test
+    fun acceptedQueuedClearsSteeredProjectsAppliedModeAndFiltersPersistedQueueItems() {
+        val degradedSteer = OutboxBotEntry(
+            scope = "profile:s1",
+            botId = "alpha",
+            clientMsgId = "cid_qf",
+            text = "steer degraded to front",
+            mode = "steer",
+            createdAt = "2026-12-29T10:00:00Z",
+            status = MessageSendStatus.ACCEPTED_QUEUED,
+            queueItemId = 99L,
+            appliedMode = "queued_front",
+        )
+        val queuedMsg = degradedSteer.toChatMessage()
+        assertNull(queuedMsg.steered)
+        assertEquals("queued_front", queuedMsg.appliedMode)
+        assertEquals(MessageSendStatus.ACCEPTED_QUEUED, queuedMsg.sendStatus)
+
+        val steeredSending = degradedSteer.copy(status = MessageSendStatus.SENDING, appliedMode = null)
+        assertEquals(true, steeredSending.toChatMessage().steered)
+
+        val qPersisted = QueuedItem(id = 1L, text = "already persisted", mode = "queue", kind = "user", clientMsgId = "cid_done")
+        val qPending = QueuedItem(id = 2L, text = "still queued", mode = "queued_front", kind = "user", clientMsgId = "cid_wait")
+        val qNoCid = QueuedItem(id = 3L, text = "legacy item", mode = "queue", kind = "user", clientMsgId = null)
+        val durableMsgs = listOf(
+            ChatMessage(id = "srv_1", botId = "alpha", role = "user", text = "already persisted", clientMsgId = "cid_done"),
+            ChatMessage(id = "local_cid_wait", botId = "alpha", role = "user", text = "still queued", clientMsgId = "cid_wait", sendStatus = MessageSendStatus.ACCEPTED_QUEUED),
+        )
+        val filteredBotQueue = filterUnpersistedQueuedItems(listOf(qPersisted, qPending, qNoCid), durableMsgs)
+        assertEquals(listOf(2L, 3L), filteredBotQueue.map { it.id })
+
+        val taskEvents = listOf(
+            BotTaskEvent(
+                seq = 5L,
+                taskId = "tsk_1",
+                botId = "alpha",
+                eventType = "message",
+                payload = JsonObject(mapOf("role" to JsonPrimitive("user"), "text" to JsonPrimitive("already persisted"), "clientMsgId" to JsonPrimitive("cid_done"))),
+                createdAt = "2026-12-29T10:00:01Z",
+            ),
+        )
+        val filteredTaskQueue = filterUnpersistedTaskQueuedItems(listOf(qPersisted, qPending, qNoCid), taskEvents)
+        assertEquals(listOf(2L, 3L), filteredTaskQueue.map { it.id })
+    }
 }

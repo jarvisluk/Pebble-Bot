@@ -621,11 +621,13 @@ private suspend fun PebbleStore.executeBotOutboxSend(
         }
 
         val curIdx = outboxBotEntries.indexOfFirst { it.scope == scopeKey && it.botId == botId && it.clientMsgId == clientMsgId }
+        val respAppliedMode = resp.appliedMode?.trim()?.takeIf { it.isNotEmpty() }
         if (cls.isQueued) {
             if (curIdx >= 0) {
                 outboxBotEntries[curIdx] = outboxBotEntries[curIdx].copy(
                     status = MessageSendStatus.ACCEPTED_QUEUED,
                     queueItemId = if (cls.queueItemId > 0L) cls.queueItemId else outboxBotEntries[curIdx].queueItemId,
+                    appliedMode = respAppliedMode ?: "queued",
                     error = null,
                 )
             }
@@ -638,6 +640,7 @@ private suspend fun PebbleStore.executeBotOutboxSend(
             outboxBotEntries[curIdx] = outboxBotEntries[curIdx].copy(
                 status = MessageSendStatus.ACCEPTED_DURABLE_PENDING,
                 serverMsgId = cls.serverMsgId.ifEmpty { outboxBotEntries[curIdx].serverMsgId },
+                appliedMode = respAppliedMode,
                 error = null,
             )
         }
@@ -883,11 +886,13 @@ private suspend fun PebbleStore.executeTaskOutboxSend(
             messageId = null,
         )
         val curIdx = outboxTaskEntries.indexOfFirst { it.scope == scopeKey && it.taskId == taskId && it.clientMsgId == clientMsgId }
+        val taskAppliedMode = updatedTask.appliedMode?.trim()?.takeIf { it.isNotEmpty() }
         if (cls.isQueued) {
             if (curIdx >= 0) {
                 outboxTaskEntries[curIdx] = outboxTaskEntries[curIdx].copy(
                     status = MessageSendStatus.ACCEPTED_QUEUED,
                     queueItemId = if (cls.queueItemId > 0L) cls.queueItemId else outboxTaskEntries[curIdx].queueItemId,
+                    appliedMode = taskAppliedMode ?: "queued",
                     error = null,
                 )
             }
@@ -898,6 +903,7 @@ private suspend fun PebbleStore.executeTaskOutboxSend(
         if (curIdx >= 0) {
             outboxTaskEntries[curIdx] = outboxTaskEntries[curIdx].copy(
                 status = MessageSendStatus.ACCEPTED_DURABLE_PENDING,
+                appliedMode = taskAppliedMode,
                 error = null,
             )
         }

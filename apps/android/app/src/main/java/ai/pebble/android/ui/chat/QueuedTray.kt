@@ -17,7 +17,7 @@ internal fun effectiveUserQueuedCount(items: List<QueuedItem>, rawQueuedCount: I
     DisposableEffect(Unit) { onDispose { itemJobs.values.forEach { it.cancel() }; itemJobs.clear() } }
     val shownItems = if (queueHeld || delayMs <= 0L) userItems else userItems.filter { it.id in revealedIds }; val showSummaryOnly = userItems.isEmpty() && (queueHeld || (effectiveCount > 0 && summaryRevealed)); return RevealedQueueState(items = shownItems, showSummaryOnly = showSummaryOnly, queueHeld = queueHeld, queuedCount = effectiveCount)
 }
-private fun Modifier.dashedBorder(color: Color, cornerRadius: Dp, strokeWidth: Dp = 1.5.dp): Modifier = drawBehind { val sw = strokeWidth.toPx(); val half = sw / 2f; val cr = cornerRadius.toPx(); drawRoundRect(color = color, topLeft = Offset(half, half), size = Size(size.width - sw, size.height - sw), cornerRadius = CornerRadius(cr, cr), style = Stroke(width = sw, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f))) }
+internal fun Modifier.dashedBorder(color: Color, cornerRadius: Dp, strokeWidth: Dp = 1.5.dp): Modifier = drawBehind { val sw = strokeWidth.toPx(); val half = sw / 2f; val cr = cornerRadius.toPx(); drawRoundRect(color = color, topLeft = Offset(half, half), size = Size(size.width - sw, size.height - sw), cornerRadius = CornerRadius(cr, cr), style = Stroke(width = sw, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f))) }
 private fun queuedSourceLabel(store: PebbleStore, item: QueuedItem): String = when (item.resolvedKind) {
     "task" -> store.t("queueKindTask")
     "bot" -> {
@@ -102,7 +102,7 @@ private fun wakeupStatusLabel(store: PebbleStore, wakeup: DeferredWakeup, nowMs:
             }
         }
         visible.forEach { item -> val isUser = item.isUserItem
-            val editable = item.isEditable; val isEditing = editable && editingId == item.id; val isBusy = busyId == item.id; val steerLabel = if (running && !supportsSteer) { store.t("sendSteerQueuedFront") } else { store.t("queueSteerNow") }; val statusLabel = if (item.mode == "queued_front") { store.t("queueFrontBadge") } else { store.t("queueItemQueued") }; val displayText = item.text.ifBlank { "[${item.mediaCount.coerceAtLeast(1)}]" }
+            val editable = item.isEditable; val isEditing = editable && editingId == item.id; val isBusy = busyId == item.id; val steerLabel = if (running && !supportsSteer) { store.t("sendSteerQueuedFront") } else { store.t("queueSteerNow") }; val statusLabel = if (item.mode == "queued_front") { store.t("msgStatusQueuedFront") } else { store.t("queueItemQueued") }; val displayText = item.text.ifBlank { "[${item.mediaCount.coerceAtLeast(1)}]" }
             val actionRow: @Composable () -> Unit = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                     if (onSteerItem != null) {

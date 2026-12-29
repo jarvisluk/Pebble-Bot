@@ -306,6 +306,7 @@ data class OutboxBotEntry(
     val error: String? = null,
     val queueItemId: Long? = null,
     val serverMsgId: String? = null,
+    val appliedMode: String? = null,
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 
@@ -317,10 +318,11 @@ data class OutboxBotEntry(
         media = attachments.takeIf { it.isNotEmpty() }?.map { it.toMessageMedia() },
         replyTo = replyTo,
         createdAt = createdAt,
-        steered = if (mode == "steer") true else null,
+        steered = if (status == MessageSendStatus.ACCEPTED_QUEUED) null else if (mode == "steer") true else null,
         clientMsgId = clientMsgId,
         sendStatus = status,
         sendError = if (status.isAccepted) null else error,
+        appliedMode = appliedMode,
     )
 }
 
@@ -338,6 +340,7 @@ data class OutboxTaskEntry(
     val status: MessageSendStatus = MessageSendStatus.SENDING,
     val error: String? = null,
     val queueItemId: Long? = null,
+    val appliedMode: String? = null,
 ) {
     val localMessageId: String get() = localMessageIdFor(clientMsgId)
 }
@@ -468,6 +471,36 @@ internal fun reconcileBotMessagesWithOutbox(
         remainingOutbox = remaining,
         resolvedEntries = resolved,
     )
+}
+
+internal fun filterUnpersistedQueuedItems(
+    queuedItems: List<QueuedItem>,
+    durableMessages: List<ChatMessage>,
+): List<QueuedItem> {
+    if (queuedItems.isEmpty() || durableMessages.isEmpty()) return queuedItems
+    val persistedClientIds = HashSet<String>()
+    for (m in durableMessages) {
+        if (isSyntheticLocalMessage(m)) continue
+        m.clientMsgId?.trim()?.takeIf { it.isNotEmpty() }?.let { persistedClientIds.add(it) }
+    }
+    if (persistedClientIds.isEmpty()) return queuedItems
+    return queuedItems.filterNot { q ->
+        val cid = q.clientMsgId?.trim().orEmpty()
+        cid.isNotEmpty() && cid in persistedClientIds
+    }
+}
+
+internal fun filterUnpersistedTaskQueuedItems(
+    queuedItems: List<QueuedItem>,
+    events: List<BotTaskEvent>,
+): List<QueuedItem> {
+    if (queuedItems.isEmpty() || events.isEmpty()) return queuedItems
+    val persistedClientIds = extractTaskEventClientMsgIds(events)
+    if (persistedClientIds.isEmpty()) return queuedItems
+    return queuedItems.filterNot { q ->
+        val cid = q.clientMsgId?.trim().orEmpty()
+        cid.isNotEmpty() && cid in persistedClientIds
+    }
 }
 
 internal fun projectBotMessages(
