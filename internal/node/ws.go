@@ -2832,14 +2832,17 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 		wg   sync.WaitGroup
 		sent atomic.Int32
 	)
-	wg.Add(len(targets))
-	for _, t := range targets {
+	wg.Add(len(targets) - 1)
+	for _, t := range targets[1:] {
 		go func(wsc *wsConn) {
 			defer wg.Done()
 			if err := wsc.writeBytes(ctx, encoded); err == nil {
 				sent.Add(1)
 			}
 		}(t.wsc)
+	}
+	if err := targets[0].wsc.writeBytes(ctx, encoded); err == nil {
+		sent.Add(1)
 	}
 	wg.Wait()
 	return int(sent.Load())

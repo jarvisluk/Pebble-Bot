@@ -3,6 +3,7 @@ package intranet
 import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -19,9 +20,20 @@ const ActionDial, ActionDiscover, ErrCodeIntranetDisabled, ErrCodePortBlocked, E
 
 var (
 	handshakeReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 4096) }}
+	streamRespEncPool   = sync.Pool{New: func() any {
+		var s streamRespEncoder
+		s.buf.Grow(256)
+		s.enc = json.NewEncoder(&s.buf)
+		return &s
+	}}
 	discoverReqLine     = []byte("{\"action\":\"discover\"}\n")
 	streamRespOKLine    = []byte("{\"ok\":true}\n")
 )
+
+type streamRespEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
 
 type IntranetError struct {
 	Code, Message string
@@ -256,12 +268,15 @@ func writeStreamResp(w io.Writer, resp StreamResponse) error {
 		_, err := w.Write(streamRespOKLine)
 		return err
 	}
-	b, err := json.Marshal(resp)
-	if err != nil {
-		return err
+	se := streamRespEncPool.Get().(*streamRespEncoder)
+	se.buf.Reset()
+	err := se.enc.Encode(resp)
+	if err == nil {
+		_, err = w.Write(se.buf.Bytes())
 	}
-	b = append(b, '\n')
-	_, err = w.Write(b)
+	if se.buf.Cap() <= 64*1024 {
+		streamRespEncPool.Put(se)
+	}
 	return err
 }
 func DiscoverPeerServices(ctx context.Context, node *mesh.Node, peer mesh.PeerID) ([]DiscoveredService, error) {
@@ -396,7 +411,7 @@ func (c *streamNetConn) Write(p []byte) (int, error) { return c.rwc.Write(p) }
 func (c *streamNetConn) Close() error                { return c.rwc.Close() }
 func (c *streamNetConn) LocalAddr() net.Addr         { return streamAddr("local") }
 func (c *streamNetConn) RemoteAddr() net.Addr {
-	return streamAddr(fmt.Sprintf("%s:%d", c.peer.ShortString(), c.port))
+	return streamAddr(c.peer.ShortString() + ":" + strconv.Itoa(c.port))
 }
 func (c *streamNetConn) SetDeadline(t time.Time) error {
 	if d, ok := c.rwc.(interface{ SetDeadline(time.Time) error }); ok {
@@ -424,8 +439,6 @@ var spliceCopyBufPool = sync.Pool{
 }
 
 func SpliceConns(a, b io.ReadWriteCloser) {
-	var wg sync.WaitGroup
-	wg.Add(2)
 	halfClose := func(dst io.ReadWriteCloser) {
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
@@ -433,21 +446,19 @@ func SpliceConns(a, b io.ReadWriteCloser) {
 			_ = dst.Close()
 		}
 	}
-	go func() {
-		defer wg.Done()
+	pipe := func(dst, src io.ReadWriteCloser) {
 		bp := spliceCopyBufPool.Get().(*[]byte)
-		_, _ = io.CopyBuffer(a, b, *bp)
+		_, _ = io.CopyBuffer(dst, src, *bp)
 		spliceCopyBufPool.Put(bp)
-		halfClose(a)
-	}()
+		halfClose(dst)
+	}
+	done := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		bp := spliceCopyBufPool.Get().(*[]byte)
-		_, _ = io.CopyBuffer(b, a, *bp)
-		spliceCopyBufPool.Put(bp)
-		halfClose(b)
+		defer close(done)
+		pipe(a, b)
 	}()
-	wg.Wait()
+	pipe(b, a)
+	<-done
 	_ = a.Close()
 	_ = b.Close()
 }

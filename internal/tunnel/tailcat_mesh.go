@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,6 +58,10 @@ func newTailcatServerUnderlay(ln net.Listener) *tailcatServerUnderlay {
 }
 func (u *tailcatServerUnderlay) Name() string       { return TailcatServerUnderlayName }
 func (u *tailcatServerUnderlay) MaxPacketSize() int { return tailcat.MaxUDPPayload }
+func formatFlowKey(prefix string, seq uint64) string {
+	return prefix + strconv.FormatUint(seq, 10)
+}
+
 func (u *tailcatServerUnderlay) acceptLoop() {
 	defer u.wg.Done()
 	for {
@@ -64,7 +69,7 @@ func (u *tailcatServerUnderlay) acceptLoop() {
 		if err != nil {
 			return
 		}
-		key, flow := fmt.Sprintf("in-%d", u.seq.Add(1)), &tailcatServerFlow{conn: c}
+		key, flow := formatFlowKey("in-", u.seq.Add(1)), &tailcatServerFlow{conn: c}
 		u.mu.Lock()
 		if u.ctx.Err() != nil {
 			u.mu.Unlock()
@@ -362,6 +367,9 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 	if _, err := tailcat.ParseAddr(tcAddr); err != nil {
 		return mesh.UnderlayAddr{}, fmt.Errorf("invalid tailcat address: %w", err)
 	}
+	return u.dialFlowValidated(ctx, tcAddr, port)
+}
+func (u *tailcatClientUnderlay) dialFlowValidated(ctx context.Context, tcAddr tailcat.Addr, port uint16) (mesh.UnderlayAddr, error) {
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	if u.ctx.Err() != nil {
 		return mesh.UnderlayAddr{}, net.ErrClosed
@@ -395,7 +403,7 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 		u.evictWarmClient(tcAddr, cli)
 		return mesh.UnderlayAddr{}, fmt.Errorf("tailcat dial udp %d: %w", port, err)
 	}
-	key := fmt.Sprintf("out-%d", u.seq.Add(1))
+	key := formatFlowKey("out-", u.seq.Add(1))
 	addr := mesh.UnderlayAddr{Underlay: TailcatClientUnderlayName, Key: key}
 	flowCtx, flowCancel := context.WithCancel(u.ctx)
 	discoDone := make(chan struct{})
@@ -603,6 +611,6 @@ func RegisterTailcatUnderlayDialer(node *mesh.Node) {
 		if !ok || cu == nil {
 			return mesh.UnderlayAddr{}, errors.New("tailcat client underlay unavailable")
 		}
-		return cu.DialFlow(ctx, tcAddr, MeshTailcatUDPPort)
+		return cu.dialFlowValidated(ctx, tcAddr, MeshTailcatUDPPort)
 	})
 }
