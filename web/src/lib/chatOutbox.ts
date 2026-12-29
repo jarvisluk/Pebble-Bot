@@ -212,6 +212,7 @@ export function outboxAttachmentsToMedia(
       mimeType: a.mimeType,
       name: a.name,
       size: a.size,
+      localBlobKey: a.localBlobKey,
     };
   });
 }
@@ -1592,6 +1593,16 @@ export class ChatOutboxStore {
     const entry = await this.blobStore.get(att.localBlobKey);
     if (!entry) return null;
     return toFileObject(entry, att.name, att.mimeType);
+  }
+
+  async getBlobText(localBlobKey?: string): Promise<string | null> {
+    if (!localBlobKey) return null;
+    const entry = await this.blobStore.get(localBlobKey);
+    if (!entry) return null;
+    if (typeof entry.blob.text === 'function') {
+      return await entry.blob.text();
+    }
+    return null;
   }
 
   async reuploadExpiredAttachments(

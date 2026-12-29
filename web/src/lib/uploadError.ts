@@ -17,6 +17,8 @@ export function formatUploadError(err: unknown, t: UploadTranslateFn): string {
         return t('uploadErrGateway');
       case 'attachment_too_large':
         return t('uploadErrTooLarge');
+      case 'message_too_large':
+        return t('messageTooLarge');
       case 'upload_hash_mismatch':
         return t('uploadErrHashMismatch');
       default:

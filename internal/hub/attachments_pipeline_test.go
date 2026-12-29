@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
@@ -331,4 +332,97 @@ func TestMaterializeRemoteMeshAttachmentsSanitizesIDAndBlocksTraversal(t *testin
 	if _, statErr := os.Stat(filepath.Join(filepath.Dir(scopeDir), "report.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("traversal wrote outside scopeDir: statErr=%v", statErr)
 	}
+}
+
+func TestMarkdownAndTextAttachmentMIMEAndLineCount(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(dir, "state", "hub.db"))
+	tbMust(t, err)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(&fakeCmdHarness{})
+	cfg := &config.HubConfig{ProjectRoot: dir, StateFile: filepath.Join(dir, "state", "hub.db"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "fake", Workspace: ws}}}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	cases := []struct {
+		filename  string
+		content   string
+		wantMIME  string
+		wantLines int
+	}{
+		{filename: "pasted-1.md", content: "# Title\n\n<html>snippet</html>\nline four", wantMIME: "text/markdown; charset=utf-8", wantLines: 4},
+		{filename: "notes.markdown", content: "第一行\n第二行\n第三行\n", wantMIME: "text/markdown; charset=utf-8", wantLines: 3},
+		{filename: "doc.mdx", content: "# MDX\n<Component />", wantMIME: "text/markdown; charset=utf-8", wantLines: 2},
+		{filename: "pasted-2.txt", content: "<html>not html mime</html>\n中文测试第二行\n第三行", wantMIME: "text/plain; charset=utf-8", wantLines: 3},
+		{filename: "app.log", content: "INFO start\nWARN retry\nERROR fail\n", wantMIME: "text/plain; charset=utf-8", wantLines: 3},
+	}
+	for _, tc := range cases {
+		att, err := h.SaveInboundAttachment("alpha", tc.filename, []byte(tc.content))
+		tbFailIf(t, err != nil, "SaveInboundAttachment %s: %v", tc.filename, err)
+		tbFailIf(t, att.Media.Kind != "file", "%s: kind=%q, want file", tc.filename, att.Media.Kind)
+		tbFailIf(t, att.Media.MimeType != tc.wantMIME, "%s: upload mime=%q, want %q", tc.filename, att.Media.MimeType, tc.wantMIME)
+		tbFailIf(t, att.Meta == nil || att.Meta.LineCount != tc.wantLines, "%s: meta=%+v, want lineCount=%d", tc.filename, att.Meta, tc.wantLines)
+		_, resolvedMIME, err := h.ResolveMediaFile(att.Media.ID)
+		tbFailIf(t, err != nil || resolvedMIME != tc.wantMIME, "%s: ResolveMediaFile mime=%q err=%v, want %q", tc.filename, resolvedMIME, err, tc.wantMIME)
+	}
+}
+
+func TestAttachmentOnlyPromptPreservesInstructionWithPrefixBlocks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	var gotPrompt string
+	var gotAtts []harness.Attachment
+	reg := harness.NewRegistry()
+	reg.Register(&fakeCmdHarness{
+		onRun: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			gotPrompt = opts.Prompt
+			gotAtts = append([]harness.Attachment(nil), opts.Attachments...)
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_att_only", Text: "checked"}, nil
+		},
+	})
+	store, err := state.NewStore(filepath.Join(dir, "state", "hub.db"))
+	tbMust(t, err)
+	defer store.Close()
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		StateFile:   filepath.Join(dir, "state", "hub.db"),
+		Projects:    []project.ProjectConfig{{ID: "proj-a", Name: "Proj A"}},
+		Bots: []config.BotConfig{{
+			ID:              "alpha",
+			Name:            "Alpha",
+			Harness:         "fake",
+			Workspace:       ws,
+			AllowedProjects: []string{"proj-a"},
+		}},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	att, err := h.SaveInboundAttachment("alpha", "pasted-text.md", []byte("# Spec\nLong pasted content\n"))
+	tbMust(t, err)
+	_, err = h.HandleInput(context.Background(), "alpha", "", SendOptions{Source: "web", MediaIDs: []string{att.Media.ID}})
+	tbMust(t, err)
+
+	tbFailIf(t, len(gotAtts) != 1 || gotAtts[0].ID != att.Media.ID, "expected 1 attachment, got %+v", gotAtts)
+	tbFailIf(t, !strings.Contains(gotPrompt, "proj-a"), "expected prefix block with project context in prompt, got:\n%s", gotPrompt)
+	tbFailIf(t, !strings.Contains(gotPrompt, harness.DefaultAttachmentOnlyPrompt), "expected prefix-bearing prompt to preserve attachment-only instruction %q, got:\n%s", harness.DefaultAttachmentOnlyPrompt, gotPrompt)
+	assembled := harness.AppendAttachmentContextWithCaps(gotPrompt, gotAtts, harness.MediaCapabilities{})
+	tbFailIf(t, strings.Count(assembled, harness.DefaultAttachmentOnlyPrompt) != 1, "expected exactly 1 attachment-only instruction in assembled prompt, got:\n%s", assembled)
+	tbFailIf(t, !strings.Contains(assembled, "[Attached files]") || !strings.Contains(assembled, "pasted-text.md") || !strings.Contains(assembled, "text/markdown; charset=utf-8"), "assembled prompt missing attachment metadata:\n%s", assembled)
+
+	msgs, _ := h.Messages("alpha", 10)
+	var sawUser bool
+	for _, m := range msgs {
+		if m.Role == "user" && len(m.Media) == 1 && m.Media[0].ID == att.Media.ID {
+			sawUser = true
+			tbFailIf(t, m.Text != "", "persisted user message text should stay empty for attachment-only send, got %q", m.Text)
+		}
+	}
+	tbFailIf(t, !sawUser, "expected persisted attachment-only user message in history: %+v", msgs)
 }

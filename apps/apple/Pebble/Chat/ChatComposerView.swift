@@ -9,7 +9,7 @@ struct ChatComposerView: View {
     var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var contextTokensOverride: Int? = nil; var contextWindowTokensOverride: Int? = nil; var onCustomCompact: (() async throws -> Void)? = nil; var allowRotate: Bool = true; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomSendAttachments: ((String, [PendingAttachment], String?) -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
-    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var inFlightUploads: [String: Task<InboundAttachmentResponse, Error>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
+    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var previewingPendingAttachment: PendingAttachment? = nil; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var inFlightUploads: [String: Task<InboundAttachmentResponse, Error>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
@@ -94,7 +94,7 @@ struct ChatComposerView: View {
     }
     private var showStop: Bool { isBusy && !hasNonWhitespaceInput && pendingAttachments.isEmpty }
     private var slashQuery: String? {
-        guard !acDismissed, input.hasPrefix("/") else { return nil }; let rest = String(input.dropFirst())
+        guard !acDismissed, input.hasPrefix("/"), input.utf8.count <= 128 else { return nil }; let rest = String(input.dropFirst())
         if rest.contains(where: { $0.isWhitespace }) { return nil }
         return rest
     }
@@ -105,14 +105,8 @@ struct ChatComposerView: View {
         return commands.filter { fastCaseInsensitiveContains($0.name, lowerNeedle: q) || ($0.description.map { fastCaseInsensitiveContains($0, lowerNeedle: q) } ?? false) }
     }
     private func activeMentionRange(slashQuery: String?) -> (range: Range<String.Index>, query: String)? {
-        guard !acDismissed, slashQuery == nil else { return nil }; guard let atIdx = input.lastIndex(of: "@") else { return nil }
-        if atIdx != input.startIndex {
-            let prev = input[input.index(before: atIdx)]
-            if !prev.isWhitespace { return nil }
-        }
-        let after = input[input.index(after: atIdx)...]
-        if after.contains(where: { $0.isWhitespace }) { return nil }
-        return (atIdx..<input.endIndex, String(after))
+        guard !acDismissed, slashQuery == nil else { return nil }
+        return PastedTextAttachmentPolicy.activeMentionRange(in: input)
     }
     private var activeMentionRange: (range: Range<String.Index>, query: String)? {
         activeMentionRange(slashQuery: slashQuery)
@@ -228,9 +222,34 @@ struct ChatComposerView: View {
                                             }
                                         }
                                     } else {
+                                        let isPreviewableText = att.isPreviewableTextAttachment && (att.pastedText != nil || att.uploadData != nil)
+                                        let chipMeta = compactAttachmentMeta(for: att)
+                                        let docIcon = att.error != nil ? "exclamationmark.triangle.fill" : (att.isMarkdownAttachment ? "doc.richtext" : (isPreviewableText ? "doc.text" : "doc"))
                                         HStack(spacing: 6) {
-                                            Image(systemName: att.error != nil ? "exclamationmark.triangle.fill" : "doc").font(AppFont.font(.secondary)).foregroundStyle(att.error != nil ? p.danger : p.text2).accessibilityHidden(true)
-                                            Text(att.name).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(1)
+                                            if isPreviewableText {
+                                                Button {
+                                                    previewingPendingAttachment = att
+                                                } label: {
+                                                    HStack(spacing: 6) {
+                                                        Image(systemName: docIcon).font(AppFont.font(.secondary)).foregroundStyle(att.error != nil ? p.danger : p.text2).accessibilityHidden(true)
+                                                        VStack(alignment: .leading, spacing: 1) {
+                                                            Text(att.name).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
+                                                            if let chipMeta {
+                                                                Text(chipMeta).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+                                                            }
+                                                        }
+                                                    }
+                                                    .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .accessibilityLabel(att.name)
+                                                .accessibilityValue(att.error ?? (chipMeta ?? ""))
+                                                .accessibilityHint(hub.t("attachmentPreview"))
+                                                .help(hub.t("attachmentPreview"))
+                                            } else {
+                                                Image(systemName: docIcon).font(AppFont.font(.secondary)).foregroundStyle(att.error != nil ? p.danger : p.text2).accessibilityHidden(true)
+                                                Text(att.name).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(1)
+                                            }
                                             if att.uploading {
                                                 if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption)).foregroundStyle(p.text2).monospacedDigit() } else {
                                                     ProgressView().controlSize(platformInlineProgressControlSize)
@@ -240,7 +259,7 @@ struct ChatComposerView: View {
                                                 .buttonStyle(.plain)
                                                 .padding(platformIsTouch ? -10 : -4).accessibilityLabel(hub.t("retryUpload")).help(hub.t("retryUpload"))
                                             }
-                                        }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: min(fileChipMaxWidth, 260)).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).accessibilityLabel(att.name).accessibilityValue(att.error ?? "")
+                                        }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: platformMinHitTarget).frame(maxWidth: min(fileChipMaxWidth + 40, 260)).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     }
                                 }.overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(att.error != nil ? p.danger : p.s2, lineWidth: 1))
                                 Button { removePendingAttachment(att.id, imgIdx: imgIdx) } label: { Image(systemName: "xmark.circle.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.text, p.card).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
@@ -291,6 +310,7 @@ struct ChatComposerView: View {
             cancelAllUploadTasks()
             let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }; let nextAttachments = hub.chatDraftAttachments(for: key); if !pendingAttachments.isEmpty || !nextAttachments.isEmpty { pendingAttachments = nextAttachments }; hydratedDraftKey = key; reconcileRestoredPendingAttachments(); if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
             if showChatSettings { showChatSettings = false }
+            if previewingPendingAttachment != nil { previewingPendingAttachment = nil }
         }.onChange(of: input) { _, next in
             guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }; let key = resolvedDraftKey
             draftSyncTask?.cancel()
@@ -343,6 +363,27 @@ struct ChatComposerView: View {
             }
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: voiceFeedbackSeq)
+        .sheet(item: $previewingPendingAttachment) { att in
+            let liveAtt = pendingAttachments.first(where: { $0.id == att.id }) ?? att
+            TextAttachmentPreviewSheet(
+                mode: .staged(
+                    liveAtt,
+                    currentDraftLength: input.count,
+                    onRevert: {
+                        revertPendingAttachmentToInput(liveAtt)
+                        previewingPendingAttachment = nil
+                    },
+                    onRemove: {
+                        removePendingAttachment(liveAtt.id, imgIdx: 0)
+                        previewingPendingAttachment = nil
+                    }
+                )
+            )
+            .environment(\.palette, p)
+            .environment(\.colorScheme, p.dark ? .dark : .light)
+            .environment(\.hubCompact, compact)
+            .hubSheetFrame(width: 680, height: 560)
+        }
     }
     private var activeGhostPrediction: String {
         guard onCustomSend == nil, onCustomSendAttachments == nil, runtimeOverride == nil else { return "" }
@@ -395,6 +436,9 @@ struct ChatComposerView: View {
                     if !urls.isEmpty { importFileURLs(urls) }
                     if !images.isEmpty { uploadPastedImages(images, atOffset: cursor) }
                 },
+                onPasteText: { plainText in
+                    handlePastedText(plainText)
+                },
                 isUnfocusedLongPressEnabled: {
                     VoiceSettings.shared.unfocusedLongPressEnabled && !voiceController.isBusy
                 },
@@ -437,9 +481,8 @@ struct ChatComposerView: View {
                     }
                 }
             ).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .onChange(of: input) { _, v in
+            .onChange(of: input) { _, _ in
                     acDismissed = false
-                    if v.utf8.count > 8000 && v.count > 8000 { input = String(v.prefix(8000)) }
                     mentionTask?.cancel()
                     if let m = activeMentionRange {
                         let q = m.query
@@ -665,10 +708,82 @@ struct ChatComposerView: View {
         guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
         hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
     }
+    private func compactAttachmentMeta(for att: PendingAttachment) -> String? {
+        let badge = att.isMarkdownAttachment ? PastedTextFormat.markdown.badgeLabel : (att.pastedText != nil ? PastedTextFormat.plainText.badgeLabel : nil)
+        if let chars = att.charCount, chars > 0 {
+            let compactChars = PastedTextAttachmentPolicy.formatCompactCharCount(chars)
+            return badge.map { "\($0) · \(compactChars)" } ?? compactChars
+        }
+        if let bytes = att.uploadData?.count, bytes > 0 {
+            let size = fastFormatByteCount(Int64(bytes))
+            return badge.map { "\($0) · \(size)" } ?? size
+        }
+        return badge
+    }
+    @MainActor
+    private func handlePastedText(_ plainText: String) -> Bool {
+        if plainText.utf8.count > PastedTextAttachmentPolicy.maxTextAttachmentBytes {
+            sendErr = hub.t("messageTooLarge")
+            return true
+        }
+        guard PastedTextAttachmentPolicy.shouldConvertPastedText(plainText, currentDraftLength: input.count) else {
+            return false
+        }
+        let format = PastedTextAttachmentPolicy.detectPastedTextFormat(plainText)
+        let existingNames = Set(pendingAttachments.map(\.name))
+        let filename = PastedTextAttachmentPolicy.buildPastedTextFileName(
+            plainText,
+            format: format,
+            existingNames: existingNames
+        )
+        let data = Data(plainText.utf8)
+        let charCount = plainText.count
+        let lineCount = PastedTextAttachmentPolicy.countTextLines(plainText)
+        let localId = UUID().uuidString
+        let att = PendingAttachment(
+            id: localId,
+            name: filename,
+            isImage: false,
+            mimeType: format.mimeType,
+            imageData: nil,
+            uploadData: data,
+            previewImage: nil,
+            uploading: true,
+            progress: 0,
+            error: nil,
+            pastedText: plainText,
+            charCount: charCount,
+            lineCount: lineCount
+        )
+        pendingAttachments.append(att)
+        sendErr = ""
+        syncDraftAttachments()
+        startUploadTask(localId: localId, data: data, filename: filename, mimeType: format.mimeType)
+        return true
+    }
+    @MainActor
+    private func revertPendingAttachmentToInput(_ att: PendingAttachment) {
+        let text: String? = att.pastedText ?? att.uploadData.flatMap { String(data: $0, encoding: .utf8) }
+        guard let text, !text.isEmpty else { return }
+        let merged = PastedTextAttachmentPolicy.mergeRevertedTextIntoDraft(existingDraft: input, revertedText: text)
+        input = merged
+        pendingCursorOffset = (merged as NSString).length
+        removePendingAttachment(att.id, imgIdx: 0)
+        focusRequestSeq += 1
+    }
+    @MainActor
     private func pasteFromClipboard() {
-        guard let (urls, images) = hubExtractPasteboardAttachments() else { return }
-        if !urls.isEmpty { importFileURLs(urls) }
-        if !images.isEmpty { uploadPastedImages(images, atOffset: nil) }
+        if let (urls, images) = hubExtractPasteboardAttachments() {
+            if !urls.isEmpty { importFileURLs(urls) }
+            if !images.isEmpty { uploadPastedImages(images, atOffset: nil) }
+            return
+        }
+        if let plain = hubReadPasteboardPlainText(), !plain.isEmpty {
+            if !handlePastedText(plain) {
+                input += plain
+                focusRequestSeq += 1
+            }
+        }
     }
     private func uploadPastedImages(_ images: [HubPasteboardImageInput], atOffset: Int?) {
         let ts = Int(Date().timeIntervalSince1970); var cursor = atOffset
@@ -800,6 +915,7 @@ struct ChatComposerView: View {
         }
         if imgIdx > 0 { input = removeImageTokenFromDraft(input, removedIndex: imgIdx) }
         pendingAttachments.removeAll { $0.id == id }
+        if previewingPendingAttachment?.id == id { previewingPendingAttachment = nil }
         syncDraftAttachments()
     }
     @MainActor private func retryUpload(_ localId: String) {
@@ -927,6 +1043,7 @@ struct ChatComposerView: View {
         draftSyncTask = nil
         input = ""
         pendingAttachments.removeAll { sentIds.contains($0.id) }
+        if let cur = previewingPendingAttachment, sentIds.contains(cur.id) { previewingPendingAttachment = nil }
         replyTo = nil
         sendErr = ""
         if !resolvedDraftKey.isEmpty { hub.setChatDraft("", for: resolvedDraftKey) }

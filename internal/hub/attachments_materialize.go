@@ -83,12 +83,19 @@ func linkOrCopyReadOnly(src, dst string) error {
 	cleanup = false
 	return nil
 }
+func (h *Hub) ensureRunAttachmentsScopeDir(scope string) string {
+	scopeDir := filepath.Join(h.runAttachmentsRootDir(), sanitizeScopeSegment(scope))
+	if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+		return ""
+	}
+	return scopeDir
+}
 func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment) ([]harness.Attachment, []string) {
 	if len(atts) == 0 {
 		return nil, nil
 	}
-	scopeDir := filepath.Join(h.runAttachmentsRootDir(), sanitizeScopeSegment(scope))
-	if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+	scopeDir := h.ensureRunAttachmentsScopeDir(scope)
+	if scopeDir == "" {
 		return append([]harness.Attachment(nil), atts...), nil
 	}
 	out, hasMaterialized := make([]harness.Attachment, len(atts)), false

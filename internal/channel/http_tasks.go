@@ -133,7 +133,7 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var req hub.TaskSpawnRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		writeDecodeMessageBodyErr(w, err)
 		return
 	}
 	req.BotID = botID
@@ -291,7 +291,7 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		ClientMsgID string   `json:"clientMsgId,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		writeDecodeMessageBodyErr(w, err)
 		return
 	}
 	clientMsgID, err := hub.NormalizeClientMsgID(body.ClientMsgID)
@@ -381,7 +381,7 @@ func (s *HTTPServer) handleTaskQueueUpdate(w http.ResponseWriter, r *http.Reques
 		Text string `json:"text"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		writeDecodeMessageBodyErr(w, err)
 		return
 	}
 	if s.tryForwardRemoteTaskRequest(w, r, taskID, http.MethodPatch, fmt.Sprintf("/api/tasks/%s/queue/%d", url.PathEscape(taskID), itemID), body) {

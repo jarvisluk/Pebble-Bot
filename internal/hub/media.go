@@ -95,6 +95,16 @@ func isValidMediaID(id string) bool {
 	return isSafeFileExt(id[i:])
 }
 
+func explicitTextMIMEForExt(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".md", ".markdown", ".mdx":
+		return "text/markdown; charset=utf-8"
+	case ".txt", ".log":
+		return "text/plain; charset=utf-8"
+	default:
+		return ""
+	}
+}
 func imageExtForMIME(mimeType string) (string, bool) {
 	switch mimeType {
 	case "image/png":
@@ -232,7 +242,8 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 	} else {
 		rawExt := strings.ToLower(filepath.Ext(name))
 		zzIf(isSafeFileExt(rawExt), func() { ext = rawExt })
-		zzIf(ext != "", func() { mimeType = mime.TypeByExtension(ext) })
+		zzIf(ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
+		zzIf(mimeType == "" && ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 		zzIf(mimeType == "", func() { mimeType = http.DetectContentType(raw) })
 		mimeType = cmp.Or(mimeType, "application/octet-stream")
 		zzIf(name == "" || name == "." || name == string(filepath.Separator), func() { name = "file" + ext })
@@ -272,7 +283,8 @@ func (h *Hub) ResolveMediaFile(mediaID string) (string, string, error) {
 		return "", "", os.ErrNotExist
 	}
 	ext, mimeType := strings.ToLower(filepath.Ext(id)), ""
-	zzIf(ext != "", func() { mimeType = mime.TypeByExtension(ext) })
+	zzIf(ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
+	zzIf(mimeType == "" && ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 	if mimeType == "" {
 		if f, err := os.Open(p); err == nil {
 			var buf [512]byte

@@ -160,7 +160,18 @@ struct ChatView: View {
                 if chatDropTargeted { Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.ink).padding(.horizontal, 14).padding(.vertical, 8).background(p.card, in: Capsule()).overlay(Capsule().stroke(pal.ink, lineWidth: 1.5)).allowsHitTesting(false) }
             }
             .hubSplitColumnSurface(inGlassColumn: inDesktopSidebar && !compactSheetSidebar, fallback: p.page).hubMarkdownFileLinks(botId: botId)
-            .sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media) }
+            .sheet(item: $previewMedia) { media in
+                if media.isPreviewableTextAttachment {
+                    TextAttachmentPreviewSheet(mode: .sent(media))
+                        .environment(\.palette, p)
+                        .environment(\.colorScheme, p.dark ? .dark : .light)
+                        .environment(\.hubCompact, compact)
+                        .hubSheetFrame(width: 680, height: 560)
+                } else {
+                    MediaPreviewSheet(media: media)
+                        .hubSheetFrame(width: 720, height: 560)
+                }
+            }
             .sheet(item: $selectTextMessage) { msg in
                 MessageSelectTextSheet(message: msg, botName: name, onQuote: { selected in replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected) }, onDismiss: { selectTextMessage = nil })
                 .hubSheetFrame(width: 480, height: 380)

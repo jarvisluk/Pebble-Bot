@@ -249,12 +249,12 @@ extension View {
     }
 }
 struct HubFreeSelectTextView: View {
-    @Environment(\.palette) private var p; var text: String; @Binding var selectedText: String
+    @Environment(\.palette) private var p; var text: String; @Binding var selectedText: String; var monospaced: Bool = false
     var body: some View {
         #if canImport(UIKit)
-        HubUIKitFreeSelectTextView(text: text, textColor: UIColor(p.text), selectedText: $selectedText)
+        HubUIKitFreeSelectTextView(text: text, textColor: UIColor(p.text), monospaced: monospaced, selectedText: $selectedText)
         #elseif canImport(AppKit)
-        HubAppKitFreeSelectTextView(text: text, textColor: NSColor(p.text), selectedText: $selectedText)
+        HubAppKitFreeSelectTextView(text: text, textColor: NSColor(p.text), monospaced: monospaced, selectedText: $selectedText)
         #endif
     }
 }
@@ -934,7 +934,7 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
     }
 }
 private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
-    var text: String; var textColor: NSColor; @Binding var selectedText: String
+    var text: String; var textColor: NSColor; var monospaced: Bool = false; @Binding var selectedText: String
     final class Coordinator: NSObject, NSTextViewDelegate {
         @Binding var selectedText: String
         init(selectedText: Binding<String>) { _selectedText = selectedText }
@@ -946,19 +946,19 @@ private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(selectedText: $selectedText) }
-    func makeNSView(context: Context) -> NSScrollView { let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; let tv = NSTextView(); tv.isEditable = false; tv.isSelectable = true; tv.drawsBackground = false; tv.font = AppFont.platformFont(.body); tv.textColor = textColor; tv.textContainerInset = NSSize(width: 12, height: 12); tv.string = text; tv.delegate = context.coordinator; tv.isVerticallyResizable = true; tv.isHorizontallyResizable = false; tv.autoresizingMask = [.width]; tv.textContainer?.widthTracksTextView = true; scroll.documentView = tv; return scroll }
-    func updateNSView(_ scroll: NSScrollView, context: Context) { guard let tv = scroll.documentView as? NSTextView else { return }; tv.textColor = textColor; if tv.string != text { tv.string = text } }
+    func makeNSView(context: Context) -> NSScrollView { let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.drawsBackground = false; let tv = NSTextView(); tv.isEditable = false; tv.isSelectable = true; tv.drawsBackground = false; tv.font = monospaced ? AppFont.platformMonospacedFont(.secondary) : AppFont.platformFont(.body); tv.textColor = textColor; tv.textContainerInset = NSSize(width: 12, height: 12); tv.string = text; tv.delegate = context.coordinator; tv.isVerticallyResizable = true; tv.isHorizontallyResizable = false; tv.autoresizingMask = [.width]; tv.textContainer?.widthTracksTextView = true; scroll.documentView = tv; return scroll }
+    func updateNSView(_ scroll: NSScrollView, context: Context) { guard let tv = scroll.documentView as? NSTextView else { return }; let targetFont = monospaced ? AppFont.platformMonospacedFont(.secondary) : AppFont.platformFont(.body); if tv.font != targetFont { tv.font = targetFont }; tv.textColor = textColor; if tv.string != text { tv.string = text } }
 }
 #elseif canImport(UIKit)
 @MainActor internal func clearPlatformMarkdownCaches() {}
 private struct HubUIKitFreeSelectTextView: UIViewRepresentable {
-    var text: String; var textColor: UIColor; @Binding var selectedText: String
+    var text: String; var textColor: UIColor; var monospaced: Bool = false; @Binding var selectedText: String
     final class Coordinator: NSObject, UITextViewDelegate {
         @Binding var selectedText: String
         init(selectedText: Binding<String>) { _selectedText = selectedText }
         func textViewDidChangeSelection(_ textView: UITextView) { let r = textView.selectedRange; guard let ns = textView.text as NSString? else { return }; if r.length > 0, r.location + r.length <= ns.length { let next = ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines); if selectedText != next { selectedText = next } } else if !selectedText.isEmpty { selectedText = "" } }
     }
-    func makeCoordinator() -> Coordinator { Coordinator(selectedText: $selectedText) }; func makeUIView(context: Context) -> UITextView { let tv = UITextView(); tv.isEditable = false; tv.isSelectable = true; tv.backgroundColor = .clear; tv.font = AppFont.platformFont(.body); tv.textColor = textColor; tv.textContainerInset = UIEdgeInsets(top: 14, left: 16, bottom: 20, right: 16); tv.text = text; tv.delegate = context.coordinator; return tv }
-    func updateUIView(_ tv: UITextView, context: Context) { tv.textColor = textColor; if tv.text != text { tv.text = text } }
+    func makeCoordinator() -> Coordinator { Coordinator(selectedText: $selectedText) }; func makeUIView(context: Context) -> UITextView { let tv = UITextView(); tv.isEditable = false; tv.isSelectable = true; tv.backgroundColor = .clear; tv.font = monospaced ? AppFont.platformMonospacedFont(.secondary) : AppFont.platformFont(.body); tv.textColor = textColor; tv.textContainerInset = UIEdgeInsets(top: 14, left: 16, bottom: 20, right: 16); tv.text = text; tv.delegate = context.coordinator; return tv }
+    func updateUIView(_ tv: UITextView, context: Context) { let targetFont = monospaced ? AppFont.platformMonospacedFont(.secondary) : AppFont.platformFont(.body); if tv.font != targetFont { tv.font = targetFont }; tv.textColor = textColor; if tv.text != text { tv.text = text } }
 }
 #endif

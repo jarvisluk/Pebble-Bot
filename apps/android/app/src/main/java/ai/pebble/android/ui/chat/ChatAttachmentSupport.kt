@@ -52,6 +52,53 @@ internal fun launchPendingAttachmentUpload(scope: CoroutineScope, store: PebbleS
     activeAttachmentUploadJobs[localId] = job
 }
 internal fun retryPendingAttachmentUpload(scope: CoroutineScope, store: PebbleStore, botId: String, localId: String, pendingAttachments: MutableList<PendingAttachment>) { val idx = pendingAttachments.indexOfFirst { it.id == localId }; if (idx < 0) return; val target = pendingAttachments[idx]; val bytes = target.uploadBytes ?: return; pendingAttachments[idx] = target.copy(uploading = true, progress = 0, error = null); launchPendingAttachmentUpload(scope = scope, store = store, botId = botId, localId = localId, bytes = bytes, name = target.name, mime = target.mimeType, pendingAttachments = pendingAttachments) }; internal fun cancelAndCleanupPendingAttachment(scope: CoroutineScope, store: PebbleStore, botId: String, att: PendingAttachment?) { if (att == null) return; activeAttachmentUploadJobs.remove(att.id)?.cancel(); store.inFlightAttachmentUploads.remove(att.id)?.cancel(); val mediaId = att.media?.id; if (!mediaId.isNullOrEmpty() && botId.isNotEmpty()) { scope.launch { store.deleteStagedAttachment(botId, mediaId) } } }
+internal fun enqueuePastedTextAttachment(
+    scope: CoroutineScope,
+    store: PebbleStore,
+    botId: String,
+    text: String,
+    pendingAttachments: MutableList<PendingAttachment>,
+    onError: ((String) -> Unit)? = null,
+): PendingAttachment? {
+    if (botId.isEmpty() || text.isEmpty()) return null
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    if (bytes.size > MAX_TEXT_ATTACHMENT_BYTES) {
+        onError?.invoke(store.t("messageTooLarge"))
+        return null
+    }
+    val format = detectPastedTextFormat(text)
+    val fileName = buildPastedTextFileName(
+        text = text,
+        format = format,
+        existingNames = pendingAttachments.map { it.name },
+    )
+    val localId = UUID.randomUUID().toString()
+    val attachment = PendingAttachment(
+        id = localId,
+        name = fileName,
+        isImage = false,
+        mimeType = format.mimeType,
+        uploadBytes = bytes,
+        uploading = true,
+        progress = 0,
+        error = null,
+        pastedText = text,
+        charCount = text.length,
+        lineCount = countTextLines(text),
+    )
+    pendingAttachments.add(attachment)
+    launchPendingAttachmentUpload(
+        scope = scope,
+        store = store,
+        botId = botId,
+        localId = localId,
+        bytes = bytes,
+        name = fileName,
+        mime = format.mimeType,
+        pendingAttachments = pendingAttachments,
+    )
+    return attachment
+}
 internal fun enqueueAttachmentUris(scope: CoroutineScope, context: Context, store: PebbleStore, botId: String, uris: List<Uri>, forceImage: Boolean, pendingAttachments: MutableList<PendingAttachment>, textFieldState: TextFieldState, dropPermissions: DragAndDropPermissions? = null) {
     if (botId.isEmpty() || uris.isEmpty()) { runCatching { dropPermissions?.release() }; return }
     val placeholders = uris.map { uri ->

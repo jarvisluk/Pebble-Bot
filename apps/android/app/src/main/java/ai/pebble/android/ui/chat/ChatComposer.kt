@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.chat
 import android.graphics.BitmapFactory; import android.net.Uri; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.BorderStroke; import androidx.compose.foundation.Canvas; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.focus.onFocusChanged; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import android.Manifest; import android.content.Intent; import android.content.pm.PackageManager; import android.net.Uri as AndroidUri; import android.provider.Settings; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.collectAsState; import androidx.core.content.ContextCompat; import androidx.compose.ui.platform.LocalDensity; import androidx.compose.ui.input.pointer.positionChange; import ai.pebble.android.voice.CustomApiSpeechEngine; import ai.pebble.android.voice.LocalOnDeviceSpeechEngine; import ai.pebble.android.voice.SystemSpeechEngine; import ai.pebble.android.voice.VoiceInputController; import ai.pebble.android.voice.VoiceInputUiState; import ai.pebble.android.voice.VoiceModelManager; import ai.pebble.android.voice.VoiceRecordingHud; import ai.pebble.android.voice.VoiceSettingsStore; import ai.pebble.android.voice.customVocabularyTerms; import ai.pebble.android.voice.mergeVoiceHotwords
@@ -39,6 +39,8 @@ internal fun BoxScope.ChatComposer(
     wakeupTargetKind: String = "bot", wakeupTargetId: String = botId,
     contextBotId: String = botId, onCompactNow: (suspend () -> Unit)? = null, allowRotate: Boolean = true,
     allowComposerPrediction: Boolean = false,
+    onPasteLongText: ((String) -> Unit)? = null,
+    onPreviewAttachment: ((PendingAttachment) -> Unit)? = null,
     voiceControllerOverride: VoiceInputController? = null
 ) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var wakeupSheetOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
@@ -161,7 +163,65 @@ internal fun BoxScope.ChatComposer(
         }
     }
     val latestOnPasteUris by rememberUpdatedState(onPasteUris)
-    val receiveContentListener = remember(botId) { ReceiveContentListener { transferableContent -> val handler = latestOnPasteUris ?: return@ReceiveContentListener transferableContent; val clip = transferableContent.clipEntry.clipData; val uris = mutableListOf<Uri>(); for (i in 0 until clip.itemCount) { clip.getItemAt(i).uri?.let { uris.add(it) } }; if (uris.isEmpty()) { return@ReceiveContentListener transferableContent }; handler(uris); transferableContent.consume { item -> item.uri != null } } }
+    val latestOnPasteLongText by rememberUpdatedState(onPasteLongText)
+    val receiveContentListener = remember(botId, context) {
+        ReceiveContentListener { transferableContent ->
+            val clip = transferableContent.clipEntry.clipData
+            val uriHandler = latestOnPasteUris
+            val longTextHandler = latestOnPasteLongText
+            val uris = mutableListOf<Uri>()
+            val longTexts = mutableListOf<String>()
+            val consumedIndices = mutableSetOf<Int>()
+            val existingDraftLen = latestTextFieldState.text.length
+            for (i in 0 until clip.itemCount) {
+                val item = clip.getItemAt(i)
+                val uri = item.uri
+                if (uri != null) {
+                    if (uriHandler != null) {
+                        uris.add(uri)
+                        consumedIndices.add(i)
+                    }
+                } else if (longTextHandler != null) {
+                    val pasted = item.text?.toString()
+                        ?: runCatching { item.coerceToText(context)?.toString() }.getOrNull()
+                    if (!pasted.isNullOrEmpty() && shouldConvertPastedText(pasted, existingDraftLen)) {
+                        longTexts.add(pasted)
+                        consumedIndices.add(i)
+                    }
+                }
+            }
+            if (consumedIndices.isEmpty()) {
+                return@ReceiveContentListener transferableContent
+            }
+            if (uris.isNotEmpty()) {
+                uriHandler?.invoke(uris)
+            }
+            if (longTexts.isNotEmpty()) {
+                longTexts.forEach { longTextHandler?.invoke(it) }
+            }
+            var idx = 0
+            transferableContent.consume {
+                val shouldConsume = idx in consumedIndices
+                idx += 1
+                shouldConsume
+            }
+        }
+    }
+    val longPasteTransformation = remember(botId) {
+        InputTransformation {
+            val handler = latestOnPasteLongText ?: return@InputTransformation
+            if (changes.changeCount != 1) return@InputTransformation
+            val insertedRange = changes.getRange(0)
+            val insertedLen = insertedRange.length
+            if (insertedLen < PASTE_OVERFLOW_MIN_CHARS) return@InputTransformation
+            val remainingOriginalLen = (length - insertedLen).coerceAtLeast(0)
+            val insertedText = asCharSequence().subSequence(insertedRange.min, insertedRange.max).toString()
+            if (shouldConvertPastedText(insertedText, remainingOriginalLen)) {
+                revertAllChanges()
+                handler(insertedText)
+            }
+        }
+    }
     val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
     Column(modifier = Modifier .align(Alignment.BottomCenter) .fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         AnimatedVisibility(visible = showSlashAC || showMentionAC, enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom), modifier = Modifier .padding(horizontal = hPad, vertical = 4.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth()) {
@@ -309,41 +369,106 @@ Icon(
                                         if (imgIdx > 0) { Box(modifier = Modifier .align(Alignment.BottomStart) .padding(3.dp) .clip(RoundedCornerShape(5.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 1.dp)) { Text(text = "#$imgIdx", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
                                     }
                                 } else {
-                                    Row(modifier = Modifier .widthIn(max = 180.dp) .clip(RoundedCornerShape(12.dp)) .background(p.card) .border(1.dp, borderColor, RoundedCornerShape(12.dp)) .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val isTextPreviewable = att.pastedText != null || isPreviewableTextAttachment(att.name, att.mimeType, isImage = false)
+                                    val canPreview = isTextPreviewable && onPreviewAttachment != null
+                                    val metaSub = remember(att.name, att.mimeType, att.charCount, att.pastedText, att.uploadBytes, isTextPreviewable) {
+                                        if (!isTextPreviewable) {
+                                            ""
+                                        } else {
+                                            val badge = attachmentFormatBadge(att.name, att.mimeType)
+                                            val chars = att.charCount ?: att.pastedText?.length
+                                            when {
+                                                chars != null -> "$badge · ${formatCompactCharCount(chars)}"
+                                                att.uploadBytes != null -> "$badge · ${ai.pebble.android.data.formatByteSize(att.uploadBytes.size.toLong(), includeGb = false)}"
+                                                else -> badge
+                                            }
+                                        }
+                                    }
+                                    val chipClickMod = if (canPreview) {
+                                        Modifier
+                                            .testTag("chat.composer.attachment.${att.id}")
+                                            .clickable(
+                                                role = androidx.compose.ui.semantics.Role.Button,
+                                                onClickLabel = store.t("attachmentPreview"),
+                                            ) { onPreviewAttachment?.invoke(att) }
+                                    } else {
+                                        Modifier.testTag("chat.composer.attachment.${att.id}")
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .widthIn(min = if (canPreview) 144.dp else 0.dp, max = 236.dp)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(p.card)
+                                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                            .then(chipClickMod)
+                                            .padding(start = 10.dp, end = 24.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
                                         Icon(
-    painterResource(PebbleIcons.Description
-),
-    contentDescription = null,
-    tint = p.text2,
-    modifier = Modifier.size(15.dp
-)
-)
-Text(att.name, color = p.text, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                        if (att.uploading) { val pct = att.progress; if (pct != null && pct in 1..99) { Text(text = "$pct%", color = p.text2, fontSize = PebbleFont.caption) } else { CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent) } } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
+                                            painterResource(PebbleIcons.Description),
+                                            contentDescription = null,
+                                            tint = p.text2,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            Text(
+                                                att.name,
+                                                color = p.text,
+                                                fontSize = PebbleFont.secondary,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (metaSub.isNotEmpty()) {
+                                                Text(
+                                                    metaSub,
+                                                    color = p.mute,
+                                                    fontSize = PebbleFont.caption,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (att.uploading) {
+                                            val pct = att.progress
+                                            if (pct != null && pct in 1..99) {
+                                                Text(text = "$pct%", color = p.text2, fontSize = PebbleFont.caption)
+                                            } else {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent)
+                                            }
+                                        } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
                                             Box(
-                                                modifier = Modifier.size(48.dp)
-                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) {
-onRetryAttachment(att.id) },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null,
+                                                        role = androidx.compose.ui.semantics.Role.Button,
+                                                        onClickLabel = store.t("retryUpload"),
+                                                    ) { onRetryAttachment(att.id) },
                                                 contentAlignment = Alignment.Center,
                                             ) {
-Icon(
-    painterResource(PebbleIcons.Refresh
-),
-    contentDescription = store.t("retryUpload"
-),
-    tint = p.danger,
-    modifier = Modifier.size(16.dp
-)
-) }
+                                                Icon(
+                                                    painterResource(PebbleIcons.Refresh),
+                                                    contentDescription = store.t("retryUpload"),
+                                                    tint = p.danger,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                                 Box(
                                     modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
-                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("removeBtn")) {
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("attachmentRemove")) {
 onRemoveAttachment(att.id) },
                                     contentAlignment = Alignment.TopEnd,
-                                ) { Box(modifier = Modifier .size(20.dp) .clip(CircleShape) .background(p.text), contentAlignment = Alignment.Center) { Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = p.card, modifier = Modifier.size(12.dp)) } }
+                                ) { Box(modifier = Modifier .size(20.dp) .clip(CircleShape) .background(p.text), contentAlignment = Alignment.Center) { Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("attachmentRemove"), tint = p.card, modifier = Modifier.size(12.dp)) } }
                             }
                         }
                     }
@@ -389,7 +514,7 @@ onRemoveAttachment(att.id) },
                         state = textFieldState,
                         textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f),
                         cursorBrush = SolidColor(pal.accent),
-                        inputTransformation = InputTransformation.maxLengthTrim(8000),
+                        inputTransformation = longPasteTransformation,
                         lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
                         decorator = { innerTextField ->
                             Box(

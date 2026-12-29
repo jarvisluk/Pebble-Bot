@@ -141,6 +141,10 @@ private func hubDroppedImageDataToTempURL(_ data: Data) -> URL? { let norm = hub
 private func hubDroppedItemToImageURL(_ item: Any?) -> URL? { switch item { case let image as PlatformImage: guard let png = hubPNGData(from: image) else { return nil }; return hubDroppedImageDataToTempURL(png); case let data as Data: return hubDroppedImageDataToTempURL(data); case let url as URL: guard let data = try? Data(contentsOf: url) else { return nil }; return hubDroppedImageDataToTempURL(data); default: return nil } }
 #if canImport(AppKit)
 @MainActor func hubPasteboardHasAttachments() -> Bool { guard let types = NSPasteboard.general.types else { return false }; return HubPasteboardMetadata.macHasAttachments(typeIdentifiers: types.map(\.rawValue)) }
+@MainActor func hubReadPasteboardPlainText() -> String? {
+    let text = NSPasteboard.general.string(forType: .string)
+    return (text?.isEmpty == false) ? text : nil
+}
 @MainActor func hubExtractPasteboardAttachments() -> ([URL], [HubPasteboardImageInput])? { let pb = NSPasteboard.general; if let read = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !read.isEmpty { return (read, []) }; guard let types = pb.types, HubPasteboardMetadata.macHasAttachments(typeIdentifiers: types.map(\.rawValue)) else { return nil }; let preferredTypes: [(NSPasteboard.PasteboardType, String)] = [(.png, "png"), (NSPasteboard.PasteboardType(UTType.jpeg.identifier), "jpg"), (NSPasteboard.PasteboardType(UTType.gif.identifier), "gif"), (NSPasteboard.PasteboardType(UTType.webP.identifier), "webp"), (NSPasteboard.PasteboardType(UTType.heic.identifier), "heic"), (.tiff, "tiff")]; for (ptype, ext) in preferredTypes { if let raw = pb.data(forType: ptype), !raw.isEmpty { return ([], [.rawData(raw, ext)]) } }; if let nsImg = NSImage(pasteboard: pb) { return ([], [.image(nsImg)]) }; return nil }
 #else
 @MainActor
@@ -170,7 +174,8 @@ private final class HubIOSPasteboardAttachmentCache {
         guard !refreshInFlight else { return }
         refreshInFlight = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let has = UIPasteboard.general.hasImages
+            let pb = UIPasteboard.general
+            let has = HubPasteboardMetadata.iosHasImageAttachment(hasImages: pb.hasImages, hasStrings: pb.hasStrings)
             DispatchQueue.main.async {
                 self.cachedHasImages = has
                 self.refreshInFlight = false
@@ -179,5 +184,26 @@ private final class HubIOSPasteboardAttachmentCache {
     }
 }
 @MainActor func hubPasteboardHasAttachments() -> Bool { HubIOSPasteboardAttachmentCache.shared.hasImagesNonBlocking() }
-@MainActor func hubExtractPasteboardAttachments() -> ([URL], [HubPasteboardImageInput])? { let pb = UIPasteboard.general; guard pb.hasImages else { return nil }; let preferredTypes: [(String, String)] = [(UTType.jpeg.identifier, "jpg"), (UTType.png.identifier, "png"), (UTType.gif.identifier, "gif"), (UTType.webP.identifier, "webp"), (UTType.heic.identifier, "heic")]; for (tid, ext) in preferredTypes { if let raw = pb.data(forPasteboardType: tid), !raw.isEmpty { return ([], [.rawData(raw, ext)]) } }; if let imgs = pb.images, !imgs.isEmpty { return ([], imgs.map { .image($0) }) }; if let img = pb.image { return ([], [.image(img)]) }; return nil }
+@MainActor func hubReadPasteboardPlainText() -> String? {
+    let text = UIPasteboard.general.string
+    return (text?.isEmpty == false) ? text : nil
+}
+@MainActor func hubExtractPasteboardAttachments() -> ([URL], [HubPasteboardImageInput])? {
+    let pb = UIPasteboard.general
+    guard pb.hasImages else { return nil }
+    if pb.hasStrings {
+        let plain = pb.string
+        let hasNonEmpty = !(plain?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        guard HubPasteboardMetadata.iosHasImageAttachment(hasImages: true, hasStrings: true, hasNonEmptyPlainText: hasNonEmpty) else {
+            return nil
+        }
+    }
+    let preferredTypes: [(String, String)] = [(UTType.jpeg.identifier, "jpg"), (UTType.png.identifier, "png"), (UTType.gif.identifier, "gif"), (UTType.webP.identifier, "webp"), (UTType.heic.identifier, "heic")]
+    for (tid, ext) in preferredTypes {
+        if let raw = pb.data(forPasteboardType: tid), !raw.isEmpty { return ([], [.rawData(raw, ext)]) }
+    }
+    if let imgs = pb.images, !imgs.isEmpty { return ([], imgs.map { .image($0) }) }
+    if let img = pb.image { return ([], [.image(img)]) }
+    return nil
+}
 #endif

@@ -748,7 +748,18 @@ struct StageTaskView: View {
                     .hubSheetFrame(width: 560, height: 560)
             }
         }
-        .sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media) }
+        .sheet(item: $previewMedia) { media in
+            if media.isPreviewableTextAttachment {
+                TextAttachmentPreviewSheet(mode: .sent(media))
+                    .environment(\.palette, p)
+                    .environment(\.colorScheme, p.dark ? .dark : .light)
+                    .environment(\.hubCompact, compact)
+                    .hubSheetFrame(width: 680, height: 560)
+            } else {
+                MediaPreviewSheet(media: media)
+                    .hubSheetFrame(width: 720, height: 560)
+            }
+        }
         .task(id: "\(botId)|\(taskId)") {
             hub.hydrateTaskOutbox(taskId)
             let cached = hub.cachedCommands(for: botId)

@@ -61,6 +61,8 @@ function isWhitespaceCode(code: number): boolean {
   );
 }
 
+export const MAX_AUTOCOMPLETE_SCAN_CHARS = 256;
+
 /**
  * Resolve active slash-command or @mention autocomplete context at `cursorPos`
  * without allocating a prefix slice of the entire draft or running regexes.
@@ -71,7 +73,7 @@ export function resolveAutocompleteContext(draft: string, cursorPos: number): Ac
   if (end <= 0) return null;
 
   // Slash command: entire prefix [0, end) starts with '/' and contains no whitespace.
-  if (draft.charCodeAt(0) === 47) {
+  if (draft.charCodeAt(0) === 47 && end <= MAX_AUTOCOMPLETE_SCAN_CHARS) {
     let hasWs = false;
     for (let i = 1; i < end; i += 1) {
       if (isWhitespaceCode(draft.charCodeAt(i))) {
@@ -84,8 +86,9 @@ export function resolveAutocompleteContext(draft: string, cursorPos: number): Ac
     }
   }
 
-  // Mention: scan backward from cursor until whitespace or '@'.
-  for (let i = end - 1; i >= 0; i -= 1) {
+  // Mention: scan backward from cursor (capped at MAX_AUTOCOMPLETE_SCAN_CHARS) until whitespace or '@'.
+  const minIndex = Math.max(0, end - MAX_AUTOCOMPLETE_SCAN_CHARS);
+  for (let i = end - 1; i >= minIndex; i -= 1) {
     const code = draft.charCodeAt(i);
     if (isWhitespaceCode(code)) {
       return null;

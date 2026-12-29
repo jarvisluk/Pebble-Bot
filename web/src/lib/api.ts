@@ -110,6 +110,7 @@ export const ERR_CODE_AUTH_REVOKED = 'auth_revoked';
 export const ERR_CODE_PEER_TOKEN_MISMATCH = 'peer_token_mismatch';
 export const ERR_CODE_TUNNEL_TRANSIENT = 'tunnel_transient';
 export const ERR_CODE_WARM_ROUTE_AMBIGUOUS = 'warm_route_ambiguous';
+export const ERR_CODE_MESSAGE_TOO_LARGE = 'message_too_large';
 export const HEADER_PEBBLE_ERROR_CODE = 'X-Pebble-Error-Code';
 export const HEADER_PEBBLE_PEER_ID = 'X-Pebble-Peer-Id';
 export const HEADER_IDEMPOTENCY_KEY = 'Idempotency-Key';
@@ -189,7 +190,16 @@ export function isIdempotentRequest(method: string, opts?: { idempotencyKey?: st
   }
   return false;
 }
-export function isAttachmentExpiredError(err: unknown): err is APIError { return (err instanceof APIError && (err.status === 410 || err.code === 'attachment_expired')); } export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && UNLANDED_ERR_RE.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); } let unauthorizedHandler: (() => void) | null = null; export function setUnauthorizedHandler(fn: (() => void) | null): void { unauthorizedHandler = fn; }
+export function isAttachmentExpiredError(err: unknown): err is APIError { return (err instanceof APIError && (err.status === 410 || err.code === 'attachment_expired')); } export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && UNLANDED_ERR_RE.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); }
+export function formatSendError(err: unknown, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  if (err instanceof APIError && err.code === ERR_CODE_MESSAGE_TOO_LARGE) {
+    return t('messageTooLarge');
+  }
+  if (err instanceof Error && err.message && err.message !== 'unauthorized') {
+    return err.message;
+  }
+  return t('msgSendFailed');
+} let unauthorizedHandler: (() => void) | null = null; export function setUnauthorizedHandler(fn: (() => void) | null): void { unauthorizedHandler = fn; }
 export type ApiErrorReporter = (level: 'warn' | 'error', message: string, fields?: Record<string, string>) => void;
 let apiErrorReporter: ApiErrorReporter | null = null;
 export function setApiErrorReporter(fn: ApiErrorReporter | null): void { apiErrorReporter = fn; }
@@ -499,7 +509,7 @@ export async function fetchMediaText(mediaUrl: string, signal?: AbortSignal): Pr
     throw new APIError('invalid media url', 400);
   }
   await waitForSilentReconnectIfNeeded();
-  const reqInit: RequestInit = { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string>, signal };
+  const reqInit: RequestInit = { method: 'GET', headers: DEFAULT_GET_HEADERS as Record<string, string>, credentials: 'same-origin', signal };
   let res: Response;
   try {
     res = await fetch(clean, reqInit);
@@ -525,7 +535,7 @@ export async function fetchMediaText(mediaUrl: string, signal?: AbortSignal): Pr
   }
   const buf = await res.arrayBuffer();
   const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
-  const mimeType = res.headers.get('Content-Type') || 'text/html; charset=utf-8';
+  const mimeType = res.headers.get('Content-Type') || 'text/plain; charset=utf-8';
   return { text, size: buf.byteLength, mimeType };
 }
 export function isRetryableUploadError(err: unknown): boolean {

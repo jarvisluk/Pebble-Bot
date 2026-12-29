@@ -429,3 +429,109 @@ func TestHTTPClientMsgIDPropagatesAcrossHTTPResponseSSEAndHistory(t *testing.T) 
 	}
 	tbFailIf(t, !found1 || !found2, "expected both messages with clientMsgId in history, got %+v", hist.Messages)
 }
+
+func TestHTTPMessageTooLargeAndAttachmentOnlySubmission(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer st.Close()
+
+	var (
+		mu          sync.Mutex
+		lastPrompt  string
+		lastAtts    []harness.Attachment
+		turnDone    = make(chan struct{}, 4)
+	)
+	th := &taskHTTPHarness{
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			lastPrompt = opts.Prompt
+			lastAtts = append([]harness.Attachment(nil), opts.Attachments...)
+			mu.Unlock()
+			turnDone <- struct{}{}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_http_large", Text: "ok"}, nil
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DefaultHarness: th.Kind(),
+		Bots:           []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "alpha"), Harness: th.Kind()}},
+	}
+	h := hub.New(cfg, st, nil, reg)
+	defer h.Close()
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+	handler := srv.srv.Handler
+
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Oversized (> 1 MiB) POST /api/bots/{id}/message returns 413 + code=message_too_large.
+	hugeMsg := strings.Repeat("a", (1<<20)+1024)
+	bigRec := doJSON(http.MethodPost, "/api/bots/alpha/message", map[string]any{
+		"message": hugeMsg,
+		"async":   true,
+	})
+	tbLazyF(t, bigRec.Code != http.StatusRequestEntityTooLarge, "expected 413 for oversized bot message, got %d %s", func() []any { return []any{bigRec.Code, bigRec.Body.String()} })
+	var errResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	tbMust(t, json.Unmarshal(bigRec.Body.Bytes(), &errResp))
+	tbFailIf(t, errResp.Code != protocol.ErrCodeMessageTooLarge || errResp.Error == "", "unexpected 413 body: %s", bigRec.Body.String())
+
+	// 2. Oversized (> 1 MiB) POST /api/tasks/{taskId}/send also returns 413 + code=message_too_large.
+	tk, err := h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "alpha", Title: "Oversize Task", Prompt: "hi", Harness: th.Kind(), Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial task turn")
+	}
+	bigTaskRec := doJSON(http.MethodPost, "/api/tasks/"+tk.ID+"/send", map[string]any{
+		"message": hugeMsg,
+	})
+	tbLazyF(t, bigTaskRec.Code != http.StatusRequestEntityTooLarge, "expected 413 for oversized task send, got %d %s", func() []any { return []any{bigTaskRec.Code, bigTaskRec.Body.String()} })
+	var taskErrResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	tbMust(t, json.Unmarshal(bigTaskRec.Body.Bytes(), &taskErrResp))
+	tbFailIf(t, taskErrResp.Code != protocol.ErrCodeMessageTooLarge || taskErrResp.Error == "", "unexpected task 413 body: %s", bigTaskRec.Body.String())
+
+	// 3. Attachment-only submission (empty text + .md/.txt mediaIds) succeeds cleanly.
+	txtAtt, err := h.SaveInboundAttachment("alpha", "pasted.txt", []byte("line 1\nline 2\n"))
+	tbMust(t, err)
+	mdAtt, err := h.SaveInboundAttachment("alpha", "notes.md", []byte("# Heading\nBody\n"))
+	tbMust(t, err)
+	attOnlyRec := doJSON(http.MethodPost, "/api/bots/alpha/message", map[string]any{
+		"message":  "",
+		"mediaIds": []string{txtAtt.Media.ID, mdAtt.Media.ID},
+		"async":    false,
+	})
+	tbLazyF(t, attOnlyRec.Code != http.StatusOK, "expected 200 for attachment-only message, got %d %s", func() []any { return []any{attOnlyRec.Code, attOnlyRec.Body.String()} })
+	mu.Lock()
+	gotPrompt := lastPrompt
+	gotAtts := append([]harness.Attachment(nil), lastAtts...)
+	mu.Unlock()
+	tbFailIf(t, len(gotAtts) != 2, "expected 2 attachments, got %+v", gotAtts)
+	tbFailIf(t, gotAtts[0].MimeType != "text/plain; charset=utf-8" || gotAtts[1].MimeType != "text/markdown; charset=utf-8", "unexpected attachment mimes: %+v", gotAtts)
+	tbFailIf(t, !strings.Contains(gotPrompt, harness.DefaultAttachmentOnlyPrompt), "expected attachment-only prompt instruction, got %q", gotPrompt)
+}

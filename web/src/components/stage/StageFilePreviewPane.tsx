@@ -41,7 +41,7 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
     const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
     const cleanMediaUrl = (mediaUrl || '').trim();
     const isMediaAttachment = cleanMediaUrl.startsWith('/api/media/');
-    const displayPath = isMediaAttachment ? ((mediaTitle || '').trim() || filePath || 'preview.html') : filePath;
+    const displayPath = isMediaAttachment ? ((mediaTitle || '').trim() || filePath || 'file.txt') : filePath;
     const [preview, setPreview] = useState<WorkspaceFileContent | null>(null);
     const [loading, setLoading] = useState(false);
     const [loadingFull, setLoadingFull] = useState(false);
@@ -65,8 +65,8 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = React.m
               name: displayPath,
               size: res.size,
               modTime: '',
-              mimeType: res.mimeType || 'text/html; charset=utf-8',
-              kind: 'html',
+              mimeType: res.mimeType || 'text/plain; charset=utf-8',
+              kind: 'text',
               content: res.text,
               truncated: false,
             };

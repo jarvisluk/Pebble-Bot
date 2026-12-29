@@ -44,6 +44,7 @@ const (
 	ErrCodeNodeVersionTooOld       = "node_version_too_old"
 	ErrCodeClientVersionTooOld     = "client_version_too_old"
 	ErrCodeAttachmentExpired       = "attachment_expired"
+	ErrCodeMessageTooLarge         = "message_too_large"
 )
 const (
 	CapBotDesktopBinding    = "bot.desktop_binding"

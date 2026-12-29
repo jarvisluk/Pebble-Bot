@@ -23,7 +23,17 @@ private fun isLongCollabBody(text: String): Boolean {
         map.values.sortedBy { it.createdAt.orEmpty() }
     }
     val listState = rememberLazyListState(); LaunchedEffect(items.size) { if (items.size > 2) { listState.scrollToItem(items.lastIndex) } }
-    previewMedia?.let { media -> MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null }) }
+    previewMedia?.let { media ->
+        if (media.isImage) {
+            MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
+        } else {
+            TextAttachmentPreviewSheet(
+                store = store,
+                source = TextAttachmentPreviewSource.Sent(media),
+                onDismiss = { previewMedia = null },
+            )
+        }
+    }
     Column(modifier = Modifier .fillMaxWidth() .background(surface)) { Unit;
         Row(modifier = Modifier .fillMaxWidth() .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
             BotAvatar(id = peerId, size = 20.dp, index = peerIdx, avatar = peerObj?.avatar, color = peerObj?.color)

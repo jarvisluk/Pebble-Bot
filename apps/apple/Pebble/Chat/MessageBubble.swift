@@ -904,17 +904,17 @@ struct MessageMediaGrid: View {
         }
         if !fileItems.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(fileItems) { file in FileAttachmentRow(file: file, onUserBubble: onUserBubble, onOpenInStage: onOpenMediaInStage) }
+                ForEach(fileItems) { file in FileAttachmentRow(file: file, onUserBubble: onUserBubble, onPreviewText: onPreviewMedia, onOpenInStage: onOpenMediaInStage) }
             }
         }
     }
 }
-private struct SharedFileURL: Identifiable { let id = UUID(); let url: URL }
 struct FileAttachmentRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var file: MessageMedia; var onUserBubble: Bool = false; var onOpenInStage: ((MessageMedia) -> Void)? = nil; @State private var loading = false
-    @State private var shareItem: SharedFileURL?
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var file: MessageMedia; var onUserBubble: Bool = false; var onPreviewText: ((MessageMedia) -> Void)? = nil; var onOpenInStage: ((MessageMedia) -> Void)? = nil; @State private var loading = false
+    @State private var shareItem: HubExportedFileItem?
     @State private var errMsg = ""; private var displayName: String { let n = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? file.id : n }
     private var opensInStage: Bool { file.isHTMLAttachment && onOpenInStage != nil }
+    private var opensTextPreview: Bool { !opensInStage && file.isPreviewableTextAttachment && onPreviewText != nil }
     private var sizeLabel: String {
         guard let bytes = file.size, bytes > 0 else { return "" }; return fastFormatByteCount(Int64(bytes))
     }
@@ -924,16 +924,21 @@ struct FileAttachmentRow: View {
         let titleFg = onDarkUserBubble ? Color.white : p.text
         let subFg = onDarkUserBubble ? Color.white.opacity(0.80) : p.mute
         let iconFg = onDarkUserBubble ? Color.white.opacity(0.88) : p.text2
+        let leadingIcon = opensInStage ? "doc.richtext" : (opensTextPreview ? (file.isMarkdownAttachment ? "doc.richtext" : "doc.text") : "doc.fill")
+        let trailingIcon = opensInStage ? "arrow.up.right" : (opensTextPreview ? "eye" : "arrow.down.circle")
+        let hintKey = opensInStage ? "stageOpenAction" : (opensTextPreview ? "attachmentPreview" : "openQuickLook")
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 if opensInStage {
                     onOpenInStage?(file)
+                } else if opensTextPreview {
+                    onPreviewText?(file)
                 } else {
                     downloadAndShare()
                 }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: opensInStage ? "doc.richtext" : "doc.fill").font(AppFont.font(.cardTitle)).foregroundStyle(iconFg).accessibilityHidden(true)
+                    Image(systemName: leadingIcon).font(AppFont.font(.cardTitle)).foregroundStyle(iconFg).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(displayName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(titleFg).lineLimit(1).truncationMode(.middle)
                         if !sizeLabel.isEmpty { Text(sizeLabel).font(AppFont.font(.caption)).foregroundStyle(subFg) }
@@ -941,28 +946,21 @@ struct FileAttachmentRow: View {
                     Spacer(minLength: 8)
                     if loading {
                         ProgressView().controlSize(platformProgressControlSize)
-                    } else { Image(systemName: opensInStage ? "arrow.up.right" : "arrow.down.circle").font(AppFont.font(.cardTitle)).foregroundStyle(subFg).accessibilityHidden(true) }
+                    } else { Image(systemName: trailingIcon).font(AppFont.font(.cardTitle)).foregroundStyle(subFg).accessibilityHidden(true) }
                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: platformMinHitTarget).background(rowBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }.buttonStyle(PressStyle()).accessibilityLabel(sizeLabel.isEmpty ? displayName : "\(displayName), \(sizeLabel)").accessibilityHint(hub.t(opensInStage ? "stageOpenAction" : "openQuickLook")).disabled(loading)
+            }.buttonStyle(PressStyle()).accessibilityLabel(sizeLabel.isEmpty ? displayName : "\(displayName), \(sizeLabel)").accessibilityHint(hub.t(hintKey)).disabled(loading)
             if !errMsg.isEmpty { Text(errMsg).font(AppFont.font(.caption)).foregroundStyle(p.danger) }
         }
-        #if os(iOS)
-        .sheet(item: $shareItem) { item in ShareSheet(items: [item.url]) }
-        #endif
+        .hubFileShareSheet($shareItem)
     }
     private func downloadAndShare() {
         loading = true; errMsg = ""
         Task {
             do {
-                let data = try await hub.fetchMediaData(file.url); let safeId = sanitizeTempFileName(file.id, fallback: UUID().uuidString)
-                let fname = sanitizeTempFileName(displayName, fallback: safeId)
-                #if os(macOS)
-                let panel = NSSavePanel(); panel.nameFieldStringValue = fname
-                if panel.runModal() == .OK, let dst = panel.url { try data.write(to: dst, options: .atomic) }
-                #else
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-files-\(safeId)", isDirectory: true); try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let dst = dir.appendingPathComponent(fname, isDirectory: false); guard dst.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path + "/") else { throw HubError(message: hub.t("downloadFailed")) }; try data.write(to: dst, options: .atomic)
-                shareItem = SharedFileURL(url: dst)
-                #endif
+                let data = try await hub.fetchMediaData(file.url)
+                if let item = try hubExportOrPrepareFileShare(data: data, fileId: file.id, filename: displayName) {
+                    shareItem = item
+                }
             } catch {
                 ClientDiagnosticsLogger.shared.log("error", category: "media", "attachment download failed", fields: ["mediaId": file.id, "error": error.localizedDescription])
                 errMsg = hub.t("downloadFailed")

@@ -101,12 +101,14 @@ func formatAttachmentSize(n int64) string {
 		return ""
 	}
 }
+const DefaultAttachmentOnlyPrompt = "Please check the attached file(s)."
+
 func AppendAttachmentContextWithCaps(prompt string, atts []Attachment, caps MediaCapabilities) string {
 	trimmed := strings.TrimSpace(prompt)
 	if len(atts) == 0 {
 		return prompt
 	}
-	trimmed = cmp.Or(trimmed, "Please check the attached file(s).")
+	trimmed = cmp.Or(trimmed, DefaultAttachmentOnlyPrompt)
 	var lines []string
 	imgCount := 0
 	for i, a := range atts {

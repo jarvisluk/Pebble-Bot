@@ -71,6 +71,13 @@ func TestAppendAttachmentContextWithCapsStructured(t *testing.T) {
 		tbFailIf(t, !strings.Contains(out, want), "output missing %q:\n%s", want, out)
 	}
 }
+func TestAppendAttachmentContextWithCapsAttachmentOnly(t *testing.T) {
+	t.Parallel()
+	out := AppendAttachmentContextWithCaps("", []Attachment{{ID: "med_1.md", Kind: "file", Name: "pasted.md", MimeType: "text/markdown; charset=utf-8", Path: "/tmp/att/med_1-pasted.md", Size: 2048, Summary: "42 lines"}}, MediaCapabilities{})
+	for _, want := range []string{DefaultAttachmentOnlyPrompt, "[Attached files]", "pasted.md", "text/markdown; charset=utf-8", "42 lines", "/tmp/att/med_1-pasted.md"} {
+		tbFailIf(t, !strings.Contains(out, want), "output missing %q:\n%s", want, out)
+	}
+}
 func TestPoolEnvDigestIgnoresReadOnlyPaths(t *testing.T) {
 	t.Parallel()
 	base, withRO, withRODup := RunOptions{Bot: config.BotConfig{ID: "b1"}}, RunOptions{Bot: config.BotConfig{ID: "b1"}, ReadOnlyPaths: []string{"/tmp/run-att/b1"}}, RunOptions{Bot: config.BotConfig{ID: "b1"}, ReadOnlyPaths: []string{"/tmp/run-att/b1", "/tmp/run-att/b1"}}

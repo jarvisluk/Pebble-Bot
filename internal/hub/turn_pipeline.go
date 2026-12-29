@@ -795,6 +795,9 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 	if strings.TrimSpace(rec.overridePrompt) != "" {
 		promptForModel = rec.overridePrompt
 	}
+	if strings.TrimSpace(promptForModel) == "" && len(attachments) > 0 {
+		promptForModel = harness.DefaultAttachmentOnlyPrompt
+	}
 	if !pt.isSlashCmd && opts.ReplyTo != nil {
 		promptForModel = h.formatPromptWithReplyTo(bot.ID, promptForModel, opts.ReplyTo)
 	}
@@ -917,6 +920,11 @@ func (h *Hub) prepareTurnContext(ctx context.Context, lane *botLane, bot config.
 
 	attT0 := h.now()
 	pt.turnAttachments, pt.readOnlyPaths = h.MaterializeAttachmentsForBot(bot.ID, attachments)
+	if len(pt.readOnlyPaths) == 0 && !pt.isSlashCmd && harness.SupportsSteer(rtEnv.runner) {
+		if scopeDir := h.ensureRunAttachmentsScopeDir("bot-" + bot.ID); scopeDir != "" {
+			pt.readOnlyPaths = []string{scopeDir}
+		}
+	}
 	attachDur += h.now().Sub(attT0)
 
 	if pt.turnNum == 1 && !pt.isSlashCmd {

@@ -2536,7 +2536,7 @@ let hubComposerMaxInputHeight: CGFloat = {
 struct HubComposerTextView: View {
     @Binding var text: String; var placeholder: String; var focusTrigger: Int = 0
     @Binding var pendingCursorOffset: Int?
-    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; var ghostPrediction: String = ""; var ghostAcceptLabel: String = ""; var onAcceptGhostPrediction: (() -> Void)? = nil; var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)? = nil; var onPasteText: ((String) -> Bool)? = nil; var onFocusChange: ((Bool) -> Void)? = nil; var isUnfocusedLongPressEnabled: (() -> Bool)? = nil; var onUnfocusedLongPressStart: (() -> Void)? = nil; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)? = nil; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)? = nil; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var textHeight: CGFloat?
     @State private var hasMarkedText = false; private var resolvedMinHeight: CGFloat { max(minHeight, ceil(AppFont.scaledPointSize(.body, for: dynamicTypeSize) + 20)) }
     private var showsGhostPrediction: Bool { text.isEmpty && !hasMarkedText && !ghostPrediction.isEmpty }
@@ -2605,6 +2605,7 @@ struct HubComposerTextView: View {
             canSubmit: canSubmit,
             onSubmit: onSubmit,
             onPasteAttachments: onPasteAttachments,
+            onPasteText: onPasteText,
             onMarkedTextChange: { marked in
                 if hasMarkedText != marked { hasMarkedText = marked }
             },
@@ -2613,7 +2614,7 @@ struct HubComposerTextView: View {
             if textHeight != h { textHeight = h }
         }
         #else
-        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canAcceptTab: { showsGhostPrediction && onAcceptGhostPrediction != nil }, onAcceptTab: { onAcceptGhostPrediction?() }, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onFocusChange: onFocusChange, isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled, onUnfocusedLongPressStart: onUnfocusedLongPressStart, onUnfocusedLongPressDrag: onUnfocusedLongPressDrag, onUnfocusedLongPressEnd: onUnfocusedLongPressEnd) { h in
+        HubIOSComposerText(text: $text, pendingCursorOffset: $pendingCursorOffset, font: AppFont.platformFont(.body, for: dynamicTypeSize), color: UIColor(p.text), focusTrigger: focusTrigger, minHeight: minHeight, maxHeight: maxHeight, canAcceptTab: { showsGhostPrediction && onAcceptGhostPrediction != nil }, onAcceptTab: { onAcceptGhostPrediction?() }, canSubmit: canSubmit, onSubmit: onSubmit, onPasteAttachments: onPasteAttachments, onPasteText: onPasteText, onFocusChange: onFocusChange, isUnfocusedLongPressEnabled: isUnfocusedLongPressEnabled, onUnfocusedLongPressStart: onUnfocusedLongPressStart, onUnfocusedLongPressDrag: onUnfocusedLongPressDrag, onUnfocusedLongPressEnd: onUnfocusedLongPressEnd) { h in
             if textHeight != h { textHeight = h }
         }
         #endif
@@ -2623,7 +2624,7 @@ struct HubComposerTextView: View {
 private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onMarkedTextChange: (Bool) -> Void; var onFocusChange: ((Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
@@ -2632,7 +2633,7 @@ private struct HubMacComposerText: NSViewRepresentable {
         container.onTextChange = { next in
             if text != next { text = next }
         }
-        let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
+        let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; tv.onPasteText = onPasteText
         if tv.font != font { tv.font = font }
         tv.textColor = color; tv.insertionPointColor = color
         if !tv.hasMarkedText(), tv.string != text {
@@ -2686,7 +2687,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         recomputeHeight(async: true)
     }
     func recomputeHeight(async: Bool = false) {
-        let curText = textView.string; let strLen = (curText as NSString).length; let curWidth = bounds.width; let curFont = textView.font
+        let strLen = textView.textStorage?.length ?? (textView.string as NSString).length; let curWidth = bounds.width; let curFont = textView.font
         if strLen == 0 {
             lastMeasuredWidth = curWidth; lastMeasuredLen = 0; lastMeasuredText = ""; lastMeasuredFont = curFont; scrollView.hasVerticalScroller = false; let h = minHeight
             if abs(h - lastHeight) > 0.5 {
@@ -2697,8 +2698,15 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
             }
             return
         }
-        if strLen == lastMeasuredLen && abs(curWidth - lastMeasuredWidth) <= 0.5 && lastHeight > 0 && curFont == lastMeasuredFont && curText == lastMeasuredText { return }
-        lastMeasuredWidth = curWidth; lastMeasuredLen = strLen; lastMeasuredText = curText; lastMeasuredFont = curFont; var textHeight: CGFloat = ceil(textView.font?.boundingRectForFont.height ?? 17)
+        let sameGeometry = abs(curWidth - lastMeasuredWidth) <= 0.5 && curFont == lastMeasuredFont
+        if lastHeight > 0 && sameGeometry {
+            if lastHeight >= maxHeight - 0.5 && (strLen >= lastMeasuredLen || strLen > 600) {
+                lastMeasuredLen = strLen
+                return
+            }
+            if strLen == lastMeasuredLen && !lastMeasuredText.isEmpty && textView.string == lastMeasuredText { return }
+        }
+        lastMeasuredWidth = curWidth; lastMeasuredLen = strLen; lastMeasuredFont = curFont; var textHeight: CGFloat = ceil(textView.font?.boundingRectForFont.height ?? 17)
         if let lm = textView.layoutManager, let container = textView.textContainer {
             if curWidth > 0 {
                 let targetWidth = max(1, curWidth - textView.textContainerInset.width * 2)
@@ -2708,7 +2716,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
             let used = ceil(lm.usedRect(for: container).height)
             if used > 0 { textHeight = max(textHeight, used) }
         }
-        let total = textHeight + textView.textContainerInset.height * 2; let h = min(max(total, minHeight), maxHeight); scrollView.hasVerticalScroller = total > maxHeight + 1
+        let total = textHeight + textView.textContainerInset.height * 2; let capped = total > maxHeight + 1; lastMeasuredText = capped ? "" : textView.string; let h = min(max(total, minHeight), maxHeight); scrollView.hasVerticalScroller = capped
         if abs(h - lastHeight) > 0.5 {
             lastHeight = h
             if async {
@@ -2735,7 +2743,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 final class HubNSComposerTextView: NSTextView {
     var canAcceptTab: () -> Bool = { false }; var onAcceptTab: () -> Void = {}
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?; var onFocusChange: ((Bool) -> Void)?
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onCompositionChange: (() -> Void)?; var onFocusChange: ((Bool) -> Void)?
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
         if result { onFocusChange?(true) }
@@ -2784,6 +2792,12 @@ final class HubNSComposerTextView: NSTextView {
             onPasteAttachments(urls, images, selectedRange().location)
             return
         }
+        if let onPasteText,
+           let plainText = NSPasteboard.general.string(forType: .string),
+           !plainText.isEmpty,
+           onPasteText(plainText) {
+            return
+        }
         super.paste(sender)
     }
 }
@@ -2791,7 +2805,7 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canAcceptTab: () -> Bool; var onAcceptTab: () -> Void; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onPasteText: ((String) -> Bool)?; var onFocusChange: ((Bool) -> Void)?; var isUnfocusedLongPressEnabled: (() -> Bool)?; var onUnfocusedLongPressStart: (() -> Void)?; var onUnfocusedLongPressDrag: ((CGFloat) -> Void)?; var onUnfocusedLongPressEnd: ((CGFloat, Bool) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
@@ -2804,7 +2818,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
         container.onTextChange = { next in
             if text != next { text = next }
         }
-        let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
+        let tv = container.textView; tv.canAcceptTab = canAcceptTab; tv.onAcceptTab = onAcceptTab; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; tv.onPasteText = onPasteText
         let fontChanged = tv.font != font
         if fontChanged { tv.font = font }
         if tv.textColor != color { tv.textColor = color }
@@ -2896,18 +2910,18 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate, UIGestureRecogni
         recomputeHeight(async: true)
     }
     func recomputeHeight(async: Bool = false) {
-        let curText = textView.text ?? ""; let strLen = (curText as NSString).length; let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width; let curFont = textView.font
+        let strLen = textView.textStorage.length; let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width; let curFont = textView.font
         let sameGeometry = abs(width - lastMeasuredWidth) <= 0.5 && curFont == lastMeasuredFont
         if lastHeight > 0 && sameGeometry {
             if textView.isScrollEnabled && lastHeight >= maxHeight - 0.5 && (strLen >= lastMeasuredLen || strLen > 600) {
                 lastMeasuredLen = strLen
                 return
             }
-            if strLen == lastMeasuredLen && curText == lastMeasuredText { return }
+            if strLen == lastMeasuredLen && !lastMeasuredText.isEmpty && (textView.text ?? "") == lastMeasuredText { return }
         }
         lastMeasuredWidth = width; lastMeasuredLen = strLen; lastMeasuredFont = curFont
         let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight + 1
-        lastMeasuredText = capped ? "" : curText
+        lastMeasuredText = capped ? "" : (textView.text ?? "")
         if textView.isScrollEnabled != capped { textView.isScrollEnabled = capped }
         let h = min(max(needed, minHeight), maxHeight)
         if abs(h - lastHeight) > 0.5 {
@@ -2932,6 +2946,7 @@ final class HubUIComposerTextView: UITextView {
     var canAcceptTab: () -> Bool = { false }; var onAcceptTab: () -> Void = {}
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
+    var onPasteText: ((String) -> Bool)?
     private static let composerKeyCommands: [UIKeyCommand] = {
         let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn))
         sendCmd.wantsPriorityOverSystemBehavior = true
@@ -2971,6 +2986,12 @@ final class HubUIComposerTextView: UITextView {
     override func paste(_ sender: Any?) {
         if let onPasteAttachments, let (urls, images) = hubExtractPasteboardAttachments() {
             onPasteAttachments(urls, images, selectedRange.location)
+            return
+        }
+        if let onPasteText,
+           let plainText = UIPasteboard.general.string,
+           !plainText.isEmpty,
+           onPasteText(plainText) {
             return
         }
         super.paste(sender)
@@ -3020,6 +3041,44 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 #endif
+struct HubExportedFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+@MainActor
+func hubExportOrPrepareFileShare(data: Data, fileId: String, filename: String) throws -> HubExportedFileItem? {
+    let safeId = sanitizeTempFileName(fileId, fallback: UUID().uuidString)
+    let fname = sanitizeTempFileName(filename, fallback: safeId)
+    #if os(macOS)
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = fname
+    if panel.runModal() == .OK, let dst = panel.url {
+        try data.write(to: dst, options: .atomic)
+    }
+    return nil
+    #else
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pebble-files-\(safeId)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let dst = dir.appendingPathComponent(fname, isDirectory: false)
+    guard dst.standardizedFileURL.path.hasPrefix(dir.standardizedFileURL.path + "/") else {
+        throw HubError(message: L.t("downloadFailed"))
+    }
+    try data.write(to: dst, options: .atomic)
+    return HubExportedFileItem(url: dst)
+    #endif
+}
+extension View {
+    @ViewBuilder
+    func hubFileShareSheet(_ item: Binding<HubExportedFileItem?>) -> some View {
+        #if os(iOS)
+        self.sheet(item: item) { exported in
+            ShareSheet(items: [exported.url])
+        }
+        #else
+        self
+        #endif
+    }
+}
 enum DesktopHapticKind {
     case tap
     case rightClick

@@ -2073,7 +2073,11 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 			if !wantsSteer || !h.taskSupportsSteer(task) {
 				return false, nil, SendReceipt{}, nil
 			}
-			if steered, _, _, _ := run.steer.trySteer(ctx, message, atts); steered {
+			steerAtts := atts
+			if len(atts) > 0 {
+				steerAtts, _ = h.MaterializeAttachmentsForTask(task.ID, atts)
+			}
+			if steered, _, _, _ := run.steer.trySteer(ctx, message, steerAtts); steered {
 				ev, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, userEventPayload("steer"))
 				if ev.Seq > 0 {
 					run.addPendingSteerEvent(ev.Seq)
@@ -4138,6 +4142,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	inBotWorkspace := origWorkspace != "" && evalCleanPath(bot.Workspace) == evalCleanPath(origWorkspace)
 	skipWorkspaceWrites := isComputerUse || task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir || !inBotWorkspace
 	turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForTask(task.ID, attachments)
+	if len(readOnlyPaths) == 0 && h.taskSupportsSteer(*task) {
+		if scopeDir := h.ensureRunAttachmentsScopeDir("task-" + task.ID); scopeDir != "" {
+			readOnlyPaths = []string{scopeDir}
+		}
+	}
 	if !inBotWorkspace && len(turnAttachments) > 0 {
 		for i := range turnAttachments {
 			if turnAttachments[i].Path != "" {
@@ -4382,6 +4391,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
 		promptForTurn := prompt
 		zzSet(strings.TrimSpace(req.OverridePrompt) != "", &promptForTurn, req.OverridePrompt)
+		if strings.TrimSpace(promptForTurn) == "" && len(attachments) > 0 {
+			promptForTurn = harness.DefaultAttachmentOnlyPrompt
+		}
 		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, promptForTurn, bot.Workspace, excludeEventSeqs)
 		zzSet(ephemeral, &sessionID, "")
 		if config.SkillInjectEnabled() && sessionID == "" && !isComputerUse {
@@ -4433,7 +4445,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 							_ = h.store.UpsertHarnessBinding(b)
 						}
 					}
-					sessionID, handoffKind, effectivePrompt = h.prepareTaskHarnessTurn(turnCtx, task, bot, prompt, bot.Workspace, excludeEventSeqs)
+					sessionID, handoffKind, effectivePrompt = h.prepareTaskHarnessTurn(turnCtx, task, bot, promptForTurn, bot.Workspace, excludeEventSeqs)
 				}
 			}
 		}

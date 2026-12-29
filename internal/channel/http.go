@@ -2103,6 +2103,17 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 		jsonBufPool.Put(p)
 	}
 }
+func writeDecodeMessageBodyErr(w http.ResponseWriter, err error) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"error": "message exceeds maximum size limit; send long content as a file attachment",
+			"code":  protocol.ErrCodeMessageTooLarge,
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+}
 func writeHubErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, hub.ErrHubDraining) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "hub_draining"})

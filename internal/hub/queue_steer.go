@@ -521,9 +521,17 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	slash := isSlashPrompt(prompt)
 	if wantsSteer := !withResp && !isSyntheticCompactSource(opts) && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && !lane.isStreamingFinalProse() {
 		if h.botSupportsSteer(laneBot) {
-			steerPrompt := h.formatPromptWithReplyTo(botID, prompt, opts.ReplyTo)
+			steerAtts := atts
+			if len(atts) > 0 {
+				steerAtts, _ = h.MaterializeAttachmentsForBot(botID, atts)
+			}
+			steerBase := prompt
+			if strings.TrimSpace(steerBase) == "" && len(steerAtts) > 0 {
+				steerBase = harness.DefaultAttachmentOnlyPrompt
+			}
+			steerPrompt := h.formatPromptWithReplyTo(botID, steerBase, opts.ReplyTo)
 			steerPrompt = formatPromptWithForwardedFrom(steerPrompt, opts.ForwardedFrom)
-			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
+			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
 				steeredOpts := opts
 				steeredOpts.steered = true
 				checkpointed := h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
@@ -799,9 +807,17 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		lane.queueHeld.Store(false)
 	}
 	lane.queueMu.Unlock()
-	steerPrompt := h.formatPromptWithReplyTo(botID, target.job.prompt, target.job.opts.ReplyTo)
+	steerAtts := target.job.attachments
+	if len(steerAtts) > 0 {
+		steerAtts, _ = h.MaterializeAttachmentsForBot(botID, steerAtts)
+	}
+	steerBase := target.job.prompt
+	if strings.TrimSpace(steerBase) == "" && len(steerAtts) > 0 {
+		steerBase = harness.DefaultAttachmentOnlyPrompt
+	}
+	steerPrompt := h.formatPromptWithReplyTo(botID, steerBase, target.job.opts.ReplyTo)
 	steerPrompt = formatPromptWithForwardedFrom(steerPrompt, target.job.opts.ForwardedFrom)
-	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, target.job.attachments); steered {
+	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, steerAtts); steered {
 		if !isSyntheticCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
@@ -1127,7 +1143,11 @@ func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int6
 	}
 	p, run := decodeTaskDeliveryPayload(cur.PayloadJSON), h.lookupTaskRun(taskID)
 	if canTrySteer := run != nil && !isSlashPrompt(p.Text) && h.taskSupportsSteer(task); canTrySteer {
-		if steered, _, _, _ := run.steer.trySteer(ctx, p.Text, p.Attachments); steered {
+		steerAtts := p.Attachments
+		if len(steerAtts) > 0 {
+			steerAtts, _ = h.MaterializeAttachmentsForTask(task.ID, steerAtts)
+		}
+		if steered, _, _, _ := run.steer.trySteer(ctx, p.Text, steerAtts); steered {
 			_ = h.store.AckDeliveryByID(itemID)
 			evPayload := map[string]any{"role": "user", "text": p.Text, "intent": "steer"}
 			if len(p.Media) > 0 {

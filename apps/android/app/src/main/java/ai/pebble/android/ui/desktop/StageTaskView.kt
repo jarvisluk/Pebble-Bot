@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose
 import androidx.compose.material3.IconButton; import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.Immutable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateListOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import androidx.compose.runtime.snapshotFlow; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.chatDraftSyncToken; import ai.pebble.android.data.getChatDraft; import ai.pebble.android.data.getChatDraftAttachments
 import ai.pebble.android.data.setChatDraft; import ai.pebble.android.data.setChatDraftAttachments; import ai.pebble.android.data.taskDraftKey; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.MessageMedia; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SessionRecord; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.TaskDiffResult; import ai.pebble.android.data.TaskLandResult; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.encodeURIComponent; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatClockTime; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.data.formatStamp; import ai.pebble.android.data.parseIsoInstant; import ai.pebble.android.ui.chat.ApprovalCardView; import ai.pebble.android.ui.chat.ChatComposer; import ai.pebble.android.ui.chat.QueuedTray; import ai.pebble.android.ui.chat.ChatDropOverlay; import ai.pebble.android.ui.chat.LiveTurnCard; import ai.pebble.android.ui.chat.MarkdownText; import ai.pebble.android.ui.chat.MediaGrid; import ai.pebble.android.ui.chat.MediaPreviewDialog; import ai.pebble.android.ui.chat.QuestionCardView; import ai.pebble.android.ui.chat.SecretRequestCardView; import ai.pebble.android.ui.chat.UserImageThumbStrip; import ai.pebble.android.ui.chat.UserMessageInlineText; import ai.pebble.android.ui.chat.cancelAndCleanupPendingAttachment
-import ai.pebble.android.ui.chat.enqueueAttachmentUris; import ai.pebble.android.ui.chat.retryPendingAttachmentUpload; import ai.pebble.android.ui.chat.findActivity; import ai.pebble.android.ui.chat.insertTextAtCursor; import ai.pebble.android.ui.chat.isSubBotRunning; import ai.pebble.android.ui.chat.parentBotColorHex; import ai.pebble.android.ui.chat.rememberChatDropTarget; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.ui.chat.CompactRoutingBadge; import ai.pebble.android.ui.chat.formatTaskCurrentAction; import ai.pebble.android.ui.chat.formatTaskProgressAgo; import ai.pebble.android.ui.chat.formatTaskRouting; import ai.pebble.android.ui.chat.subBotAvatarSeed; import ai.pebble.android.ui.chat.subBotComposerPlaceholder; import ai.pebble.android.ui.chat.subBotComposerTargetName; import ai.pebble.android.ui.chat.subBotLabel; import ai.pebble.android.ui.chat.taskDeviceLabel; import ai.pebble.android.ui.chat.taskKindText; import ai.pebble.android.ui.chat.taskStatusColors; import ai.pebble.android.ui.chat.taskStatusText; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay
+import ai.pebble.android.ui.chat.enqueueAttachmentUris; import ai.pebble.android.ui.chat.enqueuePastedTextAttachment; import ai.pebble.android.ui.chat.extractSlashQueryBounded; import ai.pebble.android.ui.chat.findActiveMentionRange; import ai.pebble.android.ui.chat.mergeRevertedTextIntoDraft; import ai.pebble.android.ui.chat.shouldConvertPastedText; import ai.pebble.android.ui.chat.TextAttachmentPreviewSheet; import ai.pebble.android.ui.chat.TextAttachmentPreviewSource; import ai.pebble.android.ui.chat.retryPendingAttachmentUpload; import ai.pebble.android.ui.chat.findActivity; import ai.pebble.android.ui.chat.insertTextAtCursor; import ai.pebble.android.ui.chat.isSubBotRunning; import ai.pebble.android.ui.chat.parentBotColorHex; import ai.pebble.android.ui.chat.rememberChatDropTarget; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.ui.chat.CompactRoutingBadge; import ai.pebble.android.ui.chat.formatTaskCurrentAction; import ai.pebble.android.ui.chat.formatTaskProgressAgo; import ai.pebble.android.ui.chat.formatTaskRouting; import ai.pebble.android.ui.chat.subBotAvatarSeed; import ai.pebble.android.ui.chat.subBotComposerPlaceholder; import ai.pebble.android.ui.chat.subBotComposerTargetName; import ai.pebble.android.ui.chat.subBotLabel; import ai.pebble.android.ui.chat.taskDeviceLabel; import ai.pebble.android.ui.chat.taskKindText; import ai.pebble.android.ui.chat.taskStatusColors; import ai.pebble.android.ui.chat.taskStatusText; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import java.util.Locale
 @Immutable internal data class SubBotStepEntry(val seq: Long, val toolName: String?, val text: String, val createdAt: String?)
 @Immutable internal sealed interface SubBotStreamItem {
@@ -30,7 +30,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
         snapshotFlow { pendingAttachments.toList() }
             .collect { store.setChatDraftAttachments(draftKey, it) }
     }
-    var previewMedia by remember(botId, taskId) { mutableStateOf<MessageMedia?>(null) }; var copiedId by remember(botId, taskId) { mutableStateOf<String?>(null) }; var openSettingsTrigger by remember(botId, taskId) { mutableIntStateOf(0) }; var err by remember(botId, taskId) { mutableStateOf("") }; val botTasksList = store.tasks[botId]; val task = remember(botTasksList, taskId, fallbackTask) { botTasksList?.firstOrNull { it.id == taskId } ?: fallbackTask }; val resolvedBotId = botId.ifEmpty { task?.botId.orEmpty() }; val avatarSeed = task?.let { subBotAvatarSeed(it) } ?: taskId; val parentIdx = store.botIndexOf(resolvedBotId); val parentCustomColor = store.bots.getOrNull(parentIdx)?.color; val parentColorHex = parentBotColorHex(resolvedBotId, store.bots); val subPal = p.bot(resolvedBotId.ifEmpty { avatarSeed }, parentIdx, parentCustomColor); val running = task?.let { isSubBotRunning(it.status) } ?: false; val displayName = task?.let { subBotLabel(it) } ?: taskId; val composerTargetName = subBotComposerTargetName(task, store.t("stageTaskTab")); val composerPlaceholder = subBotComposerPlaceholder(task) { k, vars -> store.t(k, vars) }
+    var previewMedia by remember(botId, taskId) { mutableStateOf<MessageMedia?>(null) }; var previewStagedAttachmentId by remember(botId, taskId) { mutableStateOf<String?>(null) }; var copiedId by remember(botId, taskId) { mutableStateOf<String?>(null) }; var openSettingsTrigger by remember(botId, taskId) { mutableIntStateOf(0) }; var err by remember(botId, taskId) { mutableStateOf("") }; val botTasksList = store.tasks[botId]; val task = remember(botTasksList, taskId, fallbackTask) { botTasksList?.firstOrNull { it.id == taskId } ?: fallbackTask }; val resolvedBotId = botId.ifEmpty { task?.botId.orEmpty() }; val avatarSeed = task?.let { subBotAvatarSeed(it) } ?: taskId; val parentIdx = store.botIndexOf(resolvedBotId); val parentCustomColor = store.bots.getOrNull(parentIdx)?.color; val parentColorHex = parentBotColorHex(resolvedBotId, store.bots); val subPal = p.bot(resolvedBotId.ifEmpty { avatarSeed }, parentIdx, parentCustomColor); val running = task?.let { isSubBotRunning(it.status) } ?: false; val displayName = task?.let { subBotLabel(it) } ?: taskId; val composerTargetName = subBotComposerTargetName(task, store.t("stageTaskTab")); val composerPlaceholder = subBotComposerPlaceholder(task) { k, vars -> store.t(k, vars) }
     val virtualBot = remember(task, bot, displayName, running) { val t = task ?: return@remember null; val explicitModel = t.model.orEmpty().trim(); val inheritedModel = explicitModel.ifEmpty { bot?.model.orEmpty() }; val harnessId = t.harness?.takeIf { it.isNotEmpty() } ?: bot?.harness; val permMode = t.permissionMode?.takeIf { it.isNotEmpty() } ?: bot?.permissionMode; val taskSession = SessionRecord(sessionId = t.runtimeSessionId ?: t.id, lastContextTokens = t.lastContextTokens, lastContextWindowTokens = t.lastContextWindowTokens, contextWindowTokens = t.contextWindowTokens ?: t.lastContextWindowTokens); (bot ?: BotStatus(id = resolvedBotId, name = displayName)).copy(id = t.id, name = displayName, harness = harnessId, model = inheritedModel, modelInherited = explicitModel.isEmpty(), permissionMode = permMode, busy = running, session = taskSession, sessionContext = bot?.sessionContext, liveTurn = null) }
     val matchingApproval = remember(store.approvals, taskId) { store.approvals.firstOrNull { it.taskId == taskId } }; val matchingQuestion = remember(store.questions, taskId) { store.questions.firstOrNull { it.taskId == taskId } }; val matchingSecret = remember(store.secrets, taskId) { store.secrets.firstOrNull { it.taskId == taskId } }; val matchingTakeover = remember(store.takeovers, taskId, task?.status, resolvedBotId) { store.takeovers.firstOrNull { it.taskId == taskId } ?: if (task?.status == "waiting_takeover") store.takeovers.firstOrNull { it.botId == resolvedBotId } else null }; val hasWorktreeInfo = remember(task?.isolation, task?.checkpointRef, task?.worktreePath) { taskHasWorktreeInfo(task) }; val canLand = remember(task?.status, task?.isolation, task?.worktreePath) { taskCanLand(task) }; val canRollback = remember(task?.status, task?.isolation, task?.worktreePath, task?.checkpointRef, diff?.checkpointRef) { taskCanRollback(task, diff) }; val liveTool = if (running) store.taskTools[taskId].orEmpty() else ""; val liveToolSeq = store.taskToolSeq[taskId] ?: 0; val liveStream = store.taskStreamText[taskId].orEmpty().ifEmpty { if (running) task.liveText.orEmpty() else "" }; val events = store.taskEvents[taskId].orEmpty(); val outboxEntries = store.taskOutbox[taskId].orEmpty(); val liveStartedAt = remember(task?.startedAt, task?.status) { parseIsoInstant(task?.startedAt)?.toEpochMilli() ?: System.currentTimeMillis() }; val streamItems = remember(task, events, outboxEntries, running) { buildSubBotStream(store, task, events, outboxEntries = outboxEntries, omitTrailingSteps = running) }; var wasRunning by remember(botId, taskId) { mutableStateOf(running) }
     LaunchedEffect(running, streamItems) { if (wasRunning && !running) { val liveKey = "task_live_$taskId"; if (store.expandedReplyKeys.remove(liveKey) == true) { streamItems.lastOrNull { it is SubBotStreamItem.StepsGroup }?.let { grp -> expandedSteps = expandedSteps + grp.id } } }; wasRunning = running }
@@ -56,23 +56,15 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = true, pendingAttachments = pendingAttachments, textFieldState = textFieldState) }; val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) }
     val slashQuery by remember(textFieldState) {
-        derivedStateOf {
-            val txt = textFieldState.text.toString()
-            if (dismissedForText == txt || !txt.startsWith("/")) null
-            else { val rest = txt.drop(1); if (rest.any { it.isWhitespace() }) null else rest }
-        }
+        derivedStateOf { extractSlashQueryBounded(textFieldState.text, dismissedForText) }
     }
     val filteredCommands = remember(slashQuery, commands) { ai.pebble.android.ui.chat.filterSlashCommands(commands, slashQuery) }
     val activeMentionRange by remember(textFieldState) {
         derivedStateOf {
-            val txt = textFieldState.text.toString()
-            if (dismissedForText == txt || slashQuery != null) null
-            else {
-                val atIdx = txt.lastIndexOf('@')
-                if (atIdx < 0) null
-                else if (atIdx > 0 && !txt[atIdx - 1].isWhitespace()) null
-                else { val after = txt.substring(atIdx + 1); if (after.any { it.isWhitespace() }) null else (atIdx..txt.length to after) }
-            }
+            val text = textFieldState.text
+            if (slashQuery != null) null
+            else if (dismissedForText != null && dismissedForText?.length == text.length && text.contentEquals(dismissedForText)) null
+            else findActiveMentionRange(text)
         }
     }
     val mentionQuery = activeMentionRange?.second
@@ -106,13 +98,47 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
         onDismissRollback = { showRollbackConfirm = false },
         onConfirmRollback = { remove -> showRollbackConfirm = false; performRollback(removeWorktree = remove) },
     )
-    previewMedia?.let { media -> MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null }) }
+    previewMedia?.let { media ->
+        if (media.isImage) {
+            MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
+        } else {
+            TextAttachmentPreviewSheet(
+                store = store,
+                source = TextAttachmentPreviewSource.Sent(media),
+                onDismiss = { previewMedia = null },
+            )
+        }
+    }
+    previewStagedAttachmentId?.let { targetId ->
+        val att = pendingAttachments.firstOrNull { it.id == targetId }
+        if (att != null) {
+            TextAttachmentPreviewSheet(
+                store = store,
+                source = TextAttachmentPreviewSource.Staged(att),
+                currentDraftLength = textFieldState.text.length,
+                onRevertToText = { target, pastedText ->
+                    val merged = mergeRevertedTextIntoDraft(textFieldState.text.toString(), pastedText)
+                    cancelAndCleanupPendingAttachment(scope, store, resolvedBotId, target)
+                    pendingAttachments.removeAll { it.id == target.id }
+                    dismissedForText = merged
+                    textFieldState.setTextAndPlaceCursorAtEnd(merged)
+                },
+                onRemoveStaged = { target ->
+                    cancelAndCleanupPendingAttachment(scope, store, resolvedBotId, target)
+                    pendingAttachments.removeAll { it.id == target.id }
+                },
+                onDismiss = { previewStagedAttachmentId = null },
+            )
+        } else {
+            previewStagedAttachmentId = null
+        }
+    }
     val bgColor = p.page; val stampBg = p.card; val diffCount = diff?.files?.size ?: 0
     val isInputBlank by remember(textFieldState) { derivedStateOf { textFieldState.text.isBlank() } }
     val showStop = running && isInputBlank && pendingAttachments.isEmpty()
     Column(modifier = modifier .fillMaxSize() .background(bgColor)) {
         StageTaskHeader(store = store, task = task, avatarSeed = avatarSeed, parentColorHex = parentColorHex, running = running, displayName = displayName, liveTool = liveTool, hasWorktreeInfo = hasWorktreeInfo, diffCount = diffCount, canLand = canLand, landing = landing, cancelling = cancelling, accentColor = subPal.accent, onAccentColor = subPal.onAccent, onOpenInspector = { inspectorOpen = true }, onOpenRipple = onOpenRipple, onOpenLandConfirm = ::openLandConfirm, onCancelTask = ::cancelCurrentTask); HorizontalDivider(thickness = 0.5.dp, color = p.s2); val showComposer = task != null && task.canAcceptMessages; val floatComposer = showComposer && !inWideStage; var dragTargeted by remember(botId, taskId) { mutableStateOf(false) }; val dropActivity = remember(context) { context.findActivity() }
-        val dndTarget = rememberChatDropTarget(key = "$botId:$taskId", activity = dropActivity, onTargetedChange = { dragTargeted = it }, onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) }, onDropText = { txt -> insertTextAtCursor(textFieldState, txt) })
+        val dndTarget = rememberChatDropTarget(key = "$botId:$taskId", activity = dropActivity, onTargetedChange = { dragTargeted = it }, onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) }, onDropText = { txt -> if (shouldConvertPastedText(txt, textFieldState.text.length)) { enqueuePastedTextAttachment(scope = scope, store = store, botId = resolvedBotId, text = txt, pendingAttachments = pendingAttachments, onError = { err = it }) } else { insertTextAtCursor(textFieldState, txt) } })
         Box(modifier = Modifier.weight(1f).fillMaxWidth().imePadding().dragAndDropTarget(shouldStartDragAndDrop = { event -> showComposer && (event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null) }, target = dndTarget)) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier .weight(1f) .fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -314,6 +340,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                         onDeleteQueueItem = { itemId -> val updated = store.deleteTaskQueueItem(taskId, itemId); fallbackTask = updated },
                         onCustomUpdateRuntime = { patch -> val updated = store.updateTask(taskId, patch); fallbackTask = updated },
                         onPasteUris = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },
+                        onPasteLongText = { pasted -> enqueuePastedTextAttachment(scope = scope, store = store, botId = resolvedBotId, text = pasted, pendingAttachments = pendingAttachments, onError = { err = it }) },
+                        onPreviewAttachment = { att -> previewStagedAttachmentId = att.id },
                         showContextRing = true,
                         wakeupTargetKind = "task",
                         wakeupTargetId = task.id,
@@ -365,6 +393,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     onDeleteQueueItem = { itemId -> val updated = store.deleteTaskQueueItem(taskId, itemId); fallbackTask = updated },
                     onCustomUpdateRuntime = { patch -> val updated = store.updateTask(taskId, patch); fallbackTask = updated },
                     onPasteUris = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },
+                    onPasteLongText = { pasted -> enqueuePastedTextAttachment(scope = scope, store = store, botId = resolvedBotId, text = pasted, pendingAttachments = pendingAttachments, onError = { err = it }) },
+                    onPreviewAttachment = { att -> previewStagedAttachmentId = att.id },
                     showContextRing = true,
                     onHeightPxChanged = { h -> if (h > 0 && h != composerHeightPx) { composerHeightPx = h } },
                     wakeupTargetKind = "task",

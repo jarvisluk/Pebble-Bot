@@ -11,9 +11,24 @@ import android.content.Intent; import androidx.compose.foundation.background; im
                 if (cur != seq) return
                 val text = bytes.toString(Charsets.UTF_8)
                 val name = displayPath
-                val baseDoc = WorkspaceFileContent(botId = botId, path = name, name = name, size = bytes.size.toLong(), mimeType = "text/html; charset=utf-8", kind = "html", content = text, truncated = false)
+                val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                val inferredMime = when (ext) {
+                    "html", "htm", "xhtml" -> "text/html; charset=utf-8"
+                    "md", "markdown" -> "text/markdown; charset=utf-8"
+                    "json" -> "application/json; charset=utf-8"
+                    "csv" -> "text/csv; charset=utf-8"
+                    "svg" -> "image/svg+xml"
+                    else -> "text/plain; charset=utf-8"
+                }
+                val baseDoc = WorkspaceFileContent(botId = botId, path = name, name = name, size = bytes.size.toLong(), mimeType = inferredMime, kind = "text", content = text, truncated = false)
                 val kind = effectivePreviewKind(baseDoc)
-                preview = baseDoc.copy(kind = kind, mimeType = if (kind == "html") "text/html; charset=utf-8" else "text/plain; charset=utf-8")
+                val resolvedMime = when (kind) {
+                    "html" -> "text/html; charset=utf-8"
+                    "markdown" -> "text/markdown; charset=utf-8"
+                    "svg" -> "image/svg+xml"
+                    else -> inferredMime
+                }
+                preview = baseDoc.copy(kind = kind, mimeType = resolvedMime)
             } catch (e: CancellationException) { throw e } catch (e: Throwable) { if (cur != seq) return; preview = null; error = errText(e, store.t("downloadFailed")) }
             if (cur == seq) { loading = false; loadingFullFile = false }
             return
@@ -40,7 +55,7 @@ import android.content.Intent; import androidx.compose.foundation.background; im
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                 val intent = Intent(if (isMediaAttachment) Intent.ACTION_SEND else Intent.ACTION_VIEW).apply {
                     if (isMediaAttachment) {
-                        type = preview?.mimeType?.takeIf { it.isNotBlank() } ?: "text/html"
+                        type = preview?.mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: "text/plain"
                         putExtra(Intent.EXTRA_STREAM, uri)
                     } else {
                         setDataAndType(uri, preview?.mimeType?.takeIf { it.isNotBlank() } ?: "*/*")

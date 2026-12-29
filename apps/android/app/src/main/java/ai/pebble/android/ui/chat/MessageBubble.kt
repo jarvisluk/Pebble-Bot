@@ -879,7 +879,7 @@ internal fun partitionMessageMedia(media: List<MessageMedia>?): Pair<List<Messag
             }
         }
     }
-    if (files.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { files.forEach { file -> FileAttachmentRow(store = store, file = file, onUserBubble = onUserBubble, onOpenInStage = onOpenMediaInStage) } } }
+    if (files.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { files.forEach { file -> FileAttachmentRow(store = store, file = file, onUserBubble = onUserBubble, onOpenInStage = onOpenMediaInStage, onPreviewText = onPreviewMedia) } } }
 }
 private const val AUTH_MEDIA_CACHE_MAX_KB = 24 * 1024
 private val authMediaCache = object : android.util.LruCache<String, ImageBitmap>(AUTH_MEDIA_CACHE_MAX_KB) {
@@ -893,9 +893,10 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
     val loaded = bitmap
     if (loaded != null) { Image(bitmap = loaded, contentDescription = null, contentScale = contentScale, modifier = modifier) } else { Box(modifier = modifier.background(p.s1), contentAlignment = Alignment.Center) { if (failed) { Icon(painter = painterResource(PebbleIcons.Image), contentDescription = null, tint = p.mute, modifier = Modifier.size(22.dp)) } else { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = p.mute) } } }
 }
-@Composable private fun FileAttachmentRow(store: PebbleStore, file: MessageMedia, onUserBubble: Boolean = false, onOpenInStage: ((MessageMedia) -> Unit)? = null) {
+@Composable private fun FileAttachmentRow(store: PebbleStore, file: MessageMedia, onUserBubble: Boolean = false, onOpenInStage: ((MessageMedia) -> Unit)? = null, onPreviewText: ((MessageMedia) -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var loading by remember { mutableStateOf(false) }; var errMsg by remember { mutableStateOf("") }; val displayName = file.name?.trim()?.takeIf { it.isNotEmpty() } ?: file.id
     val opensInStage = file.isHtmlAttachment && onOpenInStage != null
+    val opensTextPreview = !opensInStage && file.isPreviewableTextAttachment && onPreviewText != null
     val sizeLabel = remember(file.size) { ai.pebble.android.data.formatByteSize(file.size ?: 0L, includeGb = false) }
     val onDarkUserBubble = onUserBubble && p.dark
     val rowBg = if (onDarkUserBubble) Color.Black.copy(alpha = 0.22f) else if (onUserBubble) Color.Black.copy(alpha = 0.06f) else p.s1
@@ -905,9 +906,16 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(rowBg)
-                .clickable(enabled = !loading) {
+                .clickable(
+                    enabled = !loading,
+                    onClickLabel = if (opensTextPreview) store.t("attachmentPreview") else null,
+                ) {
                     if (opensInStage) {
                         onOpenInStage?.invoke(file)
+                        return@clickable
+                    }
+                    if (opensTextPreview) {
+                        onPreviewText?.invoke(file)
                         return@clickable
                     }
                     loading = true
@@ -928,7 +936,7 @@ internal fun clearAuthMediaCache() { authMediaCache.evictAll() }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) { Icon(painterResource(if (opensInStage) PebbleIcons.Code else PebbleIcons.Description), contentDescription = null, tint = iconFg, modifier = Modifier.size(18.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = displayName, color = titleFg, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (sizeLabel.isNotEmpty()) { Text(sizeLabel, color = subFg, fontSize = PebbleFont.caption) } }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = subFg) } else { Icon(painterResource(if (opensInStage) PebbleIcons.ArrowOutward else PebbleIcons.ArrowCircleDown), contentDescription = null, tint = subFg, modifier = Modifier.size(20.dp)) } }
+        ) { Icon(painterResource(if (opensInStage) PebbleIcons.Code else PebbleIcons.Description), contentDescription = null, tint = iconFg, modifier = Modifier.size(18.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = displayName, color = titleFg, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (sizeLabel.isNotEmpty()) { Text(sizeLabel, color = subFg, fontSize = PebbleFont.caption) } }; if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = subFg) } else { Icon(painterResource(when { opensInStage -> PebbleIcons.ArrowOutward; opensTextPreview -> PebbleIcons.Visibility; else -> PebbleIcons.ArrowCircleDown }), contentDescription = null, tint = subFg, modifier = Modifier.size(20.dp)) } }
         if (errMsg.isNotEmpty()) { Text(errMsg, color = p.danger, fontSize = PebbleFont.caption) }
     }
 }

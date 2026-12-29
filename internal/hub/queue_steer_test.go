@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1062,5 +1063,150 @@ func TestTurnCancelAndErrorPreserveVisibleStreamedProseAsAssistant(t *testing.T)
 		for _, m := range msgs {
 			tbFailIf(t, m.Role == "assistant" && strings.Contains(m.Text, "NO_REPLY"), "NO_REPLY must never be promoted to assistant: %+v", m)
 		}
+	})
+}
+
+func TestSteerAttachmentMaterializationBotAndTask(t *testing.T) {
+	t.Parallel()
+	t.Run("bot_steer", func(t *testing.T) {
+		release, started := make(chan struct{}), make(chan struct{}, 2)
+		var (
+			mu          sync.Mutex
+			gotROPaths  []string
+			gotSteerReq harness.SteerRequest
+			gotSteerSet bool
+		)
+		th := &steerTestHarness{
+			kind:          "steerattbot",
+			supportsSteer: true,
+			customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				mu.Lock()
+				gotROPaths = append([]string(nil), opts.ReadOnlyPaths...)
+				mu.Unlock()
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				for {
+					select {
+					case req := <-opts.SteerCh:
+						mu.Lock()
+						gotSteerReq = req
+						gotSteerSet = true
+						mu.Unlock()
+						if req.ResultCh != nil {
+							req.ResultCh <- nil
+						}
+					case <-release:
+						return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_steer_att_bot", Text: "done"}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+			},
+		}
+		h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+		att, err := h.SaveInboundAttachment("alpha", "pasted-steer.md", []byte("# Steer\nDetails\n"))
+		tbMust(t, err)
+		rawMediaPath := filepath.Join(h.MediaDir(), att.Media.ID)
+
+		r1, err := h.SendAsyncWithReceipt("alpha", "initial turn", SendOptions{Source: "web"})
+		tbFailIf(t, err != nil || r1.AppliedMode != AppliedDeliveryStarted, "r1=%+v err=%v", r1, err)
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for bot turn start")
+		}
+
+		rSteer, err := h.SendAsyncWithReceipt("alpha", "", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer, MediaIDs: []string{att.Media.ID}})
+		tbFailIf(t, err != nil || rSteer.AppliedMode != AppliedDeliverySteered, "steer receipt=%+v err=%v", rSteer, err)
+		close(release)
+
+		waitCondition(t, 3*time.Second, "bot steer received", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return gotSteerSet
+		})
+		mu.Lock()
+		roPaths := append([]string(nil), gotROPaths...)
+		sReq := gotSteerReq
+		mu.Unlock()
+		tbFailIf(t, len(sReq.Attachments) != 1, "expected 1 steered attachment, got %+v", sReq.Attachments)
+		matPath := sReq.Attachments[0].Path
+		tbFailIf(t, matPath == "" || evalCleanPath(matPath) == evalCleanPath(rawMediaPath), "expected materialized path instead of raw mediaDir path: mat=%q raw=%q", matPath, rawMediaPath)
+		tbFailIf(t, len(roPaths) != 1 || !isPathWithinDir(roPaths[0], matPath), "expected materialized steer path %q inside turn ReadOnlyPaths %v", matPath, roPaths)
+		if info, err := os.Stat(matPath); err != nil || info.Mode().Perm()&0o222 != 0 {
+			t.Fatalf("expected materialized steer attachment read-only, err=%v mode=%v", err, info.Mode().Perm())
+		}
+		tbFailIf(t, sReq.Prompt != harness.DefaultAttachmentOnlyPrompt, "expected attachment-only steer prompt %q, got %q", harness.DefaultAttachmentOnlyPrompt, sReq.Prompt)
+	})
+
+	t.Run("task_steer", func(t *testing.T) {
+		release, started := make(chan struct{}), make(chan struct{}, 2)
+		var (
+			mu          sync.Mutex
+			gotROPaths  []string
+			gotSteerReq harness.SteerRequest
+			gotSteerSet bool
+		)
+		th := &steerTestHarness{
+			kind:          "steerattask",
+			supportsSteer: true,
+			customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				mu.Lock()
+				gotROPaths = append([]string(nil), opts.ReadOnlyPaths...)
+				mu.Unlock()
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				for {
+					select {
+					case req := <-opts.SteerCh:
+						mu.Lock()
+						gotSteerReq = req
+						gotSteerSet = true
+						mu.Unlock()
+						if req.ResultCh != nil {
+							req.ResultCh <- nil
+						}
+					case <-release:
+						return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_steer_att_task", Text: "done"}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+			},
+		}
+		h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+		att, err := h.SaveInboundAttachment("alpha", "task-steer.txt", []byte("line 1\nline 2\n"))
+		tbMust(t, err)
+		rawMediaPath := filepath.Join(h.MediaDir(), att.Media.ID)
+
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "alpha", Title: "Steer Att Task", Prompt: "initial task", Harness: th.Kind(), Delivery: state.TaskDeliverySilent})
+		tbMust(t, err)
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for task turn start")
+		}
+
+		_, steerRec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "read attached", TaskSendOptions{Mode: DeliveryModeSteer, MediaIDs: []string{att.Media.ID}})
+		tbFailIf(t, err != nil || steerRec.AppliedMode != AppliedDeliverySteered, "task steer receipt=%+v err=%v", steerRec, err)
+		close(release)
+
+		waitCondition(t, 4*time.Second, "task completed after steer", func() bool {
+			tNow, _ := h.GetTask(tk.ID)
+			return tNow != nil && tNow.Status == state.TaskStatusCompleted
+		})
+		mu.Lock()
+		roPaths := append([]string(nil), gotROPaths...)
+		sReq := gotSteerReq
+		seen := gotSteerSet
+		mu.Unlock()
+		tbFailIf(t, !seen || len(sReq.Attachments) != 1, "expected 1 steered task attachment, seen=%v atts=%+v", seen, sReq.Attachments)
+		matPath := sReq.Attachments[0].Path
+		tbFailIf(t, matPath == "" || evalCleanPath(matPath) == evalCleanPath(rawMediaPath), "expected materialized task steer path instead of raw mediaDir path: mat=%q raw=%q", matPath, rawMediaPath)
+		tbFailIf(t, len(roPaths) != 1 || !isPathWithinDir(roPaths[0], matPath), "expected materialized task steer path %q inside turn ReadOnlyPaths %v", matPath, roPaths)
 	})
 }

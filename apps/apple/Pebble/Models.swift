@@ -258,6 +258,13 @@ struct MessageMedia: Codable, Identifiable, Hashable {
         }
         return false
     }
+    var isPreviewableTextAttachment: Bool {
+        if isImage || isHTMLAttachment { return false }
+        return PastedTextAttachmentPolicy.isPreviewableTextAttachment(name: name, mimeType: mimeType, isImage: isImage)
+    }
+    var isMarkdownAttachment: Bool {
+        PastedTextAttachmentPolicy.isMarkdownAttachment(name: name, mimeType: mimeType)
+    }
     func thumbURL(_ size: Int = 480) -> String { guard url.hasPrefix("/api/media/") else { return url }; let sep = url.contains("?") ? "&" : "?"; return "\(url)\(sep)thumb=\(size)" }
 }
 struct ChatCardField: Codable, Hashable { var label: String; var value: String; var mono: Bool? }
@@ -1186,6 +1193,16 @@ struct PendingAttachment: Identifiable {
     var uploadData: Data? = nil; var previewImage: PlatformImage? = nil; var uploading = true; var progress: Double? = nil
     var error: String?
     var inFlightUploadTask: Task<InboundAttachmentResponse, Error>? = nil
+    var pastedText: String? = nil
+    var charCount: Int? = nil
+    var lineCount: Int? = nil
+    var isPreviewableTextAttachment: Bool {
+        if pastedText != nil { return true }
+        return PastedTextAttachmentPolicy.isPreviewableTextAttachment(name: name, mimeType: mimeType, isImage: isImage)
+    }
+    var isMarkdownAttachment: Bool {
+        PastedTextAttachmentPolicy.isMarkdownAttachment(name: name, mimeType: mimeType)
+    }
 }
 struct CommandsResp: Decodable { var commands: [SlashCommandItem]? }
 struct MentionsResp: Decodable { var items: [MentionCandidate]? }

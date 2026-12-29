@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotStatus, ChatMessage, HarnessInfo, MessageMedia, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { formatUploadError } from '../../lib/uploadError'; import { useChatDraft, useDraftAttachments } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import { useChatAutocomplete } from './useChatAutocomplete'; const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i;
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'; import type { BotStatus, ChatMessage, HarnessInfo, MessageMedia, MessageReplyTo, PendingAttachment, PermissionMode, QueuedItem, ResolvedLang, ResolvedUIMode, RunningSendMode, SettingsData, SlashCommandItem } from '../../types'; import { api, deleteStagedAttachment, uploadBotAttachment } from '../../lib/api'; import { chatDraftStore } from '../../lib/chatDrafts'; import { extractClipboardFiles, isEditableTarget, isImageFile } from '../../lib/composerFiles'; import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../lib/contextStats'; import { translate } from '../../lib/i18n'; import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages'; import { MAX_TEXT_ATTACHMENT_BYTES, buildPastedTextFileName, canRevertPastedTextToDraft, countTextLines, detectPastedTextFormat, mergeRevertedTextIntoDraft, mimeTypeForPastedTextExt, shouldConvertPastedTextToAttachment } from '../../lib/pastedTextAttachment'; import { formatUploadError } from '../../lib/uploadError'; import { useChatDraft, useDraftAttachments } from '../../hooks/useChatDraft'; import { ChatComposer } from './ChatComposer'; import type { BotRuntimePatch } from './ChatSettingsPopover'; import type { TextAttachmentRevertResult } from './TextAttachmentPreviewModal'; import { useChatAutocomplete } from './useChatAutocomplete'; const TextAttachmentPreviewModal = lazy(() => import('./TextAttachmentPreviewModal').then((m) => ({ default: m.TextAttachmentPreviewModal }))); const EMPTY_QUEUED_ITEMS: QueuedItem[] = []; const EMPTY_COMMANDS: SlashCommandItem[] = []; const WAKEUP_SLASH_RE = /^\/(wait|after)(?:\s+([\s\S]*))?$/i; const MAX_COMPOSER_HEIGHT_PX = 200; const MAX_LINE_SCAN_CAP = 12;
 export interface ChatComposerControllerProps {
   draftKey: string | null;
   scopeId?: string;
@@ -69,7 +69,7 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
   const [rotateErrorByScope, setRotateErrorByScope] = useState<Record<string, string>>({});
   const sending = Boolean(scopeId && (sendingByScope[scopeId] ?? 0) > 0);
   const rotating = Boolean(scopeId && rotatingByScope[scopeId]);
-  const rotateError = scopeId ? rotateErrorByScope[scopeId] : undefined; const fileInputRef = useRef<HTMLInputElement>(null); const uploadControllersRef = useRef<Map<string, AbortController>>(new Map()); const uploadPromisesRef = useRef<Map<string, Promise<{ media: MessageMedia }>>>(new Map()); const mountedRef = useRef(true); const scopeIdRef = useRef<string | undefined>(scopeId); scopeIdRef.current = scopeId; const lastTaMetaRef = useRef({ len: 0, lines: 1, customHeight: false });
+  const rotateError = scopeId ? rotateErrorByScope[scopeId] : undefined; const [previewStagedId, setPreviewStagedId] = useState<string | null>(null); const fileInputRef = useRef<HTMLInputElement>(null); const uploadControllersRef = useRef<Map<string, AbortController>>(new Map()); const uploadPromisesRef = useRef<Map<string, Promise<{ media: MessageMedia }>>>(new Map()); const mountedRef = useRef(true); const scopeIdRef = useRef<string | undefined>(scopeId); scopeIdRef.current = scopeId; const draftRef = useRef(draft); draftRef.current = draft; const attachmentsRef = useRef(attachments); attachmentsRef.current = attachments; const clipboardPasteRef = useRef<((e: ClipboardEvent) => boolean) | null>(null); const lastTaMetaRef = useRef({ len: 0, lines: 1, customHeight: false, atMaxHeight: false });
   const extraCommands = useMemo<SlashCommandItem[]>(() => (onOpenWakeup ? [{ name: 'wait', description: translate(lang, 'wakeupModeDep'), source: 'hub' }, { name: 'after', description: translate(lang, 'wakeupModeTimer'), source: 'hub' }] : EMPTY_COMMANDS), [onOpenWakeup, lang]);
   const { acRef, acContext, filteredCommands, mentionItems, acOpen, acIndex, setAcIndex, setAcDismissed, applySlashCommand: baseApplySlashCommand, applyMention } = useChatAutocomplete({ botId: acBotId, draft, cursorPos, inputRef, setDraft, setCursorPos, extraCommands }); const acListLen = acContext?.kind === 'slash' ? filteredCommands.length : mentionItems.length;
   const applySlashCommand = useCallback((cmd: SlashCommandItem) => {
@@ -83,28 +83,144 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
     }
     baseApplySlashCommand(cmd);
   }, [baseApplySlashCommand, onOpenWakeup, setAcDismissed, setDraft]);
-  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []); useEffect(() => { setCursorPos(chatDraftStore.getText(draftKey).length); setAcDismissed(false); lastTaMetaRef.current = { len: 0, lines: 1, customHeight: true }; }, [draftKey, setAcDismissed]); useEffect(() => { const onDocClick = (e: MouseEvent) => { const target = e.target as HTMLElement | null; if (!target) return; if (pasteMode === 'subchat') { if (!target.closest('.ac-pop, .subchat-shell textarea')) { setAcDismissed(true); } return; } if (!acRef.current?.contains(target) && !inputRef.current?.contains(target)) { setAcDismissed(true); } }; document.addEventListener('click', onDocClick); return () => document.removeEventListener('click', onDocClick); }, [acRef, inputRef, pasteMode, setAcDismissed]);
-  useLayoutEffect(() => { const ta = inputRef.current; if (!ta) return; const prev = lastTaMetaRef.current; if (!draft) { if (prev.customHeight) { ta.style.height = ''; onComposerResize?.(); } lastTaMetaRef.current = { len: 0, lines: 1, customHeight: false }; return; } let lines = 1; for (let i = 0; i < draft.length; i += 1) { if (draft.charCodeAt(i) === 10) lines += 1; } if (lines === 1 && draft.length < 32 && !prev.customHeight) { lastTaMetaRef.current = { len: draft.length, lines: 1, customHeight: false }; return; } if (lines === 1 && !prev.customHeight && ta.scrollHeight <= ta.clientHeight) { lastTaMetaRef.current = { len: draft.length, lines: 1, customHeight: false }; return; } if (prev.customHeight && draft.length >= prev.len && lines === prev.lines && ta.scrollHeight <= ta.clientHeight) { lastTaMetaRef.current = { len: draft.length, lines, customHeight: true }; return; } const prevHeightStyle = ta.style.height; ta.style.height = 'auto'; const nextHeightStyle = `${Math.min(ta.scrollHeight, 200)}px`; ta.style.height = nextHeightStyle; lastTaMetaRef.current = { len: draft.length, lines, customHeight: true }; if (nextHeightStyle !== prevHeightStyle) { onComposerResize?.(); } }, [draft, inputRef, onComposerResize]);
-  const handleUploadFiles = (fileList: FileList | File[]) => {
-    const targetBotId = uploadBotId; const targetScopeId = scopeId; if (!targetBotId || !targetScopeId) return; const files = Array.from(fileList); if (files.length === 0) return; const existingImages = attachments.filter((a) => a.kind === 'image').length; const addedImages = files.filter((f) => isImageFile(f)).length; if (addedImages > 0) { const pos = inputRef.current?.selectionStart ?? cursorPos; const { nextDraft, nextCursor } = insertImageTokens(draft, pos, existingImages + 1, addedImages); setDraft(nextDraft); setCursorPos(nextCursor); window.requestAnimationFrame(() => { const ta = inputRef.current; if (ta) { ta.focus(); ta.setSelectionRange(nextCursor, nextCursor); } }); }
-    const startSingleUpload = (localId: string, file: File) => {
-      const prevCtrl = uploadControllersRef.current.get(localId); if (prevCtrl) prevCtrl.abort(); const ctrl = new AbortController(); uploadControllersRef.current.set(localId, ctrl);
-      const p = uploadBotAttachment(targetBotId, file, { signal: ctrl.signal, onProgress: (pct) => { if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => (a.id === localId ? { ...a, progress: pct } : a))); } });
-      uploadPromisesRef.current.set(localId, p);
-      void p.then((res) => { uploadControllersRef.current.delete(localId); uploadPromisesRef.current.delete(localId); if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === localId ? { ...a, media: res.media, name: res.media.name || a.name, kind: res.media.kind === 'image' ? 'image' : 'file', uploading: false, progress: 100, error: undefined } : a)); }) .catch((err) => { uploadControllersRef.current.delete(localId); uploadPromisesRef.current.delete(localId); if (ctrl.signal.aborted) return; if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === localId ? { ...a, uploading: false, progress: undefined, error: formatUploadError(err, t) } : a)); });
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []); useEffect(() => { setCursorPos(chatDraftStore.getText(draftKey).length); setAcDismissed(false); setPreviewStagedId(null); lastTaMetaRef.current = { len: 0, lines: 1, customHeight: true, atMaxHeight: false }; }, [draftKey, setAcDismissed]); useEffect(() => { const onDocClick = (e: MouseEvent) => { const target = e.target as HTMLElement | null; if (!target) return; if (pasteMode === 'subchat') { if (!target.closest('.ac-pop, .subchat-shell textarea')) { setAcDismissed(true); } return; } if (!acRef.current?.contains(target) && !inputRef.current?.contains(target)) { setAcDismissed(true); } }; document.addEventListener('click', onDocClick); return () => document.removeEventListener('click', onDocClick); }, [acRef, inputRef, pasteMode, setAcDismissed]);
+  useLayoutEffect(() => {
+    const ta = inputRef.current;
+    if (!ta) return;
+    const prev = lastTaMetaRef.current;
+    if (!draft) {
+      if (prev.customHeight) {
+        ta.style.height = '';
+        onComposerResize?.();
+      }
+      lastTaMetaRef.current = { len: 0, lines: 1, customHeight: false, atMaxHeight: false };
+      return;
+    }
+    let lines = 1;
+    for (let i = 0; i < draft.length; i += 1) {
+      if (draft.charCodeAt(i) === 10) {
+        lines += 1;
+        if (lines >= MAX_LINE_SCAN_CAP) break;
+      }
+    }
+    if (lines === 1 && draft.length < 32 && !prev.customHeight) {
+      lastTaMetaRef.current = { len: draft.length, lines: 1, customHeight: false, atMaxHeight: false };
+      return;
+    }
+    if (lines === 1 && !prev.customHeight && ta.scrollHeight <= ta.clientHeight) {
+      lastTaMetaRef.current = { len: draft.length, lines: 1, customHeight: false, atMaxHeight: false };
+      return;
+    }
+    if (prev.atMaxHeight && (draft.length >= prev.len || lines >= MAX_LINE_SCAN_CAP || ta.scrollHeight > MAX_COMPOSER_HEIGHT_PX)) {
+      if (ta.style.height !== `${MAX_COMPOSER_HEIGHT_PX}px`) {
+        ta.style.height = `${MAX_COMPOSER_HEIGHT_PX}px`;
+      }
+      lastTaMetaRef.current = { len: draft.length, lines, customHeight: true, atMaxHeight: true };
+      return;
+    }
+    if (prev.customHeight && !prev.atMaxHeight && draft.length >= prev.len && lines === prev.lines && ta.scrollHeight <= ta.clientHeight) {
+      lastTaMetaRef.current = { len: draft.length, lines, customHeight: true, atMaxHeight: false };
+      return;
+    }
+    const prevHeightStyle = ta.style.height;
+    const prevScrollTop = ta.scrollTop;
+    ta.style.height = 'auto';
+    const measuredScrollH = ta.scrollHeight;
+    const nextHeight = Math.min(measuredScrollH, MAX_COMPOSER_HEIGHT_PX);
+    const nextHeightStyle = `${nextHeight}px`;
+    ta.style.height = nextHeightStyle;
+    if (nextHeight >= MAX_COMPOSER_HEIGHT_PX && prevScrollTop > 0) {
+      ta.scrollTop = prevScrollTop;
+    }
+    lastTaMetaRef.current = {
+      len: draft.length,
+      lines,
+      customHeight: true,
+      atMaxHeight: measuredScrollH >= MAX_COMPOSER_HEIGHT_PX,
     };
-    for (const file of files) { const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; const isImg = isImageFile(file); const previewUrl = isImg ? URL.createObjectURL(file) : undefined; setAttachments((prev) => [...prev, { id: localId, name: file.name || 'file', kind: isImg ? 'image' : 'file', previewUrl, uploading: true, progress: 0, file }]); startSingleUpload(localId, file); }
+    if (nextHeightStyle !== prevHeightStyle) {
+      onComposerResize?.();
+    }
+  }, [draft, inputRef, onComposerResize]);
+  const startSingleUpload = (localId: string, file: File, targetBotId: string, targetScopeId: string) => {
+    const prevCtrl = uploadControllersRef.current.get(localId); if (prevCtrl) prevCtrl.abort(); const ctrl = new AbortController(); uploadControllersRef.current.set(localId, ctrl);
+    const p = uploadBotAttachment(targetBotId, file, { signal: ctrl.signal, onProgress: (pct) => { if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => (a.id === localId ? { ...a, progress: pct } : a))); } });
+    uploadPromisesRef.current.set(localId, p);
+    void p.then((res) => { uploadControllersRef.current.delete(localId); uploadPromisesRef.current.delete(localId); if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === localId ? { ...a, media: res.media, name: res.media.name || a.name, kind: res.media.kind === 'image' ? 'image' : 'file', uploading: false, progress: 100, error: undefined } : a)); }) .catch((err) => { uploadControllersRef.current.delete(localId); uploadPromisesRef.current.delete(localId); if (ctrl.signal.aborted) return; if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === localId ? { ...a, uploading: false, progress: undefined, error: formatUploadError(err, t) } : a)); });
+  };
+  const handleUploadFiles = (fileList: FileList | File[]) => {
+    const targetBotId = uploadBotId; const targetScopeId = scopeId; if (!targetBotId || !targetScopeId) return; const files = Array.from(fileList); if (files.length === 0) return; const existingImages = attachmentsRef.current.filter((a) => a.kind === 'image').length; const addedImages = files.filter((f) => isImageFile(f)).length; if (addedImages > 0) { const pos = inputRef.current?.selectionStart ?? cursorPos; const { nextDraft, nextCursor } = insertImageTokens(draftRef.current, pos, existingImages + 1, addedImages); setDraft(nextDraft); setCursorPos(nextCursor); window.requestAnimationFrame(() => { const ta = inputRef.current; if (ta) { ta.focus(); ta.setSelectionRange(nextCursor, nextCursor); } }); }
+    for (const file of files) { const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`; const isImg = isImageFile(file); const previewUrl = isImg ? URL.createObjectURL(file) : undefined; setAttachments((prev) => [...prev, { id: localId, name: file.name || 'file', kind: isImg ? 'image' : 'file', previewUrl, uploading: true, progress: 0, file, mimeType: file.type || undefined }]); startSingleUpload(localId, file, targetBotId, targetScopeId); }
+  };
+  const handleStagePastedText = (plainText: string): boolean => {
+    const targetBotId = uploadBotId; const targetScopeId = scopeId; if (!targetBotId || !targetScopeId) return false;
+    if (!shouldConvertPastedTextToAttachment(plainText, draftRef.current.length)) return false;
+    const ext = detectPastedTextFormat(plainText);
+    const existingNames = attachmentsRef.current.map((a) => a.name);
+    const fileName = buildPastedTextFileName(plainText, ext, existingNames);
+    const mimeType = mimeTypeForPastedTextExt(ext);
+    const file = new File([plainText], fileName, { type: mimeType });
+    const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const charCount = plainText.length;
+    const lineCount = countTextLines(plainText);
+    if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
+      setAttachments((prev) => [...prev, { id: localId, name: fileName, kind: 'file', uploading: false, file, error: t('uploadErrTooLarge'), pastedText: plainText, charCount, lineCount, mimeType }]);
+      return true;
+    }
+    setAttachments((prev) => [...prev, { id: localId, name: fileName, kind: 'file', uploading: true, progress: 0, file, pastedText: plainText, charCount, lineCount, mimeType }]);
+    startSingleUpload(localId, file, targetBotId, targetScopeId);
+    window.requestAnimationFrame(() => { inputRef.current?.focus(); });
+    return true;
+  };
+  const handleClipboardPaste = (e: ClipboardEvent): boolean => {
+    const files = extractClipboardFiles(e);
+    const plainText = e.clipboardData?.getData('text/plain') || '';
+    const hasNonImageFiles = files.some((f) => !isImageFile(f));
+    if (shouldConvertPastedTextToAttachment(plainText, draftRef.current.length) && (!hasNonImageFiles || files.length === 0)) {
+      e.preventDefault();
+      return handleStagePastedText(plainText);
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      handleUploadFiles(files);
+      return true;
+    }
+    return false;
   };
   uploadFilesRef.current = handleUploadFiles;
+  clipboardPasteRef.current = handleClipboardPaste;
   const retryAttachment = (id: string) => {
     const targetBotId = uploadBotId; const targetScopeId = scopeId; if (!targetBotId || !targetScopeId) return; const target = attachments.find((a) => a.id === id); if (!target?.file) return; const file = target.file; setAttachments((prev) => prev.map((a) => a.id === id ? { ...a, uploading: true, progress: 0, error: undefined } : a)); const prevCtrl = uploadControllersRef.current.get(id); if (prevCtrl) prevCtrl.abort(); const ctrl = new AbortController(); uploadControllersRef.current.set(id, ctrl);
     const p = uploadBotAttachment(targetBotId, file, { signal: ctrl.signal, onProgress: (pct) => { if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => (a.id === id ? { ...a, progress: pct } : a))); } });
     uploadPromisesRef.current.set(id, p);
     void p.then((res) => { uploadControllersRef.current.delete(id); uploadPromisesRef.current.delete(id); if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === id ? { ...a, media: res.media, name: res.media.name || a.name, kind: res.media.kind === 'image' ? 'image' : 'file', uploading: false, progress: 100, error: undefined } : a)); }) .catch((err) => { uploadControllersRef.current.delete(id); uploadPromisesRef.current.delete(id); if (ctrl.signal.aborted) return; if (!mountedRef.current || scopeIdRef.current !== targetScopeId) return; setAttachments((prev) => prev.map((a) => a.id === id ? { ...a, uploading: false, progress: undefined, error: formatUploadError(err, t) } : a)); });
   };
-  const removeAttachment = (id: string) => { const ctrl = uploadControllersRef.current.get(id); if (ctrl) { ctrl.abort(); uploadControllersRef.current.delete(id); } uploadPromisesRef.current.delete(id); const target = attachments.find((a) => a.id === id); if (target?.media?.id && uploadBotId) { void deleteStagedAttachment(uploadBotId, target.media.id); } if (target?.kind === 'image') { const imgList = attachments.filter((a) => a.kind === 'image'); const removedIdx = imgList.findIndex((a) => a.id === id) + 1; if (removedIdx > 0) { setDraft((prev) => removeImageTokenFromDraft(prev, removedIdx)); } } setAttachments((prev) => { const found = prev.find((a) => a.id === id); if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl); return prev.filter((a) => a.id !== id); }); };
+  const removeAttachment = (id: string) => { const ctrl = uploadControllersRef.current.get(id); if (ctrl) { ctrl.abort(); uploadControllersRef.current.delete(id); } uploadPromisesRef.current.delete(id); const target = attachmentsRef.current.find((a) => a.id === id); if (target?.media?.id && uploadBotId) { void deleteStagedAttachment(uploadBotId, target.media.id); } if (target?.kind === 'image') { const imgList = attachmentsRef.current.filter((a) => a.kind === 'image'); const removedIdx = imgList.findIndex((a) => a.id === id) + 1; if (removedIdx > 0) { setDraft((prev) => removeImageTokenFromDraft(prev, removedIdx)); } } setPreviewStagedId((cur) => (cur === id ? null : cur)); setAttachments((prev) => { const found = prev.find((a) => a.id === id); if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl); return prev.filter((a) => a.id !== id); }); };
+  const handleRevertAttachment = (id: string): TextAttachmentRevertResult => {
+    const target = attachmentsRef.current.find((a) => a.id === id);
+    if (!target || typeof target.pastedText !== 'string') {
+      return { ok: false };
+    }
+    const check = canRevertPastedTextToDraft(target.pastedText, draftRef.current.length);
+    if (!check.allowed) {
+      return { ok: false, count: check.totalChars, limit: check.limit };
+    }
+    const nextDraft = mergeRevertedTextIntoDraft(draftRef.current, target.pastedText);
+    setDraft(nextDraft);
+    setCursorPos(nextDraft.length);
+    removeAttachment(id);
+    window.requestAnimationFrame(() => {
+      const ta = inputRef.current;
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(nextDraft.length, nextDraft.length);
+      }
+    });
+    return { ok: true };
+  };
+  const previewStagedAtt = useMemo(() => (previewStagedId ? attachments.find((a) => a.id === previewStagedId) ?? null : null), [attachments, previewStagedId]);
   useEffect(() => { if (!pendingInsert || !pendingInsert.text) return; if (pendingInsert.botId && pendingInsert.botId !== scopeId) return; setDraft((prev) => { const needsSpace = prev.length > 0 && !/\s$/.test(prev); return prev + (needsSpace ? ' ' : '') + pendingInsert.text; }); onConsumePendingInsert?.(pendingInsert.seq); window.requestAnimationFrame(() => inputRef.current?.focus()); }, [pendingInsert?.seq, scopeId]);
-  useEffect(() => { if (!pasteEnabled) return; const onDocPaste = (e: ClipboardEvent) => { if (e.defaultPrevented) return; const active = document.activeElement; if (active === inputRef.current) return; if (active instanceof Element && active.closest('.stage-term-pane, .xterm')) return; if (isEditableTarget(active) || isEditableTarget(e.target)) return; if (pasteMode === 'subchat') { if (document.querySelector('.dlg-wrap.open, .img-lightbox, .subchat-sheet-shade')) return; if (active instanceof Element && active.closest('#deskChatSide')) return; } else { if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return; if (inDesktopSidebar) { const inSideChat = active instanceof Element && Boolean(active.closest('#deskChatSide')); const hasVisibleSubchat = Boolean(document.querySelector('.stage-body .subchat-shell')); if (!inSideChat && hasVisibleSubchat) return; } } const files = extractClipboardFiles(e); if (files.length > 0) { e.preventDefault(); uploadFilesRef.current?.(files); } }; document.addEventListener('paste', onDocPaste); return () => document.removeEventListener('paste', onDocPaste); }, [pasteEnabled, pasteMode, inDesktopSidebar, inputRef, uploadFilesRef]);
+  useEffect(() => { if (!pasteEnabled) return; const onDocPaste = (e: ClipboardEvent) => { if (e.defaultPrevented) return; const active = document.activeElement; if (active === inputRef.current) return; if (active instanceof Element && active.closest('.stage-term-pane, .xterm')) return; if (isEditableTarget(active) || isEditableTarget(e.target)) return; if (pasteMode === 'subchat') { if (document.querySelector('.dlg-wrap.open, .img-lightbox, .subchat-sheet-shade')) return; if (active instanceof Element && active.closest('#deskChatSide')) return; } else { if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return; if (inDesktopSidebar) { const inSideChat = active instanceof Element && Boolean(active.closest('#deskChatSide')); const hasVisibleSubchat = Boolean(document.querySelector('.stage-body .subchat-shell')); if (!inSideChat && hasVisibleSubchat) return; } } clipboardPasteRef.current?.(e); }; document.addEventListener('paste', onDocPaste); return () => document.removeEventListener('paste', onDocPaste); }, [pasteEnabled, pasteMode, inDesktopSidebar, inputRef]);
   const sendableAttachments = attachments.filter((a) => !a.error && (Boolean(a.media?.id) || Boolean(a.file))); const readyMediaIds = sendableAttachments.map((a) => a.media?.id || '').filter(Boolean); const hasBlockingRead = attachments.some((a) => a.uploading && !a.media?.id && !a.file); const hasContent = Boolean(draft.trim()) || sendableAttachments.length > 0; const stopMode = running && !hasContent; const canSend = stopMode || (hasContent && !hasBlockingRead && !sending && Boolean(activeBot));
   const handleSend = useCallback(
     async (mode?: 'steer' | 'queue') => {
@@ -194,10 +310,24 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
     }
   }, [activeBot, rotating, running, scopeId, sending, t]);
   return (
-    <ChatComposer
-      topDock={topDock} latestVisibleMessage={latestVisibleMessage} allowComposerPrediction={pasteMode === 'chat'} replyTo={replyTo} onCancelReply={onCancelReply} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} onOpenWakeup={onOpenWakeup} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} showContextStats={showContextStats} resolvedUiMode={resolvedUiMode} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
-      placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} allowRotate={allowRotate} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onRotateNow={allowRotate ? handleRotateNow : undefined} rotateBusy={rotating} rotateError={rotateError} onClearRotateError={clearRotateError} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
-    />
+    <>
+      <ChatComposer
+        topDock={topDock} latestVisibleMessage={latestVisibleMessage} allowComposerPrediction={pasteMode === 'chat'} replyTo={replyTo} onCancelReply={onCancelReply} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} onOpenWakeup={onOpenWakeup} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} showContextStats={showContextStats} resolvedUiMode={resolvedUiMode} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
+        placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} allowRotate={allowRotate} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onPasteClipboard={handleClipboardPaste} onPreviewAttachment={(att) => setPreviewStagedId(att.id)} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onRotateNow={allowRotate ? handleRotateNow : undefined} rotateBusy={rotating} rotateError={rotateError} onClearRotateError={clearRotateError} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
+      />
+      {previewStagedAtt && (
+        <Suspense fallback={null}>
+          <TextAttachmentPreviewModal
+            target={{ kind: 'staged', attachment: previewStagedAtt }}
+            lang={lang}
+            currentDraftLength={draft.length}
+            onClose={() => setPreviewStagedId(null)}
+            onRevertToText={handleRevertAttachment}
+            onRemoveStaged={removeAttachment}
+          />
+        </Suspense>
+      )}
+    </>
   );
 };
 export const ChatComposerController = React.memo(ChatComposerControllerInner);

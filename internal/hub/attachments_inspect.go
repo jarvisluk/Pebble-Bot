@@ -158,7 +158,7 @@ func isLikelyTextAttachment(baseMIME, ext string) bool {
 		return true
 	}
 	switch ext {
-	case ".txt", ".md", ".markdown", ".log", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".go", ".py", ".rs", ".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".sh", ".zsh", ".bash", ".sql", ".ini", ".conf", ".env", ".diff", ".patch":
+	case ".txt", ".md", ".markdown", ".mdx", ".log", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".go", ".py", ".rs", ".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".sh", ".zsh", ".bash", ".sql", ".ini", ".conf", ".env", ".diff", ".patch":
 		return true
 	}
 	return false

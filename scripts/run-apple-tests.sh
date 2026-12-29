@@ -188,6 +188,7 @@ CONTRACT_TESTS=(
   "MacMenuBarTests|apps/apple/Tests/MacMenuBarTests.swift apps/apple/Pebble/MacMenuBarPlanner.swift apps/apple/Pebble/LiveActivityPlanner.swift apps/apple/Pebble/Models.swift @LAN"
   "MeshContractTests|apps/apple/Tests/MeshContractTests.swift apps/apple/Pebble/Models.swift apps/apple/Pebble/PebbleMeshPairing.swift apps/apple/Pebble/LANDiscoveryBrowser.swift @LAN @ISO"
   "NotificationAvatarTests|apps/apple/Tests/NotificationAvatarTests.swift apps/apple/Shared/PebbleBotNotificationAvatar.swift apps/apple/Pebble/PebbleCore.swift"
+  "PastedTextAttachmentTests|apps/apple/Tests/PastedTextAttachmentTests.swift apps/apple/Pebble/Chat/PastedTextAttachment.swift"
   "PebbleCoreGoldenTests|apps/apple/Tests/PebbleCoreGoldenTests.swift apps/apple/Pebble/PebbleCore.swift"
   "QuotaAnalyticsTests|apps/apple/Tests/QuotaAnalyticsTests.swift apps/apple/Pebble/Settings/QuotaCycleCurve.swift"
   "RoutineContractTests|apps/apple/Tests/RoutineContractTests.swift apps/apple/Pebble/Models.swift @LAN @ISO"
@@ -239,6 +240,8 @@ for line in os.environ["TESTS_SPEC"].splitlines():
     srcs = [stub_map.get(s, s) for s in raw_srcs.split()]
     if "apps/apple/Pebble/Models.swift" in srcs and "apps/apple/Pebble/Voice/VoicePolishModels.swift" not in srcs:
         srcs.append("apps/apple/Pebble/Voice/VoicePolishModels.swift")
+    if "apps/apple/Pebble/Models.swift" in srcs and "apps/apple/Pebble/Chat/PastedTextAttachment.swift" not in srcs:
+        srcs.append("apps/apple/Pebble/Chat/PastedTextAttachment.swift")
     specs.append((name, srcs))
 
 def run_one(spec):

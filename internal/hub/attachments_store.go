@@ -155,7 +155,8 @@ func detectAttachmentKindAndMIME(filename string, head []byte) (kind, mimeType, 
 	}
 	rawExt := strings.ToLower(filepath.Ext(filename))
 	zzIf(isSafeFileExt(rawExt), func() { ext = rawExt })
-	zzIf(ext != "", func() { mimeType = mime.TypeByExtension(ext) })
+	zzIf(ext != "", func() { mimeType = explicitTextMIMEForExt(ext) })
+	zzIf(mimeType == "" && ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 	mimeType = cmp.Or(mimeType, detected)
 	mimeType = cmp.Or(mimeType, "application/octet-stream")
 	return "file", mimeType, ext

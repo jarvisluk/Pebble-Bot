@@ -501,7 +501,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	var req messageReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		writeDecodeMessageBodyErr(w, err)
 		return
 	}
 	if strings.TrimSpace(req.Message) == "" && len(req.MediaIDs) == 0 {
@@ -1272,7 +1272,7 @@ func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request
 		Text string `json:"text"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		writeDecodeMessageBodyErr(w, err)
 		return
 	}
 	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPatch, fmt.Sprintf("/api/bots/%s/queue/%d", url.PathEscape(botID), itemID), body) {

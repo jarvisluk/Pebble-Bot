@@ -55,7 +55,12 @@ extension HubStore {
         }
     }
     nonisolated static func writeDraftSnapshot(_ snapshot: [String: String], forKey storageKey: String) {
-        let filtered = snapshot.filter { !$0.key.isEmpty && !$0.value.isEmpty }; if filtered.isEmpty { UserDefaults.standard.removeObject(forKey: storageKey); return }; let capped: [String: String]
+        let maxChars = PastedTextAttachmentPolicy.draftPersistMaxChars
+        let filtered = snapshot.filter { key, value in
+            guard !key.isEmpty, !value.isEmpty else { return false }
+            return value.utf8.count <= maxChars || value.count <= maxChars
+        }
+        if filtered.isEmpty { UserDefaults.standard.removeObject(forKey: storageKey); return }; let capped: [String: String]
         if filtered.count > maxPersistedDrafts {
             let keys = filtered.keys.sorted().suffix(maxPersistedDrafts)
             capped = Dictionary(uniqueKeysWithValues: keys.compactMap { k in

@@ -29,7 +29,7 @@ internal fun filterSlashCommands(commands: List<SlashCommandItem>, slashQuery: S
 fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSidebar: Boolean = false, showSidebarHeader: Boolean = true, onBack: (() -> Unit)? = null, onOpenDesktop: (String, String?) -> Unit = { _, _ -> }, onOpenStage: (String) -> Unit = {}, onOpenStageRef: (String, StageRef) -> Unit = { _, _ -> }, hasUnreadLatestStage: Boolean = false, onToggleDetail: (() -> Unit)? = null, onOpenBotInfo: (() -> Unit)? = null, onSelectBot: ((String) -> Unit)? = null, onCloseSidebar: (() -> Unit)? = null, scrollRequest: ChatScrollRequest? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val density = LocalDensity.current; val scope = rememberCoroutineScope()
     val listState = remember(botId) { val startIdx = if (scrollRequest?.botId == botId && scrollRequest.position == "top") { 0 } else { (store.msgs[botId]?.size ?: 0).coerceAtLeast(0) }; LazyListState(firstVisibleItemIndex = startIdx) }
-    var didInitialScroll by remember(botId) { mutableStateOf(false) }; var replyingTo by remember(botId) { mutableStateOf<ai.pebble.android.data.MessageReplyTo?>(null) }; var selectTextMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; var forwardMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; val snackbarHostState = remember(botId) { SnackbarHostState() }; var isPinnedToBottom by remember(botId) { mutableStateOf(true) }; var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }; var isProgrammaticScroll by remember(botId) { mutableStateOf(false) }; var userSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledMsgId by remember(botId) { mutableStateOf<String?>(null) }; var lastHandledSyncSeq by remember(botId) { mutableIntStateOf(store.messageSyncSeq[botId] ?: 0) }; var syncBaselineIds by remember(botId) { mutableStateOf(store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }) }; var layoutSettledSeq by remember(botId) { mutableStateOf(0) }; var composerHeightPx by remember(botId) { mutableStateOf(0) }; var showSyncIndicator by remember(botId) { mutableStateOf(false) }; val draftKey = botDraftKey(botId); val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }; var sending by remember(botId) { mutableStateOf(false) }; var sendErr by remember(botId) { mutableStateOf("") }; var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }; var previewMedia by remember(botId) { mutableStateOf<MessageMedia?>(null) }; var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(store.cachedCommands(botId)) }
+    var didInitialScroll by remember(botId) { mutableStateOf(false) }; var replyingTo by remember(botId) { mutableStateOf<ai.pebble.android.data.MessageReplyTo?>(null) }; var selectTextMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; var forwardMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }; val snackbarHostState = remember(botId) { SnackbarHostState() }; var isPinnedToBottom by remember(botId) { mutableStateOf(true) }; var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }; var isProgrammaticScroll by remember(botId) { mutableStateOf(false) }; var userSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledSendSeq by remember(botId) { mutableStateOf(0) }; var lastHandledMsgId by remember(botId) { mutableStateOf<String?>(null) }; var lastHandledSyncSeq by remember(botId) { mutableIntStateOf(store.messageSyncSeq[botId] ?: 0) }; var syncBaselineIds by remember(botId) { mutableStateOf(store.msgs[botId].orEmpty().mapNotNullTo(HashSet()) { it.id.takeIf(String::isNotEmpty) }) }; var layoutSettledSeq by remember(botId) { mutableStateOf(0) }; var composerHeightPx by remember(botId) { mutableStateOf(0) }; var showSyncIndicator by remember(botId) { mutableStateOf(false) }; val draftKey = botDraftKey(botId); val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }; var sending by remember(botId) { mutableStateOf(false) }; var sendErr by remember(botId) { mutableStateOf("") }; var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }; var previewMedia by remember(botId) { mutableStateOf<MessageMedia?>(null) }; var previewStagedAttachmentId by remember(botId) { mutableStateOf<String?>(null) }; var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(store.cachedCommands(botId)) }
     val activeChatOwner = remember { Any() }; var mentions by remember(botId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }; var dismissedForText by remember(botId) { mutableStateOf<String?>(null) }
     val pendingAttachments = remember(draftKey) { mutableStateListOf<PendingAttachment>().apply { addAll(store.getChatDraftAttachments(draftKey)) } }
     LaunchedEffect(draftKey, textFieldState) {
@@ -82,23 +82,15 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     )
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = true, pendingAttachments = pendingAttachments, textFieldState = textFieldState) }; val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) }
     val slashQuery by remember(textFieldState) {
-        derivedStateOf {
-            val txt = textFieldState.text.toString()
-            if (dismissedForText == txt || !txt.startsWith("/")) null
-            else { val rest = txt.drop(1); if (rest.any { it.isWhitespace() }) null else rest }
-        }
+        derivedStateOf { extractSlashQueryBounded(textFieldState.text, dismissedForText) }
     }
     val filteredCommands = remember(slashQuery, commands) { filterSlashCommands(commands, slashQuery) }
     val activeMentionRange by remember(textFieldState) {
         derivedStateOf {
-            val txt = textFieldState.text.toString()
-            if (dismissedForText == txt || slashQuery != null) null
-            else {
-                val atIdx = txt.lastIndexOf('@')
-                if (atIdx < 0) null
-                else if (atIdx > 0 && !txt[atIdx - 1].isWhitespace()) null
-                else { val after = txt.substring(atIdx + 1); if (after.any { it.isWhitespace() }) null else (atIdx..txt.length to after) }
-            }
+            val text = textFieldState.text
+            if (slashQuery != null) null
+            else if (dismissedForText != null && dismissedForText?.length == text.length && text.contentEquals(dismissedForText)) null
+            else findActiveMentionRange(text)
         }
     }
     val mentionQuery = activeMentionRange?.second
@@ -134,7 +126,41 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     fun jumpToLatest() { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); searchJumpJob?.cancel(); searchJumpJob = null; jumpToLatestJob?.cancel(); isJumpingToLatest = true; isPinnedToBottom = true; hasUserScrolledAway = false; newBaseline = null; jumpToLatestJob = scope.launch { try { val last = listState.layoutInfo.totalItemsCount - 1; if (last >= 0) runCatching { listState.animateScrollToItem(last) } } finally { isJumpingToLatest = false } } }
     val isLayerActive = LocalIsLifecycleStarted.current
     BackHandler(enabled = searchActive && isLayerActive) { closeSearch() }
-    previewMedia?.let { media -> MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null }) }
+    previewMedia?.let { media ->
+        if (media.isImage) {
+            MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
+        } else {
+            TextAttachmentPreviewSheet(
+                store = store,
+                source = TextAttachmentPreviewSource.Sent(media),
+                onDismiss = { previewMedia = null },
+            )
+        }
+    }
+    previewStagedAttachmentId?.let { targetId ->
+        val att = pendingAttachments.firstOrNull { it.id == targetId }
+        if (att != null) {
+            TextAttachmentPreviewSheet(
+                store = store,
+                source = TextAttachmentPreviewSource.Staged(att),
+                currentDraftLength = textFieldState.text.length,
+                onRevertToText = { target, pastedText ->
+                    val merged = mergeRevertedTextIntoDraft(textFieldState.text.toString(), pastedText)
+                    cancelAndCleanupPendingAttachment(scope, store, botId, target)
+                    pendingAttachments.removeAll { it.id == target.id }
+                    dismissedForText = merged
+                    textFieldState.setTextAndPlaceCursorAtEnd(merged)
+                },
+                onRemoveStaged = { target ->
+                    cancelAndCleanupPendingAttachment(scope, store, botId, target)
+                    pendingAttachments.removeAll { it.id == target.id }
+                },
+                onDismiss = { previewStagedAttachmentId = null },
+            )
+        } else {
+            previewStagedAttachmentId = null
+        }
+    }
     val markdownFileLinkHandler: (String) -> Unit = remember(botId, bot?.workspace, onOpenStageRef, context) { { rawHref -> when (val resolved = WorkspaceLinkResolver.resolve(rawHref, botId, bot?.workspace)) { is ResolvedWorkspaceLink.File -> onOpenStageRef(botId, StageRef(id = "file:${resolved.relPath}", kind = "file", title = resolved.relPath.substringAfterLast('/').ifEmpty { resolved.relPath }, subtitle = resolved.relPath, path = resolved.relPath)); is ResolvedWorkspaceLink.Files -> onOpenStageRef(botId, StageRef(id = "files", kind = "files", title = resolved.relPath.substringAfterLast('/').ifEmpty { store.t("stageFilesTab") }, subtitle = resolved.relPath.ifEmpty { null }, path = resolved.relPath.ifEmpty { null })); is ResolvedWorkspaceLink.UnmappedFile -> { copyToClipboard(context, resolved.path); android.widget.Toast.makeText(context, store.t("filePathCopied"), android.widget.Toast.LENGTH_SHORT).show() }; null -> Unit } } }
     val markdownLoopbackLinkHandler: (String, MarkdownMessageContext) -> Unit = remember(store, botId, onOpenStageRef, scope) { { rawHref, msgCtx -> scope.launch { val tab = store.resolveLoopbackBrowserTab(rawHref = rawHref, botId = botId, messageRole = msgCtx.role, messageOriginHost = msgCtx.originHost); if (tab != null) { onOpenStageRef(botId, StageRef(id = tab.id, kind = "browser", title = tab.title, subtitle = tab.subtitle, path = tab.path, url = tab.url, target = tab.target)) } } } }
     CompositionLocalProvider(LocalMarkdownFileLinkHandler provides markdownFileLinkHandler, LocalMarkdownLoopbackLinkHandler provides markdownLoopbackLinkHandler) {
@@ -176,7 +202,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
             }
         }
         ChatStatusBanners(store = store, pal = pal, botId = botId, compact = compact, inDesktopSidebar = inDesktopSidebar, onOpenDesktop = onOpenDesktop); var dragTargeted by remember(botId) { mutableStateOf(false) }; val dropActivity = remember(context) { context.findActivity() }
-        val dndTarget = rememberChatDropTarget(key = botId, activity = dropActivity, onTargetedChange = { dragTargeted = it }, onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) }, onDropText = { txt -> insertTextAtCursor(textFieldState, txt) })
+        val dndTarget = rememberChatDropTarget(key = botId, activity = dropActivity, onTargetedChange = { dragTargeted = it }, onDropUris = { uris, permissions -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState, dropPermissions = permissions) }, onDropText = { txt -> if (shouldConvertPastedText(txt, textFieldState.text.length)) { enqueuePastedTextAttachment(scope = scope, store = store, botId = botId, text = txt, pendingAttachments = pendingAttachments, onError = { sendErr = it }) } else { insertTextAtCursor(textFieldState, txt) } })
         Box(modifier = Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).dragAndDropTarget(shouldStartDragAndDrop = { event -> event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null }, target = dndTarget)) {
             val bottomPad = if (composerHeightPx > 0) { with(density) { composerHeightPx.toDp() }.coerceAtLeast(128.dp) + 16.dp } else { 128.dp }
             val canUseTerminal = store.supports("stage.terminal")
@@ -236,6 +262,8 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
                     }
                 } else null,
                 onPasteUris = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = botId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },
+                onPasteLongText = { pasted -> enqueuePastedTextAttachment(scope = scope, store = store, botId = botId, text = pasted, pendingAttachments = pendingAttachments, onError = { sendErr = it }) },
+                onPreviewAttachment = { att -> previewStagedAttachmentId = att.id },
                 showContextRing = true,
                 onHeightPxChanged = { h -> if (h > 0 && h != composerHeightPx) { composerHeightPx = h } },
                 replyTo = replyingTo,

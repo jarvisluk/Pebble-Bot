@@ -116,6 +116,21 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
                 lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")
             }
         }
+    val isPreviewableTextAttachment: Boolean
+        get() {
+            if (isImage || isHtmlAttachment) return false
+            val cleanId = id.trim()
+            val cleanUrl = url.trim()
+            if (cleanId.isEmpty() || cleanId.startsWith("pending_") || !cleanUrl.startsWith("/api/media/")) return false
+            val resolvedName = name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: cleanUrl.substringBefore('?').substringAfterLast('/').ifEmpty { cleanId }
+            return ai.pebble.android.ui.chat.isPreviewableTextAttachment(
+                name = resolvedName,
+                mimeType = mimeType,
+                isImage = false,
+                isHtml = false,
+            )
+        }
     fun thumbUrl(size: Int = 480): String { if (!url.startsWith("/api/media/")) return url; val sep = if (url.contains("?")) "&" else "?"; return "$url${sep}thumb=$size" }
 }
 @Immutable @Serializable data class ChatCardField(val label: String, val value: String, val mono: Boolean? = null)
@@ -468,7 +483,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Serializable data class InboundAttachmentResponse(val media: MessageMedia, val workspacePath: String? = null, val deduplicated: Boolean? = null)
 @Serializable data class AttachmentHashCheckResponse(val hit: Boolean = false, val attachment: InboundAttachmentResponse? = null)
 @Serializable data class ChunkedUploadSessionResponse(val uploadId: String = "", val chunkSize: Int? = null, val receivedBytes: Int? = null)
-data class PendingAttachment(val id: String, val name: String, val isImage: Boolean, val mimeType: String = "application/octet-stream", val media: MessageMedia? = null, val previewBytes: ByteArray? = null, val uploadBytes: ByteArray? = null, val uploading: Boolean = true, val progress: Int? = null, val error: String? = null)
+data class PendingAttachment(val id: String, val name: String, val isImage: Boolean, val mimeType: String = "application/octet-stream", val media: MessageMedia? = null, val previewBytes: ByteArray? = null, val uploadBytes: ByteArray? = null, val uploading: Boolean = true, val progress: Int? = null, val error: String? = null, val pastedText: String? = null, val charCount: Int? = null, val lineCount: Int? = null)
 @Serializable data class DesktopPermissionItem(val id: String, val name: String, val description: String, val status: String, val canPrompt: Boolean? = null, val canOpenSettings: Boolean? = null, val needsRestart: Boolean? = null)
 @Serializable data class DesktopPermissionsResp(val target: String? = null, val platform: String? = null, val items: List<DesktopPermissionItem>? = null, val needsRestart: Boolean? = null, val translocated: Boolean? = null, val bundlePath: String? = null)
 @Serializable data class DesktopPermissionRequestResp(val ok: Boolean? = null, val prompted: Boolean? = null, val openedSettings: Boolean? = null, val reset: Boolean? = null, val needsRestart: Boolean? = null, val item: DesktopPermissionItem? = null, val items: List<DesktopPermissionItem>? = null)

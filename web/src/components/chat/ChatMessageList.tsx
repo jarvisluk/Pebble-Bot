@@ -114,6 +114,7 @@ interface ChatMessageListProps {
   onInspectRipple?: (rippleId: string) => void;
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onPreviewImage: (media: import('../../types').MessageMedia) => void;
+  onPreviewTextAttachment?: (media: import('../../types').MessageMedia) => void;
   onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
   onForwardMessage?: (msg: ChatMessage) => void;
   onRetryFailedMessage?: (msg: ChatMessage) => void;
@@ -246,6 +247,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onInspectRipple,
   onCloseRipple,
   onPreviewImage,
+  onPreviewTextAttachment,
   onReplyMessage,
   onForwardMessage,
   onRetryFailedMessage,
@@ -1346,6 +1348,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       inferredRead={m.role === 'user' ? readUserMsgIds.has(m.id) : false}
                       onToggleReply={handleToggleReply}
                       onPreviewImage={onPreviewImage}
+                      onPreviewTextAttachment={onPreviewTextAttachment}
                       onReplyMessage={onReplyMessage}
                       onForwardMessage={onForwardMessage}
                       onRetryFailedMessage={onRetryFailedMessage}
