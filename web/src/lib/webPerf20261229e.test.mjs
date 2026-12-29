@@ -61,8 +61,8 @@ const LAZY_CSS_SPLITS = [
   },
   {
     file: '../styles/features/chat-fwd-modal.css',
-    mustInclude: ['.fwd-preview-text', '.fwd-search', '.fwd-row', '.fwd-note'],
-    mustExcludeFromChat: ['.fwd-preview-text', '.fwd-search', '.fwd-row', '.fwd-note'],
+    mustInclude: ['.fwd-preview-text', '.fwd-search', '.fwd-row', '.fwd-preview'],
+    mustExcludeFromChat: ['.fwd-preview-text', '.fwd-search', '.fwd-row', '.fwd-preview'],
     importers: ['../components/chat/ForwardMessageModal.tsx', '../components/settings/IntranetForwardsCard.tsx'],
   },
   {

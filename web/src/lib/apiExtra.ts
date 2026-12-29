@@ -53,6 +53,7 @@ export async function forwardBotMessage(
     clientMsgId: effectiveClientMsgId,
   };
   if (req.note && req.note.trim()) body.note = req.note.trim();
+  if (req.mediaIds && req.mediaIds.length > 0) body.mediaIds = req.mediaIds;
   if (req.mode) body.mode = req.mode;
   const timeoutMs = opts.timeoutMs ?? SEND_MESSAGE_TIMEOUT_MS;
   const attempt = createAttemptSignal(opts.signal, timeoutMs);

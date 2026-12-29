@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotPermissionModeValue, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingQuestion, PendingSecretRequest, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, APIError, formatSendError, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment } from '../lib/api'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
+import { useCallback, useRef } from 'react'; import type React from 'react'; import type { BotDetail, BotPermissionModeValue, BotStatus, ChatMessage, MessageReplyTo, PendingApproval, PendingAttachment, PendingForward, PendingQuestion, PendingSecretRequest, SecretRespondPayload, TakeoverRequest } from '../types'; import { api, APIError, formatSendError, SEND_MESSAGE_TIMEOUT_MS, sendBotMessage, uploadBotAttachment, type ForwardBotMessageResponse, type SendBotMessageResponse } from '../lib/api'; import { forwardBotMessage } from '../lib/apiExtra'; import { buildOutboxAttachments, chatOutboxStore, classifySendResponse, generateClientMsgId, isAcceptedOutboxStatus, localOutboxMessageId, type BotOutboxItem } from '../lib/chatOutbox';
 export interface UseHubActionsOpts {
   t: (k: string, vars?: Record<string, string | number>) => string; showToast: (msg: string) => void; activeBotId: string | null; bots?: BotStatus[]; activeBotIdRef: React.MutableRefObject<string | null>; deskOpenRef: React.MutableRefObject<boolean>; viewRef: React.MutableRefObject<'chat' | 'settings'>; settingsDirtyRef: React.MutableRefObject<boolean>; botInfoOpenRef: React.MutableRefObject<boolean>; botInfoDirtyRef: React.MutableRefObject<boolean>; panelDetailRef: React.MutableRefObject<BotDetail | null>; inputRef: React.RefObject<HTMLTextAreaElement | null>; closeAllOverlays: () => void; confirmLeaveSettingsThen: (proceed: () => void, isTabSwitch?: boolean) => void; confirmLeaveBotInfoThen: (proceed: () => void) => void; loadMessages: (id: string, initial?: boolean, opts?: { force?: boolean; }) => Promise<void>; loadBotTasks: (id: string) => Promise<void>; loadBotRipples: (id: string) => Promise<void>; loadBots: () => Promise<void>; loadSettings?: () => Promise<unknown>; refreshApprovals: () => Promise<void>; refreshQuestions: () => Promise<void>; refreshSecrets: () => Promise<void>; setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>; setUnreadMap: React.Dispatch<React.SetStateAction<Record<string, number>>>;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'settings'>>; setBotInfoOpen: React.Dispatch<React.SetStateAction<boolean>>; setPanelDetail: React.Dispatch<React.SetStateAction<BotDetail | null>>; setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>; setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>; setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>; setBots: React.Dispatch<React.SetStateAction<BotStatus[]>>; setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>; setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>; setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
@@ -32,24 +32,39 @@ export function useHubActions(opts: UseHubActionsOpts) {
         sendError: undefined,
       };
       try {
-        const data = await chatOutboxStore.sendWithAttachmentRetry({
+        const data = await chatOutboxStore.sendWithAttachmentRetry<SendBotMessageResponse | ForwardBotMessageResponse>({
           botId,
           mediaIds: latestItem.mediaIds,
           attachments: latestItem.attachments,
           send: (mediaIds) =>
-            sendBotMessage(
-              botId,
-              {
-                message: latestItem.text,
-                source: 'web',
-                async: true,
-                mediaIds,
-                mode: latestItem.mode,
-                replyTo: latestItem.replyTo,
-                clientMsgId,
-              },
-              { timeoutMs: SEND_MESSAGE_TIMEOUT_MS }
-            ),
+            latestItem.forward
+              ? forwardBotMessage(
+                  latestItem.forward.sourceBotId,
+                  latestItem.forward.messageId,
+                  {
+                    targetBotId: botId,
+                    note: latestItem.text || undefined,
+                    mediaIds,
+                    source: 'web',
+                    async: true,
+                    mode: latestItem.mode,
+                    clientMsgId,
+                  },
+                  { timeoutMs: SEND_MESSAGE_TIMEOUT_MS }
+                )
+              : sendBotMessage(
+                  botId,
+                  {
+                    message: latestItem.text,
+                    source: 'web',
+                    async: true,
+                    mediaIds,
+                    mode: latestItem.mode,
+                    replyTo: latestItem.replyTo,
+                    clientMsgId,
+                  },
+                  { timeoutMs: SEND_MESSAGE_TIMEOUT_MS }
+                ),
           upload: (bid, file) => uploadBotAttachment(bid, file),
           onAttachmentsUpdated: (newMediaIds, newAttachments) => {
             const updated = chatOutboxStore.updateBotItem(botId, clientMsgId, {
@@ -65,7 +80,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
         const { isQueued, isInstantCommand, queueItemId, serverMsgId } = classifySendResponse(data);
         if (isInstantCommand) {
           chatOutboxStore.removeBotItem(botId, clientMsgId);
-          if ((/^\/(bots|status|reset|mode|project)$/.test(latestItem.text) || /^\/(mode|project)\s+/.test(latestItem.text)) && data.text) {
+          if ((/^\/(bots|status|reset|mode|project)$/.test(latestItem.text) || /^\/(mode|project)\s+/.test(latestItem.text)) && 'text' in data && data.text) {
             pushLocal('command', data.text);
           }
           if (latestItem.text === '/reset' || latestItem.text === '/mode' || /^\/mode\s+/.test(latestItem.text) || latestItem.text === '/project' || /^\/project\s+/.test(latestItem.text)) {
@@ -106,7 +121,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
   );
   const handleSendMessage = useCallback(
     async (
-      text: string, mediaIds?: string[], mode?: 'steer' | 'queue', replyTo?: MessageReplyTo | null, pendingAttachments?: PendingAttachment[]
+      text: string, mediaIds?: string[], mode?: 'steer' | 'queue', replyTo?: MessageReplyTo | null, pendingAttachments?: PendingAttachment[], pendingForward?: PendingForward | null
     ): Promise<boolean> => {
       const targetBotId = activeBotIdRef.current;
       if (!targetBotId) return false;
@@ -120,7 +135,8 @@ export function useHubActions(opts: UseHubActionsOpts) {
         mediaIds: resolvedMediaIds.length > 0 ? resolvedMediaIds : undefined,
         attachments: attachments.length > 0 ? attachments : undefined,
         mode,
-        replyTo: replyTo ?? null,
+        replyTo: pendingForward ? null : (replyTo ?? null),
+        forward: pendingForward ?? null,
         createdAt: new Date().toISOString(),
         sendStatus: 'sending',
       };
@@ -144,6 +160,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
         attachments: msg.localRetryPayload?.attachments,
         mode: msg.localRetryPayload?.mode,
         replyTo: msg.localRetryPayload?.replyTo ?? msg.replyTo ?? null,
+        forward: msg.localRetryPayload?.forward ?? null,
         createdAt: msg.createdAt || new Date().toISOString(),
         sendStatus: 'failed',
         sendError: msg.sendError,

@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useMemo, useState, useSyncExternalStore } from 'react'; import type { BotStatus, BotTask, ChatMessage, DesktopTarget, HarnessInfo, MessageMedia, NodeInfo, ResolvedLang, ResolvedUIMode, Ripple, SettingsData, StageRef, TakeoverRequest } from '../../types'; import { bubbleExpandKey, getSelectionTextInContainer, shouldCollapseMessage, shouldToggleBubbleOnBodyClick } from '../../lib/chatBubbleCollapse';
 import { isForwardableChatMessage, resolveUserSendStatusView } from '../../lib/chatOutbox';
+import { resolveForwardedMessageParts } from '../../lib/forwardMessage';
 import type { DurableUserMessageStatus } from '../../lib/chatTimeline';
 import { localizeRoutineReceiptText } from '../../lib/chatError';
 import { clampPercent, coldReasonKey, formatDurationSec, formatRotationDisplay, formatTokenCount, rotationReasonKey } from '../../lib/contextStats'; import { ensureI18nNamespaces, translate } from '../../lib/i18n'; import { renderMarkdownHtml } from '../../lib/markdown'; import { getSyntaxHighlighterVersion, subscribeSyntaxHighlighter } from '../../lib/syntaxHighlightLoader'; import { botThemeVars, countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme'; import { formatToolChipLabel, formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary'; import { taskStatusTone } from '../../lib/tasks'; import { BotAvatar } from '../BotAvatar'; import { isImageMedia, MessageAttachments, UserImageThumbs, UserMessageText } from './MessageAttachments'; import { MessageReplyReference } from './MessageReplyUi'; const ActionCard = lazy(() => Promise.all([import('../ActionCard'), ensureI18nNamespaces(['bot', 'desktop', 'routines', 'tasks'])]).then(([m]) => ({ default: m.ActionCard }))); const ChatErrorCard = lazy(() => Promise.all([import('./ChatErrorCard'), ensureI18nNamespaces(['routines'])]).then(([m]) => ({ default: m.ChatErrorCard }))); const NextStepCard = lazy(() => import('./NextStepCard').then((m) => ({ default: m.NextStepCard }))); const StageJumpCard = lazy(() => Promise.all([import('../stage/StageJumpCard'), ensureI18nNamespaces(['stage'])]).then(([m]) => ({ default: m.StageJumpCard }))); const SubBotCard = lazy(() => Promise.all([import('./SubBotCard'), ensureI18nNamespaces(['tasks'])]).then(([m]) => ({ default: m.SubBotCard }))); const EMPTY_BOTS: BotStatus[] = [];
@@ -101,7 +102,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   const showSubagents = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.subagents ?? true);
   const showDevChips = !resolvedUiMode || Boolean(resolvedUiMode.chatFlags?.devChips ?? false);
   const isLegacyTextOnlyAgentReply = m.role === 'agent_reply' && (!m.tools || !m.tools.some(Boolean)) && hasNonWhitespace(m.text);
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && (isReplyOpen || (!showTools && isLegacyTextOnlyAgentReply)) && Boolean(m.text)) || (m.role === 'user' && hasNonWhitespace(m.text) && !hasUserImages); const hasFencedCode = needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~'))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const displayText = useMemo(() => (m.role === 'assistant' && m.from && m.from.startsWith('routine:') && m.text ? localizeRoutineReceiptText(m.text, (k, vars) => translate(lang, k, vars)) : m.text), [m.role, m.from, m.text, lang]); const stampLabel = useMemo(() => (showStamp ? formatStamp(m.createdAt, lang) : ''), [showStamp, m.createdAt, lang]); const fwdParts = useMemo(() => (m.role === 'user' && m.forwardedFrom?.hasPayload ? resolveForwardedMessageParts(m) : null), [m]); const hasUserImages = useMemo(() => (m.role === 'user' ? (m.media || []).some(isImageMedia) : false), [m.role, m.media]); const hasCommentImages = useMemo(() => (fwdParts ? fwdParts.commentMedia.some(isImageMedia) : false), [fwdParts]); const needsMarkdown = (m.role === 'assistant' && Boolean(displayText)) || (m.role === 'agent_reply' && (isReplyOpen || (!showTools && isLegacyTextOnlyAgentReply)) && Boolean(m.text)) || (!fwdParts && (m.role === 'user' && hasNonWhitespace(m.text) && !hasUserImages)); const needsFwdMarkdown = Boolean(fwdParts && hasNonWhitespace(fwdParts.forwardedText)); const needsCommentMarkdown = Boolean(fwdParts && hasNonWhitespace(fwdParts.commentText) && !hasCommentImages); const hasFencedCode = (needsMarkdown && Boolean(displayText && (displayText.includes('```') || displayText.includes('~~~')))) || (needsFwdMarkdown && Boolean(fwdParts?.forwardedText && (fwdParts.forwardedText.includes('```') || fwdParts.forwardedText.includes('~~~')))) || (needsCommentMarkdown && Boolean(fwdParts?.commentText && (fwdParts.commentText.includes('```') || fwdParts.commentText.includes('~~~')))); const hlVer = useSyncExternalStore(hasFencedCode ? subscribeSyntaxHighlighter : NOOP_HL_SUBSCRIBE, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION, hasFencedCode ? getSyntaxHighlighterVersion : ZERO_HL_VERSION); const renderedHtml = useMemo(() => { if (!needsMarkdown) return ''; return renderMarkdownHtml(m.role === 'assistant' ? displayText : m.text, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsMarkdown, m.role, displayText, m.text, lang, canUseTerminal, hlVer]); const fwdRenderedHtml = useMemo(() => { if (!needsFwdMarkdown || !fwdParts) return ''; return renderMarkdownHtml(fwdParts.forwardedText, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsFwdMarkdown, fwdParts, lang, canUseTerminal, hlVer]); const commentRenderedHtml = useMemo(() => { if (!needsCommentMarkdown || !fwdParts) return ''; return renderMarkdownHtml(fwdParts.commentText, translate(lang, 'copy'), { details: translate(lang, 'mdDetails'), image: translate(lang, 'mdImage'), run: canUseTerminal ? translate(lang, 'terminalRun') : undefined }); }, [needsCommentMarkdown, fwdParts, lang, canUseTerminal, hlVer]);
   const metaFoot = useMemo(() => {
     if (m.role !== 'assistant' && m.role !== 'agent_reply') { return { toolCount: 0, durText: '', baseFoot: '', ctxFoot: '', costFoot: '' }; } const toolCount = countToolCalls(m.tools); const durText = formatDurationMs(m.durationMs); const tpsText = formatTokenSpeed(m.outputTokens, m.durationMs, m.generationDurationMs); const clockTime = formatClockTime(m.createdAt); const baseFoot = showUsageMetrics ? [clockTime, toolCount > 0 ? translate(lang, 'msgToolCalls', { count: toolCount }) : '', durText ? translate(lang, 'msgDuration', { dur: durText }) : '', tpsText ? translate(lang, 'msgTps', { tps: tpsText }) : ''] .filter(Boolean) .join(' · ') : clockTime; const ctxParts: string[] = []; if (showContextStats && showContextCache) { if ((m.contextTokens || 0) > 0) { ctxParts.push(translate(lang, 'msgCtxTokens', { tokens: formatTokenCount(m.contextTokens) })); } const hitPct = clampPercent(m.cacheHitRate); if (hitPct !== null) { if (hitPct > 0) { ctxParts.push(translate(lang, 'msgCacheHitPct', { pct: hitPct })); } else { const coldKey = showDevChips ? coldReasonKey(m.coldReason) : null; ctxParts.push(coldKey ? `${translate(lang, 'msgCacheCold')} · ${translate(lang, coldKey)}` : translate(lang, 'msgCacheCold')); } } } const ctxFoot = ctxParts.join(' · '); const costFoot = showUsageMetrics && m.costUsd ? `$${Number(m.costUsd).toFixed(4)}` : '';
     return { toolCount, durText, baseFoot, ctxFoot, costFoot };
@@ -173,7 +174,32 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
   if (m.role === 'user') {
     const via = m.from && !['web', 'user', 'cli'].includes(m.from) ? (<div className="label">{t('fromLabel', { from: m.from })}</div>) : null;
     let userFiles: MessageMedia[] = EMPTY_MEDIA;
-    if (m.media && m.media.length > 0) {
+    let fwdImages: MessageMedia[] = EMPTY_MEDIA;
+    let fwdFiles: MessageMedia[] = EMPTY_MEDIA;
+    let commentImages: MessageMedia[] = EMPTY_MEDIA;
+    let commentFiles: MessageMedia[] = EMPTY_MEDIA;
+    if (fwdParts) {
+      for (let i = 0; i < fwdParts.forwardedMedia.length; i += 1) {
+        const item = fwdParts.forwardedMedia[i];
+        if (isImageMedia(item)) {
+          if (fwdImages === EMPTY_MEDIA) fwdImages = [];
+          fwdImages.push(item);
+        } else {
+          if (fwdFiles === EMPTY_MEDIA) fwdFiles = [];
+          fwdFiles.push(item);
+        }
+      }
+      for (let i = 0; i < fwdParts.commentMedia.length; i += 1) {
+        const item = fwdParts.commentMedia[i];
+        if (isImageMedia(item)) {
+          if (commentImages === EMPTY_MEDIA) commentImages = [];
+          commentImages.push(item);
+        } else {
+          if (commentFiles === EMPTY_MEDIA) commentFiles = [];
+          commentFiles.push(item);
+        }
+      }
+    } else if (m.media && m.media.length > 0) {
       for (let i = 0; i < m.media.length; i += 1) {
         const item = m.media[i];
         if (!isImageMedia(item)) {
@@ -182,10 +208,18 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
         }
       }
     }
-    const hasText = hasNonWhitespace(m.text);
+    const hasFwdText = Boolean(fwdParts && hasNonWhitespace(fwdParts.forwardedText));
+    const hasCommentText = Boolean(fwdParts && hasNonWhitespace(fwdParts.commentText));
+    const hasStructuredComment = Boolean(fwdParts && (hasCommentText || fwdParts.commentMedia.length > 0));
+    const hasText = fwdParts ? hasFwdText || hasCommentText : hasNonWhitespace(m.text);
     const collapsible = hasText && shouldCollapseMessage(m.role, m.text);
-    const collapsed = collapsible && !effectiveBubbleExpanded;
-    const showBubble = hasText || userFiles.length > 0 || Boolean(m.replyTo);
+    const structuredFoldText = fwdParts ? (hasStructuredComment ? fwdParts.commentText : fwdParts.forwardedText) : '';
+    const structuredCollapsible = Boolean(fwdParts && hasNonWhitespace(structuredFoldText) && shouldCollapseMessage(m.role, structuredFoldText));
+    const collapsed = (fwdParts ? structuredCollapsible : collapsible) && !effectiveBubbleExpanded;
+    const showBubble = fwdParts
+      ? hasStructuredComment || hasFwdText || fwdFiles.length > 0 || Boolean(m.replyTo)
+      : hasText || userFiles.length > 0 || Boolean(m.replyTo);
+    const topThumbsMedia = fwdParts ? (hasStructuredComment ? commentImages : fwdImages) : m.media;
     const sendView = resolveUserSendStatusView(m);
     const isSending = sendView.kind === 'sending';
     const isFailed = sendView.kind === 'failed';
@@ -227,10 +261,10 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
           {!showBubble && isFailed ? (
             <div className="msg-bubble-row is-me">
               {retryIconBtn}
-              <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
+              <UserImageThumbs media={topThumbsMedia} lang={lang} align="end" onPreviewImage={onPreviewImage} />
             </div>
           ) : (
-            <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
+            <UserImageThumbs media={topThumbsMedia} lang={lang} align="end" onPreviewImage={onPreviewImage} />
           )}
           {showBubble && (
             <div className="msg-bubble-row is-me">
@@ -250,29 +284,94 @@ const MessageRowInner: React.FC<MessageRowProps> = ({ msg: m, showStamp, freshCl
                 </div>
               )}
               <div className={`bubble${isSending ? ' is-sending' : ''}${isFailed ? ' is-failed' : ''}${isQueued ? ' is-queued-user' : ''}`}>
-                {fwdTag}
-                {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
-                {hasText ? (
-                  collapsible ? (
-                    <div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}>
-                      {hasUserImages ? (
-                        <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick}>
-                          <UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
+                {fwdParts && hasStructuredComment ? (
+                  <>
+                    <div className="msg-fwd-card is-me" data-testid="chat.message.forwardedCard">
+                      <span className="msg-fwd-card-bar" aria-hidden="true" />
+                      <div className="msg-fwd-card-body">
+                        {fwdTag}
+                        {hasFwdText && (
+                          <div className="msg-fwd-card-text" dangerouslySetInnerHTML={{ __html: fwdRenderedHtml }} />
+                        )}
+                        {fwdImages.length > 0 && (
+                          <UserImageThumbs media={fwdImages} lang={lang} align="start" onPreviewImage={onPreviewImage} />
+                        )}
+                        {fwdFiles.length > 0 && (
+                          <MessageAttachments media={fwdFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />
+                        )}
+                      </div>
+                    </div>
+                    {hasCommentText && (
+                      <div className="msg-fwd-comment" data-testid="chat.message.forwardedComment">
+                        {structuredCollapsible ? (
+                          <div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}>
+                            {hasCommentImages ? (
+                              <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick}>
+                                <UserMessageText text={fwdParts.commentText} media={fwdParts.commentMedia} lang={lang} onPreviewImage={onPreviewImage} />
+                              </div>
+                            ) : (
+                              <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: commentRenderedHtml }} />
+                            )}
+                            <button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}>
+                              <span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span>
+                            </button>
+                          </div>
+                        ) : hasCommentImages ? (
+                          <UserMessageText text={fwdParts.commentText} media={fwdParts.commentMedia} lang={lang} onPreviewImage={onPreviewImage} />
+                        ) : (
+                          <div dangerouslySetInnerHTML={{ __html: commentRenderedHtml }} />
+                        )}
+                      </div>
+                    )}
+                    {commentFiles.length > 0 && (
+                      <MessageAttachments media={commentFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />
+                    )}
+                  </>
+                ) : fwdParts ? (
+                  <>
+                    {fwdTag}
+                    {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
+                    {hasFwdText ? (
+                      structuredCollapsible ? (
+                        <div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}>
+                          <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: fwdRenderedHtml }} />
+                          <button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}>
+                            <span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span>
+                          </button>
                         </div>
                       ) : (
-                        <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-                      )}
-                      <button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}>
-                        <span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span>
-                      </button>
-                    </div>
-                  ) : hasUserImages ? (
-                    <UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
-                  ) : (
-                    <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-                  )
-                ) : null}
-                {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}
+                        <div dangerouslySetInnerHTML={{ __html: fwdRenderedHtml }} />
+                      )
+                    ) : null}
+                    {fwdFiles.length > 0 && (<MessageAttachments media={fwdFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}
+                  </>
+                ) : (
+                  <>
+                    {fwdTag}
+                    {m.replyTo && (<MessageReplyReference reply={m.replyTo} botName={activeBotName || activeBotId} lang={lang} onUserBubble onJump={onJumpToMessage} />)}
+                    {hasText ? (
+                      collapsible ? (
+                        <div className={`bubble-fold${collapsed ? ' is-collapsed' : ''}`}>
+                          {hasUserImages ? (
+                            <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick}>
+                              <UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
+                            </div>
+                          ) : (
+                            <div className={`bubble-fold-body${collapsed ? ' is-collapsed' : ''}`} data-collapsed={collapsed ? 'true' : 'false'} data-testid="chat.bubble.foldBody" onClick={handleBubbleBodyClick} dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+                          )}
+                          <button type="button" className="bubble-fold-toggle" data-testid="chat.bubble.expandToggle" aria-expanded={!collapsed} onClick={handleToggleBubble}>
+                            <span className="bubble-fold-toggle-label">{t(collapsed ? 'expand' : 'collapse')}</span>
+                          </button>
+                        </div>
+                      ) : hasUserImages ? (
+                        <UserMessageText text={m.text} media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
+                      ) : (
+                        <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+                      )
+                    ) : null}
+                    {userFiles.length > 0 && (<MessageAttachments media={userFiles} hideImages lang={lang} onPreviewImage={onPreviewImage} onPreviewTextAttachment={onPreviewTextAttachment} onOpenFileInStage={onOpenStageRef ? (f) => onOpenStageRef({ id: `media:${f.id}`, kind: 'file', title: f.name || f.id, path: f.name || f.id, url: f.url }) : undefined} />)}
+                  </>
+                )}
               </div>
             </div>
           )}

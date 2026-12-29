@@ -938,6 +938,7 @@ export async function sendBotMessage(
 export interface ForwardBotMessageRequest {
   targetBotId: string;
   note?: string;
+  mediaIds?: string[];
   source?: string;
   async?: boolean;
   mode?: 'steer' | 'queue';

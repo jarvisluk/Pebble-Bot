@@ -6,6 +6,7 @@ import type {
   MessageSendStatus,
   OutboxAttachmentMeta,
   PendingAttachment,
+  PendingForward,
   QueuedItem,
 } from '../types';
 import {
@@ -41,6 +42,7 @@ export interface BotOutboxItem {
   attachments?: OutboxAttachmentMeta[];
   mode?: 'steer' | 'queue';
   replyTo?: MessageReplyTo | null;
+  forward?: PendingForward | null;
   createdAt: string;
   sendStatus: MessageSendStatus;
   sendError?: string;
@@ -226,14 +228,40 @@ let defaultPreviewResolver: ((blobKey: string) => string | undefined) | null = n
 export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
   const accepted = isAcceptedOutboxStatus(item.sendStatus);
   const isQueued = item.sendStatus === 'accepted_queued';
+  const commentMedia = outboxAttachmentsToMedia(item.attachments, accepted ? { preferServerUrl: false } : undefined);
+  const fwd = item.forward;
+  let text = item.text;
+  let media = commentMedia;
+  let forwardedFrom: ChatMessage['forwardedFrom'];
+  if (fwd) {
+    const fwdText = (fwd.text || '').trim();
+    const commentText = (item.text || '').trim();
+    text = commentText && fwdText ? `${commentText}\n\n${fwdText}` : (commentText || fwdText);
+    const fwdMedia = fwd.media && fwd.media.length > 0 ? fwd.media : [];
+    const mergedMedia = [...fwdMedia, ...(commentMedia || [])];
+    media = mergedMedia.length > 0 ? mergedMedia : undefined;
+    forwardedFrom = {
+      botId: fwd.sourceBotId,
+      botName: fwd.sourceBotName,
+      messageId: fwd.messageId,
+      role: fwd.role,
+      senderName: fwd.senderName,
+      createdAt: fwd.createdAt,
+      text: fwdText,
+      mediaIds: fwdMedia.map((m) => m.id).filter(Boolean),
+      comment: commentText,
+      hasPayload: true,
+    };
+  }
   return {
     id: (accepted && item.serverMsgId) ? item.serverMsgId : (item.id || localOutboxMessageId(item.clientMsgId)),
     botId: item.botId,
     role: 'user',
     from: 'web',
-    text: item.text,
-    media: outboxAttachmentsToMedia(item.attachments, accepted ? { preferServerUrl: false } : undefined),
+    text,
+    media,
     replyTo: item.replyTo || undefined,
+    forwardedFrom,
     createdAt: item.createdAt,
     clientMsgId: item.clientMsgId,
     steered: isQueued ? undefined : (item.mode === 'steer' ? true : undefined),
@@ -249,6 +277,7 @@ export function outboxItemToChatMessage(item: BotOutboxItem): ChatMessage {
           attachments: item.attachments ? item.attachments.map((a) => ({ ...a })) : undefined,
           mode: item.mode,
           replyTo: item.replyTo ?? null,
+          forward: item.forward ?? null,
         },
   };
 }
