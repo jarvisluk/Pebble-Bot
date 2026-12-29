@@ -712,6 +712,19 @@ type peerRoundTripper struct {
 	entry *peerTunnelEntry
 }
 
+func isDirectMeshTransportFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no recent network activity") ||
+		strings.Contains(msg, "no route to host") ||
+		strings.Contains(msg, "network is unreachable") ||
+		strings.Contains(msg, "host is unreachable") ||
+		strings.Contains(msg, "host is down") ||
+		strings.Contains(msg, "network is down")
+}
+
 func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req != nil && (req.Header.Get(protocol.HeaderProtocol) == "" || req.Header.Get(protocol.HeaderVersion) == "") {
 		clone := req.Clone(req.Context())
@@ -719,7 +732,32 @@ func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		zzIf(clone.Header.Get(protocol.HeaderVersion) == "", func() { clone.Header.Set(protocol.HeaderVersion, protocol.AppVersion) })
 		req = clone
 	}
+	var preAddr net.Addr
+	var mn *mesh.Node
+	if rt.pool != nil && rt.pool.meshNode != nil && rt.entry != nil && !rt.entry.meshPeerID.IsZero() {
+		mn = rt.pool.meshNode()
+		if mn != nil {
+			preAddr = mn.PeerRemoteAddr(rt.entry.meshPeerID)
+		}
+	}
 	resp, err := rt.entry.transport.RoundTrip(req)
+	if mn != nil {
+		if err == nil {
+			if tunnel.IsDirectWANMeshAddr(mn.PeerRemoteAddr(rt.entry.meshPeerID)) {
+				mn.ReportDirectPathSuccess(rt.entry.meshPeerID)
+			}
+		} else if req == nil || req.Context().Err() == nil {
+			if isDirectMeshTransportFailure(err) {
+				addr := preAddr
+				if addr == nil {
+					addr = mn.PeerRemoteAddr(rt.entry.meshPeerID)
+				}
+				if tunnel.IsDirectWANMeshAddr(addr) {
+					mn.ReportDirectPathFailure(rt.entry.meshPeerID, err)
+				}
+			}
+		}
+	}
 	if shouldEvictPeerEntry(rt.entry, err) {
 		rt.pool.evict(rt.entry)
 	}

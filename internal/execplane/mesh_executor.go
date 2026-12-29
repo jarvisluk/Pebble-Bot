@@ -25,7 +25,7 @@ import (
 )
 
 const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 6 * time.Millisecond, 512
-const defaultMeshTurnKeepaliveInterval = 15 * time.Second
+const defaultMeshTurnKeepaliveInterval = 5 * time.Second
 const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameUsage, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError, meshTurnFramePing = "start", "cancel", "chunk", "tool_use", "usage", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error", "ping"
 
 var meshTurnKeepaliveIntervalNs atomic.Int64
@@ -392,6 +392,8 @@ func decodeFastMeshTurnFrame(buf []byte, f *meshTurnFrame) bool {
 					f.Kind = meshTurnFrameCheckpoint
 				case meshTurnFrameError:
 					f.Kind = meshTurnFrameError
+				case meshTurnFramePing:
+					f.Kind = meshTurnFramePing
 				default:
 					f.Kind = string(s)
 				}
@@ -697,6 +699,36 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		}
 	}()
+	keepaliveStop, keepaliveDone := make(chan struct{}), make(chan struct{})
+	var stopKeepaliveOnce sync.Once
+	stopKeepalive := func() {
+		stopKeepaliveOnce.Do(func() {
+			close(keepaliveStop)
+			<-keepaliveDone
+		})
+	}
+	go func() {
+		defer close(keepaliveDone)
+		interval := effectiveMeshTurnKeepaliveInterval()
+		if interval <= 0 {
+			return
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-keepaliveStop:
+				return
+			case <-turnCtx.Done():
+				return
+			case <-ticker.C:
+				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: start.DispatchSeq}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	defer stopKeepalive()
 	// Always strip caller-local filesystem paths and untrusted BotConfig fields
 	// before applying host-authorized policy.
 	effWorkdir := strings.TrimSpace(policy.AllowedWorkdir)
@@ -704,6 +736,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	if policy.UseScratchDir || effWorkdir == "" {
 		scratchDir, mkErr := os.MkdirTemp("", "pebble-mesh-turn-*")
 		if mkErr != nil {
+			stopKeepalive()
 			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "create isolated mesh turn directory: " + mkErr.Error()})
 			_ = stream.Close()
 			<-readerDone
@@ -745,6 +778,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		if mat != nil {
 			matAtts, roPaths, matErr := mat(turnCtx, remotePeer, taskID, turnAttachments)
 			if matErr != nil {
+				stopKeepalive()
 				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "materialize remote attachments: " + matErr.Error()})
 				_ = stream.Close()
 				<-readerDone
@@ -874,31 +908,8 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		},
 	}
 	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "running"})
-	keepaliveStop, keepaliveDone := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(keepaliveDone)
-		interval := effectiveMeshTurnKeepaliveInterval()
-		if interval <= 0 {
-			return
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-keepaliveStop:
-				return
-			case <-turnCtx.Done():
-				return
-			case <-ticker.C:
-				if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFramePing, TaskID: taskID, DispatchSeq: start.DispatchSeq}); err != nil {
-					return
-				}
-			}
-		}
-	}()
 	res, runErr := s.local.RunTurn(turnCtx, req)
-	close(keepaliveStop)
-	<-keepaliveDone
+	stopKeepalive()
 	chunkBatcher.Flush()
 	if runErr != nil {
 		errFrame := meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: runErr.Error()}
@@ -921,12 +932,82 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 }
 
 type MeshRemoteExecutor struct {
-	deviceID  string
-	peer      mesh.PeerID
-	node      *mesh.Node
-	inspectFn func(context.Context) (PeerCapability, error)
-	mu        sync.Mutex
-	started   map[string]bool
+	deviceID         string
+	peer             mesh.PeerID
+	node             *mesh.Node
+	inspectFn        func(context.Context) (PeerCapability, error)
+	mu               sync.Mutex
+	started          map[string]bool
+	lastActivityNano atomic.Int64
+}
+
+func isDirectWANStreamAddr(addr net.Addr) bool {
+	for addr != nil {
+		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
+			addr = mpa.Underlying
+			continue
+		}
+		if mpa, ok := addr.(*mesh.MeshPeerAddr); ok && mpa != nil {
+			addr = mpa.Underlying
+			continue
+		}
+		break
+	}
+	ua, ok := addr.(*net.UDPAddr)
+	if !ok || ua == nil || ua.IP == nil {
+		return false
+	}
+	return !ua.IP.IsLoopback() && !mesh.IsLANIP(ua.IP) && !mesh.IsCGNATIP(ua.IP)
+}
+
+func meshStreamRemoteAddr(stream io.ReadWriteCloser, node *mesh.Node, peer mesh.PeerID) net.Addr {
+	if nc, ok := stream.(interface{ RemoteAddr() net.Addr }); ok {
+		if addr := nc.RemoteAddr(); addr != nil {
+			return addr
+		}
+	}
+	if node != nil && !peer.IsZero() {
+		return node.PeerRemoteAddr(peer)
+	}
+	return nil
+}
+
+// LastActivityAt returns the timestamp of the most recent frame received on
+// this remote executor (including transport keepalive pings).
+func (e *MeshRemoteExecutor) LastActivityAt() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	ns := e.lastActivityNano.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+func (e *MeshRemoteExecutor) touchActivity() {
+	if e == nil {
+		return
+	}
+	e.lastActivityNano.Store(time.Now().UnixNano())
+}
+
+func (e *MeshRemoteExecutor) reportDirectPathFailure(remoteAddr net.Addr, err error) {
+	if e == nil || e.node == nil || e.peer.IsZero() || err == nil {
+		return
+	}
+	if isDirectWANStreamAddr(remoteAddr) {
+		e.node.ReportDirectPathFailure(e.peer, err)
+	}
+}
+
+func (e *MeshRemoteExecutor) reportDirectPathSuccess(remoteAddr net.Addr) {
+	if e == nil || e.node == nil || e.peer.IsZero() {
+		return
+	}
+	if isDirectWANStreamAddr(remoteAddr) {
+		e.node.ReportDirectPathSuccess(e.peer)
+	}
 }
 
 var _ Executor = (*MeshRemoteExecutor)(nil)
@@ -981,12 +1062,20 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	}
 	stream, err := e.node.OpenStream(ctx, e.peer, mesh.StreamAgentTurn)
 	if err != nil {
+		if ctx.Err() == nil {
+			e.reportDirectPathFailure(e.node.PeerRemoteAddr(e.peer), err)
+		}
 		return nil, fmt.Errorf("open mesh agent stream: %w", err)
 	}
 	defer func() { _ = stream.Close() }()
+	remoteAddr := meshStreamRemoteAddr(stream, e.node, e.peer)
+	e.touchActivity()
 	taskID, fw := strings.TrimSpace(req.TaskID), &meshTurnFrameWriter{w: stream}
 	startFrame := meshTurnFrame{Kind: meshTurnFrameStart, TaskID: taskID, DispatchSeq: req.DispatchSeq, Start: &MeshTurnStartReq{TaskID: taskID, DispatchSeq: req.DispatchSeq, IsFollowUp: req.IsFollowUp, Bot: req.Bot, Prompt: req.Prompt, Attachments: append([]harness.Attachment(nil), req.Attachments...), SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox, PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, ExtraEnv: cloneStringMap(req.ExtraEnv), TimeoutSec: req.TimeoutSec}}
 	if err := fw.WriteFrame(startFrame); err != nil {
+		if ctx.Err() == nil {
+			e.reportDirectPathFailure(remoteAddr, err)
+		}
 		return nil, fmt.Errorf("send mesh turn start: %w", err)
 	}
 	turnDone, cancelDone := make(chan struct{}), make(chan struct{})
@@ -1042,14 +1131,18 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			if ctx.Err() != nil {
 				return buildPartial(), ctx.Err()
 			}
+			e.reportDirectPathFailure(remoteAddr, rerr)
 			return buildPartial(), fmt.Errorf("read mesh turn frame: %w", rerr)
 		}
+		e.touchActivity()
 		if req.DispatchSeq > 0 && f.DispatchSeq > 0 && f.DispatchSeq != req.DispatchSeq {
 			continue
 		}
 		switch f.Kind {
 		case meshTurnFramePing:
-			// Transport keepalive only; do not mark task started or emit progress.
+			// Transport keepalive only; refresh transport liveness without
+			// marking task started or synthesizing progress.
+			e.reportDirectPathSuccess(remoteAddr)
 			continue
 		case meshTurnFrameChunk:
 			markStarted()
@@ -1123,6 +1216,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			}()
 		case meshTurnFrameDone:
 			markStarted()
+			e.reportDirectPathSuccess(remoteAddr)
 			if f.Result != nil {
 				res := *f.Result
 				if res.BotID == "" {
@@ -1234,20 +1328,53 @@ func (e *MeshRemoteExecutor) RunShell(ctx context.Context, req ShellRequest) (*S
 	}
 	client, err := mesh.DialSSH(runCtx, e.node, e.peer, mesh.SSHDialOptions{Workspace: strings.TrimSpace(req.Cwd)})
 	if err != nil {
+		if runCtx.Err() == nil {
+			e.reportDirectPathFailure(e.node.PeerRemoteAddr(e.peer), err)
+		}
 		return &ShellResult{OK: false, ExitCode: 1, Error: err.Error()}, err
 	}
 	defer func() { _ = client.Close() }()
+	remoteAddr := e.node.PeerRemoteAddr(e.peer)
+	sshKeepaliveStop, sshKeepaliveDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sshKeepaliveDone)
+		interval := effectiveMeshTurnKeepaliveInterval()
+		rawCli := client.RawClient()
+		if interval <= 0 || rawCli == nil {
+			return
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sshKeepaliveStop:
+				return
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				if _, _, kerr := rawCli.SendRequest("keepalive@openssh.com", false, nil); kerr != nil {
+					return
+				}
+			}
+		}
+	}()
 	outBuf := &cappedBuffer{limit: maxLocalShellOutputBytes}
 	var outMu sync.Mutex
 	w := &lockedCappedWriter{mu: &outMu, dst: outBuf}
 	exitCode, err := client.ExecStream(runCtx, cmdLine, nil, w, w)
+	close(sshKeepaliveStop)
+	<-sshKeepaliveDone
 	out := outBuf.String()
 	if outBuf.truncated {
 		out += "\n[output truncated at 512KB]"
 	}
 	if err != nil {
+		if runCtx.Err() == nil {
+			e.reportDirectPathFailure(remoteAddr, err)
+		}
 		return &ShellResult{OK: false, ExitCode: 1, Output: out, Error: err.Error()}, err
 	}
+	e.reportDirectPathSuccess(remoteAddr)
 	return &ShellResult{OK: true, ExitCode: exitCode, Output: out}, nil
 }
 

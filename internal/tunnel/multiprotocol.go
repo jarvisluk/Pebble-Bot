@@ -158,7 +158,7 @@ func (d *MultiProtocolDialer) ensureNode() (*mesh.Node, error) {
 	if d.node != nil {
 		return d.node, nil
 	}
-	node, err := mesh.NewNode(mesh.NodeConfig{
+	nodeCfg := mesh.NodeConfig{
 		Identity:          d.identity,
 		StateDir:          d.opts.StateDir,
 		ListenAddr:        d.opts.ListenAddr,
@@ -166,7 +166,9 @@ func (d *MultiProtocolDialer) ensureNode() (*mesh.Node, error) {
 		Manifest:          d.opts.Manifest,
 		IsRevoked:         d.opts.IsRevoked,
 		DirectDialTimeout: d.opts.DirectDialTimeout,
-	})
+	}
+	ApplyDefaultMeshQUICConfig(&nodeCfg)
+	node, err := mesh.NewNode(nodeCfg)
 	if err != nil {
 		return nil, err
 	}

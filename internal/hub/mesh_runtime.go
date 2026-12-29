@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/tunnel"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -749,7 +750,7 @@ func (h *Hub) StartMesh() error {
 		listenAddr = meshCfg.EffectiveListenAddr()
 	}
 	linuxFwmark := meshCfg.EffectiveLinuxFwmark()
-	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, LinuxFwmark: linuxFwmark, IsRevoked: h.isMeshPeerRevoked, OnSlowStreamOpen: func(peer mesh.PeerID, kind mesh.StreamKind, dur time.Duration, openErr error) {
+	nodeCfg := mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, LinuxFwmark: linuxFwmark, IsRevoked: h.isMeshPeerRevoked, OnSlowStreamOpen: func(peer mesh.PeerID, kind mesh.StreamKind, dur time.Duration, openErr error) {
 		fields := map[string]string{
 			"method":     kind.String(),
 			"peer":       peer.ShortString(),
@@ -759,7 +760,9 @@ func (h *Hub) StartMesh() error {
 			fields["err"] = openErr.Error()
 		}
 		h.LogDiag("warn", "perf", fmt.Sprintf("slow_mesh_rpc %s (%dms)", kind.String(), dur.Milliseconds()), fields)
-	}})
+	}}
+	tunnel.ApplyDefaultMeshQUICConfig(&nodeCfg)
+	mn, err := mesh.NewNode(nodeCfg)
 	if err != nil {
 		if udpConn != nil {
 			_ = udpConn.Close()

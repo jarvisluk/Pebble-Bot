@@ -6,6 +6,7 @@ import (
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -541,6 +542,187 @@ func TestMeshTurnFastPingEncodeDecodeRoundTrip(t *testing.T) {
 	got, err := readMeshTurnFrame(strings.NewReader(buf.String()))
 	tbMustf(t, err, "readMeshTurnFrame ping: %v")
 	tbFailIf(t, got.Kind != meshTurnFramePing || got.TaskID != "tsk-1" || got.DispatchSeq != 42, "unexpected ping round-trip: %+v", got)
+}
+
+func newTestMeshPairWithQUICIdleTimeout(t *testing.T, maxIdle, keepAlive time.Duration) (clientNode, serverNode *mesh.Node) {
+	t.Helper()
+	srvQCfg := mesh.DefaultQUICConfig()
+	srvQCfg.MaxIdleTimeout = maxIdle
+	srvQCfg.KeepAlivePeriod = keepAlive
+	serverNode, err := mesh.NewNode(mesh.NodeConfig{ListenAddr: "127.0.0.1:0", QUICConfig: srvQCfg})
+	tbFailIf(t, err != nil, "new server node: %v", err)
+	t.Cleanup(func() { _ = serverNode.Close() })
+	cliQCfg := mesh.DefaultQUICConfig()
+	cliQCfg.MaxIdleTimeout = maxIdle
+	cliQCfg.KeepAlivePeriod = keepAlive
+	clientNode, err = mesh.NewNode(mesh.NodeConfig{ListenAddr: "127.0.0.1:0", QUICConfig: cliQCfg})
+	tbFailIf(t, err != nil, "new client node: %v", err)
+	t.Cleanup(func() { _ = clientNode.Close() })
+	clientNode.AddPeer(serverNode.PeerID(), serverNode.LocalAddr().String())
+	serverNode.AddPeer(clientNode.PeerID(), clientNode.LocalAddr().String())
+	return clientNode, serverNode
+}
+
+func TestMeshTurnKeepalivePreventsTightQUICIdleTimeout(t *testing.T) {
+	// Keep default interval regression-checked at 5s.
+	tbFailIf(t, defaultMeshTurnKeepaliveInterval != 5*time.Second, "expected defaultMeshTurnKeepaliveInterval=5s, got %v", defaultMeshTurnKeepaliveInterval)
+
+	// Configure a tight QUIC MaxIdleTimeout with QUIC-level KeepAlivePeriod disabled
+	// so ONLY application-level StreamAgentTurn keepalive frames keep the QUIC
+	// connection alive during both attachment materialization and silent tool execution.
+	prevInterval := meshTurnKeepaliveIntervalNs.Swap(int64(40 * time.Millisecond))
+	t.Cleanup(func() { meshTurnKeepaliveIntervalNs.Store(prevInterval) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	clientNode, serverNode := newTestMeshPairWithQUICIdleTimeout(t, 350*time.Millisecond, 0)
+
+	matStarted := make(chan struct{})
+	matRelease := make(chan struct{})
+	turnStarted := make(chan struct{})
+	turnRelease := make(chan struct{})
+
+	reg := harness.NewRegistry()
+	reg.Register(&stubHarness{
+		kind: "claude",
+		fn: func(tctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			close(turnStarted)
+			select {
+			case <-turnRelease:
+			case <-tctx.Done():
+				return nil, tctx.Err()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "quiet-build-done"}, nil
+		},
+	})
+	localExec := NewLocalExecutor(LocalExecutorConfig{PeerID: "local", Harnesses: reg})
+	srv := NewMeshTurnServer(localExec, func(_ mesh.PeerID, _ *MeshTurnStartReq) (MeshTurnAuthPolicy, error) {
+		return MeshTurnAuthPolicy{}, nil
+	})
+	srv.SetAttachmentMaterializer(func(mctx context.Context, _ mesh.PeerID, _ string, atts []harness.Attachment) ([]harness.Attachment, []string, error) {
+		close(matStarted)
+		select {
+		case <-matRelease:
+			return atts, nil, nil
+		case <-mctx.Done():
+			return nil, nil, mctx.Err()
+		}
+	})
+	srv.AttachToNode(serverNode)
+	t.Cleanup(srv.Close)
+
+	remoteExec := NewMeshRemoteExecutor("peer-b", serverNode.PeerID(), clientNode, nil)
+	type turnOutcome struct {
+		res *harness.TurnResult
+		err error
+	}
+	outCh := make(chan turnOutcome, 1)
+	go func() {
+		res, err := remoteExec.RunTurn(ctx, TurnRequest{
+			TaskID:      "task-mesh-quic-idle-survive",
+			DispatchSeq: 1,
+			Bot:         config.BotConfig{ID: "bot-1", Harness: "claude"},
+			Attachments: []harness.Attachment{{ID: "att-1", Name: "build.log"}},
+			TimeoutSec:  120,
+			Prompt:      "run xcodebuild",
+		})
+		outCh <- turnOutcome{res: res, err: err}
+	}()
+
+	// Phase 1: hold attachment materialization longer than QUIC MaxIdleTimeout (350ms).
+	select {
+	case <-matStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("attachment materializer did not start")
+	}
+	matTimer := time.NewTimer(500 * time.Millisecond)
+	<-matTimer.C
+	matTimer.Stop()
+	close(matRelease)
+
+	// Phase 2: hold silent remote turn execution longer than QUIC MaxIdleTimeout (350ms)
+	// and verify client LastActivityAt advances via keepalive pings.
+	select {
+	case <-turnStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote turn did not start after attachment materialization")
+	}
+	beforeQuiet := remoteExec.LastActivityAt()
+	quietTimer := time.NewTimer(500 * time.Millisecond)
+	<-quietTimer.C
+	quietTimer.Stop()
+	afterQuiet := remoteExec.LastActivityAt()
+	tbFailIf(t, !afterQuiet.After(beforeQuiet), "expected keepalive pings to refresh LastActivityAt (before=%v after=%v)", beforeQuiet, afterQuiet)
+	close(turnRelease)
+
+	var out turnOutcome
+	select {
+	case out = <-outCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("remote turn did not finish")
+	}
+	tbFailIf(t, out.err != nil || out.res == nil || out.res.Text != "quiet-build-done", "expected quiet turn to survive tight QUIC idle timeout, got res=%+v err=%v", out.res, out.err)
+}
+
+func TestMeshRemoteExecutorRunShellKeepalivePreventsTightQUICIdleTimeout(t *testing.T) {
+	prevInterval := meshTurnKeepaliveIntervalNs.Swap(int64(40 * time.Millisecond))
+	t.Cleanup(func() { meshTurnKeepaliveIntervalNs.Store(prevInterval) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	clientNode, serverNode := newTestMeshPairWithQUICIdleTimeout(t, 400*time.Millisecond, 0)
+
+	wsDir := t.TempDir()
+	realWS, err := filepath.EvalSymlinks(wsDir)
+	tbIf(err != nil, func() { realWS = wsDir })
+	sshSrv, err := mesh.NewSSHServer(serverNode.Identity(), func(peer mesh.PeerID, _ mesh.SSHAuthReq) (mesh.SSHPolicy, error) {
+		if peer != clientNode.PeerID() {
+			return mesh.SSHPolicy{}, errors.New("unauthorized peer")
+		}
+		return mesh.SSHPolicy{AllowedRoot: realWS, WorkDir: realWS, AllowExec: true}, nil
+	})
+	tbFailIf(t, err != nil, "new ssh server: %v", err)
+	sshSrv.AttachToNode(serverNode)
+	t.Cleanup(func() { _ = sshSrv.Close() })
+
+	remoteExec := NewMeshRemoteExecutor("peer-b", serverNode.PeerID(), clientNode, nil)
+	res, err := remoteExec.RunShell(ctx, ShellRequest{
+		Command: "sleep 0.65 && printf shell-alive",
+		Cwd:     realWS,
+	})
+	tbFailIf(t, err != nil, "RunShell failed under tight QUIC idle timeout: %v", err)
+	tbFailIf(t, res == nil || !res.OK || res.ExitCode != 0 || res.Output != "shell-alive", "unexpected RunShell result: %+v", res)
+}
+
+func TestMeshRemoteExecutorReportsDirectWANPathDegradation(t *testing.T) {
+	t.Parallel()
+	node, err := mesh.NewNode(mesh.NodeConfig{ListenAddr: "127.0.0.1:0"})
+	tbFailIf(t, err != nil, "new node: %v", err)
+	t.Cleanup(func() { _ = node.Close() })
+	peerID, err := mesh.GenerateIdentity()
+	tbFailIf(t, err != nil, "gen peer id: %v", err)
+	remoteExec := NewMeshRemoteExecutor("peer-wan", peerID.PeerID, node, nil)
+
+	wanAddr := mesh.MeshPeerAddr{Peer: peerID.PeerID, Underlying: &net.UDPAddr{IP: net.ParseIP("203.0.113.10"), Port: 43237}}
+	lanAddr := mesh.MeshPeerAddr{Peer: peerID.PeerID, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 43237}}
+	cgnatAddr := mesh.MeshPeerAddr{Peer: peerID.PeerID, Underlying: &net.UDPAddr{IP: net.ParseIP("100.64.0.5"), Port: 43237}}
+	relayAddr := mesh.MeshPeerAddr{Peer: peerID.PeerID, Underlying: mesh.RelayAddr{Peer: peerID.PeerID, RelayURL: "wss://relay.example"}}
+
+	tbFailIf(t, !isDirectWANStreamAddr(wanAddr), "expected public UDP addr to be classified as direct WAN")
+	tbFailIf(t, isDirectWANStreamAddr(lanAddr), "expected LAN addr not to be classified as direct WAN")
+	tbFailIf(t, isDirectWANStreamAddr(cgnatAddr), "expected CGNAT addr not to be classified as direct WAN")
+	tbFailIf(t, isDirectWANStreamAddr(relayAddr), "expected relay addr not to be classified as direct WAN")
+
+	idleErr := errors.New("timeout: no recent network activity")
+	// Failures on LAN/Relay must not mark direct WAN degraded.
+	remoteExec.reportDirectPathFailure(lanAddr, idleErr)
+	remoteExec.reportDirectPathFailure(relayAddr, idleErr)
+	tbFailIf(t, node.IsDirectPathDegraded(peerID.PeerID), "non-WAN failures must not degrade direct WAN path")
+
+	// Two consecutive direct WAN idle timeouts trigger direct WAN degradation cooldown.
+	remoteExec.reportDirectPathFailure(wanAddr, idleErr)
+	remoteExec.reportDirectPathFailure(wanAddr, idleErr)
+	tbFailIf(t, !node.IsDirectPathDegraded(peerID.PeerID), "expected direct WAN path degraded after repeated idle timeouts")
 }
 
 type bufWriter struct{ sb *strings.Builder }

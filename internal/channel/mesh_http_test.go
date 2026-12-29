@@ -8,6 +8,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -92,4 +93,11 @@ func TestMeshHTTPShutdownIgnoresLateAttach(t *testing.T) {
 	mounted := srv.meshHTTP.srv != nil || srv.meshHTTP.tr != nil || srv.meshHTTP.node != nil
 	srv.meshHTTP.mu.Unlock()
 	tbFailNowIf(t, mounted, "expected post-Shutdown attachMeshHTTPServer to remain unmounted")
+}
+
+func TestIsDirectMeshTransportFailure(t *testing.T) {
+	tbFailIf(t, !isDirectMeshTransportFailure(errors.New("read mesh turn frame: timeout: no recent network activity")), "expected QUIC idle timeout matched")
+	tbFailIf(t, !isDirectMeshTransportFailure(errors.New("write udp: sendmsg: no route to host")), "expected no route to host matched")
+	tbFailIf(t, isDirectMeshTransportFailure(errors.New("http 500 internal server error")), "ordinary HTTP error must not match")
+	tbFailIf(t, isDirectMeshTransportFailure(context.DeadlineExceeded), "generic handler context deadline must not match")
 }

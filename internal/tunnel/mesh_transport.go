@@ -13,7 +13,53 @@ import (
 	"time"
 )
 
-const defaultMeshAcceptQueue = 128
+const (
+	defaultMeshAcceptQueue = 128
+
+	// defaultMeshQUICKeepAlive matches pebble-kit's 5s QUIC PING cadence to keep
+	// NAT pinholes and WAN P2P links warm.
+	defaultMeshQUICKeepAlive = 5 * time.Second
+	// defaultMeshQUICMaxIdleTimeout raises the QUIC idle window above pebble-kit's
+	// 20s default so long-lived streams (StreamAgentTurn, StreamSSH) survive
+	// transient WAN P2P packet loss, Wi-Fi hiccups, or heavy remote build bursts
+	// (e.g. xcodebuild) without tearing down the entire multiplexed connection.
+	// Short RPCs enforce their own context deadlines independently.
+	defaultMeshQUICMaxIdleTimeout = 60 * time.Second
+)
+
+// ApplyDefaultMeshQUICConfig populates cfg.QUICConfig with Pebble's WAN-resilient
+// QUIC keepalive and idle-timeout defaults when cfg.QUICConfig is unset.
+func ApplyDefaultMeshQUICConfig(cfg *mesh.NodeConfig) {
+	if cfg == nil || cfg.QUICConfig != nil {
+		return
+	}
+	qcfg := mesh.DefaultQUICConfig()
+	qcfg.KeepAlivePeriod = defaultMeshQUICKeepAlive
+	qcfg.MaxIdleTimeout = defaultMeshQUICMaxIdleTimeout
+	cfg.QUICConfig = qcfg
+}
+
+// IsDirectWANMeshAddr reports whether addr (after unwrapping MeshPeerAddr)
+// represents a direct public WAN UDP endpoint (excluding loopback, LAN, CGNAT,
+// Relay, and Underlay addresses).
+func IsDirectWANMeshAddr(addr net.Addr) bool {
+	for addr != nil {
+		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
+			addr = mpa.Underlying
+			continue
+		}
+		if mpa, ok := addr.(*mesh.MeshPeerAddr); ok && mpa != nil {
+			addr = mpa.Underlying
+			continue
+		}
+		break
+	}
+	ua, ok := addr.(*net.UDPAddr)
+	if !ok || ua == nil || ua.IP == nil {
+		return false
+	}
+	return !ua.IP.IsLoopback() && !mesh.IsLANIP(ua.IP) && !mesh.IsCGNATIP(ua.IP)
+}
 
 type MeshTransportOptions struct {
 	Node                 *mesh.Node
@@ -47,7 +93,9 @@ func NewMeshTransport(opts MeshTransportOptions) (*MeshTransport, error) {
 	node, ownsNode := opts.Node, opts.OwnsNode
 	if node == nil {
 		var err error
-		if node, err = mesh.NewNode(mesh.NodeConfig{Identity: opts.Identity, StateDir: opts.StateDir, ListenAddr: opts.ListenAddr, Relay: opts.Relay, Manifest: opts.Manifest, IsRevoked: opts.IsRevoked, DirectDialTimeout: opts.DirectDialTimeout}); err != nil {
+		nodeCfg := mesh.NodeConfig{Identity: opts.Identity, StateDir: opts.StateDir, ListenAddr: opts.ListenAddr, Relay: opts.Relay, Manifest: opts.Manifest, IsRevoked: opts.IsRevoked, DirectDialTimeout: opts.DirectDialTimeout}
+		ApplyDefaultMeshQUICConfig(&nodeCfg)
+		if node, err = mesh.NewNode(nodeCfg); err != nil {
 			return nil, fmt.Errorf("start mesh transport node: %w", err)
 		}
 		ownsNode = true

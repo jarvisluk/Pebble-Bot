@@ -92,3 +92,40 @@ func TestMeshListenerClosesNonConnStream(t *testing.T) {
 	ln.handleInboundStream(context.Background(), mesh.PeerID{}, rwc)
 	tbFailIf(t, !rwc.closed, "expected non-net.Conn inbound stream to be closed")
 }
+
+func TestApplyDefaultMeshQUICConfigAndDirectWANAddr(t *testing.T) {
+	var cfg mesh.NodeConfig
+	ApplyDefaultMeshQUICConfig(&cfg)
+	tbFailIf(t, cfg.QUICConfig == nil, "expected ApplyDefaultMeshQUICConfig to populate QUICConfig")
+	tbFailIf(t, cfg.QUICConfig.KeepAlivePeriod != 5*time.Second, "KeepAlivePeriod = %v, want 5s", cfg.QUICConfig.KeepAlivePeriod)
+	tbFailIf(t, cfg.QUICConfig.MaxIdleTimeout != 60*time.Second, "MaxIdleTimeout = %v, want 60s", cfg.QUICConfig.MaxIdleTimeout)
+	tbFailIf(t, !cfg.QUICConfig.EnableDatagrams, "expected EnableDatagrams preserved")
+
+	// Existing explicit QUICConfig must not be overwritten.
+	custom := mesh.DefaultQUICConfig()
+	custom.MaxIdleTimeout = 90 * time.Second
+	cfg2 := mesh.NodeConfig{QUICConfig: custom}
+	ApplyDefaultMeshQUICConfig(&cfg2)
+	tbFailIf(t, cfg2.QUICConfig != custom || cfg2.QUICConfig.MaxIdleTimeout != 90*time.Second, "expected explicit QUICConfig preserved")
+
+	peer, err := mesh.GenerateIdentity()
+	tbFailIf(t, err != nil, "GenerateIdentity: %v", err)
+	cases := []struct {
+		name string
+		addr net.Addr
+		want bool
+	}{
+		{"public_v4", &net.UDPAddr{IP: net.ParseIP("203.0.113.42"), Port: 43237}, true},
+		{"wrapped_public_v6", mesh.MeshPeerAddr{Peer: peer.PeerID, Underlying: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 43237}}, true},
+		{"loopback", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 43237}, false},
+		{"lan_v4", &net.UDPAddr{IP: net.ParseIP("192.168.1.10"), Port: 43237}, false},
+		{"tailscale_cgnat", &net.UDPAddr{IP: net.ParseIP("100.64.0.1"), Port: 43237}, false},
+		{"relay", mesh.RelayAddr{Peer: peer.PeerID, RelayURL: "wss://relay.example"}, false},
+		{"underlay", mesh.UnderlayAddr{Underlay: "tailcat", Key: "k"}, false},
+	}
+	for _, tc := range cases {
+		if got := IsDirectWANMeshAddr(tc.addr); got != tc.want {
+			t.Fatalf("IsDirectWANMeshAddr(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

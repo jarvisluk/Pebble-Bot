@@ -458,6 +458,10 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		}
 		s.activeMeshSync[peerID]++
 		s.peerMeshMu.Unlock()
+		var preSyncAddr net.Addr
+		if mn := s.hub.MeshNode(); mn != nil {
+			preSyncAddr = mn.PeerRemoteAddr(peerID)
+		}
 		stats, serr := ms.SyncEventLog(ctx, peerID)
 		s.peerMeshMu.Lock()
 		if n := s.activeMeshSync[peerID]; n <= 1 {
@@ -467,10 +471,24 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		}
 		s.peerMeshMu.Unlock()
 		if serr != nil {
+			if ctx.Err() == nil {
+				if mn := s.hub.MeshNode(); mn != nil {
+					addr := preSyncAddr
+					if addr == nil {
+						addr = mn.PeerRemoteAddr(peerID)
+					}
+					if tunnel.IsDirectWANMeshAddr(addr) {
+						mn.ReportDirectPathFailure(peerID, serr)
+					}
+				}
+			}
 			r.Error = serr.Error()
 			s.recordMeshSyncFailure(peerID, serr.Error(), time.Now())
 			s.recordMeshSyncSnapshot([]MeshSyncPeerResult{r}, serr.Error())
 			return r, serr
+		}
+		if mn := s.hub.MeshNode(); mn != nil && tunnel.IsDirectWANMeshAddr(mn.PeerRemoteAddr(peerID)) {
+			mn.ReportDirectPathSuccess(peerID)
 		}
 		s.clearMeshSyncFailure(peerID)
 		r.EventsSent = stats.Sent
