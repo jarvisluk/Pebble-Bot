@@ -1,0 +1,12 @@
+.stage-jump-card { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); padding: 10px 12px; border-radius: 16px; background: var(--card); color: var(--text); text-align: left; transition: background var(--dur-fast), transform var(--dur-fast); }
+.desk-chat-pane .stage-jump-card { background: var(--s1); }
+.stage-jump-card:hover { background: var(--s1); transform: translateY(-1px); }
+.desk-chat-pane .stage-jump-card:hover { background: var(--s2); }
+.stage-jump-ico { width: 2.15em; height: 2.15em; border-radius: 10px; background: var(--s1); color: var(--text); display: grid; place-items: center; flex: none; }
+.desk-chat-pane .stage-jump-ico { background: var(--card); }
+.stage-jump-ico svg { width: 1.1em; height: 1.1em; }
+.stage-jump-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.stage-jump-title { font-size: var(--fs-base); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-jump-sub { font-size: var(--fs-xs); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-jump-act { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); flex: none; }
+.stage-jump-act svg { width: 1.15em; height: 1.15em; }

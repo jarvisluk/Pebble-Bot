@@ -1,0 +1,17 @@
+.err-wrap { width: 100%; max-width: 100%; display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.err-pill { display: inline-flex; align-items: center; gap: 6px; max-width: min(440px, 100%); padding: 5px 10px; border-radius: 999px; background: var(--card); color: var(--text-2); text-align: left; min-width: 0; transition: background var(--dur-fast); }
+.err-pill:hover { background: var(--s1); }
+.desk-chat-pane .err-pill { background: var(--s1); }
+.desk-chat-pane .err-pill:hover { background: var(--s2); }
+.err-ico { width: 12px; height: 12px; color: var(--pink-ink); flex: none; }
+.err-pill-text { font-size: var(--fs-xs); line-height: 1.4; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.err-pill-code { font-size: var(--fs-xs); line-height: 1.4; color: var(--mute); white-space: nowrap; flex: none; }
+.err-chev { width: 12px; height: 12px; color: var(--mute); flex: none; }
+.err-dlg { width: min(540px, 100%); }
+.err-dlg-ico { width: 36px; height: 36px; border-radius: 50%; background: var(--pink); color: var(--pink-ink); display: grid; place-items: center; flex: none; }
+.err-dlg-ico svg { width: 18px; height: 18px; }
+.err-dlg-hd-text { min-width: 0; flex: 1; }
+.err-dlg-hd-text p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.err-dlg-copy.is-copied { color: var(--sage-ink); }
+.err-summary { font-size: var(--fs-base); line-height: 1.5; color: var(--text); overflow-wrap: anywhere; word-break: break-word; user-select: text; }
+.err-raw { margin: 0; padding: 10px 12px; border-radius: var(--r-row); background: var(--s1); border: 1px solid var(--s2); color: var(--text-2); font-family: var(--mono); font-size: var(--fs-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; max-height: 360px; overflow-y: auto; user-select: text; }

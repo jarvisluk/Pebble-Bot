@@ -260,8 +260,9 @@ test('MessageRow and CollabPanel wire container-scoped selection and body click 
 
   const foldBodyRule = cssSrc.match(/\.bubble-fold-body\s*\{[^}]*\}/)?.[0] ?? '';
   const foldBodyCollapsedRule = cssSrc.match(/\.bubble-fold-body\.is-collapsed\s*\{[^}]*\}/)?.[0] ?? '';
-  const collabBodyRule = cssSrc.match(/\.collab-entry-body\s*\{[^}]*\}/)?.[0] ?? '';
-  const collabBodyClampedRule = cssSrc.match(/\.collab-entry-body\.is-clamped\s*\{[^}]*\}/)?.[0] ?? '';
+  const collabCssSrc = readFileSync(new URL('../styles/features/chat-collab.css', import.meta.url), 'utf8');
+  const collabBodyRule = collabCssSrc.match(/\.collab-entry-body\s*\{[^}]*\}/)?.[0] ?? '';
+  const collabBodyClampedRule = collabCssSrc.match(/\.collab-entry-body\.is-clamped\s*\{[^}]*\}/)?.[0] ?? '';
   assert.ok(!foldBodyRule.includes('user-select: none'), '.bubble-fold-body must keep text selectable');
   assert.ok(!foldBodyCollapsedRule.includes('user-select: none'), '.bubble-fold-body.is-collapsed must keep text selectable');
   assert.ok(!collabBodyRule.includes('user-select: none'), '.collab-entry-body must keep text selectable');

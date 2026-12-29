@@ -1,3 +1,4 @@
+import '../../styles/features/chat-fwd-modal.css';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   IntranetForwardView,

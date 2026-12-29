@@ -1,3 +1,4 @@
+import '../../styles/features/chat-live-turn.css';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { BotStatus, ResolvedLang } from '../../types';
 import {

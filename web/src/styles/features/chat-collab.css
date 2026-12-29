@@ -1,0 +1,17 @@
+.collab-stamp { align-self: center; font-size: var(--fs-xs); color: var(--mute); font-variant-numeric: tabular-nums; }
+.collab-entry { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.collab-entry-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.collab-entry-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.collab-entry-who .av { width: 16px; height: 16px; flex: none; }
+.collab-entry-sender { font-size: var(--fs-sm); font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.collab-entry-target { font-size: var(--fs-xs); color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.collab-entry-meta { display: flex; align-items: center; gap: 6px; flex: none; }
+.collab-entry-time { font-size: var(--fs-xs); color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.collab-entry-row { display: flex; align-items: stretch; gap: 10px; min-width: 0; }
+.collab-entry-rail { width: 2.5px; flex: none; border-radius: 999px; margin: 2px 0; background: var(--bot-collab-ink); opacity: 0.85; }
+.collab-entry-card { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; --collab-fade: var(--float); }
+.collab-entry.is-out .collab-entry-card { background: color-mix(in srgb, var(--s1) 68%, var(--float)); border-radius: 10px; padding: 10px 12px; --collab-fade: color-mix(in srgb, var(--s1) 68%, var(--float)); }
+.collab-entry.is-in .collab-entry-card { padding: 2px 0; }
+.collab-entry-body { position: relative; isolation: isolate; z-index: 0; min-width: 0; font-size: var(--fs-base); line-height: 1.55; overflow-wrap: anywhere; }
+.collab-entry-body.is-clamped { max-height: 148px; overflow: hidden; cursor: pointer; }
+.collab-entry-body.is-clamped::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 44px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--collab-fade)); }

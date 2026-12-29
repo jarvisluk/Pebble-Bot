@@ -1,3 +1,4 @@
+import '../styles/features/chat-model-menu.css';
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import {

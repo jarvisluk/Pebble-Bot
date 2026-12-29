@@ -1,3 +1,4 @@
+import '../../styles/features/chat-text-att.css';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { MessageMedia, PendingAttachment, ResolvedLang } from '../../types';

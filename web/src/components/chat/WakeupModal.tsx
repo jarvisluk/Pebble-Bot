@@ -1,3 +1,4 @@
+import '../../styles/features/chat-wakeup.css';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { BotStatus, BotTask, DeferredWakeup, ResolvedLang, WakeupWaitTarget } from '../../types';
 import { createWakeup } from '../../lib/apiExtra';

@@ -1,3 +1,4 @@
+import '../../styles/features/chat-model-menu.css';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { BotStatus, HarnessInfo, ModelOptionDescriptor, PermissionMode, ResolvedLang, SettingsData } from '../../types';
 import {

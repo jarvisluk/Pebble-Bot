@@ -1,4 +1,6 @@
 import '../../styles/features/tasks.css';
+import '../../styles/features/chat-queue-tray.css';
+import '../../styles/features/chat-wakeup.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DeferredWakeup, QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';

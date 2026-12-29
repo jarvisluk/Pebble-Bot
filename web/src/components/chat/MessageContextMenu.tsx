@@ -1,3 +1,4 @@
+import '../../styles/features/chat-msg-ctx.css';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatMessage, ResolvedLang } from '../../types';
