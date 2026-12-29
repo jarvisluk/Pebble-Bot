@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { ALL_PERMISSION_MODES, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelLabelWithLogo, formatCompactModelName, formatCompactModelSummary, formatModelDisplayName, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotModel, resolveEffectiveHarnessDefaultModel, resolveExplicitBotModel, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessLogoVendor, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
+import assert from 'node:assert/strict'; import test from 'node:test'; import { performance } from 'node:perf_hooks'; import { ALL_PERMISSION_MODES, clampBotPermissionModeSelection, clampPermissionMode, ensureThinkingOptionDescriptors, findGroupedModel, formatCompactModelLabelWithLogo, formatCompactModelName, formatCompactModelSummary, formatModelDisplayName, getModelCatalogIndex, groupModelVariants, harnessSupportsNativeSandbox, humanizeModelSlug, normalizePermissionMode, pickModelVariant, preserveThinkingOptionForHarness, resolveActiveThinkingMatch, resolveCatalogForModel, resolveDefaultModel, resolveEffectiveBotModel, resolveEffectiveBotPermissionMode, resolveEffectiveHarnessDefaultModel, resolveExplicitBotModel, resolveExplicitBotPermissionMode, resolveGlobalPermissionMode, resolveGroupDisplayName, resolveHarnessAutoRotate, resolveHarnessDefaultModel, resolveHarnessLogoVendor, resolveHarnessPermissionModes, resolveRoutineModelContext, splitCompactModelDisplay, splitThinkingLevelSuffix, stripParenthesizedThinkingLevel } from './composerModel.ts'; test('resolveDefaultModel handles plain and provider-prefixed global models', () => { assert.equal(resolveDefaultModel('', 'claude'), ''); assert.equal(resolveDefaultModel('  gpt-5.3-codex  ', 'codex'), 'gpt-5.3-codex'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'opencode'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'pi'), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', ''), 'anthropic/claude-sonnet-4-5'); assert.equal(resolveDefaultModel('anthropic/claude-sonnet-4-5', 'claude'), ''); assert.equal(resolveDefaultModel('openai/gpt-5', 'codex'), ''); }); test('resolveExplicitBotModel ignores inherited models and trims explicit values', () => { assert.equal(resolveExplicitBotModel(undefined), ''); assert.equal(resolveExplicitBotModel({ model: 'claude-sonnet-4-5', modelInherited: true }), ''); assert.equal(resolveExplicitBotModel({ model: '  claude-opus-4-1  ', modelInherited: false }), 'claude-opus-4-1'); assert.equal(resolveExplicitBotModel({ model: 'gpt-5.3-codex' }), 'gpt-5.3-codex'); });
 test('resolveEffectiveBotModel follows explicit -> populated -> per-harness -> global -> harness default', () => {
   const settings = { defaultHarness: 'claude', defaultModel: 'anthropic/claude-sonnet-4-5-20250929', defaultModels: { codex: 'gpt-5.3-codex' }, harnesses: [{ id: 'claude', label: 'Claude Code', defaultModel: 'claude-sonnet-4-20250514' }, { id: 'codex', label: 'Codex', defaultModel: 'o4-mini' }, { id: 'opencode', label: 'OpenCode', defaultModel: 'opencode/big-pickle' }, { id: 'pi', label: 'Pi' }] }; assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: 'claude-opus-4-1-20250805', modelInherited: false }, settings), 'claude-opus-4-1-20250805'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: 'claude-haiku-4-5-20251001', modelInherited: true }, settings), 'claude-haiku-4-5-20251001'); assert.equal(resolveEffectiveBotModel({ harness: 'codex', model: '', modelInherited: true }, settings), 'gpt-5.3-codex'); assert.equal(resolveEffectiveBotModel({ harness: 'opencode', model: '', modelInherited: true }, settings), 'anthropic/claude-sonnet-4-5-20250929'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: '', modelInherited: true }, settings), 'claude-sonnet-4-20250514'); assert.equal(resolveEffectiveBotModel({ harness: 'claude', model: '', modelInherited: true }, { ...settings, defaultModel: 'claude-sonnet-4-5' }), 'claude-sonnet-4-5'); assert.equal(resolveEffectiveBotModel({ harness: 'pi', model: '', modelInherited: true }, { defaultHarness: 'pi', defaultModel: '', harnesses: [{ id: 'pi', label: 'Pi' }] }), ''); assert.equal(resolveEffectiveBotModel(undefined, settings), '');
 });
@@ -342,5 +342,51 @@ test('formatCompactModelLabelWithLogo strips redundant vendor prefixes with safe
   const split = splitCompactModelDisplay('gemini-neon-medium', agyCatalog, 'Default', agyNames);
   assert.deepEqual(split, { label: 'Gemini Neon', thinkingLevel: 'medium' });
   assert.equal(formatCompactModelLabelWithLogo(split.label, { harnessId: 'agy' }), 'Neon');
+});
+
+test('permission mode inheritance helpers distinguish follow-global vs independent override', () => {
+  assert.equal(resolveExplicitBotPermissionMode(undefined), '');
+  assert.equal(resolveExplicitBotPermissionMode({ permissionMode: 'ask', permissionModeInherited: true }), '');
+  assert.equal(resolveExplicitBotPermissionMode({ permissionMode: 'plan', permissionModeInherited: false }), 'plan');
+  assert.equal(resolveExplicitBotPermissionMode({ permissionMode: 'auto' }), 'auto');
+  assert.equal(resolveExplicitBotPermissionMode({ permissionMode: undefined, permissionModeInherited: false }), '');
+
+  assert.equal(resolveGlobalPermissionMode({ defaultPermissionMode: 'ask' }), 'ask');
+  assert.equal(resolveGlobalPermissionMode({ defaultPermissionMode: 'ask' }, ['auto', 'plan']), 'auto');
+  assert.equal(resolveGlobalPermissionMode(null, ALL_PERMISSION_MODES, 'plan'), 'plan');
+  assert.equal(resolveGlobalPermissionMode(null), 'auto');
+
+  assert.equal(clampBotPermissionModeSelection('', ['auto', 'plan']), '');
+  assert.equal(clampBotPermissionModeSelection('  ', ['auto', 'plan']), '');
+  assert.equal(clampBotPermissionModeSelection('ask', ['auto', 'plan']), 'auto');
+  assert.equal(clampBotPermissionModeSelection('plan', ['auto', 'plan']), 'plan');
+
+  // Inherited bot tracks global setting dynamically
+  assert.equal(
+    resolveEffectiveBotPermissionMode(
+      { permissionMode: 'auto', permissionModeInherited: true },
+      { defaultPermissionMode: 'ask' },
+      ALL_PERMISSION_MODES,
+    ),
+    'ask',
+  );
+  // Inherited bot clamps global setting to harness capabilities
+  assert.equal(
+    resolveEffectiveBotPermissionMode(
+      { permissionMode: 'auto', permissionModeInherited: true },
+      { defaultPermissionMode: 'ask' },
+      ['auto', 'plan'],
+    ),
+    'auto',
+  );
+  // Independent override ignores global setting
+  assert.equal(
+    resolveEffectiveBotPermissionMode(
+      { permissionMode: 'plan', permissionModeInherited: false },
+      { defaultPermissionMode: 'auto' },
+      ALL_PERMISSION_MODES,
+    ),
+    'plan',
+  );
 });
 

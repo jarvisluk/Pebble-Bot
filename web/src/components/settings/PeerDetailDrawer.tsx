@@ -11,6 +11,7 @@ import {
   addNodeWorkspace,
   fetchNodeWorkspaces,
   removeNodeWorkspace,
+  updateNodeWorkspacePolicy,
 } from '../../lib/apiMesh';
 import { translate } from '../../lib/i18n';
 import {
@@ -89,16 +90,20 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   const canEditWorkspaces = canEditPeerWorkspaces(peer);
 
   const [fetchedWorkspaces, setFetchedWorkspaces] = useState<NodeAuthorizedWorkspace[] | null>(null);
+  const [fetchedRestrictWorkspaces, setFetchedRestrictWorkspaces] = useState<boolean | null>(null);
   const [wsLoading, setWsLoading] = useState(false);
   const [wsBusy, setWsBusy] = useState(false);
+  const [policyBusy, setPolicyBusy] = useState(false);
   const [wsError, setWsError] = useState('');
   const [newPath, setNewPath] = useState('');
 
   useEffect(() => {
     setFetchedWorkspaces(null);
+    setFetchedRestrictWorkspaces(null);
     setWsError('');
     setNewPath('');
     setWsBusy(false);
+    setPolicyBusy(false);
 
     if (!peerId || !canEditWorkspaces) {
       setWsLoading(false);
@@ -114,6 +119,9 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
       .then((res) => {
         if (!active) return;
         setFetchedWorkspaces(Array.isArray(res.workspaces) ? res.workspaces : []);
+        setFetchedRestrictWorkspaces(
+          typeof res.restrictWorkspaces === 'boolean' ? res.restrictWorkspaces : null,
+        );
         setWsError('');
       })
       .catch((err: unknown) => {
@@ -162,13 +170,42 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   const fallbackList = fallbackAuthorizedWorkspaces(peer.workspaces);
   const workspaces: NodeAuthorizedWorkspace[] =
     canEditWorkspaces && fetchedWorkspaces !== null ? fetchedWorkspaces : fallbackList;
+  const restrictWorkspaces =
+    canEditWorkspaces && fetchedRestrictWorkspaces !== null
+      ? fetchedRestrictWorkspaces
+      : Boolean(peer.restrictWorkspaces);
 
   const targetPeerId = peer.isSelf ? undefined : peer.id;
+
+  const handleToggleRestrictWorkspaces = async () => {
+    if (busy || wsBusy || policyBusy || !canEditWorkspaces) return;
+    const next = !restrictWorkspaces;
+    setPolicyBusy(true);
+    setWsError('');
+    try {
+      const res = await updateNodeWorkspacePolicy(next, targetPeerId);
+      setFetchedRestrictWorkspaces(
+        typeof res.restrictWorkspaces === 'boolean' ? res.restrictWorkspaces : next,
+      );
+      if (Array.isArray(res.workspaces)) {
+        setFetchedWorkspaces(res.workspaces);
+      }
+      onToast?.(t('saved'));
+      await onWorkspacesChanged?.();
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'unauthorized') {
+        setWsError(err.message);
+        onToast?.(err.message);
+      }
+    } finally {
+      setPolicyBusy(false);
+    }
+  };
 
   const handleAddWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newPath.trim();
-    if (!trimmed || busy || wsBusy || !canEditWorkspaces) return;
+    if (!trimmed || busy || wsBusy || policyBusy || !canEditWorkspaces) return;
     setWsBusy(true);
     setWsError('');
     try {
@@ -177,6 +214,9 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
         setFetchedWorkspaces(res.workspaces);
       } else if (res.workspace) {
         setFetchedWorkspaces([...workspaces, res.workspace]);
+      }
+      if (typeof res.restrictWorkspaces === 'boolean') {
+        setFetchedRestrictWorkspaces(res.restrictWorkspaces);
       }
       setNewPath('');
       onToast?.(t('saved'));
@@ -192,7 +232,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   };
 
   const executeRemoveWorkspace = async (ws: NodeAuthorizedWorkspace) => {
-    if (busy || wsBusy || !canEditWorkspaces) return;
+    if (busy || wsBusy || policyBusy || !canEditWorkspaces) return;
     setWsBusy(true);
     setWsError('');
     try {
@@ -201,6 +241,9 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
         setFetchedWorkspaces(res.workspaces);
       } else {
         setFetchedWorkspaces(workspaces.filter((item) => item.id !== ws.id));
+      }
+      if (typeof res.restrictWorkspaces === 'boolean') {
+        setFetchedRestrictWorkspaces(res.restrictWorkspaces);
       }
       onToast?.(t('saved'));
       await onWorkspacesChanged?.();
@@ -219,7 +262,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   };
 
   const handleRemoveWorkspace = (ws: NodeAuthorizedWorkspace) => {
-    if (ws.projectId || busy || wsBusy || !canEditWorkspaces) return;
+    if (ws.projectId || busy || wsBusy || policyBusy || !canEditWorkspaces) return;
     const displayPath = workspaceDisplayLabel(ws);
     if (onConfirm) {
       onConfirm({
@@ -380,6 +423,32 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
 
           {isHostDevice && (
             <div className="dev-drawer-sec peer-ws-sec">
+              <div className="peer-ws-policy">
+                <div className="peer-ws-policy-row">
+                  <div className="peer-ws-policy-main">
+                    <label htmlFor={`peer-ws-restrict-${peer.id}`} className="peer-ws-policy-title">
+                      {t('peerWorkspaceRestrictTitle')}
+                    </label>
+                    <div className={`peer-ws-policy-status${restrictWorkspaces ? ' is-on' : ''}`}>
+                      {restrictWorkspaces
+                        ? t('peerWorkspaceRestrictOnSummary')
+                        : t('peerWorkspaceRestrictOffSummary')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    id={`peer-ws-restrict-${peer.id}`}
+                    role="switch"
+                    aria-checked={restrictWorkspaces}
+                    aria-label={t('peerWorkspaceRestrictTitle')}
+                    className={`sw peer-ws-policy-sw${restrictWorkspaces ? ' on' : ''}`}
+                    disabled={!canEditWorkspaces || busy || wsBusy || policyBusy}
+                    onClick={() => void handleToggleRestrictWorkspaces()}
+                  />
+                </div>
+                <div className="set-card-desc">{t('peerWorkspaceRestrictHint')}</div>
+              </div>
+
               <div className="dev-drawer-lbl">{t('peerAuthorizedFoldersTitle')}</div>
               <div className="set-card-desc">
                 {canEditWorkspaces ? t('peerAuthorizedFoldersHint') : t('peerAuthorizedFolderOfflineHint')}
@@ -420,7 +489,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
                           <button
                             type="button"
                             className={`mp${isSyncedProject ? '' : ' bad'} peer-ws-rm`}
-                            disabled={busy || wsBusy || isSyncedProject}
+                            disabled={busy || wsBusy || policyBusy || isSyncedProject}
                             title={isSyncedProject ? t('peerAuthorizedFolderBoundHint') : t('peerAuthorizedFolderRemoveBtn')}
                             onClick={() => handleRemoveWorkspace(ws)}
                           >
@@ -443,7 +512,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
                     aria-label={t('peerAuthorizedFolderPathPlaceholder')}
                     placeholder={t('peerAuthorizedFolderPathPlaceholder')}
                     value={newPath}
-                    disabled={busy || wsBusy}
+                    disabled={busy || wsBusy || policyBusy}
                     onChange={(e) => {
                       setNewPath(e.target.value);
                       if (wsError) setWsError('');
@@ -452,7 +521,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
                   <button
                     type="submit"
                     className="btn go peer-ws-add-btn"
-                    disabled={busy || wsBusy || !newPath.trim()}
+                    disabled={busy || wsBusy || policyBusy || !newPath.trim()}
                   >
                     {t('peerAuthorizedFolderAddBtn')}
                   </button>

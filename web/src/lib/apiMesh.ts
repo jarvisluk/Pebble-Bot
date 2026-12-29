@@ -53,10 +53,10 @@ export async function fetchNodeWorkspaces(
 export async function addNodeWorkspace(
   path: string,
   opts?: { peerId?: string; name?: string },
-): Promise<{ workspace: NodeAuthorizedWorkspace; workspaces: NodeAuthorizedWorkspace[] }> {
+): Promise<{ workspace: NodeAuthorizedWorkspace; workspaces: NodeAuthorizedWorkspace[]; restrictWorkspaces?: boolean }> {
   const trimmedName = opts?.name?.trim();
   const body = trimmedName ? { path, name: trimmedName } : { path };
-  return api<{ workspace: NodeAuthorizedWorkspace; workspaces: NodeAuthorizedWorkspace[] }>(
+  return api<{ workspace: NodeAuthorizedWorkspace; workspaces: NodeAuthorizedWorkspace[]; restrictWorkspaces?: boolean }>(
     `/api/node/workspaces${buildPeerQuery(opts?.peerId)}`,
     { method: 'POST', body },
   );
@@ -65,9 +65,19 @@ export async function addNodeWorkspace(
 export async function removeNodeWorkspace(
   id: string,
   peerId?: string,
-): Promise<{ ok: boolean; workspaces: NodeAuthorizedWorkspace[] }> {
-  return api<{ ok: boolean; workspaces: NodeAuthorizedWorkspace[] }>(
+): Promise<{ ok: boolean; workspaces: NodeAuthorizedWorkspace[]; restrictWorkspaces?: boolean }> {
+  return api<{ ok: boolean; workspaces: NodeAuthorizedWorkspace[]; restrictWorkspaces?: boolean }>(
     `/api/node/workspaces/${encodeURIComponent(id)}${buildPeerQuery(peerId)}`,
     { method: 'DELETE' },
+  );
+}
+
+export async function updateNodeWorkspacePolicy(
+  restrictWorkspaces: boolean,
+  peerId?: string,
+): Promise<NodeWorkspacesResponse> {
+  return api<NodeWorkspacesResponse>(
+    `/api/node/workspaces/policy${buildPeerQuery(peerId)}`,
+    { method: 'PUT', body: { restrictWorkspaces } },
   );
 }

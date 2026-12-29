@@ -330,7 +330,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                     const nextVal = e.target.value as PermissionMode;
                     if (nextVal === defaultPermMode) return;
                     setDefaultPermMode(nextVal);
-                    void saveSettingsPatch({ defaultPermissionMode: nextVal });
+                    void saveSettingsPatch({ defaultPermissionMode: nextVal }, true);
                   }}
                 >
                   {ALL_PERMISSION_MODES.map((m) => (
@@ -341,7 +341,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                 </select>
               </div>
             </section>
-            <p className="set-group-ft">{t('permDefaultModeDesc')}</p>
+            <p className="set-group-ft">{t('permGlobalModeDesc')}</p>
           </div>
 
           <div className="set-group">

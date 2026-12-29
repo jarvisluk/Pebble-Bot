@@ -9,6 +9,7 @@ import {
   addNodeWorkspace,
   fetchNodeWorkspaces,
   removeNodeWorkspace,
+  updateNodeWorkspacePolicy,
 } from './apiMesh.ts';
 import { I18N, SUPPORTED_LANGS, translate } from './i18n.ts';
 import { classifyI18nKey } from './i18nNamespaces.ts';
@@ -53,6 +54,7 @@ const states = [];
 let stateIdx = 0;
 let pendingEffects = [];
 let activeCleanups = [];
+let idCounter = 0;
 
 export const Fragment = Symbol.for('test.fragment');
 
@@ -62,11 +64,13 @@ export function __resetHarness() {
   states.length = 0;
   stateIdx = 0;
   pendingEffects = [];
+  idCounter = 0;
 }
 
 export function __beginRender() {
   stateIdx = 0;
   pendingEffects = [];
+  idCounter = 0;
 }
 
 export function __flushEffects() {
@@ -89,6 +93,30 @@ export function useState(init) {
   return [states[idx], setState];
 }
 
+export function useRef(init) {
+  const idx = stateIdx++;
+  if (!(idx in states)) {
+    states[idx] = { current: init };
+  }
+  return states[idx];
+}
+
+export function useMemo(fn) {
+  return fn();
+}
+
+export function useCallback(fn) {
+  return fn;
+}
+
+export function useId() {
+  return 'shim-id-' + (++idCounter);
+}
+
+export function memo(fn) {
+  return fn;
+}
+
 export function useEffect(fn) {
   pendingEffects.push(fn);
 }
@@ -100,7 +128,7 @@ export function createElement(type, props, ...children) {
   return { type, props: p };
 }
 
-export default { Fragment, useState, useEffect, createElement };
+export default { Fragment, memo, useState, useRef, useMemo, useCallback, useId, useEffect, createElement };
 `;
 
 async function loadComponentModule(relPath, opts = {}) {
@@ -116,6 +144,14 @@ async function loadComponentModule(relPath, opts = {}) {
         }));
         build.onLoad({ filter: /.*/, namespace: 'empty-css' }, () => ({
           contents: '',
+          loader: 'js',
+        }));
+        build.onResolve({ filter: /\.svg(?:\?.*)?$/ }, (args) => ({
+          path: args.path,
+          namespace: 'raw-svg',
+        }));
+        build.onLoad({ filter: /.*/, namespace: 'raw-svg' }, () => ({
+          contents: 'export default "<svg></svg>";',
           loader: 'js',
         }));
       },
@@ -238,6 +274,10 @@ test('all 17 workspace-auth and authorized-folders i18n keys exist across all 9 
     'peerAuthorizedFolderBoundHint',
     'peerAuthorizedFolderOfflineHint',
     'peerAuthorizedFolderMissingBadge',
+    'peerWorkspaceRestrictTitle',
+    'peerWorkspaceRestrictOffSummary',
+    'peerWorkspaceRestrictOnSummary',
+    'peerWorkspaceRestrictHint',
   ];
   const approvalKeys = [
     'permKind_workspace_auth',
@@ -246,6 +286,10 @@ test('all 17 workspace-auth and authorized-folders i18n keys exist across all 9 
     'approvalWorkspaceTaskLabel',
     'approvalWorkspaceAllowOnce',
     'approvalWorkspaceAllowAlways',
+    'permDefaultMode',
+    'permGlobalModeDesc',
+    'permModeFollowGlobal',
+    'permModeFollowGlobalShort',
   ];
 
   for (const k of peerKeys) {
@@ -262,7 +306,14 @@ test('all 17 workspace-auth and authorized-folders i18n keys exist across all 9 
     }
     const rendered = translate(loc, 'peerAuthorizedFolderRemoveConfirm', { path: '~/codespace' });
     assert.ok(rendered.includes('~/codespace'), `${loc} confirm string must interpolate {path}`);
+    const followRendered = translate(loc, 'permModeFollowGlobal', { mode: translate(loc, 'permMode_auto') });
+    assert.ok(
+      followRendered.includes(translate(loc, 'permMode_auto')),
+      `${loc} permModeFollowGlobal must interpolate {mode}`,
+    );
   }
+  assert.equal(translate('en', 'permDefaultMode'), 'Global permission mode');
+  assert.equal(translate('zh-CN', 'permDefaultMode'), '全局权限模式');
 });
 
 test('apiMesh node workspace APIs issue expected URLs, methods, bodies, and error details', async (t) => {
@@ -280,6 +331,16 @@ test('apiMesh node workspace APIs issue expected URLs, methods, bodies, and erro
         workspace: { id: 'ws-new', name: 'codespace', path: '/Users/alice/codespace', displayPath: '~/codespace', exists: true },
         workspaces: [
           { id: 'ws-new', name: 'codespace', path: '/Users/alice/codespace', displayPath: '~/codespace', exists: true },
+        ],
+      });
+    }
+    if ((init.method || 'GET') === 'PUT') {
+      const parsed = JSON.parse(init.body);
+      return makeJsonResponse({
+        homeDir: '/Users/alice',
+        restrictWorkspaces: Boolean(parsed.restrictWorkspaces),
+        workspaces: [
+          { id: 'ws-1', name: 'codespace', path: '/Users/alice/codespace', displayPath: '~/codespace', exists: true },
         ],
       });
     }
@@ -320,6 +381,18 @@ test('apiMesh node workspace APIs issue expected URLs, methods, bodies, and erro
 
   await removeNodeWorkspace('ws-local');
   assert.equal(calls[5].url, '/api/node/workspaces/ws-local');
+
+  const policyRemote = await updateNodeWorkspacePolicy(true, 'peer/mac mini');
+  assert.equal(policyRemote.restrictWorkspaces, true);
+  assert.equal(calls[6].url, '/api/node/workspaces/policy?peerId=peer%2Fmac%20mini');
+  assert.equal(calls[6].method, 'PUT');
+  assert.deepEqual(JSON.parse(calls[6].body), { restrictWorkspaces: true });
+
+  const policyLocal = await updateNodeWorkspacePolicy(false);
+  assert.equal(policyLocal.restrictWorkspaces, false);
+  assert.equal(calls[7].url, '/api/node/workspaces/policy');
+  assert.equal(calls[7].method, 'PUT');
+  assert.deepEqual(JSON.parse(calls[7].body), { restrictWorkspaces: false });
 
   await assert.rejects(
     () => removeNodeWorkspace('ws-bound', 'mac-mini'),
@@ -549,6 +622,10 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
       isNewerVersion: () => false,
     }),
   );
+  assert.ok(offlineHtml.includes('目录限制'));
+  assert.ok(offlineHtml.includes('不设限（跟随权限模式）'));
+  assert.ok(offlineHtml.includes('role="switch"'));
+  assert.ok(offlineHtml.includes('aria-checked="false"'));
   assert.ok(offlineHtml.includes('授权目录'));
   assert.ok(offlineHtml.includes('设备离线，上线后可修改授权目录'));
   assert.ok(offlineHtml.includes('~/pebble'));
@@ -559,18 +636,73 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
   assert.ok(!offlineHtml.includes('peer-ws-form'), 'offline drawer must not render add form');
   assert.ok(!offlineHtml.includes('peer-ws-rm'), 'offline drawer must not render remove buttons');
 
-  // 2. Online device interactive flow (fetch, add, confirm-remove, and 409 bound error)
+  const offlineRestrictedHtml = renderToStaticMarkup(
+    React.createElement(PeerDetailDrawer, {
+      peer: { ...offlinePeer, restrictWorkspaces: true },
+      autoIndex: 1,
+      autoTotal: 2,
+      selfVersion: '0.3.147',
+      selfCanUpdate: false,
+      busy: false,
+      lang: 'zh-CN',
+      onClose: () => {},
+      onMoveAutoPeer: () => {},
+      onChangeScheduleMode: () => {},
+      onOpenDesktopTarget: () => {},
+      onPullUpdate: () => {},
+      onRemovePeer: () => {},
+      isNewerVersion: () => false,
+    }),
+  );
+  assert.ok(offlineRestrictedHtml.includes('已开启限制（范围外目录将弹窗审批）'));
+  assert.ok(offlineRestrictedHtml.includes('aria-checked="true"'));
+
+  const clientOnlyHtml = renderToStaticMarkup(
+    React.createElement(PeerDetailDrawer, {
+      peer: { ...offlinePeer, id: 'iphone', scheduleMode: 'client_only', online: true },
+      autoIndex: -1,
+      autoTotal: 1,
+      selfVersion: '0.3.147',
+      selfCanUpdate: false,
+      busy: false,
+      lang: 'en',
+      onClose: () => {},
+      onMoveAutoPeer: () => {},
+      onChangeScheduleMode: () => {},
+      onOpenDesktopTarget: () => {},
+      onPullUpdate: () => {},
+      onRemovePeer: () => {},
+      isNewerVersion: () => false,
+    }),
+  );
+  assert.ok(!clientOnlyHtml.includes('Directory Restriction'), 'client_only peer must not render Directory Restriction');
+
+  // 2. Online device interactive flow (fetch, toggle policy, add, confirm-remove, and 409 bound error)
   let serverWorkspaces = [
     { id: 'ws-1', name: 'codespace', path: '/Users/alice/codespace', displayPath: '~/codespace', exists: true },
     { id: 'ws-proj', name: 'bot-hub', path: '/Users/alice/bot-hub', displayPath: '~/bot-hub', projectId: 'bot-hub', exists: true },
     { id: 'ws-race-bound', name: 'race-bound', path: '/Users/alice/race', displayPath: '~/race', exists: true },
   ];
+  let serverRestrictWorkspaces = false;
   const fetchCalls = [];
   stubGlobal(t, 'fetch', async (url, init = {}) => {
     const method = init.method || 'GET';
     fetchCalls.push({ url, method, body: init.body });
     if (method === 'GET' && url === '/api/node/workspaces?peerId=mac-mini') {
-      return makeJsonResponse({ homeDir: '/Users/alice', workspaces: serverWorkspaces });
+      return makeJsonResponse({
+        homeDir: '/Users/alice',
+        restrictWorkspaces: serverRestrictWorkspaces,
+        workspaces: serverWorkspaces,
+      });
+    }
+    if (method === 'PUT' && url === '/api/node/workspaces/policy?peerId=mac-mini') {
+      const parsed = JSON.parse(init.body);
+      serverRestrictWorkspaces = Boolean(parsed.restrictWorkspaces);
+      return makeJsonResponse({
+        homeDir: '/Users/alice',
+        restrictWorkspaces: serverRestrictWorkspaces,
+        workspaces: serverWorkspaces,
+      });
     }
     if (method === 'POST' && url === '/api/node/workspaces?peerId=mac-mini') {
       const parsed = JSON.parse(init.body);
@@ -640,22 +772,42 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
   assert.equal(fetchCalls.length, 1);
   assert.equal(fetchCalls[0].url, '/api/node/workspaces?peerId=mac-mini');
 
-  // Re-render with fetched workspaces
+  // Re-render with fetched workspaces & toggle directory restriction switch
   drawerMod.__beginRender();
   const tree1 = drawerMod.PeerDetailDrawer(props);
-  const rmButtons = collectNodes(tree1, (n) => n.type === 'button' && String(n.props.className || '').includes('peer-ws-rm'));
+  const policySwitch = collectNodes(tree1, (n) => n.type === 'button' && n.props.role === 'switch')[0];
+  assert.ok(policySwitch, 'online drawer should render directory restriction switch');
+  assert.equal(policySwitch.props['aria-checked'], false);
+  assert.equal(policySwitch.props.disabled, false);
+  policySwitch.props.onClick();
+  await waitFor(() => refreshCount === 1);
+  assert.ok(
+    fetchCalls.some(
+      (c) =>
+        c.method === 'PUT' &&
+        c.url === '/api/node/workspaces/policy?peerId=mac-mini' &&
+        JSON.parse(c.body).restrictWorkspaces === true,
+    ),
+  );
+  drawerMod.__beginRender();
+  const treeAfterPolicy = drawerMod.PeerDetailDrawer(props);
+  const policySwitchAfter = collectNodes(treeAfterPolicy, (n) => n.type === 'button' && n.props.role === 'switch')[0];
+  assert.equal(policySwitchAfter.props['aria-checked'], true);
+  assert.ok(textContentOf(treeAfterPolicy).includes(translate('en', 'peerWorkspaceRestrictOnSummary')));
+
+  const rmButtons = collectNodes(treeAfterPolicy, (n) => n.type === 'button' && String(n.props.className || '').includes('peer-ws-rm'));
   assert.equal(rmButtons.length, 3);
   assert.equal(rmButtons[0].props.disabled, false, 'general folder should be removable');
   assert.equal(rmButtons[1].props.disabled, true, 'synced project folder must disable remove');
 
   // Add a folder via form
-  const input = collectNodes(tree1, (n) => n.type === 'input' && String(n.props.className || '').includes('peer-ws-input'))[0];
+  const input = collectNodes(treeAfterPolicy, (n) => n.type === 'input' && String(n.props.className || '').includes('peer-ws-input'))[0];
   input.props.onChange({ target: { value: '~/work' } });
   drawerMod.__beginRender();
   const tree2 = drawerMod.PeerDetailDrawer(props);
   const form = collectNodes(tree2, (n) => n.type === 'form' && n.props.className === 'peer-ws-form')[0];
   form.props.onSubmit({ preventDefault() {} });
-  await waitFor(() => refreshCount === 1);
+  await waitFor(() => refreshCount === 2);
   assert.ok(fetchCalls.some((c) => c.method === 'POST' && c.url === '/api/node/workspaces?peerId=mac-mini'));
 
   // Remove general folder via confirmation dialog
@@ -667,7 +819,7 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
   assert.equal(confirms.length, 1);
   assert.ok(confirms[0].text.includes('~/codespace'));
   await confirms[0].onOk();
-  assert.equal(refreshCount, 2);
+  assert.equal(refreshCount, 3);
   assert.ok(fetchCalls.some((c) => c.method === 'DELETE' && c.url === '/api/node/workspaces/ws-1?peerId=mac-mini'));
 
   // Attempt removing a folder that returns 409 workspace_bound_to_project
@@ -682,4 +834,232 @@ test('PeerDetailDrawer renders offline read-only fallback and online add/remove/
     toasts.includes(translate('en', 'peerAuthorizedFolderBoundHint')),
     '409 workspace_bound_to_project should toast bound hint',
   );
+});
+
+test('ModelsTab, CreateBotModal, ChatSettingsPopover, and ChatComposer handle global/follow-global permission mode', async () => {
+  const settings = {
+    defaultHarness: 'claude',
+    defaultModel: 'claude-sonnet-4-6',
+    defaultPermissionMode: 'ask',
+    harnesses: [
+      { id: 'claude', label: 'Claude Code', installed: true, permissions: { modes: ['auto', 'ask', 'plan'] } },
+    ],
+  };
+
+  // 1. ModelsTab renders Global permission mode label and immediate-apply description
+  const { ModelsTab } = await loadComponentModule('components/settings/ModelsTab.tsx');
+  const modelsHtml = renderToStaticMarkup(
+    React.createElement(ModelsTab, {
+      active: true,
+      subTab: 'routing',
+      onSubTabChange: () => {},
+      harnessScope: 'all',
+      onHarnessScopeChange: () => {},
+      showDeveloperSettings: false,
+      strictHarnessIsolation: false,
+      onStrictHarnessIsolationChange: async () => {},
+      bots: [],
+      settings,
+      models: { claude: ['claude-sonnet-4-6'] },
+      lang: 'zh-CN',
+      onToast: () => {},
+      onSettingsUpdated: () => {},
+      onReloadBots: async () => {},
+      onLoadModels: async () => [],
+      onDirtyChange: () => {},
+      onSavingChange: () => {},
+      saveRef: { current: null },
+      resetRef: { current: null },
+    }),
+  );
+  assert.ok(modelsHtml.includes('全局权限模式'));
+  assert.ok(modelsHtml.includes('对所有「跟随全局」的 Bot（本地及远端执行）立即生效'));
+
+  // 2. CreateBotModal defaults permission mode to "" (Follow global)
+  const { CreateBotModal } = await loadComponentModule('components/CreateBotModal.tsx');
+  const createHtml = renderToStaticMarkup(
+    React.createElement(CreateBotModal, {
+      open: true,
+      bots: [],
+      settings,
+      models: { claude: ['claude-sonnet-4-6'] },
+      lang: 'zh-CN',
+      onClose: () => {},
+      onCreated: async () => {},
+      onLoadModels: async () => [],
+    }),
+  );
+  assert.ok(createHtml.includes('<option value="" selected="">跟随全局（当前：受控审批）</option>'));
+
+  // 3. ChatSettingsPopover shows Follow global selected when permissionModeInherited=true, and explicit override when false
+  const { ChatSettingsPopover } = await loadComponentModule('components/chat/ChatSettingsPopover.tsx');
+  const inheritedBot = {
+    id: 'bot-1',
+    name: 'Coder',
+    harness: 'claude',
+    model: 'claude-sonnet-4-6',
+    modelInherited: true,
+    permissionMode: 'ask',
+    permissionModeInherited: true,
+  };
+  const popInheritedHtml = renderToStaticMarkup(
+    React.createElement(ChatSettingsPopover, {
+      open: true,
+      activeBot: inheritedBot,
+      settings,
+      harnesses: settings.harnesses,
+      models: { claude: ['claude-sonnet-4-6'] },
+      lang: 'en',
+      anchorRef: { current: null },
+      onUpdateBotRuntime: async () => true,
+      onClose: () => {},
+    }),
+  );
+  assert.ok(popInheritedHtml.includes('<option value="" selected="">Follow global (Supervised)</option>'));
+
+  const overriddenBot = {
+    ...inheritedBot,
+    permissionMode: 'plan',
+    permissionModeInherited: false,
+  };
+  const popOverrideHtml = renderToStaticMarkup(
+    React.createElement(ChatSettingsPopover, {
+      open: true,
+      activeBot: overriddenBot,
+      settings,
+      harnesses: settings.harnesses,
+      models: { claude: ['claude-sonnet-4-6'] },
+      lang: 'en',
+      anchorRef: { current: null },
+      onUpdateBotRuntime: async () => true,
+      onClose: () => {},
+    }),
+  );
+  assert.ok(popOverrideHtml.includes('<option value="">Follow global (Supervised)</option>'));
+  assert.ok(popOverrideHtml.includes('<option value="plan" selected="">Plan</option>'));
+
+  // 4. ChatComposer reflects follow-global status and explicit override in trigger title/badge
+  const { ChatComposer } = await loadComponentModule('components/chat/ChatComposer.tsx');
+  const baseComposerProps = {
+    composerWrapRef: { current: null },
+    fileInputRef: { current: null },
+    inputRef: { current: null },
+    acRef: { current: null },
+    inDesktopSidebar: false,
+    settings,
+    harnesses: settings.harnesses,
+    models: { claude: ['claude-sonnet-4-6'] },
+    lang: 'en',
+    draft: '',
+    dragging: false,
+    attachments: [],
+    canSend: false,
+    stopMode: false,
+    availableModes: ['auto', 'ask', 'plan'],
+    modeBusy: false,
+    acContext: null,
+    acOpen: false,
+    acIndex: 0,
+    acListLen: 0,
+    canChangeMode: true,
+    filteredCommands: [],
+    mentionItems: [],
+    onSetDraft: () => {},
+    onSetCursorPos: () => {},
+    onSetDragging: () => {},
+    onSetAcDismissed: () => {},
+    onSetAcIndex: () => {},
+    onUploadFiles: () => {},
+    onRemoveAttachment: () => {},
+    onSend: async () => {},
+    onSwitchMode: async () => {},
+    onUpdateBotRuntime: async () => true,
+    onApplySlashCommand: () => {},
+    onApplyMention: () => {},
+  };
+
+  const composerFollowHtml = renderToStaticMarkup(
+    React.createElement(ChatComposer, {
+      ...baseComposerProps,
+      activeBot: inheritedBot,
+      currentMode: 'ask',
+    }),
+  );
+  assert.ok(composerFollowHtml.includes('Permission mode: Follow global (Supervised)'));
+
+  const composerOverrideHtml = renderToStaticMarkup(
+    React.createElement(ChatComposer, {
+      ...baseComposerProps,
+      activeBot: { ...inheritedBot, permissionMode: 'auto', permissionModeInherited: false },
+      currentMode: 'auto',
+    }),
+  );
+  assert.ok(composerOverrideHtml.includes('Permission mode: Full access'));
+  assert.ok(composerOverrideHtml.includes('composer-plan-tag'));
+
+  // 5. Interactive ChatSettingsPopover: switch override -> Follow global sends permissionMode: ""
+  const popMod = await loadComponentModule('components/chat/ChatSettingsPopover.tsx', { useShim: true });
+  popMod.__resetHarness();
+  const patches = [];
+  let closed = 0;
+  const popProps = {
+    open: true,
+    activeBot: overriddenBot,
+    settings,
+    harnesses: settings.harnesses,
+    models: { claude: ['claude-sonnet-4-6'] },
+    lang: 'en',
+    anchorRef: { current: null },
+    onUpdateBotRuntime: async (botId, patch) => {
+      patches.push({ botId, patch });
+      return true;
+    },
+    onClose: () => { closed += 1; },
+  };
+  popMod.__beginRender();
+  const popTree1 = popMod.ChatSettingsPopover(popProps);
+  const permSelect1 = collectNodes(
+    popTree1,
+    (n) => n.type === 'select' && collectNodes(n, (c) => c.type === 'option' && c.props.value === 'plan').length > 0,
+  )[0];
+  assert.ok(permSelect1, 'permission mode select should render');
+  assert.equal(permSelect1.props.value, 'plan');
+  permSelect1.props.onChange({ target: { value: '' } });
+
+  popMod.__beginRender();
+  const popTree2 = popMod.ChatSettingsPopover(popProps);
+  const doneBtn = collectNodes(
+    popTree2,
+    (n) => n.type === 'button' && n.props['data-testid'] === 'chatSettings.done',
+  )[0];
+  assert.ok(doneBtn, 'done button should render');
+  doneBtn.props.onClick();
+  await waitFor(() => patches.length === 1);
+  assert.deepEqual(patches[0], { botId: 'bot-1', patch: { permissionMode: '' } });
+  assert.equal(closed, 1);
+
+  // 6. Interactive ChatSettingsPopover: switch Follow global -> explicit 'auto' sends permissionMode: 'auto'
+  popMod.__resetHarness();
+  patches.length = 0;
+  closed = 0;
+  const inheritProps = { ...popProps, activeBot: inheritedBot };
+  popMod.__beginRender();
+  const popTree3 = popMod.ChatSettingsPopover(inheritProps);
+  const permSelect3 = collectNodes(
+    popTree3,
+    (n) => n.type === 'select' && collectNodes(n, (c) => c.type === 'option' && c.props.value === 'plan').length > 0,
+  )[0];
+  assert.equal(permSelect3.props.value, '');
+  permSelect3.props.onChange({ target: { value: 'auto' } });
+
+  popMod.__beginRender();
+  const popTree4 = popMod.ChatSettingsPopover(inheritProps);
+  const doneBtn2 = collectNodes(
+    popTree4,
+    (n) => n.type === 'button' && n.props['data-testid'] === 'chatSettings.done',
+  )[0];
+  doneBtn2.props.onClick();
+  await waitFor(() => patches.length === 1);
+  assert.deepEqual(patches[0], { botId: 'bot-1', patch: { permissionMode: 'auto' } });
+  assert.equal(closed, 1);
 });

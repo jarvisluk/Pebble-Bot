@@ -1,7 +1,8 @@
 import '../../styles/features/chat-model-menu.css';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { BotStatus, HarnessInfo, ModelOptionDescriptor, PermissionMode, ResolvedLang, SettingsData } from '../../types';
+import type { BotPermissionModeValue, BotStatus, HarnessInfo, ModelOptionDescriptor, ResolvedLang, SettingsData } from '../../types';
 import {
+  clampBotPermissionModeSelection,
   clampPermissionMode,
   ensureThinkingOptionDescriptors,
   formatThinkingLevelLabel,
@@ -14,6 +15,8 @@ import {
   resolveActiveThinkingOption,
   resolveEffectiveHarnessDefaultModel,
   resolveExplicitBotModel,
+  resolveExplicitBotPermissionMode,
+  resolveGlobalPermissionMode,
   resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
 } from '../../lib/composerModel';
@@ -25,7 +28,7 @@ export interface BotRuntimePatch {
   harness?: string;
   model?: string;
   modelOptions?: Record<string, string>;
-  permissionMode?: PermissionMode;
+  permissionMode?: BotPermissionModeValue;
   workspaceSandbox?: boolean;
 }
 
@@ -39,6 +42,7 @@ interface ChatSettingsPopoverProps {
   lang: ResolvedLang;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   allowWorkspaceSandbox?: boolean;
+  allowFollowGlobalPermMode?: boolean;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   onUpdateBotRuntime: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
   onClose: () => void;
@@ -56,6 +60,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   lang,
   anchorRef,
   allowWorkspaceSandbox = true,
+  allowFollowGlobalPermMode = true,
   onLoadModels,
   onUpdateBotRuntime,
   onClose,
@@ -72,15 +77,20 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   const installed = useMemo(() => getInstalledHarnesses(settings), [settings]);
   const origHarness = (activeBot.harness || settings?.defaultHarness || installed[0]?.id || '').trim();
   const origModel = resolveExplicitBotModel(activeBot);
+  const origModes = useMemo(
+    () => resolveHarnessPermissionModes(origHarness, effectiveHarnesses),
+    [origHarness, effectiveHarnesses]
+  );
+  const origPermMode: BotPermissionModeValue = allowFollowGlobalPermMode
+    ? clampBotPermissionModeSelection(resolveExplicitBotPermissionMode(activeBot), origModes)
+    : clampPermissionMode(activeBot.permissionMode, origModes);
 
   const [draftHarness, setDraftHarness] = useState(origHarness);
   const [draftModel, setDraftModel] = useState(origModel);
   const [draftModelOptions, setDraftModelOptions] = useState<Record<string, string>>(() =>
     normalizeModelOptionsMap(activeBot.modelOptions)
   );
-  const [draftPermMode, setDraftPermMode] = useState<PermissionMode>(() =>
-    clampPermissionMode(activeBot.permissionMode, resolveHarnessPermissionModes(origHarness, effectiveHarnesses))
-  );
+  const [draftPermMode, setDraftPermMode] = useState<BotPermissionModeValue>(() => origPermMode);
   const [draftWorkspaceSandbox, setDraftWorkspaceSandbox] = useState(() => Boolean(activeBot.workspaceSandbox));
   const [saving, setSaving] = useState(false);
 
@@ -97,25 +107,25 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   useEffect(() => {
     if (!open) return;
     userTouchedDraftRef.current = false;
-    const origModes = resolveHarnessPermissionModes(origHarness, effectiveHarnesses);
     draftHarnessRef.current = origHarness;
     setDraftHarness(origHarness);
     setDraftModel(origModel);
     setDraftModelOptions(normalizeModelOptionsMap(activeBot.modelOptions));
-    setDraftPermMode(clampPermissionMode(activeBot.permissionMode, origModes));
+    setDraftPermMode(origPermMode);
     setDraftWorkspaceSandbox(Boolean(activeBot.workspaceSandbox));
     setSaving(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeBot.id]);
 
-  // Respect late origHarness/origModel updates while open before user interaction,
+  // Respect late origHarness/origModel/origPermMode updates while open before user interaction,
   // without clobbering edits once the user interacts.
   useEffect(() => {
     if (!open || userTouchedDraftRef.current) return;
     draftHarnessRef.current = origHarness;
     setDraftHarness((prev) => (prev === origHarness ? prev : origHarness));
     setDraftModel((prev) => (prev === origModel ? prev : origModel));
-  }, [open, origHarness, origModel]);
+    setDraftPermMode((prev) => (prev === origPermMode ? prev : origPermMode));
+  }, [open, origHarness, origModel, origPermMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -212,21 +222,25 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
       draftHarnessRef.current = cleanHarness;
       setDraftHarness(cleanHarness);
       const nextModes = resolveHarnessPermissionModes(cleanHarness, effectiveHarnesses);
-      setDraftPermMode((cur) => clampPermissionMode(cur, nextModes));
+      setDraftPermMode((cur) =>
+        allowFollowGlobalPermMode
+          ? clampBotPermissionModeSelection(cur, nextModes)
+          : clampPermissionMode(cur, nextModes)
+      );
       if (!harnessSupportsNativeSandbox(cleanHarness, effectiveHarnesses)) {
         setDraftWorkspaceSandbox(false);
       }
       setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, cleanHarness, effectiveHarnesses));
     },
-    [effectiveHarnesses]
+    [allowFollowGlobalPermMode, effectiveHarnesses]
   );
 
   const handleConfirm = async (nextHarness: string, nextModel: string) => {
     if (saving) return;
-    const origModes = resolveHarnessPermissionModes(origHarness, effectiveHarnesses);
-    const origPerm = clampPermissionMode(activeBot.permissionMode, origModes);
     const nextModes = resolveHarnessPermissionModes(nextHarness, effectiveHarnesses);
-    const nextPerm = clampPermissionMode(draftPermMode, nextModes);
+    const nextPerm: BotPermissionModeValue = allowFollowGlobalPermMode
+      ? clampBotPermissionModeSelection(draftPermMode, nextModes)
+      : clampPermissionMode(draftPermMode, nextModes);
     const nextOpts = normalizeModelOptionsMap(draftModelOptions);
     const origOpts = normalizeModelOptionsMap(activeBot.modelOptions);
     const patch: BotRuntimePatch = {};
@@ -242,7 +256,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     ) {
       patch.modelOptions = nextOpts;
     }
-    if (nextPerm !== origPerm) {
+    if (nextPerm !== origPermMode) {
       patch.permissionMode = nextPerm;
     }
     if (allowWorkspaceSandbox) {
@@ -339,26 +353,37 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
             </div>
           );
         })}
-        {draftAvailableModes.length > 1 && (
-          <div className="cset-opt-row">
-            <label htmlFor={permSelectId} className="cset-opt-lbl">
-              {t('permMode')}
-            </label>
-            <select
-              id={permSelectId}
-              className="cset-opt-sel"
-              value={draftPermMode}
-              disabled={saving}
-              onChange={(e) => setDraftPermMode(e.target.value as PermissionMode)}
-            >
-              {draftAvailableModes.map((m) => (
-                <option key={m} value={m}>
-                  {t(`permMode_${m}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        {draftAvailableModes.length > 1 && (() => {
+          const draftGlobalPermMode = resolveGlobalPermissionMode(settings, draftAvailableModes, activeBot.permissionMode);
+          return (
+            <div className="cset-opt-row">
+              <label htmlFor={permSelectId} className="cset-opt-lbl">
+                {t('permMode')}
+              </label>
+              <select
+                id={permSelectId}
+                className="cset-opt-sel"
+                value={draftPermMode}
+                disabled={saving}
+                onChange={(e) => {
+                  userTouchedDraftRef.current = true;
+                  setDraftPermMode(e.target.value as BotPermissionModeValue);
+                }}
+              >
+                {allowFollowGlobalPermMode && (
+                  <option value="">
+                    {t('permModeFollowGlobal', { mode: t(`permMode_${draftGlobalPermMode}`) })}
+                  </option>
+                )}
+                {draftAvailableModes.map((m) => (
+                  <option key={m} value={m}>
+                    {t(`permMode_${m}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          );
+        })()}
         {allowWorkspaceSandbox && (
           <div className="cset-opt-col">
             <div className="cset-opt-row">

@@ -1,4 +1,4 @@
-import type { BotStatus, HarnessInfo, ModelOptionDescriptor, PermissionMode, SessionContextConfig, SettingsData } from '../types';
+import type { BotPermissionModeValue, BotStatus, HarnessInfo, ModelOptionDescriptor, PermissionMode, SessionContextConfig, SettingsData } from '../types';
 
 export const ALL_PERMISSION_MODES: PermissionMode[] = ['auto', 'ask', 'plan'];
 export const THINKING_LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -970,6 +970,45 @@ export function clampPermissionMode(
   }
   if (firstValid !== undefined) return firstValid;
   return normalized || 'auto';
+}
+
+export function resolveExplicitBotPermissionMode(
+  bot?: Pick<BotStatus, 'permissionMode' | 'permissionModeInherited'> | null
+): BotPermissionModeValue {
+  if (!bot || bot.permissionModeInherited) return '';
+  return normalizePermissionMode(bot.permissionMode) || '';
+}
+
+export function resolveGlobalPermissionMode(
+  settings?: Pick<SettingsData, 'defaultPermissionMode'> | null,
+  availableModes: readonly PermissionMode[] = ALL_PERMISSION_MODES,
+  fallbackMode?: PermissionMode | string | null
+): PermissionMode {
+  return clampPermissionMode(settings?.defaultPermissionMode || fallbackMode || 'auto', availableModes);
+}
+
+export function clampBotPermissionModeSelection(
+  mode: BotPermissionModeValue | string | null | undefined,
+  availableModes: readonly PermissionMode[] = ALL_PERMISSION_MODES
+): BotPermissionModeValue {
+  const trimmed = fastTrim(mode);
+  if (!trimmed) return '';
+  return clampPermissionMode(trimmed, availableModes);
+}
+
+export function resolveEffectiveBotPermissionMode(
+  bot?: Pick<BotStatus, 'permissionMode' | 'permissionModeInherited'> | null,
+  settings?: Pick<SettingsData, 'defaultPermissionMode'> | null,
+  availableModes: readonly PermissionMode[] = ALL_PERMISSION_MODES
+): PermissionMode {
+  if (bot) {
+    if (bot.permissionModeInherited) {
+      return resolveGlobalPermissionMode(settings, availableModes, bot.permissionMode);
+    }
+    const explicit = normalizePermissionMode(bot.permissionMode);
+    if (explicit) return clampPermissionMode(explicit, availableModes);
+  }
+  return resolveGlobalPermissionMode(settings, availableModes);
 }
 
 export function resolveRoutineModelContext(params: {

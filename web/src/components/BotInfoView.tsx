@@ -3,13 +3,13 @@ import '../styles/features/stage-shell.css';
 import React, { useCallback, useEffect, useState } from 'react';
 import type {
   BotDetail,
+  BotPermissionModeValue,
   BotStatus,
   BotTask,
   BotUpdate,
   ConfirmOptions,
   DesktopTarget,
   NodeInfo,
-  PermissionMode,
   ProjectSummary,
   ResolvedLang,
   RoutineItem,
@@ -22,8 +22,7 @@ import { fetchProjects } from '../lib/apiProjects';
 import { fetchVaultItems } from '../lib/apiVault';
 import { updateBot } from '../lib/apiExtra';
 import {
-  ALL_PERMISSION_MODES,
-  clampPermissionMode,
+  clampBotPermissionModeSelection,
   ensureThinkingOptionDescriptors,
   formatThinkingLevelLabel,
   harnessSupportsNativeSandbox,
@@ -34,6 +33,8 @@ import {
   resolveActiveThinkingMatch,
   resolveDefaultModel,
   resolveEffectiveHarnessDefaultModel,
+  resolveExplicitBotPermissionMode,
+  resolveGlobalPermissionMode,
   resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
 } from '../lib/composerModel';
@@ -156,7 +157,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editDesktopTarget, setEditDesktopTarget] = useState('');
   const [editProjectTarget, setEditProjectTarget] = useState('');
   const [editBrowserMode, setEditBrowserMode] = useState('');
-  const [editPermissionMode, setEditPermissionMode] = useState<PermissionMode>('auto');
+  const [editPermissionMode, setEditPermissionMode] = useState<BotPermissionModeValue>('');
   const [editWorkspaceSandbox, setEditWorkspaceSandbox] = useState(false);
   const [editRecentMessages, setEditRecentMessages] = useState('');
   const [desktopTargets, setDesktopTargets] = useState<DesktopTarget[]>([]);
@@ -282,7 +283,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     setEditDesktopTarget(detail.desktopTarget || '');
     setEditProjectTarget(detail.projectTarget || '');
     setEditBrowserMode(detail.browserMode || '');
-    setEditPermissionMode(clampPermissionMode(detail.permissionMode || 'auto', ALL_PERMISSION_MODES));
+    setEditPermissionMode(resolveExplicitBotPermissionMode(detail));
     setEditWorkspaceSandbox(Boolean(detail.workspaceSandbox));
     setEditRecentMessages(
       typeof detail.sessionContext?.recentMessages === 'number'
@@ -327,6 +328,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     detail?.projectTarget,
     detail?.browserMode,
     detail?.permissionMode,
+    detail?.permissionModeInherited,
     detail?.workspaceSandbox,
     detail?.sessionContext?.recentMessages,
     origAllowedProjectsKey,
@@ -348,7 +350,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const modelOptionsChanged = !modelOptionsEqual(origModelOptions, effectiveModelOptions);
   const origSubagentHarness = (detail?.subagentHarness || '').trim();
   const origSubagentModel = (detail?.subagentModel || '').trim();
-  const origPermissionMode = clampPermissionMode(detail?.permissionMode || 'auto', ALL_PERMISSION_MODES);
+  const origPermissionMode = resolveExplicitBotPermissionMode(detail);
   const harnessesLoaded = Boolean(settings?.harnesses?.length);
   const sandboxSupported = harnessesLoaded
     ? harnessSupportsNativeSandbox(editHarness, settings?.harnesses)
@@ -442,7 +444,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       body.projectTarget = editProjectTarget;
       if (canIsolateBrowser) body.browserMode = editBrowserMode;
       const supportedModes = resolveHarnessPermissionModes(editHarness, settings?.harnesses);
-      body.permissionMode = clampPermissionMode(editPermissionMode, supportedModes);
+      body.permissionMode = clampBotPermissionModeSelection(editPermissionMode, supportedModes);
       body.workspaceSandbox = effectiveWorkspaceSandbox;
       if (allowedProjectsChanged) body.allowedProjects = effectiveAllowedProjects;
       if (envRefsChanged) body.envRefs = effectiveEnvRefs;
@@ -522,7 +524,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       setEditModel(nextM);
       if (harnessChanged) {
         const nextSupported = resolveHarnessPermissionModes(nextH, settings?.harnesses);
-        const nextMode = clampPermissionMode(editPermissionMode, nextSupported);
+        const nextMode = clampBotPermissionModeSelection(editPermissionMode, nextSupported);
         if (nextMode !== editPermissionMode) setEditPermissionMode(nextMode);
         if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses) && editWorkspaceSandbox) {
           setEditWorkspaceSandbox(false);
@@ -542,7 +544,10 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     resolveDefaultModel((settings?.defaultModel || '').trim(), editHarness, settings?.defaultHarness || '');
 
   const supportedModes = resolveHarnessPermissionModes(editHarness, settings?.harnesses);
-  const activePermMode = clampPermissionMode(editPermissionMode, supportedModes);
+  const selectedPermMode = clampBotPermissionModeSelection(editPermissionMode, supportedModes);
+  const isPermModeInherited = selectedPermMode === '';
+  const globalPermMode = resolveGlobalPermissionMode(settings, supportedModes, detail?.permissionMode);
+  const activePermMode = selectedPermMode || globalPermMode;
 
   // Project target options
   const seenProj = new Set<string>(['']);
@@ -1119,13 +1124,23 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                       <div className="set-card-desc mt-4">{t('botSubagentDesc')}</div>
                     </div>
                     <div className="fld">
-                      <label htmlFor="pePermissionMode">{t('permMode')}</label>
+                      <div className="bot-fld-hd">
+                        <label htmlFor="pePermissionMode">{t('permMode')}</label>
+                        {isPermModeInherited && supportedModes.length > 1 && (
+                          <span className="bot-inherited-pill">{t('permModeFollowGlobalShort')}</span>
+                        )}
+                      </div>
                       <select
                         id="pePermissionMode"
                         disabled={supportedModes.length <= 1}
-                        value={activePermMode}
-                        onChange={(e) => setEditPermissionMode(e.target.value as PermissionMode)}
+                        value={supportedModes.length <= 1 ? supportedModes[0] || 'auto' : selectedPermMode}
+                        onChange={(e) => setEditPermissionMode(e.target.value as BotPermissionModeValue)}
                       >
+                        {supportedModes.length > 1 && (
+                          <option value="">
+                            {t('permModeFollowGlobal', { mode: t(`permMode_${globalPermMode}`) })}
+                          </option>
+                        )}
                         {supportedModes.map((m) => (
                           <option key={m} value={m}>
                             {t(`permMode_${m}`)}
